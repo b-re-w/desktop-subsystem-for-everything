@@ -27,7 +27,7 @@ DSX is in design. Nothing is released yet.
 
 ## Guests
 
-<table>
+<table width="100%">
   <tr>
     <td align="center" width="33%"><img src=".github/assets/dsl-logo.svg" width="80" height="80" alt="DSL logo"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux distributions, Ubuntu Server by default</sub></td>
     <td align="center" width="33%"><img src=".github/assets/dsw-logo.svg" width="80" height="80" alt="DSW logo"><br><b>DSW</b><br><sub>runs apps built for Microsoft Windows</sub></td>
