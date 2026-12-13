@@ -84,8 +84,8 @@ text{font-family:ui-monospace,'JetBrains Mono','Cascadia Mono',Consolas,monospac
 <rect x="758" y="468" width="160" height="34" class="dev d7"/><text x="770" y="490">memory</text>
 <g class="pkt" fill="var(--hot)">
 <circle r="4"><animateMotion dur="3s" repeatCount="indefinite" path="M216 240 H688"/></circle>
-<circle r="4"><animateMotion dur="3s" begin="1s" repeatCount="indefinite" path="M406 240 H688"/></circle>
-<circle r="4"><animateMotion dur="3s" begin="2s" repeatCount="indefinite" path="M596 240 H688"/></circle>
-<circle r="4"><animateMotion dur="1.5s" begin=".5s" repeatCount="indefinite" path="M811 354 V466"/></circle>
+<circle r="4"><animateMotion dur="3s" begin="-1s" repeatCount="indefinite" path="M406 240 H688"/></circle>
+<circle r="4"><animateMotion dur="3s" begin="-2s" repeatCount="indefinite" path="M596 240 H688"/></circle>
+<circle r="4"><animateMotion dur="1.5s" begin="-.5s" repeatCount="indefinite" path="M811 354 V466"/></circle>
 </g>
 </svg>
