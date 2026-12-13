@@ -205,7 +205,7 @@ DXVK와 vkd3d-proton은 API 흉내로 쓰지 않고, 진짜 Windows의 드라이
 - **Windows 판:** 호스트 Windows를 그대로 쓴다. Windows 판을 DSW가 통제하는 원칙은 DSW 샌드박스에는 적용하지 않는다.
 - **창, GPU, 장치:** 호스트 것을 그대로 쓰되, 격리가 허락한 범위 안에서만 쓴다.
 
-* **샌드박스에서 돌 수 없는 앱:** 커널 드라이버나 관리자 권한이 꼭 필요한 앱(일부 안티치트, VPN 클라이언트)은 샌드박스에서 실행할 수 없다고 알리고, 같은 앱을 DSW(패치한 진짜 커널)에서 열도록 권한다.
+- **샌드박스에서 돌 수 없는 앱:** 커널 드라이버나 관리자 권한이 꼭 필요한 앱(일부 안티치트, VPN 클라이언트)은 샌드박스에서 실행할 수 없다고 알리고, 같은 앱을 DSW(패치한 진짜 커널)에서 열도록 권한다.
 
 ## 1. 전체 그림
 
@@ -291,7 +291,7 @@ window.macos.rs      macOS
 | `subsystems/dsa/` | DSA | Android 게스트에만 필요한 것. DSA 저장소에 있고 이 저장소에는 없다 | D16 |
 | `subsystems/dsl/` | DSX | DSL 전용 Linux 커널의 `arch/`(DSA와 따로 둔 커널 하나, 배포판끼리는 namespace), 배포판 설치와 추가(기본 Ubuntu Server, 추천 Zorin OS Core), systemd를 최소 대상만 올리는 시작, 게스트 안의 Wayland 합성기와 XWayland가 창 표면을 복사 없이 넘기는 일, 호스트와 합치기(`.desktop` 파일을 시작 메뉴로, 클립보드, IME, 소리), `dsl shell`과 Windows Terminal 프로필, WSL과 함께 설치, 쉴 때 도는 것 줄이기, CUDA 드라이버 API 원격(Windows)과 `/dev/nvidia*` 통과(Linux) | D11, L-FR-1 ~ L-FR-8, L-NFR-1, L-NFR-2 |
 | `subsystems/dsw/` | DSX | `ntoskrnl.exe`의 바이너리 패치(HAL, 특권 명령, 페이지 표, 인터럽트, PatchGuard)와 빌드마다의 패치 데이터, 설치 때 해시 확인 뒤 적용, Microsoft 배포 경로에서 받는 일, DWM 패치로 최상위 창마다의 화면 트리를 넘기는 일과 DSW 에이전트(`SetWinEventHook`), HID 입력 드라이버와 TSF 텍스트 서비스, GPU 드라이버(WDDM 커널 모드 드라이버, Vulkan 원격, vkd3d-proton과 DXVK 바탕의 D3D), 장치 드라이버(Storport, 파일 시스템 리디렉터, NDIS, WaveRT, AVStream, ACPI 배터리, USB, 프린터), 메모리 반환, DSW 샌드박스(AppContainer, 작업 개체, 앱마다의 가상 파일 시스템과 레지스트리) | D12, D13, W-FR-1 ~ W-FR-12 |
-| `subsystems/dsg/` | DSX | 진짜 XNU를 커널 프로세스로 두는 일(BSD 시스템 콜과 Mach 트랩 모두 XNU), 프레임워크(macOS 호스트는 Apple의 진짜, Windows와 Linux 호스트는 바이너리 수준에서 같게 다시 구현한 UIKit, SwiftUI, Core Animation, CoreGraphics, CoreText, AppKit, CoreAudio, AVFoundation, VideoToolbox, launchd), `indium`과 Iridium 바탕의 Metal, iOS 앱 실행. APSL 소스는 저장소에 넣지 않는다 | D14, G-FR-1 ~ G-FR-6 |
+| `subsystems/dsg/` | DSX | 진짜 XNU를 커널 프로세스로 두는 일(BSD 시스템 콜과 Mach 트랩 모두 XNU), 프레임워크(macOS 호스트는 Apple의 진짜, Windows와 Linux 호스트는 바이너리 수준에서 같게 다시 구현한 UIKit, SwiftUI, Core Animation, CoreGraphics, CoreText, AppKit, CoreAudio, AVFoundation, VideoToolbox, launchd), `indium`과 Iridium 바탕의 Metal, iOS 앱 실행. APSL 소스는 저장소에 넣지 않는다 | D14, G-FR-1 ~ G-FR-7 |
 
 서브시스템의 장치 드라이버와 프레임워크는 그 게스트 OS 안의 자리(드라이버 자리, HAL 자리)에 들어가는 코드다. 그 아래에서 호스트 API를 부르는 일은 `dsx/hal/`이 맡는다(X-FR-7).
 

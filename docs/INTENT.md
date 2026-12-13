@@ -416,7 +416,7 @@ iCloud, App Store, 푸시처럼 Apple 서버에 묶인 기능은 제공하지 �
 
 **APSL 코드 다루기:** APSL 2.0은 파일 단위 카피레프트다. 고친 APSL 파일은 APSL로 남고, 배포하면 소스를 공개한다. 그래서 XNU와 `dyld` 같은 APSL 소스는 저장소에 넣지 않고, 고정된 판을 받아 와 패치를 적용한다(AOSP, gfxstream과 같은 방식). 패치는 APSL로 공개하고, DSG 자신의 코드는 별도 파일에 Apache-2.0으로 둔다.
 
-- **지원 판(2026-12-13 소유자):** DSW처럼 판 하나를 고른다. XNU를 고정된 판에 맞춰 패치하고, 그 판에 맞는 macOS 사용자 영역을 돌린다. 지금은 macOS 26이다. 목록은 `.github/scripts/readme/dsg-versions.toml`이다.
+- **지원 판(2026-12-13 소유자):** DSW처럼 판 하나를 고른다. XNU를 고정된 판에 맞춰 패치하고, 그 판에 맞는 macOS 사용자 영역을 돌린다. 지금은 macOS 27이다. 목록은 `.github/scripts/readme/dsg-versions.toml`이다.
 
 ### D15. 우선순위
 
