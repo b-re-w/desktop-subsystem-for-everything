@@ -48,7 +48,7 @@ carry ` (Sandbox)` after their names.
 ## Architecture
 
 <p align="center">
-  <img src=".github/assets/dsx-architecture.svg" alt="DSX architecture: guest processes in isolation compartments, the real kernel as one host process, devices through HAL drivers to the host" width="860">
+  <img src=".github/assets/dsx-architecture.svg" alt="DSX architecture: guest processes in isolation compartments, the real kernel as one host process, devices used through the host's own APIs behind the HAL" width="860">
 </p>
 
 ## What makes it different
@@ -62,9 +62,11 @@ carry ` (Sandbox)` after their names.
 - **Memory is the host's.** No fixed VM memory, no boot reservation and no second file
   cache: app memory is ordinary host process memory, the host compresses and trims it,
   and the task manager shows each guest process.
-- **Every device crosses at the HAL.** Graphics go to the host's Vulkan, files are read
-  without 9p or SMB, the network uses host sockets, and only the USB devices you choose are
-  passed through.
+- **Devices work as they do for any host program.** The kernel process calls the host's
+  own APIs behind the HAL, so there is nothing to pass through and no virtual hardware.
+  A device opens on the host when a guest app opens it and is released when the app
+  closes it, and host apps share it as they share it with each other. Graphics go to the
+  host's Vulkan, files are read without 9p or SMB, and the network uses host sockets.
 - **Guest windows keep their own look and gain the host's window features**, such as snap
   layouts, the window menu and taskbar previews. The guest desktop can also appear as a
   second screen.
