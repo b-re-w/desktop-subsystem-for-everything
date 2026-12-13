@@ -1,0 +1,91 @@
+<div align="center">
+
+<img src="../../.github/assets/dsx-logo.svg" width="112" height="112" alt="DSX 로고">
+
+# Desktop Subsystem for Everything
+
+**다른 운영체제의 앱을 진짜 데스크톱 창으로: 진짜 게스트 OS, VM 없이.**
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/thisisthepy/desktop-subsystem-for-everything/blob/main/LICENSE)
+
+[English](../../README.md) · **한국어**
+
+</div>
+
+> DSX는 독립 오픈 소스 프로젝트입니다. Microsoft, Apple, Canonical, Linux Foundation과
+> 제휴하거나 그들의 보증, 후원을 받지 않습니다. [상표](#상표)를 참고하십시오.
+
+## 무엇인가
+
+DSX는 다른 운영체제의 앱을 앱마다 호스트 창 하나로 데스크톱에 띄웁니다. 그 아래에는 그
+운영체제의 진짜 커널과 진짜 라이브러리가 있습니다. DSX는 하이퍼바이저와 호환 레이어 사이에
+있습니다. 가상 머신이 아니고, Wine처럼 게스트를 다시 구현하지도 않습니다.
+
+DSX는 설계 단계입니다. 아직 나온 릴리스가 없습니다.
+
+## 게스트
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux 배포판, 기본은 Ubuntu Server</sub></td>
+    <td align="center" width="33%"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br><sub>Microsoft Windows용 앱 실행</sub></td>
+    <td align="center" width="33%"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br><sub>macOS와 iOS용 앱 실행</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>호스트: Windows, macOS, Linux, Android</sub></td>
+    <td align="center"><sub>호스트: Windows, macOS, Linux</sub></td>
+    <td align="center"><sub>호스트: Windows, macOS, Linux</sub></td>
+  </tr>
+</table>
+
+Android 앱은 형제 프로젝트인
+[Desktop Subsystem for Android (DSA)](https://github.com/thisisthepy/desktop-subsystem-for-android)에서
+돕니다. 게스트와 호스트가 같은 운영체제이면 제품은 샌드박스가 되고, 그 앱은 이름 뒤에
+` (Sandbox)`를 붙입니다.
+
+## 구조
+
+<p align="center">
+  <img src="../../.github/assets/dsx-architecture.svg" alt="DSX 구조: 격리 칸 안의 게스트 프로세스, 호스트 프로세스 하나로 도는 진짜 커널, HAL 드라이버를 거쳐 호스트로 가는 장치" width="860">
+</p>
+
+## 무엇이 다른가
+
+- **진짜 커널이 호스트 프로세스 하나로 돕니다.** Linux는 커널의 `arch/`만 새로 만들고, 그
+  위는 모두 진짜 커널입니다. DSW는 진짜 Windows NT 커널의 하드웨어 층을 설치할 때 패치합니다.
+  DSG는 진짜 XNU를 돌립니다.
+- **게스트 프로세스마다 격리 칸이 붙은 호스트 프로세스 하나입니다.** CPU의 가상화 기능이
+  고치지 않은 앱 코드의 시스템 콜을 빠짐없이 잡아 커널 프로세스로 넘깁니다. 격리 칸에는
+  커널이 없으므로 부팅할 VM이 없습니다.
+- **메모리는 호스트의 것입니다.** 고정 VM 메모리, 부팅 예약, 두 번째 파일 캐시가 없습니다.
+  앱 메모리는 호스트 프로세스의 일반 메모리이고, 호스트가 압축하고 줄이며, 작업 관리자에
+  게스트 프로세스마다 보입니다.
+- **모든 장치가 HAL에서 경계를 넘습니다.** 그래픽은 호스트의 Vulkan으로 가고, 파일은 9p나
+  SMB 없이 읽으며, 네트워크는 호스트 소켓을 쓰고, USB는 사용자가 고른 장치만 넘깁니다.
+- **게스트 창은 자기 모양을 지키면서 호스트의 창 기능을 얻습니다.** 스냅 레이아웃, 창
+  메뉴, 작업 표시줄 미리 보기 같은 기능입니다. 게스트 바탕화면을 두 번째 화면으로 띄울 수도
+  있습니다.
+
+## DSW 버전 지원
+
+DSW는 자기가 돌릴 Windows 빌드를 정하고, 커널 패치를 그 빌드에 맞춥니다.
+
+<p align="center">
+  <img src="../../.github/assets/dsw-support.svg" alt="DSW는 25H2를 지원합니다" width="860">
+</p>
+
+DSW는 Windows를 싣지 않습니다. 사용자가 DSW를 통해 Microsoft에서 받고, Windows 라이선스와
+정품 인증은 사용자 몫입니다.
+
+## 라이선스
+
+[Apache-2.0](https://github.com/thisisthepy/desktop-subsystem-for-everything/blob/main/LICENSE).
+서드파티 구성 요소는 각자의 라이선스를 따릅니다.
+
+## 상표
+
+Linux는 미국과 그 밖의 나라에서 Linus Torvalds의 등록 상표입니다. Microsoft와 Windows는
+Microsoft 그룹의 상표입니다. Apple, macOS, iOS는 미국과 그 밖의 나라에 등록된 Apple Inc.의
+상표입니다. iOS는 미국과 그 밖의 나라에서 Cisco의 상표 또는 등록 상표이며 라이선스를 받아
+사용합니다. Ubuntu는 Canonical Ltd.의 등록 상표입니다. Android는 Google LLC의 상표입니다.
+DSX는 이들 중 누구와도 제휴하거나 보증, 후원을 받지 않습니다.
