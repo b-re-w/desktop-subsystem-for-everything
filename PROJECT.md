@@ -35,6 +35,20 @@ DSX의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 | 통과 목록 | Linux 커널 호스트에서 통과시킬 호출의 목록 | INTENT D3 |
 | 커널 주소 상수 | `ntoskrnl.exe`의 높은 주소 상수 4,768곳을 종류별로 나누기 | RESEARCH R6 |
 
+설계 문서(2026-12-13)의 원문:
+
+가장 큰 위험은 Windows `arch/`의 메모리 관리가 진짜 커널의 기대를 정확히, 빠르게 따르느냐다. 여기서 막히면 구조 전체가 막히므로 이것부터 시험한다.
+
+1. zygote의 fork: 격리 칸에 메모리를 붙이고 떼는 비용과 COW 정확성
+2. binder의 메모리 매핑
+3. 시그널, `futex`, `ptrace`
+4. 커널 파일 시스템이 Windows 캐시를 쓸 때 `/data`의 쓰기와 일관성
+5. 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM
+
+남은 측정: 커널 프로세스의 실제 크기(지금 VM 커널은 회수 불가 slab 77, 페이지 표 28, vmalloc 41 MiB), 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값.
+
+이 구조에서는 앱의 시스템 콜 하나가 격리 칸을 나갔다 오는 일(VM exit) 한 번이 된다. 2026-12-06에 이 비용이 성패를 가른다고 봤고, 아직 재지 않았다. 아래 수치는 모두 추정이다.
+
 ## 시스템 콜 비용을 줄일 후보
 
 모두 확인 전이다. 측정 뒤 소유자가 정한다.
@@ -42,12 +56,18 @@ DSX의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 - 커널 없이 처리할 수 있는 가벼운 호출(`clock_gettime` 같은 vDSO)은 격리 칸 안에서 끝낸다.
 - 자주 도는 경로는 한 번의 exit에 여러 일을 묶는다.
 
+설계 문서(2026-12-13)의 원문:
+
+줄일 방법의 후보(모두 미확인): 커널 없이 처리할 수 있는 가벼운 호출(`clock_gettime` 같은 vDSO)은 격리 칸 안에서 끝내고, binder처럼 자주 도는 경로는 한 번의 exit에 여러 일을 묶는다. 첫 시험은 **WHP exit 왕복 시간과, FLO를 쓸 때 Android의 초당 시스템 콜 수**를 재는 것이다.
+
 ## 열린 질문
 
 | ID | 질문 |
 |---|---|
 | Q1 | DSL과 DSW 가운데 무엇을 먼저 하는가 |
 | Q3 | 코드 서명에 어떤 인증서를 쓰는가 |
+| Q4 | x86 PC에서 arm64 앱의 네이티브 코드 번역은 이 구조에서도 따로 필요하다. |
+| Q5 | DSX 저장소와 나눌 경계: 커널 exe와 격리 칸은 Linux 게스트에도 그대로 쓰일 수 있다. |
 
 ## 다시 확인할 것
 
@@ -55,3 +75,10 @@ DSX의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 
 - NT의 프로세스 복제(`RtlCloneUserProcess`, `NtCreateProcessEx`)와 WSL1 `lxcore.sys`의 fork 처리(RESEARCH R5).
 - Windows Terminal 프래그먼트의 경로(SPEC L-FR-6).
+
+설계 문서(2026-12-13)의 원문:
+
+Win32 API에는 fork가 없지만 NT 커널에는 있다. WSL1의 `lxcore.sys`는 NT 메모리 관리자에게 주소 공간을 copy-on-write로 복제하게 해서 fork를 처리했다. 사용자 모드에서도 `RtlCloneUserProcess`, `NtCreateProcessEx`로 부를 수 있다. (기억에 기대른 내용이며 문서를 다시 확인하지 않았다.)
+
+- WSL은 Terminal에 들어 있는 동적 프로필 생성기로 등록된다. 제3자 프로그램은 **JSON 프래그먼트 확장**으로 등록한다. 설치 프로그램이 모든 사용자용은 `%ProgramData%\Microsoft\Windows Terminal\Fragments\DSA`, 사용자별은 `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\DSA`에 JSON 파일을 둔다. (경로는 기억에 기대른 것이며 문서를 다시 확인해야 한다.)
+
