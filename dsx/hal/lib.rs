@@ -15,6 +15,8 @@
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
 //! - `capability_access` (Windows): the user's privacy switches for the camera, the location
 //!   and the microphone, followed as Windows changes them.
+//! - [`display_refresh`]: how fast the user's monitors refresh, which the guest's display
+//!   follows.
 //! - [`dns`]: the guest's DNS, answered by the host's resolver.
 //! - [`gamepads`]: the host's game controllers, which the guest shows its apps as gamepads.
 //! - [`geocode`]: address lookups of the guest's apps, answered from the administrative
@@ -26,7 +28,8 @@
 //! - [`iio_scan`]: how a Linux IIO sensor's buffer lays out its samples, which the Linux
 //!   sensors read.
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
-//! - [`power`]: the host's power, sleep and memory pressure, which every guest follows.
+//! - [`power`]: the host's power, sleep and memory pressure, which every guest follows, and
+//!   the hub that hands them to every guest's session.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
 //!   [`print_job`] is one job's line between the host's print dialog and the guest.
@@ -45,6 +48,7 @@ pub mod camera;
 #[cfg(windows)]
 #[path = "capability_access.mingw.rs"]
 pub mod capability_access;
+pub mod display_refresh;
 pub mod dns;
 pub mod gamepads;
 pub mod geocode;
