@@ -25,7 +25,7 @@ DSX는 설계 단계입니다. 아직 나온 릴리스가 없습니다.
 
 ## 게스트
 
-<table>
+<table width="100%">
   <tr>
     <td align="center" width="33%"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux 배포판, 기본은 Ubuntu Server</sub></td>
     <td align="center" width="33%"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br><sub>Microsoft Windows용 앱 실행</sub></td>
