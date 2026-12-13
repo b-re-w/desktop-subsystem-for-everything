@@ -962,6 +962,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 clearable: true,
                 when_millis: 1_700_000_000_000,
                 buttons: vec![],
+                ..GuestNotification::default()
             })),
         ),
         (
