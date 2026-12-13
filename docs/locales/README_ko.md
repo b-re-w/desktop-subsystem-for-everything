@@ -73,7 +73,18 @@ Android 앱은 형제 프로젝트인
   메뉴, 작업 표시줄 미리 보기 같은 기능입니다. 게스트 바탕화면을 두 번째 화면으로 띄울 수도
   있습니다.
 
-## DSW 버전 지원
+## 버전 지원
+
+### DSL
+
+DSL은 커널을 직접 싣고, 그 위에서 배포판의 사용자 영역을 돌립니다. 기본 배포판인 Ubuntu
+Server는 24.04 LTS부터 지원하고, Canonical의 표준 지원이 끝난 LTS는 목록에서 빠집니다.
+
+<p align="center">
+  <img src="../../.github/assets/dsl-support.svg" alt="DSL은 Ubuntu Server 24.04 LTS와 26.04 LTS를 지원합니다" width="860">
+</p>
+
+### DSW
 
 DSW는 자기가 돌릴 Windows 빌드를 정하고, 커널 패치를 그 빌드에 맞춥니다.
 
@@ -83,6 +94,14 @@ DSW는 자기가 돌릴 Windows 빌드를 정하고, 커널 패치를 그 빌드
 
 DSW는 Windows를 싣지 않습니다. 사용자가 DSW를 통해 Microsoft에서 받고, Windows 라이선스와
 정품 인증은 사용자 몫입니다.
+
+### DSG
+
+DSG는 고정된 XNU 판에 패치를 적용하고, 그 판에 맞는 macOS 사용자 영역을 돌립니다.
+
+<p align="center">
+  <img src="../../.github/assets/dsg-support.svg" alt="DSG는 macOS 26을 지원합니다" width="860">
+</p>
 
 ## 라이선스
 
