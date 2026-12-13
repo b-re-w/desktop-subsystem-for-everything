@@ -256,7 +256,7 @@ VM을 없애고, 진짜 Linux 커널을 Windows 프로그램(`dsa-kernel.exe`)�
 2. **메모리:** 앱이 없을 때 Windows에서 실제 RAM 100 MiB 미만. 앱이 있을 때는 Android에서 그 앱이 실제로 쓰는 만큼만. 호스트와 겹치는 자원(파일 캐시, 압축, 고정 메모리)은 쓰지 않는다.
 3. **샌드박스:** SELinux, 앱별 uid, seccomp를 그대로 유지하고, Windows와의 경계를 더한다.
 
-조건: Android는 멈추지 않는다(쉬는 상태는 Doze). 스냅숏은 쓰지 않는다. 이 구조는 INTENT D1(전용 VM)을 바꾸며, DSX 저장소를 따로 만드는 일과 함께 결정한다.
+조건: Android는 멈추지 않는다(쉬는 상태는 Doze). 스냅숏은 쓰지 않는다. 이 구조는 DSA 저장소 INTENT_legacy의 D1(전용 VM)을 바꾸며, DSX 저장소를 따로 만드는 일과 함께 결정한다.
 
 ## R14. 지금 구조(VM)의 측정값
 
@@ -565,17 +565,17 @@ VM과 다른 점: 지금은 커널을 뚫어도 VM 안에 갇히지만, 이 구�
 
 | 방식 | 무엇인가 | 결론 |
 | --- | --- | --- |
-| [unkernel](https://github.com/pithings/unkernel) | 진짜 Linux v7.3에 `arch/wasm`을 새로 만들어 WebAssembly 모듈 하나로 빌드. fork, mmap, CoW, 시그널은 진짜 mm 코드. 사용자 공간은 aarch64 에뮬레이터 kwemu(초당 2.5~3억 명령). 커널이 `/init`까지 약 70 ms. GPL-2.0 | `arch/`만 바꾸면 진짜 커널이라는 선례. 사용자 공간을 에뮬레이터로 돌리는 부분은 느려서 받지 않음. WASM 호스트 후보로는 R76에 기록 |
+| [unkernel](https://github.com/pithings/unkernel) | 진짜 Linux v7.3에 `arch/wasm`을 새로 만들어 WebAssembly 모듈 하나로 빌드. fork, mmap, CoW, 시그널은 진짜 mm 코드. 사용자 공간은 aarch64 에뮬레이터 kwemu(초당 2.5~3억 명령). 커널이 `/init`까지 약 70 ms. GPL-2.0 | `arch/`만 바꾸면 진짜 커널이라는 선례. 사용자 공간을 에뮬레이터로 돌리는 부분은 느려서 받지 않음. WASM 호스트 후보로는 DSA 저장소 RESEARCH R76에 기록 |
 | UML (User Mode Linux) | 진짜 커널을 일반 프로세스로. 사용자 프로세스와 메모리를 커널 자신의 코드로 관리. Linux 호스트 전용 | **채택한 방식의 모델.** Windows판 `arch/`를 새로 만듦 |
 | LKL (Linux Kernel Library) | 진짜 커널을 라이브러리로. `arch/lkl` | 사용자 프로세스를 다루지 않고, 사실상 CPU 하나로 돔. 채택 안 함 |
 | gVisor KVM 플랫폼 | 앱을 가상 CPU의 ring 3에 두고, 시스템 콜이 나면 VM exit로 호스트의 Sentry에 넘김 | Sentry는 Go로 다시 만든 커널이라 호환 레이어. **앱 가두는 틀만 참고** |
 | [LiteBox](https://github.com/microsoft/litebox) | Microsoft, MIT, Rust. VM도 커널도 없이 Linux 프로그램을 Windows 프로세스에서. 메모리는 `VirtualAlloc2`로 그 프로세스 것 | 호환 레이어라 제외(소유자 지적). fork와 binder 없음. **앱 메모리를 Windows 프로세스 것으로 두는 방식만 참고** |
-| Twoyi | Android 호스트에서 커널 인터페이스를 흉내 내고 그 위 Android는 진짜. 부팅 약 1초 | Windows로 옮기면 WSL1의 길. R75에 기록 |
+| Twoyi | Android 호스트에서 커널 인터페이스를 흉내 내고 그 위 Android는 진짜. 부팅 약 1초 | Windows로 옮기면 WSL1의 길. DSA 저장소 RESEARCH R75에 기록 |
 | [xnulinux](https://github.com/AFK-surf/xnulinux) | macOS 커널(XNU)을 Linux 커널 모듈로 올림 | 진짜 커널을 다른 OS 위에 얹은 예. 8 GB 예약, 격리 없음. Windows에서는 커널 보호에 막힐 것으로 봄(확인 전) |
 | Waydroid (Linux 호스트 커널 공유) | LXC 컨테이너로 Android `/init` 실행 | user namespace 분리 없음, Android SELinux 안 돎, 호스트 커널 공유. Linux 호스트가 VM을 택한 이유 |
 | WHP로 VM을 직접 만들기 (12-11 제안) | 커널 전체를 VM 안에 두고 메모리만 쓸 때 받기 | 게스트 커널 몫(약 250 MiB)이 그대로라 앱이 없을 때 100 MiB 미만 목표에 못 미침 |
-| 시스템 이미지 DAX (R39) | `system.vhdx`를 VirtualPMem으로 붙여 호스트 파일 캐시를 같이 씀 | 구현돼 있으나 기본 꺼짐(`direct_mapped_images`), PC에서 재지 않음. dm-verity와 함께 못 씀, 페이지 구조 37.8 MiB(R61), PROJECT Q12 |
-| 부팅 뒤 스냅숏 | 부팅된 상태를 저장했다 되살림 | 소유자 거부. 항상 켜져 있는 Android가 목표(D33, D7) |
+| 시스템 이미지 DAX (DSA 저장소 RESEARCH R39) | `system.vhdx`를 VirtualPMem으로 붙여 호스트 파일 캐시를 같이 씀 | 구현돼 있으나 기본 꺼짐(`direct_mapped_images`), PC에서 재지 않음. dm-verity와 함께 못 씀, 페이지 구조 37.8 MiB(DSA 저장소 RESEARCH R61), DSA 저장소 PROJECT Q12 |
+| 부팅 뒤 스냅숏 | 부팅된 상태를 저장했다 되살림 | 소유자 거부. 항상 켜져 있는 Android가 목표(DSA 저장소 INTENT_legacy D33, D7) |
 | Android 멈추기 (12-13 제안) | 앱이 없을 때 vCPU를 세우고 메모리를 Windows에 넘김 | 소유자 거부. Android는 멈추지 않음 |
 | Wine | Windows 앱을 Linux에서 | DSX의 경쟁 상대. 게스트가 아님 |
 | simbox / x86sim | iOS 시뮬레이터를 Linux에서 VM 없이(Darling + dynarmic + metal2vulkan). Mac VM은 QMP로 vCPU만 세워 316 ms에 재개 | 샌드박스 없음. 가져올 것 없음 |
@@ -631,7 +631,7 @@ WSL처럼 DSA(Android)와 DSL(DSX의 Linux 게스트)도 Windows Terminal의 프
 | macOS | Developer ID 서명, 공증(notarization), 하이퍼바이저 entitlement |
 | Linux 패키지 | 패키지 저장소의 GPG 서명 |
 
-코드 서명 요구사항 FR-39는 아직 Draft이고, 어떤 인증서를 쓸지는 소유자가 정한다. 이 섹션은 그 결정과 상관없이 코드가 서명 가능한 모양을 지키게 하는 규칙이다.
+코드 서명 요구사항(DSA 저장소 SPEC FR-37, 이 저장소 SPEC X-NFR-4)은 아직 Draft이고, 어떤 인증서를 쓸지는 소유자가 정한다. 이 섹션은 그 결정과 상관없이 코드가 서명 가능한 모양을 지키게 하는 규칙이다.
 
 ## R24. DSA와 DSX, 게스트별 호스트
 
@@ -856,8 +856,8 @@ Windows의 그래픽과 연산이 모두 API 원격 하나의 방식으로 맞�
 
 ### 지난 결정
 
-- **INTENT D33 (2026-12-07):** 목표는 항상 켜져 있는 Android. 지킬 경계는 하이퍼바이저 격리, 진짜 Linux 커널, 키와 신원. 허물 경계는 메모리, 전원과 시간, 장치 독점, 네트워크, 파일 복사, 앱별 자원 표시. 새 구조는 진짜 커널과 키를 지키고, 하이퍼바이저 격리는 앱별 격리 칸과 AppContainer로 바꾼다. D33의 "검토한 대안"에서 시스템 콜 비용 때문에 측정 없이 택하지 않는다고 한 길이 이것이다.
-- **INTENT D1:** 전용 VM(HCS). 새 구조가 바꾸는 결정이다.
+- **DSA 저장소 INTENT_legacy D33 (2026-12-07):** 목표는 항상 켜져 있는 Android. 지킬 경계는 하이퍼바이저 격리, 진짜 Linux 커널, 키와 신원. 허물 경계는 메모리, 전원과 시간, 장치 독점, 네트워크, 파일 복사, 앱별 자원 표시. 새 구조는 진짜 커널과 키를 지키고, 하이퍼바이저 격리는 앱별 격리 칸과 AppContainer로 바꾼다. D33의 "검토한 대안"에서 시스템 콜 비용 때문에 측정 없이 택하지 않는다고 한 길이 이것이다.
+- **DSA 저장소 INTENT_legacy D1:** 전용 VM(HCS). 새 구조가 바꾸는 결정이다.
 - **Linux 호스트가 VM을 택한 경위:** 2026-10-16 INTENT는 호스트 커널 위 컨테이너였다. 11-05 구현이 QEMU VM으로 만들어졌고, 11-06 [PR 265](https://github.com/thisisthepy/desktop-subsystem-for-android/pull/265)에서 crosvm으로 바꾸며 INTENT도 VM이 됐다. 소유자 기억으로는 Waydroid와 비교해 보안을 택했다.
 - **12-11 측정 (쉬는 DSA):** 실제 RAM 292 MiB, commit 1,015 MiB. Android 사용 약 570 MiB 중 프로세스 118, 파일 캐시 약 220, 게스트 커널과 예약 약 250. 대부분이 VM 안에 OS를 하나 더 둔 비용이다.
 - **소유자가 못 박은 것:** 스냅숏 금지, Android 멈추기 금지, 호환 레이어 금지, 앱이 없을 때 실제 RAM 100 MiB 미만.
