@@ -30,8 +30,8 @@ DSX is in design. Nothing is released yet.
 <table width="100%">
   <tr>
     <td align="center" width="33%"><img src=".github/assets/dsl-logo.svg" width="80" height="80" alt="DSL logo"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux distributions, Ubuntu Server by default</sub></td>
-    <td align="center" width="33%"><img src=".github/assets/dsw-logo.svg" width="80" height="80" alt="DSW logo"><br><b>DSW</b><br><sub>runs apps built for Microsoft Windows</sub></td>
-    <td align="center" width="33%"><img src=".github/assets/dsg-logo.svg" width="80" height="80" alt="DSG logo"><br><b>DSG</b><br><sub>runs apps built for macOS and iOS</sub></td>
+    <td align="center" width="33%"><img src=".github/assets/dsw-logo.svg" width="80" height="80" alt="DSW logo"><br><b>DSW</b><br>Windmill<br><sub>runs apps built for Microsoft Windows</sub></td>
+    <td align="center" width="33%"><img src=".github/assets/dsg-logo.svg" width="80" height="80" alt="DSG logo"><br><b>DSG</b><br>Galápagos<br><sub>runs apps built for macOS and iOS</sub></td>
   </tr>
   <tr>
     <td align="center"><sub>hosts: Windows, macOS, Linux, Android</sub></td>
@@ -39,6 +39,12 @@ DSX is in design. Nothing is released yet.
     <td align="center"><sub>hosts: Windows, macOS, Linux</sub></td>
   </tr>
 </table>
+
+- **Windmill**: a windmill's sails are shaped like window frames, and they turn: Windows
+  apps running on another system.
+- **Galápagos**: macOS's kernel side is called Darwin, after Charles Darwin, and the
+  Galápagos are the islands where he watched evolution. Like islands apart, each app runs in
+  its own compartment.
 
 Android apps run in the sibling project,
 [Desktop Subsystem for Android (DSA)](https://github.com/thisisthepy/desktop-subsystem-for-android).

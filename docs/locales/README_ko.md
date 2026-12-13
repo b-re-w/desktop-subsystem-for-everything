@@ -28,8 +28,8 @@ DSX는 설계 단계입니다. 아직 나온 릴리스가 없습니다.
 <table width="100%">
   <tr>
     <td align="center" width="33%"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux 배포판, 기본은 Ubuntu Server</sub></td>
-    <td align="center" width="33%"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br><sub>Microsoft Windows용 앱 실행</sub></td>
-    <td align="center" width="33%"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br><sub>macOS와 iOS용 앱 실행</sub></td>
+    <td align="center" width="33%"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br>Windmill<br><sub>Microsoft Windows용 앱 실행</sub></td>
+    <td align="center" width="33%"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br>Galápagos<br><sub>macOS와 iOS용 앱 실행</sub></td>
   </tr>
   <tr>
     <td align="center"><sub>호스트: Windows, macOS, Linux, Android</sub></td>
@@ -37,6 +37,11 @@ DSX는 설계 단계입니다. 아직 나온 릴리스가 없습니다.
     <td align="center"><sub>호스트: Windows, macOS, Linux</sub></td>
   </tr>
 </table>
+
+- **Windmill**: 풍차의 날개는 창틀처럼 생겼고 돌아갑니다. Windows 앱이 다른 운영체제 위에서
+  돌아간다는 뜻입니다.
+- **Galápagos**: macOS의 커널 쪽 이름 Darwin은 찰스 다윈에서 왔고, 갈라파고스는 다윈이 진화를
+  관찰한 섬들입니다. 따로 떨어진 섬처럼 앱마다 자기 칸에서 돕니다.
 
 Android 앱은 형제 프로젝트인
 [Desktop Subsystem for Android (DSA)](https://github.com/thisisthepy/desktop-subsystem-for-android)에서
