@@ -77,7 +77,19 @@ carry ` (Sandbox)` after their names.
   layouts, the window menu and taskbar previews. The guest desktop can also appear as a
   second screen.
 
-## DSW version support
+## Version support
+
+### DSL
+
+DSL ships its own kernel and runs a distribution's user space on it. The default
+distribution, Ubuntu Server, is supported from 24.04 LTS on; an LTS leaves the list when
+Canonical ends its standard support.
+
+<p align="center">
+  <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu Server 24.04 LTS and 26.04 LTS" width="860">
+</p>
+
+### DSW
 
 DSW chooses the Windows build it runs and fits its kernel patches to that build.
 
@@ -87,6 +99,14 @@ DSW chooses the Windows build it runs and fits its kernel patches to that build.
 
 DSW does not ship Windows. You download it from Microsoft through DSW, and the Windows
 licence and activation are yours.
+
+### DSG
+
+DSG patches XNU at one pinned release and runs the matching macOS user space.
+
+<p align="center">
+  <img src=".github/assets/dsg-support.svg" alt="DSG supports macOS 26" width="860">
+</p>
 
 ## License
 
