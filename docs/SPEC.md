@@ -538,7 +538,7 @@ XNU와 `dyld` 같은 APSL 소스는 저장소에 넣지 않고 고정된 판을 
 **APSL 코드 다루기:** APSL 2.0은 파일 단위 카피레프트다. 고친 APSL 파일은 APSL로 남고, 배포하면 소스를 공개한다. 그래서 XNU와 `dyld` 같은 APSL 소스는 저장소에 넣지 않고, 고정된 판을 받아 와 패치를 적용한다(AOSP, gfxstream과 같은 방식). 패치는 APSL로 공개하고, DSG 자신의 코드는 별도 파일에 Apache-2.0으로 둔다.
 
 ### G-FR-7 지원 판 (`Draft`)
-판 하나를 지원한다. XNU를 고정된 판에 맞춰 패치하고, 그 판에 맞는 macOS 사용자 영역을 돌린다. 지금은 macOS 26이다. 지원 판은 `.github/scripts/readme/dsg-versions.toml`에 적고, README의 그림은 이 파일에서 만든다.
+판 하나를 지원한다. XNU를 고정된 판에 맞춰 패치하고, 그 판에 맞는 macOS 사용자 영역을 돌린다. 지금은 macOS 27이다. 지원 판은 `.github/scripts/readme/dsg-versions.toml`에 적고, README의 그림은 이 파일에서 만든다.
 - 수용 기준: 고정한 XNU 판이 목록의 macOS 판과 맞고, 그 판의 앱이 실행된다.
 
 ## 6. 수동 확인
