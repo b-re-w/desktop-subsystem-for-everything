@@ -25,16 +25,16 @@ DSX는 설계 단계입니다. 아직 나온 릴리스가 없습니다.
 
 ## 게스트
 
-<table width="100%">
+<table>
   <tr>
-    <td align="center" width="33%"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux 배포판, 기본은 Ubuntu Server</sub></td>
-    <td align="center" width="33%"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br>Windmill<br><sub>Microsoft Windows용 앱 실행</sub></td>
-    <td align="center" width="33%"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br>Galápagos<br><sub>macOS와 iOS용 앱 실행</sub></td>
+    <td align="center"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux&nbsp;배포판,&nbsp;기본은&nbsp;Ubuntu&nbsp;Server</sub></td>
+    <td align="center"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br>Windmill<br><sub>Microsoft&nbsp;Windows용&nbsp;앱&nbsp;실행</sub></td>
+    <td align="center"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br>Galápagos<br><sub>macOS와&nbsp;iOS용&nbsp;앱&nbsp;실행</sub></td>
   </tr>
   <tr>
-    <td align="center"><sub>호스트: Windows, macOS, Linux, Android</sub></td>
-    <td align="center"><sub>호스트: Windows, macOS, Linux</sub></td>
-    <td align="center"><sub>호스트: Windows, macOS, Linux</sub></td>
+    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android</sub></td>
+    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
+    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
   </tr>
 </table>
 

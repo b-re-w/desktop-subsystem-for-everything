@@ -27,16 +27,16 @@ DSX is in design. Nothing is released yet.
 
 ## Guests
 
-<table width="100%">
+<table>
   <tr>
-    <td align="center" width="33%"><img src=".github/assets/dsl-logo.svg" width="80" height="80" alt="DSL logo"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux distributions, Ubuntu Server by default</sub></td>
-    <td align="center" width="33%"><img src=".github/assets/dsw-logo.svg" width="80" height="80" alt="DSW logo"><br><b>DSW</b><br>Windmill<br><sub>runs apps built for Microsoft Windows</sub></td>
-    <td align="center" width="33%"><img src=".github/assets/dsg-logo.svg" width="80" height="80" alt="DSG logo"><br><b>DSG</b><br>Galápagos<br><sub>runs apps built for macOS and iOS</sub></td>
+    <td align="center"><img src=".github/assets/dsl-logo.svg" width="80" height="80" alt="DSL logo"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux&nbsp;distributions,&nbsp;Ubuntu&nbsp;Server&nbsp;by&nbsp;default</sub></td>
+    <td align="center"><img src=".github/assets/dsw-logo.svg" width="80" height="80" alt="DSW logo"><br><b>DSW</b><br>Windmill<br><sub>runs&nbsp;apps&nbsp;built&nbsp;for&nbsp;Microsoft&nbsp;Windows</sub></td>
+    <td align="center"><img src=".github/assets/dsg-logo.svg" width="80" height="80" alt="DSG logo"><br><b>DSG</b><br>Galápagos<br><sub>runs&nbsp;apps&nbsp;built&nbsp;for&nbsp;macOS&nbsp;and&nbsp;iOS</sub></td>
   </tr>
   <tr>
-    <td align="center"><sub>hosts: Windows, macOS, Linux, Android</sub></td>
-    <td align="center"><sub>hosts: Windows, macOS, Linux</sub></td>
-    <td align="center"><sub>hosts: Windows, macOS, Linux</sub></td>
+    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android</sub></td>
+    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
+    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
   </tr>
 </table>
 
