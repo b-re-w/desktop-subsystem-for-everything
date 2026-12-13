@@ -71,7 +71,7 @@ Android 앱은 형제 프로젝트인
 DSW는 자기가 돌릴 Windows 빌드를 정하고, 커널 패치를 그 빌드에 맞춥니다.
 
 <p align="center">
-  <img src="../../.github/assets/dsw-support.svg" alt="DSW는 25H2를 지원합니다" width="860">
+  <img src="../../.github/assets/dsw-support.svg" alt="DSW는 26H2를 지원합니다" width="860">
 </p>
 
 DSW는 Windows를 싣지 않습니다. 사용자가 DSW를 통해 Microsoft에서 받고, Windows 라이선스와
