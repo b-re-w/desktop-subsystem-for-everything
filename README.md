@@ -74,7 +74,7 @@ carry ` (Sandbox)` after their names.
 DSW chooses the Windows build it runs and fits its kernel patches to that build.
 
 <p align="center">
-  <img src=".github/assets/dsw-support.svg" alt="DSW supports version 25H2" width="860">
+  <img src=".github/assets/dsw-support.svg" alt="DSW supports version 26H2" width="860">
 </p>
 
 DSW does not ship Windows. You download it from Microsoft through DSW, and the Windows
