@@ -55,6 +55,21 @@ DSX의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 
 줄일 방법의 후보(모두 미확인): 커널 없이 처리할 수 있는 가벼운 호출(`clock_gettime` 같은 vDSO)은 격리 칸 안에서 끝내고, binder처럼 자주 도는 경로는 한 번의 exit에 여러 일을 묶는다.
 
+## 조사 과제
+
+### 서브시스템별 iOS 호스트 가능성
+
+DSA는 iOS 호스트를 정했다. WKWebView의 WebContent 프로세스는 JIT을 쓸 수 있고 앱 프로세스는 쓸 수 없으므로, 네이티브 iOS 앱 안에서 WebAssembly 호스트를 만든다. wasm은 게스트 프로세스마다의 격리 칸으로만 쓰고, 커널은 같은 WebContent 안에서 wasm으로 빌드해 복사 없이 돌린다. 그래픽은 네이티브(gfxstream과 MoltenVK)다. 사이드로딩 빌드와 원격 형태는 없다. 근거와 조사는 DSA 저장소 `develop`의 문서에 있다(DSA 문서는 `develop`에만 있다): [R146](https://github.com/thisisthepy/desktop-subsystem-for-android/blob/develop/docs/RESEARCH.md), [R147](https://github.com/thisisthepy/desktop-subsystem-for-android/blob/develop/docs/RESEARCH.md), [D40](https://github.com/thisisthepy/desktop-subsystem-for-android/blob/develop/docs/INTENT.md).
+
+DSX의 각 서브시스템이 같은 구조로 iOS에서 돌 수 있는지 알아낸다. 결과는 RESEARCH에 적고, 서브시스템마다 가능, 조건부, 불가능 가운데 하나로 정한다.
+
+| 대상 | 알아낼 것 |
+|---|---|
+| DSL | 진짜 Linux 커널을 소스에서 wasm으로 빌드할 수 있는가. 새 `arch/`를 DSA와 같은 것으로 쓸 수 있는가. 배포판 사용자 공간(systemd 최소 대상 포함)이 wasm 격리 칸에서 그대로 도는가 |
+| DSG | 진짜 XNU를 소스에서 wasm으로 빌드할 수 있는가. XNU가 가정하는 CPU 기능, Mach 메모리 관리, 커널 확장 경계가 wasm에서 성립하는가. DSX가 직접 만드는 프레임워크를 wasm 격리 칸이나 네이티브 쪽 어디에 둘 수 있는가 |
+| DSW | `ntoskrnl.exe`는 소스 없이 바이너리를 바이너리 수준에서 패치해 쓴다. 이 커널과 모든 Windows 바이너리를 wasm으로 바이너리 번역해야 하므로 불가능할 수 있다. 번역이 가능한지, 가능하다면 성능과 정확성이 어떤지, 불가능하다면 어떤 부분에서 막히는지 |
+| 모두의 한계 | 게스트가 실행 중에 만드는 코드(JIT, 동적 코드 생성)를 wasm에서 어떻게 받는가. wasm32의 4 GiB 메모리 한도와 WebContent의 jetsam(메모리 초과 종료) 아래에서 서브시스템별로 몇 개의 프로세스가 들어가는가. 앱이 화면 밖으로 나가면 멈추는 문제를 서브시스템별로 어떻게 다루는가 |
+
 ## 열린 질문
 
 | ID | 질문 |
