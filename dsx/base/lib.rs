@@ -15,6 +15,7 @@
 //! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`hour_format`]: whether the host's time format shows a 24-hour clock.
+//! - [`icon_files`]: Windows' and macOS' icon files, made from PNG images.
 //! - [`identity`]: the names a subsystem goes by, which the core shows for it.
 //! - [`inflate`]: a raw DEFLATE decoder.
 //! - [`input_trace`]: a trace of where a touch's time goes on its way to the screen.
@@ -48,6 +49,7 @@ pub mod crc32;
 pub mod dbus;
 pub mod hex;
 pub mod hour_format;
+pub mod icon_files;
 pub mod identity;
 pub mod inflate;
 pub mod input_trace;
