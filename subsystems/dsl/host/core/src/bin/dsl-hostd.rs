@@ -3,11 +3,16 @@
 //! `dsl` command, or the host's service manager) closes that input to stop DSL. Nothing here
 //! waits on a timer.
 //!
-//! `dsl-hostd [--state <folder>] [--report]`. `dsx-process-kernel`, DSL's kernel and the guest's
+//! An entry of the host's start menu starts it with `--stay` when it does not run yet: it then
+//! runs until `dsl stop` or the end of the user's session, says `ready` on its output once the
+//! guest was started, and keeps what the guest says in `dsl.log` of its state.
+//!
+//! `dsl-hostd [--state <folder>] [--report] [--stay]`. `dsx-process-kernel`, DSL's kernel and the guest's
 //! first files are beside this program. `--state` names another folder than the user's own for
 //! DSL's state, and with `--report` the guest says on its console what runs in each distribution
 //! once it is up: both are for tests.
 
+use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, ExitCode, Stdio};
@@ -26,7 +31,7 @@ use dsx_memory::host_facts::host::MacFacts as Facts;
 #[cfg(target_os = "linux")]
 use dsx_memory::host_facts::host::ProcFacts as Facts;
 
-const USAGE: &str = "usage: dsl-hostd [--state <folder>] [--report]";
+const USAGE: &str = "usage: dsl-hostd [--state <folder>] [--report] [--stay]";
 
 /// The guest's power button: the kernel process's input, whose end presses it.
 #[derive(Default)]
@@ -58,12 +63,13 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode, String> {
     let mut state: Option<PathBuf> = None;
-    let mut report = false;
+    let (mut report, mut stay) = (false, false);
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--state") => state = Some(arguments.next().ok_or(USAGE)?.into()),
             Some("--report") => report = true,
+            Some("--stay") => stay = true,
             _ => return Err(USAGE.to_owned()),
         }
     }
@@ -119,6 +125,13 @@ fn run() -> Result<ExitCode, String> {
 
     let mut command = Command::new(&plan.program);
     command.args(&plan.arguments).stdin(Stdio::piped());
+    if stay {
+        // Whoever started this program is gone long before the guest says its last.
+        let path = layout::log(&state);
+        let log = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let errors = log.try_clone().map_err(|e| e.to_string())?;
+        command.stdout(log).stderr(errors);
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("starting {}: {e}", plan.program.display()))?;
@@ -126,11 +139,15 @@ fn run() -> Result<ExitCode, String> {
     for part in &mut parts {
         part.started(&running);
     }
-    // The end of this program's input presses the guest's power button.
-    std::thread::spawn(move || {
-        let _ = std::io::stdin().read_to_end(&mut Vec::new());
-        button.press();
-    });
+    if stay {
+        println!("ready");
+    } else {
+        // The end of this program's input presses the guest's power button.
+        std::thread::spawn(move || {
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            button.press();
+        });
+    }
     let status = child
         .wait()
         .map_err(|e| format!("waiting for the kernel: {e}"))?;
