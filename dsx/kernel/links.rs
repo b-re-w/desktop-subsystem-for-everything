@@ -635,6 +635,7 @@ impl Link {
     }
 
     /// What [`Carrier::give`] could not take may be tried again.
+    #[cfg(not(windows))]
     fn may_give(self: &Arc<Self>) {
         let mut state = self.state();
         state.writing = false;
