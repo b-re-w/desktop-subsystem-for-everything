@@ -77,8 +77,8 @@ pub trait Part: Send {
 
 /// Every part, in the order they start.
 pub fn parts() -> Vec<Box<dyn Part>> {
-    // Each part adds itself here: vec![Box::new(<its type>::default())]
-    Vec::new()
+    // Each part adds itself here.
+    vec![Box::new(crate::integration::Integration::default())]
 }
 
 /// Prepares every part, and gathers what they give the kernel process.

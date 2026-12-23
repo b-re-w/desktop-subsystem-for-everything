@@ -11,6 +11,7 @@
 
 pub mod blank_disk;
 pub mod distros;
+pub mod integration;
 pub mod kernel;
 pub mod layout;
 pub mod parts;

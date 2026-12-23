@@ -15,17 +15,43 @@ path = "src/bin/dsl-hostd.rs"
 name = "dsl"
 path = "src/bin/dsl.rs"
 
+# What an entry of the host's start menu runs.
+[[bin]]
+name = "dsl-open"
+path = "src/bin/dsl-open.rs"
+
 [dependencies]
 # How much memory the computer has.
 dsx-memory = { path = "../../../../dsx/memory" }
+# The guest's apps in the host's start menu, their sound and the files of both sides.
+dsl-integration-protocol = { path = "../../protocol/integration" }
+dsx-base = { path = "../../../../dsx/base" }
+dsx-files = { path = "../../../../dsx/files" }
+dsx-hal = { path = "../../../../dsx/hal" }
+dsx-process = { path = "../../../../dsx/process" }
+dsx-protocol = { path = "../../../../dsx/protocol" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+prost = "0.14"
+# Draws the apps' icons that are SVG drawings, for hosts whose icons are pictures. Without the
+# fonts, which would read every font of the host: an icon has its letters as shapes.
+resvg = { version = "0.45", default-features = false, features = ["raster-images"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
 [target.'cfg(windows)'.dependencies]
+# The shortcuts of the start menu.
+dsx-window = { path = "../../../../dsx/window" }
 # Files that take room only for what is written to them.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
