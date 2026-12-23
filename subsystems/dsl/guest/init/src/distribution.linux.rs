@@ -14,9 +14,12 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
+
+use dsl_integration::shares::Shares;
 
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
@@ -44,10 +47,19 @@ pub struct Distribution<'a> {
     pub shown: bool,
 }
 
+/// A distribution that was started.
+pub struct Started {
+    /// Its systemd, which is the first process of a namespace of process numbers of its own.
+    pub systemd: libc::pid_t,
+    /// Where that says it is up.
+    pub notify: UnixDatagram,
+    /// What it sees of the host's.
+    pub shares: Shares,
+}
+
 impl Distribution<'_> {
-    /// Starts it. Gives the number of its systemd, which is the first process of a namespace
-    /// of process numbers of its own, and where that says it is up.
-    pub fn start(&self, signals: &sys::Signals) -> io::Result<(libc::pid_t, UnixDatagram)> {
+    /// Starts it.
+    pub fn start(&self, signals: &sys::Signals) -> io::Result<Started> {
         let place = Path::new(DISTRIBUTIONS).join(self.id);
         let root = self.make_root(&place)?;
         let run = root.join("run");
@@ -58,11 +70,22 @@ impl Distribution<'_> {
         fs::create_dir_all(&group)?;
         let flags =
             libc::CLONE_NEWNS | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC | libc::CLONE_NEWPID;
+        // The host's folders and drives that the user shares with it.
+        let line = fs::read_to_string("/proc/cmdline")?;
+        let shares = Shares::make(&root, self.id, &line);
+        // The child's end closes when it runs systemd.
+        let (entered, entering) = UnixStream::pair()?;
         let pid = sys::clone(flags)?;
         if pid != 0 {
-            return Ok((pid, notify));
+            shares.entering(OwnedFd::from(entered).into());
+            return Ok(Started {
+                systemd: pid,
+                notify,
+                shares,
+            });
         }
-        let error = match self.enter(&root, &group) {
+        drop(entered);
+        let error = match self.enter(&root, &group, &shares) {
             Ok(()) => {
                 signals.restore();
                 sys::exec(
@@ -78,6 +101,7 @@ impl Distribution<'_> {
             Err(error) => error,
         };
         eprintln!("dsl-init: {} cannot start: {error}", self.id);
+        drop(entering);
         std::process::exit(1);
     }
 
@@ -158,7 +182,7 @@ impl Distribution<'_> {
 
     /// In the new process: what only its own namespaces can have, then the distribution's root
     /// as its own.
-    fn enter(&self, root: &Path, group: &Path) -> io::Result<()> {
+    fn enter(&self, root: &Path, group: &Path, shares: &Shares) -> io::Result<()> {
         mount(
             "none",
             Path::new("/"),
@@ -189,9 +213,7 @@ impl Distribution<'_> {
                 sys::unmount(&Path::new(DISTRIBUTIONS).join(other).join(folder));
             }
         }
-        // The host's folders and drives that the user shares with it.
-        let line = fs::read_to_string("/proc/cmdline")?;
-        dsl_integration::shares::mount_all(root, self.id, &line);
+        shares.place();
         sys::enter(root)
     }
 

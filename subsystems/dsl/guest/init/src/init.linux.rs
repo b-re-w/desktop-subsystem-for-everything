@@ -5,6 +5,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
+use std::sync::Arc;
 
 use dsl_integration::watch;
 
@@ -102,6 +103,7 @@ fn run() -> io::Result<()> {
     // Blocked before the first child, so none of its ends is missed.
     let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
     let mut running: BTreeMap<libc::pid_t, Running> = BTreeMap::new();
+    let mut integrated = Vec::new();
     for id in &line.distributions {
         let started = Distribution {
             id,
@@ -111,13 +113,19 @@ fn run() -> io::Result<()> {
         }
         .start(&signals);
         match started {
-            Ok((pid, notify)) => {
-                let id = id.clone();
+            Ok(started) => {
+                // Tells the host its apps, and has the host's folders come and go.
+                integrated.push(watch::Distribution {
+                    id: id.clone(),
+                    root: Distribution::root(id),
+                    systemd: started.systemd,
+                    shares: Arc::new(started.shares),
+                });
                 running.insert(
-                    pid,
+                    started.systemd,
                     Running {
-                        id,
-                        notify,
+                        id: id.clone(),
+                        notify: started.notify,
                         up: false,
                     },
                 );
@@ -126,13 +134,8 @@ fn run() -> io::Result<()> {
         }
     }
 
-    // Tells the host their apps, on a thread of its own: no child is made after it starts.
-    let integrated = running.iter().map(|(pid, one)| watch::Distribution {
-        id: one.id.clone(),
-        root: Distribution::root(&one.id),
-        systemd: *pid,
-    });
-    if let Err(error) = watch::start(integrated.collect()) {
+    // On a thread of its own: no child is made after it starts.
+    if let Err(error) = watch::start(integrated) {
         eprintln!("dsl-init: the host is not told of any app: {error}");
     }
 
