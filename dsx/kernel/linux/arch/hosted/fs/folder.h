@@ -34,6 +34,9 @@ static inline struct folder_inode *folder_inode(struct inode *inode)
 	return container_of(inode, struct folder_inode, inode);
 }
 
+/* Whether the folder that has the file was taken away (folder.c). */
+bool folder_is_gone(struct inode *inode);
+
 /* Asks the host what an open file is now (folder.c). */
 int folder_refresh(struct file *file);
 

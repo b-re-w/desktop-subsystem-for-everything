@@ -242,6 +242,10 @@
  * both are there; a setuid bit is not kept. Once another file has its name, which the host put
  * there, that one has the mode and is the mount's owner's.
  *
+ * Then it checks that the host can take a folder back: 55. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -249,6 +253,8 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -8079,6 +8085,70 @@ render_done:
 	call_kernel unlinkat
 	cbnz	x0, check_failed
 
+	mov	w0, #55
+	addr	x1, check_now
+	str	w0, [x1]
+	/* 55. A folder that is taken away while a file of it is in use is not reached any more. */
+	mov	w19, #87
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x20, x0
+	mov	w19, #88
+	mov	x0, #0
+	ldr	x1, =PAGE
+	mov	x2, #1			/* PROT_READ */
+	mov	x3, #1			/* MAP_SHARED */
+	mov	x4, x20
+	mov	x5, #0
+	call_kernel mmap
+	tbnz	x0, #63, check_failed
+	mov	x21, x0
+	ldrb	w0, [x21]
+	mov	w19, #89
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	ldr	x1, =FS_IOC_SHUTDOWN
+	addr	x2, shutdown_how
+	call_kernel ioctl
+	cbnz	x0, check_failed
+	mov	w19, #90
+	mov	x0, x20
+	addr	x1, about_file
+	mov	x2, #1
+	call_kernel read
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #91
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #92
+	mov	x0, #1
+	mov	x1, x21			/* the page that was the file's */
+	mov	x2, #1
+	call_kernel write
+	cmn	x0, #EFAULT
+	b.ne	check_failed
+	mov	w19, #93
+	mov	x0, #AT_FDCWD
+	addr	x1, word_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8902,6 +8972,12 @@ recorded_path:
 	.asciz	"/recorded/kept.txt"
 replaced_path:
 	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:

@@ -235,6 +235,10 @@
  * both are there; a setuid bit is not kept. Once another file has its name, which the host put
  * there, that one has the mode and is the mount's owner's.
  *
+ * Then it checks that the host can take a folder back: 55. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -242,6 +246,8 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -4352,6 +4358,74 @@ render_done:
 	syscall
 	testq	%rax, %rax
 	jnz	check_failed
+
+	movl	$55, check_now(%rip)
+	/* 55. A folder that is taken away while a file of it is in use is not reached any more. */
+	movl	$87, %ebx
+	movl	$2, %eax		/* open */
+	leaq	taken_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$88, %ebx
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$1, %edx		/* PROT_READ */
+	movl	$1, %r10d		/* MAP_SHARED */
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	movb	(%r13), %al
+	movl	$89, %ebx
+	movl	$2, %eax		/* open */
+	leaq	recorded_dir(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$FS_IOC_SHUTDOWN, %esi
+	leaq	shutdown_how(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$90, %ebx
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	about_file(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$91, %ebx
+	movl	$2, %eax		/* open */
+	leaq	taken_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$92, %ebx
+	movl	$1, %eax		/* write, from the page that was the file's */
+	movl	$1, %edi
+	movq	%r13, %rsi
+	movl	$1, %edx
+	syscall
+	cmpq	$-EFAULT, %rax
+	jne	check_failed
+	movl	$93, %ebx
+	movl	$2, %eax		/* open */
+	leaq	word_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -8594,6 +8668,12 @@ recorded_path:
 	.asciz	"/recorded/kept.txt"
 replaced_path:
 	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:
