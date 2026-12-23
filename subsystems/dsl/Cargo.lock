@@ -293,6 +293,7 @@ dependencies = [
 name = "dsl-init"
 version = "0.1.0"
 dependencies = [
+ "dsl-integration",
  "libc",
 ]
 

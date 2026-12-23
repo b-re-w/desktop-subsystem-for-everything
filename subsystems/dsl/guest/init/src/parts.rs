@@ -5,12 +5,29 @@
 //! `/dsl/<part>/`, which every distribution sees at `/run/dsl/parts/<part>/`: a unit names them
 //! there. Nothing is written to a distribution's own disk.
 
-use crate::units::Addition;
+use crate::units::{Addition, Scope};
 
 /// What every part adds to every distribution, in the order the parts start.
 pub fn additions() -> Vec<Addition> {
-    #[allow(unused_mut)]
     let mut additions: Vec<Addition> = Vec::new();
     // Each part adds its own here: additions.extend(<part>::additions());
+    additions.extend(integration());
     additions
+}
+
+/// The host's start menu, sound and files.
+fn integration() -> impl Iterator<Item = Addition> {
+    let units = dsl_integration::units::system().into_iter();
+    let units = units.map(|(name, text, started)| Addition::Unit {
+        scope: Scope::System,
+        name: name.to_owned(),
+        text,
+        started,
+    });
+    let files = dsl_integration::units::files().into_iter();
+    units.chain(files.map(|(path, text)| Addition::File {
+        path,
+        bytes: text.into_bytes(),
+        mode: 0o644,
+    }))
 }
