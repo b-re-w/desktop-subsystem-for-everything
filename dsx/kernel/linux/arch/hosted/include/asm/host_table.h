@@ -746,6 +746,17 @@ struct hosted_host {
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * Memory of a guest's program that a program of the host elsewhere uses where it is. link_lend
+	 * has the program that serves connection `link` have the `count` pages at the physical addresses
+	 * in `pages`, which the guest's program has one after the other from `address` on, and which the
+	 * kernel keeps pinned. Only the program that was told the 2 words at `key` is reached with them.
+	 * 0, or a negative error number: -EOPNOTSUPP for a program or a host that borrows no memory. The
+	 * pages are the program's too from then on, until it lets go of them or ends: link_shares_gone
+	 * then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
+	 * as well, and the connection ends.
+	 */
+	long (*link_lend)(unsigned long link, unsigned long address, const unsigned long *pages, unsigned long count, const unsigned long *key, unsigned long cookie);
 };
 
 #endif

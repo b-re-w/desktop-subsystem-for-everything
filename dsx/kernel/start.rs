@@ -451,6 +451,21 @@ fn link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64 {
 }
 
 kernel_abi! {
+fn link_lend(link: u64, address: u64, pages: *const u64, count: u64, key: *const u64, cookie: u64) -> i64 {
+    // SAFETY: the kernel passes so many words of its own, which it keeps until this returns.
+    let pages = unsafe { std::slice::from_raw_parts(pages, count as usize) };
+    // SAFETY: as above, two words.
+    let key = unsafe { key.cast::<[u64; 2]>().read() };
+    match links().map(|links| links.lend(link, address, pages, key, cookie)) {
+        Some(Ok(())) => 0,
+        Some(Err(error)) => -i64::from(error),
+        // EOPNOTSUPP: there is nobody to lend to.
+        None => -95,
+    }
+}
+}
+
+kernel_abi! {
 fn link_shares_gone(cookies: *mut u64, capacity: u64) -> u64 {
     // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
     let cookies = unsafe { std::slice::from_raw_parts_mut(cookies, capacity as usize) };
@@ -487,6 +502,21 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
     }))
+}
+
+/// Says where pages the guest lends a program of the host elsewhere are, on a host whose programs
+/// can borrow them.
+#[cfg(windows)]
+fn locate(memory: &Arc<Pool>) -> Option<crate::links::Locate> {
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |address, pages| {
+        Ok(dsx_memory::Lent::new(&memory, address, pages)?.to_bytes())
+    }))
+}
+
+#[cfg(not(windows))]
+fn locate(_: &Arc<Pool>) -> Option<crate::links::Locate> {
+    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -2949,7 +2979,8 @@ fn run_from(
         let time = time.share();
         move || time.raise(0, IRQ_LINK)
     })
-    .with_served(&options.served, gather(&memory));
+    .with_served(&options.served, gather(&memory))
+    .with_loans(locate(&memory));
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::new({
         let time = time.share();
