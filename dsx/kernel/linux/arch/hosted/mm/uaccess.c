@@ -17,6 +17,7 @@
 #include <asm/cacheflush.h>
 #include <asm/futex.h>
 #include <asm/host.h>
+#include <asm/host_device.h>
 #include <asm/own.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
@@ -236,9 +237,20 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
-							       HOSTED_ACCESS_READ, false))
+			if (!hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+								HOSTED_ACCESS_READ, false))
+				continue;
+			/* No page of this kernel's: a device's memory, which the host reaches. */
+			if (what == CLEAR_USER)
+				now = hosted_device_bytes(address, page_address(ZERO_PAGE(0)),
+							  now, true);
+			else
+				now = hosted_device_bytes(address, kernel, count, write);
+			if (!now)
 				break;
+			address += now;
+			kernel += now;
+			count -= now;
 			continue;
 		}
 		if (page.elsewhere)

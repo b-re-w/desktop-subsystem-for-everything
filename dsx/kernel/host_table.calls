@@ -629,3 +629,18 @@ call code_free(at: u64, len: u64) -> u64
 /// then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
 /// as well, and the connection ends.
 call link_lend(link: u64, address: u64, pages: words, count: u64, key: words, cookie: u64) -> i64
+/// The nodes of the host's that are no render nodes and that guest processes may use, those of
+/// NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+/// major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+/// device_open takes for it, the driver's module as /proc/devices names it, its minor number
+/// there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+/// such driver, or a negative error number.
+call device_others(text: text_out, capacity: u64) -> i64
+/// What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+/// `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+/// text's length, or a negative error number: -ENOENT after the last file.
+call device_note(index: u64, text: text_out, capacity: u64) -> i64
+/// Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+/// in a range device_map mapped there, which the kernel has no page of. 1, or 0 when the host
+/// did not.
+call device_reach(space: u64, address: u64, bytes: bytes_out, length: u64, write: u64) -> u64

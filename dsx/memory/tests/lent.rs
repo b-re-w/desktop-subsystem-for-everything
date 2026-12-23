@@ -3,9 +3,7 @@
 
 use dsx_memory::{Borrowed, Lent, Pool, PAGE, VIEW};
 use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_DUP_HANDLE,
-};
+use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_DUP_HANDLE};
 
 fn this_process() -> OwnedHandle {
     // SAFETY: a handle of this process's own, which the value then closes.

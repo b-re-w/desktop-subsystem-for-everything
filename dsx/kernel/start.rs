@@ -714,6 +714,55 @@ fn device_open(minor: u64) -> i64 {
 }
 }
 
+/// Copies `text` to the kernel's room at `to`. Its length, or -EINVAL when it is longer than
+/// `capacity`.
+///
+/// # Safety
+///
+/// `to` is room of `capacity` bytes that nothing else uses meanwhile.
+unsafe fn told(text: &str, to: *mut u8, capacity: u64) -> i64 {
+    if text.len() as u64 > capacity {
+        return -i64::from(libc_errno::EINVAL);
+    }
+    // SAFETY: the caller's contract, and the length just checked.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len()) };
+    text.len() as i64
+}
+
+kernel_abi! {
+fn device_others(text: *mut u8, capacity: u64) -> i64 {
+    match (gpu(), spaces()) {
+        // SAFETY: the kernel passes room of its own.
+        (Some(gpu), Some(spaces)) if spaces.passes() => unsafe {
+            told(&gpu.others(), text, capacity)
+        },
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
+fn device_note(index: u64, text: *mut u8, capacity: u64) -> i64 {
+    match gpu().and_then(|gpu| gpu.note(index as usize)) {
+        // SAFETY: the kernel passes room of its own.
+        Some((name, says)) => unsafe { told(&format!("{name}\n{says}"), text, capacity) },
+        None => -i64::from(libc_errno::ENOENT),
+    }
+}
+}
+
+kernel_abi! {
+fn device_reach(space: u64, address: u64, bytes: *mut u8, length: u64, write: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    ready(bytes, length);
+    // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
+    // `write` says, which it does not otherwise use meanwhile.
+    u64::from(unsafe { spaces.device_bytes(space, address, bytes, length, write != 0) })
+}
+}
+
 kernel_abi! {
 fn device_close(object: u64) {
     if let Some(gpu) = gpu() {
@@ -858,9 +907,9 @@ fn device_fetch(thread: u64, fd: u64) -> i64 {
         Ok(file) => file,
         Err(error) => return errno_of(&error),
     };
-    // Only a fence leaves the process: a descriptor another thread put at that number since is
+    // Only a fence or a buffer leaves the process: a descriptor another thread put at that number since is
     // the guest's own, and stays.
-    match gpu.adopt_fence(file) {
+    match gpu.adopt_made(file) {
         Ok(object) => {
             spaces.drop_own(thread, fd);
             object as i64

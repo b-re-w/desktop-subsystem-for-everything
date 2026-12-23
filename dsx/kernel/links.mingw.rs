@@ -466,10 +466,9 @@ impl Lending {
             // The program has it, so the connection may outlive the loan or the other way round.
             self.link().take();
             // SAFETY: the byte lives as long as what is under way, which keeps this.
-            self.pipe
-                .start(self, Self::ended, |handle, under| unsafe {
-                    ReadFile(handle, self.end.get(), 1, std::ptr::null_mut(), under)
-                })
+            self.pipe.start(self, Self::ended, |handle, under| unsafe {
+                ReadFile(handle, self.end.get(), 1, std::ptr::null_mut(), under)
+            })
         } else {
             let length = u32::try_from(left.len()).unwrap_or(u32::MAX);
             // SAFETY: the bytes live as long as what is under way, which keeps this.

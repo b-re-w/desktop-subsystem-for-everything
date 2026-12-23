@@ -177,6 +177,16 @@ pub trait Process: Send + Sync + 'static {
     /// As [`Process::own_read`], writing `bytes` there.
     fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> std::io::Result<()>;
 
+    /// Reads the process's memory at `address`, where it has a device's, into `into`.
+    fn device_read(&self, _address: u64, _into: &mut [u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// As [`Process::device_read`], writing `bytes` there.
+    fn device_write(&self, _address: u64, _bytes: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Gives the process the file that the kernel's process has as `file`
     /// ([`Host::file_at`]), and returns what the process calls it in a change.
     fn give_file(&self, file: u32) -> std::io::Result<u32>;
@@ -2212,6 +2222,29 @@ impl<H: Host> Spaces for Guests<H> {
         };
         let known = locked(&known);
         (known.guest).map_file(&known.channel, address, length, file, offset, access)
+    }
+
+    unsafe fn device_bytes(
+        &self,
+        space: u64,
+        address: u64,
+        bytes: *mut u8,
+        len: u64,
+        write: bool,
+    ) -> bool {
+        let Some(guest) = self.process_of(space) else {
+            return false;
+        };
+        let len = len as usize;
+        if write {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+            guest.device_write(address, bytes).is_ok()
+        } else {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
+            guest.device_read(address, bytes).is_ok()
+        }
     }
 
     fn give_file(&self, thread: u64, file: &std::fs::File) -> i64 {

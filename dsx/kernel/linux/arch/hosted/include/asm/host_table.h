@@ -757,6 +757,27 @@ struct hosted_host {
 	 * as well, and the connection ends.
 	 */
 	long (*link_lend)(unsigned long link, unsigned long address, const unsigned long *pages, unsigned long count, const unsigned long *key, unsigned long cookie);
+	/*
+	 * The nodes of the host's that are no render nodes and that guest processes may use, those of
+	 * NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+	 * major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+	 * device_open takes for it, the driver's module as /proc/devices names it, its minor number
+	 * there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+	 * such driver, or a negative error number.
+	 */
+	long (*device_others)(char *text, unsigned long capacity);
+	/*
+	 * What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+	 * `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+	 * text's length, or a negative error number: -ENOENT after the last file.
+	 */
+	long (*device_note)(unsigned long index, char *text, unsigned long capacity);
+	/*
+	 * Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+	 * in a range device_map mapped there, which the kernel has no page of. 1, or 0 when the host
+	 * did not.
+	 */
+	unsigned long (*device_reach)(unsigned long space, unsigned long address, void *bytes, unsigned long length, unsigned long write);
 };
 
 #endif

@@ -333,7 +333,10 @@ const NOT_HERE: i32 = 95;
 /// dropped: the kernel may free it then.
 #[cfg_attr(
     not(windows),
-    expect(dead_code, reason = "no program outside this process borrows memory yet")
+    expect(
+        dead_code,
+        reason = "no program outside this process borrows memory yet"
+    )
 )]
 struct Loan {
     /// Which memory, as the program reads it.

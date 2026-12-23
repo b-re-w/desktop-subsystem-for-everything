@@ -310,6 +310,24 @@ pub trait Spaces: Sync {
         NOT_SUPPORTED
     }
 
+    /// Reads (`write` false) or writes `len` bytes at `bytes` from the address `address` of the
+    /// process of `space`, in a range where it has a device's memory ([`Spaces::map_file`]),
+    /// which the kernel has no page of. `false` when the host did not.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is valid for `len` bytes, for reading or for writing as `write` says.
+    unsafe fn device_bytes(
+        &self,
+        _space: u64,
+        _address: u64,
+        _bytes: *mut u8,
+        _len: u64,
+        _write: bool,
+    ) -> bool {
+        false
+    }
+
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it
     /// ([`Spaces::call_away`]): its number there, or the error's number negated. It is there

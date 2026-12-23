@@ -40,6 +40,10 @@
 //! `kernel_main.linux.rs`): what the log calls the guest, the guest's sound in the host's mixer,
 //! and where the host's services that follow each app's sound are.
 //!
+//! `--system-folder <name>=<path>` names a folder of the host's own system for the guest to mount,
+//! which the guest only reads, such as the one a driver's libraries are in; `--device <path>`
+//! names a node of the host's driver that the kernel serves a device of the guest's from.
+//!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program and of the image, read
 //! and write the folders given with `--folder`, and reach nothing else of the user's. It waits
@@ -80,6 +84,10 @@ struct Reads<'a> {
     first_files: Option<&'a std::path::Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a std::path::Path>,
+    /// Folders of the host's system for the guest to mount.
+    system: &'a [(String, std::path::PathBuf)],
+    /// Nodes of the host's drivers.
+    nodes: &'a [std::path::PathBuf],
 }
 
 #[cfg(any(
@@ -99,6 +107,8 @@ fn inside(
     let Reads {
         first_files,
         devices,
+        system,
+        nodes,
     } = reads;
     use dsx_kernel::links::Keeper;
     use dsx_process::contain::Container;
@@ -116,16 +126,33 @@ fn inside(
     .filter_map(std::path::Path::parent)
     .chain(devices)
     .collect();
+    // Where the container has files of its own, those of the system are shown in it. Elsewhere
+    // every program of the host reads them already, one in the container too.
+    let shown = |paths| {
+        if host::OWN_FILES {
+            paths
+        } else {
+            Default::default()
+        }
+    };
+    read.extend(shown(Vec::from_iter(
+        system.iter().map(|(_, path)| path.as_path()),
+    )));
+    let nodes = shown(Vec::from_iter(nodes.iter().map(|path| path.as_path())));
     // Each folder once: what is let in is taken back the same number of times.
     read.sort();
     read.dedup();
     let programs = read.into_iter();
-    let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    let shared_paths = (shared.iter().map(|(_, path)| path.as_path())).chain(nodes);
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let container = Container::open(name)?;
     let mut arguments = Vec::new();
     for (name, path) in shared {
         arguments.push("--folder".to_owned());
+        arguments.push(format!("{name}={}", path.display()));
+    }
+    for (name, path) in system {
+        arguments.push("--system-folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
     }
     for program in links {
@@ -188,6 +215,7 @@ fn main() -> ExitCode {
     let mut arguments = given.into_iter();
     let usage = format!(
         "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
+         [--system-folder <name>=<path>]... [--device <path>]... \
          [--link <name>=<place>]... [--service-link <name>=<place>]... \
          [--memory <MiB>] [--power-button] [--first-files <archive>] {} \
          [--disk-key <disk>]... <kernel image> [command line]",
@@ -195,6 +223,8 @@ fn main() -> ExitCode {
     );
     let mut container = None;
     let mut folders = Vec::new();
+    let mut system = Vec::new();
+    let mut nodes = Vec::new();
     let mut links = Vec::new();
     let mut memory: usize = 64;
     let mut power_button = false;
@@ -238,13 +268,21 @@ fn main() -> ExitCode {
                         },
                     })
                 }),
-            Some("--folder") => arguments
+            Some("--device") => arguments
+                .next()
+                .and_then(|node| std::path::absolute(node).ok())
+                .map(|node| nodes.push(node)),
+            Some(kind @ ("--folder" | "--system-folder")) => arguments
                 .next()
                 .as_deref()
                 .and_then(|folder| folder.to_str()?.split_once('='))
                 .and_then(|(name, path)| {
                     let path = std::path::absolute(path).ok()?;
-                    folders.push((name.to_owned(), path));
+                    let of_its_kind = match kind {
+                        "--folder" => &mut folders,
+                        _ => &mut system,
+                    };
+                    of_its_kind.push((name.to_owned(), path));
                     Some(())
                 }),
             _ => match next {
@@ -279,6 +317,8 @@ fn main() -> ExitCode {
             Reads {
                 first_files: first_files.as_deref().map(std::path::Path::new),
                 devices: host::read_by_devices(&names),
+                system: &system,
+                nodes: &nodes,
             },
             image.as_ref(),
             &rest,
@@ -323,6 +363,7 @@ fn main() -> ExitCode {
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
     }
+    folders.append(&mut system);
     let devices = devices::Devices::new();
     let options = Options {
         memory: memory << 20,

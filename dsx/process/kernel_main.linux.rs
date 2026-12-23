@@ -115,6 +115,10 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     given
 }
 
+/// Whether programs in the container see files of its own, so that each of the host's is shown
+/// there: a mount namespace.
+pub const OWN_FILES: bool = true;
+
 /// The folder the devices read in the container: the apps' icons. The services' sockets are
 /// the container's own to show ([`Container`]).
 pub fn read_by_devices(names: &Names) -> Option<&Path> {
