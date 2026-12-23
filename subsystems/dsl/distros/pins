@@ -1,0 +1,16 @@
+# The distributions DSL installs, each pinned to one image whose bytes are checked before use.
+# One line per image: <id> <processor> <kind> <sha256> <url>
+#
+# kind is `rootfs` for a tarball of the user space as its publisher builds it, and `iso` for an
+# installer image whose live system's squashfs holds the user space. Neither carries a kernel
+# DSL uses: the kernel is DSL's own. The images are never changed; what DSL adds to a running
+# distribution lives under /run, which the guest makes at each start.
+#
+# Ubuntu Server: Canonical's cloud image user space, from cloud-images.ubuntu.com, the release
+# folder named in the URL, checked against that folder's SHA256SUMS. Zorin OS Core: Zorin's ISO
+# from the mirror its download page links to, checked against the sums on Zorin's help page.
+ubuntu-24.04 x86_64 rootfs 3dc5a4acd5a90cbe98ce189c799ecde7e91bbf00ea4953192cc7f2ae9b4c9bf7 https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64-root.tar.xz
+ubuntu-24.04 arm64 rootfs 218c75aedaab045cbde23e5c34dd0ec69751e241bf49925df86283d05a456c60 https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-arm64-root.tar.xz
+ubuntu-26.04 x86_64 rootfs 38f3416bfa1a1d806598cf1185752eaaa8d862a0838cc2ef4eb59fb77272ed63 https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64-root.tar.xz
+ubuntu-26.04 arm64 rootfs ba571e764a704e8b51ae92fddb5e1d9646884f07a563abda78b90ec5f3e3d335 https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-arm64-root.tar.xz
+zorin-18-core x86_64 iso af074bb908490b31a9ccb0ae728b77a0928c8b53b35d0a527e772c94b01bbeac https://mirrors.edge.kernel.org/zorinos-isos/18/Zorin-OS-18.2-Core-64-bit.iso
