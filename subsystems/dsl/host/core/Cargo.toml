@@ -14,3 +14,15 @@ path = "src/bin/dsl-hostd.rs"
 [[bin]]
 name = "dsl"
 path = "src/bin/dsl.rs"
+
+[dependencies]
+# How much memory the computer has.
+dsx-memory = { path = "../../../../dsx/memory" }
+
+[target.'cfg(windows)'.dependencies]
+# Files that take room only for what is written to them.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
