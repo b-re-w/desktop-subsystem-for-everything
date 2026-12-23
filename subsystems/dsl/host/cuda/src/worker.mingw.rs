@@ -267,6 +267,7 @@ fn run() -> io::Result<()> {
         let mut head = [0; HEAD];
         // The end of the input: the service is gone, or done with this process.
         if input.read_exact(&mut head).is_err() {
+            this.over();
             return Ok(());
         }
         let [kind, first, second] = [0, 8, 16].map(|at| word_at(&head, at));
@@ -346,6 +347,13 @@ impl This {
         }
     }
 
+    /// The program is gone, or uses the GPU no more.
+    fn over(&self) {
+        if let Some(Loaded::Cuda(process)) = self.library.get() {
+            process.over();
+        }
+    }
+
     /// The program's own line: what the driver starts with, and then answers.
     fn begin(
         self: &Arc<Self>,
@@ -395,6 +403,7 @@ impl This {
                     }
                 }
                 // The program is gone, or uses the GPU no more.
+                this.over();
                 end(0);
             })?;
         let mut line = self.line.get().ok_or(io::ErrorKind::NotConnected)?;

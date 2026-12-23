@@ -48,6 +48,50 @@ pub struct Process {
     /// The program's functions that a graph calls, by number. They stay, as graphs do.
     nodes: Mutex<BTreeMap<u64, &'static Function>>,
     said: Mutex<BTreeSet<String>>,
+    proof: Mutex<Proof>,
+}
+
+/// What became of the driver's proof to a program's CUDA runtime that it is NVIDIA's.
+///
+/// The runtime looks at the proof in the program itself and tells nobody what it makes of it. A
+/// runtime that refuses it makes no context, so what comes after the proof tells the two apart.
+#[derive(Default)]
+struct Proof {
+    /// The program asked for it.
+    given: bool,
+    /// What came of it is said.
+    told: bool,
+}
+
+impl Proof {
+    /// After a call `name` whose first argument is `first`. A line for the log, if it tells
+    /// something.
+    fn after(&mut self, name: &str, first: u32, result: i32) -> Option<String> {
+        if name == "integrity" {
+            let line = format!(
+                "a program's CUDA runtime asked the driver to prove that it is NVIDIA's \
+                 (version {first}): the driver answered {result}"
+            );
+            return (!std::mem::replace(&mut self.given, true)).then_some(line);
+        }
+        let context = name == "context_create"
+            || name.starts_with("cuDevicePrimaryCtxRetain")
+            || name.starts_with("cuCtxCreate");
+        if !(context && result == 0 && self.given) || std::mem::replace(&mut self.told, true) {
+            return None;
+        }
+        Some("the program has a context after the proof: its CUDA runtime took it".into())
+    }
+
+    /// The program is gone, or uses the GPU no more.
+    fn end(&mut self) -> Option<String> {
+        if !self.given || std::mem::replace(&mut self.told, true) {
+            return None;
+        }
+        let line = "the program ended and made no context after the proof: its CUDA runtime \
+                    refused it, or the program only asked about the device";
+        Some(line.into())
+    }
 }
 
 struct Loan {
@@ -89,7 +133,16 @@ impl Process {
             resources: Mutex::new(BTreeSet::new()),
             nodes: Mutex::new(BTreeMap::new()),
             said: Mutex::new(BTreeSet::new()),
+            proof: Mutex::default(),
         })
+    }
+
+    /// The program is gone, or uses the GPU no more.
+    pub fn over(&self) {
+        let line = locked(&self.proof).end();
+        if let Some(line) = line {
+            self.program.say(&line);
+        }
     }
 
     fn say_once(&self, name: &str) {
@@ -136,6 +189,10 @@ impl Library for State {
         let device = half_at(from.rest(), 0) as i32;
         // SAFETY: the library's functions are what their names say, as who loaded it said.
         let result = unsafe { calls::run(self, call, from, to) }?;
+        let line = locked(&self.process.proof).after(name(call), device as u32, result);
+        if let Some(line) = line {
+            self.process.program.say(&line);
+        }
         if result == 0 && LAST.iter().any(|last| name(call).starts_with(last)) {
             self.context_may_be_gone(device);
         }
@@ -1674,6 +1731,27 @@ mod own {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether the runtime took the proof is seen in the log at the first run.
+    #[test]
+    fn lfr8_the_log_tells_a_runtime_that_took_the_drivers_proof_from_one_that_did_not() {
+        let mut took = Proof::default();
+        assert_eq!(took.after("cuDevicePrimaryCtxRetain", 0, 0), None);
+        let asked = took.after("integrity", 12080, 0).unwrap();
+        assert!(asked.contains("(version 12080): the driver answered 0"));
+        assert_eq!(took.after("integrity", 12080, 0), None, "said once");
+        assert_eq!(took.after("cuDevicePrimaryCtxRetain", 0, 2), None);
+        let context = took.after("cuDevicePrimaryCtxRetain", 0, 0).unwrap();
+        assert!(context.ends_with("its CUDA runtime took it"));
+        assert_eq!(took.end(), None);
+
+        let mut refused = Proof::default();
+        refused.after("integrity", 12080, 0);
+        assert_eq!(refused.after("cuDeviceGetCount", 0, 0), None);
+        assert!(refused.end().unwrap().contains("made no context"));
+        assert_eq!(refused.end(), None, "said once");
+        assert_eq!(Proof::default().end(), None);
+    }
 
     #[test]
     fn lfr8_an_image_that_says_it_is_longer_than_it_is_is_not_whole() {
