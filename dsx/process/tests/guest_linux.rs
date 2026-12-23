@@ -29,9 +29,11 @@ const STATUS: u8 = 7;
 /// Where the program is loaded in the guest.
 const BASE: u64 = 0x40_0000;
 
-/// A static x86_64 program that waits, starts a thread that ends at once, waits again, writes
-/// [`SAID`] to its output and ends with [`STATUS`]. The kernel asks the host process's first
-/// thread for the new one after that had nothing to do for a while.
+/// A static x86_64 program that waits, starts a thread that ends at once, waits again, makes a
+/// process that ends at once, waits for it, writes [`SAID`] to its output and ends with
+/// [`STATUS`]. The kernel asks the host process's first thread for the new one after that had
+/// nothing to do for a while. As the process is made, the kernel says anew what its maker has at
+/// every address.
 fn program() -> Vec<u8> {
     const HEADERS: u64 = 64 + 56;
     let mut code = Vec::new();
@@ -53,6 +55,12 @@ fn program() -> Vec<u8> {
     code.extend([0x85, 0xc0, 0x75, 9]);
     code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
     code.extend(wait);
+    // fork(). The new process, which finds 0: exit(0). Its maker goes on past it.
+    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0, 0x75, 9]);
+    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
+    // wait4(-1, 0, 0, 0)
+    code.extend([0xb8, 61, 0, 0, 0, 0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff]);
+    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);
