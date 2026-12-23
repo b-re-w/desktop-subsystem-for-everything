@@ -187,6 +187,12 @@ pub enum ToHost {
         task_id: i32,
         back: bool,
     },
+    /// The colour the app gives the task as its own, as 0xAARRGGBB (0 for none): the title
+    /// bar's key map accent.
+    AppColor {
+        task_id: i32,
+        color: u32,
+    },
     /// The window opened for task `task_id` shows task `shown_task_id` from now on, which
     /// took it over after a GPU reset. Messages still name the window by `task_id`; what the
     /// window sends the guest itself goes to `shown_task_id` (see [`super::window_tasks`]).
@@ -308,6 +314,7 @@ impl ToHost {
             | ToHost::Aspect { task_id, .. }
             | ToHost::CaptionMode { task_id, .. }
             | ToHost::CaptionBack { task_id, .. }
+            | ToHost::AppColor { task_id, .. }
             | ToHost::ShownTask { task_id, .. }
             | ToHost::Overlay { task_id, .. }
             | ToHost::Close { task_id } => *task_id,
@@ -406,6 +413,14 @@ pub enum FromHost {
     MenuChosen { task_id: i32, action: MenuAction },
     /// The user clicked `button` in the taskbar preview of the window.
     MediaButton { task_id: i32, button: MediaButton },
+    /// A frame of the window reached the screen, whose display last refreshed `since_vblank`
+    /// before the report was sent, every `period` (`None`: not known). Sent only when that
+    /// changed ([`super::host_vsync::PhaseWatch`]).
+    Presented {
+        task_id: i32,
+        since_vblank: Duration,
+        period: Option<Duration>,
+    },
     /// How the window took the keys of the command line's press `press_id` ([`ToHost::Keys`]),
     /// or that it has none for the task.
     KeysAnswered {
@@ -429,6 +444,7 @@ impl FromHost {
             | FromHost::Room { task_id, .. }
             | FromHost::Caption { task_id, .. }
             | FromHost::MenuChosen { task_id, .. }
+            | FromHost::Presented { task_id, .. }
             | FromHost::KeysAnswered { task_id, .. } => *task_id,
         }
     }
@@ -942,6 +958,10 @@ impl<A: HostedApp> WindowHosts<A> {
             WindowChange::CaptionBack { task_id, back } => self.forward(ToHost::CaptionBack {
                 task_id: *task_id,
                 back: *back,
+            }),
+            WindowChange::AppColor { task_id, color } => self.forward(ToHost::AppColor {
+                task_id: *task_id,
+                color: *color,
             }),
             WindowChange::ShownTask {
                 task_id,
@@ -1510,6 +1530,7 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
             touchable,
             owner_task_id,
         },
+        ToHost::AppColor { task_id, color } => WindowChange::AppColor { task_id, color },
         ToHost::Pad { .. }
         | ToHost::AppMenu { .. }
         | ToHost::AppIcon { .. }
@@ -1668,6 +1689,9 @@ pub fn to_wire(message: &ToHost) -> Body {
         }
         ToHost::CaptionBack { task_id, back } => {
             Body::SetCaptionBack(dsx_protocol::window_host::types::SetCaptionBack { task_id, back })
+        }
+        ToHost::AppColor { task_id, color } => {
+            Body::SetAppColor(dsx_protocol::window_host::types::SetAppColor { task_id, color })
         }
         ToHost::PointerCapture { task_id, captured } => {
             Body::SetPointerCapture(dsx_protocol::window_host::types::SetPointerCapture {
@@ -1873,6 +1897,10 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             back: set.back,
         },
+        Body::SetAppColor(set) => ToHost::AppColor {
+            task_id: set.task_id,
+            color: set.color,
+        },
         Body::SetPointerCapture(set) => ToHost::PointerCapture {
             task_id: set.task_id,
             captured: set.captured,
@@ -1995,6 +2023,15 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 button: button as i32,
             })
         }
+        FromHost::Presented {
+            task_id,
+            since_vblank,
+            period,
+        } => Body::WindowPresented(dsx_protocol::window_host::types::WindowPresented {
+            task_id,
+            since_vblank_ns: i64::try_from(since_vblank.as_nanos()).unwrap_or(i64::MAX),
+            period_ns: period.map_or(0, |p| i64::try_from(p.as_nanos()).unwrap_or(0)),
+        }),
         FromHost::KeysAnswered {
             task_id,
             press_id,
@@ -2110,6 +2147,12 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
                 },
             }
         }
+        Body::WindowPresented(ref presented) => FromHost::Presented {
+            task_id: presented.task_id,
+            since_vblank: Duration::from_nanos(presented.since_vblank_ns.max(0) as u64),
+            period: (presented.period_ns > 0)
+                .then(|| Duration::from_nanos(presented.period_ns as u64)),
+        },
         _ => return None,
     })
 }

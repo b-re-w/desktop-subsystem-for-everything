@@ -425,6 +425,10 @@ impl GpuResetWindows {
                 task_id: window(task_id),
                 back,
             },
+            WindowChange::AppColor { task_id, color } => WindowChange::AppColor {
+                task_id: window(task_id),
+                color,
+            },
             // Made here, by window ID already.
             shown @ WindowChange::ShownTask { .. } => shown,
             WindowChange::Overlay {
@@ -476,6 +480,15 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },
+        FromHost::Presented {
+            since_vblank,
+            period,
+            ..
+        } => FromHost::Presented {
+            task_id,
+            since_vblank,
+            period,
+        },
         FromHost::KeysAnswered {
             press_id, outcome, ..
         } => FromHost::KeysAnswered {
