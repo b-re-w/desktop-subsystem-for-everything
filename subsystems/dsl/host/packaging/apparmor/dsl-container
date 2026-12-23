@@ -1,0 +1,11 @@
+# DSL's kernel process starts itself, and with it every guest process, in a container whose first
+# part is a user namespace. Ubuntu lets a program make one only when its AppArmor profile allows
+# it, so this profile allows that and confines nothing else: the container's own namespaces,
+# Landlock rules and seccomp filter confine what runs in it.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile dsl-container /usr/lib/dsl/bin/dsx-process-kernel flags=(unconfined) {
+  userns,
+  include if exists <local/dsl-container>
+}
