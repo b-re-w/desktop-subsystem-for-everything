@@ -102,7 +102,9 @@ fn inside(
         devices,
     } = reads;
     use dsx_kernel::links::Keeper;
+    use dsx_kernel::start::EVERY_DRIVE;
     use dsx_process::contain::Container;
+    use std::path::PathBuf;
 
     let own = std::env::current_exe()?;
     let image = std::path::absolute(image)?;
@@ -121,7 +123,20 @@ fn inside(
     read.sort();
     read.dedup();
     let programs = read.into_iter();
-    let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    // Every drive is no folder to be let into: the host says which stand for them.
+    let (drives, kept): (Vec<_>, Vec<_>) = shared
+        .iter()
+        .map(|(_, path)| path.as_path())
+        .partition(|path| path.as_os_str() == EVERY_DRIVE);
+    let of_drives = if drives.is_empty() {
+        Vec::new()
+    } else {
+        dsx_kernel::start::drives_kept_in()
+    };
+    let shared_paths = kept
+        .iter()
+        .copied()
+        .chain(of_drives.iter().map(PathBuf::as_path));
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let container = Container::open(name)?;
     let mut arguments = Vec::new();
@@ -153,7 +168,9 @@ fn inside(
                 .try_for_each(|folder| container.admit_writing(folder))
         })
         .and_then(|()| {
-            host::while_inside(&container, || container.start(&own, &arguments)?.wait())
+            host::while_inside(&container, !drives.is_empty(), || {
+                container.start(&own, &arguments)?.wait()
+            })
         });
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
@@ -295,6 +312,12 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         };
+    }
+    if folders
+        .iter()
+        .any(|(_, path)| path.as_os_str() == EVERY_DRIVE)
+    {
+        host::reach_drives();
     }
     let command_line = arguments
         .next()

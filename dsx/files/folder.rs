@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +27,9 @@ mod host;
 #[cfg(target_os = "macos")]
 #[path = "folder.macos.rs"]
 mod host;
+
+#[cfg(windows)]
+pub use host::beside;
 
 /// Why a call failed: one of Linux's error numbers, which is what the guest is told.
 pub type Errno = u32;
@@ -99,10 +102,70 @@ enum Root {
     Drives,
 }
 
+/// The host's calls that find a file by its name: they take the rights of whoever makes them.
+trait Calls: Send + Sync {
+    fn open(&self, path: &Path, purpose: host::For) -> io::Result<File>;
+    fn make(&self, parent: &File, name: &str, folder: bool) -> io::Result<File>;
+    fn remove(&self, parent: &File, name: &str, folder: bool) -> io::Result<()>;
+    fn rename(
+        &self,
+        old: &File,
+        old_name: &str,
+        new: &File,
+        new_name: &str,
+        replace: bool,
+    ) -> io::Result<()>;
+    fn is_spelled(&self, path: &Path) -> io::Result<bool>;
+    fn space(&self, path: &Path) -> io::Result<(u64, u64)>;
+    fn drives(&self) -> Vec<(String, PathBuf)>;
+}
+
+/// This process makes the calls itself.
+struct Own;
+
+impl Calls for Own {
+    fn open(&self, path: &Path, purpose: host::For) -> io::Result<File> {
+        host::open(path, purpose)
+    }
+
+    fn make(&self, parent: &File, name: &str, folder: bool) -> io::Result<File> {
+        host::make(parent, name, folder)
+    }
+
+    fn remove(&self, parent: &File, name: &str, folder: bool) -> io::Result<()> {
+        host::remove(parent, name, folder)
+    }
+
+    fn rename(
+        &self,
+        old: &File,
+        old_name: &str,
+        new: &File,
+        new_name: &str,
+        replace: bool,
+    ) -> io::Result<()> {
+        host::rename(old, old_name, new, new_name, replace)
+    }
+
+    fn is_spelled(&self, path: &Path) -> io::Result<bool> {
+        host::is_spelled(path)
+    }
+
+    fn space(&self, path: &Path) -> io::Result<(u64, u64)> {
+        host::space(path)
+    }
+
+    fn drives(&self) -> Vec<(String, PathBuf)> {
+        host::drives()
+    }
+}
+
 /// A folder of the host that paths begin at and never leave.
 #[derive(Clone)]
 struct Place {
     path: PathBuf,
+    /// Who makes the calls for its files.
+    calls: Arc<dyn Calls>,
     /// Where the host says the folder is, as it says it of an open file.
     real: PathBuf,
     /// Tells the ids of one drive's files from another's: each drive counts its own.
@@ -110,9 +173,10 @@ struct Place {
 }
 
 impl Place {
-    fn new(path: PathBuf, drive: u64) -> io::Result<Place> {
-        let file = host::open(&path, host::For::Looking)?;
+    fn new(path: PathBuf, drive: u64, calls: Arc<dyn Calls>) -> io::Result<Place> {
+        let file = calls.open(&path, host::For::Looking)?;
         Ok(Place {
+            calls,
             real: host::real_path(&file)?,
             path,
             drive,
@@ -192,7 +256,7 @@ impl Folders {
                 let root = if path.as_os_str() == EVERY_DRIVE {
                     Root::Drives
                 } else {
-                    Root::Folder(Place::new(std::path::absolute(path)?, 0)?)
+                    Root::Folder(Place::new(std::path::absolute(path)?, 0, Arc::new(Own))?)
                 };
                 Ok(Shared {
                     name: name.clone(),
@@ -230,7 +294,7 @@ impl Folders {
         match self.below(folder, path)? {
             // A drive's name is found by one spelling alone.
             Some(below) if below.path != below.place.path => {
-                host::is_spelled(&below.path).map_err(number_of)
+                below.place.calls.is_spelled(&below.path).map_err(number_of)
             }
             _ => Ok(true),
         }
@@ -356,7 +420,11 @@ impl Folders {
     /// Makes an empty file or a folder (`kind`) at `path`, where nothing may be yet.
     pub fn make(&self, folder: usize, path: &[u8], kind: u32) -> Result<About, Errno> {
         let (parent, name) = self.parent(folder, path)?;
-        let file = host::make(&parent.file, name, kind == FOLDER).map_err(number_of)?;
+        let file = parent
+            .place
+            .calls
+            .make(&parent.file, name, kind == FOLDER)
+            .map_err(number_of)?;
         parent.place.about(&file).map_err(number_of)
     }
 
@@ -364,7 +432,11 @@ impl Folders {
     /// has the file open keeps it.
     pub fn remove(&self, folder: usize, path: &[u8], kind: u32) -> Result<(), Errno> {
         let (parent, name) = self.parent(folder, path)?;
-        host::remove(&parent.file, name, kind == FOLDER).map_err(number_of)
+        parent
+            .place
+            .calls
+            .remove(&parent.file, name, kind == FOLDER)
+            .map_err(number_of)
     }
 
     /// Gives what is at `from` the name `to`. What had that name before is gone then, unless
@@ -378,7 +450,10 @@ impl Folders {
     ) -> Result<(), Errno> {
         let (old, old_name) = self.parent(folder, from)?;
         let (new, new_name) = self.parent(folder, to)?;
-        host::rename(&old.file, old_name, &new.file, new_name, replace).map_err(number_of)
+        old.place
+            .calls
+            .rename(&old.file, old_name, &new.file, new_name, replace)
+            .map_err(number_of)
     }
 
     /// Keeps room on the disk for the `length` bytes from `at` on, and makes the file that long
@@ -518,7 +593,11 @@ impl Folders {
     /// user. The folder that has the drives is on none.
     pub fn space(&self, folder: usize, path: &[u8]) -> Result<(u64, u64), Errno> {
         match self.below(folder, path)? {
-            Some(below) => host::space(&below.place.path).map_err(number_of),
+            Some(below) => below
+                .place
+                .calls
+                .space(&below.place.path)
+                .map_err(number_of),
             None => Ok((0, 0)),
         }
     }
@@ -536,7 +615,8 @@ impl Folders {
                 };
                 let path = host::drive(drive).ok_or(errno::ENOENT)?;
                 // A drive with no disk in it is not there.
-                Place::new(path, drive_number(drive)).map_err(|_| errno::ENOENT)?
+                Place::new(path, drive_number(drive), host::drives_calls())
+                    .map_err(|_| errno::ENOENT)?
             }
         };
         let mut whole = place.path.clone();
@@ -584,7 +664,11 @@ struct Parent {
 }
 
 fn at(below: &Below, purpose: host::For) -> Result<(File, About), Errno> {
-    let file = host::open(&below.path, purpose).map_err(number_of)?;
+    let file = below
+        .place
+        .calls
+        .open(&below.path, purpose)
+        .map_err(number_of)?;
     let real = host::real_path(&file).map_err(number_of)?;
     if !host::is_below(&real, &below.place.real) {
         return Err(errno::EACCES);
@@ -623,13 +707,21 @@ pub fn every_drive() -> Vec<(String, PathBuf)> {
 
 /// The drives the host has now, by name. One with no disk in it is left out.
 fn drives() -> Vec<(String, Place)> {
-    host::drives()
+    let calls = host::drives_calls();
+    calls
+        .drives()
         .into_iter()
         .filter_map(|(name, path)| {
-            let place = Place::new(path, drive_number(&name)).ok()?;
+            let place = Place::new(path, drive_number(&name), Arc::clone(&calls)).ok()?;
             Some((name, place))
         })
         .collect()
+}
+
+/// The folders a container has to be let into for the drives, those the host has now. None when
+/// the calls are made outside it.
+pub fn drives_kept_in() -> Vec<PathBuf> {
+    host::drives_kept_in()
 }
 
 fn number_of(why: io::Error) -> Errno {

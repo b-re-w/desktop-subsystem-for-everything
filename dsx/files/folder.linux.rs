@@ -244,6 +244,24 @@ pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
         .collect()
 }
 
+/// Where a desktop's service for disks makes a folder for each user, with their drives in it.
+const MEDIA: [&str; 2] = ["/run/media", "/media"];
+
+/// The folders of all users, since the user's own is made with their first drive. The host keeps
+/// each user out of the others'.
+pub(super) fn drives_kept_in() -> Vec<PathBuf> {
+    MEDIA
+        .iter()
+        .map(PathBuf::from)
+        .filter(|media| media.is_dir())
+        .collect()
+}
+
+/// This process itself calls the host for the drives' files.
+pub(super) fn drives_calls() -> std::sync::Arc<dyn super::Calls> {
+    std::sync::Arc::new(super::Own)
+}
+
 /// The drives of the host, each by its volume's name.
 pub(super) fn drives() -> Vec<(String, PathBuf)> {
     // Where udisks mounts what a desktop's user plugs in: a folder of the user's own.
@@ -252,7 +270,7 @@ pub(super) fn drives() -> Vec<(String, PathBuf)> {
     let Ok(user) = user else {
         return Vec::new();
     };
-    ["/run/media", "/media"]
+    MEDIA
         .iter()
         .filter_map(|media| std::fs::read_dir(Path::new(media).join(&user.name)).ok())
         .flatten()

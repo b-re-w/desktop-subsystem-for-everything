@@ -79,10 +79,14 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 /// Runs `run`: nothing outside the container answers for it.
 pub fn while_inside(
     _container: &Container,
+    _drives: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
 }
+
+/// The container is let into the drives itself.
+pub fn reach_drives() {}
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is heard on a queue of its
 /// own (`EVFILT_SIGNAL`), which the loop that carries the guest's connections waits on with the

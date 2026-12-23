@@ -46,6 +46,12 @@ use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
 pub(super) use crate::safe_paths::is_below;
 
+/// The drives for a process in a container, from the one beside it.
+#[path = "folder_drives.mingw.rs"]
+pub mod beside;
+
+pub(super) use beside::calls as drives_calls;
+
 /// What a file is opened for.
 #[derive(Clone, Copy)]
 pub(super) enum For {
@@ -601,6 +607,11 @@ pub(super) fn drives() -> Vec<(String, PathBuf)> {
         .filter(|(bit, _)| letters >> bit & 1 != 0)
         .filter_map(|(_, letter)| Some((letter.to_string(), drive(&letter.to_string())?)))
         .collect()
+}
+
+/// None: a container cannot be let into a drive, and [`beside`] opens its files.
+pub(super) fn drives_kept_in() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// Where the drive called `name` is, if the host has one.

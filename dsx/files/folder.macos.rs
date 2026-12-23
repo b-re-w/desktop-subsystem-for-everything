@@ -397,6 +397,16 @@ pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
     }
 }
 
+/// Everything: the startup disk is one of the drives, and the others are mounted below it.
+pub(super) fn drives_kept_in() -> Vec<PathBuf> {
+    vec!["/".into()]
+}
+
+/// This process itself calls the host for the drives' files.
+pub(super) fn drives_calls() -> std::sync::Arc<dyn super::Calls> {
+    std::sync::Arc::new(super::Own)
+}
+
 /// The drives of the host, each by its volume's name.
 pub(super) fn drives() -> Vec<(String, PathBuf)> {
     // The startup disk is a link to `/` there.

@@ -31,7 +31,7 @@ use crate::spaces::{
     Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
-pub use dsx_files::folder::EVERY_DRIVE;
+pub use dsx_files::folder::{drives_kept_in, EVERY_DRIVE};
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
