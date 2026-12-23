@@ -4,7 +4,7 @@
 //!
 //! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsx-process-kernel`,
 //!   `dsx-process-host`, `dsl-kernel` and `dsl-first-files.cpio`;
-//! - `DSL_TEST_SYSTEM`: the distribution's user space (`system.erofs`);
+//! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
 //! - `DSL_TEST_DISTRIBUTION`: its id.
 
 use std::io::{BufRead, BufReader};
@@ -66,20 +66,19 @@ fn processes(said: &[String], id: &str) -> Vec<(u32, String)> {
 }
 
 #[test]
-#[ignore = "needs DSL's kernel and a distribution's user space"]
+#[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs() {
     let programs = given("DSL_TEST_PROGRAMS");
-    let system = given("DSL_TEST_SYSTEM");
+    let image = given("DSL_TEST_IMAGE");
     let id = std::env::var("DSL_TEST_DISTRIBUTION").expect("DSL_TEST_DISTRIBUTION is not set");
     let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dsl-boot");
     let _ = std::fs::remove_dir_all(&state);
-    let folder = state.join("distros").join(&id).join("system");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::copy(&system, folder.join("system.erofs")).unwrap();
     let installed = program(&programs, "dsl")
         .arg("--state")
         .arg(&state)
-        .args(["install", &id])
+        .args(["install", "--image"])
+        .arg(&image)
+        .arg(&id)
         .status()
         .unwrap();
     assert!(installed.success());

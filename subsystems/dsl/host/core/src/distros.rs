@@ -5,12 +5,11 @@
 //! distribution is kept apart from the others by namespaces of its own. Any of them, the default
 //! too, can be removed.
 //!
-//! Which image each distribution comes from, and its SHA-256, is `distros/pins`, which
-//! `distros/fetch.sh` also reads: one list for the script and for this code.
+//! Which image each distribution comes from, and its SHA-256, is `distros/pins`.
 
 use std::fmt;
 
-/// The pinned images, one per line: `<id> <processor> <kind> <sha256> <url>`.
+/// The pinned images, one per line: `<id> <processor> <kind> <sha256> <download> <disk> <url>`.
 pub const PINS: &str = include_str!("../../../distros/pins");
 
 /// A distribution DSL offers.
@@ -83,6 +82,10 @@ pub struct Pin {
     pub kind: String,
     pub sha256: String,
     pub url: String,
+    /// How many bytes the image is.
+    pub download: u64,
+    /// The most bytes the disk made of it takes.
+    pub disk: u64,
 }
 
 /// The pinned images.
@@ -97,6 +100,8 @@ pub fn pins() -> Vec<Pin> {
                 processor: words.next()?.to_owned(),
                 kind: words.next()?.to_owned(),
                 sha256: words.next()?.to_owned(),
+                download: words.next()?.parse().ok()?,
+                disk: words.next()?.parse().ok()?,
                 url: words.next()?.to_owned(),
             })
         })
@@ -108,6 +113,13 @@ pub fn pin(id: &str, processor: Processor) -> Option<Pin> {
     pins()
         .into_iter()
         .find(|pin| pin.id == id && pin.processor == processor.name())
+}
+
+/// The image of a distribution that DSL offers for a processor.
+pub fn offered_pin(id: &str, processor: Processor) -> Result<Pin, Refused> {
+    pin(id, processor)
+        .filter(|_| OFFERED.iter().any(|offered| offered.id == id))
+        .ok_or_else(|| Refused::Unknown(id.to_owned()))
 }
 
 /// What DSL offers on a processor: a distribution with no image for it is not offered there.
@@ -182,13 +194,15 @@ impl Installed {
     }
 
     pub fn add(&mut self, id: &str, processor: Processor) -> Result<(), Refused> {
-        if pin(id, processor).is_none() || !OFFERED.iter().any(|offered| offered.id == id) {
-            return Err(Refused::Unknown(id.to_owned()));
+        self.add_pinned(&offered_pin(id, processor)?)
+    }
+
+    /// Adds the distribution of an image.
+    pub fn add_pinned(&mut self, pin: &Pin) -> Result<(), Refused> {
+        if self.contains(&pin.id) {
+            return Err(Refused::AlreadyInstalled(pin.id.clone()));
         }
-        if self.contains(id) {
-            return Err(Refused::AlreadyInstalled(id.to_owned()));
-        }
-        self.ids.push(id.to_owned());
+        self.ids.push(pin.id.clone());
         Ok(())
     }
 

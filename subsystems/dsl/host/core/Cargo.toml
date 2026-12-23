@@ -18,6 +18,19 @@ path = "src/bin/dsl.rs"
 [dependencies]
 # How much memory the computer has.
 dsx-memory = { path = "../../../../dsx/memory" }
+# How much room a disk of the host has.
+dsx-files = { path = "../../../../dsx/files" }
+# The proxy the host's settings name, for downloads.
+dsx-proxy = { path = "../../../../dsx/hal/proxy" }
+# The publishers' images: their sums, and the ways they are compressed. Pure Rust, so the host
+# needs no program for them.
+sha2 = "0.11"
+lzma-rust2 = "0.27"
+ruzstd = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+# A file that one process at a time holds.
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Files that take room only for what is written to them.

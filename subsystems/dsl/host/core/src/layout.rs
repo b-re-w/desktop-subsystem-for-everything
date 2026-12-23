@@ -4,6 +4,9 @@
 //!
 //! ```text
 //! installed                          the installed distributions, one id per line
+//! running                            held by the user's service while it runs
+//! changing                           held by a command that installs or removes
+//! installing/<id>/                   a distribution that is being installed
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/data/data.img         all that the user and the distribution changed
 //! ```
@@ -19,8 +22,25 @@ use std::path::{Path, PathBuf};
 
 use crate::kernel::{DATA_FILE, SYSTEM_FILE};
 
+/// The folders of a distribution's two disks in its own.
+pub const SYSTEM: &str = "system";
+pub const DATA: &str = "data";
+
 pub fn installed(state: &Path) -> PathBuf {
     state.join("installed")
+}
+
+pub fn running(state: &Path) -> PathBuf {
+    state.join("running")
+}
+
+pub fn changing(state: &Path) -> PathBuf {
+    state.join("changing")
+}
+
+/// Where a distribution is made before it is installed.
+pub fn installing(state: &Path, id: &str) -> PathBuf {
+    state.join("installing").join(id)
 }
 
 /// The folder of all that is a distribution's.
@@ -30,7 +50,7 @@ pub fn distribution(state: &Path, id: &str) -> PathBuf {
 
 /// The folder the kernel reads a distribution's user space from.
 pub fn system(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join("system")
+    distribution(state, id).join(SYSTEM)
 }
 
 pub fn system_disk(state: &Path, id: &str) -> PathBuf {
@@ -39,7 +59,7 @@ pub fn system_disk(state: &Path, id: &str) -> PathBuf {
 
 /// The folder the kernel writes the user's disk in.
 pub fn data(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join("data")
+    distribution(state, id).join(DATA)
 }
 
 pub fn data_disk(state: &Path, id: &str) -> PathBuf {

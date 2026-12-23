@@ -12,10 +12,10 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
-use dsl_host_core::distros::Installed;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
+use dsl_host_core::lock::Lock;
 use dsl_host_core::parts::{self, Running};
-use dsl_host_core::{layout, places};
+use dsl_host_core::{install, layout, places};
 use dsx_memory::host_facts::HostFacts;
 
 #[cfg(windows)]
@@ -63,8 +63,12 @@ fn run() -> Result<ExitCode, String> {
         .ok_or("the computer does not say how much memory it has")?
         >> 10;
 
-    let installed =
-        Installed::parse(&std::fs::read_to_string(layout::installed(&state)).unwrap_or_default());
+    // Each user has one kernel process, whoever starts it.
+    std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let _running = Lock::take(&layout::running(&state))
+        .map_err(|e| format!("{}: {e}", layout::running(&state).display()))?
+        .ok_or("DSL already runs for this user")?;
+    let installed = install::read_installed(&state);
     let distributions: Vec<Distribution> = installed
         .ids()
         .iter()

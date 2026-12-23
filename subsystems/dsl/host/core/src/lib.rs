@@ -2,8 +2,12 @@
 //!
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
+//! - [`fetch`]: downloads a publisher's image.
+//! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
+//! - [`install`]: installs and removes distributions, whole or not at all.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
+//! - [`lock`]: a file that one process at a time holds.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
@@ -11,8 +15,12 @@
 
 pub mod blank_disk;
 pub mod distros;
+pub mod fetch;
+pub mod image;
+pub mod install;
 pub mod kernel;
 pub mod layout;
+pub mod lock;
 pub mod parts;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]
