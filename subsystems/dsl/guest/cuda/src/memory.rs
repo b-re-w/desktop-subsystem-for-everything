@@ -71,6 +71,14 @@ pub fn there(at: u64, len: u64) -> Option<u64> {
         .then(|| range.there + (at - range.from))
 }
 
+/// The program's address of memory the host has at `there`.
+pub fn here(there: u64) -> Option<u64> {
+    let ranges = ranges();
+    let has = |range: &&Range| range.there <= there && there < range.there + range.pages;
+    let range = ranges.values().find(has)?;
+    Some(range.from + (there - range.there))
+}
+
 fn managed(at: u64) -> bool {
     range(at).is_some_and(|(_, range)| range.kind == Kind::Managed)
 }
@@ -96,7 +104,7 @@ pub fn lend(from: u64, pages: u64, flags: u32, read_only: bool) -> Result<(u64, 
     }
 }
 
-fn allocate(len: usize, kind: Kind) -> Result<u64, i32> {
+pub fn allocate(len: usize, kind: Kind) -> Result<u64, i32> {
     if len == 0 {
         return Err(error::INVALID_VALUE);
     }
@@ -327,7 +335,12 @@ unsafe fn pointer_attribute(to: *mut u8, which: u32, of: u64) -> i32 {
         // SAFETY: a word of that size, and then the caller's contract. What is the host's own
         // memory to the driver is not this program's.
         return unsafe {
-            done!(attribute(OF_POINTER, of, pointer::MEMORY_TYPE, (&raw mut kind).cast()));
+            done!(attribute(
+                OF_POINTER,
+                of,
+                pointer::MEMORY_TYPE,
+                (&raw mut kind).cast()
+            ));
             if kind == HOST {
                 return error::INVALID_VALUE;
             }
@@ -695,13 +708,24 @@ pub mod exports {
     }
 
     pub unsafe fn cuDeviceGetGraphMemAttribute(device: i32, attr: u32, value: u64) -> i32 {
-        attribute(OF_GRAPH_MEMORY, device as u32 as u64, attr, value as *mut u8)
+        attribute(
+            OF_GRAPH_MEMORY,
+            device as u32 as u64,
+            attr,
+            value as *mut u8,
+        )
     }
 
     pub unsafe fn cuDeviceSetGraphMemAttribute(device: i32, attr: u32, value: u64) -> i32 {
         if value == 0 {
             return error::INVALID_VALUE;
         }
-        wire::set_attribute(OF_GRAPH_MEMORY, device as u32 as u64, attr, value as *const u8, 8)
+        wire::set_attribute(
+            OF_GRAPH_MEMORY,
+            device as u32 as u64,
+            attr,
+            value as *const u8,
+            8,
+        )
     }
 }

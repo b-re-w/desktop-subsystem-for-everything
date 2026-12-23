@@ -10,6 +10,7 @@
 //! argument list are here:
 //!
 //! - [`memory`]: memory both sides have, and whose an address is;
+//! - [`context`]: the thread's context, and what the program keeps with one;
 //! - [`copy`]: copies that have memory of the program on one side;
 //! - [`image`]: modules, libraries and the linker;
 //! - [`launch`]: kernels and their arguments;
@@ -18,6 +19,7 @@
 //! - [`tables`]: `cuGetProcAddress` and `cuGetExportTable`.
 
 mod callback;
+mod context;
 mod copy;
 mod graph;
 mod image;
@@ -60,6 +62,7 @@ use calls::wire;
 #[allow(non_snake_case)]
 mod own {
     pub use crate::callback::exports::*;
+    pub use crate::context::exports::*;
     pub use crate::copy::exports::*;
     pub use crate::graph::exports::*;
     pub use crate::image::exports::*;

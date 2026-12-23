@@ -196,9 +196,13 @@ impl Host for Device {
                 gone();
             }
         }
-        static GONE: [std::sync::OnceLock<extern "C" fn()>; 2] = [const { std::sync::OnceLock::new() }; 2];
+        static GONE: [std::sync::OnceLock<extern "C" fn()>; 2] =
+            [const { std::sync::OnceLock::new() }; 2];
         static ONCE: std::sync::Once = std::sync::Once::new();
-        if let Some(room) = GONE.iter().find(|room| room.get().is_none_or(|had| std::ptr::fn_addr_eq(*had, gone))) {
+        if let Some(room) = GONE.iter().find(|room| {
+            room.get()
+                .is_none_or(|had| std::ptr::fn_addr_eq(*had, gone))
+        }) {
             let _ = room.set(gone);
         }
         ONCE.call_once(|| {

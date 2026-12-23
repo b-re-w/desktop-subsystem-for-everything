@@ -109,9 +109,7 @@ struct Line {
 impl Drop for Line {
     fn drop(&mut self) {
         // What was written still has to run; then the host has no use for the ring.
-        let _ = self
-            .producer
-            .reach(&self.connection, self.producer.place());
+        let _ = self.producer.reach(&self.connection, self.producer.place());
         // SAFETY: this line's own memory, which only it uses. The host, which may have it a
         // little longer, has pages that stay until it lets go.
         unsafe { self.process.host.unmap(self.memory, REGION) };
@@ -374,7 +372,9 @@ impl Line {
     ) -> io::Result<i32> {
         let (bell, tickets) = (&self.connection, &self.process.tickets);
         let mut arguments = &self.writer.bytes[..];
-        while let Some((part, rest)) = arguments.split_at_checked(LONGEST).filter(|(_, rest)| !rest.is_empty())
+        while let Some((part, rest)) = arguments
+            .split_at_checked(LONGEST)
+            .filter(|(_, rest)| !rest.is_empty())
         {
             self.producer.push(bell, tickets, PART, false, part)?;
             arguments = rest;

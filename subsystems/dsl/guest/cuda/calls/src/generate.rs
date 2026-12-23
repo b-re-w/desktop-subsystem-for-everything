@@ -238,7 +238,7 @@ impl Table {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            for byte in line.bytes().chain([b'\n']) {
+            for byte in line.bytes().chain(*b"\n") {
                 this.hash = (this.hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
             }
             this.line(line)
@@ -457,8 +457,9 @@ impl Table {
     }
 
     /// The guest's side: the exported functions, `wire` with a function for each number, and
-    /// `EXPORTS`, their names and addresses. The code around it has `crate::LINES` (the lines to the host),
-    /// `crate::Export`, `Bytes`, `told` and `own`.
+    /// `EXPORTS`, their names, addresses and numbers, which is 0 for one the host has no part in.
+    /// The code around it has `crate::LINES` (the lines to the host), `crate::Export`,
+    /// `Bytes`, `told` and `own`.
     pub fn guest(&self) -> String {
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
@@ -487,13 +488,19 @@ impl Table {
                  crate::LINES.unsupported(\"{name}\") }}"
             );
         }
-        out.push_str("pub static EXPORTS: &[(&str, crate::Export)] = &[\n");
-        for function in self.functions.iter().filter(|f| f.whose != Whose::Host) {
-            let name = &function.name;
-            let _ = writeln!(out, "(\"{name}\", crate::Export({name} as *const ())),");
-        }
-        for name in &self.absent {
-            let _ = writeln!(out, "(\"{name}\", crate::Export({name} as *const ())),");
+        out.push_str("pub static EXPORTS: &[(&str, crate::Export, u32)] = &[\n");
+        let numbers: BTreeMap<_, _> = self
+            .numbered()
+            .map(|(number, function)| (function.name.as_str(), number))
+            .collect();
+        let functions = self.functions.iter().filter(|f| f.whose != Whose::Host);
+        let absent = self.absent.iter().map(String::as_str);
+        for name in functions.map(|f| f.name.as_str()).chain(absent) {
+            let number = numbers.get(name).unwrap_or(&0);
+            let _ = writeln!(
+                out,
+                "(\"{name}\", crate::Export({name} as *const ()), {number}),"
+            );
         }
         out.push_str("];\npub mod wire {\nuse super::*;\n");
         for (number, function) in self.numbered() {
