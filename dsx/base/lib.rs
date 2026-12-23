@@ -31,6 +31,7 @@
 //! - [`png`]: PNG images in and out.
 //! - [`resize_trace`]: a trace of where the time goes between a window taking a new size and
 //!   showing a frame of it.
+//! - [`sandbox`]: when a guest is a sandbox, and how its apps are named then.
 //! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
 //! - [`ui_language`]: the fourteen languages a subsystem's own user interface is shown in, and
 //!   how the system's display language picks one.
@@ -68,6 +69,7 @@ pub mod percent;
 pub mod permissions;
 pub mod png;
 pub mod resize_trace;
+pub mod sandbox;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;
