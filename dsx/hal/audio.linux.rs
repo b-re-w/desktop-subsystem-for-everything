@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
+use self::pipewire_stream::NotBegun;
 use crate::app_audio::AppVolumes;
 use crate::audio::{
     AudioDevice, CaptureSink, DeviceFormat, OutputWatch, Playback, Recording, Renderer, SampleType,
@@ -293,6 +294,12 @@ impl PulseAudio {
         !self.only_pulse.load(Ordering::Relaxed)
     }
 
+    /// Whether the server that PulseAudio's API reaches has an output device. It may be PipeWire
+    /// itself, which then says the same as before.
+    fn pulse_plays(&self) -> Result<(), String> {
+        pulse_layout::default_speakers(self.names.subsystem).map(|_| ())
+    }
+
     fn not_direct(&self, why: &str) {
         eprintln!("sound: PulseAudio's API is used, since PipeWire's does not serve: {why}");
         self.only_pulse.store(true, Ordering::Relaxed);
@@ -374,19 +381,31 @@ impl AudioDevice for PulseAudio {
             channels: layout.channels() as u16,
             sample: SampleType::I16,
         };
-        if self.direct() {
+        let direct = |later| {
             let source = source.clone();
-            let played = pipewire_stream::play(
+            pipewire_stream::play(
                 name,
                 layout,
                 move || Renderer::with_speakers(format, layout, source.clone()),
                 Arc::clone(&self.volumes),
                 self.icon_theme.clone(),
                 self.names,
-            );
-            match played {
+                later,
+            )
+        };
+        if self.direct() {
+            match direct(false) {
                 Ok(playback) => return Ok(Box::new(playback)),
-                Err(why) => self.not_direct(&why),
+                Err(NotBegun::NoDevice { .. }) => match self.pulse_plays() {
+                    Ok(()) => self.not_direct("it has no output device"),
+                    // No server has one: PipeWire joins the stream with the one that comes.
+                    Err(why) => {
+                        eprintln!("sound: {name} plays once there is an output device: {why}");
+                        let playback = direct(true).map_err(|why| why.to_string())?;
+                        return Ok(Box::new(playback));
+                    }
+                },
+                Err(NotBegun::Failed(why)) => self.not_direct(&why),
             }
         }
         let renderer = Renderer::with_speakers(format, layout, source)?;
@@ -423,6 +442,13 @@ impl AudioDevice for PulseAudio {
             match pipewire_stream::record(name, sink, &self.names) {
                 Ok(recording) => return Ok(Box::new(recording)),
                 Err((why, Some(back))) => {
+                    // Where PipeWire has the user's sound, or no server has any, nobody else has
+                    // a microphone, and the app is told so now.
+                    if let NotBegun::NoDevice { plays } = why {
+                        if plays || self.pulse_plays().is_err() {
+                            return Err("there is no microphone".into());
+                        }
+                    }
                     eprintln!("sound: PipeWire gives no microphone: {why}");
                     sink = back;
                 }

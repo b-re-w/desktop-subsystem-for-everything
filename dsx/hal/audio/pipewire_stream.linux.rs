@@ -12,6 +12,12 @@
 //! something else happens: what the output plays changes, the server goes away or the stream
 //! stops. Nothing wakes it on a timer.
 //!
+//! Whether PipeWire has the user's sound it says itself: its registry lists every node it has, and
+//! the answer to a `sync` sent after that says the list is whole. One that carries only the
+//! screen has no output device in it, nor has a computer without one. A device that comes later
+//! is told of in the same way: the session manager joins the stream with it, or, where it refused
+//! the stream for want of one, the stream is opened again then.
+//!
 //! The library (`libpipewire-0.3.so.0`) is loaded when the first stream opens. A computer
 //! without it, or whose PipeWire takes no stream, is one [`super::pulse_stream`] serves.
 
@@ -21,18 +27,12 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 use crate::app_audio::{same_volume, AppStream, AppVolumes};
 use crate::audio::{CaptureSink, Playback, Recording, Renderer, SpeakerLayout};
 
 use super::pulse_stream::properties;
 use super::{open_library, symbol, MixerNames, CHANNELS, CHUNK_FRAMES, FRAME_BYTES, RATE};
-
-/// How long an open waits for the stream to be joined with a device. It takes milliseconds where
-/// PipeWire has the user's sound. It never happens where PipeWire carries only the screen and
-/// PulseAudio has the sound, or where there is no such device, and PipeWire says neither.
-const JOIN_WAIT: Duration = Duration::from_secs(3);
 
 /// `PW_ID_ANY`: the session manager picks the device.
 const ANY: u32 = u32::MAX;
@@ -130,6 +130,96 @@ struct Events {
     drained: Option<extern "C" fn(*mut c_void)>,
 }
 
+/// `struct spa_interface`, which every object of the server's begins with: the functions it is
+/// called by, and what they are given.
+#[repr(C)]
+struct Interface {
+    kind: *const c_char,
+    version: u32,
+    methods: *const c_void,
+    data: *mut c_void,
+}
+
+/// `struct spa_hook`: a listener's place in the library's list, which writes it.
+#[repr(C)]
+struct Hook([*mut c_void; 6]);
+
+/// `struct pw_core_methods`, up to `get_registry`.
+#[repr(C)]
+struct CoreMethods {
+    version: u32,
+    add_listener:
+        unsafe extern "C" fn(*mut c_void, *mut Hook, *const CoreEvents, *mut c_void) -> c_int,
+    hello: *const c_void,
+    sync: unsafe extern "C" fn(*mut c_void, u32, c_int) -> c_int,
+    pong: *const c_void,
+    error: *const c_void,
+    get_registry: unsafe extern "C" fn(*mut c_void, u32, usize) -> *mut Interface,
+}
+
+/// `struct pw_core_events`, of its version 0.
+#[repr(C)]
+struct CoreEvents {
+    version: u32,
+    info: Option<extern "C" fn(*mut c_void, *const c_void)>,
+    done: Option<extern "C" fn(*mut c_void, u32, c_int)>,
+    ping: Option<extern "C" fn(*mut c_void, u32, c_int)>,
+    error: Option<extern "C" fn(*mut c_void, u32, c_int, c_int, *const c_char)>,
+    remove_id: Option<extern "C" fn(*mut c_void, u32)>,
+    bound_id: Option<extern "C" fn(*mut c_void, u32, u32)>,
+    add_mem: Option<extern "C" fn(*mut c_void, u32, u32, c_int, u32)>,
+    remove_mem: Option<extern "C" fn(*mut c_void, u32)>,
+}
+
+static CORE_EVENTS: CoreEvents = CoreEvents {
+    version: 0,
+    info: None,
+    done: Some(core_done),
+    ping: None,
+    error: None,
+    remove_id: None,
+    bound_id: None,
+    add_mem: None,
+    remove_mem: None,
+};
+
+/// `struct pw_registry_methods`, up to `add_listener`.
+#[repr(C)]
+struct RegistryMethods {
+    version: u32,
+    add_listener:
+        unsafe extern "C" fn(*mut c_void, *mut Hook, *const RegistryEvents, *mut c_void) -> c_int,
+}
+
+/// `struct pw_registry_events`.
+#[repr(C)]
+struct RegistryEvents {
+    version: u32,
+    global: Option<extern "C" fn(*mut c_void, u32, u32, *const c_char, u32, *const Dict)>,
+    global_remove: Option<extern "C" fn(*mut c_void, u32)>,
+}
+
+static REGISTRY_EVENTS: RegistryEvents = RegistryEvents {
+    version: 0,
+    global: Some(listed),
+    global_remove: None,
+};
+
+/// `struct spa_dict`: keys, each with its value.
+#[repr(C)]
+struct Dict {
+    flags: u32,
+    count: u32,
+    items: *const [*const c_char; 2],
+}
+
+/// What the class of a node begins with that plays, or that records.
+const PLAYS: &str = "Audio/Sink";
+const RECORDS: &str = "Audio/Source";
+/// `PW_VERSION_REGISTRY`, and `PW_ID_CORE`.
+const REGISTRY_VERSION: u32 = 3;
+const CORE: u32 = 0;
+
 static EVENTS: Events = Events {
     version: 0,
     destroy: None,
@@ -168,6 +258,7 @@ struct Api {
     stream_queue: unsafe extern "C" fn(*mut c_void, *mut Buffer) -> c_int,
     stream_control: unsafe extern "C" fn(*mut c_void, u32, u32, *mut f32, ...) -> c_int,
     stream_time: unsafe extern "C" fn(*mut c_void, *mut Time, usize) -> c_int,
+    stream_core: unsafe extern "C" fn(*mut c_void) -> *mut Interface,
 }
 
 /// The library, loaded and begun once.
@@ -201,6 +292,7 @@ fn api() -> Result<&'static Api, String> {
                 stream_queue: symbol(library, c"pw_stream_queue_buffer").ok_or_else(missing)?,
                 stream_control: symbol(library, c"pw_stream_set_control").ok_or_else(missing)?,
                 stream_time: symbol(library, c"pw_stream_get_time_n").ok_or_else(missing)?,
+                stream_core: symbol(library, c"pw_stream_get_core").ok_or_else(missing)?,
             };
             init(std::ptr::null_mut(), std::ptr::null_mut());
             Ok(api)
@@ -286,7 +378,13 @@ enum Event {
     Ready,
     /// The stream is joined with a device, and sound goes.
     Streaming,
-    /// The server refused the stream, or went away.
+    /// The server said every node it has.
+    Listed(Devices),
+    /// The server has a new device the stream can be joined with.
+    Arrived,
+    /// The session manager has no device for the stream, which the server still has.
+    Refused(String),
+    /// The server went away.
     Ended(String),
     /// What the output plays, or its volume, changed.
     Changed,
@@ -312,6 +410,25 @@ struct Mixed {
     awaited: Option<(f32, bool)>,
 }
 
+/// The devices for sound that the server has.
+#[derive(Clone, Copy, Default)]
+struct Devices {
+    /// There is one the stream can be joined with.
+    fits: bool,
+    /// There is one that plays: this server has the user's sound.
+    plays: bool,
+}
+
+/// The server's list of its nodes, while it is read.
+#[derive(Default)]
+struct Listing {
+    /// The number the server answers with once the list is whole.
+    asked: c_int,
+    /// It is whole: what comes now is new.
+    whole: bool,
+    found: Devices,
+}
+
 /// What the stream's callbacks share with its thread.
 struct Shared {
     api: &'static Api,
@@ -321,6 +438,9 @@ struct Shared {
     delay: Arc<AtomicU32>,
     events: Mutex<Sender<Event>>,
     mixed: Mutex<Mixed>,
+    listing: Mutex<Listing>,
+    /// What the class of a device begins with that the stream can be joined with.
+    device_class: &'static str,
     /// Hears the user's changes in the mixer: the volume, and whether it is muted.
     heard: Option<Box<dyn Fn(f32, bool) + Send + Sync>>,
 }
@@ -417,11 +537,85 @@ extern "C" fn state_changed(data: *mut c_void, _was: c_int, now: c_int, error: *
                 .into_owned()
         };
         match now {
-            ERROR | UNCONNECTED => shared.say(Event::Ended(why())),
+            ERROR => shared.say(Event::Refused(why())),
+            UNCONNECTED => shared.say(Event::Ended(why())),
             PAUSED => shared.say(Event::Ready),
             STREAMING => shared.say(Event::Streaming),
             _ => {}
         }
+    });
+}
+
+/// The server has one more object.
+extern "C" fn listed(
+    data: *mut c_void,
+    _id: u32,
+    _permissions: u32,
+    kind: *const c_char,
+    _version: u32,
+    described: *const Dict,
+) {
+    shared(data, |shared| {
+        // SAFETY: text and a list of texts that end with a zero, valid during the callback.
+        let class = unsafe {
+            if kind.is_null() || CStr::from_ptr(kind) != c"PipeWire:Interface:Node" {
+                return;
+            }
+            described
+                .as_ref()
+                .and_then(|described| value(described, c"media.class"))
+        };
+        if let Some(class) = class {
+            let fits = is_device(&class, shared.device_class);
+            let new = {
+                let mut listing = lock(&shared.listing);
+                listing.found.fits |= fits;
+                listing.found.plays |= is_device(&class, PLAYS);
+                listing.whole && fits
+            };
+            if new {
+                shared.say(Event::Arrived);
+            }
+        }
+    });
+}
+
+/// Whether a node of this class is one that sound goes to, or comes from, as `wanted` says.
+fn is_device(class: &str, wanted: &str) -> bool {
+    class.starts_with(wanted) || class == "Audio/Duplex"
+}
+
+/// What `dict` says of `key`.
+///
+/// # Safety
+///
+/// The dictionary's items are as many as it says, and texts that end with a zero.
+unsafe fn value(dict: &Dict, key: &CStr) -> Option<String> {
+    if dict.items.is_null() {
+        return None;
+    }
+    // SAFETY: as the caller says.
+    unsafe {
+        std::slice::from_raw_parts(dict.items, dict.count as usize)
+            .iter()
+            .find(|[name, value]| {
+                !name.is_null() && !value.is_null() && CStr::from_ptr(*name) == key
+            })
+            .map(|[_, value]| CStr::from_ptr(*value).to_string_lossy().into_owned())
+    }
+}
+
+extern "C" fn core_done(data: *mut c_void, id: u32, number: c_int) {
+    shared(data, |shared| {
+        let found = {
+            let mut listing = lock(&shared.listing);
+            if id != CORE || listing.whole || listing.asked != number {
+                return;
+            }
+            listing.whole = true;
+            listing.found
+        };
+        shared.say(Event::Listed(found));
     });
 }
 
@@ -492,6 +686,9 @@ struct Stream {
     main: *mut c_void,
     channels: usize,
     shared: Box<Shared>,
+    /// The places of this stream's listeners in the library's lists, which hold them until the
+    /// stream is destroyed.
+    _hooks: Box<[Hook; 2]>,
 }
 
 // SAFETY: the loop's functions may be called from any thread, and the stream's are called under
@@ -512,12 +709,18 @@ impl Stream {
         if main.is_null() {
             return Err("PipeWire made no loop for the stream".into());
         }
+        let mut hooks = Box::new([const { Hook([std::ptr::null_mut(); 6]) }; 2]);
+        let [core_hook, registry_hook] = [0, 1].map(|at| std::ptr::from_mut(&mut hooks[at]));
         let stream = Stream {
             api,
             main,
             channels: speakers.channels(),
             shared: Box::new(shared),
+            _hooks: hooks,
         };
+        let data = std::ptr::from_ref::<Shared>(&stream.shared)
+            .cast_mut()
+            .cast();
         let name = CString::new(name.replace('\0', " ")).unwrap_or_default();
         let format = format(speakers);
         let mut formats = [format.as_ptr().cast::<c_void>()];
@@ -536,9 +739,7 @@ impl Stream {
                 name.as_ptr(),
                 properties,
                 &EVENTS,
-                std::ptr::from_ref::<Shared>(&stream.shared)
-                    .cast_mut()
-                    .cast(),
+                data,
             );
             if made.is_null() {
                 return Err("PipeWire does not run".into());
@@ -551,6 +752,7 @@ impl Stream {
                 let why = std::io::Error::from_raw_os_error(-connected);
                 return Err(format!("PipeWire refused the stream: {why}"));
             }
+            list(connection(api, made)?, [core_hook, registry_hook], data)?;
             let started = (api.loop_start)(main);
             if started < 0 {
                 let why = std::io::Error::from_raw_os_error(-started);
@@ -587,6 +789,48 @@ impl Stream {
             (self.api.stream_control)(stream, MUTE, 1, muted.as_mut_ptr(), 0u32);
             (self.api.loop_unlock)(self.main);
         }
+    }
+}
+
+/// The stream's own connection to the server.
+///
+/// # Safety
+///
+/// `stream` is connected, and its loop does not run or is locked.
+unsafe fn connection<'a>(api: &Api, stream: *mut c_void) -> Result<&'a Interface, String> {
+    // SAFETY: as the caller says; the connection lives as long as the stream.
+    unsafe { (api.stream_core)(stream).as_ref() }
+        .ok_or_else(|| "PipeWire gave no connection of the stream's".into())
+}
+
+/// Asks the server for every object it has, and to say when that was all. `hooks` hold the
+/// listeners, which are given `data`.
+///
+/// # Safety
+///
+/// `core` is the connection of a stream whose loop does not run or is locked. `hooks` and `data`,
+/// the stream's [`Shared`], stay where they are until the stream is destroyed.
+unsafe fn list(core: &Interface, hooks: [*mut Hook; 2], data: *mut c_void) -> Result<(), String> {
+    // SAFETY: an object of the server's begins with the functions it is called by, of a version
+    // that only ever got more of them at the end; the listeners' events live as long as the
+    // program, and the rest is as the caller says.
+    unsafe {
+        let methods = &*core.methods.cast::<CoreMethods>();
+        (methods.add_listener)(core.data, hooks[0], &CORE_EVENTS, data);
+        let registry = (methods.get_registry)(core.data, REGISTRY_VERSION, 0);
+        let Some(list) = registry.as_ref() else {
+            return Err("PipeWire does not say what devices it has".into());
+        };
+        let listed = &*list.methods.cast::<RegistryMethods>();
+        (listed.add_listener)(list.data, hooks[1], &REGISTRY_EVENTS, data);
+        // The server answers in order: this answer comes after the last object.
+        let asked = (methods.sync)(core.data, CORE, 0);
+        if asked < 0 {
+            let why = std::io::Error::from_raw_os_error(-asked);
+            return Err(format!("PipeWire does not say what devices it has: {why}"));
+        }
+        lock(&(*data.cast::<Shared>()).listing).asked = asked;
+        Ok(())
     }
 }
 
@@ -630,18 +874,71 @@ fn described(
     all
 }
 
-/// Waits until the stream is joined with a device, or with `known`, where PipeWire is known to
-/// have the user's sound, until the server has it: a device may come later then.
-fn begun(events: &Receiver<Event>, known: bool) -> Result<(), String> {
-    let until = Instant::now() + JOIN_WAIT;
+/// Why a stream does not begin.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NotBegun {
+    /// PipeWire has no such device now. Whether it is given one later or another server has the
+    /// user's sound is clear only when it has one that plays, which `plays` says.
+    NoDevice {
+        plays: bool,
+    },
+    Failed(String),
+}
+
+impl std::fmt::Display for NotBegun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotBegun::NoDevice { .. } => "PipeWire has no device for it",
+            NotBegun::Failed(why) => why,
+        })
+    }
+}
+
+impl From<String> for NotBegun {
+    fn from(why: String) -> NotBegun {
+        NotBegun::Failed(why)
+    }
+}
+
+/// How a stream began.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Begun {
+    /// The session manager refused it for want of a device.
+    refused: bool,
+    /// A device came while it was waited for.
+    arrived: bool,
+}
+
+/// Waits until the server has the stream and a device to join it with. With `later` it need not
+/// have one yet.
+fn begun(events: &Receiver<Event>, later: bool) -> Result<Begun, NotBegun> {
+    let mut begun = Begun::default();
+    let mut ready = false;
+    let mut refused = String::new();
+    let mut found = None;
     loop {
-        match events.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(Event::Streaming) => return Ok(()),
-            Ok(Event::Ready) if known => return Ok(()),
-            Ok(Event::Ready | Event::Changed) => {}
-            Ok(Event::Ended(why)) => return Err(why),
-            Ok(Event::Stop) => return Err("the stream stopped".into()),
-            Err(_) => return Err("PipeWire has no device for it".into()),
+        match events.recv() {
+            Ok(Event::Streaming) => return Ok(Begun::default()),
+            Ok(Event::Ready) => ready = true,
+            Ok(Event::Listed(devices)) => found = Some(devices),
+            Ok(Event::Arrived) => begun.arrived = true,
+            Ok(Event::Refused(why)) => (begun.refused, refused) = (true, why),
+            Ok(Event::Changed) => {}
+            Ok(Event::Ended(why)) => return Err(NotBegun::Failed(why)),
+            Ok(Event::Stop) | Err(_) => return Err("the stream stopped".to_owned().into()),
+        }
+        // What a stream is refused for is clear once the list is whole.
+        let Some(Devices { fits, plays }) = found else {
+            continue;
+        };
+        if !fits && !later {
+            return Err(NotBegun::NoDevice { plays });
+        }
+        if begun.refused && !later {
+            return Err(NotBegun::Failed(refused));
+        }
+        if ready || begun.refused {
+            return Ok(begun);
         }
     }
 }
@@ -676,7 +973,8 @@ impl Drop for Running {
 
 /// Plays what `renderer` gives, whose channels are `speakers`, as the app the output `name`
 /// plays, from `volumes`, listed in the mixer as `names` says. `renderer` makes another one each
-/// time the stream has to be opened again.
+/// time the stream has to be opened again. With `later` it plays once PipeWire has a device, when
+/// it has none yet.
 pub(super) fn play(
     name: &str,
     speakers: SpeakerLayout,
@@ -684,7 +982,8 @@ pub(super) fn play(
     volumes: Arc<AppVolumes>,
     icon_theme: Option<PathBuf>,
     names: MixerNames,
-) -> Result<Running, String> {
+    later: bool,
+) -> Result<Running, NotBegun> {
     let api = api()?;
     let delay = Arc::new(AtomicU32::new(0));
     let (events, happened) = mpsc::channel();
@@ -709,6 +1008,8 @@ pub(super) fn play(
                     awaited: Some((app.volume, app.muted)),
                     ..Mixed::default()
                 }),
+                listing: Mutex::default(),
+                device_class: PLAYS,
                 heard: Some(Box::new(heard)),
             };
             let described = described(app, icon_theme.as_deref(), &names, "Playback");
@@ -717,7 +1018,10 @@ pub(super) fn play(
     };
     let (mut app, mut revision) = volumes.app_of(name);
     let mut stream = open(&app)?;
-    begun(&happened, false)?;
+    let Begun {
+        mut refused,
+        mut arrived,
+    } = begun(&happened, later)?;
     stream.set_volume(&app);
     eprintln!(
         "sound: stream {name} plays as {}",
@@ -729,8 +1033,11 @@ pub(super) fn play(
             let _ = lock(&events).send(Event::Changed);
         })
     };
-    // What changed before anybody listened.
+    // What happened before anybody listened.
     let _ = events.send(Event::Changed);
+    if arrived {
+        let _ = events.send(Event::Arrived);
+    }
     let again = events.clone();
     let thread = {
         let name = name.to_owned();
@@ -742,8 +1049,15 @@ pub(super) fn play(
                     let Ok(event) = happened.recv() else {
                         return;
                     };
+                    let mut ended = false;
                     match event {
-                        Event::Ready | Event::Streaming => continue,
+                        Event::Ready | Event::Listed(_) => continue,
+                        Event::Streaming => (refused, arrived) = (false, false),
+                        Event::Refused(why) => {
+                            eprintln!("sound: stream {name} waits for a device: {why}");
+                            refused = true;
+                        }
+                        Event::Arrived => arrived = true,
                         Event::Stop => return,
                         Event::Changed => {
                             let (now, now_revision) = volumes.app_of(&name);
@@ -757,8 +1071,17 @@ pub(super) fn play(
                                 stream.set_volume(&app);
                                 continue;
                             }
+                            ended = true;
                         }
-                        Event::Ended(why) => eprintln!("sound: stream {name} ended: {why}"),
+                        Event::Ended(why) => {
+                            eprintln!("sound: stream {name} ended: {why}");
+                            ended = true;
+                        }
+                    }
+                    // A stream that was refused is not joined with the device that came since;
+                    // any other one is.
+                    if !ended && !(refused && arrived) {
+                        continue;
                     }
                     // Another app, or a server that began again: its socket is there meanwhile,
                     // kept by the user's service manager, and answers once the server does.
@@ -769,10 +1092,11 @@ pub(super) fn play(
                             return;
                         }
                     }
-                    stream = match open(&app).and_then(|stream| {
-                        begun(&happened, true)?;
+                    let opened = open(&app).map_err(NotBegun::from).and_then(|stream| {
+                        Begun { refused, arrived } = begun(&happened, true)?;
                         Ok(stream)
-                    }) {
+                    });
+                    stream = match opened {
                         Ok(stream) => stream,
                         Err(why) => {
                             eprintln!("sound: stream {name} cannot play again: {why}");
@@ -780,8 +1104,11 @@ pub(super) fn play(
                         }
                     };
                     stream.set_volume(&app);
-                    // What changed while the stream was opened.
+                    // What happened while the stream was opened.
                     let _ = again.send(Event::Changed);
+                    if arrived {
+                        let _ = again.send(Event::Arrived);
+                    }
                     eprintln!(
                         "sound: stream {name} now plays {}",
                         app.name_shown(names.shared_label)
@@ -803,10 +1130,10 @@ pub(super) fn record(
     name: &str,
     sink: CaptureSink,
     names: &MixerNames,
-) -> Result<Running, (String, Option<CaptureSink>)> {
+) -> Result<Running, (NotBegun, Option<CaptureSink>)> {
     let api = match api() {
         Ok(api) => api,
-        Err(why) => return Err((why, Some(sink))),
+        Err(why) => return Err((why.into(), Some(sink))),
     };
     let delay = Arc::new(AtomicU32::new(0));
     let (events, happened) = mpsc::channel();
@@ -819,12 +1146,18 @@ pub(super) fn record(
         delay: Arc::clone(&delay),
         events: Mutex::new(events.clone()),
         mixed: Mutex::default(),
+        listing: Mutex::default(),
+        device_class: RECORDS,
         heard: None,
     };
     let described = described(&AppStream::unknown(name), None, names, "Capture");
     let speakers = SpeakerLayout::positional(u16::from(CHANNELS));
     let opened = Stream::open(INPUT, name, &described, speakers, shared)
-        .and_then(|stream| begun(&happened, false).map(|()| stream));
+        .map_err(NotBegun::from)
+        .and_then(|stream| {
+            begun(&happened, false)?;
+            Ok(stream)
+        });
     let stream = match opened {
         Ok(stream) => stream,
         Err(why) => {
@@ -844,7 +1177,7 @@ pub(super) fn record(
                 for event in happened {
                     match event {
                         Event::Stop => return,
-                        Event::Ended(why) => {
+                        Event::Ended(why) | Event::Refused(why) => {
                             eprintln!("sound: recording ended: {why}");
                             return;
                         }
@@ -852,7 +1185,10 @@ pub(super) fn record(
                     }
                 }
             })
-            .map_err(|why| (format!("cannot start the stream's thread: {why}"), None))?
+            .map_err(|why| {
+                let why = format!("cannot start the stream's thread: {why}");
+                (why.into(), None)
+            })?
     };
     Ok(Running {
         events,
@@ -873,6 +1209,95 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Control, values), 24);
         assert_eq!(std::mem::offset_of!(Time, buffers), 48);
         assert_eq!(std::mem::offset_of!(Events, process), 64);
+        assert_eq!(std::mem::offset_of!(Interface, methods), 16);
+        assert_eq!(std::mem::size_of::<Interface>(), 32);
+        assert_eq!(std::mem::size_of::<Hook>(), 48);
+        assert_eq!(std::mem::offset_of!(CoreMethods, sync), 24);
+        assert_eq!(std::mem::offset_of!(CoreMethods, get_registry), 48);
+        assert_eq!(std::mem::offset_of!(CoreEvents, done), 16);
+        assert_eq!(std::mem::size_of::<CoreEvents>(), 72);
+        assert_eq!(std::mem::offset_of!(RegistryMethods, add_listener), 8);
+        assert_eq!(std::mem::size_of::<RegistryEvents>(), 24);
+        assert_eq!(std::mem::offset_of!(Dict, items), 8);
+    }
+
+    #[test]
+    fn xfr16_a_stream_begins_by_what_the_server_says_and_no_time() {
+        let begins = |said: Vec<Event>, later| {
+            let (events, happened) = mpsc::channel();
+            for event in said {
+                events.send(event).unwrap();
+            }
+            begun(&happened, later)
+        };
+        use Event::{Arrived, Ended, Listed, Ready, Refused, Streaming};
+        let fits = Devices {
+            fits: true,
+            plays: true,
+        };
+        let plays = Devices {
+            fits: false,
+            plays: true,
+        };
+        assert_eq!(
+            begins(vec![Ready, Listed(fits)], false),
+            Ok(Begun::default())
+        );
+        assert_eq!(
+            begins(vec![Listed(fits), Ready], false),
+            Ok(Begun::default())
+        );
+        assert_eq!(begins(vec![Streaming], false), Ok(Begun::default()));
+        let none = begins(vec![Ready, Listed(Devices::default())], false);
+        assert_eq!(none, Err(NotBegun::NoDevice { plays: false }));
+        // No microphone, where PipeWire is what plays: no other server has one either.
+        let none = begins(vec![Listed(plays), Ready], false);
+        assert_eq!(none, Err(NotBegun::NoDevice { plays: true }));
+        // Where no other server has the sound, it waits for the device that comes.
+        assert_eq!(
+            begins(vec![Listed(Devices::default()), Ready], true),
+            Ok(Begun::default())
+        );
+        // The session manager refuses it then, before or after the list is whole.
+        for said in [
+            vec![Refused("none".into()), Listed(Devices::default())],
+            vec![Listed(Devices::default()), Refused("none".into())],
+        ] {
+            let begun = begins(said, true).unwrap();
+            assert!(begun.refused && !begun.arrived);
+        }
+        // One that comes just then is not missed.
+        let said = vec![Refused("none".into()), Arrived, Listed(Devices::default())];
+        let begun = begins(said, true).unwrap();
+        assert!(begun.refused && begun.arrived);
+        let none = begins(vec![Refused("none".into()), Listed(plays)], false);
+        assert_eq!(none, Err(NotBegun::NoDevice { plays: true }));
+        let refused = begins(vec![Refused("busy".into()), Listed(fits)], false);
+        assert_eq!(refused, Err(NotBegun::Failed("busy".into())));
+        let ended = begins(vec![Ready, Ended("gone".into())], false);
+        assert_eq!(ended, Err(NotBegun::Failed("gone".into())));
+    }
+
+    #[test]
+    fn xfr16_an_output_device_is_told_from_the_other_nodes() {
+        let items = [
+            [c"node.name".as_ptr(), c"speakers".as_ptr()],
+            [c"media.class".as_ptr(), c"Audio/Sink".as_ptr()],
+        ];
+        let dict = Dict {
+            flags: 0,
+            count: 2,
+            items: items.as_ptr(),
+        };
+        // SAFETY: a list of two pairs of texts.
+        let class = unsafe { value(&dict, c"media.class") };
+        assert_eq!(class.as_deref(), Some("Audio/Sink"));
+        assert!(is_device("Audio/Sink", PLAYS));
+        assert!(is_device("Audio/Source/Virtual", RECORDS));
+        assert!(is_device("Audio/Duplex", RECORDS));
+        for other in ["Video/Source", "Stream/Output/Audio", "Audio/Source"] {
+            assert!(!is_device(other, PLAYS), "{other}");
+        }
     }
 
     #[test]
