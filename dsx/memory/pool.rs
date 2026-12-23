@@ -54,6 +54,36 @@ impl Pool {
         Self::make(len, room)
     }
 
+    /// As [`Pool::with_room`], in a file of its own in `folder`: a file system in memory that is
+    /// this program's alone and that gives a file its memory page by page (tmpfs mounted with
+    /// `huge=never`). [`Pool::pages_alone`] says so then.
+    #[cfg(target_os = "linux")]
+    pub fn in_folder(len: u64, room: u64, folder: &std::path::Path) -> Result<Self> {
+        if len == 0 || len % crate::VIEW != 0 || room % crate::VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a pool in a folder is whole pieces, and so is its room",
+            ));
+        }
+        Ok(Self::over(
+            host::Section::create_in(len, room, folder)?,
+            len,
+            room,
+        ))
+    }
+
+    /// Whether the host has each page of the pool in a page of its own, whatever its settings
+    /// for shared memory say. What a driver of the host's still holds of a page that was given
+    /// back ([`Pool::discard`]) is then no page of the pool's any more. Memory the host has in
+    /// larger parts is not taken out of the pool while somebody holds any page of the part.
+    pub fn pages_alone(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        let alone = self.host.pages_alone();
+        #[cfg(not(target_os = "linux"))]
+        let alone = false;
+        alone
+    }
+
     fn make(len: u64, room: u64) -> Result<Self> {
         if len == 0 || len % PAGE != 0 {
             return Err(Error::new(
@@ -61,14 +91,18 @@ impl Pool {
                 "a pool is a whole number of pages",
             ));
         }
-        Ok(Self {
-            host: host::Section::create(len, room)?,
+        Ok(Self::over(host::Section::create(len, room)?, len, room))
+    }
+
+    fn over(host: host::Section, len: u64, room: u64) -> Self {
+        Self {
+            host,
             len,
             room,
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
-        })
+        }
     }
 
     /// This process's handle of the pool. Another process opens the pool from a handle of its

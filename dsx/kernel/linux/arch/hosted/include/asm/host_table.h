@@ -778,6 +778,15 @@ struct hosted_host {
 	 * did not.
 	 */
 	unsigned long (*device_reach)(unsigned long space, unsigned long address, void *bytes, unsigned long length, unsigned long write);
+	/*
+	 * The process of `space` has a driver of the host's use memory by its address, and the driver may
+	 * hold more of the process's memory than the kernel knows of, for longer. Said before the first
+	 * such request; what the process is given from then on counts too. The `pages` pages at the
+	 * physical address `at`, which may be none, are some it has already. The entry of each such page
+	 * of the kernel's memory says HOSTED_PAGE_HELD, and page_drop then has what the driver holds leave
+	 * the kernel's memory before it returns: the page is another one of the host's from then on.
+	 */
+	void (*device_holds)(unsigned long space, unsigned long at, unsigned long pages);
 };
 
 #endif

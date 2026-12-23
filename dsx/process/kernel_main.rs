@@ -20,7 +20,9 @@
 //! (`Listening::has_room`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
-//! gives a page when it is first used. `--first-files` names an archive of the guest's first
+//! gives a page when it is first used. On Linux `--memory-in` names a folder of a file system in
+//! memory to have it in, which `--inside` gives by itself where there is a `--device`; without one
+//! the guest has no such device. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
 //!
 //! `--disk-key` says that the kernel's writable disk of that name is encrypted, and that its key
@@ -142,6 +144,9 @@ fn inside(
         system.iter().map(|(_, path)| path.as_path()),
     )));
     let nodes = shown(Vec::from_iter(nodes.iter().map(|path| path.as_path())));
+    // The driver behind a node uses programs' memory by its address: the kernel's memory is where
+    // what the driver still holds can be taken out of it.
+    let memory_in = host::KERNEL_MEMORY.filter(|_| !nodes.is_empty());
     // Each folder once: what is let in is taken back the same number of times.
     read.sort();
     read.dedup();
@@ -168,6 +173,10 @@ fn inside(
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
+    }
+    if let Some(folder) = memory_in {
+        arguments.push("--memory-in".to_owned());
+        arguments.push(folder.to_owned());
     }
     arguments.extend_from_slice(machine);
     arguments.push(image.to_string_lossy().into_owned());
@@ -221,7 +230,7 @@ fn main() -> ExitCode {
         "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
          [--system-folder <name>=<path>]... [--device <path>]... \
          [--link <name>=<place>]... [--service-link <name>=<place>]... \
-         [--memory <MiB>] [--power-button] [--first-files <archive>] {} \
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--first-files <archive>] {} \
          [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     );
@@ -231,6 +240,7 @@ fn main() -> ExitCode {
     let mut nodes = Vec::new();
     let mut links = Vec::new();
     let mut memory: usize = 64;
+    let mut memory_in: Option<std::path::PathBuf> = None;
     let mut power_button = false;
     let mut first_files = None;
     let mut disk_keys: Vec<String> = Vec::new();
@@ -244,6 +254,9 @@ fn main() -> ExitCode {
                 .and_then(|size| size.to_str()?.parse().ok())
                 .filter(|size| (1..=1 << 20).contains(size))
                 .map(|size| memory = size),
+            Some("--memory-in") => arguments
+                .next()
+                .map(|folder| memory_in = Some(folder.into())),
             Some("--power-button") => {
                 power_button = true;
                 Some(())
@@ -375,6 +388,7 @@ fn main() -> ExitCode {
         map_range: 1 << 30,
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
+        memory_in,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),

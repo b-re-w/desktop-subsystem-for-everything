@@ -22,6 +22,11 @@ typedef struct {
 	unsigned long queue;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/*
+	 * Whether a driver of the host's may hold pages it has, more than this kernel knows of
+	 * (mm/own.c).
+	 */
+	bool held;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
 	/*

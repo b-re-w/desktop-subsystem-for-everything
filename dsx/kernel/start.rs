@@ -66,6 +66,11 @@ pub struct Options {
     /// that programs map: a multiple of [`dsx_memory::VIEW`]. They take no memory until the
     /// kernel uses them. With any, `memory` is such a multiple too.
     pub file_room: usize,
+    /// On Linux, a folder for the kernel's physical memory: a file system in memory that is this
+    /// program's alone and that has every page by itself ([`dsx_memory::Pool::in_folder`]). The
+    /// guest has the host's devices whose driver takes programs' memory by its address
+    /// ([`crate::nvidia`]) only with one. `None` for memory that is in no file system.
+    pub memory_in: Option<PathBuf>,
     /// The kernel's command line.
     pub command_line: String,
     /// How many processors the kernel may have, at least 1: as many as the host has is
@@ -735,9 +740,12 @@ unsafe fn told(text: &str, to: *mut u8, capacity: u64) -> i64 {
 
 kernel_abi! {
 fn device_others(text: *mut u8, capacity: u64) -> i64 {
+    // The driver may hold a page longer than the guest's kernel knows: only where such a page can
+    // be taken out of the kernel's memory does a guest program reach it.
+    let alone = mapped().is_some_and(|mapped| mapped.memory.pages_alone());
     match (gpu(), spaces()) {
         // SAFETY: the kernel passes room of its own.
-        (Some(gpu), Some(spaces)) if spaces.passes() => unsafe {
+        (Some(gpu), Some(spaces)) if alone && spaces.passes() => unsafe {
             told(&gpu.others(), text, capacity)
         },
         _ => 0,
@@ -764,6 +772,14 @@ fn device_reach(space: u64, address: u64, bytes: *mut u8, length: u64, write: u6
     // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
     // `write` says, which it does not otherwise use meanwhile.
     u64::from(unsafe { spaces.device_bytes(space, address, bytes, length, write != 0) })
+}
+}
+
+kernel_abi! {
+fn device_holds(space: u64, at: u64, pages: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.device_holds(space, at, pages);
+    }
 }
 }
 
@@ -2887,10 +2903,13 @@ fn run_from(
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
-    let memory = Arc::new(
-        Pool::with_room(options.memory as u64, options.file_room as u64)
-            .map_err(StartError::Memory)?,
-    );
+    let (len, room) = (options.memory as u64, options.file_room as u64);
+    let memory = match &options.memory_in {
+        #[cfg(target_os = "linux")]
+        Some(folder) => Pool::in_folder(len, room, folder),
+        _ => Pool::with_room(len, room),
+    };
+    let memory = Arc::new(memory.map_err(StartError::Memory)?);
     // The image's code and read-only data are pieces of its file; the rest is committed now,
     // and the rest of the memory when it is first touched.
     for (index, from) in from_file.iter().enumerate() {

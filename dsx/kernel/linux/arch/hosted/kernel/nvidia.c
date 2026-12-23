@@ -751,6 +751,9 @@ static long nvidia_ioctl(struct file *file, unsigned int command, unsigned long 
 
 	if (_IOC_TYPE(command) != REQUEST_TYPE)
 		return -ENOTTY;
+	result = hosted_space_held();
+	if (result)
+		return result;
 	there(&it.kept, it.argument, it.size);
 	if (it.number == XFER_CMD) {
 		if (copy_from_user(&xfer, (void __user *)user, sizeof(xfer)))
@@ -918,6 +921,9 @@ static long uvm_ioctl(struct file *file, unsigned int command, unsigned long use
 	struct tracker *tracker = NULL;
 	struct spot spot = {};
 
+	result = hosted_space_held();
+	if (result)
+		return result;
 	there(&kept, user, command == UVM_MAP_EXTERNAL || command == UVM_ALLOC_SEMAPHORE_POOL ?
 	      UVM_MOST_ARGUMENT : UVM_ARGUMENT);
 	switch (command) {

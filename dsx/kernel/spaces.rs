@@ -328,6 +328,12 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// The process of `space` has a driver of the host's use memory by its address from now on, so
+    /// the driver may hold any page of the kernel's that the process has: the `pages` pages from
+    /// byte `at`, which it has already, and all it is given after. As such a page is free
+    /// ([`Spaces::drop_pages`]), what the driver may hold leaves the kernel's memory.
+    fn device_holds(&self, _space: u64, _at: u64, _pages: u64) {}
+
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it
     /// ([`Spaces::call_away`]): its number there, or the error's number negated. It is there
