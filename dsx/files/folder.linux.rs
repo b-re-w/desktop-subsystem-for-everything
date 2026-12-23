@@ -24,6 +24,9 @@ pub(super) enum For {
     Changing,
 }
 
+/// Whether names are found by other spellings ([`About::folds`]).
+pub(super) const FOLDS: u32 = 0;
+
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
         .read(!matches!(purpose, For::Writing))
@@ -78,7 +81,7 @@ pub(super) fn about(file: &File) -> Result<About> {
         kind,
         links: about.nlink() as u32,
         read_only: (about.mode() & 0o222 == 0).into(),
-        unused: 0,
+        folds: FOLDS,
     })
 }
 
@@ -239,6 +242,30 @@ pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
             })
         })
         .collect()
+}
+
+/// The drives of the host, each by its volume's name.
+pub(super) fn drives() -> Vec<(String, PathBuf)> {
+    // Where udisks mounts what a desktop's user plugs in: a folder of the user's own.
+    // SAFETY: it takes nothing and cannot fail.
+    let user = crate::file_share::host::User::from_uid(unsafe { libc::getuid() });
+    let Ok(user) = user else {
+        return Vec::new();
+    };
+    ["/run/media", "/media"]
+        .iter()
+        .filter_map(|media| std::fs::read_dir(Path::new(media).join(&user.name)).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|drive| Some((drive.file_name().into_string().ok()?, drive.path())))
+        .collect()
+}
+
+/// Where the drive called `name` is, if the host has one.
+pub(super) fn drive(name: &str) -> Option<PathBuf> {
+    drives()
+        .into_iter()
+        .find_map(|(known, path)| (known == name).then_some(path))
 }
 
 pub(super) fn space(path: &Path) -> Result<(u64, u64)> {

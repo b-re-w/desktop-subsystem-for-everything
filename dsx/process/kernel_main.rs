@@ -7,7 +7,8 @@
 //! with 3 when its code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
-//! (`mount -t hosted <name> <where>`).
+//! (`mount -t hosted <name> <where>`). The path `*` is every drive the host has at the moment it
+//! is asked, each a folder there.
 //!
 //! `--link` gives the guest a program of the host to connect to by that name: the one that
 //! answers at that place (a named pipe on Windows, a Unix socket on Linux). The place has to
@@ -173,9 +174,10 @@ fn inside(
 ))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
-    use dsx_kernel::start::{run_image, Ended, Options};
+    use dsx_kernel::start::{run_image, Ended, Options, EVERY_DRIVE};
     use dsx_process::guests::Guests;
     use std::io::Write;
+    use std::path::PathBuf;
 
     let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // The video decoders and the cameras may ask a child of this program what this computer has.
@@ -243,7 +245,11 @@ fn main() -> ExitCode {
                 .as_deref()
                 .and_then(|folder| folder.to_str()?.split_once('='))
                 .and_then(|(name, path)| {
-                    let path = std::path::absolute(path).ok()?;
+                    let path = if path == EVERY_DRIVE {
+                        PathBuf::from(path)
+                    } else {
+                        std::path::absolute(path).ok()?
+                    };
                     folders.push((name.to_owned(), path));
                     Some(())
                 }),

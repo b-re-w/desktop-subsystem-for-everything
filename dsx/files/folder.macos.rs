@@ -30,6 +30,9 @@ pub(super) enum For {
     Changing,
 }
 
+/// Whether names are found by other spellings ([`About::folds`]).
+pub(super) const FOLDS: u32 = 1;
+
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     let file = OpenOptions::new()
         // Rust refuses an open with no access mode, and `O_EVTONLY` goes with the read-only
@@ -94,7 +97,7 @@ pub(super) fn about(file: &File) -> Result<About> {
         kind,
         links: about.nlink() as u32,
         read_only: (about.mode() & 0o222 == 0).into(),
-        unused: 0,
+        folds: FOLDS,
     })
 }
 
@@ -392,6 +395,27 @@ pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
             },
         });
     }
+}
+
+/// The drives of the host, each by its volume's name.
+pub(super) fn drives() -> Vec<(String, PathBuf)> {
+    // The startup disk is a link to `/` there.
+    std::fs::read_dir("/Volumes")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|volume| {
+            let path = std::fs::canonicalize(volume.path()).ok()?;
+            Some((volume.file_name().into_string().ok()?, path))
+        })
+        .collect()
+}
+
+/// Where the drive called `name` is, if the host has one.
+pub(super) fn drive(name: &str) -> Option<PathBuf> {
+    drives()
+        .into_iter()
+        .find_map(|(known, path)| (known == name).then_some(path))
 }
 
 pub(super) fn space(path: &Path) -> Result<(u64, u64)> {

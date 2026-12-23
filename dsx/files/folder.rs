@@ -43,6 +43,11 @@ pub const WRITE: u32 = 2;
 /// from memory that begins at a multiple of a page.
 pub const DIRECT: u32 = 4;
 
+/// The path that stands for every drive the host has, instead of one folder: `/` has a folder
+/// for each, and what is below it is the drive's. The drives are asked of the host each time, so
+/// one that is plugged in is there at once, and one that is taken out is gone.
+pub const EVERY_DRIVE: &str = "*";
+
 /// The place to write at that is the end of the file, wherever that is by then.
 pub const END: u64 = u64::MAX;
 
@@ -67,7 +72,8 @@ pub struct About {
     pub links: u32,
     /// 1 when the host lets nobody write it.
     pub read_only: u32,
-    pub unused: u32,
+    /// 1 when the host finds a file by other spellings of its name too.
+    pub folds: u32,
 }
 
 /// One name in a folder.
@@ -83,15 +89,74 @@ const ENTRY: usize = 16;
 
 struct Shared {
     name: String,
+    root: Root,
+}
+
+/// What the guest sees at `/` of a folder.
+enum Root {
+    Folder(Place),
+    /// The host's drives ([`EVERY_DRIVE`]).
+    Drives,
+}
+
+/// A folder of the host that paths begin at and never leave.
+#[derive(Clone)]
+struct Place {
     path: PathBuf,
     /// Where the host says the folder is, as it says it of an open file.
     real: PathBuf,
+    /// Tells the ids of one drive's files from another's: each drive counts its own.
+    drive: u64,
+}
+
+impl Place {
+    fn new(path: PathBuf, drive: u64) -> io::Result<Place> {
+        let file = host::open(&path, host::For::Looking)?;
+        Ok(Place {
+            real: host::real_path(&file)?,
+            path,
+            drive,
+        })
+    }
+
+    fn about(&self, file: &File) -> io::Result<About> {
+        let mut about = host::about(file)?;
+        about.id ^= self.drive;
+        Ok(about)
+    }
+}
+
+/// A file or folder of the host by its path.
+struct Below {
+    place: Place,
+    path: PathBuf,
+}
+
+/// The folder that has the drives, which is no folder of the host's.
+const DRIVES: About = About {
+    id: 1,
+    born: 0,
+    read: 0,
+    changed: 0,
+    size: 0,
+    kind: FOLDER,
+    links: 1,
+    read_only: 1,
+    folds: host::FOLDS,
+};
+
+/// A number for the drive called `name` that no other drive is likely to have (FNV-1a).
+fn drive_number(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |number, byte| {
+        (number ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 struct Open {
-    file: File,
+    /// `None` for the folder that has the drives.
+    file: Option<File>,
     folder: usize,
-    path: PathBuf,
+    below: Option<Below>,
     /// The file was opened to go past the host's cache.
     direct: bool,
     /// The file's id, when it was opened to be written.
@@ -111,18 +176,27 @@ pub struct Folders {
     next: AtomicU64,
 }
 
+impl Open {
+    fn file(&self) -> Result<&File, Errno> {
+        self.file.as_ref().ok_or(errno::EINVAL)
+    }
+}
+
 impl Folders {
-    /// `folders` are what the guest calls each folder, and where it is on the host.
+    /// `folders` are what the guest calls each folder, and where it is on the host, or
+    /// [`EVERY_DRIVE`].
     pub fn new(folders: &[(String, PathBuf)]) -> io::Result<Self> {
         let shared = folders
             .iter()
             .map(|(name, path)| {
-                let path = std::path::absolute(path)?;
-                let file = host::open(&path, host::For::Looking)?;
+                let root = if path.as_os_str() == EVERY_DRIVE {
+                    Root::Drives
+                } else {
+                    Root::Folder(Place::new(std::path::absolute(path)?, 0)?)
+                };
                 Ok(Shared {
                     name: name.clone(),
-                    real: host::real_path(&file)?,
-                    path,
+                    root,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -144,21 +218,28 @@ impl Folders {
     /// What the host says of the file at `path` in folder `folder`. A path is the names from
     /// the folder, each after a `/`; the folder itself is `/`.
     pub fn look(&self, folder: usize, path: &[u8]) -> Result<About, Errno> {
-        let path = self.below(folder, path)?;
-        self.at(folder, &path, host::For::Looking)
-            .map(|(_, about)| about)
+        match self.below(folder, path)? {
+            Some(below) => at(&below, host::For::Looking).map(|(_, about)| about),
+            None => Ok(DRIVES),
+        }
     }
 
     /// Whether the last name of `path` is spelled the way the host keeps it. A host that does
     /// not tell large letters from small ones finds a file by other spellings too.
     pub fn is_spelled(&self, folder: usize, path: &[u8]) -> Result<bool, Errno> {
-        host::is_spelled(&self.below(folder, path)?).map_err(number_of)
+        match self.below(folder, path)? {
+            // A drive's name is found by one spelling alone.
+            Some(below) if below.path != below.place.path => {
+                host::is_spelled(&below.path).map_err(number_of)
+            }
+            _ => Ok(true),
+        }
     }
 
     /// Opens the file or folder at `path` in `folder`, for [`READ`], [`WRITE`] or both, and
     /// [`DIRECT`] with both. The number stands for it until [`Folders::close`].
     pub fn open(&self, folder: usize, path: &[u8], how: u32) -> Result<(u64, About), Errno> {
-        let path = self.below(folder, path)?;
+        let below = self.below(folder, path)?;
         let purpose = match (how & READ != 0, how & WRITE != 0, how & DIRECT != 0) {
             (true, true, true) => host::For::Direct,
             (_, _, true) => return Err(errno::EINVAL),
@@ -167,12 +248,19 @@ impl Folders {
             (true, true, false) => host::For::Both,
             (false, false, false) => host::For::Looking,
         };
-        let (file, about) = self.at(folder, &path, purpose)?;
+        let (file, about) = match &below {
+            Some(below) => {
+                let (file, about) = at(below, purpose)?;
+                (Some(file), about)
+            }
+            None if how & WRITE != 0 => return Err(errno::EISDIR),
+            None => (None, DRIVES),
+        };
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let open = Open {
             file,
             folder,
-            path,
+            below,
             direct: matches!(purpose, host::For::Direct),
             written: (how & WRITE != 0).then_some(about.id),
             timed: AtomicBool::new(false),
@@ -191,7 +279,11 @@ impl Folders {
 
     /// What the host says of an open file, also after its name is gone.
     pub fn about(&self, open: u64) -> Result<About, Errno> {
-        host::about(&self.known(open)?.file).map_err(number_of)
+        let open = self.known(open)?;
+        match (&open.below, &open.file) {
+            (Some(below), Some(file)) => below.place.about(file).map_err(number_of),
+            _ => Ok(DRIVES),
+        }
     }
 
     /// Reads from byte `at` of an open file, until `into` is full or the file ends.
@@ -202,7 +294,7 @@ impl Folders {
         }
         let mut done = 0;
         while done < into.len() {
-            match host::read_at(&open.file, at + done as u64, &mut into[done..]) {
+            match host::read_at(open.file()?, at + done as u64, &mut into[done..]) {
                 Ok(0) => break,
                 Ok(read) => done += read,
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
@@ -222,12 +314,12 @@ impl Folders {
             return Err(errno::EINVAL);
         }
         if open.timed.swap(false, Ordering::Relaxed) {
-            host::time_again(&open.file).map_err(number_of)?;
+            host::time_again(open.file()?).map_err(number_of)?;
         }
         let mut done = 0;
         while done < bytes.len() {
             let at = if at == END { END } else { at + done as u64 };
-            match host::write_at(&open.file, at, &bytes[done..]) {
+            match host::write_at(open.file()?, at, &bytes[done..]) {
                 Ok(0) => break,
                 Ok(written) => done += written,
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
@@ -244,32 +336,35 @@ impl Folders {
         open: u64,
         call: impl FnOnce(&File) -> io::Result<T>,
     ) -> Result<T, Errno> {
-        call(&self.known(open)?.file).map_err(number_of)
+        call(self.known(open)?.file()?).map_err(number_of)
     }
 
     /// Makes an open file `size` bytes long.
     pub fn resize(&self, open: u64, size: u64) -> Result<(), Errno> {
-        self.known(open)?.file.set_len(size).map_err(number_of)
+        self.known(open)?.file()?.set_len(size).map_err(number_of)
     }
 
     /// Returns when what was written to an open file, or the names in an open folder, are on
     /// the disk.
     pub fn sync(&self, open: u64) -> Result<(), Errno> {
-        host::sync(&self.known(open)?.file).map_err(number_of)
+        match &self.known(open)?.file {
+            Some(file) => host::sync(file).map_err(number_of),
+            None => Ok(()),
+        }
     }
 
     /// Makes an empty file or a folder (`kind`) at `path`, where nothing may be yet.
     pub fn make(&self, folder: usize, path: &[u8], kind: u32) -> Result<About, Errno> {
         let (parent, name) = self.parent(folder, path)?;
-        let file = host::make(&parent, name, kind == FOLDER).map_err(number_of)?;
-        host::about(&file).map_err(number_of)
+        let file = host::make(&parent.file, name, kind == FOLDER).map_err(number_of)?;
+        parent.place.about(&file).map_err(number_of)
     }
 
     /// Takes the name at `path` away, which is a file's or an empty folder's (`kind`). Whoever
     /// has the file open keeps it.
     pub fn remove(&self, folder: usize, path: &[u8], kind: u32) -> Result<(), Errno> {
         let (parent, name) = self.parent(folder, path)?;
-        host::remove(&parent, name, kind == FOLDER).map_err(number_of)
+        host::remove(&parent.file, name, kind == FOLDER).map_err(number_of)
     }
 
     /// Gives what is at `from` the name `to`. What had that name before is gone then, unless
@@ -283,13 +378,13 @@ impl Folders {
     ) -> Result<(), Errno> {
         let (old, old_name) = self.parent(folder, from)?;
         let (new, new_name) = self.parent(folder, to)?;
-        host::rename(&old, old_name, &new, new_name, replace).map_err(number_of)
+        host::rename(&old.file, old_name, &new.file, new_name, replace).map_err(number_of)
     }
 
     /// Keeps room on the disk for the `length` bytes from `at` on, and makes the file that long
     /// if it is shorter. The file is as long as before when there is not that much room.
     pub fn reserve(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
-        host::reserve(&self.known(open)?.file, at, length).map_err(number_of)
+        host::reserve(self.known(open)?.file()?, at, length).map_err(number_of)
     }
 
     /// Makes the `length` bytes from `at` on zeros and gives the host the room on its disk back.
@@ -297,7 +392,7 @@ impl Folders {
     /// is left of it at either end is written over.
     pub fn clear(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
-        host::clear(&open.file, &open.holes, at, length).map_err(number_of)
+        host::clear(open.file()?, &open.holes, at, length).map_err(number_of)
     }
 
     /// Sets when the file `id` was last read and changed, each if given. `path` is where it is,
@@ -321,7 +416,7 @@ impl Folders {
         // A host may note the last write only when the file it was made through is closed, and
         // would put that over the time set here unless it was set through the same one.
         for open in writers {
-            host::set_times(&open.file, read, changed).map_err(number_of)?;
+            host::set_times(open.file()?, read, changed).map_err(number_of)?;
             open.timed.store(true, Ordering::Relaxed);
         }
         Ok(())
@@ -341,15 +436,15 @@ impl Folders {
             Err(why) => {
                 let writers = self.writers(folder, id);
                 let open = writers.first().ok_or(why)?;
-                host::set_read_only(&open.file, on).map_err(number_of)
+                host::set_read_only(open.file()?, on).map_err(number_of)
             }
         }
     }
 
     /// The file at `path`, open to be changed, when it is the one with `id`.
     fn named(&self, folder: usize, path: &[u8], id: u64) -> Result<File, Errno> {
-        let path = self.below(folder, path)?;
-        let (file, about) = self.at(folder, &path, host::For::Changing)?;
+        let below = self.below(folder, path)?.ok_or(errno::EACCES)?;
+        let (file, about) = at(&below, host::For::Changing)?;
         if about.id != id {
             return Err(errno::ENOENT);
         }
@@ -376,11 +471,28 @@ impl Folders {
         let open = self.known(open)?;
         let mut entries = open.entries.lock().unwrap_or_else(|held| held.into_inner());
         if from == 0 {
-            *entries = host::names(&open.file, &open.path)
-                .map_err(number_of)?
-                .into_iter()
-                .filter_map(|found| self.entry(&open, found))
-                .collect();
+            *entries = match (&open.below, &open.file) {
+                (Some(below), Some(file)) => host::names(file, &below.path)
+                    .map_err(number_of)?
+                    .into_iter()
+                    .filter_map(|found| entry(below, found))
+                    .collect(),
+                _ => drives()
+                    .into_iter()
+                    .filter_map(|(name, place)| {
+                        let below = Below {
+                            path: place.path.clone(),
+                            place,
+                        };
+                        let (_, about) = at(&below, host::For::Looking).ok()?;
+                        Some(Entry {
+                            id: about.id,
+                            kind: about.kind,
+                            name,
+                        })
+                    })
+                    .collect(),
+            };
         }
         let mut done = 0;
         for entry in entries.iter().skip(from as usize) {
@@ -402,37 +514,33 @@ impl Folders {
         Ok(done)
     }
 
-    /// The size of the disk that folder `folder` is on, and what is free of it for the user.
-    pub fn space(&self, folder: usize) -> Result<(u64, u64), Errno> {
-        let shared = self.shared.get(folder).ok_or(errno::ENOENT)?;
-        host::space(&shared.path).map_err(number_of)
+    /// The size of the disk that `path` of folder `folder` is on, and what is free of it for the
+    /// user. The folder that has the drives is on none.
+    pub fn space(&self, folder: usize, path: &[u8]) -> Result<(u64, u64), Errno> {
+        match self.below(folder, path)? {
+            Some(below) => host::space(&below.place.path).map_err(number_of),
+            None => Ok((0, 0)),
+        }
     }
 
-    fn entry(&self, open: &Open, found: host::Found) -> Option<Entry> {
-        let name = found.name.to_str()?;
-        check_name(name).ok()?;
-        let (id, kind) = match found.is {
-            Some(is) => is,
-            // A link: what matters is where it leads.
-            None => {
-                let path = open.path.join(name);
-                let (_, about) = self.at(open.folder, &path, host::For::Looking).ok()?;
-                (about.id, about.kind)
-            }
-        };
-        Some(Entry {
-            id,
-            kind,
-            name: name.to_owned(),
-        })
-    }
-
-    /// Where `path` of `folder` is on the host.
-    fn below(&self, folder: usize, path: &[u8]) -> Result<PathBuf, Errno> {
+    /// Where `path` of `folder` is on the host. `None` for the folder that has the drives.
+    fn below(&self, folder: usize, path: &[u8]) -> Result<Option<Below>, Errno> {
         let shared = self.shared.get(folder).ok_or(errno::ENOENT)?;
         let path = std::str::from_utf8(path).map_err(|_| errno::ENOENT)?;
-        let mut whole = shared.path.clone();
-        for name in path.split('/').filter(|name| !name.is_empty()) {
+        let mut names = path.split('/').filter(|name| !name.is_empty());
+        let place = match &shared.root {
+            Root::Folder(place) => place.clone(),
+            Root::Drives => {
+                let Some(drive) = names.next() else {
+                    return Ok(None);
+                };
+                let path = host::drive(drive).ok_or(errno::ENOENT)?;
+                // A drive with no disk in it is not there.
+                Place::new(path, drive_number(drive)).map_err(|_| errno::ENOENT)?
+            }
+        };
+        let mut whole = place.path.clone();
+        for name in names {
             // The host has no file of a name it does not take.
             check_name(name).map_err(|why| match why {
                 errno::ENAMETOOLONG => why,
@@ -440,36 +548,24 @@ impl Folders {
             })?;
             whole.push(name);
         }
-        Ok(whole)
+        Ok(Some(Below { place, path: whole }))
     }
 
     /// The folder that the last name of `path` is in, open and checked, and that name.
-    fn parent<'a>(&self, folder: usize, path: &'a [u8]) -> Result<(File, &'a str), Errno> {
+    fn parent<'a>(&self, folder: usize, path: &'a [u8]) -> Result<(Parent, &'a str), Errno> {
         let path = std::str::from_utf8(path).map_err(|_| errno::EINVAL)?;
         let (parent, name) = path.rsplit_once('/').ok_or(errno::EINVAL)?;
         check_name(name)?;
-        let parent = self.below(folder, parent.as_bytes())?;
-        let (file, about) = self.at(folder, &parent, host::For::Looking)?;
+        // The host's drives are not the guest's to make or to name.
+        let below = self
+            .below(folder, parent.as_bytes())?
+            .ok_or(errno::EACCES)?;
+        let (file, about) = at(&below, host::For::Looking)?;
         if about.kind != FOLDER {
             return Err(errno::ENOTDIR);
         }
-        Ok((file, name))
-    }
-
-    fn at(
-        &self,
-        folder: usize,
-        path: &std::path::Path,
-        purpose: host::For,
-    ) -> Result<(File, About), Errno> {
-        let shared = self.shared.get(folder).ok_or(errno::ENOENT)?;
-        let file = host::open(path, purpose).map_err(number_of)?;
-        let real = host::real_path(&file).map_err(number_of)?;
-        if !host::is_below(&real, &shared.real) {
-            return Err(errno::EACCES);
-        }
-        let about = host::about(&file).map_err(number_of)?;
-        Ok((file, about))
+        let place = below.place;
+        Ok((Parent { file, place }, name))
     }
 
     fn known(&self, open: u64) -> Result<Arc<Open>, Errno> {
@@ -479,6 +575,61 @@ impl Folders {
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<Open>>> {
         self.open.lock().unwrap_or_else(|held| held.into_inner())
     }
+}
+
+/// An open folder in which a name is made, removed or moved.
+struct Parent {
+    file: File,
+    place: Place,
+}
+
+fn at(below: &Below, purpose: host::For) -> Result<(File, About), Errno> {
+    let file = host::open(&below.path, purpose).map_err(number_of)?;
+    let real = host::real_path(&file).map_err(number_of)?;
+    if !host::is_below(&real, &below.place.real) {
+        return Err(errno::EACCES);
+    }
+    let about = below.place.about(&file).map_err(number_of)?;
+    Ok((file, about))
+}
+
+fn entry(folder: &Below, found: host::Found) -> Option<Entry> {
+    let name = found.name.to_str()?;
+    check_name(name).ok()?;
+    let (id, kind) = match found.is {
+        Some((id, kind)) => (id ^ folder.place.drive, kind),
+        // A link: what matters is where it leads.
+        None => {
+            let below = Below {
+                place: folder.place.clone(),
+                path: folder.path.join(name),
+            };
+            let (_, about) = at(&below, host::For::Looking).ok()?;
+            (about.id, about.kind)
+        }
+    };
+    Some(Entry {
+        id,
+        kind,
+        name: name.to_owned(),
+    })
+}
+
+/// Where each drive of the host is that the guest sees at `/` of [`EVERY_DRIVE`] now, by the name
+/// it has there.
+pub fn every_drive() -> Vec<(String, PathBuf)> {
+    host::drives()
+}
+
+/// The drives the host has now, by name. One with no disk in it is left out.
+fn drives() -> Vec<(String, Place)> {
+    host::drives()
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let place = Place::new(path, drive_number(&name)).ok()?;
+            Some((name, place))
+        })
+        .collect()
 }
 
 fn number_of(why: io::Error) -> Errno {

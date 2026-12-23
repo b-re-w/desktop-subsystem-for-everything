@@ -27,13 +27,14 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     FileAllocationInfo, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
     FileStandardInfo, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_NO_BUFFERING, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLogicalDrives,
+    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
+    FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Ioctl::{
@@ -59,6 +60,9 @@ pub(super) enum For {
 }
 
 const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// Whether names are found by other spellings ([`About::folds`]).
+pub(super) const FOLDS: u32 = 1;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
@@ -123,7 +127,7 @@ pub(super) fn about(file: &File) -> Result<About> {
         links: info.nNumberOfLinks,
         // On a folder the attribute says something else: that the shell shows it its own way.
         read_only: (!folder && is(FILE_ATTRIBUTE_READONLY)).into(),
-        unused: 0,
+        folds: FOLDS,
     })
 }
 
@@ -585,6 +589,27 @@ pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
             // SAFETY: as above.
             at = unsafe { at.add(next as usize) };
         }
+    }
+}
+
+/// The drives of the host, each by its letter.
+pub(super) fn drives() -> Vec<(String, PathBuf)> {
+    // SAFETY: it takes nothing and returns a bit for each letter.
+    let letters = unsafe { GetLogicalDrives() };
+    ('a'..='z')
+        .enumerate()
+        .filter(|(bit, _)| letters >> bit & 1 != 0)
+        .filter_map(|(_, letter)| Some((letter.to_string(), drive(&letter.to_string())?)))
+        .collect()
+}
+
+/// Where the drive called `name` is, if the host has one.
+pub(super) fn drive(name: &str) -> Option<PathBuf> {
+    match name.as_bytes() {
+        [letter @ b'a'..=b'z'] => {
+            Some(format!("{}:\\", letter.to_ascii_uppercase() as char).into())
+        }
+        _ => None,
     }
 }
 

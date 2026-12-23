@@ -31,6 +31,7 @@ use crate::spaces::{
     Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
+pub use dsx_files::folder::EVERY_DRIVE;
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
@@ -1485,9 +1486,16 @@ fn folder_find(name: *const u8, length: u64) -> i64 {
 }
 
 kernel_abi! {
-fn folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64 {
+fn folder_space(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    total: *mut u64,
+    free: *mut u64,
+) -> i64 {
     with_folders(|folders| {
-        let space = folders.space(folder as usize)?;
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let space = folders.space(folder as usize, unsafe { given(path, length) })?;
         // SAFETY: the kernel passes two words of its own to be written.
         unsafe {
             *total = space.0;
