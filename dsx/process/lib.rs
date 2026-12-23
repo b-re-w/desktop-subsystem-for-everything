@@ -29,6 +29,9 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
+#[cfg(windows)]
+#[path = "beside.mingw.rs"]
+mod beside;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(
