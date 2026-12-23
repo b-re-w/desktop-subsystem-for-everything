@@ -3,24 +3,31 @@
 //! ```text
 //! dsl list                 the installed distributions, and the ones that can be added
 //! dsl install <id>         adds a distribution
-//! dsl remove <id>          removes a distribution and its disk, the default one too
+//! dsl remove <id>          removes a distribution and its disks, the default one too
 //! dsl start                runs DSL until this command's input ends (dsl-hostd)
 //! ```
+//!
+//! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use dsl_host_core::distros::{self, Installed, Processor};
-use dsl_host_core::{layout, places, wsl};
+use dsl_host_core::{blank_disk, layout, places, wsl};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let result = match words.as_slice() {
-        ["list"] => list(),
-        ["install", id] => change(id, true),
-        ["remove", id] => change(id, false),
-        ["start"] => start(),
+    let (named, words) = match words.as_slice() {
+        ["--state", folder, rest @ ..] => (Some(PathBuf::from(folder)), rest),
+        words => (None, words),
+    };
+    let result = match (named.clone().or_else(places::state), words) {
+        (None, _) => Err("this user has no folder for DSL's state".to_owned()),
+        (Some(state), ["list"]) => list(&state),
+        (Some(state), ["install", id]) => install(&state, id),
+        (Some(state), ["remove", id]) => remove(&state, id),
+        (Some(_), ["start"]) => start(named.as_deref()),
         _ => Err("usage: dsl list | dsl install <id> | dsl remove <id> | dsl start".to_owned()),
     };
     match result {
@@ -30,10 +37,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn state() -> Result<std::path::PathBuf, String> {
-    places::state().ok_or_else(|| "this user has no folder for DSL's state".to_owned())
 }
 
 fn read_installed(state: &Path) -> Installed {
@@ -51,8 +54,8 @@ fn write_installed(state: &Path, installed: &Installed) -> Result<(), String> {
     std::fs::rename(&fresh, &path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn list() -> Result<(), String> {
-    let installed = read_installed(&state()?);
+fn list(state: &Path) -> Result<(), String> {
+    let installed = read_installed(state);
     for offered in distros::offered_on(Processor::host()) {
         let mark = if installed.contains(offered.id) {
             "*"
@@ -69,37 +72,47 @@ fn list() -> Result<(), String> {
     Ok(())
 }
 
-fn change(id: &str, add: bool) -> Result<(), String> {
-    let state = state()?;
-    let mut installed = read_installed(&state);
-    if add {
-        installed
-            .add(id, Processor::host())
-            .map_err(|e| e.to_string())?;
-        let disk = layout::disk(&state, id);
-        if !disk.exists() {
-            return Err(format!(
-                "{} is not there yet; its pinned image makes it",
-                disk.display()
-            ));
-        }
-    } else {
-        installed.remove(id).map_err(|e| e.to_string())?;
-        let folder = layout::distribution(&state, id);
-        match std::fs::remove_dir_all(&folder) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{}: {e}", folder.display()))
-            }
-            _ => {}
-        }
+fn install(state: &Path, id: &str) -> Result<(), String> {
+    let mut installed = read_installed(state);
+    installed
+        .add(id, Processor::host())
+        .map_err(|e| e.to_string())?;
+    let system = layout::system_disk(state, id);
+    if !system.exists() {
+        return Err(format!(
+            "{} is not there yet; its pinned image makes it",
+            system.display()
+        ));
     }
-    write_installed(&state, &installed)
+    let data = layout::data(state, id);
+    std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    let disk = layout::data_disk(state, id);
+    blank_disk::make(&disk, blank_disk::LARGEST).map_err(|e| format!("{}: {e}", disk.display()))?;
+    write_installed(state, &installed)
 }
 
-fn start() -> Result<(), String> {
+fn remove(state: &Path, id: &str) -> Result<(), String> {
+    let mut installed = read_installed(state);
+    installed.remove(id).map_err(|e| e.to_string())?;
+    // First it is no longer installed, so it never starts from a folder that is half removed.
+    write_installed(state, &installed)?;
+    let folder = layout::distribution(state, id);
+    match std::fs::remove_dir_all(&folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", folder.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn start(state: Option<&Path>) -> Result<(), String> {
     let here = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
     let service = here.with_file_name(format!("dsl-hostd{}", std::env::consts::EXE_SUFFIX));
-    let status = Command::new(&service)
+    let mut command = Command::new(&service);
+    if let Some(state) = state {
+        command.arg("--state").arg(state);
+    }
+    let status = command
         .status()
         .map_err(|e| format!("starting {}: {e}", service.display()))?;
     if status.success() {
