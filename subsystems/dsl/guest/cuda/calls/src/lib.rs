@@ -1,0 +1,212 @@
+//! The calls that cross between DSL's libraries in the guest (`libcuda.so.1`,
+//! `libnvidia-ml.so.1`) and the host's own driver libraries.
+//!
+//! - [`generate`]: reads a definition (`cuda.calls`, `nvml.calls`) and writes both sides of it:
+//!   the functions the guest's library exports, and what calls the host's library with what
+//!   came. Each side's build script runs it, so neither is written by hand and they cannot
+//!   differ. [`Table::hash`](generate::Table::hash) is what both sides compare when they meet.
+//! - [`ring`]: the memory both sides have, which a call goes through without leaving the
+//!   guest's compartment.
+//! - [`wire`]: how a call's arguments and what it gives back lie there.
+//!
+//! The functions' names, arguments and constants are those of NVIDIA's public API documentation.
+//! Nothing here is copied from NVIDIA's headers.
+
+pub mod generate;
+pub mod ring;
+pub mod wire;
+
+/// The CUDA driver API.
+pub const CUDA: &str = include_str!("../cuda.calls");
+/// Which function `cuGetProcAddress` gives for a name, by the version asked for.
+pub const CUDA_ADDRESSES: &str = include_str!("../cuda.addresses");
+/// The management library.
+pub const NVML: &str = include_str!("../nvml.calls");
+
+/// Which library a connection is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Library {
+    Cuda = 0,
+    Nvml = 1,
+}
+
+/// What a connection to the host says first, before anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hello {
+    pub library: Library,
+    /// What the connection is.
+    pub line: LineKind,
+    /// The definition the guest's library was made from.
+    pub hash: u64,
+    /// What the guest's process is known by to the host: two words of chance, which are also
+    /// the key of the memory it lends.
+    pub key: [u64; 2],
+}
+
+/// What a connection carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    /// It lasts as long as the guest's process uses the library, and the host's side of the
+    /// process ends with it. The host asks over it for the guest's functions to be run
+    /// ([`Ask`]).
+    Process = 0,
+    /// One thread's calls. Its ring is the memory the guest lends right after, at this address.
+    Thread = 1,
+}
+
+/// `DSLcuda1` as bytes: what every [`Hello`] begins with.
+const MAGIC: u64 = u64::from_le_bytes(*b"DSLcuda1");
+
+impl Hello {
+    pub const LEN: usize = 48;
+
+    /// As it is sent. `ring` is where a thread's ring is in the guest, 0 for a process's line.
+    pub fn to_bytes(&self, ring: u64) -> [u8; Self::LEN] {
+        let words = [
+            MAGIC,
+            (self.library as u64) | (self.line as u64) << 8,
+            self.hash,
+            self.key[0],
+            self.key[1],
+            ring,
+        ];
+        let mut bytes = [0; Self::LEN];
+        for (at, word) in words.into_iter().enumerate() {
+            bytes[at * 8..at * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// What was sent and where the ring is, or `None` for what is no hello.
+    pub fn from_bytes(bytes: &[u8; Self::LEN]) -> Option<(Self, u64)> {
+        let word = |at: usize| {
+            let mut word = [0; 8];
+            word.copy_from_slice(&bytes[at * 8..at * 8 + 8]);
+            u64::from_le_bytes(word)
+        };
+        let library = match word(1) & 0xff {
+            0 => Library::Cuda,
+            1 => Library::Nvml,
+            _ => return None,
+        };
+        let line = match word(1) >> 8 {
+            0 => LineKind::Process,
+            1 => LineKind::Thread,
+            _ => return None,
+        };
+        (word(0) == MAGIC).then_some((
+            Self {
+                library,
+                line,
+                hash: word(2),
+                key: [word(3), word(4)],
+            },
+            word(5),
+        ))
+    }
+}
+
+/// The byte the host answers a [`Hello`] with when it takes the connection. One it does not take
+/// just ends.
+pub const TAKEN: u8 = 1;
+
+/// The host asks the guest's process to run a function of its own, over the process's line, and
+/// waits for the answer: one word, which the function returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// What the guest knows the function by.
+    pub id: u64,
+    /// What the function is given: two words, each what its kind of function takes.
+    pub given: [u64; 2],
+}
+
+impl Ask {
+    pub const LEN: usize = 24;
+
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        for (at, word) in [self.id, self.given[0], self.given[1]]
+            .into_iter()
+            .enumerate()
+        {
+            bytes[at * 8..at * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8; Self::LEN]) -> Self {
+        let word = |at: usize| {
+            let mut word = [0; 8];
+            word.copy_from_slice(&bytes[at * 8..at * 8 + 8]);
+            u64::from_le_bytes(word)
+        };
+        Self {
+            id: word(0),
+            given: [word(1), word(2)],
+        }
+    }
+}
+
+/// Which function `cuGetProcAddress` gives: the export's name, `Err(true)` when the name is known
+/// and the version asked for is older than it, `Err(false)` when it is not known.
+///
+/// `per_thread` is whether the caller's default stream is its thread's own.
+pub fn address(name: &str, version: i32, per_thread: bool) -> Result<&'static str, bool> {
+    let line = CUDA_ADDRESSES
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find(|line| line.split(' ').next() == Some(name))
+        .ok_or(false)?;
+    // The line is the name, what it is by version, and after a bar what it is for a caller
+    // whose default stream is its thread's own when that differs.
+    let rest = line[name.len()..].trim_start();
+    let (common, own) = rest.split_once(" | ").unwrap_or((rest, rest));
+    let versions = if per_thread { own } else { common };
+    versions
+        .split(' ')
+        .filter_map(|entry| entry.split_once(':'))
+        .find(|(since, _)| since.parse().is_ok_and(|since: i32| version >= since))
+        .map(|(_, export)| export)
+        .ok_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfr8_a_hello_says_what_was_said() {
+        let hello = Hello {
+            library: Library::Nvml,
+            line: LineKind::Thread,
+            hash: 7,
+            key: [1, u64::MAX],
+        };
+        let bytes = hello.to_bytes(0x6000_0000_0000);
+        assert_eq!(Hello::from_bytes(&bytes), Some((hello, 0x6000_0000_0000)));
+        assert_eq!(Hello::from_bytes(&[0; Hello::LEN]), None);
+    }
+
+    #[test]
+    fn lfr8_the_version_asked_for_chooses_the_versioned_function() {
+        assert_eq!(address("cuMemAlloc", 12000, false), Ok("cuMemAlloc_v2"));
+        assert_eq!(address("cuMemAlloc", 2000, false), Ok("cuMemAlloc"));
+        assert_eq!(address("cuMemAlloc", 1000, false), Err(true));
+        assert_eq!(address("cuNoSuchCall", 12000, false), Err(false));
+        let captured = |version| address("cuStreamGetCaptureInfo", version, true);
+        assert_eq!(captured(12030), Ok("cuStreamGetCaptureInfo_v3_ptsz"));
+        assert_eq!(captured(12000), Ok("cuStreamGetCaptureInfo_v2_ptsz"));
+        assert_eq!(address("cuMemcpy", 12000, true), Ok("cuMemcpy_ptds"));
+        assert_eq!(address("cuMemcpy", 12000, false), Ok("cuMemcpy"));
+    }
+
+    #[test]
+    fn lfr8_every_function_an_address_names_is_defined_or_said_to_be_absent() {
+        let table = generate::Table::parse(CUDA).unwrap();
+        for line in CUDA_ADDRESSES.lines().filter(|line| !line.starts_with('#')) {
+            for export in line.split([' ', '|']).filter_map(|e| e.split_once(':')) {
+                assert!(table.knows(export.1), "{} is nowhere", export.1);
+            }
+        }
+    }
+}

@@ -1,0 +1,669 @@
+# The CUDA driver API as DSL carries it: what each function takes and gives, and who does it.
+# How a line is read is said in src/generate.rs. The names and arguments are those of NVIDIA's
+# public documentation of the driver API.
+
+errors unsupported=801 handle=400 invalid=1 lost=46 nothing=100
+
+handle CUcontext
+handle CUstream 1 2
+handle CUevent
+handle CUmodule
+handle CUfunction
+handle CUkernel
+handle CUlibrary
+handle CUarray
+handle CUmipmappedArray
+handle CUtexref
+handle CUsurfref
+handle CUlinkState
+handle CUmemoryPool
+handle CUgraph
+handle CUgraphNode
+handle CUgraphExec
+handle CUuserObject
+handle CUgreenCtx
+handle CUgraphicsResource
+handle CUdevResourceDesc
+handle CUmemGenericAllocationHandle
+handle CUtexObject
+handle CUsurfObject
+
+value CUaddress_mode u32
+value CUarray_format u32
+value CUdevResourceType u32
+value CUdevice i32
+value CUdevice_P2PAttribute u32
+value CUdevice_attribute u32
+value CUdeviceptr u64
+value CUexecAffinityType u32
+value CUfilter_mode u32
+value CUflushGPUDirectRDMAWritesScope u32
+value CUflushGPUDirectRDMAWritesTarget u32
+value CUfunc_cache u32
+value CUfunctionLoadingState u32
+value CUfunction_attribute u32
+value CUgraphConditionalHandle u64
+value CUgraphExecUpdateResult u32
+value CUgraphMem_attribute u32
+value CUgraphNodeType u32
+value CUjitInputType u32
+value CUkernelNodeAttrID u32
+value CUlimit u32
+value CUlogIterator u32
+value CUmemAccess_flags u32
+value CUmemAllocationGranularity_flags u32
+value CUmemAllocationType u32
+value CUmemPool_attribute u32
+value CUmem_advise u32
+value CUmem_range_attribute u32
+value CUmoduleLoadingMode u32
+value CUmulticastGranularity_flags u32
+value CUpointer_attribute u32
+value CUsharedconfig u32
+value CUstreamAttrID u32
+value CUstreamCaptureMode u32
+value CUstreamCaptureStatus u32
+value CUtensorMapDataType u32
+value CUtensorMapFloatOOBfill u32
+value CUtensorMapIm2ColWideMode u32
+value CUtensorMapInterleave u32
+value CUtensorMapL2promotion u32
+value CUtensorMapSwizzle u32
+
+struct CUDA_ARRAY3D_DESCRIPTOR 40
+struct CUDA_ARRAY_DESCRIPTOR 24
+struct CUDA_ARRAY_MEMORY_REQUIREMENTS 32
+struct CUDA_ARRAY_SPARSE_PROPERTIES 48
+struct CUDA_GRAPH_INSTANTIATE_PARAMS 32 CUstream@8 CUgraphNode@16
+struct CUDA_MEMCPY2D 128 checked
+struct CUDA_MEMCPY3D 200 checked
+struct CUDA_MEMCPY3D_PEER 200 CUcontext@64 CUcontext@152 checked
+struct CUDA_MEMSET_NODE_PARAMS 40
+struct CUDA_RESOURCE_DESC 144 checked
+struct CUDA_RESOURCE_VIEW_DESC 112
+struct CUDA_TEXTURE_DESC 104
+struct CUarrayMapInfo 96 checked
+struct CUcolor 16
+struct CUctxCreateParams 24 0@0 0@16
+struct CUdevResource 144 checked
+struct CUdevprop 56
+struct CUexecAffinityParam 8
+struct CUgraphEdgeData 8
+struct CUgraphNodeParams 256
+struct CUgraphExecUpdateResultInfo 24 CUgraphNode@8 CUgraphNode@16
+struct CUipcEventHandle 64
+struct CUipcMemHandle 64
+struct CUkernelNodeAttrValue 64
+struct CUlaunchAttribute 72 checked
+struct CUluid 8
+struct CUmemAccessDesc 12
+struct CUmemAllocationProp 32 0@16
+struct CUmemLocation 8
+struct CUmemPoolProps 88 0@16
+struct CUmemPoolPtrExportData 64
+struct CUmulticastObjectProp 32
+struct CUshape 28
+struct CUstreamAttrValue 64
+struct CUstreamBatchMemOpParams 48
+struct CUtensorMap 128
+struct CUuuid 16
+
+guest cuGetErrorString (error: i32, pStr: ptr)
+guest cuGetErrorName (error: i32, pStr: ptr)
+call cuInit sync (Flags: u32)
+call cuDriverGetVersion sync (driverVersion: out i32)
+call cuDeviceGet sync (device: out CUdevice, ordinal: i32)
+call cuDeviceGetCount sync (count: out i32)
+call cuDeviceGetName sync (name: out u8[len], len: i32, dev: CUdevice)
+call cuDeviceGetUuid_v2 sync (uuid: out CUuuid, dev: CUdevice)
+call cuDeviceGetLuid sync (luid: out CUluid, deviceNodeMask: out u32, dev: CUdevice)
+call cuDeviceTotalMem_v2 sync (bytes: out usize, dev: CUdevice)
+call cuDeviceGetTexture1DLinearMaxWidth sync (maxWidthInElements: out usize, format: CUarray_format, numChannels: u32, dev: CUdevice)
+call cuDeviceGetAttribute sync (pi: out i32, attrib: CUdevice_attribute, dev: CUdevice)
+call cuDeviceGetHostAtomicCapabilities sync (capabilities: out u32[count], operations: in u32[count], count: u32, dev: CUdevice)
+call cuDeviceSetMemPool sync (dev: CUdevice, pool: CUmemoryPool)
+call cuDeviceGetMemPool sync (pool: out CUmemoryPool, dev: CUdevice)
+call cuDeviceGetDefaultMemPool sync (pool_out: out CUmemoryPool, dev: CUdevice)
+call cuDeviceGetExecAffinitySupport sync (pi: out i32, type_: CUexecAffinityType, dev: CUdevice)
+call cuFlushGPUDirectRDMAWrites sync (target: CUflushGPUDirectRDMAWritesTarget, scope: CUflushGPUDirectRDMAWritesScope)
+call cuDeviceGetProperties sync (prop: out CUdevprop, dev: CUdevice)
+call cuDeviceComputeCapability sync (major: out i32, minor: out i32, dev: CUdevice)
+call cuDevicePrimaryCtxRetain sync forget (pctx: out CUcontext, dev: CUdevice)
+call cuDevicePrimaryCtxRelease_v2 sync forget (dev: CUdevice)
+call cuDevicePrimaryCtxSetFlags_v2 sync (dev: CUdevice, flags: u32)
+call cuDevicePrimaryCtxGetState sync (dev: CUdevice, flags: out u32, active: out i32)
+call cuDevicePrimaryCtxReset_v2 sync forget (dev: CUdevice)
+bent cuCtxCreate_v4 sync forget (pctx: out CUcontext, ctxCreateParams: in CUctxCreateParams, flags: u32, dev: CUdevice)
+call cuCtxDestroy_v2 sync forget (ctx: drop CUcontext)
+call cuCtxPushCurrent_v2 sync forget (ctx: CUcontext)
+call cuCtxPopCurrent_v2 sync forget (pctx: out CUcontext)
+bent cuCtxSetCurrent sync (ctx: CUcontext)
+bent cuCtxGetCurrent sync (pctx: out CUcontext)
+call cuCtxGetDevice sync (device: out CUdevice)
+call cuCtxGetDevice_v2 sync (device: out CUdevice, ctx: CUcontext)
+call cuCtxGetFlags sync (flags: out u32)
+call cuCtxSetFlags sync (flags: u32)
+call cuCtxGetId sync (ctx: CUcontext, ctxId: out u64)
+call cuCtxSynchronize sync ()
+call cuCtxSynchronize_v2 sync (ctx: CUcontext)
+call cuCtxSetLimit sync (limit: CUlimit, value: usize)
+call cuCtxGetLimit sync (pvalue: out usize, limit: CUlimit)
+call cuCtxGetCacheConfig sync (pconfig: out CUfunc_cache)
+call cuCtxSetCacheConfig sync (config: CUfunc_cache)
+call cuCtxGetApiVersion sync (ctx: CUcontext, version: out u32)
+call cuCtxGetStreamPriorityRange sync (leastPriority: out i32, greatestPriority: out i32)
+call cuCtxResetPersistingL2Cache sync ()
+call cuCtxGetExecAffinity sync (pExecAffinity: out CUexecAffinityParam, type_: CUexecAffinityType)
+call cuCtxRecordEvent sync (hCtx: CUcontext, hEvent: CUevent)
+call cuCtxWaitEvent sync (hCtx: CUcontext, hEvent: CUevent)
+call cuCtxAttach sync forget (pctx: out CUcontext, flags: u32)
+call cuCtxDetach sync forget (ctx: CUcontext)
+call cuCtxGetSharedMemConfig sync (pConfig: out CUsharedconfig)
+call cuCtxSetSharedMemConfig sync (config: CUsharedconfig)
+guest cuModuleLoad (module: ptr, fname: ptr)
+guest cuModuleLoadData (module: ptr, image: ptr)
+guest cuModuleLoadDataEx (module: ptr, image: ptr, numOptions: u32, options: ptr, optionValues: ptr)
+guest cuModuleLoadFatBinary (module: ptr, fatCubin: ptr)
+bent cuModuleUnload sync forget (hmod: drop CUmodule)
+call cuModuleGetLoadingMode sync (mode: out CUmoduleLoadingMode)
+call cuModuleGetFunction sync (hfunc: out CUfunction, hmod: CUmodule, name: text)
+call cuModuleGetFunctionCount sync (count: out u32, mod_: CUmodule)
+call cuModuleEnumerateFunctions sync (functions: out CUfunction[numFunctions], numFunctions: u32, mod_: CUmodule)
+call cuModuleGetGlobal_v2 sync (dptr: out CUdeviceptr, bytes: out usize, hmod: CUmodule, name: text)
+guest cuLinkCreate_v2 (numOptions: u32, options: ptr, optionValues: ptr, stateOut: ptr)
+guest cuLinkAddData_v2 (state: CUlinkState, type_: CUjitInputType, data: ptr, size: usize, name: ptr, numOptions: u32, options: ptr, optionValues: ptr)
+guest cuLinkAddFile_v2 (state: CUlinkState, type_: CUjitInputType, path: ptr, numOptions: u32, options: ptr, optionValues: ptr)
+guest cuLinkComplete (state: CUlinkState, cubinOut: ptr, sizeOut: ptr)
+bent cuLinkDestroy sync (state: drop CUlinkState)
+call cuModuleGetTexRef sync (pTexRef: out CUtexref, hmod: CUmodule, name: text)
+call cuModuleGetSurfRef sync (pSurfRef: out CUsurfref, hmod: CUmodule, name: text)
+guest cuLibraryLoadData (library: ptr, code: ptr, jitOptions: ptr, jitOptionsValues: ptr, numJitOptions: u32, libraryOptions: ptr, libraryOptionValues: ptr, numLibraryOptions: u32)
+guest cuLibraryLoadFromFile (library: ptr, fileName: ptr, jitOptions: ptr, jitOptionsValues: ptr, numJitOptions: u32, libraryOptions: ptr, libraryOptionValues: ptr, numLibraryOptions: u32)
+bent cuLibraryUnload sync forget (library: drop CUlibrary)
+call cuLibraryGetKernel sync (pKernel: out CUkernel, library: CUlibrary, name: text)
+call cuLibraryGetKernelCount sync (count: out u32, lib: CUlibrary)
+call cuLibraryEnumerateKernels sync (kernels: out CUkernel[numKernels], numKernels: u32, lib: CUlibrary)
+call cuLibraryGetModule sync (pMod: out CUmodule, library: CUlibrary)
+call cuKernelGetFunction sync (pFunc: out CUfunction, kernel: CUkernel)
+call cuKernelGetLibrary sync (pLib: out CUlibrary, kernel: CUkernel)
+call cuLibraryGetGlobal sync (dptr: out CUdeviceptr, bytes: out usize, library: CUlibrary, name: text)
+call cuLibraryGetManaged sync (dptr: out CUdeviceptr, bytes: out usize, library: CUlibrary, name: text)
+call cuLibraryGetUnifiedFunction sync (fptr: out u64, library: CUlibrary, symbol: text)
+call cuKernelGetAttribute sync (pi: out i32, attrib: CUfunction_attribute, kernel: CUkernel, dev: CUdevice)
+call cuKernelSetAttribute sync (attrib: CUfunction_attribute, val: i32, kernel: CUkernel, dev: CUdevice)
+call cuKernelSetCacheConfig sync (kernel: CUkernel, config: CUfunc_cache, dev: CUdevice)
+guest cuKernelGetName (name: ptr, hfunc: CUkernel)
+call cuKernelGetParamInfo sync (kernel: CUkernel, paramIndex: usize, paramOffset: out usize, paramSize: out usize)
+call cuMemGetInfo_v2 sync (free: out usize, total: out usize)
+call cuMemAlloc_v2 sync (dptr: out CUdeviceptr, bytesize: usize)
+call cuMemAllocPitch_v2 sync (dptr: out CUdeviceptr, pPitch: out usize, WidthInBytes: usize, Height: usize, ElementSizeBytes: u32)
+bent cuMemFree_v2 sync forget (dptr: CUdeviceptr)
+bent cuMemGetAddressRange_v2 sync (pbase: out CUdeviceptr, psize: out usize, dptr: CUdeviceptr)
+guest cuMemAllocHost_v2 (pp: ptr, bytesize: usize)
+bent cuMemFreeHost sync forget (p: ptr)
+guest cuMemHostAlloc (pp: ptr, bytesize: usize, Flags: u32)
+guest cuMemHostGetDevicePointer_v2 (pdptr: ptr, p: ptr, Flags: u32)
+guest cuMemHostGetFlags (pFlags: ptr, p: ptr)
+guest cuMemAllocManaged (dptr: ptr, bytesize: usize, flags: u32)
+call cuDeviceGetByPCIBusId sync (dev: out CUdevice, pciBusId: text)
+call cuDeviceGetPCIBusId sync (pciBusId: out u8[len], len: i32, dev: CUdevice)
+call cuIpcGetEventHandle sync (pHandle: out CUipcEventHandle, event: CUevent)
+call cuIpcOpenEventHandle sync (phEvent: out CUevent, handle: CUipcEventHandle)
+call cuIpcGetMemHandle sync (pHandle: out CUipcMemHandle, dptr: CUdeviceptr)
+call cuIpcOpenMemHandle_v2 sync (pdptr: out CUdeviceptr, handle: CUipcMemHandle, Flags: u32)
+call cuIpcCloseMemHandle sync forget (dptr: CUdeviceptr)
+guest cuMemHostRegister_v2 (p: ptr, bytesize: usize, Flags: u32)
+bent cuMemHostUnregister sync (p: ptr)
+guest cuMemcpy+ptds (dst: CUdeviceptr, src: CUdeviceptr, ByteCount: usize)
+guest cuMemcpyPeer+ptds (dstDevice: CUdeviceptr, dstContext: CUcontext, srcDevice: CUdeviceptr, srcContext: CUcontext, ByteCount: usize)
+bent cuMemcpyHtoD_v2+ptds sync (dstDevice: device, srcHost: lent[ByteCount], ByteCount: usize)
+bent cuMemcpyDtoH_v2+ptds sync (dstHost: lent[ByteCount], srcDevice: device, ByteCount: usize)
+call cuMemcpyDtoD_v2+ptds sync (dstDevice: device, srcDevice: device, ByteCount: usize)
+call cuMemcpyDtoA_v2+ptds sync (dstArray: CUarray, dstOffset: usize, srcDevice: device, ByteCount: usize)
+call cuMemcpyAtoD_v2+ptds sync (dstDevice: device, srcArray: CUarray, srcOffset: usize, ByteCount: usize)
+guest cuMemcpyHtoA_v2+ptds (dstArray: CUarray, dstOffset: usize, srcHost: ptr, ByteCount: usize)
+guest cuMemcpyAtoH_v2+ptds (dstHost: ptr, srcArray: CUarray, srcOffset: usize, ByteCount: usize)
+call cuMemcpyAtoA_v2+ptds sync (dstArray: CUarray, dstOffset: usize, srcArray: CUarray, srcOffset: usize, ByteCount: usize)
+bent cuMemcpy2D_v2+ptds sync (pCopy: in CUDA_MEMCPY2D)
+bent cuMemcpy2DUnaligned_v2+ptds sync (pCopy: in CUDA_MEMCPY2D)
+bent cuMemcpy3D_v2+ptds sync (pCopy: in CUDA_MEMCPY3D)
+bent cuMemcpy3DPeer+ptds sync (pCopy: in CUDA_MEMCPY3D_PEER)
+guest cuMemcpyAsync+ptsz (dst: CUdeviceptr, src: CUdeviceptr, ByteCount: usize, hStream: CUstream)
+guest cuMemcpyPeerAsync+ptsz (dstDevice: CUdeviceptr, dstContext: CUcontext, srcDevice: CUdeviceptr, srcContext: CUcontext, ByteCount: usize, hStream: CUstream)
+bent cuMemcpyHtoDAsync_v2+ptsz async (dstDevice: device, srcHost: lent[ByteCount], ByteCount: usize, hStream: CUstream)
+bent cuMemcpyDtoHAsync_v2+ptsz async (dstHost: lent[ByteCount], srcDevice: device, ByteCount: usize, hStream: CUstream)
+call cuMemcpyDtoDAsync_v2+ptsz async (dstDevice: device, srcDevice: device, ByteCount: usize, hStream: CUstream)
+guest cuMemcpyHtoAAsync_v2+ptsz (dstArray: CUarray, dstOffset: usize, srcHost: ptr, ByteCount: usize, hStream: CUstream)
+guest cuMemcpyAtoHAsync_v2+ptsz (dstHost: ptr, srcArray: CUarray, srcOffset: usize, ByteCount: usize, hStream: CUstream)
+bent cuMemcpy2DAsync_v2+ptsz async (pCopy: in CUDA_MEMCPY2D, hStream: CUstream)
+bent cuMemcpy3DAsync_v2+ptsz async (pCopy: in CUDA_MEMCPY3D, hStream: CUstream)
+bent cuMemcpy3DPeerAsync+ptsz async (pCopy: in CUDA_MEMCPY3D_PEER, hStream: CUstream)
+guest cuMemcpyBatchAsync_v2+ptsz (dsts: ptr, srcs: ptr, sizes: ptr, count: usize, attrs: ptr, attrsIdxs: ptr, numAttrs: usize, hStream: CUstream)
+call cuMemsetD8_v2+ptds sync (dstDevice: device, uc: u8, N: usize)
+call cuMemsetD16_v2+ptds sync (dstDevice: device, us: u16, N: usize)
+call cuMemsetD32_v2+ptds sync (dstDevice: device, ui: u32, N: usize)
+call cuMemsetD2D8_v2+ptds sync (dstDevice: device, dstPitch: usize, uc: u8, Width: usize, Height: usize)
+call cuMemsetD2D16_v2+ptds sync (dstDevice: device, dstPitch: usize, us: u16, Width: usize, Height: usize)
+call cuMemsetD2D32_v2+ptds sync (dstDevice: device, dstPitch: usize, ui: u32, Width: usize, Height: usize)
+call cuMemsetD8Async+ptsz async (dstDevice: device, uc: u8, N: usize, hStream: CUstream)
+call cuMemsetD16Async+ptsz async (dstDevice: device, us: u16, N: usize, hStream: CUstream)
+call cuMemsetD32Async+ptsz async (dstDevice: device, ui: u32, N: usize, hStream: CUstream)
+call cuMemsetD2D8Async+ptsz async (dstDevice: device, dstPitch: usize, uc: u8, Width: usize, Height: usize, hStream: CUstream)
+call cuMemsetD2D16Async+ptsz async (dstDevice: device, dstPitch: usize, us: u16, Width: usize, Height: usize, hStream: CUstream)
+call cuMemsetD2D32Async+ptsz async (dstDevice: device, dstPitch: usize, ui: u32, Width: usize, Height: usize, hStream: CUstream)
+call cuArrayCreate_v2 sync (pHandle: out CUarray, pAllocateArray: in CUDA_ARRAY_DESCRIPTOR)
+call cuArrayGetDescriptor_v2 sync (pArrayDescriptor: out CUDA_ARRAY_DESCRIPTOR, hArray: CUarray)
+call cuArrayGetSparseProperties sync (sparseProperties: out CUDA_ARRAY_SPARSE_PROPERTIES, array: CUarray)
+call cuMipmappedArrayGetSparseProperties sync (sparseProperties: out CUDA_ARRAY_SPARSE_PROPERTIES, mipmap: CUmipmappedArray)
+call cuArrayGetMemoryRequirements sync (memoryRequirements: out CUDA_ARRAY_MEMORY_REQUIREMENTS, array: CUarray, device: CUdevice)
+call cuMipmappedArrayGetMemoryRequirements sync (memoryRequirements: out CUDA_ARRAY_MEMORY_REQUIREMENTS, mipmap: CUmipmappedArray, device: CUdevice)
+call cuArrayGetPlane sync (pPlaneArray: out CUarray, hArray: CUarray, planeIdx: u32)
+call cuArrayDestroy sync forget (hArray: drop CUarray)
+call cuArray3DCreate_v2 sync (pHandle: out CUarray, pAllocateArray: in CUDA_ARRAY3D_DESCRIPTOR)
+call cuArray3DGetDescriptor_v2 sync (pArrayDescriptor: out CUDA_ARRAY3D_DESCRIPTOR, hArray: CUarray)
+call cuMipmappedArrayCreate sync (pHandle: out CUmipmappedArray, pMipmappedArrayDesc: in CUDA_ARRAY3D_DESCRIPTOR, numMipmapLevels: u32)
+call cuMipmappedArrayGetLevel sync (pLevelArray: out CUarray, hMipmappedArray: CUmipmappedArray, level: u32)
+call cuMipmappedArrayDestroy sync (hMipmappedArray: drop CUmipmappedArray)
+call cuMemAddressReserve sync (ptr: out CUdeviceptr, size: usize, alignment: usize, addr: CUdeviceptr, flags: u64)
+call cuMemAddressFree sync forget (ptr: CUdeviceptr, size: usize)
+call cuMemCreate sync (handle: out CUmemGenericAllocationHandle, size: usize, prop: in CUmemAllocationProp, flags: u64)
+call cuMemRelease sync (handle: drop CUmemGenericAllocationHandle)
+call cuMemMap sync (ptr: CUdeviceptr, size: usize, offset: usize, handle: CUmemGenericAllocationHandle, flags: u64)
+call cuMemMapArrayAsync+ptsz sync (mapInfoList: in CUarrayMapInfo[count], count: u32, hStream: CUstream)
+call cuMemUnmap sync forget (ptr: CUdeviceptr, size: usize)
+call cuMemSetAccess sync (ptr: CUdeviceptr, size: usize, desc: in CUmemAccessDesc[count], count: usize)
+call cuMemGetAccess sync (flags: out u64, location: in CUmemLocation, ptr: CUdeviceptr)
+call cuMemGetAllocationGranularity sync (granularity: out usize, prop: in CUmemAllocationProp, option: CUmemAllocationGranularity_flags)
+call cuMemGetAllocationPropertiesFromHandle sync (prop: out CUmemAllocationProp, handle: CUmemGenericAllocationHandle)
+call cuMemRetainAllocationHandle sync (handle: out CUmemGenericAllocationHandle, addr: ptr)
+call cuMemFreeAsync+ptsz async forget (dptr: CUdeviceptr, hStream: CUstream)
+call cuMemAllocAsync+ptsz sync (dptr: out CUdeviceptr, bytesize: usize, hStream: CUstream)
+call cuMemPoolTrimTo sync forget (pool: CUmemoryPool, minBytesToKeep: usize)
+guest cuMemPoolSetAttribute (pool: CUmemoryPool, attr: CUmemPool_attribute, value: ptr)
+guest cuMemPoolGetAttribute (pool: CUmemoryPool, attr: CUmemPool_attribute, value: ptr)
+call cuMemPoolSetAccess sync (pool: CUmemoryPool, map: in CUmemAccessDesc[count], count: usize)
+call cuMemPoolGetAccess sync (flags: out CUmemAccess_flags, memPool: CUmemoryPool, location: in CUmemLocation)
+call cuMemPoolCreate sync (pool: out CUmemoryPool, poolProps: in CUmemPoolProps)
+call cuMemPoolDestroy sync forget (pool: drop CUmemoryPool)
+call cuMemGetDefaultMemPool sync (pool_out: out CUmemoryPool, location: in CUmemLocation, type_: CUmemAllocationType)
+call cuMemGetMemPool sync (pool: out CUmemoryPool, location: in CUmemLocation, type_: CUmemAllocationType)
+call cuMemSetMemPool sync (location: in CUmemLocation, type_: CUmemAllocationType, pool: CUmemoryPool)
+call cuMemAllocFromPoolAsync+ptsz sync (dptr: out CUdeviceptr, bytesize: usize, pool: CUmemoryPool, hStream: CUstream)
+call cuMemPoolExportPointer sync (shareData_out: out CUmemPoolPtrExportData, ptr: CUdeviceptr)
+call cuMemPoolImportPointer sync (ptr_out: out CUdeviceptr, pool: CUmemoryPool, shareData: in CUmemPoolPtrExportData)
+call cuMulticastCreate sync (mcHandle: out CUmemGenericAllocationHandle, prop: in CUmulticastObjectProp)
+call cuMulticastAddDevice sync (mcHandle: CUmemGenericAllocationHandle, dev: CUdevice)
+call cuMulticastBindMem sync (mcHandle: CUmemGenericAllocationHandle, mcOffset: usize, memHandle: CUmemGenericAllocationHandle, memOffset: usize, size: usize, flags: u64)
+call cuMulticastBindAddr sync (mcHandle: CUmemGenericAllocationHandle, mcOffset: usize, memptr: CUdeviceptr, size: usize, flags: u64)
+call cuMulticastUnbind sync (mcHandle: CUmemGenericAllocationHandle, dev: CUdevice, mcOffset: usize, size: usize)
+call cuMulticastGetGranularity sync (granularity: out usize, prop: in CUmulticastObjectProp, option: CUmulticastGranularity_flags)
+guest cuPointerGetAttribute (data: ptr, attribute: CUpointer_attribute, ptr: CUdeviceptr)
+bent cuMemPrefetchAsync_v2+ptsz async (devPtr: CUdeviceptr, count: usize, location: CUmemLocation, flags: u32, hStream: CUstream)
+bent cuMemAdvise_v2 sync (devPtr: CUdeviceptr, count: usize, advice: CUmem_advise, location: CUmemLocation)
+guest cuMemPrefetchBatchAsync+ptsz (dptrs: ptr, sizes: ptr, count: usize, prefetchLocs: ptr, prefetchLocIdxs: ptr, numPrefetchLocs: usize, flags: u64, hStream: CUstream)
+guest cuMemDiscardBatchAsync+ptsz (dptrs: ptr, sizes: ptr, count: usize, flags: u64, hStream: CUstream)
+guest cuMemDiscardAndPrefetchBatchAsync+ptsz (dptrs: ptr, sizes: ptr, count: usize, prefetchLocs: ptr, prefetchLocIdxs: ptr, numPrefetchLocs: usize, flags: u64, hStream: CUstream)
+guest cuMemRangeGetAttribute (data: ptr, dataSize: usize, attribute: CUmem_range_attribute, devPtr: CUdeviceptr, count: usize)
+guest cuMemRangeGetAttributes (data: ptr, dataSizes: ptr, attributes: ptr, numAttributes: usize, devPtr: CUdeviceptr, count: usize)
+bent cuPointerSetAttribute sync (value: in u32, attribute: CUpointer_attribute, ptr: CUdeviceptr)
+guest cuPointerGetAttributes (numAttributes: u32, attributes: ptr, data: ptr, ptr: CUdeviceptr)
+call cuStreamCreate sync (phStream: out CUstream, Flags: u32)
+call cuStreamCreateWithPriority sync (phStream: out CUstream, flags: u32, priority: i32)
+call cuStreamGetPriority+ptsz sync (hStream: CUstream, priority: out i32)
+call cuStreamGetDevice+ptsz sync (hStream: CUstream, device: out CUdevice)
+call cuStreamGetFlags+ptsz sync (hStream: CUstream, flags: out u32)
+call cuStreamGetId+ptsz sync (hStream: CUstream, streamId: out u64)
+call cuStreamGetCtx+ptsz sync (hStream: CUstream, pctx: out CUcontext)
+call cuStreamGetCtx_v2+ptsz sync (hStream: CUstream, pCtx: out CUcontext, pGreenCtx: out CUgreenCtx)
+call cuStreamWaitEvent+ptsz async (hStream: CUstream, hEvent: CUevent, Flags: u32)
+guest cuStreamAddCallback+ptsz (hStream: CUstream, callback: ptr, userData: ptr, flags: u32)
+bent cuStreamBeginCapture_v2+ptsz sync (hStream: CUstream, mode: CUstreamCaptureMode)
+bent cuStreamBeginCaptureToGraph+ptsz sync (hStream: CUstream, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], dependencyData: in CUgraphEdgeData[numDependencies], numDependencies: usize, mode: CUstreamCaptureMode)
+call cuThreadExchangeStreamCaptureMode sync (mode: io u32)
+bent cuStreamEndCapture+ptsz sync (hStream: CUstream, phGraph: out CUgraph)
+call cuStreamIsCapturing+ptsz sync (hStream: CUstream, captureStatus: out CUstreamCaptureStatus)
+guest cuStreamGetCaptureInfo_v3+ptsz (hStream: CUstream, captureStatus_out: ptr, id_out: ptr, graph_out: ptr, dependencies_out: ptr, edgeData_out: ptr, numDependencies_out: ptr)
+call cuStreamUpdateCaptureDependencies_v2+ptsz sync (hStream: CUstream, dependencies: in CUgraphNode[numDependencies], dependencyData: in CUgraphEdgeData[numDependencies], numDependencies: usize, flags: u32)
+call cuStreamAttachMemAsync+ptsz sync (hStream: CUstream, dptr: CUdeviceptr, length: usize, flags: u32)
+call cuStreamQuery+ptsz sync (hStream: CUstream)
+call cuStreamSynchronize+ptsz sync forget (hStream: CUstream)
+call cuStreamDestroy_v2 sync forget (hStream: drop CUstream)
+call cuStreamCopyAttributes+ptsz sync (dstStream: CUstream, srcStream: CUstream)
+call cuStreamGetAttribute+ptsz sync (hStream: CUstream, attr: CUstreamAttrID, value: out CUstreamAttrValue)
+call cuStreamSetAttribute+ptsz sync (hStream: CUstream, attr: CUstreamAttrID, param: in CUstreamAttrValue)
+call cuEventCreate sync (phEvent: out CUevent, Flags: u32)
+call cuEventRecord+ptsz async (hEvent: CUevent, hStream: CUstream)
+call cuEventRecordWithFlags+ptsz async (hEvent: CUevent, hStream: CUstream, flags: u32)
+call cuEventQuery sync (hEvent: CUevent)
+call cuEventSynchronize sync (hEvent: CUevent)
+call cuEventDestroy_v2 sync (hEvent: drop CUevent)
+call cuEventElapsedTime_v2 sync (pMilliseconds: out f32, hStart: CUevent, hEnd: CUevent)
+call cuStreamWaitValue32_v2+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u32, flags: u32)
+call cuStreamWaitValue64_v2+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u64, flags: u32)
+call cuStreamWriteValue32_v2+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u32, flags: u32)
+call cuStreamWriteValue64_v2+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u64, flags: u32)
+call cuStreamBatchMemOp_v2+ptsz async (stream: CUstream, count: u32, paramArray: in CUstreamBatchMemOpParams[count], flags: u32)
+call cuFuncGetAttribute sync (pi: out i32, attrib: CUfunction_attribute, hfunc: CUfunction)
+call cuFuncSetAttribute sync (hfunc: CUfunction, attrib: CUfunction_attribute, value: i32)
+call cuFuncSetCacheConfig sync (hfunc: CUfunction, config: CUfunc_cache)
+call cuFuncGetModule sync (hmod: out CUmodule, hfunc: CUfunction)
+guest cuFuncGetName (name: ptr, hfunc: CUfunction)
+call cuFuncGetParamInfo sync (func: CUfunction, paramIndex: usize, paramOffset: out usize, paramSize: out usize)
+call cuFuncIsLoaded sync (state: out CUfunctionLoadingState, function: CUfunction)
+call cuFuncLoad sync (function: CUfunction)
+guest cuLaunchKernel+ptsz (f: CUfunction, gridDimX: u32, gridDimY: u32, gridDimZ: u32, blockDimX: u32, blockDimY: u32, blockDimZ: u32, sharedMemBytes: u32, hStream: CUstream, kernelParams: ptr, extra: ptr)
+guest cuLaunchKernelEx+ptsz (config: ptr, f: CUfunction, kernelParams: ptr, extra: ptr)
+guest cuLaunchCooperativeKernel+ptsz (f: CUfunction, gridDimX: u32, gridDimY: u32, gridDimZ: u32, blockDimX: u32, blockDimY: u32, blockDimZ: u32, sharedMemBytes: u32, hStream: CUstream, kernelParams: ptr)
+guest cuLaunchHostFunc+ptsz (hStream: CUstream, fn_: ptr, userData: ptr)
+call cuFuncSetBlockShape async (hfunc: CUfunction, x: i32, y: i32, z: i32)
+call cuFuncSetSharedSize async (hfunc: CUfunction, bytes: u32)
+call cuParamSetSize async (hfunc: CUfunction, numbytes: u32)
+call cuParamSeti async (hfunc: CUfunction, offset: i32, value: u32)
+call cuParamSetf async (hfunc: CUfunction, offset: i32, value: f32)
+call cuParamSetv async (hfunc: CUfunction, offset: i32, ptr: in u8[numbytes], numbytes: u32)
+call cuLaunch async (f: CUfunction)
+call cuLaunchGrid async (f: CUfunction, grid_width: i32, grid_height: i32)
+call cuLaunchGridAsync async (f: CUfunction, grid_width: i32, grid_height: i32, hStream: CUstream)
+call cuParamSetTexRef async (hfunc: CUfunction, texunit: i32, hTexRef: CUtexref)
+call cuFuncSetSharedMemConfig sync (hfunc: CUfunction, config: CUsharedconfig)
+call cuGraphCreate sync (phGraph: out CUgraph, flags: u32)
+guest cuGraphAddKernelNode_v2 (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, numDependencies: usize, nodeParams: ptr)
+guest cuGraphKernelNodeGetParams_v2 (hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphKernelNodeSetParams_v2 (hNode: CUgraphNode, nodeParams: ptr)
+bent cuGraphAddMemcpyNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, copyParams: in CUDA_MEMCPY3D, ctx: CUcontext)
+bent cuGraphMemcpyNodeGetParams sync (hNode: CUgraphNode, nodeParams: out CUDA_MEMCPY3D)
+bent cuGraphMemcpyNodeSetParams sync (hNode: CUgraphNode, nodeParams: in CUDA_MEMCPY3D)
+call cuGraphAddMemsetNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, memsetParams: in CUDA_MEMSET_NODE_PARAMS, ctx: CUcontext)
+call cuGraphMemsetNodeGetParams sync (hNode: CUgraphNode, nodeParams: out CUDA_MEMSET_NODE_PARAMS)
+call cuGraphMemsetNodeSetParams sync (hNode: CUgraphNode, nodeParams: in CUDA_MEMSET_NODE_PARAMS)
+guest cuGraphAddHostNode (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, numDependencies: usize, nodeParams: ptr)
+guest cuGraphHostNodeGetParams (hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphHostNodeSetParams (hNode: CUgraphNode, nodeParams: ptr)
+call cuGraphAddChildGraphNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, childGraph: CUgraph)
+call cuGraphChildGraphNodeGetGraph sync (hNode: CUgraphNode, phGraph: out CUgraph)
+call cuGraphAddEmptyNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize)
+call cuGraphAddEventRecordNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, event: CUevent)
+call cuGraphEventRecordNodeGetEvent sync (hNode: CUgraphNode, event_out: out CUevent)
+call cuGraphEventRecordNodeSetEvent sync (hNode: CUgraphNode, event: CUevent)
+call cuGraphAddEventWaitNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, event: CUevent)
+call cuGraphEventWaitNodeGetEvent sync (hNode: CUgraphNode, event_out: out CUevent)
+call cuGraphEventWaitNodeSetEvent sync (hNode: CUgraphNode, event: CUevent)
+guest cuGraphAddBatchMemOpNode (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, numDependencies: usize, nodeParams: ptr)
+guest cuGraphBatchMemOpNodeGetParams (hNode: CUgraphNode, nodeParams_out: ptr)
+guest cuGraphBatchMemOpNodeSetParams (hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphExecBatchMemOpNodeSetParams (hGraphExec: CUgraphExec, hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphAddMemAllocNode (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, numDependencies: usize, nodeParams: ptr)
+guest cuGraphMemAllocNodeGetParams (hNode: CUgraphNode, params_out: ptr)
+call cuGraphAddMemFreeNode sync (phGraphNode: out CUgraphNode, hGraph: CUgraph, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, dptr: CUdeviceptr)
+call cuGraphMemFreeNodeGetParams sync (hNode: CUgraphNode, dptr_out: out CUdeviceptr)
+call cuDeviceGraphMemTrim sync (device: CUdevice)
+guest cuDeviceGetGraphMemAttribute (device: CUdevice, attr: CUgraphMem_attribute, value: ptr)
+guest cuDeviceSetGraphMemAttribute (device: CUdevice, attr: CUgraphMem_attribute, value: ptr)
+call cuGraphClone sync (phGraphClone: out CUgraph, originalGraph: CUgraph)
+call cuGraphNodeFindInClone sync (phNode: out CUgraphNode, hOriginalNode: CUgraphNode, hClonedGraph: CUgraph)
+call cuGraphNodeGetType sync (hNode: CUgraphNode, type_: out CUgraphNodeType)
+call cuGraphGetNodes sync (hGraph: CUgraph, nodes: out CUgraphNode[*numNodes], numNodes: out usize)
+call cuGraphGetRootNodes sync (hGraph: CUgraph, rootNodes: out CUgraphNode[*numRootNodes], numRootNodes: out usize)
+call cuGraphGetEdges_v2 sync (hGraph: CUgraph, from: out CUgraphNode[*numEdges], to: out CUgraphNode[*numEdges], edgeData: out CUgraphEdgeData[*numEdges], numEdges: out usize)
+call cuGraphNodeGetDependencies_v2 sync (hNode: CUgraphNode, dependencies: out CUgraphNode[*numDependencies], edgeData: out CUgraphEdgeData[*numDependencies], numDependencies: out usize)
+call cuGraphNodeGetDependentNodes_v2 sync (hNode: CUgraphNode, dependentNodes: out CUgraphNode[*numDependentNodes], edgeData: out CUgraphEdgeData[*numDependentNodes], numDependentNodes: out usize)
+call cuGraphAddDependencies_v2 sync (hGraph: CUgraph, from: in CUgraphNode[numDependencies], to: in CUgraphNode[numDependencies], edgeData: in CUgraphEdgeData[numDependencies], numDependencies: usize)
+call cuGraphRemoveDependencies_v2 sync (hGraph: CUgraph, from: in CUgraphNode[numDependencies], to: in CUgraphNode[numDependencies], edgeData: in CUgraphEdgeData[numDependencies], numDependencies: usize)
+call cuGraphDestroyNode sync (hNode: drop CUgraphNode)
+call cuGraphInstantiateWithFlags sync (phGraphExec: out CUgraphExec, hGraph: CUgraph, flags: u64)
+call cuGraphInstantiateWithParams+ptsz sync (phGraphExec: out CUgraphExec, hGraph: CUgraph, instantiateParams: io CUDA_GRAPH_INSTANTIATE_PARAMS)
+call cuGraphExecGetFlags sync (hGraphExec: CUgraphExec, flags: out u64)
+guest cuGraphExecKernelNodeSetParams_v2 (hGraphExec: CUgraphExec, hNode: CUgraphNode, nodeParams: ptr)
+bent cuGraphExecMemcpyNodeSetParams sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, copyParams: in CUDA_MEMCPY3D, ctx: CUcontext)
+call cuGraphExecMemsetNodeSetParams sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, memsetParams: in CUDA_MEMSET_NODE_PARAMS, ctx: CUcontext)
+guest cuGraphExecHostNodeSetParams (hGraphExec: CUgraphExec, hNode: CUgraphNode, nodeParams: ptr)
+call cuGraphExecChildGraphNodeSetParams sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, childGraph: CUgraph)
+call cuGraphExecEventRecordNodeSetEvent sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, event: CUevent)
+call cuGraphExecEventWaitNodeSetEvent sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, event: CUevent)
+call cuGraphNodeSetEnabled sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, isEnabled: u32)
+call cuGraphNodeGetEnabled sync (hGraphExec: CUgraphExec, hNode: CUgraphNode, isEnabled: out u32)
+call cuGraphUpload+ptsz sync (hGraph: CUgraphExec, hStream: CUstream)
+call cuGraphLaunch+ptsz async (hGraph: CUgraphExec, hStream: CUstream)
+call cuGraphExecDestroy sync forget (hGraphExec: drop CUgraphExec)
+call cuGraphDestroy sync forget (hGraph: drop CUgraph)
+call cuGraphExecUpdate_v2 sync (hGraphExec: CUgraphExec, hGraph: CUgraph, resultInfo: out CUgraphExecUpdateResultInfo)
+call cuGraphKernelNodeCopyAttributes sync (dst: CUgraphNode, src: CUgraphNode)
+call cuGraphKernelNodeGetAttribute sync (hNode: CUgraphNode, attr: CUkernelNodeAttrID, value_out: out CUkernelNodeAttrValue)
+call cuGraphKernelNodeSetAttribute sync (hNode: CUgraphNode, attr: CUkernelNodeAttrID, value: in CUkernelNodeAttrValue)
+guest cuGraphDebugDotPrint (hGraph: CUgraph, path: ptr, flags: u32)
+guest cuUserObjectCreate (object_out: ptr, ptr: ptr, destroy: ptr, initialRefcount: u32, flags: u32)
+call cuUserObjectRetain sync (object: CUuserObject, count: u32)
+call cuUserObjectRelease sync (object: CUuserObject, count: u32)
+call cuGraphRetainUserObject sync (graph: CUgraph, object: CUuserObject, count: u32, flags: u32)
+call cuGraphReleaseUserObject sync (graph: CUgraph, object: CUuserObject, count: u32)
+guest cuGraphAddNode_v2 (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, dependencyData: ptr, numDependencies: usize, nodeParams: ptr)
+guest cuGraphNodeSetParams (hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphExecNodeSetParams (hGraphExec: CUgraphExec, hNode: CUgraphNode, nodeParams: ptr)
+call cuGraphConditionalHandleCreate sync (pHandle_out: out CUgraphConditionalHandle, hGraph: CUgraph, ctx: CUcontext, defaultLaunchValue: u32, flags: u32)
+call cuOccupancyMaxActiveBlocksPerMultiprocessor sync (numBlocks: out i32, func: CUfunction, blockSize: i32, dynamicSMemSize: usize)
+call cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags sync (numBlocks: out i32, func: CUfunction, blockSize: i32, dynamicSMemSize: usize, flags: u32)
+guest cuOccupancyMaxPotentialBlockSize (minGridSize: ptr, blockSize: ptr, func: CUfunction, blockSizeToDynamicSMemSize: ptr, dynamicSMemSize: usize, blockSizeLimit: i32)
+guest cuOccupancyMaxPotentialBlockSizeWithFlags (minGridSize: ptr, blockSize: ptr, func: CUfunction, blockSizeToDynamicSMemSize: ptr, dynamicSMemSize: usize, blockSizeLimit: i32, flags: u32)
+call cuOccupancyAvailableDynamicSMemPerBlock sync (dynamicSmemSize: out usize, func: CUfunction, numBlocks: i32, blockSize: i32)
+guest cuOccupancyMaxPotentialClusterSize (clusterSize: ptr, func: CUfunction, config: ptr)
+guest cuOccupancyMaxActiveClusters (numClusters: ptr, func: CUfunction, config: ptr)
+call cuTexRefSetArray sync (hTexRef: CUtexref, hArray: CUarray, Flags: u32)
+call cuTexRefSetMipmappedArray sync (hTexRef: CUtexref, hMipmappedArray: CUmipmappedArray, Flags: u32)
+call cuTexRefSetAddress_v2 sync (ByteOffset: out usize, hTexRef: CUtexref, dptr: CUdeviceptr, bytes: usize)
+call cuTexRefSetAddress2D_v3 sync (hTexRef: CUtexref, desc: in CUDA_ARRAY_DESCRIPTOR, dptr: CUdeviceptr, Pitch: usize)
+call cuTexRefSetFormat sync (hTexRef: CUtexref, fmt: CUarray_format, NumPackedComponents: i32)
+call cuTexRefSetAddressMode sync (hTexRef: CUtexref, dim: i32, am: CUaddress_mode)
+call cuTexRefSetFilterMode sync (hTexRef: CUtexref, fm: CUfilter_mode)
+call cuTexRefSetMipmapFilterMode sync (hTexRef: CUtexref, fm: CUfilter_mode)
+call cuTexRefSetMipmapLevelBias sync (hTexRef: CUtexref, bias: f32)
+call cuTexRefSetMipmapLevelClamp sync (hTexRef: CUtexref, minMipmapLevelClamp: f32, maxMipmapLevelClamp: f32)
+call cuTexRefSetMaxAnisotropy sync (hTexRef: CUtexref, maxAniso: u32)
+call cuTexRefSetBorderColor sync (hTexRef: CUtexref, pBorderColor: in CUcolor)
+call cuTexRefSetFlags sync (hTexRef: CUtexref, Flags: u32)
+call cuTexRefGetAddress_v2 sync (pdptr: out CUdeviceptr, hTexRef: CUtexref)
+call cuTexRefGetArray sync (phArray: out CUarray, hTexRef: CUtexref)
+call cuTexRefGetMipmappedArray sync (phMipmappedArray: out CUmipmappedArray, hTexRef: CUtexref)
+call cuTexRefGetAddressMode sync (pam: out CUaddress_mode, hTexRef: CUtexref, dim: i32)
+call cuTexRefGetFilterMode sync (pfm: out CUfilter_mode, hTexRef: CUtexref)
+call cuTexRefGetFormat sync (pFormat: out CUarray_format, pNumChannels: out i32, hTexRef: CUtexref)
+call cuTexRefGetMipmapFilterMode sync (pfm: out CUfilter_mode, hTexRef: CUtexref)
+call cuTexRefGetMipmapLevelBias sync (pbias: out f32, hTexRef: CUtexref)
+call cuTexRefGetMipmapLevelClamp sync (pminMipmapLevelClamp: out f32, pmaxMipmapLevelClamp: out f32, hTexRef: CUtexref)
+call cuTexRefGetMaxAnisotropy sync (pmaxAniso: out i32, hTexRef: CUtexref)
+call cuTexRefGetBorderColor sync (pBorderColor: out CUcolor, hTexRef: CUtexref)
+call cuTexRefGetFlags sync (pFlags: out u32, hTexRef: CUtexref)
+call cuTexRefCreate sync (pTexRef: out CUtexref)
+call cuTexRefDestroy sync (hTexRef: drop CUtexref)
+call cuSurfRefSetArray sync (hSurfRef: CUsurfref, hArray: CUarray, Flags: u32)
+call cuSurfRefGetArray sync (phArray: out CUarray, hSurfRef: CUsurfref)
+call cuTexObjectCreate sync (pTexObject: out CUtexObject, pResDesc: in CUDA_RESOURCE_DESC, pTexDesc: in CUDA_TEXTURE_DESC, pResViewDesc: in CUDA_RESOURCE_VIEW_DESC)
+call cuTexObjectDestroy sync (texObject: drop CUtexObject)
+call cuTexObjectGetResourceDesc sync (pResDesc: out CUDA_RESOURCE_DESC, texObject: CUtexObject)
+call cuTexObjectGetTextureDesc sync (pTexDesc: out CUDA_TEXTURE_DESC, texObject: CUtexObject)
+call cuTexObjectGetResourceViewDesc sync (pResViewDesc: out CUDA_RESOURCE_VIEW_DESC, texObject: CUtexObject)
+call cuSurfObjectCreate sync (pSurfObject: out CUsurfObject, pResDesc: in CUDA_RESOURCE_DESC)
+call cuSurfObjectDestroy sync (surfObject: drop CUsurfObject)
+call cuSurfObjectGetResourceDesc sync (pResDesc: out CUDA_RESOURCE_DESC, surfObject: CUsurfObject)
+call cuTensorMapEncodeTiled sync (tensorMap: out CUtensorMap, tensorDataType: CUtensorMapDataType, tensorRank: u32, globalAddress: ptr, globalDim: in u64[tensorRank], globalStrides: in u64[tensorRank-1], boxDim: in u32[tensorRank], elementStrides: in u32[tensorRank], interleave: CUtensorMapInterleave, swizzle: CUtensorMapSwizzle, l2Promotion: CUtensorMapL2promotion, oobFill: CUtensorMapFloatOOBfill)
+call cuTensorMapEncodeIm2col sync (tensorMap: out CUtensorMap, tensorDataType: CUtensorMapDataType, tensorRank: u32, globalAddress: ptr, globalDim: in u64[tensorRank], globalStrides: in u64[tensorRank-1], pixelBoxLowerCorner: in i32[tensorRank-2], pixelBoxUpperCorner: in i32[tensorRank-2], channelsPerPixel: u32, pixelsPerColumn: u32, elementStrides: in u32[tensorRank], interleave: CUtensorMapInterleave, swizzle: CUtensorMapSwizzle, l2Promotion: CUtensorMapL2promotion, oobFill: CUtensorMapFloatOOBfill)
+call cuTensorMapEncodeIm2colWide sync (tensorMap: out CUtensorMap, tensorDataType: CUtensorMapDataType, tensorRank: u32, globalAddress: ptr, globalDim: in u64[tensorRank], globalStrides: in u64[tensorRank-1], pixelBoxLowerCornerWidth: i32, pixelBoxUpperCornerWidth: i32, channelsPerPixel: u32, pixelsPerColumn: u32, elementStrides: in u32[tensorRank], interleave: CUtensorMapInterleave, mode: CUtensorMapIm2ColWideMode, swizzle: CUtensorMapSwizzle, l2Promotion: CUtensorMapL2promotion, oobFill: CUtensorMapFloatOOBfill)
+call cuTensorMapReplaceAddress sync (tensorMap: io CUtensorMap, globalAddress: ptr)
+call cuDeviceCanAccessPeer sync (canAccessPeer: out i32, dev: CUdevice, peerDev: CUdevice)
+call cuCtxEnablePeerAccess sync (peerContext: CUcontext, Flags: u32)
+call cuCtxDisablePeerAccess sync (peerContext: CUcontext)
+call cuDeviceGetP2PAttribute sync (value: out i32, attrib: CUdevice_P2PAttribute, srcDevice: CUdevice, dstDevice: CUdevice)
+call cuDeviceGetP2PAtomicCapabilities sync (capabilities: out u32[count], operations: in u32[count], count: u32, srcDevice: CUdevice, dstDevice: CUdevice)
+guest cuGetProcAddress_v2 (symbol: ptr, pfn: ptr, cudaVersion: i32, flags: u64, symbolStatus: ptr)
+guest cuGetExportTable (ppExportTable: ptr, pExportTableId: ptr)
+call cuGreenCtxCreate sync (phCtx: out CUgreenCtx, desc: CUdevResourceDesc, dev: CUdevice, flags: u32)
+call cuGreenCtxDestroy sync forget (hCtx: drop CUgreenCtx)
+call cuCtxFromGreenCtx sync (pContext: out CUcontext, hCtx: CUgreenCtx)
+call cuDeviceGetDevResource sync (device: CUdevice, resource: out CUdevResource, type_: CUdevResourceType)
+call cuCtxGetDevResource sync (hCtx: CUcontext, resource: out CUdevResource, type_: CUdevResourceType)
+call cuGreenCtxGetDevResource sync (hCtx: CUgreenCtx, resource: out CUdevResource, type_: CUdevResourceType)
+call cuDevSmResourceSplitByCount sync (result: out CUdevResource[*nbGroups], nbGroups: out u32, input: in CUdevResource, remaining: out CUdevResource, useFlags: u32, minCount: u32)
+call cuDevResourceGenerateDesc sync (phDesc: out CUdevResourceDesc, resources: in CUdevResource[nbResources], nbResources: u32)
+call cuGreenCtxRecordEvent sync (hCtx: CUgreenCtx, hEvent: CUevent)
+call cuGreenCtxWaitEvent sync (hCtx: CUgreenCtx, hEvent: CUevent)
+call cuStreamGetGreenCtx sync (hStream: CUstream, phCtx: out CUgreenCtx)
+call cuGreenCtxStreamCreate sync (phStream: out CUstream, greenCtx: CUgreenCtx, flags: u32, priority: i32)
+call cuGreenCtxGetId sync (greenCtx: CUgreenCtx, greenCtxId: out u64)
+call cuLogsCurrent sync (iterator_out: out CUlogIterator, flags: u32)
+guest cuLogsDumpToFile (iterator: ptr, pathToFile: ptr, flags: u32)
+call cuLogsDumpToMemory sync (iterator: io CUlogIterator, buffer: out u8[*size], size: out usize, flags: u32)
+guest cuMemHostRegister (p: ptr, bytesize: usize, Flags: u32)
+guest cuLinkCreate (numOptions: u32, options: ptr, optionValues: ptr, stateOut: ptr)
+guest cuLinkAddData (state: CUlinkState, type_: CUjitInputType, data: ptr, size: usize, name: ptr, numOptions: u32, options: ptr, optionValues: ptr)
+guest cuLinkAddFile (state: CUlinkState, type_: CUjitInputType, path: ptr, numOptions: u32, options: ptr, optionValues: ptr)
+call cuTexRefSetAddress2D_v2 sync (hTexRef: CUtexref, desc: in CUDA_ARRAY_DESCRIPTOR, dptr: CUdeviceptr, Pitch: usize)
+call cuCtxCreate sync forget (pctx: out CUcontext, flags: u32, dev: CUdevice)
+call cuCtxCreate_v2 sync forget (pctx: out CUcontext, flags: u32, dev: CUdevice)
+call cuCtxCreate_v3 sync forget (pctx: out CUcontext, paramsArray: in CUexecAffinityParam[numParams], numParams: i32, flags: u32, dev: CUdevice)
+call cuCtxDestroy sync forget (ctx: drop CUcontext)
+call cuCtxPopCurrent sync forget (pctx: out CUcontext)
+call cuCtxPushCurrent sync forget (ctx: CUcontext)
+call cuStreamDestroy sync forget (hStream: drop CUstream)
+call cuEventDestroy sync (hEvent: drop CUevent)
+call cuEventElapsedTime sync (pMilliseconds: out f32, hStart: CUevent, hEnd: CUevent)
+call cuDevicePrimaryCtxRelease sync forget (dev: CUdevice)
+call cuDevicePrimaryCtxReset sync forget (dev: CUdevice)
+call cuDevicePrimaryCtxSetFlags sync (dev: CUdevice, flags: u32)
+call cuDeviceGetUuid sync (uuid: out CUuuid, dev: CUdevice)
+guest cuMemcpyBatchAsync+ptsz (dsts: ptr, srcs: ptr, sizes: ptr, count: usize, attrs: ptr, attrsIdxs: ptr, numAttrs: usize, failIdx: ptr, hStream: CUstream)
+call cuStreamWriteValue32+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u32, flags: u32)
+call cuStreamWaitValue32+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u32, flags: u32)
+call cuStreamWriteValue64+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u64, flags: u32)
+call cuStreamWaitValue64+ptsz async (stream: CUstream, addr: CUdeviceptr, value: u64, flags: u32)
+call cuStreamBatchMemOp+ptsz async (stream: CUstream, count: u32, paramArray: in CUstreamBatchMemOpParams[count], flags: u32)
+bent cuMemPrefetchAsync+ptsz async (devPtr: CUdeviceptr, count: usize, dstDevice: CUdevice, hStream: CUstream)
+bent cuMemAdvise sync (devPtr: CUdeviceptr, count: usize, advice: CUmem_advise, device: CUdevice)
+bent cuStreamBeginCapture+ptsz sync (hStream: CUstream)
+call cuStreamGetCaptureInfo+ptsz sync (hStream: CUstream, captureStatus_out: out CUstreamCaptureStatus, id_out: out u64)
+guest cuStreamGetCaptureInfo_v2+ptsz (hStream: CUstream, captureStatus_out: ptr, id_out: ptr, graph_out: ptr, dependencies_out: ptr, numDependencies_out: ptr)
+guest cuGraphAddKernelNode (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, numDependencies: usize, nodeParams: ptr)
+guest cuGraphKernelNodeGetParams (hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphKernelNodeSetParams (hNode: CUgraphNode, nodeParams: ptr)
+guest cuGraphExecKernelNodeSetParams (hGraphExec: CUgraphExec, hNode: CUgraphNode, nodeParams: ptr)
+call cuGraphExecUpdate sync (hGraphExec: CUgraphExec, hGraph: CUgraph, hErrorNode_out: out CUgraphNode, updateResult_out: out CUgraphExecUpdateResult)
+call cuGraphGetEdges sync (hGraph: CUgraph, from: out CUgraphNode[*numEdges], to: out CUgraphNode[*numEdges], numEdges: out usize)
+call cuGraphNodeGetDependencies sync (hNode: CUgraphNode, dependencies: out CUgraphNode[*numDependencies], numDependencies: out usize)
+call cuGraphNodeGetDependentNodes sync (hNode: CUgraphNode, dependentNodes: out CUgraphNode[*numDependentNodes], numDependentNodes: out usize)
+call cuGraphAddDependencies sync (hGraph: CUgraph, from: in CUgraphNode[numDependencies], to: in CUgraphNode[numDependencies], numDependencies: usize)
+call cuGraphRemoveDependencies sync (hGraph: CUgraph, from: in CUgraphNode[numDependencies], to: in CUgraphNode[numDependencies], numDependencies: usize)
+guest cuGraphAddNode (phGraphNode: ptr, hGraph: CUgraph, dependencies: ptr, numDependencies: usize, nodeParams: ptr)
+call cuIpcOpenMemHandle sync (pdptr: out CUdeviceptr, handle: CUipcMemHandle, Flags: u32)
+call cuGraphInstantiate sync (phGraphExec: out CUgraphExec, hGraph: CUgraph, phErrorNode: out CUgraphNode, logBuffer: out u8[bufferSize], bufferSize: usize)
+call cuGraphInstantiate_v2 sync (phGraphExec: out CUgraphExec, hGraph: CUgraph, phErrorNode: out CUgraphNode, logBuffer: out u8[bufferSize], bufferSize: usize)
+call cuStreamUpdateCaptureDependencies+ptsz sync (hStream: CUstream, dependencies: in CUgraphNode[numDependencies], numDependencies: usize, flags: u32)
+guest cuGetProcAddress (symbol: ptr, pfn: ptr, cudaVersion: i32, flags: u64)
+
+# What the guest's own code asks the host's side for.
+
+# Which of the calls the host's driver has, a bit for each number.
+host offered sync (bits: out u8[size], size: usize)
+# A text of the driver's: 0 what an error means, 1 its name, 2 a function's name, 3 a kernel's.
+host text sync (which: u32, of: u64, text: out u8[room], room: usize, size: out usize)
+# The host uses memory that the guest lent from now on, and registers it with the driver unless
+# `flags` is 0x100. It says where it has the memory, and where the device does.
+host borrow sync (address: u64, size: u64, flags: u32, there: out u64, device: out u64)
+# The host lets go of it.
+host give_back sync forget (address: u64)
+# Remembers how far a stream is, under a number of this thread's own, and waits for that.
+host mark async (number: u32, hStream: CUstream, own: u32)
+host reach sync (number: u32)
+# Loads a module or a library from an image. The logs are what the options ask for.
+host load sync (library: u32, handle: out u64, image: in u8[size], size: usize, options: in u32[count], values: io u64[count], count: u32, info: out u8[info_size], info_size: usize, errors: out u8[errors_size], errors_size: usize)
+host link_create sync (state: out CUlinkState, options: in u32[count], values: in u64[count], count: u32, info_size: usize, errors_size: usize)
+host link_add sync (state: CUlinkState, kind: u32, image: in u8[size], size: usize, name: text, options: in u32[count], values: in u64[count], count: u32)
+host link_log sync (state: CUlinkState, which: u32, text: out u8[room], room: usize, size: out usize)
+host link_complete sync (state: CUlinkState, image: out u8[*size], size: io usize)
+# Where a kernel's arguments lie: for each its place and its size.
+host layout sync (f: CUfunction, places: out u32[room], room: usize, count: out u32)
+# `how` is 0 for cuLaunchKernel, 1 for the one with attributes, 2 for the cooperative one.
+host launch async (f: CUfunction, shape: in CUshape, hStream: CUstream, how: u32, own: u32, attributes: in CUlaunchAttribute[count], count: u32, arguments: in u8[size], size: usize)
+host clusters sync (which: u32, found: out i32, f: CUfunction, shape: in CUshape, attributes: in CUlaunchAttribute[count], count: u32)
+# An attribute of a kind whose sizes differ: `written` says which bytes the driver wrote.
+host attribute sync (which: u32, of: u64, attribute: u32, value: out u8[size], written: out u8[size], size: usize)
+host set_attribute sync (which: u32, of: u64, attribute: u32, value: in u8[size], size: usize)
+# Functions of the guest's, which the host knows by a number.
+host host_function async (hStream: CUstream, own: u32, id: u64)
+host stream_callback async (hStream: CUstream, own: u32, id: u64, flags: u32)
+host user_object sync (object: out CUuserObject, id: u64, count: u32, flags: u32)
+host best_block sync (grid: out i32, block: out i32, f: CUfunction, id: u64, dynamic: usize, limit: i32, flags: u32)
+# Where a stream's capture is.
+host capture sync (hStream: CUstream, own: u32, status: out u32, id: out u64, graph: out CUgraph, nodes: out CUgraphNode[*count], edges: out CUgraphEdgeData[*count], count: io usize)
+# Nodes of any kind. What `params` points at goes beside it.
+host node_add sync (node: out CUgraphNode, hGraph: CUgraph, after: in CUgraphNode[count], edges: in CUgraphEdgeData[count], count: usize, params: io CUgraphNodeParams, arguments: in u8[size], size: usize, operations: in CUstreamBatchMemOpParams[operation_count], operation_count: usize, access: in CUmemAccessDesc[access_count], access_count: usize, graphs: out CUgraph[graph_count], graph_count: usize)
+host node_set sync (hGraphExec: CUgraphExec, node: CUgraphNode, params: in CUgraphNodeParams, arguments: in u8[size], size: usize, operations: in CUstreamBatchMemOpParams[operation_count], operation_count: usize)
+host node_get sync (node: CUgraphNode, kind: u32, params: out CUgraphNodeParams, beside: out u8[*size], size: io usize)
+host graph_text sync (hGraph: CUgraph, flags: u32, text: out u8[*size], size: io usize)
+# Functions of the driver that only a table of cuGetExportTable has.
+host context_create sync forget (pctx: out CUcontext, flags: u32, dev: CUdevice)
+host integrity sync (version: u32, seconds: u64, result: out CUuuid)
+
+# OpenGL, EGL and VDPAU: the guest's graphics library is another process's on the host, so there
+# is no object both have.
+absent cuGraphicsGLRegisterBuffer cuGraphicsGLRegisterImage cuGLGetDevices_v2 cuGLCtxCreate_v2
+absent cuGLInit cuGLRegisterBufferObject cuGLMapBufferObject_v2_ptds cuGLUnmapBufferObject
+absent cuGLUnregisterBufferObject cuGLSetBufferObjectMapFlags cuGLMapBufferObjectAsync_v2_ptsz
+absent cuGLUnmapBufferObjectAsync cuGLGetDevices cuGLMapBufferObject_v2
+absent cuGLMapBufferObjectAsync_v2 cuGLCtxCreate cuGLMapBufferObject cuGLMapBufferObjectAsync
+absent cuGraphicsEGLRegisterImage cuEGLStreamConsumerConnect cuEGLStreamConsumerConnectWithFlags
+absent cuEGLStreamConsumerDisconnect cuEGLStreamConsumerAcquireFrame
+absent cuEGLStreamConsumerReleaseFrame cuEGLStreamProducerConnect cuEGLStreamProducerDisconnect
+absent cuEGLStreamProducerPresentFrame cuEGLStreamProducerReturnFrame
+absent cuGraphicsResourceGetMappedEglFrame cuEventCreateFromEGLSync cuVDPAUGetDevice
+absent cuVDPAUCtxCreate_v2 cuGraphicsVDPAURegisterVideoSurface
+absent cuGraphicsVDPAURegisterOutputSurface cuVDPAUCtxCreate
+
+# What those would give.
+absent cuGraphicsUnregisterResource cuGraphicsSubResourceGetMappedArray
+absent cuGraphicsResourceGetMappedMipmappedArray cuGraphicsResourceGetMappedPointer_v2
+absent cuGraphicsResourceSetMapFlags_v2 cuGraphicsMapResources_ptsz
+absent cuGraphicsUnmapResources_ptsz cuGraphicsResourceSetMapFlags
+absent cuGraphicsResourceGetMappedPointer cuGraphicsMapResources cuGraphicsUnmapResources
+
+# Memory and semaphores of other interfaces, and memory as a file: on the guest they are file
+# descriptors, on the host handles of the host's.
+absent cuDeviceGetNvSciSyncAttributes cuMemGetHandleForAddressRange cuMemExportToShareableHandle
+absent cuMemImportFromShareableHandle cuMemPoolExportToShareableHandle
+absent cuMemPoolImportFromShareableHandle cuImportExternalMemory cuExternalMemoryGetMappedBuffer
+absent cuExternalMemoryGetMappedMipmappedArray cuDestroyExternalMemory cuImportExternalSemaphore
+absent cuSignalExternalSemaphoresAsync_ptsz cuWaitExternalSemaphoresAsync_ptsz
+absent cuDestroyExternalSemaphore cuGraphAddExternalSemaphoresSignalNode
+absent cuGraphExternalSemaphoresSignalNodeGetParams cuGraphExternalSemaphoresSignalNodeSetParams
+absent cuGraphAddExternalSemaphoresWaitNode cuGraphExternalSemaphoresWaitNodeGetParams
+absent cuGraphExternalSemaphoresWaitNodeSetParams
+absent cuGraphExecExternalSemaphoresSignalNodeSetParams
+absent cuGraphExecExternalSemaphoresWaitNodeSetParams cuSignalExternalSemaphoresAsync
+absent cuWaitExternalSemaphoresAsync
+
+# Addresses of 32 bits, which programs built for CUDA before 3.2 use.
+absent cuDeviceTotalMem cuModuleGetGlobal cuMemGetInfo cuMemAlloc cuMemAllocPitch cuMemFree
+absent cuMemGetAddressRange cuMemAllocHost cuMemHostGetDevicePointer cuMemcpyHtoD cuMemcpyDtoH
+absent cuMemcpyDtoD cuMemcpyDtoA cuMemcpyAtoD cuMemcpyHtoA cuMemcpyAtoH cuMemcpyAtoA
+absent cuMemcpyHtoAAsync cuMemcpyAtoHAsync cuMemcpy2D cuMemcpy2DUnaligned cuMemcpy3D
+absent cuMemcpyHtoDAsync cuMemcpyDtoHAsync cuMemcpyDtoDAsync cuMemcpy2DAsync cuMemcpy3DAsync
+absent cuMemsetD8 cuMemsetD16 cuMemsetD32 cuMemsetD2D8 cuMemsetD2D16 cuMemsetD2D32 cuArrayCreate
+absent cuArrayGetDescriptor cuArray3DCreate cuArray3DGetDescriptor cuTexRefSetAddress
+absent cuTexRefSetAddress2D cuTexRefGetAddress
+
+# What stops a process and writes its state, which the host does for processes of its own.
+absent cuCoredumpGetAttribute cuCoredumpGetAttributeGlobal cuCoredumpSetAttribute
+absent cuCoredumpSetAttributeGlobal cuCheckpointProcessGetRestoreThreadId
+absent cuCheckpointProcessGetState cuCheckpointProcessLock cuCheckpointProcessCheckpoint
+absent cuCheckpointProcessRestore cuCheckpointProcessUnlock
+
+# The profiler that was taken out of CUDA, and what it writes to files.
+absent cuProfilerInitialize cuProfilerStart cuProfilerStop
+
+# Calls into the guest that come at any time.
+absent cuDeviceRegisterAsyncNotification cuDeviceUnregisterAsyncNotification
+absent cuLogsRegisterCallback cuLogsUnregisterCallback
+
+# Launches on several devices at once, which NVIDIA took out in CUDA 13.
+absent cuLaunchCooperativeKernelMultiDevice
+
+# Batches whose descriptions hold addresses inside addresses.
+absent cuMemcpy3DBatchAsync_v2_ptsz cuMemBatchDecompressAsync_ptsz cuMemcpy3DBatchAsync
+absent cuMemcpy3DBatchAsync_ptsz cuMemcpy3DBatchAsync_v2 cuMemBatchDecompressAsync

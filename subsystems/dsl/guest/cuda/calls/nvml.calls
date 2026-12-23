@@ -1,0 +1,443 @@
+# NVIDIA's management library (NVML) as DSL carries it, for nvidia-smi and for programs that ask
+# about the GPU through it. How a line is read is said in src/generate.rs. The names and arguments
+# are those of NVIDIA's public documentation of NVML.
+
+errors unsupported=3 handle=2 invalid=2 lost=15 nothing=9 version=25
+
+handle nvmlDevice_t
+handle nvmlUnit_t
+handle nvmlGpuInstance_t
+handle nvmlComputeInstance_t
+handle nvmlEventSet_t
+handle nvmlGpmSample_t
+
+value nvmlAffinityScope_t u32
+value nvmlBrandType_t u32
+value nvmlBusType_t u32
+value nvmlClockId_t u32
+value nvmlClockType_t u32
+value nvmlComputeMode_t u32
+value nvmlDeviceArchitecture_t u32
+value nvmlDriverModel_t u32
+value nvmlEccCounterType_t u32
+value nvmlEnableState_t u32
+value nvmlEncoderType_t u32
+value nvmlFanControlPolicy_t u32
+value nvmlGpuOperationMode_t u32
+value nvmlGpuP2PCapsIndex_t u32
+value nvmlGpuP2PStatus_t u32
+value nvmlGpuTopologyLevel_t u32
+value nvmlGpuVirtualizationMode_t u32
+value nvmlInforomObject_t u32
+value nvmlIntNvLinkDeviceType_t u32
+value nvmlMemoryErrorType_t u32
+value nvmlMemoryLocation_t u32
+value nvmlNvLinkCapability_t u32
+value nvmlNvLinkErrorCounter_t u32
+value nvmlPageRetirementCause_t u32
+value nvmlPcieUtilCounter_t u32
+value nvmlPerfPolicyType_t u32
+value nvmlPowerSource_t u32
+value nvmlPstates_t u32
+value nvmlRestrictedAPI_t u32
+value nvmlSamplingType_t u32
+value nvmlTemperatureSensors_t u32
+value nvmlTemperatureThresholds_t u32
+value nvmlValueType_t u32
+
+struct nvmlBAR1Memory_t 24
+struct nvmlBridgeChipHierarchy_t 1028
+struct nvmlC2cModeInfo_v1_t 4
+struct nvmlClkMonStatus_t 264
+struct nvmlClockOffset_t 24 sized
+struct nvmlComputeInstanceInfo_t 32 nvmlDevice_t@0 nvmlGpuInstance_t@8
+struct nvmlComputeInstancePlacement_t 8
+struct nvmlComputeInstanceProfileInfo_t 36
+struct nvmlComputeInstanceProfileInfo_v2_t 136 sized
+struct nvmlConfComputeGetKeyRotationThresholdInfo_t 16 sized
+struct nvmlConfComputeGpuAttestationReport_t 12332
+struct nvmlConfComputeGpuCertificate_t 9224
+struct nvmlConfComputeMemSizeInfo_t 16
+struct nvmlConfComputeSystemCaps_t 8
+struct nvmlConfComputeSystemState_t 12
+struct nvmlCoolerInfo_t 16 sized
+struct nvmlDeviceAddressingMode_t 8 sized
+struct nvmlDeviceAttributes_t 40
+struct nvmlDeviceCapabilities_t 8 sized
+struct nvmlDeviceCurrentClockFreqs_t 2052 sized
+struct nvmlDevicePerfModes_t 2052 sized
+struct nvmlDevicePowerMizerModes_v1_t 12
+struct nvmlDramEncryptionInfo_t 8 sized
+struct nvmlEccErrorCounts_t 32
+struct nvmlEccSramErrorStatus_t 104 sized
+struct nvmlEccSramUniqueUncorrectedErrorCounts_t 16 0@8 sized
+struct nvmlEncoderSessionInfo_t 32
+struct nvmlEventData_t 32 nvmlDevice_t@0
+struct nvmlExcludedDeviceInfo_t 148
+struct nvmlFBCSessionInfo_t 48
+struct nvmlFBCStats_t 12
+struct nvmlFanSpeedInfo_t 12 sized
+struct nvmlFieldValue_t 40
+struct nvmlGpmSupport_t 8 sized
+struct nvmlGpuDynamicPstatesInfo_t 132
+struct nvmlGpuFabricInfoV_t 40 sized
+struct nvmlGpuFabricInfo_t 28
+struct nvmlGpuInstanceInfo_t 24 nvmlDevice_t@0
+struct nvmlGpuInstancePlacement_t 8
+struct nvmlGpuInstanceProfileInfo_t 48
+struct nvmlGpuInstanceProfileInfo_v2_t 152 sized
+struct nvmlGpuThermalSettings_t 64
+struct nvmlGridLicensableFeatures_t 860
+struct nvmlHostname_v1_t 64
+struct nvmlHwbcEntry_t 36
+struct nvmlLedState_t 260
+struct nvmlMarginTemperature_t 8 sized
+struct nvmlMemory_t 24
+struct nvmlMemory_v2_t 40 sized
+struct nvmlNvLinkInfo_t 1612 sized
+struct nvmlNvLinkUtilizationControl_t 8
+struct nvmlNvlinkGetBwMode_t 12 sized
+struct nvmlNvlinkSupportedBwModes_t 28 sized
+struct nvmlPSUInfo_t 268
+struct nvmlPciInfoExt_t 64 sized
+struct nvmlPciInfo_t 68
+struct nvmlPdi_t 16 sized
+struct nvmlPlatformInfo_t 44 sized
+struct nvmlRepairStatus_t 12 sized
+struct nvmlRowRemapperHistogramValues_t 20
+struct nvmlSample_t 16
+struct nvmlSystemConfComputeSettings_t 20 sized
+struct nvmlSystemDriverBranchInfo_t 84 sized
+struct nvmlTemperature_t 12 sized
+struct nvmlText80 80
+struct nvmlUUID_t 52 sized
+struct nvmlUnitFanSpeeds_t 196
+struct nvmlUnitInfo_t 384
+struct nvmlUtilization_t 8
+struct nvmlViolationTime_t 16
+struct nvmlWorkloadPowerProfileCurrentProfiles_t 100 sized
+struct nvmlWorkloadPowerProfileProfilesInfo_t 11256 sized
+
+call nvmlInit_v2 sync ()
+call nvmlInitWithFlags sync (flags: u32)
+call nvmlShutdown sync ()
+guest nvmlErrorString (result: i32) -> text
+call nvmlSystemGetDriverVersion sync (version: out u8[length], length: u32)
+call nvmlSystemGetNVMLVersion sync (version: out u8[length], length: u32)
+call nvmlSystemGetCudaDriverVersion sync (cudaDriverVersion: out i32)
+call nvmlSystemGetCudaDriverVersion_v2 sync (cudaDriverVersion: out i32)
+guest nvmlSystemGetProcessName (pid: u32, name: ptr, length: u32)
+call nvmlSystemGetHicVersion sync (hwbcCount: out u32, hwbcEntries: out nvmlHwbcEntry_t[*hwbcCount])
+call nvmlSystemGetTopologyGpuSet sync (cpuNumber: u32, count: out u32, deviceArray: out nvmlDevice_t[*count])
+call nvmlSystemGetDriverBranch sync (branchInfo: out nvmlSystemDriverBranchInfo_t, length: u32)
+call nvmlUnitGetCount sync (unitCount: out u32)
+call nvmlUnitGetHandleByIndex sync (index: u32, unit: out nvmlUnit_t)
+call nvmlUnitGetUnitInfo sync (unit: nvmlUnit_t, info: out nvmlUnitInfo_t)
+call nvmlUnitGetLedState sync (unit: nvmlUnit_t, state: out nvmlLedState_t)
+call nvmlUnitGetPsuInfo sync (unit: nvmlUnit_t, psu: out nvmlPSUInfo_t)
+call nvmlUnitGetTemperature sync (unit: nvmlUnit_t, type_: u32, temp: out u32)
+call nvmlUnitGetFanSpeedInfo sync (unit: nvmlUnit_t, fanSpeeds: out nvmlUnitFanSpeeds_t)
+call nvmlUnitGetDevices sync (unit: nvmlUnit_t, deviceCount: out u32, devices: out nvmlDevice_t[*deviceCount])
+call nvmlDeviceGetCount_v2 sync (deviceCount: out u32)
+call nvmlDeviceGetAttributes_v2 sync (device: nvmlDevice_t, attributes: out nvmlDeviceAttributes_t)
+call nvmlDeviceGetHandleByIndex_v2 sync (index: u32, device: out nvmlDevice_t)
+call nvmlDeviceGetHandleBySerial sync (serial: text, device: out nvmlDevice_t)
+call nvmlDeviceGetHandleByUUID sync (uuid: text, device: out nvmlDevice_t)
+call nvmlDeviceGetHandleByUUIDV sync (uuid: in nvmlUUID_t, device: out nvmlDevice_t)
+call nvmlDeviceGetHandleByPciBusId_v2 sync (pciBusId: text, device: out nvmlDevice_t)
+call nvmlDeviceGetName sync (device: nvmlDevice_t, name: out u8[length], length: u32)
+call nvmlDeviceGetBrand sync (device: nvmlDevice_t, type_: out nvmlBrandType_t)
+call nvmlDeviceGetIndex sync (device: nvmlDevice_t, index: out u32)
+call nvmlDeviceGetSerial sync (device: nvmlDevice_t, serial: out u8[length], length: u32)
+call nvmlDeviceGetModuleId sync (device: nvmlDevice_t, moduleId: out u32)
+call nvmlDeviceGetC2cModeInfoV sync (device: nvmlDevice_t, c2cModeInfo: out nvmlC2cModeInfo_v1_t)
+call nvmlDeviceGetMemoryAffinity sync (device: nvmlDevice_t, nodeSetSize: u32, nodeSet: out u64[nodeSetSize], scope: nvmlAffinityScope_t)
+call nvmlDeviceGetCpuAffinityWithinScope sync (device: nvmlDevice_t, cpuSetSize: u32, cpuSet: out u64[cpuSetSize], scope: nvmlAffinityScope_t)
+call nvmlDeviceGetCpuAffinity sync (device: nvmlDevice_t, cpuSetSize: u32, cpuSet: out u64[cpuSetSize])
+call nvmlDeviceGetNumaNodeId sync (device: nvmlDevice_t, node: out u32)
+call nvmlDeviceGetAddressingMode sync (device: nvmlDevice_t, mode: out nvmlDeviceAddressingMode_t)
+call nvmlDeviceGetRepairStatus sync (device: nvmlDevice_t, repairStatus: out nvmlRepairStatus_t)
+call nvmlDeviceGetTopologyCommonAncestor sync (device1: nvmlDevice_t, device2: nvmlDevice_t, pathInfo: out nvmlGpuTopologyLevel_t)
+call nvmlDeviceGetTopologyNearestGpus sync (device: nvmlDevice_t, level: nvmlGpuTopologyLevel_t, count: out u32, deviceArray: out nvmlDevice_t[*count])
+call nvmlDeviceGetP2PStatus sync (device1: nvmlDevice_t, device2: nvmlDevice_t, p2pIndex: nvmlGpuP2PCapsIndex_t, p2pStatus: out nvmlGpuP2PStatus_t)
+call nvmlDeviceGetUUID sync (device: nvmlDevice_t, uuid: out u8[length], length: u32)
+call nvmlDeviceGetMinorNumber sync (device: nvmlDevice_t, minorNumber: out u32)
+call nvmlDeviceGetBoardPartNumber sync (device: nvmlDevice_t, partNumber: out u8[length], length: u32)
+call nvmlDeviceGetInforomVersion sync (device: nvmlDevice_t, object: nvmlInforomObject_t, version: out u8[length], length: u32)
+call nvmlDeviceGetInforomImageVersion sync (device: nvmlDevice_t, version: out u8[length], length: u32)
+call nvmlDeviceGetInforomConfigurationChecksum sync (device: nvmlDevice_t, checksum: out u32)
+call nvmlDeviceGetLastBBXFlushTime sync (device: nvmlDevice_t, timestamp: out u64, durationUs: out u64)
+call nvmlDeviceGetDisplayMode sync (device: nvmlDevice_t, display: out nvmlEnableState_t)
+call nvmlDeviceGetDisplayActive sync (device: nvmlDevice_t, isActive: out nvmlEnableState_t)
+call nvmlDeviceGetPersistenceMode sync (device: nvmlDevice_t, mode: out nvmlEnableState_t)
+call nvmlDeviceGetPciInfoExt sync (device: nvmlDevice_t, pci: out nvmlPciInfoExt_t)
+call nvmlDeviceGetPciInfo_v3 sync (device: nvmlDevice_t, pci: out nvmlPciInfo_t)
+call nvmlDeviceGetMaxPcieLinkGeneration sync (device: nvmlDevice_t, maxLinkGen: out u32)
+call nvmlDeviceGetGpuMaxPcieLinkGeneration sync (device: nvmlDevice_t, maxLinkGenDevice: out u32)
+call nvmlDeviceGetMaxPcieLinkWidth sync (device: nvmlDevice_t, maxLinkWidth: out u32)
+call nvmlDeviceGetCurrPcieLinkGeneration sync (device: nvmlDevice_t, currLinkGen: out u32)
+call nvmlDeviceGetCurrPcieLinkWidth sync (device: nvmlDevice_t, currLinkWidth: out u32)
+call nvmlDeviceGetPcieThroughput sync (device: nvmlDevice_t, counter: nvmlPcieUtilCounter_t, value: out u32)
+call nvmlDeviceGetPcieReplayCounter sync (device: nvmlDevice_t, value: out u32)
+call nvmlDeviceGetClockInfo sync (device: nvmlDevice_t, type_: nvmlClockType_t, clock: out u32)
+call nvmlDeviceGetMaxClockInfo sync (device: nvmlDevice_t, type_: nvmlClockType_t, clock: out u32)
+call nvmlDeviceGetGpcClkVfOffset sync (device: nvmlDevice_t, offset: out i32)
+call nvmlDeviceGetApplicationsClock sync (device: nvmlDevice_t, clockType: nvmlClockType_t, clockMHz: out u32)
+call nvmlDeviceGetDefaultApplicationsClock sync (device: nvmlDevice_t, clockType: nvmlClockType_t, clockMHz: out u32)
+call nvmlDeviceGetClock sync (device: nvmlDevice_t, clockType: nvmlClockType_t, clockId: nvmlClockId_t, clockMHz: out u32)
+call nvmlDeviceGetMaxCustomerBoostClock sync (device: nvmlDevice_t, clockType: nvmlClockType_t, clockMHz: out u32)
+call nvmlDeviceGetSupportedMemoryClocks sync (device: nvmlDevice_t, count: out u32, clocksMHz: out u32[*count])
+call nvmlDeviceGetSupportedGraphicsClocks sync (device: nvmlDevice_t, memoryClockMHz: u32, count: out u32, clocksMHz: out u32[*count])
+call nvmlDeviceGetAutoBoostedClocksEnabled sync (device: nvmlDevice_t, isEnabled: out nvmlEnableState_t, defaultIsEnabled: out nvmlEnableState_t)
+call nvmlDeviceGetFanSpeed sync (device: nvmlDevice_t, speed: out u32)
+call nvmlDeviceGetFanSpeed_v2 sync (device: nvmlDevice_t, fan: u32, speed: out u32)
+call nvmlDeviceGetFanSpeedRPM sync (device: nvmlDevice_t, fanSpeed: out nvmlFanSpeedInfo_t)
+call nvmlDeviceGetTargetFanSpeed sync (device: nvmlDevice_t, fan: u32, targetSpeed: out u32)
+call nvmlDeviceGetMinMaxFanSpeed sync (device: nvmlDevice_t, minSpeed: out u32, maxSpeed: out u32)
+call nvmlDeviceGetFanControlPolicy_v2 sync (device: nvmlDevice_t, fan: u32, policy: out nvmlFanControlPolicy_t)
+call nvmlDeviceGetNumFans sync (device: nvmlDevice_t, numFans: out u32)
+call nvmlDeviceGetTemperature sync (device: nvmlDevice_t, sensorType: nvmlTemperatureSensors_t, temp: out u32)
+call nvmlDeviceGetCoolerInfo sync (device: nvmlDevice_t, coolerInfo: out nvmlCoolerInfo_t)
+call nvmlDeviceGetTemperatureV sync (device: nvmlDevice_t, temperature: out nvmlTemperature_t)
+call nvmlDeviceGetTemperatureThreshold sync (device: nvmlDevice_t, thresholdType: nvmlTemperatureThresholds_t, temp: out u32)
+call nvmlDeviceGetMarginTemperature sync (device: nvmlDevice_t, marginTempInfo: out nvmlMarginTemperature_t)
+call nvmlDeviceGetThermalSettings sync (device: nvmlDevice_t, sensorIndex: u32, pThermalSettings: out nvmlGpuThermalSettings_t)
+call nvmlDeviceGetPerformanceState sync (device: nvmlDevice_t, pState: out nvmlPstates_t)
+call nvmlDeviceGetCurrentClocksEventReasons sync (device: nvmlDevice_t, clocksEventReasons: out u64)
+call nvmlDeviceGetCurrentClocksThrottleReasons sync (device: nvmlDevice_t, clocksThrottleReasons: out u64)
+call nvmlDeviceGetSupportedClocksEventReasons sync (device: nvmlDevice_t, supportedClocksEventReasons: out u64)
+call nvmlDeviceGetSupportedClocksThrottleReasons sync (device: nvmlDevice_t, supportedClocksThrottleReasons: out u64)
+call nvmlDeviceGetPowerState sync (device: nvmlDevice_t, pState: out nvmlPstates_t)
+call nvmlDeviceGetDynamicPstatesInfo sync (device: nvmlDevice_t, pDynamicPstatesInfo: out nvmlGpuDynamicPstatesInfo_t)
+call nvmlDeviceGetMemClkVfOffset sync (device: nvmlDevice_t, offset: out i32)
+call nvmlDeviceGetMinMaxClockOfPState sync (device: nvmlDevice_t, type_: nvmlClockType_t, pstate: nvmlPstates_t, minClockMHz: out u32, maxClockMHz: out u32)
+call nvmlDeviceGetSupportedPerformanceStates sync (device: nvmlDevice_t, pstates: out u8[size], size: u32)
+call nvmlDeviceGetGpcClkMinMaxVfOffset sync (device: nvmlDevice_t, minOffset: out i32, maxOffset: out i32)
+call nvmlDeviceGetMemClkMinMaxVfOffset sync (device: nvmlDevice_t, minOffset: out i32, maxOffset: out i32)
+call nvmlDeviceGetClockOffsets sync (device: nvmlDevice_t, info: out nvmlClockOffset_t)
+call nvmlDeviceGetPerformanceModes sync (device: nvmlDevice_t, perfModes: out nvmlDevicePerfModes_t)
+call nvmlDeviceGetCurrentClockFreqs sync (device: nvmlDevice_t, currentClockFreqs: out nvmlDeviceCurrentClockFreqs_t)
+call nvmlDeviceGetPowerManagementMode sync (device: nvmlDevice_t, mode: out nvmlEnableState_t)
+call nvmlDeviceGetPowerManagementLimit sync (device: nvmlDevice_t, limit: out u32)
+call nvmlDeviceGetPowerManagementLimitConstraints sync (device: nvmlDevice_t, minLimit: out u32, maxLimit: out u32)
+call nvmlDeviceGetPowerManagementDefaultLimit sync (device: nvmlDevice_t, defaultLimit: out u32)
+call nvmlDeviceGetPowerUsage sync (device: nvmlDevice_t, power: out u32)
+call nvmlDeviceGetPowerMizerMode_v1 sync (device: nvmlDevice_t, powerMizerMode: out nvmlDevicePowerMizerModes_v1_t)
+call nvmlDeviceGetTotalEnergyConsumption sync (device: nvmlDevice_t, energy: out u64)
+call nvmlDeviceGetEnforcedPowerLimit sync (device: nvmlDevice_t, limit: out u32)
+call nvmlDeviceGetGpuOperationMode sync (device: nvmlDevice_t, current: out nvmlGpuOperationMode_t, pending: out nvmlGpuOperationMode_t)
+call nvmlDeviceGetMemoryInfo sync (device: nvmlDevice_t, memory: out nvmlMemory_t)
+call nvmlDeviceGetMemoryInfo_v2 sync (device: nvmlDevice_t, memory: out nvmlMemory_v2_t)
+call nvmlDeviceGetComputeMode sync (device: nvmlDevice_t, mode: out nvmlComputeMode_t)
+call nvmlDeviceGetCudaComputeCapability sync (device: nvmlDevice_t, major: out i32, minor: out i32)
+call nvmlDeviceGetDramEncryptionMode sync (device: nvmlDevice_t, current: out nvmlDramEncryptionInfo_t, pending: out nvmlDramEncryptionInfo_t)
+call nvmlDeviceGetEccMode sync (device: nvmlDevice_t, current: out nvmlEnableState_t, pending: out nvmlEnableState_t)
+call nvmlDeviceGetDefaultEccMode sync (device: nvmlDevice_t, defaultMode: out nvmlEnableState_t)
+call nvmlDeviceGetBoardId sync (device: nvmlDevice_t, boardId: out u32)
+call nvmlDeviceGetMultiGpuBoard sync (device: nvmlDevice_t, multiGpuBool: out u32)
+call nvmlDeviceGetTotalEccErrors sync (device: nvmlDevice_t, errorType: nvmlMemoryErrorType_t, counterType: nvmlEccCounterType_t, eccCounts: out u64)
+call nvmlDeviceGetDetailedEccErrors sync (device: nvmlDevice_t, errorType: nvmlMemoryErrorType_t, counterType: nvmlEccCounterType_t, eccCounts: out nvmlEccErrorCounts_t)
+call nvmlDeviceGetMemoryErrorCounter sync (device: nvmlDevice_t, errorType: nvmlMemoryErrorType_t, counterType: nvmlEccCounterType_t, locationType: nvmlMemoryLocation_t, count: out u64)
+call nvmlDeviceGetUtilizationRates sync (device: nvmlDevice_t, utilization: out nvmlUtilization_t)
+call nvmlDeviceGetEncoderUtilization sync (device: nvmlDevice_t, utilization: out u32, samplingPeriodUs: out u32)
+call nvmlDeviceGetEncoderCapacity sync (device: nvmlDevice_t, encoderQueryType: nvmlEncoderType_t, encoderCapacity: out u32)
+call nvmlDeviceGetEncoderStats sync (device: nvmlDevice_t, sessionCount: out u32, averageFps: out u32, averageLatency: out u32)
+call nvmlDeviceGetEncoderSessions sync (device: nvmlDevice_t, sessionCount: out u32, sessionInfos: out nvmlEncoderSessionInfo_t[*sessionCount])
+call nvmlDeviceGetDecoderUtilization sync (device: nvmlDevice_t, utilization: out u32, samplingPeriodUs: out u32)
+call nvmlDeviceGetJpgUtilization sync (device: nvmlDevice_t, utilization: out u32, samplingPeriodUs: out u32)
+call nvmlDeviceGetOfaUtilization sync (device: nvmlDevice_t, utilization: out u32, samplingPeriodUs: out u32)
+call nvmlDeviceGetFBCStats sync (device: nvmlDevice_t, fbcStats: out nvmlFBCStats_t)
+call nvmlDeviceGetFBCSessions sync (device: nvmlDevice_t, sessionCount: out u32, sessionInfo: out nvmlFBCSessionInfo_t[*sessionCount])
+call nvmlDeviceGetDriverModel_v2 sync (device: nvmlDevice_t, current: out nvmlDriverModel_t, pending: out nvmlDriverModel_t)
+call nvmlDeviceGetVbiosVersion sync (device: nvmlDevice_t, version: out u8[length], length: u32)
+call nvmlDeviceGetBridgeChipInfo sync (device: nvmlDevice_t, bridgeHierarchy: out nvmlBridgeChipHierarchy_t)
+guest nvmlDeviceGetComputeRunningProcesses_v3 (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetGraphicsRunningProcesses_v3 (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetMPSComputeRunningProcesses_v3 (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetRunningProcessDetailList (device: nvmlDevice_t, plist: ptr)
+call nvmlDeviceOnSameBoard sync (device1: nvmlDevice_t, device2: nvmlDevice_t, onSameBoard: out i32)
+call nvmlDeviceGetAPIRestriction sync (device: nvmlDevice_t, apiType: nvmlRestrictedAPI_t, isRestricted: out nvmlEnableState_t)
+call nvmlDeviceGetSamples sync (device: nvmlDevice_t, type_: nvmlSamplingType_t, lastSeenTimeStamp: u64, sampleValType: out nvmlValueType_t, sampleCount: out u32, samples: out nvmlSample_t[*sampleCount])
+call nvmlDeviceGetBAR1MemoryInfo sync (device: nvmlDevice_t, bar1Memory: out nvmlBAR1Memory_t)
+call nvmlDeviceGetViolationStatus sync (device: nvmlDevice_t, perfPolicyType: nvmlPerfPolicyType_t, violTime: out nvmlViolationTime_t)
+call nvmlDeviceGetIrqNum sync (device: nvmlDevice_t, irqNum: out u32)
+call nvmlDeviceGetNumGpuCores sync (device: nvmlDevice_t, numCores: out u32)
+call nvmlDeviceGetPowerSource sync (device: nvmlDevice_t, powerSource: out nvmlPowerSource_t)
+call nvmlDeviceGetMemoryBusWidth sync (device: nvmlDevice_t, busWidth: out u32)
+call nvmlDeviceGetPcieLinkMaxSpeed sync (device: nvmlDevice_t, maxSpeed: out u32)
+call nvmlDeviceGetPcieSpeed sync (device: nvmlDevice_t, pcieSpeed: out u32)
+call nvmlDeviceGetAdaptiveClockInfoStatus sync (device: nvmlDevice_t, adaptiveClockStatus: out u32)
+call nvmlDeviceGetBusType sync (device: nvmlDevice_t, type_: out nvmlBusType_t)
+call nvmlDeviceGetGpuFabricInfo sync (device: nvmlDevice_t, gpuFabricInfo: out nvmlGpuFabricInfo_t)
+call nvmlDeviceGetGpuFabricInfoV sync (device: nvmlDevice_t, gpuFabricInfo: out nvmlGpuFabricInfoV_t)
+call nvmlSystemGetConfComputeCapabilities sync (capabilities: out nvmlConfComputeSystemCaps_t)
+call nvmlSystemGetConfComputeState sync (state: out nvmlConfComputeSystemState_t)
+call nvmlDeviceGetConfComputeMemSizeInfo sync (device: nvmlDevice_t, memInfo: out nvmlConfComputeMemSizeInfo_t)
+call nvmlSystemGetConfComputeGpusReadyState sync (isAcceptingWork: out u32)
+call nvmlDeviceGetConfComputeProtectedMemoryUsage sync (device: nvmlDevice_t, memory: out nvmlMemory_t)
+call nvmlDeviceGetConfComputeGpuCertificate sync (device: nvmlDevice_t, gpuCert: out nvmlConfComputeGpuCertificate_t)
+call nvmlDeviceGetConfComputeGpuAttestationReport sync (device: nvmlDevice_t, gpuAtstReport: out nvmlConfComputeGpuAttestationReport_t)
+call nvmlSystemGetConfComputeKeyRotationThresholdInfo sync (pKeyRotationThrInfo: out nvmlConfComputeGetKeyRotationThresholdInfo_t)
+call nvmlSystemGetConfComputeSettings sync (settings: out nvmlSystemConfComputeSettings_t)
+call nvmlDeviceGetGspFirmwareVersion sync (device: nvmlDevice_t, version: out nvmlText80)
+call nvmlDeviceGetGspFirmwareMode sync (device: nvmlDevice_t, isEnabled: out u32, defaultMode: out u32)
+call nvmlDeviceGetSramEccErrorStatus sync (device: nvmlDevice_t, status: out nvmlEccSramErrorStatus_t)
+call nvmlDeviceGetAccountingMode sync (device: nvmlDevice_t, mode: out nvmlEnableState_t)
+guest nvmlDeviceGetAccountingStats (device: nvmlDevice_t, pid: u32, stats: ptr)
+guest nvmlDeviceGetAccountingPids (device: nvmlDevice_t, count: ptr, pids: ptr)
+call nvmlDeviceGetAccountingBufferSize sync (device: nvmlDevice_t, bufferSize: out u32)
+call nvmlDeviceGetRetiredPages sync (device: nvmlDevice_t, cause: nvmlPageRetirementCause_t, pageCount: out u32, addresses: out u64[*pageCount])
+call nvmlDeviceGetRetiredPages_v2 sync (device: nvmlDevice_t, cause: nvmlPageRetirementCause_t, pageCount: out u32, addresses: out u64[*pageCount], timestamps: out u64[*pageCount])
+call nvmlDeviceGetRetiredPagesPendingStatus sync (device: nvmlDevice_t, isPending: out nvmlEnableState_t)
+call nvmlDeviceGetRemappedRows sync (device: nvmlDevice_t, corrRows: out u32, uncRows: out u32, isPending: out u32, failureOccurred: out u32)
+call nvmlDeviceGetRowRemapperHistogram sync (device: nvmlDevice_t, values: out nvmlRowRemapperHistogramValues_t)
+call nvmlDeviceGetArchitecture sync (device: nvmlDevice_t, arch: out nvmlDeviceArchitecture_t)
+call nvmlDeviceGetClkMonStatus sync (device: nvmlDevice_t, status: out nvmlClkMonStatus_t)
+guest nvmlDeviceGetProcessUtilization (device: nvmlDevice_t, utilization: ptr, processSamplesCount: ptr, lastSeenTimeStamp: u64)
+guest nvmlDeviceGetProcessesUtilizationInfo (device: nvmlDevice_t, procesesUtilInfo: ptr)
+call nvmlDeviceGetPlatformInfo sync (device: nvmlDevice_t, platformInfo: out nvmlPlatformInfo_t)
+call nvmlDeviceGetPdi sync (device: nvmlDevice_t, pdi: out nvmlPdi_t)
+call nvmlDeviceGetHostname_v1 sync (device: nvmlDevice_t, hostname: out nvmlHostname_v1_t)
+call nvmlDeviceGetNvLinkState sync (device: nvmlDevice_t, link: u32, isActive: out nvmlEnableState_t)
+call nvmlDeviceGetNvLinkVersion sync (device: nvmlDevice_t, link: u32, version: out u32)
+call nvmlDeviceGetNvLinkCapability sync (device: nvmlDevice_t, link: u32, capability: nvmlNvLinkCapability_t, capResult: out u32)
+call nvmlDeviceGetNvLinkRemotePciInfo_v2 sync (device: nvmlDevice_t, link: u32, pci: out nvmlPciInfo_t)
+call nvmlDeviceGetNvLinkErrorCounter sync (device: nvmlDevice_t, link: u32, counter: nvmlNvLinkErrorCounter_t, counterValue: out u64)
+call nvmlDeviceGetNvLinkUtilizationControl sync (device: nvmlDevice_t, link: u32, counter: u32, control: out nvmlNvLinkUtilizationControl_t)
+call nvmlDeviceGetNvLinkUtilizationCounter sync (device: nvmlDevice_t, link: u32, counter: u32, rxcounter: out u64, txcounter: out u64)
+call nvmlDeviceGetNvLinkRemoteDeviceType sync (device: nvmlDevice_t, link: u32, pNvLinkDeviceType: out nvmlIntNvLinkDeviceType_t)
+call nvmlSystemGetNvlinkBwMode sync (nvlinkBwMode: out u32)
+call nvmlDeviceGetNvlinkSupportedBwModes sync (device: nvmlDevice_t, supportedBwMode: out nvmlNvlinkSupportedBwModes_t)
+call nvmlDeviceGetNvlinkBwMode sync (device: nvmlDevice_t, getBwMode: out nvmlNvlinkGetBwMode_t)
+call nvmlDeviceGetNvLinkInfo sync (device: nvmlDevice_t, info: out nvmlNvLinkInfo_t)
+call nvmlEventSetCreate sync (set: out nvmlEventSet_t)
+call nvmlDeviceRegisterEvents sync (device: nvmlDevice_t, eventTypes: u64, set: nvmlEventSet_t)
+call nvmlDeviceGetSupportedEventTypes sync (device: nvmlDevice_t, eventTypes: out u64)
+call nvmlEventSetWait_v2 sync (set: nvmlEventSet_t, data: out nvmlEventData_t, timeoutms: u32)
+call nvmlEventSetFree sync (set: nvmlEventSet_t)
+call nvmlDeviceGetFieldValues sync (device: nvmlDevice_t, valuesCount: i32, values: out nvmlFieldValue_t[valuesCount])
+call nvmlDeviceGetVirtualizationMode sync (device: nvmlDevice_t, pVirtualMode: out nvmlGpuVirtualizationMode_t)
+call nvmlDeviceGetGridLicensableFeatures_v4 sync (device: nvmlDevice_t, pGridLicensableFeatures: out nvmlGridLicensableFeatures_t)
+call nvmlGetExcludedDeviceCount sync (deviceCount: out u32)
+call nvmlGetExcludedDeviceInfoByIndex sync (index: u32, info: out nvmlExcludedDeviceInfo_t)
+call nvmlDeviceGetMigMode sync (device: nvmlDevice_t, currentMode: out u32, pendingMode: out u32)
+call nvmlDeviceGetGpuInstanceProfileInfo sync (device: nvmlDevice_t, profile: u32, info: out nvmlGpuInstanceProfileInfo_t)
+call nvmlDeviceGetGpuInstanceProfileInfoV sync (device: nvmlDevice_t, profile: u32, info: out nvmlGpuInstanceProfileInfo_v2_t)
+call nvmlDeviceGetGpuInstanceProfileInfoByIdV sync (device: nvmlDevice_t, profileId: u32, info: out nvmlGpuInstanceProfileInfo_v2_t)
+call nvmlDeviceGetGpuInstancePossiblePlacements_v2 sync (device: nvmlDevice_t, profileId: u32, placements: out nvmlGpuInstancePlacement_t[*count], count: out u32)
+call nvmlDeviceGetGpuInstanceRemainingCapacity sync (device: nvmlDevice_t, profileId: u32, count: out u32)
+call nvmlDeviceGetGpuInstances sync (device: nvmlDevice_t, profileId: u32, gpuInstances: out nvmlGpuInstance_t[*count], count: out u32)
+call nvmlDeviceGetGpuInstanceById sync (device: nvmlDevice_t, id: u32, gpuInstance: out nvmlGpuInstance_t)
+call nvmlGpuInstanceGetInfo sync (gpuInstance: nvmlGpuInstance_t, info: out nvmlGpuInstanceInfo_t)
+call nvmlGpuInstanceGetComputeInstanceProfileInfo sync (gpuInstance: nvmlGpuInstance_t, profile: u32, engProfile: u32, info: out nvmlComputeInstanceProfileInfo_t)
+call nvmlGpuInstanceGetComputeInstanceProfileInfoV sync (gpuInstance: nvmlGpuInstance_t, profile: u32, engProfile: u32, info: out nvmlComputeInstanceProfileInfo_v2_t)
+call nvmlGpuInstanceGetComputeInstanceRemainingCapacity sync (gpuInstance: nvmlGpuInstance_t, profileId: u32, count: out u32)
+call nvmlGpuInstanceGetComputeInstancePossiblePlacements sync (gpuInstance: nvmlGpuInstance_t, profileId: u32, placements: out nvmlComputeInstancePlacement_t[*count], count: out u32)
+call nvmlGpuInstanceGetComputeInstances sync (gpuInstance: nvmlGpuInstance_t, profileId: u32, computeInstances: out nvmlComputeInstance_t[*count], count: out u32)
+call nvmlGpuInstanceGetComputeInstanceById sync (gpuInstance: nvmlGpuInstance_t, id: u32, computeInstance: out nvmlComputeInstance_t)
+call nvmlComputeInstanceGetInfo_v2 sync (computeInstance: nvmlComputeInstance_t, info: out nvmlComputeInstanceInfo_t)
+call nvmlDeviceIsMigDeviceHandle sync (device: nvmlDevice_t, isMigDevice: out u32)
+call nvmlDeviceGetGpuInstanceId sync (device: nvmlDevice_t, id: out u32)
+call nvmlDeviceGetComputeInstanceId sync (device: nvmlDevice_t, id: out u32)
+call nvmlDeviceGetMaxMigDeviceCount sync (device: nvmlDevice_t, count: out u32)
+call nvmlDeviceGetMigDeviceHandleByIndex sync (device: nvmlDevice_t, index: u32, migDevice: out nvmlDevice_t)
+call nvmlDeviceGetDeviceHandleFromMigDeviceHandle sync (migDevice: nvmlDevice_t, device: out nvmlDevice_t)
+call nvmlGpmSampleFree sync (gpmSample: nvmlGpmSample_t)
+call nvmlGpmSampleAlloc sync (gpmSample: out nvmlGpmSample_t)
+call nvmlGpmSampleGet sync (device: nvmlDevice_t, gpmSample: nvmlGpmSample_t)
+call nvmlGpmMigSampleGet sync (device: nvmlDevice_t, gpuInstanceId: u32, gpmSample: nvmlGpmSample_t)
+call nvmlGpmQueryDeviceSupport sync (device: nvmlDevice_t, gpmSupport: out nvmlGpmSupport_t)
+call nvmlGpmQueryIfStreamingEnabled sync (device: nvmlDevice_t, state: out u32)
+call nvmlDeviceGetCapabilities sync (device: nvmlDevice_t, caps: out nvmlDeviceCapabilities_t)
+call nvmlDeviceWorkloadPowerProfileGetProfilesInfo sync (device: nvmlDevice_t, profilesInfo: out nvmlWorkloadPowerProfileProfilesInfo_t)
+call nvmlDeviceWorkloadPowerProfileGetCurrentProfiles sync (device: nvmlDevice_t, currentProfiles: out nvmlWorkloadPowerProfileCurrentProfiles_t)
+call nvmlDeviceGetSramUniqueUncorrectedEccErrorCounts sync (device: nvmlDevice_t, errorCounts: out nvmlEccSramUniqueUncorrectedErrorCounts_t)
+call nvmlInit sync ()
+call nvmlDeviceGetCount sync (deviceCount: out u32)
+call nvmlDeviceGetHandleByIndex sync (index: u32, device: out nvmlDevice_t)
+call nvmlDeviceGetHandleByPciBusId sync (pciBusId: text, device: out nvmlDevice_t)
+call nvmlDeviceGetPciInfo sync (device: nvmlDevice_t, pci: out nvmlPciInfo_t)
+call nvmlDeviceGetPciInfo_v2 sync (device: nvmlDevice_t, pci: out nvmlPciInfo_t)
+call nvmlDeviceGetNvLinkRemotePciInfo sync (device: nvmlDevice_t, link: u32, pci: out nvmlPciInfo_t)
+call nvmlDeviceGetGridLicensableFeatures sync (device: nvmlDevice_t, pGridLicensableFeatures: out nvmlGridLicensableFeatures_t)
+call nvmlDeviceGetGridLicensableFeatures_v2 sync (device: nvmlDevice_t, pGridLicensableFeatures: out nvmlGridLicensableFeatures_t)
+call nvmlDeviceGetGridLicensableFeatures_v3 sync (device: nvmlDevice_t, pGridLicensableFeatures: out nvmlGridLicensableFeatures_t)
+call nvmlEventSetWait sync (set: nvmlEventSet_t, data: out nvmlEventData_t, timeoutms: u32)
+call nvmlDeviceGetAttributes sync (device: nvmlDevice_t, attributes: out nvmlDeviceAttributes_t)
+call nvmlComputeInstanceGetInfo sync (computeInstance: nvmlComputeInstance_t, info: out nvmlComputeInstanceInfo_t)
+guest nvmlDeviceGetComputeRunningProcesses (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetComputeRunningProcesses_v2 (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetGraphicsRunningProcesses (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetGraphicsRunningProcesses_v2 (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetMPSComputeRunningProcesses (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+guest nvmlDeviceGetMPSComputeRunningProcesses_v2 (device: nvmlDevice_t, infoCount: ptr, infos: ptr)
+call nvmlDeviceGetGpuInstancePossiblePlacements sync (device: nvmlDevice_t, profileId: u32, placements: out nvmlGpuInstancePlacement_t[*count], count: out u32)
+call nvmlDeviceGetDriverModel sync (device: nvmlDevice_t, current: out nvmlDriverModel_t, pending: out nvmlDriverModel_t)
+
+# Which of the calls the host's driver has, a bit for each number.
+host offered sync (bits: out u8[size], size: usize)
+host text sync (of: i32, text: out u8[room], room: usize, size: out usize)
+
+# What changes the computer's GPU for everybody, or is about GPUs of virtual machines.
+absent nvmlDeviceSetCpuAffinity nvmlDeviceClearCpuAffinity nvmlDeviceValidateInforom
+absent nvmlDeviceSetClockOffsets nvmlDeviceSetPowerMizerMode_v1 nvmlDeviceSetDramEncryptionMode
+absent nvmlDeviceSetConfComputeUnprotectedMemSize nvmlSystemSetConfComputeGpusReadyState
+absent nvmlSystemSetConfComputeKeyRotationThresholdInfo nvmlDeviceSetPowerManagementLimit_v2
+absent nvmlDeviceSetHostname_v1 nvmlUnitSetLedState nvmlDeviceSetPersistenceMode
+absent nvmlDeviceSetComputeMode nvmlDeviceSetEccMode nvmlDeviceClearEccErrorCounts
+absent nvmlDeviceSetDriverModel nvmlDeviceSetGpuLockedClocks nvmlDeviceResetGpuLockedClocks
+absent nvmlDeviceSetMemoryLockedClocks nvmlDeviceResetMemoryLockedClocks
+absent nvmlDeviceSetApplicationsClocks nvmlDeviceResetApplicationsClocks
+absent nvmlDeviceSetAutoBoostedClocksEnabled nvmlDeviceSetDefaultAutoBoostedClocksEnabled
+absent nvmlDeviceSetDefaultFanSpeed_v2 nvmlDeviceSetFanControlPolicy
+absent nvmlDeviceSetTemperatureThreshold nvmlDeviceSetPowerManagementLimit
+absent nvmlDeviceSetGpuOperationMode nvmlDeviceSetAPIRestriction nvmlDeviceSetFanSpeed_v2
+absent nvmlDeviceSetGpcClkVfOffset nvmlDeviceSetMemClkVfOffset nvmlDeviceSetAccountingMode
+absent nvmlDeviceClearAccountingPids nvmlDeviceResetNvLinkErrorCounters
+absent nvmlDeviceSetNvLinkUtilizationControl nvmlDeviceFreezeNvLinkUtilizationCounter
+absent nvmlDeviceResetNvLinkUtilizationCounter nvmlDeviceSetNvLinkDeviceLowPowerThreshold
+absent nvmlSystemSetNvlinkBwMode nvmlDeviceSetNvlinkBwMode nvmlSystemEventSetCreate
+absent nvmlSystemEventSetFree nvmlSystemRegisterEvents nvmlSystemEventSetWait
+absent nvmlDeviceModifyDrainState nvmlDeviceQueryDrainState nvmlDeviceRemoveGpu_v2
+absent nvmlDeviceDiscoverGpus nvmlDeviceClearFieldValues nvmlDeviceGetHostVgpuMode
+absent nvmlDeviceSetVirtualizationMode nvmlDeviceGetVgpuHeterogeneousMode
+absent nvmlDeviceSetVgpuHeterogeneousMode nvmlVgpuInstanceGetPlacementId
+absent nvmlDeviceGetVgpuTypeSupportedPlacements nvmlDeviceGetVgpuTypeCreatablePlacements
+absent nvmlVgpuTypeGetGspHeapSize nvmlVgpuTypeGetFbReservation
+absent nvmlVgpuInstanceGetRuntimeStateSize nvmlDeviceSetVgpuCapabilities
+absent nvmlGetVgpuDriverCapabilities nvmlDeviceGetVgpuCapabilities nvmlDeviceGetSupportedVgpus
+absent nvmlDeviceGetCreatableVgpus nvmlVgpuTypeGetClass nvmlVgpuTypeGetName
+absent nvmlVgpuTypeGetGpuInstanceProfileId nvmlVgpuTypeGetDeviceID
+absent nvmlVgpuTypeGetFramebufferSize nvmlVgpuTypeGetNumDisplayHeads nvmlVgpuTypeGetResolution
+absent nvmlVgpuTypeGetLicense nvmlVgpuTypeGetFrameRateLimit nvmlVgpuTypeGetMaxInstances
+absent nvmlVgpuTypeGetMaxInstancesPerVm nvmlVgpuTypeGetBAR1Info nvmlDeviceGetActiveVgpus
+absent nvmlVgpuInstanceGetVmID nvmlVgpuInstanceGetUUID nvmlVgpuInstanceGetVmDriverVersion
+absent nvmlVgpuInstanceGetFbUsage nvmlVgpuInstanceGetLicenseStatus nvmlVgpuInstanceGetType
+absent nvmlVgpuInstanceGetFrameRateLimit nvmlVgpuInstanceGetEccMode
+absent nvmlVgpuInstanceGetEncoderCapacity nvmlVgpuInstanceSetEncoderCapacity
+absent nvmlVgpuInstanceGetEncoderStats nvmlVgpuInstanceGetEncoderSessions
+absent nvmlVgpuInstanceGetFBCStats nvmlVgpuInstanceGetFBCSessions
+absent nvmlVgpuInstanceGetGpuInstanceId nvmlVgpuInstanceGetGpuPciId nvmlVgpuTypeGetCapabilities
+absent nvmlVgpuInstanceGetMdevUUID nvmlGpuInstanceGetCreatableVgpus
+absent nvmlVgpuTypeGetMaxInstancesPerGpuInstance nvmlGpuInstanceGetActiveVgpus
+absent nvmlGpuInstanceSetVgpuSchedulerState nvmlGpuInstanceGetVgpuSchedulerState
+absent nvmlGpuInstanceGetVgpuSchedulerLog nvmlGpuInstanceGetVgpuTypeCreatablePlacements
+absent nvmlGpuInstanceGetVgpuHeterogeneousMode nvmlGpuInstanceSetVgpuHeterogeneousMode
+absent nvmlVgpuInstanceGetMetadata nvmlDeviceGetVgpuMetadata nvmlGetVgpuCompatibility
+absent nvmlDeviceGetPgpuMetadataString nvmlDeviceGetVgpuSchedulerLog
+absent nvmlDeviceGetVgpuSchedulerState nvmlDeviceGetVgpuSchedulerCapabilities
+absent nvmlDeviceSetVgpuSchedulerState nvmlGetVgpuVersion nvmlSetVgpuVersion
+absent nvmlDeviceGetVgpuUtilization nvmlDeviceGetVgpuInstancesUtilizationInfo
+absent nvmlDeviceGetVgpuProcessUtilization nvmlDeviceGetVgpuProcessesUtilizationInfo
+absent nvmlVgpuInstanceGetAccountingMode nvmlVgpuInstanceGetAccountingPids
+absent nvmlVgpuInstanceGetAccountingStats nvmlVgpuInstanceClearAccountingPids
+absent nvmlVgpuInstanceGetLicenseInfo_v2 nvmlDeviceReadWritePRM_v1 nvmlDeviceSetMigMode
+absent nvmlDeviceCreateGpuInstance nvmlDeviceCreateGpuInstanceWithPlacement
+absent nvmlGpuInstanceDestroy nvmlGpuInstanceCreateComputeInstance
+absent nvmlGpuInstanceCreateComputeInstanceWithPlacement nvmlComputeInstanceDestroy
+absent nvmlGpmMetricsGet nvmlGpmSetStreamingEnabled
+absent nvmlDeviceWorkloadPowerProfileSetRequestedProfiles
+absent nvmlDeviceWorkloadPowerProfileClearRequestedProfiles
+absent nvmlDevicePowerSmoothingActivatePresetProfile
+absent nvmlDevicePowerSmoothingUpdatePresetProfileParam nvmlDevicePowerSmoothingSetState
+absent nvmlDeviceRemoveGpu nvmlVgpuInstanceGetLicenseInfo

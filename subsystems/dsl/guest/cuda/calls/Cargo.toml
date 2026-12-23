@@ -1,0 +1,8 @@
+[package]
+name = "dsl-cuda-calls"
+version = "0.1.0"
+description = "The CUDA and NVML calls that cross from DSL's guest to its host: one definition, what makes both sides from it, and the ring they go through"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
