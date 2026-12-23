@@ -4,18 +4,23 @@
 //! are kept in the distribution's folder of the state and go with it. What was not chosen has
 //! the default, which is on, except in a sandbox: there nothing of the host is seen until the
 //! user turns it on.
+//!
+//! [`Sharing`] is what they see while DSL runs. This service opens the files itself for the
+//! kernel's process ([`Offered`]), whose container is let into none of these folders, so one is
+//! there the moment it is turned on and closed the moment it is turned off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use dsl_integration_protocol::shares::{Place, Seen, DRIVES, FOLDER};
 use dsx_files::file_share::{ShareHost, FOLDERS};
-use dsx_files::folder::EVERY_DRIVE;
+use dsx_files::folder::{Offered, EVERY_DRIVE};
 
 use super::link::number;
+use super::{lock, say};
 use crate::layout;
-use crate::parts::Given;
 
 /// The word the drives are chosen by.
 pub const ALL_DRIVES: &str = "drives";
@@ -134,11 +139,11 @@ pub struct Shares {
 }
 
 impl Shares {
-    /// What the distribution `id` sees when it starts now.
-    pub fn read(state: &Path, id: &str) -> Shares {
+    /// What a distribution sees now for which the user chose this.
+    fn now(chosen: &Chosen) -> Shares {
         let host = host_folders();
         let find = |name: &str| host.as_ref().and_then(|host| host.folder(name));
-        Shares::of(&Chosen::read(state, id), super::is_sandbox(), &find)
+        Shares::of(chosen, super::is_sandbox(), &find)
     }
 
     fn of(chosen: &Chosen, sandbox: bool, standard: &dyn Fn(&str) -> Option<PathBuf>) -> Shares {
@@ -208,6 +213,32 @@ impl Shares {
             .iter()
             .find_map(|(name, root)| below(DRIVES, Some(name), root))
     }
+
+    /// The folders of the host it takes, by the name the kernel mounts each by.
+    fn folders(&self) -> impl Iterator<Item = (String, PathBuf)> + '_ {
+        let drives = self.drives.then(|| (DRIVES.into(), EVERY_DRIVE.into()));
+        let folders = self.folders.iter();
+        drives
+            .into_iter()
+            .chain(folders.map(|folder| (folder.name.clone(), folder.path.clone())))
+    }
+
+    /// The words the guest is told it with, for the distribution `id`.
+    fn words(&self, id: &str) -> BTreeSet<String> {
+        let drives = self.drives.then(|| Seen::Drives {
+            distribution: id.to_owned(),
+        });
+        let folders = self.folders.iter().map(|folder| Seen::Folder {
+            distribution: id.to_owned(),
+            folder: folder.name.clone(),
+            place: folder.place.clone(),
+        });
+        drives
+            .into_iter()
+            .chain(folders)
+            .map(|seen| seen.word())
+            .collect()
+    }
 }
 
 /// The user's standard folders on this host.
@@ -233,32 +264,132 @@ fn host_folders() -> Option<Box<dyn ShareHost>> {
     }
 }
 
-/// What the kernel's process and the guest are told of all this.
-pub fn given(all: &AllShares) -> Given {
-    let mut given = Given::default();
-    if all.values().any(|shares| shares.drives) {
-        given.folders.push((DRIVES.into(), EVERY_DRIVE.into()));
-    }
-    for (id, shares) in all {
-        if shares.drives {
-            let distribution = id.clone();
-            given.words.push(Seen::Drives { distribution }.word());
-        }
-        for folder in &shares.folders {
-            // One folder that two distributions see is one of the kernel's.
-            let known = (folder.name.clone(), folder.path.clone());
-            if !given.folders.contains(&known) {
-                given.folders.push(known);
+/// What every distribution sees while DSL runs.
+pub struct Sharing {
+    state: PathBuf,
+    offered: Arc<Offered>,
+    seen: Mutex<AllShares>,
+    /// Held by whoever changes what is seen, until the guest has it so.
+    switching: Mutex<()>,
+}
+
+/// The folders all of them take. One folder that two distributions see is one of the kernel's.
+fn taken(all: &AllShares) -> BTreeMap<String, PathBuf> {
+    all.values().flat_map(Shares::folders).collect()
+}
+
+impl Sharing {
+    /// Offers the kernel's process what `distributions` see by their choices in `state`.
+    pub fn new(state: &Path, distributions: &[String]) -> Sharing {
+        let seen: AllShares = distributions
+            .iter()
+            .map(|id| (id.clone(), Shares::now(&Chosen::read(state, id))))
+            .collect();
+        let offered = Offered::new();
+        for (name, path) in taken(&seen) {
+            if let Err(why) = offered.add(&name, &path) {
+                say(&format!("{} is not shared: {why}", path.display()));
             }
-            let seen = Seen::Folder {
-                distribution: id.clone(),
-                folder: folder.name.clone(),
-                place: folder.place.clone(),
-            };
-            given.words.push(seen.word());
+        }
+        Sharing {
+            state: state.to_owned(),
+            offered: Arc::new(offered),
+            seen: Mutex::new(seen),
+            switching: Mutex::default(),
         }
     }
-    given
+
+    /// What opens the files for the kernel's process.
+    pub fn offered(&self) -> Arc<Offered> {
+        Arc::clone(&self.offered)
+    }
+
+    /// The words of the kernel's command line that tell the guest of it.
+    pub fn words(&self) -> Vec<String> {
+        let seen = lock(&self.seen);
+        seen.iter()
+            .flat_map(|(id, shares)| shares.words(id))
+            .collect()
+    }
+
+    /// The host's file `path` as `distribution` is told of it ([`Shares::told`]).
+    pub fn told(&self, distribution: &str, path: &Path) -> Option<String> {
+        let shares = lock(&self.seen).get(distribution).cloned();
+        shares?.told(path)
+    }
+
+    pub fn has(&self, distribution: &str) -> bool {
+        lock(&self.seen).contains_key(distribution)
+    }
+
+    /// Turns `what` on or off for `distribution`, now and from now on. `tell` has the guest take
+    /// the first words' mounts away and make the second's, and waits until it did.
+    ///
+    /// What is turned off is closed for the kernel's process before the guest hears of it, unless
+    /// another distribution still sees it.
+    pub fn switch(
+        &self,
+        distribution: &str,
+        what: &str,
+        on: bool,
+        tell: impl FnOnce(Vec<String>, Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.switch_with(distribution, what, on, &Shares::now, tell)
+    }
+
+    fn switch_with(
+        &self,
+        distribution: &str,
+        what: &str,
+        on: bool,
+        now: &dyn Fn(&Chosen) -> Shares,
+        tell: impl FnOnce(Vec<String>, Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _one_at_a_time = lock(&self.switching);
+        let before = lock(&self.seen).clone();
+        let was = (before.get(distribution))
+            .ok_or_else(|| format!("{distribution} is not installed"))?
+            .words(distribution);
+        let mut chosen = Chosen::read(&self.state, distribution);
+        chosen.set(what, on)?;
+        let shares = now(&chosen);
+        let is = shares.words(distribution);
+        let mut after = before.clone();
+        after.insert(distribution.to_owned(), shares);
+
+        let (had, has) = (taken(&before), taken(&after));
+        let mut added: Vec<&String> = Vec::new();
+        let mut done = Ok(());
+        for (name, path) in has.iter().filter(|(name, _)| !had.contains_key(*name)) {
+            done = (self.offered.add(name, path)).map_err(|e| format!("{}: {e}", path.display()));
+            if done.is_err() {
+                break;
+            }
+            added.push(name);
+        }
+        let done = done.and_then(|()| {
+            let settings = layout::settings(&self.state, distribution);
+            (chosen.write(&self.state, distribution))
+                .map_err(|e| format!("{}: {e}", settings.display()))
+        });
+        if done.is_err() {
+            // Nothing changed then, for the kernel's process either.
+            for name in added {
+                self.offered.remove(name);
+            }
+            return done;
+        }
+        for name in had.keys().filter(|name| !has.contains_key(*name)) {
+            self.offered.remove(name);
+        }
+        *lock(&self.seen) = after;
+        let removed: Vec<String> = was.difference(&is).cloned().collect();
+        let added: Vec<String> = is.difference(&was).cloned().collect();
+        if removed.is_empty() && added.is_empty() {
+            return Ok(());
+        }
+        tell(removed, added)
+    }
 }
 
 #[cfg(test)]
@@ -313,15 +444,60 @@ mod tests {
         let all: AllShares = [("a", shares.clone()), ("b", shares.clone())]
             .map(|(id, shares)| (id.to_owned(), shares))
             .into();
-        let given = given(&all);
-        assert_eq!(given.folders.len(), 1);
-        assert_eq!(given.words.len(), 2);
+        let taken = taken(&all);
+        assert_eq!(taken.len(), 1);
+        assert_ne!(shares.words("a"), shares.words("b"));
 
         let inside = work.join("x").join("y.txt");
         let told = shares.told_with(&inside, &Vec::new).unwrap();
-        assert_eq!(told, format!("{}:x/y.txt", given.folders[0].0));
+        assert_eq!(told, format!("{}:x/y.txt", taken.keys().next().unwrap()));
         assert_eq!(shares.told_with(&std::env::temp_dir(), &Vec::new), None);
         std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn x_fr21_a_folder_is_switched_while_dsl_runs() {
+        let state = folder("d");
+        let work = state.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let path = work.to_str().unwrap();
+        let none = |id: &str| (id.to_owned(), Shares::default());
+        let sharing = Sharing {
+            state: state.clone(),
+            offered: Arc::new(Offered::new()),
+            seen: Mutex::new([none("a"), none("b")].into()),
+            switching: Mutex::default(),
+        };
+        let now = |chosen: &Chosen| Shares::of(chosen, true, &|_| None);
+        let switch = |id: &str, on| {
+            let mut told = (Vec::new(), Vec::new());
+            let done = sharing.switch_with(id, path, on, &now, |removed, added| {
+                told = (removed, added);
+                Ok(())
+            });
+            done.map(|()| told)
+        };
+        let name = || taken(&lock(&sharing.seen)).into_keys().next();
+        let (removed, added) = switch("a", true).unwrap();
+        assert_eq!((removed.len(), added.len()), (0, 1));
+        assert_eq!(sharing.words(), added);
+        assert!(sharing.told("a", &work.join("x")).is_some());
+        assert_eq!(sharing.told("b", &work.join("x")), None);
+        let shared = name().unwrap();
+        assert!(sharing.offered.add(&shared, &work).is_err());
+
+        // Turned on again nothing changes, and off for one it stays for the other.
+        assert_eq!(switch("a", true).unwrap(), (Vec::new(), Vec::new()));
+        switch("b", true).unwrap();
+        assert_eq!(switch("a", false).unwrap(), (added, Vec::new()));
+        assert!(sharing.offered.add(&shared, &work).is_err());
+        assert!(Chosen::read(&state, "a").folders.is_empty());
+
+        // Nobody sees it: the kernel's process has it no more.
+        switch("b", false).unwrap();
+        assert!(!sharing.offered.remove(&shared));
+        assert!(switch("c", true).is_err());
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]

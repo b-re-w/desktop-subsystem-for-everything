@@ -1,17 +1,21 @@
 //! The service's end of the two connections of `integration.proto`: the guest, which says which
-//! apps there are and opens what it is asked to, and the entries of the host's start menu, which ask for an app. An entry waits until the guest has started and its
-//! app was opened; it is told the reason when it was not.
+//! apps there are and opens what it is asked to, and the entries of the host's start menu, which
+//! ask for an app. An entry waits until the guest has started and its app was opened; it is told
+//! the reason when it was not. The `dsl` command asks where they do, for a folder of the host's to
+//! be shared or not.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use dsl_integration_protocol::{answer, decode, encode, send, Body, OpenApp, Opened};
+use dsl_integration_protocol::{
+    answer, decode, encode, send, Body, ChangeShares, OpenApp, Opened, ShareFolder,
+};
 use dsx_transport::{Connection, FrameSender};
 
 use super::menu::Menu;
-use super::shares::AllShares;
+use super::shares::Sharing;
 use super::{lock, say, BUILD};
 
 #[derive(Default)]
@@ -27,13 +31,13 @@ struct Guest {
 
 pub struct Opening {
     menu: Mutex<Menu>,
-    shares: AllShares,
+    shares: Arc<Sharing>,
     guest: Mutex<Guest>,
     came: Condvar,
 }
 
 impl Opening {
-    pub fn new(menu: Menu, shares: AllShares) -> Opening {
+    pub fn new(menu: Menu, shares: Arc<Sharing>) -> Opening {
         Opening {
             menu: Mutex::new(menu),
             shares,
@@ -82,7 +86,7 @@ impl Opening {
         }
     }
 
-    /// An entry of the start menu.
+    /// An entry of the start menu, or the `dsl` command.
     pub fn serve_entry(&self, mut connection: Box<dyn Connection>) {
         if let Err(why) = answer(&mut *connection, BUILD) {
             return say(&format!("an entry is turned away: {why}"));
@@ -90,42 +94,62 @@ impl Opening {
         let Ok(frame) = connection.recv(None) else {
             return;
         };
-        match decode(&frame) {
-            Ok(Some(Body::OpenApp(asked))) => {
-                let request = asked.request;
-                let error = self.open(asked).err().unwrap_or_default();
-                let _ = send(&mut *connection, Body::Opened(Opened { request, error }));
-            }
-            Ok(_) => {}
-            Err(why) => say(&format!("an entry is not understood: {why}")),
-        }
+        let (request, done) = match decode(&frame) {
+            Ok(Some(Body::OpenApp(asked))) => (asked.request, self.open(asked)),
+            Ok(Some(Body::ShareFolder(asked))) => (asked.request, self.share(asked)),
+            Ok(_) => return,
+            Err(why) => return say(&format!("an entry is not understood: {why}")),
+        };
+        let error = done.err().unwrap_or_default();
+        let _ = send(&mut *connection, Body::Opened(Opened { request, error }));
     }
 
     fn open(&self, mut asked: OpenApp) -> Result<(), String> {
-        let shares = self
-            .shares
-            .get(&asked.distribution)
-            .ok_or_else(|| format!("{} is not installed", asked.distribution))?;
+        if !self.shares.has(&asked.distribution) {
+            return Err(format!("{} is not installed", asked.distribution));
+        }
         for file in &mut asked.files {
             if is_url(file) {
                 continue;
             }
-            *file = shares.told(Path::new(file)).ok_or_else(|| {
+            let told = self.shares.told(&asked.distribution, Path::new(file));
+            *file = told.ok_or_else(|| {
                 format!(
                     "{} does not see {file}; `dsl share` shares its folder",
                     asked.distribution
                 )
             })?;
         }
-        let (tells, told) = mpsc::channel();
-        self.ask(|request| {
+        self.ask_and_wait(|request| {
             asked.request = request;
-            (Body::OpenApp(asked), Some(tells))
-        })?;
+            Body::OpenApp(asked)
+        })
+    }
+
+    /// Turns something of the host's on or off for a distribution, which has it so when this
+    /// returns.
+    fn share(&self, asked: ShareFolder) -> Result<(), String> {
+        let distribution = asked.distribution;
+        (self.shares).switch(&distribution, &asked.what, asked.on, |removed, added| {
+            self.ask_and_wait(|request| {
+                Body::ChangeShares(ChangeShares {
+                    request,
+                    distribution: distribution.clone(),
+                    removed,
+                    added,
+                })
+            })
+        })
+    }
+
+    /// Asks the guest for something, and waits until it is done.
+    fn ask_and_wait(&self, body: impl FnOnce(u64) -> Body) -> Result<(), String> {
+        let (tells, told) = mpsc::channel();
+        self.ask(|request| (body(request), Some(tells)))?;
         match told.recv() {
             Ok(error) if error.is_empty() => Ok(()),
             Ok(error) => Err(error),
-            Err(_) => Err("the guest stopped before it was opened".into()),
+            Err(_) => Err("the guest stopped before it was done".into()),
         }
     }
 
@@ -178,24 +202,30 @@ pub(super) fn is_url(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integration::shares::Shares;
+    use crate::integration::shares::{Chosen, ALL_DRIVES};
     use dsl_integration_protocol::greet;
     use dsx_transport::memory::connection_pair;
-    use std::sync::Arc;
 
-    fn opening() -> Arc<Opening> {
-        let shares = [("ubuntu".to_owned(), Shares::default())].into();
-        Arc::new(Opening::new(Menu::nowhere(), shares))
+    /// A service of its own state, in which `ubuntu` sees nothing of the host's.
+    fn opening(name: &str) -> (Arc<Opening>, std::path::PathBuf) {
+        let state = std::env::temp_dir().join(format!("dsl-opening-{}-{name}", std::process::id()));
+        let mut chosen = Chosen::default();
+        for what in std::iter::once(ALL_DRIVES).chain(dsx_files::file_share::FOLDERS) {
+            chosen.set(what, false).unwrap();
+        }
+        chosen.write(&state, "ubuntu").unwrap();
+        let shares = Arc::new(Sharing::new(&state, &["ubuntu".to_owned()]));
+        (Arc::new(Opening::new(Menu::nowhere(), shares)), state)
     }
 
     /// Asks as an entry does, and gives the answer.
-    fn entry(opening: &Arc<Opening>, asked: OpenApp) -> std::thread::JoinHandle<String> {
+    fn entry(opening: &Arc<Opening>, asked: Body) -> std::thread::JoinHandle<String> {
         let (mut ours, theirs) = connection_pair();
         let opening = Arc::clone(opening);
         std::thread::spawn(move || {
             let serving = std::thread::spawn(move || opening.serve_entry(Box::new(theirs)));
             greet(&mut ours, "entry").unwrap();
-            send(&mut ours, Body::OpenApp(asked)).unwrap();
+            send(&mut ours, asked).unwrap();
             let answer = decode(&ours.recv(None).unwrap()).unwrap();
             serving.join().unwrap();
             match answer {
@@ -205,19 +235,19 @@ mod tests {
         })
     }
 
-    fn asked(files: &[&str]) -> OpenApp {
-        OpenApp {
+    fn asked(files: &[&str]) -> Body {
+        Body::OpenApp(OpenApp {
             request: 7,
             distribution: "ubuntu".into(),
             app: "org.x.desktop".into(),
             action: String::new(),
             files: files.iter().map(|file| (*file).to_owned()).collect(),
-        }
+        })
     }
 
     #[test]
     fn lfr5_an_entry_waits_for_the_guest_and_hears_how_it_went() {
-        let opening = opening();
+        let (opening, state) = opening("waits");
         // Nobody runs yet: the entry waits for the guest to come.
         let waits = entry(&opening, asked(&["https://example.org/a b"]));
         let (mut guest, theirs) = connection_pair();
@@ -243,13 +273,54 @@ mod tests {
         drop(guest);
         assert!(!waits.join().unwrap().is_empty());
         serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn x_fr21_a_folder_is_shared_and_taken_back_while_dsl_runs() {
+        let (opening, state) = opening("shares");
+        let (mut guest, theirs) = connection_pair();
+        let serving = {
+            let opening = Arc::clone(&opening);
+            std::thread::spawn(move || opening.serve_guest(Box::new(theirs)))
+        };
+        greet(&mut guest, "guest").unwrap();
+        let mut switched = |on| {
+            let waits = entry(
+                &opening,
+                Body::ShareFolder(ShareFolder {
+                    request: 7,
+                    distribution: "ubuntu".into(),
+                    what: state.to_str().unwrap().to_owned(),
+                    on,
+                }),
+            );
+            let Some(Body::ChangeShares(change)) = decode(&guest.recv(None).unwrap()).unwrap()
+            else {
+                panic!("the guest was not asked");
+            };
+            let opened = Opened {
+                request: change.request,
+                error: String::new(),
+            };
+            send(&mut guest, Body::Opened(opened)).unwrap();
+            assert_eq!(waits.join().unwrap(), "");
+            (change.removed, change.added)
+        };
+        let (removed, added) = switched(true);
+        assert_eq!((removed.len(), added.len()), (0, 1));
+        assert_eq!(switched(false), (added, Vec::new()));
+        drop(guest);
+        serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]
     fn x_fr21_a_file_the_distribution_does_not_see_is_not_opened() {
-        let opening = opening();
+        let (opening, state) = opening("unseen");
         let why = entry(&opening, asked(&["/secret/a.txt"])).join().unwrap();
         assert!(why.contains("does not see"), "{why}");
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]

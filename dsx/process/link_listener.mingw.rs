@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-//! The place as a named pipe: owned by the user, open to nobody else, and closed to other
-//! computers. The first instance is made as the first of its name, so no other program has the
+//! The place as a named pipe: owned by the user, open to nobody else but the container it is for,
+//! and closed to other computers. The first instance is made as the first of its name, so no other program has the
 //! name already.
 
 use super::Carries;
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
 use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
+use dsx_files::folder::Passing;
 use dsx_kernel::links::{open_own, Keeper};
 use dsx_transport::stream::{FramedConnection, RawStreamConnection};
 use dsx_transport::{Closer, Connection, Listener, TransportError};
@@ -26,8 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -35,9 +36,15 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 /// The room the pipe keeps for bytes on their way.
 const ROOM: u32 = 64 * 1024;
 
+/// Reading from a pipe and writing to it (`FILE_GENERIC_READ | FILE_GENERIC_WRITE`), without the
+/// right to serve it too (`FILE_CREATE_PIPE_INSTANCE`).
+const USE_PIPE: u32 = 0x12_019b;
+
 /// Listens at a pipe.
 pub struct LinkListener {
     place: Vec<u16>,
+    /// Who may open it, as the host writes it.
+    who: Vec<u16>,
     carries: Carries,
     /// The instance the next program connects to. There is always one, so the name stays.
     next: Option<OwnedHandle>,
@@ -58,9 +65,7 @@ fn event() -> io::Result<OwnedHandle> {
 }
 
 /// One more instance of the pipe, or the first.
-fn instance(place: &[u16], first: bool) -> io::Result<OwnedHandle> {
-    let user = current_user_sid()?;
-    let who = wide(&format!("O:{user}D:P(A;;GA;;;{user})"));
+fn instance(place: &[u16], who: &[u16], first: bool) -> io::Result<OwnedHandle> {
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     // SAFETY: a string that ends with a zero; what is made is freed below.
     let made = unsafe {
@@ -108,12 +113,23 @@ fn instance(place: &[u16], first: bool) -> io::Result<OwnedHandle> {
 }
 
 impl LinkListener {
-    /// Listens at `place` (`\\.\pipe\<name>`), which no other program may have.
-    pub fn bind(place: &str, carries: Carries) -> io::Result<LinkListener> {
+    /// Listens at `place` (`\\.\pipe\<name>`), which no other program may have. `inside` is the
+    /// container whose programs may connect too, as [`crate::contain::Container::identity`]
+    /// says it.
+    pub fn bind(place: &str, carries: Carries, inside: Option<&str>) -> io::Result<LinkListener> {
         let place = wide(place);
+        let user = current_user_sid()?;
+        let mut who = format!("O:{user}D:P(A;;GA;;;{user})");
+        // Of a program in a container Windows asks both: that its user may, and that its
+        // container may. So this lets in no other user.
+        if let Some(container) = inside {
+            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{container})"));
+        }
+        let who = wide(&who);
         Ok(LinkListener {
-            next: Some(instance(&place, true)?),
+            next: Some(instance(&place, &who, true)?),
             place,
+            who,
             carries,
             connected: event()?,
             stop: Arc::new(event()?),
@@ -158,12 +174,13 @@ impl LinkListener {
     }
 }
 
-impl Listener for LinkListener {
-    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+impl LinkListener {
+    /// The next program that connects.
+    fn pipe(&mut self, timeout: Option<Duration>) -> Result<OwnedHandle, TransportError> {
         loop {
             let pipe = match self.next.take() {
                 Some(pipe) => pipe,
-                None => instance(&self.place, false)?,
+                None => instance(&self.place, &self.who, false)?,
             };
             let came = self.wait(&pipe, timeout);
             if came.is_err() {
@@ -172,15 +189,32 @@ impl Listener for LinkListener {
                 continue;
             }
             // The next program finds an instance before this one is served.
-            self.next = instance(&self.place, false).ok();
+            self.next = instance(&self.place, &self.who, false).ok();
             if came == Ok(true) {
-                let stream = ServicePipe::served(pipe)?;
-                return Ok(match self.carries {
-                    Carries::Frames => Box::new(FramedConnection::new(stream)),
-                    Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
-                });
+                return Ok(pipe);
             }
         }
+    }
+
+    /// Waits for a program to connect, and gives a connection that takes open files to it.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        let pipe = self.pipe(None)?;
+        let mut client = 0;
+        // SAFETY: a connected pipe, and a number the call fills.
+        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Passing::served(ServicePipe::served(pipe)?, client)?)
+    }
+}
+
+impl Listener for LinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let stream = ServicePipe::served(self.pipe(timeout)?)?;
+        Ok(match self.carries {
+            Carries::Frames => Box::new(FramedConnection::new(stream)),
+            Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
+        })
     }
 
     fn closer(&self) -> Closer {
@@ -196,4 +230,10 @@ impl Listener for LinkListener {
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
     let pipe = open_own(place, Keeper::User)?;
     Ok(Box::new(FramedConnection::new(ServicePipe::served(pipe)?)))
+}
+
+/// [`connect`], for a connection that brings open files.
+pub fn connect_passing(place: &str) -> io::Result<Passing> {
+    let pipe = open_own(place, Keeper::User)?;
+    Ok(Passing::connected(ServicePipe::served(pipe)?))
 }

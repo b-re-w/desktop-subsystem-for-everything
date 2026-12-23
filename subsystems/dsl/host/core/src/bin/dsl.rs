@@ -8,7 +8,8 @@
 //! dsl share <id>           the host's folders and drives a distribution sees
 //! dsl share <id> <what> on|off
 //!                          turns one on or off: `drives`, a standard folder (`Documents`), or
-//!                          the whole path of a folder; from DSL's next start on
+//!                          the whole path of a folder; at once when DSL runs. What a program has
+//!                          open in a folder that is turned off gives it an error from then on
 //! ```
 //!
 //! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
@@ -18,7 +19,7 @@ use std::process::{Command, ExitCode};
 
 use dsl_host_core::distros::{self, Installed, Processor};
 use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
-use dsl_host_core::integration::{self, menu};
+use dsl_host_core::integration::{self, menu, opener};
 use dsl_host_core::{blank_disk, layout, places, wsl};
 use dsx_files::file_share::FOLDERS;
 
@@ -143,6 +144,10 @@ fn shared(state: &Path, id: &str) -> Result<(), String> {
 
 fn share(state: &Path, id: &str, what: &str, on: bool) -> Result<(), String> {
     check_installed(state, id)?;
+    if opener::share(state, id, what, on)? {
+        return Ok(());
+    }
+    // DSL does not run: it starts with what is chosen here.
     let mut chosen = Chosen::read(state, id);
     chosen.set(what, on)?;
     chosen

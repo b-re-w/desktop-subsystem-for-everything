@@ -15,13 +15,20 @@ pub fn number(text: &[u8]) -> u64 {
 }
 
 /// The place `name` of the service that keeps its state in `state`: a pipe on Windows, a socket
-/// elsewhere.
+/// elsewhere. Those the guest connects to are in a folder of their own, which the container of
+/// the guest's kernel is let into; where an entry asks is not in it.
 pub fn place(state: &Path, name: &str) -> String {
     if cfg!(windows) {
         let state = state.to_string_lossy().to_lowercase();
         format!(r"\\.\pipe\dsl-{:016x}-{name}", number(state.as_bytes()))
     } else {
-        state.join("run").join(name).display().to_string()
+        let run = state.join("run");
+        let folder = if name == ENTRIES {
+            run
+        } else {
+            run.join("guest")
+        };
+        folder.join(name).display().to_string()
     }
 }
 
@@ -46,6 +53,11 @@ mod tests {
         let one = place(Path::new("one"), ENTRIES);
         assert_ne!(one, place(Path::new("two"), ENTRIES));
         assert_ne!(one, place(Path::new("one"), "player"));
+        // The container is let into the folder of the one, where the other is not.
+        let folder = |place: &str| Path::new(place).parent().map(Path::to_owned);
+        if cfg!(unix) {
+            assert_ne!(folder(&one), folder(&place(Path::new("one"), "player")));
+        }
         assert_eq!(number(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 }

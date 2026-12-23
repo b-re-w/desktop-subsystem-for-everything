@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use dsl_integration_protocol::{decode, greet, send, Body, OpenApp};
+use dsl_integration_protocol::{decode, greet, send, Body, OpenApp, ShareFolder};
 use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
 use dsx_transport::Connection;
@@ -84,7 +84,7 @@ fn whole(file: &str) -> Result<String, String> {
 pub fn open(asked: &Asked) -> Result<(), String> {
     let state = asked.state.clone().or_else(places::state);
     let state = state.ok_or("this user has no folder for DSL's state")?;
-    let mut connection = service(&state, asked)?;
+    let connection = service(&state, asked)?;
     let body = Body::OpenApp(OpenApp {
         request: 1,
         distribution: asked.distribution.clone(),
@@ -92,11 +92,32 @@ pub fn open(asked: &Asked) -> Result<(), String> {
         action: asked.action.clone(),
         files: asked.files.clone(),
     });
+    ask(connection, body)
+}
+
+/// Has the service that runs turn `what` of the host's on or off for `distribution`, and waits
+/// until the distribution has it so. `false` when no service runs.
+pub fn share(state: &Path, distribution: &str, what: &str, on: bool) -> Result<bool, String> {
+    let Ok(mut connection) = connect(&link::place(state, link::ENTRIES)) else {
+        return Ok(false);
+    };
+    greet(&mut *connection, BUILD)?;
+    let body = Body::ShareFolder(ShareFolder {
+        request: 1,
+        distribution: distribution.to_owned(),
+        what: what.to_owned(),
+        on,
+    });
+    ask(connection, body).map(|()| true)
+}
+
+/// Asks the service for something, and waits until it is done.
+fn ask(mut connection: Box<dyn Connection>, body: Body) -> Result<(), String> {
     send(&mut *connection, body)?;
     loop {
         let frame = connection
             .recv(None)
-            .map_err(|_| "DSL stopped before the app was opened".to_owned())?;
+            .map_err(|_| "DSL stopped before it was done".to_owned())?;
         if let Some(Body::Opened(opened)) = decode(&frame)? {
             return match opened.error.as_str() {
                 "" => Ok(()),

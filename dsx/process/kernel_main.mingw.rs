@@ -10,7 +10,6 @@
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 
-use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::{self, Names};
 use std::ffi::OsString;
@@ -106,30 +105,17 @@ pub fn read_by_devices(names: &Names) -> Option<&Path> {
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
-/// rights, and with `drives` the files of the host's drives are opened here.
+/// rights.
 pub fn while_inside(
     container: &Container,
-    drives: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     let _signing = dsx_process::sign::Signing::start(container)?;
-    let _drives = drives
-        .then(|| dsx_process::drives::Drives::start(container))
-        .transpose()?;
     run()
 }
 
-/// Has the drives' files opened beside the container this process is in.
-pub fn reach_drives() {
-    dsx_process::drives::ask();
-}
-
-/// The container needs no word of the host's programs its own connect to.
-pub fn let_connect(
-    _container: &Container,
-    _links: &[Program],
-    _app_audio: Option<&str>,
-) -> std::io::Result<()> {
+/// Each pipe names the container it lets in itself.
+pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 

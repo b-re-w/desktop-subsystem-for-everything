@@ -3,17 +3,16 @@
 //! it runs only while something of them is open. The place is the installing user's: DSL's
 //! service is that user's program, and no other user's files are shown.
 
-use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dsl_integration_protocol::{Body, ServeFiles};
 use dsx_files::guest_view::host::{ShownAs, ShownDrive};
 use dsx_files::guest_view::Guests;
-use dsx_process::link_listener::{Carries, LinkListener};
+use dsx_process::link_listener::Carries;
 
 use crate::integration::opening::Opening;
-use crate::integration::say;
+use crate::integration::{bind, say, Caller};
 
 /// How long a program that opens a file waits for the distribution to start.
 const START: Duration = Duration::from_secs(60);
@@ -27,8 +26,7 @@ impl Shown {
     /// `place` is where the distribution's file server connects.
     pub fn start(id: &str, place: &str, opening: Arc<Opening>) -> Result<Shown, String> {
         let user = dsx_base::user::current_user_sid().map_err(|why| why.to_string())?;
-        let listener = LinkListener::bind(place, Carries::Bytes)
-            .map_err(|why: io::Error| format!("{place}: {why}"))?;
+        let listener = bind(place, Carries::Bytes, Caller::Guest)?;
         let (own, distribution) = (user.clone(), id.to_owned());
         let guests = Guests::on_demand(
             Box::new(move |asked| {

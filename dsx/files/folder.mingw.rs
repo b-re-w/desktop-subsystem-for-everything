@@ -46,12 +46,6 @@ use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
 pub(super) use crate::safe_paths::is_below;
 
-/// The drives for a process in a container, from the one beside it.
-#[path = "folder_drives.mingw.rs"]
-pub mod beside;
-
-pub(super) use beside::calls as drives_calls;
-
 /// What a file is opened for.
 #[derive(Clone, Copy)]
 pub(super) enum For {
@@ -69,6 +63,12 @@ const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 /// Whether names are found by other spellings ([`About::folds`]).
 pub(super) const FOLDS: u32 = 1;
+
+/// Whether the time of the last write is noted when the file it was made through is closed.
+pub(super) const NOTES_LATE: bool = true;
+
+/// Whether a process in a container changes a file it was given as whoever gave it can.
+pub(super) const GIVEN_WHOLE: bool = true;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
@@ -541,7 +541,7 @@ pub(super) struct Found {
     pub(super) is: Option<(u64, u32)>,
 }
 
-pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
+pub(super) fn names(folder: &File) -> Result<Vec<Found>> {
     let mut found = Vec::new();
     // Of 8 byte words, since the structures the host writes begin at multiples of 8.
     let mut buffer = vec![0u64; 8 << 10];
@@ -607,11 +607,6 @@ pub(super) fn drives() -> Vec<(String, PathBuf)> {
         .filter(|(bit, _)| letters >> bit & 1 != 0)
         .filter_map(|(_, letter)| Some((letter.to_string(), drive(&letter.to_string())?)))
         .collect()
-}
-
-/// None: a container cannot be let into a drive, and [`beside`] opens its files.
-pub(super) fn drives_kept_in() -> Vec<PathBuf> {
-    Vec::new()
 }
 
 /// Where the drive called `name` is, if the host has one.

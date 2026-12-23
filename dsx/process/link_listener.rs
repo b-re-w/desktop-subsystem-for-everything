@@ -2,8 +2,12 @@
 //! The place where a program of the host answers the guest: what `dsx-process-kernel` is given
 //! with `--link <name>=<place>`, a named pipe on Windows and a Unix socket elsewhere.
 //!
-//! Only the user's own programs reach it, which the guest's kernel is one of. Another program of
-//! the user can also connect ([`connect`]), as an entry of the start menu does to ask for an app.
+//! Only the user's own programs reach it, and those of the one container it names: the guest's
+//! kernel runs in one, where being the user's is not enough. Another program of the user can also
+//! connect ([`connect`]), as an entry of the start menu does to ask for an app.
+//!
+//! A program that opens the files of the host's folders for the kernel answers at such a place
+//! too: its connections carry open files ([`LinkListener::accept_passing`], [`connect_passing`]).
 //! Nothing here waits on a timer: an accept sleeps until a connection comes or the listener's
 //! closer is used.
 
@@ -14,7 +18,7 @@ mod host;
 #[path = "link_listener.posix.rs"]
 mod host;
 
-pub use host::{connect, LinkListener};
+pub use host::{connect, connect_passing, LinkListener};
 
 /// What a connection to the place carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +49,7 @@ mod tests {
     #[test]
     fn x_fr7_the_users_program_reaches_the_place_and_frames_go_both_ways() {
         let place = place("frames");
-        let mut listener = LinkListener::bind(&place, Carries::Frames).unwrap();
+        let mut listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
         for _ in 0..2 {
             let mut ours = connect(&place).unwrap();
             let mut theirs = listener.accept(None).unwrap();
@@ -61,8 +65,8 @@ mod tests {
     #[test]
     fn x_fr7_a_place_has_one_listener_and_its_closer_ends_the_wait() {
         let place = place("one");
-        let mut listener = LinkListener::bind(&place, Carries::Frames).unwrap();
-        assert!(LinkListener::bind(&place, Carries::Frames).is_err());
+        let mut listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+        assert!(LinkListener::bind(&place, Carries::Frames, None).is_err());
         let closer = listener.closer();
         let waiting = std::thread::spawn(move || listener.accept(None).map(|_| ()));
         closer.close();
