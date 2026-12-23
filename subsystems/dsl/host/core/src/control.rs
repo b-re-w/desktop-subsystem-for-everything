@@ -1,14 +1,30 @@
 //! The connection of the guest's first program, `dsl-init`, to the service: which distributions
 //! are up. It is the first thing the guest does, so it also says that the kernel started.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use dsl_base_protocol::{check, decode, Body, LINK};
+use dsl_base_protocol::types::HostIdle;
+use dsl_base_protocol::{check, decode, encode, Body, LINK};
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_transport::Listener;
+use dsx_transport::{FrameSender, Listener};
 
 use crate::channels::{self, Caller};
+use crate::idle;
 use crate::session::Session;
+
+/// Tells the guest when nobody uses the host, and when somebody does again: the distributions'
+/// own jobs start in between.
+fn tell_idle(sender: Box<dyn FrameSender>) {
+    let sender = Mutex::new(sender);
+    let tell = move |idle| {
+        let mut sender = sender.lock().unwrap_or_else(PoisonError::into_inner);
+        // A guest that is gone has no jobs.
+        let _ = sender.send(&encode(Body::HostIdle(HostIdle { idle })));
+    };
+    if let Err(why) = idle::listen(tell) {
+        eprintln!("dsl-hostd: the host does not say when it is idle: {why}");
+    }
+}
 
 /// The place the first program connects to, before the guest starts.
 pub struct Control(LinkListener);
@@ -42,11 +58,14 @@ impl Control {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
             });
+            if let Some(sender) = guest.try_clone_sender() {
+                tell_idle(sender);
+            }
             while let Ok(frame) = guest.recv(None) {
                 match decode(&frame) {
                     Ok(Body::DistributionUp(up)) => session.up(&up.id),
                     Ok(Body::DistributionEnded(ended)) => session.ended(&ended.id, &ended.failure),
-                    Ok(Body::Hello(_)) => {}
+                    Ok(Body::Hello(_) | Body::HostIdle(_)) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),
                 }
             }

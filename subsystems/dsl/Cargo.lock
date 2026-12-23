@@ -376,6 +376,7 @@ version = "0.1.0"
 name = "dsl-host-core"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "dsl-base-protocol",
  "dsl-integration-protocol",
  "dsx-base",
@@ -395,6 +396,7 @@ dependencies = [
  "ruzstd",
  "sha2",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

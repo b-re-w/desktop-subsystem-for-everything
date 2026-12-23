@@ -28,6 +28,7 @@ pub mod channels;
 pub mod control;
 pub mod distros;
 pub mod fetch;
+pub mod idle;
 pub mod image;
 pub mod install;
 pub mod integration;

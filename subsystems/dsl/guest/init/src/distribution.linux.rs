@@ -21,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 use dsl_integration::shares::Shares;
 
+use crate::jobs::Place;
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
 
@@ -209,6 +210,16 @@ impl Distribution<'_> {
         }
         shares.place();
         sys::enter(root)
+    }
+
+    /// Where its jobs are asked for, and when each last started.
+    pub fn jobs(id: &str) -> Place {
+        let [root, _, data, _] =
+            FILE_SYSTEMS.map(|name| Path::new(DISTRIBUTIONS).join(id).join(name));
+        Place {
+            root,
+            started: data.join("jobs"),
+        }
     }
 
     /// Where the distribution's files are, for the guest's first program.

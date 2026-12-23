@@ -17,6 +17,7 @@ message Envelope {
     DistributionEnded distribution_ended = 11;
 
     // Host to guest, from 20 on.
+    HostIdle host_idle = 20;
   }
 }
 
@@ -26,6 +27,11 @@ message Hello {
   bytes schema_hash = 1;
   // The program's build, for messages.
   string build = 2;
+}
+
+// Whether nobody uses the host now, sent when that changes.
+message HostIdle {
+  bool idle = 1;
 }
 
 // All that a distribution is told to start is up.

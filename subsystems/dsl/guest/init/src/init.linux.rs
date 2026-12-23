@@ -6,13 +6,15 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use dsl_base_protocol::types::{DistributionEnded, DistributionUp};
-use dsl_base_protocol::{local_hello, send, Body, LINK};
+use dsl_base_protocol::{decode, encode, local_hello, Body, LINK};
 use dsl_integration::watch;
-use dsx_transport::{host_link, Connection};
+use dsx_transport::{host_link, Connection, FrameSender, TransportError};
 
 use crate::distribution::{self, Distribution};
+use crate::jobs::{self, Place};
 use crate::sys::{self, fail};
 
 /// The signal at which systemd, as the first process of a container, powers off: `SIGRTMIN+4` as
@@ -56,31 +58,54 @@ struct Running {
 }
 
 /// DSL's service on the host, as long as it listens.
-struct Host(Option<Box<dyn Connection>>);
+struct Host {
+    /// Until [`Host::start_jobs`], whose thread hears what the service says.
+    connection: Option<Box<dyn Connection>>,
+    sender: Option<Box<dyn FrameSender>>,
+}
 
 impl Host {
     /// Tells the service that the guest runs. Without it the distributions run all the same.
     fn reach() -> Host {
-        let mut host = Host(match host_link::link(LINK) {
+        let connection = match host_link::link(LINK) {
             Ok(link) => link.map(host_link::framed),
             Err(error) => {
                 eprintln!("dsl-init: the host's service: {error}");
                 None
             }
-        });
+        };
+        let mut host = Host {
+            sender: connection.as_ref().and_then(|link| link.try_clone_sender()),
+            connection,
+        };
         let build = concat!("dsl-init ", env!("CARGO_PKG_VERSION"));
         host.tell(Body::Hello(local_hello(build)));
         host
     }
 
     fn tell(&mut self, body: Body) {
-        let Some(connection) = &mut self.0 else {
+        let Some(sender) = &mut self.sender else {
             return;
         };
-        if let Err(error) = send(&mut **connection, body) {
+        if let Err(error) = sender.send(&encode(body)) {
             eprintln!("dsl-init: the host's service: {error}");
-            self.0 = None;
+            self.sender = None;
         }
+    }
+
+    /// Starts the thread that has the distributions' jobs start while the host is idle. No child
+    /// is made after it starts.
+    fn start_jobs(&mut self, places: Vec<Place>) -> io::Result<()> {
+        let connection = self.connection.take();
+        std::thread::Builder::new()
+            .name("jobs".into())
+            .spawn(move || {
+                jobs::ask(&places, SystemTime::now(), jobs::TOO_LATE);
+                if let Some(connection) = connection {
+                    follow_host(connection, &places);
+                }
+            })
+            .map(drop)
     }
 
     /// The distribution `id` ended, with `failure` when it was not asked to.
@@ -90,6 +115,27 @@ impl Host {
         }
         let id = id.to_owned();
         self.tell(Body::DistributionEnded(DistributionEnded { id, failure }));
+    }
+}
+
+/// Has the jobs start while the host is idle, until the service is gone. The thread sleeps until
+/// the host says something, and while the host is idle until the next job's time as well.
+fn follow_host(mut connection: Box<dyn Connection>, places: &[Place]) {
+    let mut next = None;
+    loop {
+        let idle = match connection.recv(next) {
+            Ok(frame) => match decode(&frame) {
+                Ok(Body::HostIdle(host)) => host.idle,
+                _ => continue,
+            },
+            Err(TransportError::Timeout) => true,
+            Err(_) => return,
+        };
+        next = if idle {
+            jobs::ask(places, SystemTime::now(), Duration::ZERO)
+        } else {
+            None
+        };
     }
 }
 
@@ -168,6 +214,10 @@ fn run() -> io::Result<()> {
         }
     }
 
+    let places = running.values().map(|one| Distribution::jobs(&one.id));
+    if let Err(error) = host.start_jobs(places.collect()) {
+        eprintln!("dsl-init: no job of a distribution starts: {error}");
+    }
     // On a thread of its own: no child is made after it starts.
     if let Err(error) = watch::start(integrated) {
         eprintln!("dsl-init: the host is not told of any app: {error}");
