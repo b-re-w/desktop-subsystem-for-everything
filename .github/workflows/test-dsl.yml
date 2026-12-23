@@ -319,10 +319,22 @@ jobs:
             echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
             echo "DSL_TEST_STATE=$state"
           } >> "$GITHUB_ENV"
+          cat > .scratch/dsl-boot/told.sh <<'END'
+          # Runs a test. When it fails on Linux, says what the host's kernel said meanwhile, such
+          # as that it ended a program for its memory.
+          since="$(date +%s)"
+          "$@" && exit
+          code=$?
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "== the host's kernel log since the test began"
+            sudo journalctl --dmesg --no-pager --since "@$since"
+          fi
+          exit "$code"
+          END
           cat > .scratch/dsl-boot/test.sh <<'END'
           timed=(timeout 600)
           if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
-          "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture "$1"
+          bash "${0%/*}/told.sh" "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture "$1"
           END
 
       - name: Start Ubuntu twice
@@ -347,5 +359,6 @@ jobs:
         run: |
           export DSX_TEST_KERNEL_IMAGE="$GITHUB_WORKSPACE/.scratch/dsl-boot/programs/dsl-kernel"
           export DSX_TEST_PROCESS_KERNEL="$GITHUB_WORKSPACE/.scratch/dsl-boot/programs/dsx-process-kernel"
-          timeout 300 cargo test -p dsx-process --test exec_linux -- --ignored --exact --nocapture \
+          bash "$GITHUB_WORKSPACE/.scratch/dsl-boot/told.sh" \
+            timeout 300 cargo test -p dsx-process --test exec_linux -- --ignored --exact --nocapture \
             x_fr4_a_program_runs_in_place_of_another_wherever_the_kernel_puts_it
