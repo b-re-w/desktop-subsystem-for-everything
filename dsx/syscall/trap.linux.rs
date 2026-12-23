@@ -48,6 +48,9 @@ pub trait Memory: Sync {
     /// be. `None` when they are not both in pages the process may read now: a thread may be
     /// about to run code whose page it does not have yet.
     fn code(&self, address: u64) -> Option<[u8; 2]>;
+    /// Has the process keep none of its own pages at the `len` bytes from `address`, where the
+    /// kernel has it map something of the host's next.
+    fn make_way(&self, address: u64, len: u64) -> bool;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -585,6 +588,13 @@ impl Thread for Trapped<'_> {
             // here when the guest thread ends.
             self.state.clear_tid = call.arguments[0];
             return 0;
+        }
+        // The guest's kernel maps what the guest asks for itself. This is a device's memory.
+        if call.number == libc::SYS_mmap as u64 {
+            let [address, len, ..] = call.arguments;
+            if !self.process.setup.memory.make_way(address, len) {
+                return (-i64::from(libc::ENOMEM)) as u64;
+            }
         }
         // SAFETY: the guest's kernel checked the call and asks the host's to carry it out.
         unsafe { raw(call.number, call.arguments) }

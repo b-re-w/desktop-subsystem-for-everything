@@ -45,6 +45,9 @@ impl Memory for NoMemory {
             // SAFETY: the test mapped the page before the thread ran.
             .then(|| unsafe { (address as *const [u8; 2]).read_unaligned() })
     }
+    fn make_way(&self, _address: u64, _len: u64) -> bool {
+        true
+    }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
     }
@@ -483,6 +486,9 @@ impl Memory for Faults {
     }
     fn code(&self, _address: u64) -> Option<[u8; 2]> {
         None
+    }
+    fn make_way(&self, _address: u64, _len: u64) -> bool {
+        true
     }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
