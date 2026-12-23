@@ -187,10 +187,15 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool) {
         one.up = true;
         println!("dsl-init: {} is up", one.id);
         if report {
-            for (number, name) in distribution::processes(pid) {
-                println!("dsl-init: {} runs {number} {name}", one.id);
+            match distribution::processes(pid) {
+                Ok(processes) => {
+                    for (number, name) in processes {
+                        println!("dsl-init: {} runs {number} {name}", one.id);
+                    }
+                    println!("dsl-init: {} said all it runs", one.id);
+                }
+                Err(error) => eprintln!("dsl-init: {} did not say what it runs: {error}", one.id),
             }
-            println!("dsl-init: {} said all it runs", one.id);
         }
     }
 }

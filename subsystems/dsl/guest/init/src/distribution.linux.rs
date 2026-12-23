@@ -204,10 +204,50 @@ pub fn share_controllers(cgroups: &Path) -> io::Result<()> {
 
 /// The processes that run in the namespace whose first process is `first`: each one's number
 /// there and its name.
-pub fn processes(first: libc::pid_t) -> Vec<(u32, String)> {
+///
+/// The first process is systemd, which leaves small jobs to helpers of its own, such as closing
+/// a file. A helper ends once it is done, so this waits for each it finds to end and looks
+/// again: what it gives has none.
+pub fn processes(first: libc::pid_t) -> io::Result<Vec<(u32, String)>> {
+    loop {
+        let (helpers, others): (Vec<_>, Vec<_>) = running(first)
+            .into_iter()
+            .partition(|process| process.helper);
+        if helpers.is_empty() {
+            return Ok(others
+                .into_iter()
+                .map(|process| (process.number, process.name))
+                .collect());
+        }
+        for helper in helpers {
+            println!(
+                "dsl-init: {} {} is a helper of systemd, and ends first",
+                helper.number, helper.name
+            );
+            sys::wait_for_end(helper.pid)?;
+        }
+    }
+}
+
+/// A process of a distribution.
+struct Process {
+    /// Its number here, and in the distribution.
+    pid: libc::pid_t,
+    number: u32,
+    name: String,
+    /// Whether it is a helper of the distribution's systemd: in its control group, and named as
+    /// systemd names them. A service that systemd is starting may be in that group for a moment,
+    /// under the service's own name.
+    helper: bool,
+}
+
+/// The processes in the namespace whose first process is `first`, by their numbers there.
+fn running(first: libc::pid_t) -> Vec<Process> {
     let namespace = |process: &Path| fs::read_link(process.join("ns/pid")).ok();
-    let own = namespace(&PathBuf::from(format!("/proc/{first}")));
-    let mut found: Vec<(u32, String)> = fs::read_dir("/proc")
+    let group = |process: &Path| fs::read_to_string(process.join("cgroup")).ok();
+    let systemd = PathBuf::from(format!("/proc/{first}"));
+    let (own, own_group) = (namespace(&systemd), group(&systemd));
+    let mut found: Vec<Process> = fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
@@ -219,11 +259,17 @@ pub fn processes(first: libc::pid_t) -> Vec<(u32, String)> {
                 .lines()
                 .find_map(|line| line.strip_prefix("NSpid:"))?;
             let name = fs::read_to_string(process.join("comm")).ok()?;
+            let name = name.trim().to_owned();
             let number = numbers.split_whitespace().last()?.parse().ok()?;
-            Some((number, name.trim().to_owned()))
+            Some(Process {
+                pid: process.file_name()?.to_str()?.parse().ok()?,
+                number,
+                helper: name.starts_with("(sd-") && group(&process) == own_group,
+                name,
+            })
         })
         .collect();
-    found.sort();
+    found.sort_by_key(|process| process.number);
     found
 }
 
@@ -419,6 +465,44 @@ fn follow(system: &Path, path: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_nfr1_what_runs_is_said_once_systemds_helpers_have_ended() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        // As a helper of the process that is asked about: it lives until its input ends.
+        let mut helper = Command::new("sh")
+            .args([
+                "-c",
+                "printf '(sd-close)' > /proc/self/comm; echo; read end",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut named = String::new();
+        BufReader::new(helper.stdout.take().unwrap())
+            .read_line(&mut named)
+            .unwrap();
+        let own = std::process::id() as libc::pid_t;
+        let number = |of: libc::pid_t| {
+            let found = running(own).into_iter().find(|process| process.pid == of);
+            found.map(|process| (process.number, process.helper))
+        };
+        let (helpers_number, is_helper) = number(helper.id() as libc::pid_t).unwrap();
+        assert!(is_helper);
+        let (own_number, is_helper) = number(own).unwrap();
+        assert!(!is_helper);
+
+        let input = helper.stdin.take();
+        let end = std::thread::spawn(move || drop(input));
+        let said = processes(own).unwrap();
+        assert!(said.iter().any(|(number, _)| *number == own_number));
+        assert!(said.iter().all(|(number, _)| *number != helpers_number));
+        assert!(helper.try_wait().unwrap().is_some());
+        end.join().unwrap();
+    }
 
     #[test]
     fn l_fr2_an_added_file_goes_where_the_publishers_links_lead() {

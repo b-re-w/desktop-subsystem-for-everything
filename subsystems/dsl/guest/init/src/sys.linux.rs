@@ -2,6 +2,7 @@
 
 use std::ffi::CString;
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -115,6 +116,33 @@ pub fn wait(pid: libc::pid_t) -> io::Result<libc::c_int> {
         }
     }
     Ok(status)
+}
+
+/// Waits for the process `pid`, whose child it may not be, to end. One that ended already is not
+/// waited for.
+pub fn wait_for_end(pid: libc::pid_t) -> io::Result<()> {
+    // SAFETY: plain values; the result is a new descriptor of this process's.
+    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as libc::c_int;
+    if process < 0 {
+        return match io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Ok(()),
+            _ => Err(fail("asking for the end of a process")),
+        };
+    }
+    // SAFETY: the descriptor was made above and is this value's own.
+    let process = unsafe { OwnedFd::from_raw_fd(process) };
+    let mut wait = libc::pollfd {
+        fd: process.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: a list of one, which outlives the call.
+    while unsafe { libc::poll(&mut wait, 1, -1) } < 0 {
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return Err(fail("waiting for the end of a process"));
+        }
+    }
+    Ok(())
 }
 
 /// A child that has ended, if one has and nobody asked yet.
