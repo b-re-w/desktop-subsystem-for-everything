@@ -163,6 +163,7 @@ static bool is_client(u32 class)
 
 /* A place in memory of the program's where a request has a descriptor. */
 struct spot {
+	/* The place, or 0 when nothing was written there. */
 	unsigned long at;
 	/* The file there is, held, and the process's own descriptor of the host's file of it. */
 	struct file *file;
@@ -256,15 +257,15 @@ static const struct file_operations nvidia_fops, uvm_fops;
 
 /*
  * The process's own descriptor of the host's file behind the guest's descriptor at `at` stands
- * there for the request. A negative number, and one that is no file of the host's, stay: the
- * driver says what it says of those, and none of the process's own is taken for it.
+ * there for the request. For one that is no file of a device of the host's there is none, and the
+ * request has -1, which the driver takes for no descriptor or does not look at: a number of the
+ * guest's may be one that the host's process has for a file of its own.
  */
 static long spot_fill(struct spot *spot, unsigned long at)
 {
 	struct file *file;
 
 	spot->file = NULL;
-	spot->at = at;
 	if (get_user(spot->guest, (s32 __user *)at))
 		return -EFAULT;
 	if (spot->guest < 0)
@@ -272,12 +273,16 @@ static long spot_fill(struct spot *spot, unsigned long at)
 	file = hosted_shared_file(spot->guest);
 	if (!file) {
 		file = fget(spot->guest);
-		if (!file)
-			return -EBADF;
-		if (file->f_op != &nvidia_fops && file->f_op != &uvm_fops) {
+		if (file && file->f_op != &nvidia_fops && file->f_op != &uvm_fops) {
 			fput(file);
-			return -EINVAL;
+			file = NULL;
 		}
+	}
+	if (!file) {
+		if (put_user(-1, (s32 __user *)at))
+			return -EFAULT;
+		spot->at = at;
+		return 0;
 	}
 	spot->own = hosted_host->device_give(current->thread.guest, hosted_device_object(file));
 	if (spot->own < 0) {
@@ -285,6 +290,7 @@ static long spot_fill(struct spot *spot, unsigned long at)
 		return spot->own;
 	}
 	spot->file = file;
+	spot->at = at;
 	if (put_user((s32)spot->own, (s32 __user *)at))
 		return -EFAULT;
 	return 0;
@@ -293,9 +299,12 @@ static long spot_fill(struct spot *spot, unsigned long at)
 /* The argument says the guest's descriptor again, as the guest wrote it. */
 static void spot_empty(struct spot *spot)
 {
-	if (!spot->file)
+	if (!spot->at)
 		return;
 	put_user(spot->guest, (s32 __user *)spot->at);
+	spot->at = 0;
+	if (!spot->file)
+		return;
 	hosted_host->device_drop(current->thread.guest, spot->own);
 	fput(spot->file);
 	spot->file = NULL;
@@ -352,9 +361,9 @@ static void pages_put(struct memory_pages *memory)
 
 /*
  * Holds the pages of the program's memory from `at` to `limit` bytes after it, for as long as a
- * device wants them (`longterm`) or for a request. NULL when they are
- * no pages of this kernel's (another device's memory), or not the program's to have used: the
- * driver looks at the address itself then.
+ * device wants them (`longterm`) or for a request. NULL when they are no pages of this kernel's
+ * (another device's memory), or not the program's to have used: the driver looks at the address
+ * itself then.
  */
 static struct memory_pages *pages_hold(unsigned long at, unsigned long limit, bool longterm)
 {
@@ -616,8 +625,11 @@ static long before(struct request *it)
 
 	switch (it->number) {
 	case REGISTER_FD:
-	case EXPORT_TO_DMABUF_FD:
 		return spot_fill(&it->spot, it->argument);
+	case EXPORT_TO_DMABUF_FD:
+		error = spot_fill(&it->spot, it->argument);
+		/* No descriptor asks for a new buffer here: a wrong one does not. */
+		return error ?: it->spot.at && !it->spot.file ? -EBADF : 0;
 	case RM_MAP_MEMORY:
 		return spot_fill(&it->spot, it->argument + 48);
 	case RM_ALLOC_MEMORY:
@@ -713,7 +725,7 @@ static void after(struct request *it)
  * NV_ESC_EXPORT_TO_DMABUF_FD makes a dmabuf when its argument, which begins with a descriptor,
  * has none there, and adds to the one it has: one made comes to this kernel as a file.
  */
-static void dmabuf_made(struct request *it)
+static void dmabuf_made(const struct request *it)
 {
 	s32 __user *at = (s32 __user *)it->argument;
 	long number;
