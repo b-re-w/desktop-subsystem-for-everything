@@ -176,7 +176,11 @@ impl Connection for Socket {
 }
 
 impl Host for Device {
-    fn connect(&self, hello: &[u8; Hello::LEN]) -> io::Result<Box<dyn Connection>> {
+    fn connect(
+        &self,
+        hello: &[u8; Hello::LEN],
+        environment: &[u8],
+    ) -> io::Result<Box<dyn Connection>> {
         let device = File::options().read(true).write(true).open(DEVICE)?;
         // SAFETY: a request without an argument.
         let socket = unsafe { libc::ioctl(device.as_raw_fd(), CONNECT) };
@@ -187,6 +191,7 @@ impl Host for Device {
         let socket = Socket(unsafe { UnixStream::from_raw_fd(socket) });
         COPIES.locked(|copies| copies.sockets.push(socket.0.as_raw_fd()));
         socket.send(hello)?;
+        socket.send(environment)?;
         let mut answer = [0];
         (&socket.0).read_exact(&mut answer)?;
         if answer[0] != TAKEN {
@@ -291,5 +296,26 @@ impl Host for Device {
 
     fn say(&self, line: &str) {
         eprintln!("DSL: {line}");
+    }
+
+    fn print(&self, errors: bool, mut text: &[u8]) {
+        extern "C" {
+            /// What the program's own C library holds back of its output goes first.
+            fn fflush(stream: *mut libc::FILE) -> libc::c_int;
+        }
+        let file = if errors { 2 } else { 1 };
+        // SAFETY: null is every stream, and the bytes are there for the call.
+        unsafe {
+            fflush(std::ptr::null_mut());
+            while !text.is_empty() {
+                let written = libc::write(file, text.as_ptr().cast(), text.len());
+                match usize::try_from(written) {
+                    Ok(written) if written > 0 => text = &text[written..],
+                    _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                    // There is nobody to hear it.
+                    _ => return,
+                }
+            }
+        }
     }
 }

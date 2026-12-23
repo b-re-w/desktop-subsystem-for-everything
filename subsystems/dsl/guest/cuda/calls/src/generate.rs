@@ -42,12 +42,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-/// Numbers below this one are not functions ([`PART`], [`MORE`]).
-pub const FIRST: u32 = 2;
+/// Numbers below this one are not functions ([`PART`], [`MORE`], [`PRINTED`]).
+pub const FIRST: u32 = 3;
 /// The beginning of arguments that are longer than a call may be.
 pub const PART: u32 = 0;
 /// More of an answer that is longer than there is room for: the argument is where it goes on.
 pub const MORE: u32 = 1;
+/// What the driver printed since it was asked the last time, as the program's kernels had it do:
+/// the argument is [`OUTPUT`] or [`ERRORS`].
+pub const PRINTED: u32 = 2;
+
+/// An answer's result, whose lower half is the function's, says with these that there is something
+/// for the program's standard output, or for its standard error.
+pub const OUTPUT: u64 = 1 << 32;
+pub const ERRORS: u64 = 1 << 33;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Whose {

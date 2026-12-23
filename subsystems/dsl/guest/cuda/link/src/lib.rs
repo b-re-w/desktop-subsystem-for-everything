@@ -9,10 +9,10 @@
 //! How the host is reached is a [`Host`]: `/dev/host-cuda` in the guest (`host.linux.rs`), and
 //! the other half itself in a test.
 
-use dsl_cuda_calls::generate::{MORE, PART};
+use dsl_cuda_calls::generate::{ERRORS, MORE, OUTPUT, PART, PRINTED};
 use dsl_cuda_calls::ring::{Bell, Producer, Region, Tickets, LONGEST, REGION, REPLY};
 use dsl_cuda_calls::wire::{Malformed, Reader, Writer};
-use dsl_cuda_calls::{Ask, Hello, Library, LineKind};
+use dsl_cuda_calls::{environment, Ask, Hello, Library, LineKind};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io;
@@ -25,8 +25,13 @@ mod system;
 
 /// How the host is reached.
 pub trait Host: Send + Sync {
-    /// Makes a connection, on which `hello` was said and which the host took.
-    fn connect(&self, hello: &[u8; Hello::LEN]) -> io::Result<Box<dyn Connection>>;
+    /// Makes a connection, on which `hello` and what goes with it was said and which the host
+    /// took.
+    fn connect(
+        &self,
+        hello: &[u8; Hello::LEN],
+        environment: &[u8],
+    ) -> io::Result<Box<dyn Connection>>;
     /// `len` bytes of new memory, zeros, at `near` when nothing is there. Whole blocks of
     /// [`BLOCK`], which begin at one.
     fn map(&self, near: u64, len: usize) -> io::Result<*mut u8>;
@@ -44,6 +49,8 @@ pub trait Host: Send + Sync {
     fn copied(&self, gone: extern "C" fn());
     /// Where a line for the person goes.
     fn say(&self, line: &str);
+    /// Writes what the program's kernels printed, to its standard error or its standard output.
+    fn print(&self, errors: bool, text: &[u8]);
 }
 
 /// A connection to the host.
@@ -181,7 +188,15 @@ impl Lines {
         let made = || {
             let host = host().ok_or(io::ErrorKind::NotFound)?;
             let key = host.chance()?;
-            let connection = Arc::from(host.connect(&self.hello(LineKind::Process, key, 0))?);
+            // The driver's start is the host's, but what it starts with is the program's.
+            let environment = match self.library {
+                Library::Cuda => environment(|name| {
+                    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+                }),
+                Library::Nvml => Vec::new(),
+            };
+            let hello = self.hello(LineKind::Process, key, environment.len() as u64);
+            let connection = Arc::from(host.connect(&hello, &environment)?);
             host.copied(self.gone);
             io::Result::Ok(Arc::new(Process {
                 host,
@@ -196,14 +211,14 @@ impl Lines {
         Ok(Arc::clone(process.insert(made)))
     }
 
-    fn hello(&self, line: LineKind, key: [u64; 2], ring: u64) -> [u8; Hello::LEN] {
+    fn hello(&self, line: LineKind, key: [u64; 2], more: u64) -> [u8; Hello::LEN] {
         let hello = Hello {
             library: self.library,
             line,
             hash: self.hash,
             key,
         };
-        hello.to_bytes(ring)
+        hello.to_bytes(more)
     }
 
     fn line(&self) -> Result<Line, i32> {
@@ -211,8 +226,10 @@ impl Lines {
         let made = || {
             let memory = process.host.map(0, REGION)?;
             let hello = self.hello(LineKind::Thread, process.key, memory as u64);
-            let connected = process.host.connect(&hello).and_then(|connection| {
-                connection.lend(memory as u64, REGION as u64, process.key, false)?;
+            // Over the process's line, which ends when the host does not get the memory.
+            let connected = process.host.connect(&hello, &[]).and_then(|connection| {
+                let (at, len) = (memory as u64, REGION as u64);
+                process.connection.lend(at, len, process.key, false)?;
                 Ok(connection)
             });
             match connected {
@@ -390,7 +407,8 @@ impl Line {
         waits: bool,
         take: &mut dyn FnMut(&mut Reader<'_>) -> Result<(), Malformed>,
     ) -> io::Result<i32> {
-        let (bell, tickets) = (&self.connection, &self.process.tickets);
+        let bell = &self.connection;
+        let tickets = &self.process.tickets;
         let mut arguments = &self.writer.bytes[..];
         while let Some((part, rest)) = arguments
             .split_at_checked(LONGEST)
@@ -405,31 +423,63 @@ impl Line {
             return Ok(self.producer.failed());
         }
         let malformed = |Malformed| io::Error::from(io::ErrorKind::InvalidData);
-        let reply = self.producer.finish(bell)?;
-        let mut head = Reader::new(&reply[..16]);
-        let result = head.word().map_err(malformed)? as i32;
-        let len = head.word().map_err(malformed)? as usize;
-        if let Some(bytes) = reply[16..].get(..len) {
-            if len > 0 {
-                take(&mut Reader::new(bytes)).map_err(malformed)?;
+        let said = self.answered(&mut |bytes| {
+            if bytes.is_empty() {
+                return Ok(());
             }
-        } else {
-            let mut whole = reply[16..].to_vec();
-            while whole.len() < len {
-                let from = (whole.len() as u64).to_le_bytes();
-                self.producer.push(bell, tickets, MORE, true, &from)?;
-                let reply = self.producer.finish(bell)?;
-                let more = (len - whole.len()).min(REPLY);
-                whole.extend_from_slice(&reply[..more]);
+            take(&mut Reader::new(bytes)).map_err(malformed)
+        })?;
+        for which in [OUTPUT, ERRORS] {
+            // What the kernels printed is there before the program goes on, as it would be.
+            if said & which != 0 {
+                let host = Arc::clone(&self.process.host);
+                (self.producer).push(
+                    &self.connection,
+                    &self.process.tickets,
+                    PRINTED,
+                    true,
+                    &which.to_le_bytes(),
+                )?;
+                self.answered(&mut |text| {
+                    host.print(which == ERRORS, text);
+                    Ok(())
+                })?;
             }
-            take(&mut Reader::new(&whole)).map_err(malformed)?;
         }
+        let result = said as i32;
         // The earlier error is said first, unless this call has one of its own.
         Ok(match self.producer.failed() {
             0 => result,
             _ if result != 0 && result != errors.not_ready() => result,
             failed => failed,
         })
+    }
+}
+
+impl Line {
+    /// Waits for the answer of the call that was just written, has `take` read it, and gives its
+    /// first word.
+    fn answered(&mut self, take: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<u64> {
+        let malformed = |Malformed| io::Error::from(io::ErrorKind::InvalidData);
+        let bell = &self.connection;
+        let reply = self.producer.finish(bell)?;
+        let mut head = Reader::new(&reply[..16]);
+        let said = head.word().map_err(malformed)?;
+        let len = head.word().map_err(malformed)? as usize;
+        if let Some(bytes) = reply[16..].get(..len) {
+            take(bytes)?;
+            return Ok(said);
+        }
+        let mut whole = reply[16..].to_vec();
+        while whole.len() < len {
+            let from = (whole.len() as u64).to_le_bytes();
+            (self.producer).push(bell, &self.process.tickets, MORE, true, &from)?;
+            let reply = self.producer.finish(bell)?;
+            let more = (len - whole.len()).min(REPLY);
+            whole.extend_from_slice(&reply[..more]);
+        }
+        take(&whole)?;
+        Ok(said)
     }
 }
 

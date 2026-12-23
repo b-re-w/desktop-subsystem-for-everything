@@ -177,7 +177,7 @@ unsafe fn through(
     thread_local! {
         static BLOCKS: RefCell<Blocks> = RefCell::new(Blocks::default());
     }
-    let mut copy = |blocks: &mut Blocks| -> Result<(), i32> {
+    let copy = |blocks: &mut Blocks| -> Result<(), i32> {
         let by = (on, context::current()?);
         let mut coming: VecDeque<(Room, Piece)> = VecDeque::new();
         let come = |coming: &mut VecDeque<(Room, Piece)>| -> Result<(), i32> {

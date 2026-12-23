@@ -60,15 +60,16 @@ const MAGIC: u64 = u64::from_le_bytes(*b"DSLcuda1");
 impl Hello {
     pub const LEN: usize = 48;
 
-    /// As it is sent. `ring` is where a thread's ring is in the guest, 0 for a process's line.
-    pub fn to_bytes(&self, ring: u64) -> [u8; Self::LEN] {
+    /// As it is sent. `more` is where a thread's ring is in the guest, and for a process's line
+    /// how many bytes of [`environment`] follow.
+    pub fn to_bytes(&self, more: u64) -> [u8; Self::LEN] {
         let words = [
             MAGIC,
             (self.library as u64) | (self.line as u64) << 8,
             self.hash,
             self.key[0],
             self.key[1],
-            ring,
+            more,
         ];
         let mut bytes = [0; Self::LEN];
         for (at, word) in words.into_iter().enumerate() {
@@ -77,7 +78,7 @@ impl Hello {
         bytes
     }
 
-    /// What was sent and where the ring is, or `None` for what is no hello.
+    /// What was sent and the word after it, or `None` for what is no hello.
     pub fn from_bytes(bytes: &[u8; Self::LEN]) -> Option<(Self, u64)> {
         let word = |at: usize| {
             let mut word = [0; 8];
@@ -104,6 +105,60 @@ impl Hello {
             word(5),
         ))
     }
+}
+
+/// The variables a program's environment has for the driver, which takes them at its start. Those
+/// that name files are not among them: the driver would look for the files on the host.
+const VARIABLES: [&str; 19] = [
+    "CUDA_AUTO_BOOST",
+    "CUDA_BINARY_LOADER_THREAD_COUNT",
+    "CUDA_CACHE_DISABLE",
+    "CUDA_CACHE_MAXSIZE",
+    "CUDA_DEVICE_DEFAULT_PERSISTENT_AFFINITY_PERCENTAGE_LIMIT",
+    "CUDA_DEVICE_MAX_CONNECTIONS",
+    "CUDA_DEVICE_ORDER",
+    "CUDA_DISABLE_JIT",
+    "CUDA_DISABLE_PERF_BOOST",
+    "CUDA_DISABLE_PTX_JIT",
+    "CUDA_FORCE_JIT",
+    "CUDA_FORCE_PTX_JIT",
+    "CUDA_GRAPHS_USE_NODE_PRIORITY",
+    "CUDA_LAUNCH_BLOCKING",
+    "CUDA_MANAGED_FORCE_DEVICE_ALLOC",
+    "CUDA_MODULE_DATA_LOADING",
+    "CUDA_MODULE_LOADING",
+    "CUDA_SCALE_LAUNCH_QUEUES",
+    "CUDA_VISIBLE_DEVICES",
+];
+
+/// The most bytes [`environment`] gives.
+pub const LONGEST_ENVIRONMENT: usize = 64 << 10;
+
+/// What a program's environment, which `find` looks into, has for the driver: each variable's
+/// name, `=`, its value and a zero.
+pub fn environment(find: impl Fn(&str) -> Option<String>) -> Vec<u8> {
+    let mut all = Vec::new();
+    for name in VARIABLES {
+        if let Some(value) = find(name) {
+            let one = format!("{name}={value}\0");
+            if all.len() + one.len() <= LONGEST_ENVIRONMENT {
+                all.extend_from_slice(one.as_bytes());
+            }
+        }
+    }
+    all
+}
+
+/// Each variable a driver looks for, with the value the program has, from what [`environment`]
+/// gave. A name nobody asks for is not given on, whatever came.
+pub fn variables(environment: &[u8]) -> impl Iterator<Item = (&'static str, Option<String>)> + '_ {
+    VARIABLES.into_iter().map(|name| {
+        let value = environment.split(|&byte| byte == 0).find_map(|one| {
+            let value = one.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
+            Some(String::from_utf8_lossy(value).into_owned())
+        });
+        (name, value)
+    })
 }
 
 /// The byte the host answers a [`Hello`] with when it takes the connection. One it does not take
@@ -185,6 +240,27 @@ mod tests {
         let bytes = hello.to_bytes(0x6000_0000_0000);
         assert_eq!(Hello::from_bytes(&bytes), Some((hello, 0x6000_0000_0000)));
         assert_eq!(Hello::from_bytes(&[0; Hello::LEN]), None);
+    }
+
+    #[test]
+    fn lfr8_the_driver_gets_the_variables_of_the_program_and_no_others() {
+        let given = environment(|name| match name {
+            "CUDA_VISIBLE_DEVICES" => Some(String::new()),
+            "CUDA_LAUNCH_BLOCKING" => Some("1".into()),
+            _ => None,
+        });
+        let mut with_more = b"PATH=x\0".to_vec();
+        with_more.extend_from_slice(&given);
+        let got: Vec<_> = variables(&with_more)
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("CUDA_LAUNCH_BLOCKING", "1".to_owned()),
+                ("CUDA_VISIBLE_DEVICES", String::new()),
+            ]
+        );
     }
 
     #[test]
