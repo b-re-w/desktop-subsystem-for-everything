@@ -7,6 +7,8 @@
 //! the guest process's own.
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
+//! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
+//!   size changes carried to a shell in the guest.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
@@ -19,10 +21,14 @@
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
+//! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
+//! - `shell_client`: a subsystem's command line at one end of a shell in the guest.
+//! - [`terminal`]: the host's terminal: shells in a guest, their profiles in the host's
+//!   terminal program, and the path rule between host and guest.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
@@ -31,6 +37,8 @@ pub mod awake;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "clock.linux.rs"]
 mod clock;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod console;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(
@@ -57,6 +65,12 @@ pub mod kernel;
 pub mod layout;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "linux",
+    target_os = "macos"
+))]
+pub mod link_listener;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
@@ -77,6 +91,8 @@ mod registers;
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
 pub mod session;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod shell_client;
 #[cfg(windows)]
 pub mod sign;
 #[cfg(any(
@@ -85,6 +101,7 @@ pub mod sign;
 ))]
 mod socket;
 mod start;
+pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tie;
 

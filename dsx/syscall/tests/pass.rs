@@ -70,7 +70,7 @@ fn fr49_the_first_list_reads_and_passes_no_call_that_skips_a_check() {
     let refused = List::parse("openat 257 56 host\n").unwrap_err();
     assert!(refused.contains("never passes"), "{refused}");
     for never in [
-        "mmap", "mprotect", "close", "dup2", "lseek", "kill", "getpid",
+        "mmap", "mprotect", "close", "dup2", "lseek", "kill", "getpid", "rseq",
     ] {
         let line = format!("{never} 900 900 host\n");
         assert!(List::parse(&line).is_err(), "{never} was accepted");
@@ -87,6 +87,24 @@ fn fr49_a_call_the_list_does_not_name_reaches_the_guest_kernel() {
     assert_eq!(decide(&list, &table, OPENAT, &[3]), Decision::Guest);
     assert_eq!(decide(&list, &table, LSEEK, &[3, 0, 0]), Decision::Guest);
     assert!(list.entry(X86, OPENAT).is_none());
+}
+
+#[test]
+fn fr49_a_barrier_passes_and_what_registers_a_process_for_one_does_not() {
+    const MEMBARRIER: u64 = 324;
+    let list = List::first();
+    let mut table = Table::new();
+    let table = table.view();
+    // To ask what there is, the barriers, and to ask what is registered.
+    for command in [0, 1, 1 << 1, 1 << 3, 1 << 5, 1 << 7, 1 << 9] {
+        let decision = decide(&list, &table, MEMBARRIER, &[command]);
+        assert_eq!(decision, Decision::Host, "{command}");
+    }
+    // The guest's kernel keeps these for the processes this one makes.
+    for command in [1 << 2, 1 << 4, 1 << 6, 1 << 8] {
+        let decision = decide(&list, &table, MEMBARRIER, &[command]);
+        assert_eq!(decision, Decision::Guest, "{command}");
+    }
 }
 
 #[test]

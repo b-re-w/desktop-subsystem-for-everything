@@ -5,6 +5,9 @@
 //! dsl install <id>         adds a distribution
 //! dsl remove <id>          removes a distribution and its disks, the default one too
 //! dsl start                runs DSL until this command's input ends (dsl-hostd)
+//! dsl shell                opens a shell in a distribution, starting DSL when it does not run
+//! dsl shell -- <command> [<argument>...]
+//!                          has the shell there run one command, and ends with its exit code
 //! ```
 //!
 //! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
@@ -13,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use dsl_host_core::distros::{self, Installed, Processor};
-use dsl_host_core::{blank_disk, layout, places, wsl};
+use dsl_host_core::{blank_disk, command_line, layout, places, starting, wsl};
+use dsx_process::shell_client;
+use dsx_process::terminal::NOT_STARTED;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -28,7 +33,15 @@ fn main() -> ExitCode {
         (Some(state), ["install", id]) => install(&state, id),
         (Some(state), ["remove", id]) => remove(&state, id),
         (Some(_), ["start"]) => start(named.as_deref()),
-        _ => Err("usage: dsl list | dsl install <id> | dsl remove <id> | dsl start".to_owned()),
+        (Some(state), ["shell"]) => return shell(&state, Vec::new()),
+        (Some(state), ["shell", "--", command @ ..]) if !command.is_empty() => {
+            return shell(&state, vec![command_line::line(command)])
+        }
+        _ => Err(
+            "usage: dsl list | dsl install <id> | dsl remove <id> | dsl start | \
+             dsl shell [-- <command>]"
+                .to_owned(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -103,6 +116,19 @@ fn remove(state: &Path, id: &str) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/// Opens a shell in the terminal this program is in, and ends as the shell does.
+fn shell(state: &Path, command: Vec<String>) -> ExitCode {
+    let spec = shell_client::here(command);
+    let ended = starting::ensure(state, None)
+        .and_then(|service| service.shell(&spec))
+        .and_then(|connection| shell_client::run(connection, spec.pty));
+    let code = ended.unwrap_or_else(|error| {
+        eprintln!("dsl: {error}");
+        NOT_STARTED
+    });
+    ExitCode::from(code as u8)
 }
 
 fn start(state: Option<&Path>) -> Result<(), String> {

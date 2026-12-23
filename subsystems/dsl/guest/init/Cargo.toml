@@ -12,4 +12,10 @@ name = "dsl-init"
 path = "src/main.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Tells DSL's service on the host which distributions are up.
+dsl-base-protocol = { path = "../../protocol/base" }
+# Shells for the host's terminal, and what is said of them.
+dsx-protocol = { path = "../../../../dsx/protocol" }
+dsx-shell = { path = "../../../../dsx/process/shell" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
 libc = "0.2"

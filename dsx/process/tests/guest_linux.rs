@@ -29,9 +29,69 @@ const STATUS: u8 = 7;
 /// Where the program is loaded in the guest.
 const BASE: u64 = 0x40_0000;
 
-/// A static x86_64 program that writes [`SAID`] to its output and ends with [`STATUS`].
+/// The statuses it ends with instead: it could not register itself for barriers, and the process
+/// it made could not have one.
+const NOT_REGISTERED: u8 = 8;
+const NO_BARRIER: u8 = 9;
+
+/// membarrier()'s commands: a barrier on every processor that runs the process, and what a
+/// process registers itself with first.
+const PRIVATE_EXPEDITED: u8 = 1 << 3;
+const REGISTER_PRIVATE_EXPEDITED: u8 = 1 << 4;
+
+/// A static x86_64 program that waits, starts a thread that ends at once, waits again, registers
+/// itself for barriers, makes a process that has one, waits for it, writes [`SAID`] to its output and ends with
+/// [`STATUS`]. The kernel asks the host process's first thread for the new one after that had
+/// nothing to do for a while. As the process is made, the kernel says anew what its maker has at
+/// every address. The new process never registers itself: its maker did, and that is enough on
+/// Linux.
 fn program() -> Vec<u8> {
     let mut code = Vec::new();
+    // A tenth of a second, on the stack: sub rsp, 16; mov qword [rsp], 0; mov qword [rsp + 8], ns
+    code.extend([0x48, 0x83, 0xec, 0x10]);
+    code.extend([0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0]);
+    code.extend([0x48, 0xc7, 0x44, 0x24, 0x08]);
+    code.extend(100_000_000u32.to_le_bytes());
+    // nanosleep(rsp, 0)
+    let wait = [0xb8, 35, 0, 0, 0, 0x48, 0x89, 0xe7, 0x31, 0xf6, 0x0f, 0x05];
+    code.extend(wait);
+    // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD, 0, 0, 0, 0): the
+    // thread has its maker's stack pointer and uses no stack.
+    code.extend([0xb8, 56, 0, 0, 0, 0xbf]);
+    code.extend(0x1_0f00u32.to_le_bytes());
+    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x45, 0x31, 0xc0]);
+    code.extend([0x0f, 0x05]);
+    // The new thread, which finds 0: exit(0). Its maker goes on past it.
+    code.extend([0x85, 0xc0, 0x75, 9]);
+    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
+    code.extend(wait);
+    // membarrier(command, 0, 0)
+    let barrier = |command: u8| {
+        let mut call = vec![0xb8, 68, 1, 0, 0, 0xbf, command, 0, 0, 0];
+        call.extend([0x31, 0xf6, 0x31, 0xd2, 0x0f, 0x05]);
+        call
+    };
+    // exit_group(status), unless the test before it found 0
+    let end_with = |status: u8| {
+        let mut call = vec![0x74, 12, 0xb8, 231, 0, 0, 0];
+        call.extend([0xbf, status, 0, 0, 0, 0x0f, 0x05]);
+        call
+    };
+    code.extend(barrier(REGISTER_PRIVATE_EXPEDITED));
+    code.extend([0x85, 0xc0]); // test eax, eax
+    code.extend(end_with(NOT_REGISTERED));
+    // fork(). The new process, which finds 0, ends with what its barrier returned: mov edi, eax;
+    // exit(edi). Its maker goes on past it.
+    let mut child = barrier(PRIVATE_EXPEDITED);
+    child.extend([0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]);
+    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0]);
+    code.extend([0x75, child.len() as u8]);
+    code.extend(child);
+    // wait4(-1, rsp, 0, 0)
+    code.extend([0xb8, 61, 0, 0, 0, 0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff]);
+    code.extend([0x48, 0x89, 0xe6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
+    code.extend([0x83, 0x3c, 0x24, 0]); // cmp dword [rsp], 0
+    code.extend(end_with(NO_BARRIER));
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);

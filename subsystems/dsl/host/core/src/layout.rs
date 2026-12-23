@@ -4,6 +4,12 @@
 //!
 //! ```text
 //! installed                          the installed distributions, one id per line
+//! running                            held by the user's service while it runs
+//! starting                           held by the program that starts that service
+//! kernel                             the kernel's process of that service (Windows)
+//! ended                              why the service last ended
+//! dsl.log                            what the service and the guest said since the last start
+//! run/                               where the service is reached (Linux and macOS)
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/data/data.img         all that the user and the distribution changed
 //! ```
@@ -21,6 +27,36 @@ use crate::kernel::{DATA_FILE, SYSTEM_FILE};
 
 pub fn installed(state: &Path) -> PathBuf {
     state.join("installed")
+}
+
+/// Held by the user's service while it runs.
+pub fn running(state: &Path) -> PathBuf {
+    state.join("running")
+}
+
+/// Held by the program that starts that service.
+pub fn starting(state: &Path) -> PathBuf {
+    state.join("starting")
+}
+
+/// Which process of the host is the service's kernel.
+pub fn kernel_process(state: &Path) -> PathBuf {
+    state.join("kernel")
+}
+
+/// Why the service last ended.
+pub fn ended(state: &Path) -> PathBuf {
+    state.join("ended")
+}
+
+/// The service as macOS's launchd reads it, while it is started.
+pub fn service_job(state: &Path) -> PathBuf {
+    state.join("dsl-hostd.plist")
+}
+
+/// What the guest said on its console and the service said of errors, since DSL last started.
+pub fn log(state: &Path) -> PathBuf {
+    state.join("dsl.log")
 }
 
 /// The folder of all that is a distribution's.

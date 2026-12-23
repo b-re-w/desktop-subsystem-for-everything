@@ -27,7 +27,7 @@
 
 use super::{live, word_op, Failure, FAILED};
 use crate::clock::HostClock;
-use crate::layout::{self, Layout, CLOCK, HEAP, PAGE, STACK};
+use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
 use dsx_syscall::channel::Names;
@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufRead, Error, Result};
+use std::io::{BufRead, Error, Result, Write};
 use std::mem::ManuallyDrop;
 use std::ops::Range;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -224,6 +224,18 @@ fn report(what: &str) {
     };
 }
 
+/// As [`report`], with nothing from the heap: a guest thread's handler says it too. What does not
+/// fit the line is cut.
+fn tell(what: std::fmt::Arguments<'_>) {
+    let mut line = [0u8; 512];
+    let room = line.len();
+    let mut rest = &mut line[..];
+    let _ = writeln!(rest, "the guest process cannot go on: {what}");
+    let len = room - rest.len();
+    // SAFETY: the bytes live for the call.
+    unsafe { libc::write(REPORT.load(Ordering::Relaxed), line.as_ptr().cast(), len) };
+}
+
 fn fail(what: &str) -> ! {
     report(what);
     std::process::exit(FAILED)
@@ -328,7 +340,7 @@ fn read_elf(program: &File) -> std::result::Result<Elf, Failure> {
 }
 
 /// The lowest address a program may map (`vm.mmap_min_addr`).
-fn lowest() -> u64 {
+pub(crate) fn lowest() -> u64 {
     let read = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr").ok();
     let lowest = (read.and_then(|text| text.trim().parse().ok())).unwrap_or(65536);
     layout::up(lowest)
@@ -361,14 +373,19 @@ fn free_outside(len: u64, avoid: (u64, u64)) -> std::result::Result<u64, Failure
 }
 
 /// The stack a new program starts with, as the host's kernel lays it out, ending at `top`: the
-/// count of arguments, the arguments, no environment, and the auxiliary vector. The bytes from
+/// count of arguments, the arguments, the environment, and the auxiliary vector. The bytes from
 /// the stack pointer to `top`, and the stack pointer.
-fn first_stack(top: u64, arguments: &[&[u8]], auxv: &[(u64, u64)]) -> (Vec<u8>, u64) {
+fn first_stack(
+    top: u64,
+    arguments: &[&[u8]],
+    environment: &[&[u8]],
+    auxv: &[(u64, u64)],
+) -> (Vec<u8>, u64) {
     let mut cursor = top;
     let mut strings = Vec::new();
-    for argument in arguments {
-        cursor -= argument.len() as u64 + 1;
-        strings.push((cursor, *argument));
+    for string in arguments.iter().chain(environment) {
+        cursor -= string.len() as u64 + 1;
+        strings.push((cursor, *string));
     }
     cursor -= 16;
     let random_at = cursor;
@@ -376,8 +393,11 @@ fn first_stack(top: u64, arguments: &[&[u8]], auxv: &[(u64, u64)]) -> (Vec<u8>, 
     // SAFETY: the buffer is this frame's, as many bytes as said.
     unsafe { libc::getrandom(random.as_mut_ptr().cast(), random.len(), 0) };
     let mut words: Vec<u64> = vec![arguments.len() as u64];
-    words.extend(strings.iter().map(|(at, _)| *at));
-    words.extend([0, 0]);
+    let (first, rest) = strings.split_at(arguments.len());
+    for part in [first, rest] {
+        words.extend(part.iter().map(|(at, _)| *at));
+        words.push(0);
+    }
     for &(key, value) in auxv {
         words.extend([key, value]);
     }
@@ -440,7 +460,11 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         PLACED.as_bytes(),
         line.trim_end().as_bytes(),
     ];
-    let (first, rsp) = first_stack(stack_at + STACK, &arguments, &auxv);
+    // The copy's C library starts again, and hears the same.
+    let (name, value) = NO_SEQUENCES;
+    let setting = format!("{name}={value}");
+    let environment = [setting.as_bytes()];
+    let (first, rsp) = first_stack(stack_at + STACK, &arguments, &environment, &auxv);
 
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
     // is taken, but the copy's heap, which stays free.
@@ -655,12 +679,26 @@ impl Process {
 
     fn apply_held(&self, held: &mut Held) -> bool {
         if !self.take_files(&mut held.space) {
+            tell(format_args!("a file the kernel gave it has no place"));
             return false;
         }
         let Held { space, changes } = held;
-        changes
-            .as_ref()
-            .is_none_or(|changes| changes.apply(|taken| space.apply(taken)).is_ok())
+        let Some(changes) = changes else {
+            return true;
+        };
+        changes.apply(|mut taken| {
+            taken.all(|change| match space.apply([change]) {
+                Ok(()) => true,
+                Err(error) => {
+                    tell(format_args!(
+                        "the host refused {change:?}: {:?}, error {}",
+                        error.kind(),
+                        error.raw_os_error().unwrap_or(0)
+                    ));
+                    false
+                }
+            })
+        })
     }
 }
 
@@ -700,6 +738,30 @@ impl Memory for Process {
         // address space is held; an atomic is valid for any bytes.
         let word = unsafe { &*word.cast::<AtomicU32>() };
         word_op(word, op, operand, expected)
+    }
+
+    fn code(&self, address: u64) -> Option<[u8; 2]> {
+        let held = self.held();
+        for at in [address, address + 1] {
+            let (_, access) = held.space.lookup(at)?;
+            if !access.read {
+                return None;
+            }
+        }
+        // SAFETY: both bytes are in pages mapped for reading, which stay while the address space
+        // is held.
+        Some(unsafe { (address as *const [u8; 2]).read_unaligned() })
+    }
+
+    fn make_way(&self, address: u64, len: u64) -> bool {
+        let made = (self.held().space).make_way(address, len.div_ceil(PAGE));
+        if let Err(error) = &made {
+            tell(format_args!(
+                "the host moved no page from {address:#x}: error {}",
+                error.raw_os_error().unwrap_or(0)
+            ));
+        }
+        made.is_ok()
     }
 
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool {
@@ -770,6 +832,21 @@ fn own(fd: RawFd, own_from: u64) -> Result<RawFd> {
     Ok(moved)
 }
 
+/// Registers the process with the commands of membarrier() in `barriers`: bit n is command
+/// 1 << n. While the process has this one thread, the host's kernel has nothing to wait for.
+fn register_barriers(barriers: u64) -> Result<()> {
+    for command in (0..u32::BITS).map(|bit| 1u32 << bit) {
+        if barriers & u64::from(command) == 0 {
+            continue;
+        }
+        // SAFETY: plain values.
+        if unsafe { libc::syscall(libc::SYS_membarrier, command, 0u32, 0u32) } != 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The second step: the placed copy runs the guest's threads until the kernel ends the process.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // SAFETY: plain values, before any thread is made.
@@ -778,6 +855,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     if std::ptr::addr_of!(__ehdr_start) as u64 != host_at {
         return Err("the program did not start where it placed itself".into());
     }
+    register_barriers(start.barriers)?;
     let own_from = trap::own_descriptors()?;
     // Its error output stays the process's own; the guest's 0, 1 and 2 are the guest's.
     // SAFETY: plain values.
@@ -855,6 +933,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
         socket: trap_socket,
+        report: REPORT.load(Ordering::Relaxed),
         memory: process,
     })?;
     let mut threads = Threads {
@@ -929,6 +1008,11 @@ impl Threads {
         let file = unsafe { receive(self.socket, self.own_from, false) }
             .and_then(|(_, file)| file)
             .ok_or("the new thread's channel did not come")?;
+        // The guest may have had pages of its own there before, which the kernel still keeps.
+        let process = PROCESS.get().ok_or("the process has no memory yet")?;
+        if !process.make_way(at, layout::THREAD_PAGES * PAGE) {
+            return Err("the new thread's pages are not free".into());
+        }
         let stack = at + layout::THREAD_STACK_AT;
         // SAFETY: the thread's run is the process's own, among the host's pages.
         let mapped = unsafe {
@@ -1011,4 +1095,31 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
         After::Lost(why) => fail(why),
     }
     std::ptr::null_mut()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr49_the_placed_program_finds_its_arguments_and_its_environment() {
+        const TOP_AT: u64 = 0x10_0000;
+        let (bytes, rsp) = first_stack(TOP_AT, &[b"host", b"line"], &[b"A=1"], &[(6, 4096)]);
+        let word =
+            |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        let string = |index: usize| {
+            let from = (word(index) - rsp) as usize;
+            let len = bytes[from..].iter().position(|&byte| byte == 0).unwrap();
+            &bytes[from..from + len]
+        };
+        assert_eq!(rsp + bytes.len() as u64, TOP_AT);
+        assert_eq!(rsp % 16, 0);
+        assert_eq!(word(0), 2);
+        assert_eq!(
+            (string(1), string(2), word(3)),
+            (&b"host"[..], &b"line"[..], 0)
+        );
+        assert_eq!((string(4), word(5)), (&b"A=1"[..], 0));
+        assert_eq!((word(6), word(7)), (6, 4096));
+    }
 }

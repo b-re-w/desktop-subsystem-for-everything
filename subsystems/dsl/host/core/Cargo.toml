@@ -16,13 +16,30 @@ name = "dsl"
 path = "src/bin/dsl.rs"
 
 [dependencies]
+# What the guest's first program tells the service.
+dsl-base-protocol = { path = "../../protocol/base" }
 # How much memory the computer has.
 dsx-memory = { path = "../../../../dsx/memory" }
+# The places the guest and DSL's programs reach the service at, and what they say there.
+dsx-process = { path = "../../../../dsx/process" }
+dsx-protocol = { path = "../../../../dsx/protocol" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Files that take room only for what is written to them.
+# The service starts without a window, and hears that the user signs out.
+dsx-base = { path = "../../../../dsx/base" }
+dsx-window = { path = "../../../../dsx/window" }
+# Files that take room only for what is written to them, and files one process at a time holds.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
 ] }

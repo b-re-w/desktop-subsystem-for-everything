@@ -2,11 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
+use std::time::Duration;
+
+use dsl_base_protocol::types::{DistributionEnded, DistributionUp, OpenShell, ShellNotOpened};
+use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
+use dsx_transport::{host_link, Connection, TransportError};
 
 use crate::distribution::{self, Distribution};
+use crate::shell;
 use crate::sys::{self, fail};
 
 /// The signal at which systemd, as the first process of a container, powers off: `SIGRTMIN+4` as
@@ -56,6 +62,75 @@ struct Running {
     up: bool,
 }
 
+/// DSL's service on the host, as long as it listens.
+struct Host(Option<(Box<dyn Connection>, OwnedFd)>);
+
+impl Host {
+    /// Tells the service that the guest runs. Without it the distributions run all the same.
+    fn reach() -> Host {
+        let link = host_link::link(LINK).and_then(|link| {
+            link.map(|link| {
+                let waits = link.try_clone()?;
+                Ok((host_link::framed(link), waits))
+            })
+            .transpose()
+        });
+        let mut host = Host(link.unwrap_or_else(|error| {
+            eprintln!("dsl-init: the host's service: {error}");
+            None
+        }));
+        let build = concat!("dsl-init ", env!("CARGO_PKG_VERSION"));
+        host.tell(Body::Hello(local_hello(build)));
+        host
+    }
+
+    fn tell(&mut self, body: Body) {
+        let Some((connection, _)) = &mut self.0 else {
+            return;
+        };
+        if let Err(error) = send(&mut **connection, body) {
+            eprintln!("dsl-init: the host's service: {error}");
+            self.0 = None;
+        }
+    }
+
+    /// What is waited for until the service says something.
+    fn fd(&self) -> libc::c_int {
+        self.0.as_ref().map_or(-1, |(_, waits)| waits.as_raw_fd())
+    }
+
+    /// The shells the service asked for since it was asked last.
+    fn asked(&mut self) -> Vec<OpenShell> {
+        let mut asked = Vec::new();
+        while let Some((connection, _)) = &mut self.0 {
+            match connection.recv(Some(Duration::ZERO)) {
+                Ok(frame) => match decode(&frame) {
+                    Ok(Body::OpenShell(shell)) => asked.push(shell),
+                    Ok(_) => {}
+                    Err(error) => eprintln!("dsl-init: the host's service: {error}"),
+                },
+                Err(TransportError::Timeout) => break,
+                // It is gone. The distributions run until the power button.
+                Err(_) => self.0 = None,
+            }
+        }
+        asked
+    }
+
+    fn no_shell(&mut self, shell: u64, failure: String) {
+        self.tell(Body::ShellNotOpened(ShellNotOpened { shell, failure }));
+    }
+
+    /// The distribution `id` ended, with `failure` when it was not asked to.
+    fn ended(&mut self, id: &str, failure: String) {
+        if !failure.is_empty() {
+            eprintln!("dsl-init: {id} {failure}");
+        }
+        let id = id.to_owned();
+        self.tell(Body::DistributionEnded(DistributionEnded { id, failure }));
+    }
+}
+
 /// What the kernel runs as `/sbin/poweroff` when the host presses the power button: the first
 /// process is told, and stops the distributions.
 pub fn power_off() -> ! {
@@ -96,6 +171,7 @@ fn run() -> io::Result<()> {
     sys::mount("cgroup2", cgroups, "cgroup2", quiet, "nsdelegate")?;
     distribution::share_controllers(cgroups)?;
 
+    let mut host = Host::reach();
     let line = CommandLine::read();
     // Blocked before the first child, so none of its ends is missed.
     let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
@@ -120,14 +196,16 @@ fn run() -> io::Result<()> {
                     },
                 );
             }
-            Err(error) => eprintln!("dsl-init: {id} cannot start: {error}"),
+            Err(error) => host.ended(id, format!("cannot start: {error}")),
         }
     }
 
+    // The processes that open a shell, until each is in its distribution.
+    let mut shells: BTreeMap<libc::pid_t, u64> = BTreeMap::new();
     // When no distribution is left (each one's systemd stopped, as at the power button), the
     // guest powers off.
     while !running.is_empty() {
-        let mut waits = vec![wait_for(signals.fd())];
+        let mut waits = vec![wait_for(signals.fd()), wait_for(host.fd())];
         waits.extend(running.values().map(|one| wait_for(one.notify.as_raw_fd())));
         // SAFETY: a list of this length, which outlives the call.
         if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, -1) } < 0 {
@@ -136,9 +214,25 @@ fn run() -> io::Result<()> {
             }
             return Err(fail("waiting"));
         }
-        for ((pid, one), wait) in running.iter_mut().zip(&waits[1..]) {
+        for ((pid, one), wait) in running.iter_mut().zip(&waits[2..]) {
             if wait.revents != 0 {
-                heard(*pid, one, line.report);
+                heard(*pid, one, line.report, &mut host);
+            }
+        }
+        if waits[1].revents != 0 {
+            for asked in host.asked() {
+                let up = |one: &Running| one.up && one.id == asked.distribution;
+                let opened = match running.iter().find(|(_, one)| up(one)) {
+                    Some((systemd, _)) => shell::open(&asked, *systemd, &signals),
+                    None => Err(io::Error::other(format!(
+                        "{} is not up",
+                        asked.distribution
+                    ))),
+                };
+                match opened {
+                    Ok(pid) => drop(shells.insert(pid, asked.shell)),
+                    Err(error) => host.no_shell(asked.shell, error.to_string()),
+                }
             }
         }
         if waits[0].revents == 0 {
@@ -154,14 +248,21 @@ fn run() -> io::Result<()> {
         }
         // One signal may stand for the ends of several children.
         while let Some((pid, status)) = sys::ended_child() {
+            if let Some(shell) = shells.remove(&pid) {
+                if status != 0 {
+                    host.no_shell(shell, "the guest could not open a shell".to_owned());
+                }
+                continue;
+            }
             let Some(one) = running.remove(&pid) else {
                 continue;
             };
             // A distribution that powered itself off ends as if by an interrupt.
             if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGINT {
                 println!("dsl-init: {} powered off", one.id);
+                host.ended(&one.id, String::new());
             } else {
-                eprintln!("dsl-init: {} ended by itself ({status:#x})", one.id);
+                host.ended(&one.id, format!("ended by itself ({status:#x})"));
             }
         }
     }
@@ -177,7 +278,7 @@ fn wait_for(fd: i32) -> libc::pollfd {
 }
 
 /// What a distribution's systemd said: `READY=1` once everything it was told to start is up.
-fn heard(pid: libc::pid_t, one: &mut Running, report: bool) {
+fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
     let mut bytes = [0; 4096];
     while let Ok(length) = one.notify.recv(&mut bytes) {
         let text = String::from_utf8_lossy(&bytes[..length]);
@@ -186,11 +287,18 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool) {
         }
         one.up = true;
         println!("dsl-init: {} is up", one.id);
+        let id = one.id.clone();
+        host.tell(Body::DistributionUp(DistributionUp { id }));
         if report {
-            for (number, name) in distribution::processes(pid) {
-                println!("dsl-init: {} runs {number} {name}", one.id);
+            match distribution::processes(pid) {
+                Ok(processes) => {
+                    for (number, name) in processes {
+                        println!("dsl-init: {} runs {number} {name}", one.id);
+                    }
+                    println!("dsl-init: {} said all it runs", one.id);
+                }
+                Err(error) => eprintln!("dsl-init: {} did not say what it runs: {error}", one.id),
             }
-            println!("dsl-init: {} said all it runs", one.id);
         }
     }
 }
