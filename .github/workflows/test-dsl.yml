@@ -275,15 +275,30 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then end=.exe; else static=(-- -C target-feature=+crt-static); fi
           (cd dsx
            cargo build --release -p dsx-process --bin dsx-process-kernel
-           cargo rustc --release -p dsx-process --bin dsx-process-host "${static[@]}")
+           cargo rustc --release -p dsx-process --bin dsx-process-host "${static[@]}"
+           if [ "$RUNNER_OS" = Linux ]; then cargo build --release -p dsx-process --bin dsx-process-guard; fi)
           (cd subsystems/dsl && cargo build --release -p dsl-host-core --bins)
           cp "dsx/target/release/dsx-process-kernel$end" "dsx/target/release/dsx-process-host$end" "$programs"
+          if [ "$RUNNER_OS" = Linux ]; then cp dsx/target/release/dsx-process-guard "$programs"; fi
           cp "subsystems/dsl/target/release/dsl$end" "subsystems/dsl/target/release/dsl-hostd$end" "$programs"
           ls -l "$programs"
 
       - name: Let the container make its user namespace
         if: runner.os == 'Linux'
         run: bash .github/scripts/apparmor/allow-container-tests.sh .scratch/dsl-boot/programs
+
+      # What an installation does as the administrator, by the script it does it with. DSL itself
+      # runs as the runner's user, who has a service manager of their own here as at a desktop.
+      - name: Install DSL's programs as a package does
+        if: runner.os == 'Linux'
+        run: |
+          sudo bash subsystems/dsl/host/packaging/linux/give-privileges.sh .scratch/dsl-boot/programs
+          getcap .scratch/dsl-boot/programs/*
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user is-system-running || true
 
       - name: Build the test
         working-directory: subsystems/dsl
