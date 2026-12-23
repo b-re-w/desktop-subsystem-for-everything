@@ -10,10 +10,12 @@ use std::sync::{Mutex, MutexGuard};
 
 /// A handle and its kind.
 type Handle<K> = (K, u64);
+type Made<K> = (K, Option<Handle<K>>);
 
 #[derive(Debug)]
 struct Known<K> {
-    handles: BTreeMap<u64, Vec<(K, Option<Handle<K>>)>>,
+    /// Each by its number, with its kind and what it belongs to.
+    handles: BTreeMap<u64, Vec<Made<K>>>,
     /// What goes when a handle does.
     children: BTreeMap<u64, BTreeSet<u64>>,
 }

@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.10,<3.14"
 # dependencies = ["numpy==2.2.6", "torch==2.9.1"]
 #
 # [[tool.uv.index]]

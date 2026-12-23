@@ -130,6 +130,9 @@ impl Drop for Loan {
     }
 }
 
+/// The memory the program lent, by where it begins and how long it is.
+type Loans = BTreeMap<(u64, u64), Vec<Option<Loan>>>;
+
 /// This process.
 struct This {
     /// Where the service hears of loans that are over.
@@ -139,7 +142,7 @@ struct This {
     output: Printed,
     errors: Printed,
     /// What came and nobody asked for yet, by address and length. `None` could not be had.
-    loans: Mutex<BTreeMap<(u64, u64), Vec<Option<Loan>>>>,
+    loans: Mutex<Loans>,
     came: Condvar,
     /// The program's line, and the answers that come over it, one question at a time.
     line: OnceLock<Pipe>,

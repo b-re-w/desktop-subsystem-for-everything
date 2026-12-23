@@ -12,5 +12,6 @@ pub fn additions() -> Vec<Addition> {
     #[allow(unused_mut)]
     let mut additions: Vec<Addition> = Vec::new();
     // Each part adds its own here: additions.extend(<part>::additions());
+    additions.extend(crate::cuda::additions());
     additions
 }

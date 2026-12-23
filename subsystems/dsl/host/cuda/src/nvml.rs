@@ -2,7 +2,7 @@
 
 use crate::handles::Handles;
 use crate::serve::Library;
-use crate::{word_at, Bytes, Program};
+use crate::{word_at, Program};
 use dsl_cuda_calls::wire::{Malformed, Pointed, Reader, Writer};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
     non_camel_case_types,
     unused_variables,
     unused_mut,
+    dead_code,
     clippy::all
 )]
 mod calls {
@@ -90,20 +91,6 @@ impl State {
             .copied()
             .find(|&(parent, _)| part && parent == Kind::nvmlGpuInstance_t);
         self.process.handles.add(kind, handle, parent);
-    }
-
-    fn dropped(&self, kind: Kind, handle: u64) {
-        self.process.handles.remove(kind, handle);
-    }
-
-    fn gave(&self, _what: &str, _bytes: &[u8]) {}
-
-    fn device(&self, _address: u64) -> bool {
-        false
-    }
-
-    fn lent(&self, _address: u64, _len: u64) -> bool {
-        false
     }
 }
 

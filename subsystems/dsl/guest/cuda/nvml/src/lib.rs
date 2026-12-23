@@ -6,7 +6,7 @@
 
 use dsl_cuda_calls::wire::{Malformed, Reader, Writer};
 use dsl_cuda_calls::Library;
-use dsl_cuda_link::{told, Bytes, Errors, Export, Lines};
+use dsl_cuda_link::{told, Errors, Export, Lines};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 

@@ -13,6 +13,11 @@
 #[allow(dead_code)]
 mod units;
 
+#[path = "../../cuda/additions.rs"]
+mod cuda;
+#[path = "../../../host/cuda/src/driver.rs"]
+#[allow(dead_code)]
+mod driver;
 mod parts;
 
 #[cfg(target_os = "linux")]

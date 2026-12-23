@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
     non_camel_case_types,
     unused_variables,
     unused_mut,
+    dead_code,
     clippy::all
 )]
 mod calls {

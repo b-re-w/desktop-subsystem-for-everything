@@ -174,6 +174,15 @@ jobs:
           test "$(readlink "$RUNNER_TEMP/files/sbin/poweroff")" = /init
           llvm-readelf -l "$RUNNER_TEMP/files/init" > "$RUNNER_TEMP/program"
           if grep -q INTERP "$RUNNER_TEMP/program"; then echo "dsl-init is not static"; exit 1; fi
+          # The names programs load CUDA and NVML by.
+          for library in libcuda.so.1 libnvidia-ml.so.1; do
+            llvm-readelf -d "$RUNNER_TEMP/files/dsl/cuda/$library" | grep -F "[$library]"
+          done
+          # The versions the calls are linked by.
+          llvm-nm -D --defined-only "$RUNNER_TEMP/files/dsl/cuda/libcuda.so.1" > "$RUNNER_TEMP/calls"
+          for call in cuInit cuMemAlloc_v2 cuLaunchKernel cuGetProcAddress_v2 cuGetExportTable; do
+            grep -qw "$call" "$RUNNER_TEMP/calls" || { echo "libcuda.so.1 has no $call"; exit 1; }
+          done
 
       - name: Take the publisher's image from the cache
         uses: actions/cache@v4
@@ -275,9 +284,10 @@ jobs:
           (cd dsx
            cargo build --release -p dsx-process --bin dsx-process-kernel
            cargo rustc --release -p dsx-process --bin dsx-process-host "${static[@]}")
-          (cd subsystems/dsl && cargo build --release -p dsl-host-core --bins)
+          (cd subsystems/dsl && cargo build --release -p dsl-host-core -p dsl-host-cuda --bins)
           cp "dsx/target/release/dsx-process-kernel$end" "dsx/target/release/dsx-process-host$end" "$programs"
           cp "subsystems/dsl/target/release/dsl$end" "subsystems/dsl/target/release/dsl-hostd$end" "$programs"
+          cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
           ls -l "$programs"
 
       - name: Let the container make its user namespace

@@ -113,8 +113,12 @@ impl Distribution<'_> {
         // The host says which DNS servers it has once the guest runs.
         let entries = units::entries(&[], false, &crate::parts::additions());
         for entry in &entries {
-            if let Entry::Overlaid { path, text, mode } = entry {
-                add(&added, &system, path, text, *mode)?;
+            match entry {
+                Entry::Overlaid { path, text, mode } => add(&added, &system, path, text, *mode)?,
+                Entry::OverlaidLink { path, target } => {
+                    link(&place_of(&added, &system, path)?, target)?
+                }
+                _ => {}
             }
         }
         mount(
@@ -150,7 +154,7 @@ impl Distribution<'_> {
                 Entry::File { path, text } => fs::write(below(&root, path)?, text)?,
                 Entry::Mask { path } => link(&below(&root, path)?, "/dev/null")?,
                 Entry::Link { path, target } => link(&below(&root, path)?, target)?,
-                Entry::Overlaid { .. } => {}
+                Entry::Overlaid { .. } | Entry::OverlaidLink { .. } => {}
             }
         }
         Ok(root)
@@ -355,9 +359,16 @@ fn link(path: &Path, target: &str) -> io::Result<()> {
     std::os::unix::fs::symlink(target, path)
 }
 
-/// Puts a file DSL adds into its layer. The folders it is in look as the publisher's do, since
-/// this layer's are what the distribution sees.
+/// Puts a file DSL adds into its layer.
 fn add(added: &Path, system: &Path, path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+    let file = place_of(added, system, path)?;
+    fs::write(&file, bytes)?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(mode))
+}
+
+/// Where `path` is in the layer of what DSL adds. The folders it is in look as the publisher's
+/// do, since this layer's are what the distribution sees.
+fn place_of(added: &Path, system: &Path, path: &str) -> io::Result<PathBuf> {
     let real = follow(system, Path::new(path))?;
     let mut place = added.to_owned();
     let mut shown = system.to_owned();
@@ -372,9 +383,7 @@ fn add(added: &Path, system: &Path, path: &str, bytes: &[u8], mode: u32) -> io::
             }
         }
     }
-    let file = added.join(&real);
-    fs::write(&file, bytes)?;
-    fs::set_permissions(&file, fs::Permissions::from_mode(mode))
+    Ok(added.join(&real))
 }
 
 /// Where `path` is in `system` once the links in it are followed, as a program with `system`

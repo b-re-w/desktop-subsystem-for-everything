@@ -449,8 +449,8 @@ unsafe fn between(to: u64, from: u64, len: usize, on: On, waits: bool, now: bool
             _ if captured(on) => match (for_good(to, len as u64), for_good(from, len as u64)) {
                 (Ok(to), Ok(from)) => {
                     let mut copy = Descriptor::default();
-                    copy.to_host(to, len);
-                    copy.from_host(from, len);
+                    copy.put_to(to, len);
+                    copy.take_from(from, len);
                     copy.size([len, 1, 1]);
                     copy.go(Way::Three, on, false)
                 }
@@ -465,14 +465,8 @@ unsafe fn between(to: u64, from: u64, len: usize, on: On, waits: bool, now: bool
 /// `CUDA_MEMCPY3D` is the same without the contexts, and one of two dimensions is brought into
 /// this shape.
 #[repr(C, align(8))]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Descriptor([u64; 25]);
-
-impl Default for Descriptor {
-    fn default() -> Self {
-        Self([0; 25])
-    }
-}
 
 /// The places of a side's words in a description, counted in words.
 struct Places {
@@ -602,11 +596,11 @@ impl Descriptor {
         self.0[side.pitch] = pitch as u64;
     }
 
-    fn from_host(&mut self, at: u64, pitch: usize) {
+    fn take_from(&mut self, at: u64, pitch: usize) {
         self.put_host(&FROM, at, pitch);
     }
 
-    fn to_host(&mut self, at: u64, pitch: usize) {
+    fn put_to(&mut self, at: u64, pitch: usize) {
         self.put_host(&TO, at, pitch);
     }
 

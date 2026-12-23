@@ -144,12 +144,12 @@ pub fn reach(host: Arc<dyn Host>) {
 }
 
 fn host() -> Option<Arc<dyn Host>> {
-    let mut host = locked(&HOST);
     #[cfg(target_os = "linux")]
-    if host.is_none() {
-        *host = Some(Arc::new(system::Device));
-    }
-    host.clone()
+    return Some(Arc::clone(
+        locked(&HOST).get_or_insert_with(|| Arc::new(system::Device)),
+    ));
+    #[cfg(not(target_os = "linux"))]
+    locked(&HOST).clone()
 }
 
 /// Writes a line for the person, as a program's driver does.

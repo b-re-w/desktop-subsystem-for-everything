@@ -53,6 +53,13 @@ pub const FOLDER: &str = "nvidia-";
 /// folders there are.
 pub const WORD: &str = "dsl.nvidia=";
 
+/// `nvidia-smi`, by which a user sees the device.
+pub const MANAGER: &str = PROGRAMS[1];
+/// The name the guest's kernel has the folder by where a Windows host's driver has the program
+/// for Linux, and the word that says there is one.
+pub const TOOLS: &str = "nvidia-tools";
+pub const TOOLS_WORD: &str = "dsl.nvidia-tools";
+
 /// The files of the driver that runs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Driver {
@@ -129,6 +136,34 @@ impl Driver {
     }
 }
 
+/// Whether the guest was told, by its kernel's command line, that it has the folder [`TOOLS`].
+pub fn has_tools(line: &str) -> bool {
+    line.split_whitespace().any(|word| word == TOOLS_WORD)
+}
+
+/// The nodes the driver's library opens, of the computer whose files begin at `root`: the control
+/// node, one for each device, the two of its unified memory module, and those of a divided
+/// device's parts. The one of its display module is left out, as nothing that computes opens it.
+pub fn nodes(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (folder, prefix) in [("dev", "nvidia"), ("dev/nvidia-caps", "nvidia-cap")] {
+        let entries = std::fs::read_dir(root.join(folder)).into_iter().flatten();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix(prefix) else {
+                continue;
+            };
+            let numbered = !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit());
+            let named = prefix == "nvidia" && ["ctl", "-uvm", "-uvm-tools"].contains(&rest);
+            if numbered || named {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// What the guest was told, from its kernel's command line: the version, and how many folders.
 pub fn told(line: &str) -> Option<(String, usize)> {
     let word = line
@@ -136,8 +171,10 @@ pub fn told(line: &str) -> Option<(String, usize)> {
         .find_map(|word| word.strip_prefix(WORD))?;
     let (version, count) = word.split_once(':')?;
     let plain = |byte: u8| byte.is_ascii_digit() || byte == b'.';
-    let known = !version.is_empty() && version.bytes().all(plain);
-    Some((version.to_owned(), count.parse().ok()?)).filter(|_| known)
+    if version.is_empty() || !version.bytes().all(plain) {
+        return None;
+    }
+    Some((version.to_owned(), count.parse().ok()?))
 }
 
 /// The links a distribution gets: where each is, and what in one of `folders`, as the guest sees
@@ -212,6 +249,31 @@ mod tests {
             folders[0].join("libcuda.so.580.95.05")
         );
         assert_eq!(links["/usr/bin/nvidia-smi"], folders[2].join("nvidia-smi"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lfr8_the_guest_gets_the_nodes_that_computing_needs() {
+        let root = std::env::temp_dir().join(format!("dsl-nodes-{}", std::process::id()));
+        fs::create_dir_all(root.join("dev/nvidia-caps")).unwrap();
+        for node in [
+            "nvidiactl",
+            "nvidia0",
+            "nvidia-uvm",
+            "nvidia-modeset",
+            "null",
+            "nvidia-caps/nvidia-cap1",
+        ] {
+            fs::write(root.join("dev").join(node), "").unwrap();
+        }
+        let expected = [
+            "nvidia-caps/nvidia-cap1",
+            "nvidia-uvm",
+            "nvidia0",
+            "nvidiactl",
+        ]
+        .map(|node| root.join("dev").join(node));
+        assert_eq!(nodes(&root), expected);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -225,7 +225,7 @@ fn lfr8_an_unknown_call_returns_cudas_error_and_is_said_once_by_name() {
             (result, found.0 != 0, found.1)
         };
         assert_eq!(find(c"cuMemAlloc"), (0, true, 0));
-        assert_eq!(find(c"cuGraphCreate").1, false);
+        assert!(!find(c"cuGraphCreate").1);
         assert_eq!(find(c"cuNoSuchCall"), (500, false, 1));
         assert_eq!(find(c"cuNoSuchCall"), (500, false, 1));
     }

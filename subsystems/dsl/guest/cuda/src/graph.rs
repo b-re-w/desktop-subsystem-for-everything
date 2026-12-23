@@ -318,7 +318,8 @@ const OPERATION_WORDS: usize = 4;
 const ALLOCATE_WORDS: usize = 15;
 
 /// The nodes a captured stream goes on from, for the program to read until it asks again.
-static CAPTURED: Mutex<BTreeMap<u64, (Vec<u64>, Vec<u64>)>> = Mutex::new(BTreeMap::new());
+type Captured = BTreeMap<u64, (Vec<u64>, Vec<u64>)>;
+static CAPTURED: Mutex<Captured> = Mutex::new(BTreeMap::new());
 
 /// Where the parts of a capture's state go.
 struct Capture {

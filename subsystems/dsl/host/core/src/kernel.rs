@@ -8,6 +8,7 @@
 //! of the user's, which holds all that changed. The host's drives are folders of the host, which
 //! a distribution sees under `/mnt/<letter>` without a virtual file system between.
 
+use crate::parts::Given;
 use std::path::{Path, PathBuf};
 
 /// The name the guest's log and the host's lists call DSL's guest.
@@ -88,6 +89,8 @@ pub struct Start<'a> {
     /// The programs of the host the guest reaches, by name and pipe, from DSL's parts
     /// ([`crate::parts`]).
     pub links: &'a [(String, String)],
+    /// What else those parts give the kernel process.
+    pub given: &'a Given,
 }
 
 /// The kernel process's arguments.
@@ -130,6 +133,15 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
     for (name, pipe) in start.links {
         arguments.extend(["--link".to_owned(), format!("{name}={pipe}")]);
     }
+    for (name, folder) in &start.given.folders {
+        arguments.extend([
+            "--system-folder".to_owned(),
+            format!("{name}={}", folder.display()),
+        ]);
+    }
+    for node in &start.given.nodes {
+        arguments.extend(["--device".to_owned(), node.display().to_string()]);
+    }
     // The end of the input is the power button: the kernel is asked to power off, and each
     // distribution's systemd stops its units.
     arguments.push("--power-button".to_owned());
@@ -152,6 +164,7 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
     if !letters.is_empty() {
         line.push(format!("{DRIVES_WORD}{}", letters.join(",")));
     }
+    line.extend(start.given.words.iter().cloned());
     line.push(if start.report { REPORT_WORD } else { "quiet" }.to_owned());
     arguments.push(line.join(" "));
     Ok(Plan {
@@ -183,6 +196,11 @@ mod tests {
     fn l_fr1_two_distributions_run_on_one_kernel_process() {
         let distributions = distributions();
         let links = [("dsl-example".to_owned(), r"\\.\pipe\dsl-example".to_owned())];
+        let given = Given {
+            folders: vec![("nvidia-0".into(), "/usr/lib64".into())],
+            nodes: vec!["/dev/nvidiactl".into()],
+            words: vec!["dsl.nvidia=580.95.05:1".into()],
+        };
         let start = Start {
             program: Path::new("dsx-process-kernel.exe"),
             image: Path::new("dsl-kernel"),
@@ -193,6 +211,7 @@ mod tests {
             distributions: &distributions,
             drives: &[('C', "C:/".into())],
             links: &links,
+            given: &given,
         };
         let plan = plan(&start).unwrap();
         let folders: Vec<_> = plan
@@ -221,8 +240,15 @@ mod tests {
              hosted_disk_writable=ubuntu-26.04-data=data-ubuntu-26.04/data.img \
              hosted_disk=zorin-18-core=system-zorin-18-core/system.erofs \
              hosted_disk_writable=zorin-18-core-data=data-zorin-18-core/data.img \
-             dsl.drives=c quiet"
+             dsl.drives=c dsl.nvidia=580.95.05:1 quiet"
         );
+        let given: Vec<_> = plan
+            .arguments
+            .windows(2)
+            .filter(|pair| ["--system-folder", "--device"].contains(&pair[0].as_str()))
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(given, ["nvidia-0=/usr/lib64", "/dev/nvidiactl"]);
         // The guest has all of the host's memory to use, and always runs in the container.
         assert_eq!(
             plan.arguments[..4],
@@ -242,6 +268,7 @@ mod tests {
             distributions: &[],
             drives: &[],
             links: &[],
+            given: &Given::default(),
         };
         assert_eq!(plan(&start), Err(NotStarted::NoDistribution));
     }

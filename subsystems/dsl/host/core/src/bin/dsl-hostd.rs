@@ -76,6 +76,7 @@ fn run() -> Result<ExitCode, String> {
         .collect();
     let mut parts = parts::parts();
     let links = parts::links(&parts);
+    let given = parts::given(&parts);
     let plan = kernel::plan(&Start {
         program: &program,
         image: &layout::kernel_image(programs),
@@ -86,6 +87,7 @@ fn run() -> Result<ExitCode, String> {
         distributions: &distributions,
         drives: &[],
         links: &links,
+        given: &given,
     })
     .map_err(|_| "no distribution is installed; `dsl install <distribution>` adds one")?;
 

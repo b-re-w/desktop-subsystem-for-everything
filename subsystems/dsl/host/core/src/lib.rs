@@ -1,6 +1,7 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
+//! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
@@ -10,6 +11,8 @@
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod blank_disk;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod cuda;
 pub mod distros;
 pub mod kernel;
 pub mod layout;
