@@ -4,6 +4,9 @@
 //! `/dev/host-cuda`. On Linux the guest has the nodes of the host's driver and the driver's own
 //! library, from the folders of the host it is in. Without a driver, and on every other host, the
 //! part adds nothing, and the guest has no such library.
+//!
+//! The guest's own libraries stay files of the Windows host, beside this program, and the guest is
+//! shown their folder only where the driver is: another host has nothing of them in its memory.
 
 use crate::parts::Part;
 use dsl_host_cuda::driver;
@@ -31,12 +34,26 @@ impl Cuda {
         if !has_driver() {
             return part;
         }
+        let libraries = std::env::current_exe()
+            .map(|own| own.with_file_name("cuda"))
+            .unwrap_or_default();
+        if let Some(missing) = (driver::OWN.iter()).find(|name| !libraries.join(name).is_file()) {
+            eprintln!(
+                "dsl-hostd: programs of the guest have no CUDA: {} is not there",
+                libraries.join(missing).display()
+            );
+            return part;
+        }
         let started = std::env::current_exe().and_then(|own| {
             let worker = own.with_file_name(format!("dsl-cuda{}", std::env::consts::EXE_SUFFIX));
             Service::start(crate::kernel::CONTAINER, &worker)
         });
         match started {
-            Ok(service) => part.service = Some(service),
+            Ok(service) => {
+                part.service = Some(service);
+                part.folders
+                    .push((driver::OWN_FOLDER.to_owned(), libraries));
+            }
             Err(why) => {
                 eprintln!("dsl-hostd: programs of the guest have no CUDA: {why}");
                 return part;

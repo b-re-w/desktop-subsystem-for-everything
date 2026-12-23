@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Makes the libraries that programs of the guest find CUDA and NVML by on a Windows host:
 #
-#   first-files.sh <x86_64|arm64> <empty folder>
+#   libraries.sh <x86_64|arm64> <empty folder>
+#
+# They go into the folder `cuda` beside dsl-hostd, which shows it to the guest where the host has
+# NVIDIA's driver. They are not in the first files, which every host has in memory.
 #
 # A program loads them into its own process, so they are linked with the C library of the
 # distributions. Where the compiler's own is newer than the oldest distribution's, a library
 # could ask for more than is there: that is looked at here, and is an error.
 set -euo pipefail
 
-processor="${1:?usage: first-files.sh <x86_64|arm64> <empty folder>}"
-folder="${2:?usage: first-files.sh <x86_64|arm64> <empty folder>}"
+processor="${1:?usage: libraries.sh <x86_64|arm64> <empty folder>}"
+folder="${2:?usage: libraries.sh <x86_64|arm64> <empty folder>}"
+mkdir -p "$folder"
 case "$processor" in
     x86_64) target=x86_64-unknown-linux-gnu ;;
     arm64) target=aarch64-unknown-linux-gnu ;;

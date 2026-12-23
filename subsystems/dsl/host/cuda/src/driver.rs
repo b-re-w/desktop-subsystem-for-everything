@@ -53,6 +53,12 @@ pub const FOLDER: &str = "nvidia-";
 /// folders there are.
 pub const WORD: &str = "dsl.nvidia=";
 
+/// The name the guest's kernel has the folder by that DSL's own libraries for the guest are in on
+/// a Windows host: `cuda` beside `dsl-hostd`.
+pub const OWN_FOLDER: &str = "cuda-libraries";
+/// The libraries, by the names programs load them by.
+pub const OWN: [&str; 2] = ["libcuda.so.1", "libnvidia-ml.so.1"];
+
 /// `nvidia-smi`, by which a user sees the device.
 pub const MANAGER: &str = PROGRAMS[1];
 /// The name the guest's kernel has the folder by where a Windows host's driver has the program

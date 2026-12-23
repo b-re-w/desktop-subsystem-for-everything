@@ -174,15 +174,32 @@ jobs:
           test "$(readlink "$RUNNER_TEMP/files/sbin/poweroff")" = /init
           llvm-readelf -l "$RUNNER_TEMP/files/init" > "$RUNNER_TEMP/program"
           if grep -q INTERP "$RUNNER_TEMP/program"; then echo "dsl-init is not static"; exit 1; fi
+          # What only a host with NVIDIA's driver uses is not in what every host has in memory.
+          if [ -e "$RUNNER_TEMP/files/dsl/cuda" ]; then echo "the CUDA libraries are in the first files"; exit 1; fi
+
+      # A Windows host with NVIDIA's driver shows the guest their folder.
+      - name: Make the guest's CUDA libraries
+        run: bash subsystems/dsl/guest/cuda/libraries.sh ${{ matrix.arch }} "$PWD/dsl-cuda-libraries"
+
+      - name: Check the guest's CUDA libraries
+        run: |
           # The names programs load CUDA and NVML by.
           for library in libcuda.so.1 libnvidia-ml.so.1; do
-            llvm-readelf -d "$RUNNER_TEMP/files/dsl/cuda/$library" | grep -F "[$library]"
+            llvm-readelf -d "dsl-cuda-libraries/$library" | grep -F "[$library]"
           done
           # The versions the calls are linked by.
-          llvm-nm -D --defined-only "$RUNNER_TEMP/files/dsl/cuda/libcuda.so.1" > "$RUNNER_TEMP/calls"
+          llvm-nm -D --defined-only dsl-cuda-libraries/libcuda.so.1 > "$RUNNER_TEMP/calls"
           for call in cuInit cuMemAlloc_v2 cuLaunchKernel cuGetProcAddress_v2 cuGetExportTable; do
             grep -qw "$call" "$RUNNER_TEMP/calls" || { echo "libcuda.so.1 has no $call"; exit 1; }
           done
+
+      - name: Upload the guest's CUDA libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-cuda-libraries-${{ matrix.arch }}
+          path: dsl-cuda-libraries
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Take the publisher's image from the cache
         uses: actions/cache@v4
@@ -266,6 +283,13 @@ jobs:
         with:
           name: dsl-first-files-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs
+
+      - name: Download the guest's CUDA libraries
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-cuda-libraries-${{ matrix.arch }}
+          path: .scratch/dsl-boot/programs/cuda
 
       - name: Download Ubuntu's disk
         uses: actions/download-artifact@v4

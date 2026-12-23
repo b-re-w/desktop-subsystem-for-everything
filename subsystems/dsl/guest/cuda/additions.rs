@@ -1,7 +1,8 @@
 //! What a distribution gets so that its programs find CUDA and NVML, where the host has them.
 //!
 //! On a Windows host DSL's own libraries (`src/`, `nvml/`) talk to the host's driver through
-//! `/dev/host-cuda`, and `nvidia-smi` is the one the driver installed for Linux on the host. On a
+//! `/dev/host-cuda`, from a folder of the host that DSL shows only where the driver is, and
+//! `nvidia-smi` is the one the driver installed for Linux on the host. On a
 //! Linux host the driver's own library talks to the nodes of the host's driver, from the folders
 //! of the host it is in. Without either nothing is added, and a program finds no library, as on a
 //! computer without a GPU of NVIDIA's.
@@ -34,7 +35,9 @@ pub fn additions() -> Vec<Addition> {
     let mut links = Vec::new();
     if Path::new(SERVICE).exists() {
         open_to_all(SERVICE);
-        links.extend(own(TRIPLET));
+        if mounted(driver::OWN_FOLDER) {
+            links.extend(own(TRIPLET));
+        }
         if driver::has_tools(&line) && mounted(driver::TOOLS) {
             let target = format!("{THERE}/{}/{}", driver::TOOLS, driver::MANAGER);
             links.push((format!("/usr/bin/{}", driver::MANAGER), target));
@@ -57,17 +60,14 @@ pub fn additions() -> Vec<Addition> {
 
 /// The links to DSL's own libraries.
 fn own(triplet: &str) -> Vec<(String, String)> {
-    ["libcuda.so.1", "libcuda.so", "libnvidia-ml.so.1"]
+    let [cuda, management] = driver::OWN;
+    // The plain name, which some programs load, is the same library.
+    [(cuda, cuda), ("libcuda.so", cuda), (management, management)]
         .into_iter()
-        .map(|name| {
-            // The plain name, which some programs load, is the same library.
-            let file = match name {
-                "libcuda.so" => "libcuda.so.1",
-                name => name,
-            };
+        .map(|(name, file)| {
             (
                 format!("/usr/lib/{triplet}/{name}"),
-                format!("{THERE}/{file}"),
+                format!("{THERE}/{}/{file}", driver::OWN_FOLDER),
             )
         })
         .collect()
@@ -135,7 +135,7 @@ mod tests {
         let links = own("x86_64-linux-gnu");
         assert!(links.contains(&(
             "/usr/lib/x86_64-linux-gnu/libcuda.so".into(),
-            "/run/dsl/parts/cuda/libcuda.so.1".into()
+            "/run/dsl/parts/cuda/cuda-libraries/libcuda.so.1".into()
         )));
         assert_eq!(links.len(), 3);
     }
