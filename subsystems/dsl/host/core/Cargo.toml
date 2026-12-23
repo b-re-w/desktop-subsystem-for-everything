@@ -1,0 +1,16 @@
+[package]
+name = "dsl-host-core"
+version = "0.1.0"
+description = "DSL's host side: its distributions, its one kernel process, and the service that runs them"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dsl-hostd"
+path = "src/bin/dsl-hostd.rs"
+
+[[bin]]
+name = "dsl"
+path = "src/bin/dsl.rs"

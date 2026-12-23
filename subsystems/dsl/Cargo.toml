@@ -1,0 +1,13 @@
+# DSL's Rust workspace: the host's side (`host/core/`, the `dsl-hostd` service and the `dsl`
+# command) and the guest's first program (`guest/init/`, `dsl-init`). The shared core's
+# packages are reached by path when a part needs them.
+[workspace]
+resolver = "2"
+members = ["host/core", "guest/init"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
