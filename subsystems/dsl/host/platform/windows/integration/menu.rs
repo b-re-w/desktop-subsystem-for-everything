@@ -67,7 +67,7 @@ impl Host {
             let _ = std::fs::remove_dir_all(folder);
             return Ok(None);
         };
-        let name = format!("{:016x}.ico", crate::integration::link::number(&bytes));
+        let name = format!("{:016x}.ico", crate::number::number(&bytes));
         let path = folder.join(&name);
         dsx_files::file_write::replace_in_new_folder(&path, &bytes, "new")
             .map_err(|why| format!("{}: {why}", path.display()))?;

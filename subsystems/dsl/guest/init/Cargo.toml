@@ -16,4 +16,7 @@ path = "src/main.rs"
 dsl-integration = { path = "../integration" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Tells DSL's service on the host which distributions are up.
+dsl-base-protocol = { path = "../../protocol/base" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
 libc = "0.2"

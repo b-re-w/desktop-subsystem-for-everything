@@ -8,6 +8,7 @@ members = [
     "guest/init",
     "guest/integration",
     "host/core",
+    "protocol/base",
     "protocol/integration",
 ]
 

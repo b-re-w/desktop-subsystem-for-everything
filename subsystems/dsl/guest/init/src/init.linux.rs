@@ -6,7 +6,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 
+use dsl_base_protocol::types::{DistributionEnded, DistributionUp};
+use dsl_base_protocol::{local_hello, send, Body, LINK};
 use dsl_integration::watch;
+use dsx_transport::{host_link, Connection};
 
 use crate::distribution::{self, Distribution};
 use crate::sys::{self, fail};
@@ -51,6 +54,44 @@ struct Running {
     up: bool,
 }
 
+/// DSL's service on the host, as long as it listens.
+struct Host(Option<Box<dyn Connection>>);
+
+impl Host {
+    /// Tells the service that the guest runs. Without it the distributions run all the same.
+    fn reach() -> Host {
+        let mut host = Host(match host_link::link(LINK) {
+            Ok(link) => link.map(host_link::framed),
+            Err(error) => {
+                eprintln!("dsl-init: the host's service: {error}");
+                None
+            }
+        });
+        let build = concat!("dsl-init ", env!("CARGO_PKG_VERSION"));
+        host.tell(Body::Hello(local_hello(build)));
+        host
+    }
+
+    fn tell(&mut self, body: Body) {
+        let Some(connection) = &mut self.0 else {
+            return;
+        };
+        if let Err(error) = send(&mut **connection, body) {
+            eprintln!("dsl-init: the host's service: {error}");
+            self.0 = None;
+        }
+    }
+
+    /// The distribution `id` ended, with `failure` when it was not asked to.
+    fn ended(&mut self, id: &str, failure: String) {
+        if !failure.is_empty() {
+            eprintln!("dsl-init: {id} {failure}");
+        }
+        let id = id.to_owned();
+        self.tell(Body::DistributionEnded(DistributionEnded { id, failure }));
+    }
+}
+
 /// What the kernel runs as `/sbin/poweroff` when the host presses the power button: the first
 /// process is told, and stops the distributions.
 pub fn power_off() -> ! {
@@ -91,6 +132,7 @@ fn run() -> io::Result<()> {
     sys::mount("cgroup2", cgroups, "cgroup2", quiet, "nsdelegate")?;
     distribution::share_controllers(cgroups)?;
 
+    let mut host = Host::reach();
     let line = CommandLine::read();
     // Blocked before the first child, so none of its ends is missed.
     let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
@@ -114,7 +156,7 @@ fn run() -> io::Result<()> {
                     },
                 );
             }
-            Err(error) => eprintln!("dsl-init: {id} cannot start: {error}"),
+            Err(error) => host.ended(id, format!("cannot start: {error}")),
         }
     }
 
@@ -142,7 +184,7 @@ fn run() -> io::Result<()> {
         }
         for ((pid, one), wait) in running.iter_mut().zip(&waits[1..]) {
             if wait.revents != 0 {
-                heard(*pid, one, line.report);
+                heard(*pid, one, line.report, &mut host);
             }
         }
         if waits[0].revents == 0 {
@@ -164,8 +206,9 @@ fn run() -> io::Result<()> {
             // A distribution that powered itself off ends as if by an interrupt.
             if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGINT {
                 println!("dsl-init: {} powered off", one.id);
+                host.ended(&one.id, String::new());
             } else {
-                eprintln!("dsl-init: {} ended by itself ({status:#x})", one.id);
+                host.ended(&one.id, format!("ended by itself ({status:#x})"));
             }
         }
     }
@@ -181,7 +224,7 @@ fn wait_for(fd: i32) -> libc::pollfd {
 }
 
 /// What a distribution's systemd said: `READY=1` once everything it was told to start is up.
-fn heard(pid: libc::pid_t, one: &mut Running, report: bool) {
+fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
     let mut bytes = [0; 4096];
     while let Ok(length) = one.notify.recv(&mut bytes) {
         let text = String::from_utf8_lossy(&bytes[..length]);
@@ -190,6 +233,8 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool) {
         }
         one.up = true;
         println!("dsl-init: {} is up", one.id);
+        let id = one.id.clone();
+        host.tell(Body::DistributionUp(DistributionUp { id }));
         if report {
             for (number, name) in distribution::processes(pid) {
                 println!("dsl-init: {} runs {number} {name}", one.id);

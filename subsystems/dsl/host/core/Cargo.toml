@@ -21,6 +21,8 @@ name = "dsl-open"
 path = "src/bin/dsl-open.rs"
 
 [dependencies]
+# What the guest's first program tells the service.
+dsl-base-protocol = { path = "../../protocol/base" }
 # How much memory the computer has.
 dsx-memory = { path = "../../../../dsx/memory" }
 # The guest's apps in the host's start menu, their sound and the files of both sides.
@@ -53,12 +55,15 @@ objc2 = "0.6"
 [target.'cfg(windows)'.dependencies]
 # The shortcuts of the start menu.
 dsx-window = { path = "../../../../dsx/window" }
-# Files that take room only for what is written to them.
+# Files that take room only for what is written to them, and files one process at a time holds.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

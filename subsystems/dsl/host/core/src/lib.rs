@@ -1,6 +1,8 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
+//! - [`channels`]: where DSL's programs and the guest reach the service.
+//! - [`control`]: what the guest's first program tells the service.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`fetch`]: downloads a publisher's image.
 //! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
@@ -9,13 +11,21 @@
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
 //! - [`lock`]: a file that one process at a time holds.
+//! - [`log`]: has what the service says go to a file.
+//! - [`number`]: a number for what has to keep one name.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
-//! - [`starting`]: starts the service for a program that needs it.
+//! - [`running`]: one service, and one kernel, for each user at a time.
+//! - [`service`]: what the service answers to DSL's own programs.
+//! - [`session`]: how the guest is, for whoever asks.
+//! - [`session_end`]: the host asks the service to end.
+//! - [`starting`]: reaches the service, and starts it for a program that needs it.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod blank_disk;
+pub mod channels;
+pub mod control;
 pub mod distros;
 pub mod fetch;
 pub mod image;
@@ -24,11 +34,17 @@ pub mod integration;
 pub mod kernel;
 pub mod layout;
 pub mod lock;
+pub mod log;
+pub mod number;
 pub mod parts;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]
 pub mod places;
+pub mod running;
+pub mod service;
+pub mod session;
+pub mod session_end;
 pub mod starting;
 pub mod units;
 pub mod wsl;

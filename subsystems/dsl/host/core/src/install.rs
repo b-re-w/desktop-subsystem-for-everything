@@ -16,6 +16,7 @@ use crate::distros::{Installed, Pin};
 use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::menu;
 use crate::lock::Lock;
+use crate::running::Running;
 use crate::{blank_disk, layout, wsl};
 
 /// What an install asks of the host.
@@ -149,7 +150,7 @@ pub fn install(
 /// that runs has the disks open.
 pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     let _change = change(state)?;
-    let _still = Lock::take(&layout::running(state))
+    let _still = Running::take(state)
         .map_err(|why| format!("{}: {why}", layout::running(state).display()))?
         .ok_or("DSL is running, and a distribution is removed only while it is not: `dsl stop`")?;
     let mut installed = read_installed(state);

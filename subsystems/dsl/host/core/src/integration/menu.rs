@@ -14,9 +14,9 @@ use dsx_base::ui_language::UiLanguage;
 use dsx_files::file_names::{file_stem, free_name};
 use prost::Message;
 
-use super::link::number;
 use super::{is_sandbox, say};
 use crate::layout;
+use crate::number::number;
 
 #[cfg(windows)]
 #[path = "../../../platform/windows/integration/menu.rs"]

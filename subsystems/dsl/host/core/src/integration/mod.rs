@@ -9,7 +9,6 @@
 //! - [`sound`]: which app each sound of the guest is of, for the host's mixer.
 //! - `files` (Windows): the distributions' files under `\\dsx`.
 //! - [`icons`]: an app's images as the host's icon files.
-//! - [`link`]: the places of the host the guest and the entries connect to.
 //!
 //! What touches one host is under `host/platform/<host>/integration/`.
 
@@ -19,6 +18,7 @@ use dsx_base::sandbox::System;
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::{Closer, Connection, Listener, TransportError};
 
+use crate::channels;
 use crate::distros::display_name;
 use crate::parts::{Given, Part, Running};
 
@@ -26,12 +26,14 @@ use crate::parts::{Given, Part, Running};
 #[path = "../../../platform/windows/integration/files.rs"]
 pub mod files;
 pub mod icons;
-pub mod link;
 pub mod menu;
 pub mod opener;
 pub mod opening;
 pub mod shares;
 pub mod sound;
+
+/// The name of the place where an entry asks for its app.
+pub const ENTRIES: &str = "entries";
 
 /// What this build calls itself.
 pub const BUILD: &str = concat!("dsl ", env!("CARGO_PKG_VERSION"));
@@ -57,7 +59,6 @@ fn listen(
     name: &'static str,
     serve: impl Fn(Box<dyn Connection>) + Send + Sync + 'static,
 ) -> Result<Closer, String> {
-    link::make_folder(place).map_err(|why| format!("{place}: {why}"))?;
     let mut listener =
         LinkListener::bind(place, carries).map_err(|why| format!("{place}: {why}"))?;
     let closer = listener.closer();
@@ -116,17 +117,15 @@ impl Part for Integration {
         let menu = menu::Menu::open(state, names)?;
         let opening = Arc::new(opening::Opening::new(menu, shares.clone()));
 
-        // The entries' place comes first: two services of one state would share its disks, and
-        // the second one finds the place taken.
-        let place = link::place(state, link::ENTRIES);
+        let place = channels::place(state, ENTRIES);
         let entries = Arc::clone(&opening);
-        self.closers.push(
-            listen(&place, Carries::Frames, "entries", move |connection| {
-                entries.serve_entry(connection)
-            })
-            .map_err(|why| format!("DSL runs already, or cannot listen: {why}"))?,
-        );
-        let place = link::place(state, dsl_integration_protocol::LINK);
+        self.closers.push(listen(
+            &place,
+            Carries::Frames,
+            "entries",
+            move |connection| entries.serve_entry(connection),
+        )?);
+        let place = channels::link(state, dsl_integration_protocol::LINK);
         let guest = Arc::clone(&opening);
         self.closers
             .push(listen(&place, Carries::Frames, "apps", move |c| {
@@ -136,7 +135,7 @@ impl Part for Integration {
             .push((dsl_integration_protocol::LINK.to_owned(), place));
 
         let sound = Arc::new(sound::Sound::default());
-        let place = link::place(state, dsl_integration_protocol::SOUND_LINK);
+        let place = channels::link(state, dsl_integration_protocol::SOUND_LINK);
         let guest = Arc::clone(&sound);
         self.closers
             .push(listen(&place, Carries::Frames, "sound", move |c| {
@@ -145,7 +144,7 @@ impl Part for Integration {
         self.links
             .push((dsl_integration_protocol::SOUND_LINK.to_owned(), place));
         // Only the kernel's process, which plays the sound, connects here.
-        let place = link::place(state, "player");
+        let place = channels::link(state, "player");
         let player = Arc::clone(&sound);
         self.closers
             .push(listen(&place, Carries::Frames, "player", move |c| {
@@ -155,7 +154,7 @@ impl Part for Integration {
         #[cfg(windows)]
         for id in running.distributions {
             let name = format!("{}{id}", dsl_integration_protocol::FILES_LINK);
-            let place = link::place(state, &name);
+            let place = channels::link(state, &name);
             match files::Shown::start(id, &place, Arc::clone(&opening)) {
                 Ok(shown) => {
                     self.files.push(shown);

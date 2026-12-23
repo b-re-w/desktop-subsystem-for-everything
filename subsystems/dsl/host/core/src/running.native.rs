@@ -1,0 +1,33 @@
+//! Linux and macOS: the kernel's program is given the open file, so the host counts it as held
+//! until both are gone.
+
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command};
+
+use crate::lock::Lock;
+
+/// The file says so itself.
+pub fn kernel_left(_state: &Path, _wait: bool) -> io::Result<bool> {
+    Ok(false)
+}
+
+pub fn start(lock: &Lock, _state: &Path, kernel: &mut Command) -> io::Result<Child> {
+    let file = lock.file().as_raw_fd();
+    // SAFETY: only calls that may be made between a fork and an exec. The signals this service
+    // waits for ([`crate::session_end`]) are blocked in it, and are not to be in the kernel.
+    unsafe {
+        kernel.pre_exec(move || {
+            let mut none = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            match libc::fcntl(file, libc::F_SETFD, 0) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        })
+    };
+    kernel.spawn()
+}

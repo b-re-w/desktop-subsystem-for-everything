@@ -13,8 +13,8 @@ use dsl_integration_protocol::shares::{Place, Seen, DRIVES, FOLDER};
 use dsx_files::file_share::{ShareHost, FOLDERS};
 use dsx_files::folder::EVERY_DRIVE;
 
-use super::link::number;
 use crate::layout;
+use crate::number::number;
 use crate::parts::Given;
 
 /// The word the drives are chosen by.

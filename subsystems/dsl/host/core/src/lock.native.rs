@@ -5,19 +5,38 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-pub fn take(path: &Path) -> io::Result<Option<File>> {
-    // It closes when this process runs another program, so none keeps the lock for it.
-    let file = OpenOptions::new()
+/// The file, which closes when this process runs another program unless it is told otherwise.
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(path)
+}
+
+fn lock(file: &File, flags: libc::c_int) -> io::Result<()> {
     // SAFETY: the file is open for the call.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Some(file));
+    match unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
-    match io::Error::last_os_error() {
-        why if why.kind() == io::ErrorKind::WouldBlock => Ok(None),
-        why => Err(why),
+}
+
+pub fn take(path: &Path) -> io::Result<Option<File>> {
+    let file = open(path)?;
+    match lock(&file, libc::LOCK_NB) {
+        Ok(()) => Ok(Some(file)),
+        Err(why) if why.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(why) => Err(why),
+    }
+}
+
+pub fn wait(path: &Path) -> io::Result<File> {
+    let file = open(path)?;
+    loop {
+        match lock(&file, 0) {
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+            locked => return locked.map(|()| file),
+        }
     }
 }

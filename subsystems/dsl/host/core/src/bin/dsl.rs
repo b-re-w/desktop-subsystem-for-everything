@@ -6,7 +6,9 @@
 //! dsl install --image <file> <id>
 //!                          adds it from its publisher's image, which was downloaded already
 //! dsl remove <id>          removes a distribution and its disks, the default one too
-//! dsl start                runs DSL until this command's input ends (dsl-hostd)
+//! dsl start                starts DSL, and ends once every distribution is up
+//! dsl stop                 shuts every distribution down, and ends once DSL is gone
+//! dsl status               whether DSL runs, and why it last ended when it does not
 //! dsl share <id>           the host's folders and drives a distribution sees
 //! dsl share <id> <what> on|off
 //!                          turns one on or off: `drives`, a standard folder (`Documents`), or
@@ -16,12 +18,15 @@
 //! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use dsl_host_core::distros::{self, Processor};
 use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
+use dsl_host_core::running::Running;
+use dsl_host_core::starting::{self, Service};
 use dsl_host_core::{install, integration, layout, places};
 use dsx_files::file_share::FOLDERS;
+use dsx_process::session::SessionState;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -30,20 +35,22 @@ fn main() -> ExitCode {
         ["--state", folder, rest @ ..] => (Some(PathBuf::from(folder)), rest),
         words => (None, words),
     };
-    let result = match (named.clone().or_else(places::state), words) {
+    let result = match (named.or_else(places::state), words) {
         (None, _) => Err("this user has no folder for DSL's state".to_owned()),
         (Some(state), ["list"]) => list(&state),
         (Some(state), ["install"]) => default_id().and_then(|id| add(&state, id, None)),
         (Some(state), ["install", id]) => add(&state, id, None),
         (Some(state), ["install", "--image", image, id]) => add(&state, id, Some(Path::new(image))),
         (Some(state), ["remove", id]) => install::remove(&state, id),
-        (Some(_), ["start"]) => start(named.as_deref()),
+        (Some(state), ["start"]) => start(&state),
+        (Some(state), ["stop"]) => stop(&state),
+        (Some(state), ["status"]) => status(&state),
         (Some(state), ["share", id]) => shared(&state, id),
         (Some(state), ["share", id, what, "on"]) => share(&state, id, what, true),
         (Some(state), ["share", id, what, "off"]) => share(&state, id, what, false),
         _ => Err(
             "usage: dsl list | dsl install [--image <file>] [<id>] | dsl remove <id> | dsl start | \
-                  dsl share <id> [<folder>|drives on|off]"
+                  dsl stop | dsl status | dsl share <id> [<folder>|drives on|off]"
                 .to_owned(),
         ),
     };
@@ -118,19 +125,51 @@ fn share(state: &Path, id: &str, what: &str, on: bool) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", layout::settings(state, id).display()))
 }
 
-fn start(state: Option<&Path>) -> Result<(), String> {
-    let here = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
-    let service = here.with_file_name(format!("dsl-hostd{}", std::env::consts::EXE_SUFFIX));
-    let mut command = Command::new(&service);
-    if let Some(state) = state {
-        command.arg("--state").arg(state);
+fn start(state: &Path) -> Result<(), String> {
+    let mut service = starting::ensure(state, None)?;
+    let now = service.watch(|now| now.state != SessionState::Starting)?;
+    match now.filter(|now| now.state != SessionState::Stopped) {
+        Some(now) if now.problem.is_empty() => Ok(()),
+        Some(now) => Err(now.problem),
+        None => Err(starting::last_end(state)),
     }
-    let status = command
-        .status()
-        .map_err(|e| format!("starting {}: {e}", service.display()))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("dsl-hostd ended with {status}"))
+}
+
+fn stop(state: &Path) -> Result<(), String> {
+    if let Some(mut service) = Service::connect(state)? {
+        service.stop()?;
+        // It closes the connection as it ends.
+        service.watch(|_| false)?;
     }
+    if !state.is_dir() {
+        return Ok(());
+    }
+    // What the service leaves for its last act is done once another could start.
+    Running::wait(state)
+        .map(drop)
+        .map_err(|why| format!("{}: {why}", state.display()))
+}
+
+fn status(state: &Path) -> Result<(), String> {
+    let now = match Service::connect(state)? {
+        Some(mut service) => service.status()?,
+        None => None,
+    };
+    let (word, more) = match now {
+        Some(now) => {
+            let word = match now.state {
+                SessionState::Starting => "starting",
+                SessionState::Stopping => "stopping",
+                SessionState::Stopped => "stopped",
+                _ => "running",
+            };
+            (word, [now.problem, now.reason].concat())
+        }
+        None => ("stopped", starting::last_end(state)),
+    };
+    println!("{word}");
+    if !more.is_empty() {
+        println!("{more}");
+    }
+    Ok(())
 }

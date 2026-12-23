@@ -10,8 +10,8 @@ use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
 use dsx_transport::Connection;
 
-use super::{link, BUILD};
-use crate::{places, starting};
+use super::{BUILD, ENTRIES};
+use crate::{channels, places, starting};
 
 /// What an entry asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,21 +108,9 @@ pub fn open(asked: &Asked) -> Result<(), String> {
 
 /// A connection to the service, which is started when it does not run.
 fn service(state: &Path, asked: &Asked) -> Result<Box<dyn Connection>, String> {
-    let place = link::place(state, link::ENTRIES);
-    let mut connection = match connect(&place) {
-        Ok(connection) => connection,
-        Err(_) => {
-            let said = starting::start(state, asked.state.is_some(), asked.programs.as_deref())?;
-            connect(&place).map_err(|why| {
-                let said = said.trim();
-                if said.is_empty() {
-                    format!("DSL did not start: {why}")
-                } else {
-                    format!("DSL did not start: {said}")
-                }
-            })?
-        }
-    };
+    let _runs = starting::ensure(state, asked.programs.as_deref())?;
+    let mut connection = connect(&channels::place(state, ENTRIES))
+        .map_err(|why| format!("DSL stopped before the app was opened: {why}"))?;
     greet(&mut *connection, BUILD)?;
     Ok(connection)
 }

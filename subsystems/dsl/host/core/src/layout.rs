@@ -5,6 +5,10 @@
 //! ```text
 //! installed                          the installed distributions, one id per line
 //! running                            held by the user's service while it runs
+//! starting                           held by the program that starts that service
+//! kernel                             the kernel's process of that service (Windows)
+//! ended                              why the service last ended
+//! run/                               where it is reached (Linux and macOS)
 //! changing                           held by a command that installs or removes
 //! installing/<id>/                   a distribution that is being installed
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
@@ -32,6 +36,23 @@ pub fn installed(state: &Path) -> PathBuf {
 
 pub fn running(state: &Path) -> PathBuf {
     state.join("running")
+}
+
+pub fn starting(state: &Path) -> PathBuf {
+    state.join("starting")
+}
+
+pub fn kernel_process(state: &Path) -> PathBuf {
+    state.join("kernel")
+}
+
+pub fn ended(state: &Path) -> PathBuf {
+    state.join("ended")
+}
+
+/// The service as macOS's launchd reads it, while it is started.
+pub fn service_job(state: &Path) -> PathBuf {
+    state.join("dsl-hostd.plist")
 }
 
 pub fn changing(state: &Path) -> PathBuf {
@@ -74,7 +95,7 @@ pub fn first_files(programs: &Path) -> PathBuf {
     programs.join("dsl-first-files.cpio")
 }
 
-/// What the guest said on its console since DSL was started from the start menu.
+/// What the guest said on its console and the service said of errors, since DSL last started.
 pub fn log(state: &Path) -> PathBuf {
     state.join("dsl.log")
 }
