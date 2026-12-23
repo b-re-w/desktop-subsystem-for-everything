@@ -196,7 +196,7 @@ static int bury(struct records *records, struct dentry *at)
 		error = PTR_ERR(trap);
 		goto out;
 	}
-	to = lookup_one(&nop_mnt_idmap, &QSTR_INIT(name, strlen(name)), records->gone);
+	to = lookup_one(&nop_mnt_idmap, &QSTR(name), records->gone);
 	if (IS_ERR(to)) {
 		error = PTR_ERR(to);
 	} else {
@@ -308,7 +308,7 @@ static struct dentry *make_place(struct records *records, struct dentry *dentry,
 		goto put;
 	dput(at);
 	inode_lock_nested(d_inode(parent), I_MUTEX_PARENT);
-	at = lookup_one(&nop_mnt_idmap, &QSTR_INIT(name, strlen(name)), parent);
+	at = lookup_one(&nop_mnt_idmap, &QSTR(name), parent);
 	if (!IS_ERR(at) && d_is_negative(at)) {
 		if (directory) {
 			at = vfs_mkdir(&nop_mnt_idmap, d_inode(parent), at, 0700);
@@ -468,7 +468,7 @@ int records_move(struct records *records, struct dentry *from, struct dentry *to
 		error = PTR_ERR(trap);
 		goto put_parents;
 	}
-	new = lookup_one(&nop_mnt_idmap, &QSTR_INIT(name, strlen(name)), parent);
+	new = lookup_one(&nop_mnt_idmap, &QSTR(name), parent);
 	if (IS_ERR(new)) {
 		error = PTR_ERR(new);
 	} else {
