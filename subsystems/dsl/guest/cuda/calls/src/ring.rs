@@ -30,12 +30,9 @@ const HEAD: usize = 4 << 10;
 /// The whole memory.
 pub const REGION: usize = HEAD + RING + REPLY;
 
-/// The longest a call may be in the ring, so that several fit.
-pub const LONGEST: usize = 80 << 10;
-
-/// The most bytes of a copy that go with its call. CUDA itself takes a copy of up to 64 KiB from
-/// ordinary memory without the caller waiting for the device.
-pub const INLINE: usize = 64 << 10;
+/// The longest a call's arguments may be in the ring, so that several fit. Longer ones go in
+/// parts.
+pub const LONGEST: usize = 64 << 10;
 
 /// How long a side looks before it sleeps, as a system call's channel does.
 pub const SPIN: Duration = Duration::from_micros(20);
@@ -91,8 +88,7 @@ pub struct Entry {
     pub call: u32,
     /// How many bytes of arguments follow.
     pub arguments: u32,
-    /// How many bytes of data follow those.
-    pub data: u32,
+    unused: u32,
     /// Its number in its process.
     pub ticket: u64,
     /// Whether the guest's thread waits for its end.
@@ -197,10 +193,9 @@ impl Producer {
         call: u32,
         waits: bool,
         arguments: &[u8],
-        data: &[u8],
     ) -> io::Result<()> {
-        let size = (ENTRY + arguments.len() + data.len()).next_multiple_of(ENTRY);
-        if size > LONGEST {
+        let size = (ENTRY + arguments.len()).next_multiple_of(ENTRY);
+        if arguments.len() > LONGEST {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let left = RING - (self.head as usize % RING);
@@ -223,7 +218,7 @@ impl Producer {
             size: size as u32,
             call,
             arguments: arguments.len() as u32,
-            data: data.len() as u32,
+            unused: 0,
             ticket,
             waits: waits.into(),
         };
@@ -231,9 +226,7 @@ impl Producer {
         // SAFETY: there is room for all of it here, and the host is done with this place.
         unsafe {
             at.cast::<Entry>().write(entry);
-            let at = at.add(ENTRY);
-            std::ptr::copy_nonoverlapping(arguments.as_ptr(), at, arguments.len());
-            std::ptr::copy_nonoverlapping(data.as_ptr(), at.add(arguments.len()), data.len());
+            std::ptr::copy_nonoverlapping(arguments.as_ptr(), at.add(ENTRY), arguments.len());
         }
         self.head += size as u64;
         let words = self.region.words();
@@ -314,27 +307,15 @@ pub struct Consumer {
     tail: u64,
 }
 
-/// A call as it came.
-pub struct Came<'a> {
-    pub entry: Entry,
-    /// Its arguments, which the guest cannot change any more.
-    pub arguments: &'a [u8],
-    /// Its data, where the guest wrote it.
-    pub data: *const u8,
-}
-
 impl Consumer {
     pub fn new(region: Region) -> Self {
         Self { region, tail: 0 }
     }
 
-    /// Waits for the next call and puts its arguments in `room`. `None` when the guest's thread
+    /// Waits for the next call and puts its arguments, which the guest cannot change there any
+    /// more, after what `room` has. `None` when the guest's thread
     /// is gone and everything it wrote was given, and an error for memory that is no ring.
-    pub fn next<'a>(
-        &mut self,
-        bell: &impl Bell,
-        room: &'a mut Vec<u8>,
-    ) -> io::Result<Option<Came<'a>>> {
+    pub fn next(&mut self, bell: &impl Bell, room: &mut Vec<u8>) -> io::Result<Option<Entry>> {
         loop {
             let Some(waiting) = self.waiting(bell)? else {
                 return Ok(None);
@@ -347,34 +328,29 @@ impl Consumer {
                 continue;
             }
             let size = entry.size as usize;
-            let told = ENTRY + entry.arguments as usize + entry.data as usize;
+            let told = ENTRY + entry.arguments as usize;
             if size % ENTRY != 0
                 || size as u64 > waiting
                 || size > RING - place
-                || size > LONGEST
+                || entry.arguments as usize > LONGEST
                 || told > size
             {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             // SAFETY: inside the ring, as was just checked.
             let arguments = unsafe { self.region.at(place).add(ENTRY) };
-            room.clear();
+            let had = room.len();
             room.reserve(entry.arguments as usize);
             // SAFETY: as above, and the room was just made.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     arguments,
-                    room.as_mut_ptr(),
+                    room.as_mut_ptr().add(had),
                     entry.arguments as usize,
                 );
-                room.set_len(entry.arguments as usize);
+                room.set_len(had + entry.arguments as usize);
             }
-            return Ok(Some(Came {
-                entry,
-                arguments: room,
-                // SAFETY: as above.
-                data: unsafe { arguments.add(entry.arguments as usize) },
-            }));
+            return Ok(Some(entry));
         }
     }
 
@@ -512,21 +488,17 @@ mod tests {
     }
 
     #[test]
-    fn lfr8_calls_come_out_in_order_with_their_data_as_the_ring_goes_round() {
+    fn lfr8_calls_come_out_in_order_as_the_ring_goes_round() {
         let region = region();
         let (ours, theirs) = Doorbell::pair();
         let host = std::thread::spawn(move || {
             let mut consumer = Consumer::new(region);
             let mut room = Vec::new();
             let mut count = 0u64;
-            while let Some(came) = consumer.next(&theirs, &mut room).unwrap() {
-                assert_eq!(came.arguments, count.to_le_bytes());
-                // SAFETY: the data that came with the call.
-                let data =
-                    unsafe { std::slice::from_raw_parts(came.data, came.entry.data as usize) };
-                assert!(data.iter().all(|&byte| byte == count as u8));
-                assert_eq!(data.len(), (count as usize * 977) % INLINE);
-                let entry = came.entry;
+            while let Some(entry) = consumer.next(&theirs, &mut room).unwrap() {
+                assert_eq!(room.len(), (count as usize * 977) % LONGEST);
+                assert!(room.iter().all(|&byte| byte == count as u8));
+                room.clear();
                 if entry.waits != 0 {
                     consumer.answer(&(count * 2).to_le_bytes());
                 }
@@ -539,10 +511,8 @@ mod tests {
         let mut producer = Producer::new(region);
         for count in 0..2000u64 {
             let waits = count % 7 == 0;
-            let data = vec![count as u8; (count as usize * 977) % INLINE];
-            producer
-                .push(&ours, &tickets, 5, waits, &count.to_le_bytes(), &data)
-                .unwrap();
+            let data = vec![count as u8; (count as usize * 977) % LONGEST];
+            producer.push(&ours, &tickets, 5, waits, &data).unwrap();
             if waits {
                 let reply = producer.finish(&ours).unwrap();
                 assert_eq!(reply[..8], (count * 2).to_le_bytes());
@@ -570,15 +540,14 @@ mod tests {
         // The host has not said that it sleeps.
         for _ in 0..100 {
             producer
-                .push(&Never, &tickets, 1, false, &[0; 200], &[])
+                .push(&Never, &tickets, 1, false, &[0; 200])
                 .unwrap();
         }
         let mut consumer = Consumer::new(region);
         let mut room = Vec::new();
         for ticket in 1..=100 {
-            let came = consumer.next(&Never, &mut room).unwrap().unwrap();
-            assert_eq!(came.entry.ticket, ticket);
-            let entry = came.entry;
+            let entry = consumer.next(&Never, &mut room).unwrap().unwrap();
+            assert_eq!(entry.ticket, ticket);
             consumer.finished(&entry, &Never).unwrap();
         }
     }
@@ -600,7 +569,7 @@ mod tests {
         let tickets = Tickets::new();
         let (ours, theirs) = Doorbell::pair();
         let mut producer = Producer::new(region);
-        producer.push(&ours, &tickets, 1, false, &[], &[]).unwrap();
+        producer.push(&ours, &tickets, 1, false, &[]).unwrap();
         // More arguments than the call has bytes.
         // SAFETY: the first call.
         unsafe { (*region.at(0).cast::<Entry>()).arguments = 1 << 20 };
@@ -616,14 +585,14 @@ mod tests {
         let (done, running) = (AtomicU64::new(0), AtomicU64::new(0));
         let mut producer = Producer::new(region);
         assert!(!region.owes(1, &done, &running));
-        producer.push(&ours, &tickets, 1, false, &[], &[]).unwrap();
+        producer.push(&ours, &tickets, 1, false, &[]).unwrap();
         assert!(region.owes(2, &done, &running));
         running.store(1, Ordering::SeqCst);
         assert!(region.owes(2, &done, &running));
         done.store(1, Ordering::SeqCst);
         assert!(!region.owes(2, &done, &running));
         // One made later, that the thread has begun, holds nobody up.
-        producer.push(&ours, &tickets, 1, false, &[], &[]).unwrap();
+        producer.push(&ours, &tickets, 1, false, &[]).unwrap();
         running.store(2, Ordering::SeqCst);
         assert!(!region.owes(1, &done, &running));
     }

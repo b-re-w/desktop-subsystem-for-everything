@@ -1,0 +1,213 @@
+//! The host as a program of the guest reaches it: `/dev/host-cuda`, which gives connections to
+//! the host's service (`asm/hosted_link.h` of the guest's kernel says how).
+
+use crate::{Connection, Host, BLOCK};
+use dsl_cuda_calls::ring::Bell;
+use dsl_cuda_calls::{Ask, Hello, TAKEN};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::net::UnixStream;
+
+const DEVICE: &str = "/dev/host-cuda";
+
+/// `HOSTED_LINK_CONNECT`, `_IO('H', 0xd0)`.
+const CONNECT: libc::Ioctl = 0x48d0;
+/// `HOSTED_LINK_LEND`, `_IOW('H', 0xd1, struct hosted_link_loan)`.
+const LEND: libc::Ioctl = 0x4028_48d1;
+/// `HOSTED_LINK_LEND_READ`.
+const READ_ONLY: u64 = 1;
+
+/// `struct hosted_link_loan`.
+#[repr(C)]
+struct Loan {
+    address: u64,
+    length: u64,
+    key: [u64; 2],
+    flags: u64,
+}
+
+pub struct Device;
+
+struct Socket(UnixStream);
+
+impl Socket {
+    /// Sends all of it. A host that is gone is an error, and no signal, which would end a program
+    /// that never heard of this connection.
+    fn send(&self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            // SAFETY: the bytes are there for the call.
+            let sent = unsafe {
+                libc::send(
+                    self.0.as_raw_fd(),
+                    bytes.as_ptr().cast(),
+                    bytes.len(),
+                    libc::MSG_NOSIGNAL,
+                )
+            };
+            match usize::try_from(sent) {
+                Ok(sent) => bytes = &bytes[sent..],
+                Err(_) => {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Bell for Socket {
+    fn ring(&self) -> io::Result<()> {
+        self.send(&[1])
+    }
+
+    fn wait(&self) -> io::Result<()> {
+        (&self.0).read_exact(&mut [0])
+    }
+}
+
+impl Connection for Socket {
+    fn lend(&self, address: u64, length: u64, key: [u64; 2], read_only: bool) -> io::Result<()> {
+        let loan = Loan {
+            address,
+            length,
+            key,
+            flags: if read_only { READ_ONLY } else { 0 },
+        };
+        // SAFETY: the kernel reads the loan, and refuses memory this process does not have.
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), LEND, &loan) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn asked(&self) -> io::Result<Ask> {
+        let mut bytes = [0; Ask::LEN];
+        (&self.0).read_exact(&mut bytes)?;
+        Ok(Ask::from_bytes(&bytes))
+    }
+
+    fn answer(&self, answer: u64) -> io::Result<()> {
+        self.send(&answer.to_le_bytes())
+    }
+}
+
+impl Host for Device {
+    fn connect(&self, hello: &[u8; Hello::LEN]) -> io::Result<Box<dyn Connection>> {
+        let device = File::options().read(true).write(true).open(DEVICE)?;
+        // SAFETY: a request without an argument.
+        let socket = unsafe { libc::ioctl(device.as_raw_fd(), CONNECT) };
+        if socket < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the new file is nobody else's.
+        let socket = Socket(unsafe { UnixStream::from_raw_fd(socket) });
+        socket.send(hello)?;
+        let mut answer = [0];
+        (&socket.0).read_exact(&mut answer)?;
+        if answer[0] != TAKEN {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+        Ok(Box::new(socket))
+    }
+
+    fn map(&self, near: u64, len: usize) -> io::Result<*mut u8> {
+        // More than asked for, so that a block's beginning is among it; the rest goes back.
+        let whole = len.next_multiple_of(BLOCK) + BLOCK;
+        let fixed = |at: u64, len: usize, flags: libc::c_int| {
+            // SAFETY: new memory; MAP_FIXED_NOREPLACE leaves what is there alone.
+            let made = unsafe {
+                libc::mmap(
+                    at as *mut _,
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags,
+                    -1,
+                    0,
+                )
+            };
+            if made == libc::MAP_FAILED {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(made.cast::<u8>())
+            }
+        };
+        if near != 0 {
+            if let Ok(at) = fixed(near, whole - BLOCK, libc::MAP_FIXED_NOREPLACE) {
+                return Ok(at);
+            }
+        }
+        let at = fixed(0, whole, 0)?;
+        let before = at.align_offset(BLOCK);
+        // SAFETY: parts of what was just mapped that nobody gets.
+        unsafe {
+            if before > 0 {
+                libc::munmap(at.cast(), before);
+            }
+            libc::munmap(at.add(before + whole - BLOCK).cast(), BLOCK - before);
+            Ok(at.add(before))
+        }
+    }
+
+    unsafe fn unmap(&self, at: *mut u8, len: usize) {
+        // SAFETY: the caller's contract.
+        unsafe { libc::munmap(at.cast(), len.next_multiple_of(BLOCK)) };
+    }
+
+    fn keep(&self, at: u64, len: usize) -> bool {
+        // SAFETY: addresses alone, where nothing is.
+        let made = unsafe {
+            libc::mmap(
+                at as *mut _,
+                len,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE
+                    | libc::MAP_ANONYMOUS
+                    | libc::MAP_NORESERVE
+                    | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        made != libc::MAP_FAILED
+    }
+
+    fn release(&self, at: u64, len: usize) {
+        // SAFETY: what `keep` made, which nobody can have used.
+        unsafe { libc::munmap(at as *mut _, len) };
+    }
+
+    fn chance(&self) -> io::Result<[u64; 2]> {
+        let mut words = [0u64; 2];
+        // SAFETY: room for the bytes asked for, which are few enough to come at once.
+        let got = unsafe { libc::getrandom(words.as_mut_ptr().cast(), 16, 0) };
+        if got != 16 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(words)
+    }
+
+    fn copied(&self, gone: extern "C" fn()) {
+        extern "C" fn call_all() {
+            for gone in GONE.iter().filter_map(std::sync::OnceLock::get) {
+                gone();
+            }
+        }
+        static GONE: [std::sync::OnceLock<extern "C" fn()>; 2] = [const { std::sync::OnceLock::new() }; 2];
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        if let Some(room) = GONE.iter().find(|room| room.get().is_none_or(|had| std::ptr::fn_addr_eq(*had, gone))) {
+            let _ = room.set(gone);
+        }
+        ONCE.call_once(|| {
+            // SAFETY: the function only stores a word for each library.
+            unsafe { libc::pthread_atfork(None, None, Some(call_all)) };
+        });
+    }
+
+    fn say(&self, line: &str) {
+        eprintln!("DSL: {line}");
+    }
+}

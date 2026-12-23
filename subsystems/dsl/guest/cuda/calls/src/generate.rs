@@ -29,7 +29,8 @@
 //! `+ptsz` or `+ptds` after a name says that the function exists with that ending as well, which
 //! is for callers whose default stream is their thread's own. The guest's own code is told by one
 //! more argument. An `async` call returns once it is written. `forget` before the arguments says that what the
-//! guest remembers of the device's memory and of its context may be wrong after the call.
+//! guest remembers of the device's memory and of its context may be wrong after the call, and
+//! `forget_all` that what it remembers of functions may be, too.
 //!
 //! An argument is a value of its type, or one of: `out T`, `in T` (a pointer to one), `io T` (one
 //! that is read and written), `out T[n]`, `in T[n]` (as many as argument `n` says, or `n-1`),
@@ -98,7 +99,8 @@ struct Function {
     name: String,
     whose: Whose,
     waits: bool,
-    forget: bool,
+    /// 1 for `forget`, 2 for `forget_all`.
+    forget: u32,
     arguments: Vec<(String, Way)>,
     /// Whether it is the one for a thread's own default stream, for a function that has one.
     own_stream: Option<bool>,
@@ -312,12 +314,13 @@ impl Table {
         let arguments = arguments.strip_suffix(')').ok_or("no end")?;
         let mut head = head.split_whitespace();
         let names = head.next().ok_or("no name")?;
-        let (mut waits, mut forget, mut told) = (true, false, whose == Whose::Guest);
+        let (mut waits, mut forget, mut told) = (true, 0, whose == Whose::Guest);
         for word in head {
             match word {
                 "sync" => told = true,
                 "async" => (told, waits) = (true, false),
-                "forget" => forget = true,
+                "forget" => forget = 1,
+                "forget_all" => forget = 2,
                 _ => return Err(format!("{word} is not known")),
             }
         }
@@ -454,8 +457,8 @@ impl Table {
     }
 
     /// The guest's side: the exported functions, `wire` with a function for each number, and
-    /// `EXPORTS`, their names and addresses. The code around it has `crate::line`'s `call` and
-    /// `unsupported`, `crate::Export`, `Bytes`, `told` and `own`.
+    /// `EXPORTS`, their names and addresses. The code around it has `crate::LINES` (the lines to the host),
+    /// `crate::Export`, `Bytes`, `told` and `own`.
     pub fn guest(&self) -> String {
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
@@ -481,7 +484,7 @@ impl Table {
             let _ = writeln!(
                 out,
                 "#[no_mangle]\npub extern \"C\" fn {name}() -> i32 {{ \
-                 crate::line::unsupported(\"{name}\") }}"
+                 crate::LINES.unsupported(\"{name}\") }}"
             );
         }
         out.push_str("pub static EXPORTS: &[(&str, crate::Export)] = &[\n");
@@ -605,7 +608,7 @@ impl Function {
         }
         let _ = writeln!(
             out,
-            "crate::line::call({number}, {}, {}, &mut |to: &mut Writer| {{",
+            "crate::LINES.call({number}, {}, {}, &mut |to: &mut Writer| {{",
             self.waits, self.forget
         );
         for (at, (name, way)) in self.arguments.iter().enumerate() {
