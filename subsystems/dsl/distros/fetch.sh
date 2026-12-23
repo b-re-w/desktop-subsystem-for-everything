@@ -4,11 +4,11 @@
 #
 #   fetch.sh <id> [processor]     processor is x86_64 (the default) or arm64
 #
-# Prints the folder of the user space when it is done. An image whose sum differs is deleted
-# and nothing is unpacked. A rootfs tarball is unpacked as it is; from an ISO the live system's
-# squashfs (casper/filesystem.squashfs) is unpacked, which is the user space the installer
-# copies. Unpacking keeps owners, modes, links and extended attributes, so it runs as root
-# (or under fakeroot when only the listing of files matters).
+# Then makes the disk DSL mounts from that user space (root.ext4) and prints its path. An
+# image whose sum differs is deleted and nothing is unpacked. A rootfs tarball is unpacked as
+# it is; from an ISO the live system's squashfs (casper/filesystem.squashfs) is unpacked, which
+# is the user space the installer copies. Unpacking keeps owners, modes, links and extended
+# attributes, so it runs as root.
 set -euo pipefail
 
 id="${1:?usage: fetch.sh <id> [x86_64|arm64]}"
@@ -58,4 +58,13 @@ if [[ ! -e "$work/.unpacked" ]]; then
     # The marker sits beside the user space, not in it, so the tree stays the publisher's.
     touch "$work/.unpacked"
 fi
-echo "$root"
+
+# The distribution's disk, which DSL's kernel mounts: an ext4 made from the user space as it
+# is. The file is sparse: it takes room only for what is written, and what the guest discards
+# gives the room back. Its size is only the most it may grow to.
+disk="$work/root.ext4"
+if [[ ! -e "$disk" ]]; then
+    mke2fs -q -t ext4 -L "$id" -E root_owner=0:0 -d "$root" "$disk.part" "${DSL_DISK_SIZE:-256G}"
+    mv "$disk.part" "$disk"
+fi
+echo "$disk"
