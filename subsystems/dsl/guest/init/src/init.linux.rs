@@ -20,7 +20,6 @@ const SYSTEMD_POWER_OFF: libc::c_int = 34 + 4;
 #[derive(Default)]
 struct CommandLine {
     distributions: Vec<String>,
-    drives: Vec<char>,
     /// Whether to say what runs in a distribution once it is up (`dsl.report`), for tests.
     report: bool,
 }
@@ -35,12 +34,6 @@ impl CommandLine {
                     .split(',')
                     .filter(|id| !id.is_empty() && !id.contains('/') && *id != "." && *id != "..")
                     .map(str::to_owned)
-                    .collect();
-            } else if let Some(letters) = word.strip_prefix("dsl.drives=") {
-                line.drives = letters
-                    .split(',')
-                    .filter_map(|letter| letter.chars().next())
-                    .filter(char::is_ascii_lowercase)
                     .collect();
             } else if word == "dsl.report" {
                 line.report = true;
@@ -106,7 +99,6 @@ fn run() -> io::Result<()> {
         let started = Distribution {
             id,
             others: &line.distributions,
-            drives: &line.drives,
             shown: line.report,
         }
         .start(&signals);

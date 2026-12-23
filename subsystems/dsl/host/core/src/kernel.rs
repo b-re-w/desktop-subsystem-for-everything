@@ -5,8 +5,7 @@
 //! in the guest (`dsl-init`) mounts each distribution's disk and starts it in namespaces of its
 //! own, with systemd as the first process there. A distribution has two disks: its publisher's
 //! user space, which nobody writes and whose pages are the host's own cache of the file, and one
-//! of the user's, which holds all that changed. The host's drives are folders of the host, which
-//! a distribution sees under `/mnt/<letter>` without a virtual file system between.
+//! of the user's, which holds all that changed.
 
 use std::path::{Path, PathBuf};
 
@@ -35,14 +34,8 @@ pub const DATA_DISK: &str = "-data";
 /// The word that has the guest say what runs in each distribution once it is up.
 pub const REPORT_WORD: &str = "dsl.report";
 
-/// The prefix of the name the kernel mounts a drive of the host by.
-pub const DRIVE_FOLDER: &str = "drive-";
-
 /// The kernel command line's word that names the installed distributions, in order.
 pub const DISTRIBUTIONS_WORD: &str = "dsl.distros=";
-
-/// The kernel command line's word that names the drives of the host, by letter.
-pub const DRIVES_WORD: &str = "dsl.drives=";
 
 /// A distribution on the host: its id and the folders its disks are in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,8 +96,6 @@ pub struct Start<'a> {
     pub report: bool,
     /// The installed distributions, in the order they were installed.
     pub distributions: &'a [Distribution],
-    /// The host's drives a distribution sees: the letter and the drive's root.
-    pub drives: &'a [(char, PathBuf)],
     /// The programs of the host the guest reaches, by name and pipe, from DSL's parts
     /// ([`crate::parts`]).
     pub links: &'a [(String, String)],
@@ -139,16 +130,6 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
             ]);
         }
     }
-    for (letter, root) in start.drives {
-        arguments.extend([
-            "--folder".to_owned(),
-            format!(
-                "{DRIVE_FOLDER}{}={}",
-                letter.to_ascii_lowercase(),
-                root.display()
-            ),
-        ]);
-    }
     for (name, pipe) in start.links {
         arguments.extend(["--link".to_owned(), format!("{name}={pipe}")]);
     }
@@ -172,14 +153,6 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
         line.push(format!(
             "hosted_disk_writable={id}{DATA_DISK}={DATA_FOLDER}{id}/{DATA_FILE}"
         ));
-    }
-    let letters: Vec<String> = start
-        .drives
-        .iter()
-        .map(|(letter, _)| letter.to_ascii_lowercase().to_string())
-        .collect();
-    if !letters.is_empty() {
-        line.push(format!("{DRIVES_WORD}{}", letters.join(",")));
     }
     line.extend_from_slice(&start.given.words);
     line.push(if start.report { REPORT_WORD } else { "quiet" }.to_owned());
@@ -230,7 +203,6 @@ mod tests {
             memory_mb: 65536,
             report: false,
             distributions: &distributions,
-            drives: &[('C', "C:/".into())],
             links: &links,
             given: &given,
         };
@@ -248,7 +220,6 @@ mod tests {
                 "data-ubuntu-26.04=D:/dsl/ubuntu-26.04/data",
                 "system-zorin-18-core=D:/dsl/zorin-18-core/system",
                 "data-zorin-18-core=D:/dsl/zorin-18-core/data",
-                "drive-c=C:/",
                 "share-1=D:/work"
             ]
         );
@@ -262,7 +233,7 @@ mod tests {
              hosted_disk_writable=ubuntu-26.04-data=data-ubuntu-26.04/data.img \
              hosted_disk=zorin-18-core=system-zorin-18-core/system.erofs \
              hosted_disk_writable=zorin-18-core-data=data-zorin-18-core/data.img \
-             dsl.drives=c dsl.share=ubuntu-26.04:share-1:work quiet"
+             dsl.share=ubuntu-26.04:share-1:work quiet"
         );
         // The guest has all of the host's memory to use, and always runs in the container.
         assert_eq!(
@@ -281,7 +252,6 @@ mod tests {
             memory_mb: 65536,
             report: false,
             distributions: &[],
-            drives: &[],
             links: &[],
             given: &Given::default(),
         };

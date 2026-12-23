@@ -38,8 +38,6 @@ pub struct Distribution<'a> {
     pub id: &'a str,
     /// Every distribution that is asked for, this one too.
     pub others: &'a [String],
-    /// The host's drives it sees, by letter.
-    pub drives: &'a [char],
     /// Whether its systemd says on the console what it starts.
     pub shown: bool,
 }
@@ -140,10 +138,6 @@ impl Distribution<'_> {
             mount(PARTS, &parts, "", libc::MS_BIND | libc::MS_REC, "")?;
             let fixed = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
             mount("none", &parts, "", fixed, "")?;
-        }
-        for letter in self.drives {
-            let seen = root.join(format!("mnt/{letter}"));
-            mount(&format!("drive-{letter}"), &seen, "hosted", memory, "")?;
         }
         for entry in &entries {
             match entry {

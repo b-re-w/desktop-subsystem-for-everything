@@ -121,7 +121,6 @@ fn run() -> Result<ExitCode, String> {
         memory_mb,
         report,
         distributions: &distributions,
-        drives: &[],
         links: &links,
         given: &given,
     })
