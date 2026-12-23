@@ -113,6 +113,12 @@ pub trait Host: Send + Sync + 'static {
         Ok(())
     }
 
+    /// The lowest address the host lets a program map. The guest's kernel gives a process none
+    /// below it.
+    fn lowest(&self) -> u64 {
+        0
+    }
+
     /// As [`Spaces::passes`].
     fn passes(&self) -> bool {
         false
@@ -1447,7 +1453,8 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn addresses(&self) -> (u64, u64) {
-        registers::ADDRESSES
+        let (from, to) = registers::ADDRESSES;
+        (from.max(self.host.lowest()), to)
     }
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
