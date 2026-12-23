@@ -37,7 +37,7 @@ pub struct Pool {
 impl Pool {
     /// A pool of up to `len` bytes, a whole number of pages. No page of it is committed yet.
     pub fn create(len: u64) -> Result<Self> {
-        Self::make(len, 0)
+        Self::make(len, 0, crate::VIEW)
     }
 
     /// A pool as [`Pool::create`] makes it, with `room` bytes of addresses right after its
@@ -51,25 +51,32 @@ impl Pool {
                 "a pool with room for files is whole pieces, and so is the room",
             ));
         }
-        Self::make(len, room)
+        Self::make(len, room, crate::VIEW)
     }
 
-    /// As [`Pool::with_room`], in a file of its own in `folder`: a file system in memory that is
+    /// A pool as [`Pool::with_room`] makes it, whose first page is at a multiple of `block`
+    /// bytes in this process: the largest block of pages a kernel hands out at once. A kernel
+    /// takes a page's place in its block from the page's address alone, so in memory that began
+    /// anywhere else it would take one page's bytes for another's. `block` is a power of two. It
+    /// costs addresses while the pool is made, and no memory.
+    pub fn for_kernel(len: u64, room: u64, block: u64) -> Result<Self> {
+        let block = Self::kernels(len, room, block)?;
+        Self::make(len, room, block)
+    }
+
+    /// As [`Pool::for_kernel`], in a file of its own in `folder`: a file system in memory that is
     /// this program's alone and that gives a file its memory page by page (tmpfs mounted with
     /// `huge=never`). [`Pool::pages_alone`] says so then.
     #[cfg(target_os = "linux")]
-    pub fn in_folder(len: u64, room: u64, folder: &std::path::Path) -> Result<Self> {
-        if len == 0 || len % crate::VIEW != 0 || room % crate::VIEW != 0 {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "a pool in a folder is whole pieces, and so is its room",
-            ));
-        }
-        Ok(Self::over(
-            host::Section::create_in(len, room, folder)?,
-            len,
-            room,
-        ))
+    pub fn for_kernel_in(
+        len: u64,
+        room: u64,
+        block: u64,
+        folder: &std::path::Path,
+    ) -> Result<Self> {
+        let block = Self::kernels(len, room, block)?;
+        let host = host::Section::create_in(len, room, block, folder)?;
+        Ok(Self::over(host, len, room))
     }
 
     /// Whether the host has each page of the pool in a page of its own, whatever its settings
@@ -84,14 +91,30 @@ impl Pool {
         alone
     }
 
-    fn make(len: u64, room: u64) -> Result<Self> {
+    /// What a kernel's memory of `len` bytes with `room` more begins at a multiple of.
+    fn kernels(len: u64, room: u64, block: u64) -> Result<u64> {
+        if len == 0 || len % crate::VIEW != 0 || room % crate::VIEW != 0 || !block.is_power_of_two()
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a kernel's memory and its room are whole pieces, and its block a power of two",
+            ));
+        }
+        Ok(block.max(crate::VIEW))
+    }
+
+    fn make(len: u64, room: u64, block: u64) -> Result<Self> {
         if len == 0 || len % PAGE != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "a pool is a whole number of pages",
             ));
         }
-        Ok(Self::over(host::Section::create(len, room)?, len, room))
+        Ok(Self::over(
+            host::Section::create(len, room, block)?,
+            len,
+            room,
+        ))
     }
 
     fn over(host: host::Section, len: u64, room: u64) -> Self {

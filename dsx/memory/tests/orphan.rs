@@ -8,6 +8,9 @@ use std::io::{ErrorKind, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 
+/// What a kernel's memory begins at a multiple of.
+const BLOCK: u64 = 32 << 20;
+
 /// A folder of the test's own in the host's file system in memory, gone with it.
 struct Folder(PathBuf);
 
@@ -70,7 +73,7 @@ fn after_a_discard(pool: &Pool) {
 #[test]
 fn lfr8_a_page_held_by_the_host_is_not_the_next_ones_after_a_discard() {
     let folder = Folder::new("orphan");
-    let pool = Pool::in_folder(4 * VIEW, 0, &folder.0).unwrap();
+    let pool = Pool::for_kernel_in(4 * VIEW, 0, BLOCK, &folder.0).unwrap();
     // Every host but one set for testing its kernel.
     if !pool.pages_alone() {
         eprintln!("the host puts all shared memory in large pages");
@@ -82,10 +85,11 @@ fn lfr8_a_page_held_by_the_host_is_not_the_next_ones_after_a_discard() {
 #[test]
 fn lfr8_a_pool_in_a_folder_is_a_new_file_and_whole_pieces() {
     let folder = Folder::new("folder");
-    assert!(Pool::in_folder(VIEW + PAGE, 0, &folder.0).is_err());
-    let pool = Pool::in_folder(VIEW, 2 * VIEW, &folder.0).unwrap();
+    assert!(Pool::for_kernel_in(VIEW + PAGE, 0, BLOCK, &folder.0).is_err());
+    let pool = Pool::for_kernel_in(VIEW, 2 * VIEW, BLOCK, &folder.0).unwrap();
+    assert_eq!(pool.address(0) as u64 % BLOCK, 0);
     assert_eq!((pool.len(), pool.room()), (VIEW, 2 * VIEW));
-    let Err(why) = Pool::in_folder(VIEW, 0, &folder.0) else {
+    let Err(why) = Pool::for_kernel_in(VIEW, 0, BLOCK, &folder.0) else {
         panic!("another program's file was taken for the pool");
     };
     assert_eq!(why.kind(), ErrorKind::AlreadyExists);

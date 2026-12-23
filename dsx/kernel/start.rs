@@ -67,7 +67,7 @@ pub struct Options {
     /// kernel uses them. With any, `memory` is such a multiple too.
     pub file_room: usize,
     /// On Linux, a folder for the kernel's physical memory: a file system in memory that is this
-    /// program's alone and that has every page by itself ([`dsx_memory::Pool::in_folder`]). The
+    /// program's alone and that has every page by itself ([`dsx_memory::Pool::for_kernel_in`]). The
     /// guest has the host's devices whose driver takes programs' memory by its address
     /// ([`crate::nvidia`]) only with one. `None` for memory that is in no file system.
     pub memory_in: Option<PathBuf>,
@@ -2881,6 +2881,8 @@ fn run_from(
     if Some(image.machine()) != crate::image::Machine::HOST {
         return Err(ImageError::Processor(image.machine()).into());
     }
+    // Without it the memory might begin where the kernel destroys what is on its disks.
+    let block = image.block().ok_or(ImageError::NoBlock)?;
     let span = image.span();
     let view = dsx_memory::VIEW;
     // Where each piece of the image comes from: a piece of its file, or a copy.
@@ -2903,11 +2905,12 @@ fn run_from(
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
+    // It begins where the kernel can use it: at a multiple of the kernel's largest block.
     let (len, room) = (options.memory as u64, options.file_room as u64);
     let memory = match &options.memory_in {
         #[cfg(target_os = "linux")]
-        Some(folder) => Pool::in_folder(len, room, folder),
-        _ => Pool::with_room(len, room),
+        Some(folder) => Pool::for_kernel_in(len, room, block, folder),
+        _ => Pool::for_kernel(len, room, block),
     };
     let memory = Arc::new(memory.map_err(StartError::Memory)?);
     // The image's code and read-only data are pieces of its file; the rest is committed now,

@@ -47,7 +47,7 @@ fn lfr8_the_kernels_memory_is_page_by_page_where_a_device_uses_it() {
     }
     // More than any host has: the folder has no limit of its own.
     let len = 1 << 40;
-    let pool = Pool::in_folder(len, 0, folder).unwrap();
+    let pool = Pool::for_kernel_in(len, 0, VIEW, folder).unwrap();
     pool.write(len - PAGE, &[7; PAGE as usize]).unwrap();
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
     let mount = (mounts.lines())
@@ -56,5 +56,4 @@ fn lfr8_the_kernels_memory_is_page_by_page_where_a_device_uses_it() {
     assert!(mount.contains(" tmpfs "), "{mount}");
     assert!(!mount.contains("noexec"), "code of the guest's runs in it");
     assert!(!mount.contains("huge="), "it has large pages: {mount}");
-    assert_eq!(len % VIEW, 0);
 }

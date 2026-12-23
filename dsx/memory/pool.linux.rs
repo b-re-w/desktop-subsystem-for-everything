@@ -88,6 +88,30 @@ unsafe fn nothing_at(at: *mut u8, len: usize) -> Result<*mut u8> {
     Ok(view.cast())
 }
 
+/// `len` bytes that reach nothing ([`nothing_at`]), at a multiple of `block`, which is a power of
+/// two and whole pages.
+fn nothing_aligned(len: usize, block: usize) -> Result<*mut u8> {
+    // The host aligns to its own page only, so a block more is taken, and what is before and
+    // after the aligned part is let go of.
+    let whole = len
+        .checked_add(block)
+        .ok_or_else(|| Error::from(ErrorKind::OutOfMemory))?;
+    // SAFETY: a new range anywhere the host chooses.
+    let taken = unsafe { nothing_at(std::ptr::null_mut(), whole) }?;
+    let before = (taken as usize).next_multiple_of(block) - taken as usize;
+    // SAFETY: inside the range taken above, which is a block longer than what is kept.
+    let at = unsafe { taken.add(before) };
+    // SAFETY: both ends are of the range taken above, and nothing uses them. `before` is less
+    // than a block, so the second is never empty.
+    unsafe {
+        if before != 0 {
+            libc::munmap(taken.cast(), before);
+        }
+        libc::munmap(at.add(len).cast(), block - before);
+    }
+    Ok(at)
+}
+
 // SAFETY: the view is raw memory reached through pointers the callers answer for, and the
 // descriptor is of a file any thread may use.
 unsafe impl Send for Section {}
@@ -95,7 +119,7 @@ unsafe impl Send for Section {}
 unsafe impl Sync for Section {}
 
 impl Section {
-    pub(crate) fn create(len: u64, room: u64) -> Result<Self> {
+    pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
         // No name in any file system, and closed in a program this process starts: a guest
         // process is given a descriptor of its own.
         let name = c"pool".as_ptr();
@@ -111,12 +135,17 @@ impl Section {
             return Err(Error::last_os_error());
         }
         // SAFETY: the descriptor was made above and is this function's own.
-        unsafe { Self::sized(file, len, room) }
+        unsafe { Self::sized(file, len, room, block) }
     }
 
     /// As [`Section::create`], in a new file in `folder`. The file keeps its name: the host treats
     /// memory without one by settings of its own, which may put it in large pages.
-    pub(crate) fn create_in(len: u64, room: u64, folder: &std::path::Path) -> Result<Self> {
+    pub(crate) fn create_in(
+        len: u64,
+        room: u64,
+        block: u64,
+        folder: &std::path::Path,
+    ) -> Result<Self> {
         use std::os::fd::IntoRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
@@ -126,7 +155,7 @@ impl Section {
             .mode(0o600)
             .open(folder.join("pool"))?;
         // SAFETY: the descriptor is this function's own.
-        let mut section = unsafe { Self::sized(file.into_raw_fd(), len, room)? };
+        let mut section = unsafe { Self::sized(file.into_raw_fd(), len, room, block)? };
         // SAFETY: the call only answers.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         section.pages_alone = page as u64 == PAGE && !large_pages_forced();
@@ -140,7 +169,7 @@ impl Section {
     /// # Safety
     ///
     /// `file` is this process's own descriptor of a new file. The result owns it.
-    unsafe fn sized(file: libc::c_int, len: u64, room: u64) -> Result<Self> {
+    unsafe fn sized(file: libc::c_int, len: u64, room: u64, block: u64) -> Result<Self> {
         // SAFETY: the caller's contract.
         if unsafe { libc::ftruncate(file, len as libc::off_t) } != 0 {
             let error = Error::last_os_error();
@@ -149,7 +178,7 @@ impl Section {
             return Err(error);
         }
         // SAFETY: the descriptor is owned by the result.
-        unsafe { Self::map(file, len, room, true) }
+        unsafe { Self::map(file, len, room, Some(block)) }
     }
 
     /// # Safety
@@ -158,20 +187,22 @@ impl Section {
     /// The result owns it.
     pub(crate) unsafe fn open(handle: usize, len: u64) -> Result<Self> {
         // SAFETY: the caller's contract.
-        unsafe { Self::map(handle as libc::c_int, len, 0, false) }
+        unsafe { Self::map(handle as libc::c_int, len, 0, None) }
     }
 
+    /// The maker's view begins at a multiple of `block`, and may hold code. A process that opens
+    /// the pool gives none: its view may begin anywhere.
+    ///
     /// # Safety
     ///
     /// As [`Section::open`].
-    unsafe fn map(file: libc::c_int, len: u64, room: u64, code: bool) -> Result<Self> {
+    unsafe fn map(file: libc::c_int, len: u64, room: u64, block: Option<u64>) -> Result<Self> {
         let (len, room) = (len as usize, room as usize);
-        // With room for files, the view and the room are taken as one range first, so the room
-        // follows the view; the view then takes the range's first bytes.
-        let (at, fixed) = match room {
-            0 => (std::ptr::null_mut(), 0),
-            // SAFETY: a new range anywhere the host chooses.
-            _ => match unsafe { nothing_at(std::ptr::null_mut(), len + room) } {
+        // The maker's view and its room are taken as one range first, so that the view begins at
+        // a whole block and the room follows it; the view then takes the range's first bytes.
+        let (at, fixed) = match block {
+            None => (std::ptr::null_mut(), 0),
+            Some(block) => match nothing_aligned(len + room, block as usize) {
                 Ok(at) => (at, libc::MAP_FIXED),
                 Err(error) => {
                     // SAFETY: the descriptor is this function's to close on failure.
@@ -195,7 +226,7 @@ impl Section {
             let error = Error::last_os_error();
             // SAFETY: the range and the descriptor are this function's to let go of on failure.
             unsafe {
-                if room != 0 {
+                if !at.is_null() {
                     libc::munmap(at.cast(), len + room);
                 }
                 libc::close(file);
@@ -224,7 +255,7 @@ impl Section {
             len,
             room,
             shown,
-            code,
+            code: block.is_some(),
             pages_alone: false,
         })
     }
