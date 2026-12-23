@@ -3,7 +3,8 @@
 //! It needs what a runner builds, so it is ignored unless asked for:
 //!
 //! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsx-process-kernel`,
-//!   `dsx-process-host`, `dsl-kernel` and `dsl-first-files.cpio`;
+//!   `dsx-process-host`, `dsl-kernel` and `dsl-first-files.cpio`, and on Linux
+//!   `dsx-process-guard` with the privileges an installation gives it;
 //! - `DSL_TEST_SYSTEM`: the distribution's user space (`system.erofs`);
 //! - `DSL_TEST_DISTRIBUTION`: its id;
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
@@ -12,7 +13,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dsl_host_core::{layout, starting};
 
@@ -152,6 +153,18 @@ impl Shell {
         );
         done
     }
+
+    /// Returns once a `sleep` of the distribution's sleeps in the guest's kernel.
+    fn wait_for_sleep(&self) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !self
+            .run(&["ps", "-C", "sleep", "-o", "stat="])
+            .stdout
+            .starts_with(b"S")
+        {
+            assert!(Instant::now() < end, "sleep does not sleep");
+        }
+    }
 }
 
 impl Drop for Shell {
@@ -228,8 +241,19 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     window
         .type_in("until [ \"$(stty size)\" = '41 117' ]; do sleep 0.1; done; echo now-$((40+1))\r");
     window.until("now-41", soon);
-    window.type_in("echo runs-$((1+1)); sleep 1000\r");
+    // The program says that it runs, so it has the terminal, before a signal is sent to it: first
+    // from another shell, then by Ctrl+C.
+    let sleeps = "sh -c 'echo runs-$((1+1)); exec sleep 1000'\r";
+    window.type_in(sleeps);
     window.until("runs-2", soon);
+    shell.wait_for_sleep();
+    let killed = shell.run(&["pkill", "-INT", "-x", "sleep"]);
+    assert_eq!(killed.status.code(), Some(0));
+    window.type_in("echo killed-$?\r");
+    window.until("killed-130", soon);
+    window.type_in(sleeps);
+    window.until("runs-2", soon);
+    shell.wait_for_sleep();
     window.type_in("\x03");
     window.type_in("echo code-$?\r");
     window.until("code-130", soon);
