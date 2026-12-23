@@ -14,6 +14,7 @@ pub mod gfx;
 pub mod keymap;
 pub mod picture;
 pub mod text;
+pub mod units;
 
 #[cfg(target_os = "linux")]
 #[path = "server.linux.rs"]

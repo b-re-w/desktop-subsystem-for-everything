@@ -45,6 +45,8 @@ pub trait Part: Send {
 pub fn parts() -> Vec<Box<dyn Part>> {
     #[allow(unused_mut)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
+    #[cfg(target_os = "linux")]
+    parts.push(Box::new(crate::windows::Windows::new()));
     // Each part adds itself here: parts.push(Box::new(<its type>::new()));
     parts
 }

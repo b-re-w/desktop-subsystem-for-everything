@@ -736,31 +736,36 @@ impl State {
             .over
             .and_then(|id| self.windows.get(&id))
             .map_or(1.0, |window| window.scale);
-        let image = with_states(surface, |states| {
-            let hot = states
-                .data_map
-                .get::<Mutex<CursorImageAttributes>>()
-                .and_then(|about| Some(about.lock().ok()?.hotspot))
-                .unwrap_or_default();
-            let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
-            let state = state.lock().ok()?;
-            let size = state.view()?.dst;
-            let image = picture(state.buffer()?)?;
-            let sized = |units: i32| (f64::from(units) * scale).round().max(1.0) as u32;
-            let image = image.sized(sized(size.w), sized(size.h));
-            Some(CursorImage {
-                width: image.width,
-                height: image.height,
-                hot_x: (f64::from(hot.x) * scale).round() as i32,
-                hot_y: (f64::from(hot.y) * scale).round() as i32,
-                rgba: image.rgba.into(),
-            })
-        });
-        match image {
+        match drawn(surface, scale) {
             Some(image) => self.tell_cursor(CursorShape::Image, Some(image)),
             None => self.tell_cursor(CursorShape::Hidden, None),
         }
     }
+}
+
+/// What an app drew on a small surface that goes with the pointer (a cursor, the look of what it
+/// drags), in the host's pixels.
+pub fn drawn(surface: &WlSurface, scale: f64) -> Option<CursorImage> {
+    with_states(surface, |states| {
+        let hot = states
+            .data_map
+            .get::<Mutex<CursorImageAttributes>>()
+            .and_then(|about| Some(about.lock().ok()?.hotspot))
+            .unwrap_or_default();
+        let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
+        let state = state.lock().ok()?;
+        let size = state.view()?.dst;
+        let image = picture(state.buffer()?)?;
+        let sized = |units: i32| (f64::from(units) * scale).round().max(1.0) as u32;
+        let image = image.sized(sized(size.w), sized(size.h));
+        Some(CursorImage {
+            width: image.width,
+            height: image.height,
+            hot_x: (f64::from(hot.x) * scale).round() as i32,
+            hot_y: (f64::from(hot.y) * scale).round() as i32,
+            rgba: image.rgba.into(),
+        })
+    })
 }
 
 impl SeatHandler for State {

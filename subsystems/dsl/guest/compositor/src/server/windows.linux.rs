@@ -178,7 +178,7 @@ impl State {
         self.id_of(&Role::X11(window.clone()))
     }
 
-    fn main_scale(&self) -> f64 {
+    pub fn main_scale(&self) -> f64 {
         self.main_monitor()
             .map_or(1.0, |screenful| scale_of(screenful.about.scale_120))
     }

@@ -107,6 +107,8 @@ pub struct Clips {
     fetching: HashMap<u32, Fetching>,
     /// A drag of the host's is over the apps.
     host_drag: Option<u32>,
+    /// What an app shows of what it drags.
+    icon: Option<WlSurface>,
     /// What the app under it would do.
     accepts: DragAction,
 }
@@ -290,6 +292,12 @@ impl State {
             offer_id: offered.id,
             mime_types: for_host(&offered.names),
             files,
+            icon: self
+                .clips
+                .icon
+                .as_ref()
+                .filter(|_| kind == ClipKind::Drag)
+                .and_then(|icon| super::input::drawn(icon, self.main_scale())),
         };
         self.tell(Body::ClipOffer(offer));
     }
@@ -344,6 +352,13 @@ impl State {
             }));
         };
         let kind = ClipKind::try_from(read.kind).unwrap_or_default();
+        if read.length == 0 {
+            // Nobody reads the rest.
+            if let Some(token) = (self.clips.reading.remove(&request)).and_then(|one| one.waiting) {
+                self.handle.remove(token);
+            }
+            return;
+        }
         let length = read.length.min(CLIP_PIECE) as usize;
         if read.offset > 0 && self.clips.reading.contains_key(&request) {
             self.read_more(request, length);
@@ -608,7 +623,16 @@ impl State {
                 }
                 Err(_) => {
                     // The app stopped reading.
-                    self.clips.writing.remove(&request);
+                    if let Some(writing) = self.clips.writing.remove(&request) {
+                        self.tell(Body::ClipRead(ClipRead {
+                            request_id: request,
+                            kind: writing.kind as i32,
+                            offer_id: writing.offer,
+                            what: Some(What::MimeType(writing.mime)),
+                            offset: writing.offset,
+                            length: 0,
+                        }));
+                    }
                     return;
                 }
             }
@@ -825,7 +849,7 @@ impl State {
                 self.let_go();
                 self.clips.offered.remove(&ClipKind::Drag);
             }
-            Step::Accepts(_) | Step::Leaves(_) => {}
+            Step::Accepts(_) => {}
         }
     }
 
@@ -857,22 +881,6 @@ impl State {
         self.let_go();
         self.clips.host_drag = None;
         self.clips.host.remove(&ClipKind::Drag);
-    }
-
-    /// The host's user took a drag of an app out of the apps' windows.
-    pub fn drag_leaves(&mut self, window: i32) {
-        if let Some(offered) = self.clips.offered.get(&ClipKind::Drag) {
-            let step = DragStep {
-                offer_id: offered.id,
-                step: Some(Step::Leaves(window)),
-            };
-            self.tell(Body::DragStep(step));
-        }
-    }
-
-    /// Whether an app's drag goes on, which the pointer events drive.
-    pub fn app_drags(&self) -> bool {
-        self.clips.offered.contains_key(&ClipKind::Drag)
     }
 
     fn tell_accepts(&mut self, action: DragAction) {
@@ -1004,17 +1012,22 @@ impl SelectionHandler for State {
 }
 
 impl ClientDndGrabHandler for State {
-    fn started(&mut self, source: Option<WlDataSource>, _icon: Option<WlSurface>, _: Seat<State>) {
+    fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _: Seat<State>) {
         // Without a source the drag is the app's own affair and stays in its windows.
         let Some(source) = source else { return };
         let names = with_source_metadata(&source, |about| about.mime_types.clone());
         if let Ok(names) = names {
             self.clips.host.remove(&ClipKind::Drag);
-            self.offered(ClipKind::Drag, Source::Drag(source), names);
+            // The app draws the icon with what it sends next.
+            self.handle.insert_idle(move |state| {
+                state.clips.icon = icon;
+                state.offered(ClipKind::Drag, Source::Drag(source), names);
+            });
         }
     }
 
     fn dropped(&mut self, _: Option<WlSurface>, _validated: bool, _: Seat<State>) {
+        self.clips.icon = None;
         self.withdrawn(ClipKind::Drag);
     }
 }

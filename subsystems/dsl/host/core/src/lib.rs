@@ -7,6 +7,7 @@
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
+//! - [`windows`]: the distributions' app windows as windows of the host.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod blank_disk;
@@ -19,4 +20,5 @@ pub mod parts;
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]
 pub mod places;
 pub mod units;
+pub mod windows;
 pub mod wsl;

@@ -18,6 +18,23 @@ path = "src/bin/dsl.rs"
 [dependencies]
 # How much memory the computer has.
 dsx-memory = { path = "../../../../dsx/memory" }
+# What a sandbox's apps are called, the messages of the guests' compositors, and the connection
+# they come by.
+dsx-base = { path = "../../../../dsx/base" }
+dsx-process = { path = "../../../../dsx/process" }
+dsx-protocol = { path = "../../../../dsx/protocol" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+dsl-windows-protocol = { path = "../../protocol/windows" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The guests' windows on the host's desktop: its Wayland client, pure Rust, and the protocols it
+# speaks; the title bar, the keyboard's layout and the input method are the core's.
+dsx-window = { path = "../../../../dsx/window" }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+# Whether the desktop is dark, which its portal says.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Files that take room only for what is written to them.

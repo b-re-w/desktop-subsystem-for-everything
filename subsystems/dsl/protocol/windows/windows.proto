@@ -343,6 +343,8 @@ message ClipOffer {
   repeated string mime_types = 3;
   // The files a text/uri-list offer holds, read one by one by their index.
   repeated ClipFile files = 4;
+  // What the app shows beside the pointer while it drags.
+  CursorImage icon = 5;
 }
 
 message ClipFile {
@@ -355,7 +357,8 @@ message ClipFile {
 }
 
 // The receiver of an offer reads one format of it, or one of its files, a piece at a time: it
-// asks for the next piece once it has used the one before, so a large clip never piles up.
+// asks for the next piece once it has used the one before, so a large clip never piles up. A
+// `length` of 0 says that it reads no more.
 message ClipRead {
   uint32 request_id = 1;
   ClipKind kind = 2;
@@ -385,7 +388,10 @@ enum DragAction {
   DRAG_ACTION_ASK = 4;
 }
 
-// A drag over a window, after its ClipOffer of the kind CLIP_KIND_DRAG.
+// A drag over a window, after its ClipOffer of the kind CLIP_KIND_DRAG. The host's own drag takes
+// over from the pointer as soon as an app offers one, and comes back here as steps over the
+// windows, those of the app that began it included. Such an app's guest is told its own number of
+// the offer, and carries out a drop in its windows itself.
 message DragStep {
   uint32 offer_id = 1;
   oneof step {
@@ -397,11 +403,8 @@ message DragStep {
     bool dropped = 4;
     // What a drop would do here (guest to host).
     DragAction accepts = 5;
-    // The app dragged out of this window, and the host's own drag takes over
-    // (guest to host).
-    int32 leaves = 6;
     // The drag is over, and this happened (either way, from the side that received it).
-    DragAction finished = 7;
+    DragAction finished = 6;
   }
 }
 
