@@ -59,7 +59,8 @@ pub trait Part: Send {
 
 /// Every part, in the order they start.
 pub fn parts() -> Vec<Box<dyn Part>> {
-    #[allow(unused_mut)]
+    // A host may have none of them, or one.
+    #[allow(unused_mut, clippy::vec_init_then_push)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
     // Each part adds itself here: parts.push(Box::new(<its type>::new()));
     #[cfg(any(windows, target_os = "linux"))]

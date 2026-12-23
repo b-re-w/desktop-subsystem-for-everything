@@ -236,6 +236,7 @@ dependencies = [
 name = "dsl-host-core"
 version = "0.1.0"
 dependencies = [
+ "dsl-host-cuda",
  "dsx-memory",
  "windows-sys 0.61.2",
 ]

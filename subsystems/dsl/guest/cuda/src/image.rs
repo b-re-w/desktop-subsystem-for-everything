@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn lfr8_the_size_of_an_image_is_what_its_kind_says() {
-        let mut fat = vec![0u8; 40];
+        let mut fat = [0u8; 40];
         fat[..4].copy_from_slice(&0xba55_ed50u32.to_le_bytes());
         fat[6] = 16;
         fat[8] = 24;
