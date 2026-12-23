@@ -6,11 +6,10 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 revision="$(grep -v '^#' "$repo/dsx/kernel/linux/revision" | tr -d '[:space:]')"
-case "${DSX_KERNEL_ARCH:-x86_64}" in
-    x86_64) default_out="$repo/.scratch/kernel-dsl/$revision/out" ;;
-    arm64) default_out="$repo/.scratch/kernel-dsl/$revision/out-arm64" ;;
-    *) default_out="$repo/.scratch/kernel-dsl/$revision/out-$DSX_KERNEL_ARCH" ;;
-esac
+variant=
+[[ "${DSX_KERNEL_ARCH:-x86_64}" == x86_64 ]] || variant="-$DSX_KERNEL_ARCH"
+[[ -z "${DSX_KERNEL_HOST:-}" ]] || variant="$variant-$DSX_KERNEL_HOST"
+default_out="$repo/.scratch/kernel-dsl/$revision/out$variant"
 export DSX_KERNEL_OUT="${DSX_KERNEL_OUT:-$default_out}"
 export DSX_KERNEL_CONFIG="$here/dsl.config"
 exec "$repo/dsx/kernel/linux/build.sh" "$@"
