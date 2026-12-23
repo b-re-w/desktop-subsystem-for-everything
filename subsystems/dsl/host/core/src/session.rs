@@ -201,17 +201,19 @@ impl Now {
     }
 }
 
-/// Why the guest ended, in words for the user: `code` is the kernel process's, `asked` whether it
-/// was asked to stop, and `said` the last it said of an error. A kernel that crashed stays down
-/// until somebody asks for DSL again.
-pub fn why_ended(code: Option<i32>, asked: bool, said: &str) -> String {
+/// Why the guest ended, in words for the user: `code` is the kernel process's, `how` what the host
+/// says of its end ([`crate::running::how_ended`]), `asked` whether it was asked to stop, and `said`
+/// the last it said of an error. A kernel that crashed stays down until somebody asks for DSL again.
+pub fn why_ended(code: Option<i32>, how: &str, asked: bool, said: &str) -> String {
     match (code, asked) {
         (Some(0), true) => "DSL was stopped".to_owned(),
         (Some(0), false) => "every distribution shut down".to_owned(),
         // The kernel's program did not get as far as the kernel.
         (Some(2), _) => format!("DSL could not start: {said}"),
-        _ if said.is_empty() => "DSL crashed; it starts again when it is asked for".to_owned(),
-        _ => format!("DSL crashed ({said}); it starts again when it is asked for"),
+        _ if said.is_empty() => {
+            format!("DSL crashed ({how}); it starts again when it is asked for")
+        }
+        _ => format!("DSL crashed ({how}; {said}); it starts again when it is asked for"),
     }
 }
 
@@ -257,12 +259,19 @@ mod tests {
 
     #[test]
     fn l_fr1_a_crash_is_told_with_its_reason_and_a_stop_is_no_crash() {
-        assert_eq!(why_ended(Some(0), true, ""), "DSL was stopped");
-        assert!(why_ended(Some(3), false, "a fault at 0x10").contains("crashed (a fault at 0x10)"));
-        assert!(why_ended(None, true, "").contains("crashed"));
+        assert_eq!(
+            why_ended(Some(0), "exit status: 0", true, ""),
+            "DSL was stopped"
+        );
+        assert!(
+            why_ended(Some(3), "exit status: 3", false, "a fault at 0x10")
+                .contains("crashed (exit status: 3; a fault at 0x10)")
+        );
+        assert!(why_ended(None, "signal: 9 (SIGKILL)", true, "")
+            .contains("crashed (signal: 9 (SIGKILL))"));
         let refused = "the kernel could not be run in the container: denied";
         assert_eq!(
-            why_ended(Some(2), false, refused),
+            why_ended(Some(2), "exit status: 2", false, refused),
             format!("DSL could not start: {refused}")
         );
     }

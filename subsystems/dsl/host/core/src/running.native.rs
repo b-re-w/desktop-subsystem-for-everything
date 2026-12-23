@@ -3,9 +3,9 @@
 
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 
 use crate::lock::Lock;
 
@@ -30,4 +30,26 @@ pub fn start(lock: &Lock, _state: &Path, kernel: &mut Command) -> io::Result<Chi
         })
     };
     kernel.spawn()
+}
+
+/// The kernel runs in a container, whose program ends with 128 and the signal when a signal ended
+/// the kernel. That signal is named too.
+pub fn how_ended(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code @ 129..=192) => format!("{status}, {}", ExitStatus::from_raw(code - 128)),
+        _ => status.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr1_the_signal_that_ended_the_kernel_is_named_in_its_container_and_out_of_it() {
+        let exited = |code: i32| how_ended(ExitStatus::from_raw(code << 8));
+        assert_eq!(exited(3), "exit status: 3");
+        assert_eq!(exited(128 + 9), "exit status: 137, signal: 9 (SIGKILL)");
+        assert_eq!(how_ended(ExitStatus::from_raw(9)), "signal: 9 (SIGKILL)");
+    }
 }

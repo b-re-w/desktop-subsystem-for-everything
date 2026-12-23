@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
@@ -68,4 +68,8 @@ pub fn start(_lock: &Lock, state: &Path, kernel: &mut Command) -> io::Result<Chi
         std::fs::write(layout::kernel_process(state), text)?;
     }
     Ok(child)
+}
+
+pub fn how_ended(status: ExitStatus) -> String {
+    status.to_string()
 }

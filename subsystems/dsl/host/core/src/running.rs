@@ -6,7 +6,7 @@
 
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 
 use crate::layout;
 use crate::lock::Lock;
@@ -42,4 +42,9 @@ impl Running {
     pub fn start(&self, state: &Path, kernel: &mut Command) -> io::Result<Child> {
         host::start(&self.0, state, kernel)
     }
+}
+
+/// How the kernel's program ended, as the host says it: its exit code, or the signal that ended it.
+pub fn how_ended(status: ExitStatus) -> String {
+    host::how_ended(status)
 }

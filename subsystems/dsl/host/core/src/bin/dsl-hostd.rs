@@ -296,6 +296,7 @@ fn run_guest(
     let said = errors.and_then(|errors| errors.join().ok());
     let why = why_ended(
         status.code(),
+        &running::how_ended(status),
         button.is_pressed(),
         &said.unwrap_or_default(),
     );
