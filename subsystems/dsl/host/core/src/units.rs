@@ -184,6 +184,8 @@ pub const MASKED_SYSTEM: &[&str] = &[
     "iscsid.socket",
     "open-iscsi.service",
     "smartmontools.service",
+    // It builds the files a computer shuts down from. systemd uses them only outside a container.
+    "finalrd.service",
     // Consoles nobody types on: `dsl shell` opens its own terminal.
     "getty@tty1.service",
     "serial-getty@ttyS0.service",

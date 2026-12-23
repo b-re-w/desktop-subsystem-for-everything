@@ -94,6 +94,10 @@ fn l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs() {
         );
         let failed: Vec<_> = said.iter().filter(|line| line.contains("FAILED")).collect();
         assert!(failed.is_empty(), "units failed: {failed:#?}");
+        assert!(
+            !said.iter().any(|line| line.contains("finalrd.service")),
+            "finalrd ran, whose files nothing in a container uses"
+        );
         let running = processes(&said, &id);
         assert_eq!(
             running.first(),
