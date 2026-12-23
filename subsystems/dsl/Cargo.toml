@@ -3,7 +3,7 @@
 # packages are reached by path when a part needs them.
 [workspace]
 resolver = "2"
-members = ["host/core", "guest/init", "guest/cuda", "guest/cuda/calls", "guest/cuda/link"]
+members = ["host/core", "guest/init", "guest/cuda", "guest/cuda/calls", "guest/cuda/link", "guest/cuda/nvml"]
 
 [workspace.package]
 edition = "2021"

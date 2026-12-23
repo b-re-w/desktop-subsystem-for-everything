@@ -1,0 +1,22 @@
+[package]
+name = "dsl-guest-nvml"
+version = "0.1.0"
+description = "DSL's libnvidia-ml.so.1: what nvidia-smi and other programs of the guest ask about the host's GPU"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "nvidia_ml"
+path = "src/lib.rs"
+# The library a program of the guest loads, and the same code for the test that has both sides.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dsl-cuda-calls = { path = "../calls" }
+dsl-cuda-link = { path = "../link" }
+
+[build-dependencies]
+dsl-cuda-calls = { path = "../calls" }

@@ -195,7 +195,7 @@ impl Type {
             } else {
                 writeln!(
                     out,
-                    "if !state.handles.has(Kind::{kind}, word_at(one, {at})) {{ return Ok(HANDLE); }}"
+                    "if !state.has(Kind::{kind}, word_at(one, {at})) {{ return Ok(HANDLE); }}"
                 )
             };
         }
@@ -471,8 +471,13 @@ impl Table {
             let _ = writeln!(
                 out,
                 "#[no_mangle]\npub unsafe extern \"C\" fn {name}({typed}) -> {returned} {{ \
-                 {module}::{name}({given}) }}",
+                 {module}::{inner}({given}) }}",
                 name = function.name,
+                // This library's own code has one function for both default streams.
+                inner = match (module, function.own_stream) {
+                    ("own", Some(true)) => &function.name[..function.name.len() - "_ptsz".len()],
+                    _ => &function.name,
+                },
                 typed = function.typed(),
                 returned = if function.text { "*const u8" } else { "i32" },
                 given = match (module, function.own_stream) {
@@ -512,6 +517,8 @@ impl Table {
 
     /// The host's side: `Kind` of handles, `Api` with the library's functions, and `run`, which
     /// does one call. The code around it has `State`, `Bytes`, `word_at`, `own` and `checks`.
+    /// A `State` says which handles there are (`has`, `made` with what they belong to, `dropped`),
+    /// which addresses are the device's or lent, and hears of what the library gave (`gave`).
     pub fn host(&self) -> String {
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
@@ -524,15 +531,16 @@ impl Table {
             let _ = writeln!(out, "Self::{name} => &{always:?},");
         }
         out.push_str("}\n}\n}\n#[derive(Default)]\npub struct Api {\n");
-        let library = |f: &&Function| matches!(f.whose, Whose::Call | Whose::Bent);
+        let library = |f: &&Function| f.whose != Whose::Host;
         let calls = || self.functions.iter().filter(library);
         for function in calls() {
             let types: Vec<_> = function.arguments.iter().map(|(_, w)| w.rust()).collect();
             let _ = writeln!(
                 out,
-                "pub {}: Option<unsafe extern \"C\" fn({}) -> i32>,",
+                "pub {}: Option<unsafe extern \"C\" fn({}) -> {}>,",
                 function.name,
-                types.join(", ")
+                types.join(", "),
+                if function.text { "*const u8" } else { "i32" }
             );
         }
         out.push_str(
@@ -615,33 +623,33 @@ impl Function {
         }
         let _ = writeln!(
             out,
-            "crate::LINES.call({number}, {}, {}, &mut |to: &mut Writer| {{",
+            "crate::LINES.call({number}, {}, {}, &mut |to_host: &mut Writer| {{",
             self.waits, self.forget
         );
         for (at, (name, way)) in self.arguments.iter().enumerate() {
             let _ = match way {
                 Way::Value(Type::Value(number)) if number.starts_with('f') => {
-                    writeln!(out, "to.word({name}.to_bits() as u64);")
+                    writeln!(out, "to_host.word({name}.to_bits() as u64);")
                 }
                 Way::Value(Type::Struct { size, .. }) if *size != 8 => {
-                    writeln!(out, "to.put(&{name}.0);")
+                    writeln!(out, "to_host.put(&{name}.0);")
                 }
                 Way::Value(_) | Way::Drop(_) | Way::Address | Way::Device | Way::Lent(_) => {
-                    writeln!(out, "to.word({name} as u64);")
+                    writeln!(out, "to_host.word({name} as u64);")
                 }
                 Way::Out(kind, ..) | Way::In(kind, _) => {
-                    writeln!(out, "to.pointed({name}, count{at}, {});", kind.size())
+                    writeln!(out, "to_host.pointed({name}, count{at}, {});", kind.size())
                 }
-                Way::Text => writeln!(out, "to.text({name});"),
+                Way::Text => writeln!(out, "to_host.text({name});"),
             };
         }
-        out.push_str("let _ = to;\n}, &mut |from: &mut Reader<'_>| {\n");
+        out.push_str("let _ = to_host;\n}, &mut |from_host: &mut Reader<'_>| {\n");
         for (at, (name, way)) in self.arguments.iter().enumerate() {
             if let Way::Out(kind, ..) = way {
-                let _ = writeln!(out, "from.give({name}, count{at}, {})?;", kind.size());
+                let _ = writeln!(out, "from_host.give({name}, count{at}, {})?;", kind.size());
             }
         }
-        out.push_str("let _ = from;\nOk(())\n})\n}\n");
+        out.push_str("let _ = from_host;\nOk(())\n})\n}\n");
     }
 
     fn host(&self, number: u32, out: &mut String) {
@@ -691,11 +699,11 @@ impl Function {
             let _ = match way {
                 Way::Value(Type::Handle(kind)) | Way::Drop(kind) => writeln!(
                     out,
-                    "if !state.handles.has(Kind::{kind}, {a}) {{ return Ok(HANDLE); }}"
+                    "if !state.has(Kind::{kind}, {a}) {{ return Ok(HANDLE); }}"
                 ),
                 Way::In(Type::Handle(kind), _) => writeln!(
                     out,
-                    "if !{a}.words().all(|word| state.handles.has(Kind::{kind}, word)) \
+                    "if !{a}.words().all(|word| state.has(Kind::{kind}, word)) \
                      {{ return Ok(HANDLE); }}"
                 ),
                 Way::Device => writeln!(out, "if !state.device({a}) {{ return Ok(INVALID); }}"),
@@ -739,22 +747,42 @@ impl Function {
             );
             let _ = writeln!(out, "let result = function({});", given.join(", "));
         }
+        // What a new handle may belong to: it goes when that does.
+        let parents = (self.arguments.iter().enumerate()).filter_map(|(at, (_, way))| match way {
+            Way::Value(Type::Handle(kind)) => Some(format!("(Kind::{kind}, {})", argument(at))),
+            _ => None,
+        });
+        let parents = parents.collect::<Vec<_>>().join(", ");
         let mut done = String::new();
         for (at, (_, way)) in self.arguments.iter().enumerate() {
             let a = argument(at);
             let _ = match way {
                 Way::Drop(kind) => {
-                    writeln!(done, "state.handles.remove(Kind::{kind}, {a});")
+                    writeln!(done, "state.dropped(Kind::{kind}, {a});")
                 }
                 Way::Out(Type::Handle(kind), Count::Pointed(count), _) => writeln!(
                     done,
                     "for word in {a}.words().take({}.number()) \
-                     {{ state.handles.add(Kind::{kind}, word); }}",
+                     {{ state.made(Kind::{kind}, word, &[{parents}]); }}",
                     argument(*count)
                 ),
                 Way::Out(Type::Handle(kind), ..) => writeln!(
                     done,
-                    "for word in {a}.words() {{ state.handles.add(Kind::{kind}, word); }}"
+                    "for word in {a}.words() {{ state.made(Kind::{kind}, word, &[{parents}]); }}"
+                ),
+                Way::Out(
+                    Type::Struct {
+                        name,
+                        size,
+                        checked: true,
+                        ..
+                    },
+                    _,
+                    false,
+                ) => writeln!(
+                    done,
+                    "for one in {a}.bytes().unwrap_or_default().chunks_exact({size}) {{ \
+                     state.gave(\"{name}\", one); }}"
                 ),
                 Way::Out(Type::Struct { size, words, .. }, ..)
                     if words.iter().any(|w| !w.0.is_empty()) =>
@@ -764,8 +792,10 @@ impl Function {
                         "for one in {a}.bytes().unwrap_or_default().chunks_exact({size}) {{"
                     );
                     for (kind, at) in words.iter().filter(|(kind, _)| !kind.is_empty()) {
-                        let _ =
-                            writeln!(done, "state.handles.add(Kind::{kind}, word_at(one, {at}));");
+                        let _ = writeln!(
+                            done,
+                            "state.made(Kind::{kind}, word_at(one, {at}), &[{parents}]);"
+                        );
                     }
                     writeln!(done, "}}")
                 }
@@ -810,7 +840,7 @@ absent gone
             assert!(guest.contains(&format!("extern \"C\" fn {name}(")));
             assert!(host.contains(&format!("state.api.{name}")));
         }
-        assert!(guest.contains("own::table(id)") && !host.contains("table"));
+        assert!(guest.contains("own::table(id)") && !host.contains("// table"));
         assert!(host.contains("own::lend(state, a0)"));
         assert!(guest.contains("own::copy(to, from, n, false)"));
         assert!(guest.contains("own::copy(to, from, n, true)"));
@@ -818,7 +848,7 @@ absent gone
         assert!(
             host.contains("if !state.device(a0)") && host.contains("state.lent(a1, a2 as u64)")
         );
-        assert!(host.contains("has(Kind::Stream, word_at(one, 8))"));
+        assert!(host.contains("state.has(Kind::Stream, word_at(one, 8))"));
         assert!(guest.contains("unsupported(\"gone\")"));
         assert!(!guest.contains("extern \"C\" fn lend("));
         assert!(host.contains("checks::Desc(state, one)"));

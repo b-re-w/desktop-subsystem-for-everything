@@ -180,7 +180,7 @@ unsafe fn through(
     let mut copy = |blocks: &mut Blocks| -> Result<(), i32> {
         let by = (on, context::current()?);
         let mut coming: VecDeque<(Room, Piece)> = VecDeque::new();
-        let come = |coming: &mut VecDeque<(Room, Piece)>| {
+        let come = |coming: &mut VecDeque<(Room, Piece)>| -> Result<(), i32> {
             let Some((room, piece)) = coming.pop_front() else {
                 return Ok(());
             };
@@ -223,14 +223,18 @@ unsafe fn through(
 /// How many streams of the program are being captured.
 static CAPTURES: AtomicUsize = AtomicUsize::new(0);
 
-/// A capture began, or ended.
+/// A capture began, or one that did ended.
 pub fn capture(begins: bool) {
     if begins {
         CAPTURES.fetch_add(1, Ordering::SeqCst);
     } else {
-        let less = |count: usize| count.checked_sub(1);
-        let _ = CAPTURES.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less);
+        CAPTURES.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Whether a copy on the stream is only written down for later.
+pub fn capturing(stream: u64, own: bool) -> bool {
+    captured(On { stream, own })
 }
 
 fn captured(on: On) -> bool {
@@ -322,12 +326,15 @@ fn of(width: usize) -> Shape {
 ///
 /// `from` has the bytes. `now`: they are read before this returns, whatever memory it is.
 unsafe fn to_device(to: u64, from: u64, len: usize, on: On, waits: bool, now: bool) -> i32 {
+    if len == 0 {
+        return 0;
+    }
     let mut there = if now {
         None
     } else {
         memory::there(from, len as u64)
     };
-    if there.is_none() && len > 0 && captured(on) {
+    if there.is_none() && captured(on) {
         there = match for_good(from, len as u64) {
             Ok(there) => Some(there),
             Err(error) => return error,
@@ -369,8 +376,11 @@ unsafe fn to_device(to: u64, from: u64, len: usize, on: On, waits: bool, now: bo
 ///
 /// `to` has the bytes.
 unsafe fn from_device(to: u64, from: u64, len: usize, on: On, waits: bool) -> i32 {
+    if len == 0 {
+        return 0;
+    }
     let mut there = memory::there(to, len as u64);
-    if there.is_none() && len > 0 && captured(on) {
+    if there.is_none() && captured(on) {
         there = match for_good(to, len as u64) {
             Ok(there) => Some(there),
             Err(error) => return error,

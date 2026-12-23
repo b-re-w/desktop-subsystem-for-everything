@@ -118,9 +118,9 @@ struct nvmlViolationTime_t 16
 struct nvmlWorkloadPowerProfileCurrentProfiles_t 100 sized
 struct nvmlWorkloadPowerProfileProfilesInfo_t 11256 sized
 
-call nvmlInit_v2 sync ()
-call nvmlInitWithFlags sync (flags: u32)
-call nvmlShutdown sync ()
+bent nvmlInit_v2 sync ()
+bent nvmlInitWithFlags sync (flags: u32)
+bent nvmlShutdown sync ()
 guest nvmlErrorString (result: i32) -> text
 call nvmlSystemGetDriverVersion sync (version: out u8[length], length: u32)
 call nvmlSystemGetNVMLVersion sync (version: out u8[length], length: u32)
@@ -352,7 +352,7 @@ call nvmlDeviceGetCapabilities sync (device: nvmlDevice_t, caps: out nvmlDeviceC
 call nvmlDeviceWorkloadPowerProfileGetProfilesInfo sync (device: nvmlDevice_t, profilesInfo: out nvmlWorkloadPowerProfileProfilesInfo_t)
 call nvmlDeviceWorkloadPowerProfileGetCurrentProfiles sync (device: nvmlDevice_t, currentProfiles: out nvmlWorkloadPowerProfileCurrentProfiles_t)
 call nvmlDeviceGetSramUniqueUncorrectedEccErrorCounts sync (device: nvmlDevice_t, errorCounts: out nvmlEccSramUniqueUncorrectedErrorCounts_t)
-call nvmlInit sync ()
+bent nvmlInit sync ()
 call nvmlDeviceGetCount sync (deviceCount: out u32)
 call nvmlDeviceGetHandleByIndex sync (index: u32, device: out nvmlDevice_t)
 call nvmlDeviceGetHandleByPciBusId sync (pciBusId: text, device: out nvmlDevice_t)

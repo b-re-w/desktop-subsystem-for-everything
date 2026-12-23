@@ -41,8 +41,16 @@ pub static LINES: Lines = Lines::new(
         unsupported: calls::UNSUPPORTED,
         lost: calls::LOST,
         nothing: calls::NOTHING,
+        copied: error::NOT_INITIALIZED,
     },
+    copied,
 );
+
+/// This process was copied from one that used CUDA, which does not work in it. CUDA says the same
+/// to such a process without a subsystem.
+extern "C" fn copied() {
+    LINES.gone();
+}
 
 /// The exported functions, and in `wire` what goes to the host for each.
 #[allow(
@@ -75,6 +83,7 @@ mod own {
 mod error {
     pub const INVALID_VALUE: i32 = 1;
     pub const OUT_OF_MEMORY: i32 = 2;
+    pub const NOT_INITIALIZED: i32 = 3;
     pub const FILE_NOT_FOUND: i32 = 301;
     pub const INVALID_IMAGE: i32 = 200;
     pub const INVALID_HANDLE: i32 = 400;

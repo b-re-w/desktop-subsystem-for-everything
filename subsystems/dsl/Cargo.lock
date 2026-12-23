@@ -7,6 +7,30 @@ name = "dsl-cuda-calls"
 version = "0.1.0"
 
 [[package]]
+name = "dsl-cuda-link"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "libc",
+]
+
+[[package]]
+name = "dsl-guest-cuda"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-link",
+]
+
+[[package]]
+name = "dsl-guest-nvml"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-link",
+]
+
+[[package]]
 name = "dsl-host-core"
 version = "0.1.0"
 

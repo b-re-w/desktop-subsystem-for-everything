@@ -126,7 +126,13 @@ pub mod exports {
         if fn_ == 0 {
             return error::INVALID_VALUE;
         }
-        with(Callback::Once(fn_, userData), |id| {
+        // In a graph it runs as often as that does.
+        let callback = if crate::copy::capturing(hStream, own) {
+            Callback::Node(fn_, userData)
+        } else {
+            Callback::Once(fn_, userData)
+        };
+        with(callback, |id| {
             wire::host_function(hStream, u32::from(own), id)
         })
     }

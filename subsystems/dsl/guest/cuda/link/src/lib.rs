@@ -68,6 +68,8 @@ pub struct Errors {
     pub lost: i32,
     /// There never was one.
     pub nothing: i32,
+    /// This process was copied from one that used the library.
+    pub copied: i32,
 }
 
 /// Who runs the functions of the program that the host asks for.
@@ -78,9 +80,13 @@ pub struct Lines {
     library: Library,
     hash: u64,
     errors: Errors,
+    /// Calls [`Lines::gone`] or [`Lines::anew`] of these lines.
+    gone: extern "C" fn(),
     process: Mutex<Option<Arc<Process>>>,
     /// This process was copied from one that used the library: nothing here works in it.
     copied: AtomicBool,
+    /// How often this process was copied from one that used the library and goes on using it.
+    anew: AtomicU64,
     /// Grows when what is remembered of memory, and of functions, may be wrong.
     memory: AtomicU64,
     functions: AtomicU64,
@@ -94,6 +100,8 @@ pub struct Process {
     connection: Arc<dyn Connection>,
     tickets: Tickets,
     listens: AtomicBool,
+    /// [`Lines::copies`] when it was made.
+    of: u64,
 }
 
 /// A thread's line.
@@ -145,13 +153,15 @@ pub fn say(line: &str) {
 }
 
 impl Lines {
-    pub const fn new(library: Library, hash: u64, errors: Errors) -> Self {
+    pub const fn new(library: Library, hash: u64, errors: Errors, gone: extern "C" fn()) -> Self {
         Self {
             library,
             hash,
             errors,
+            gone,
             process: Mutex::new(None),
             copied: AtomicBool::new(false),
+            anew: AtomicU64::new(0),
             memory: AtomicU64::new(0),
             functions: AtomicU64::new(0),
             said: Mutex::new(BTreeSet::new()),
@@ -161,22 +171,25 @@ impl Lines {
     /// The process's own connection, made when there is none.
     pub fn process(&self) -> Result<Arc<Process>, i32> {
         if self.copied.load(Ordering::Relaxed) {
-            return Err(self.errors.lost);
+            return Err(self.errors.copied);
         }
         let mut process = locked(&self.process);
-        if let Some(process) = &*process {
+        let of = self.copies();
+        if let Some(process) = process.as_ref().filter(|process| process.of == of) {
             return Ok(Arc::clone(process));
         }
         let made = || {
             let host = host().ok_or(io::ErrorKind::NotFound)?;
             let key = host.chance()?;
             let connection = Arc::from(host.connect(&self.hello(LineKind::Process, key, 0))?);
+            host.copied(self.gone);
             io::Result::Ok(Arc::new(Process {
                 host,
                 key,
                 connection,
                 tickets: Tickets::new(),
                 listens: AtomicBool::new(false),
+                of,
             }))
         };
         let made = made().map_err(|_| self.errors.nothing)?;
@@ -248,11 +261,13 @@ impl Lines {
             static LINES: RefCell<Vec<(*const Lines, Line)>> = const { RefCell::new(Vec::new()) };
         }
         if self.copied.load(Ordering::Relaxed) {
-            return self.errors.lost;
+            return self.errors.copied;
         }
         let mut call = Some(call);
         let done = LINES.try_with(|lines| {
             let mut lines = lines.try_borrow_mut().ok()?;
+            let now = self.copies();
+            lines.retain(|(of, line)| !std::ptr::eq(*of, self) || line.process.of == now);
             let at = lines.iter().position(|(of, _)| std::ptr::eq(*of, self));
             let at = match at {
                 Some(at) => at,
@@ -333,12 +348,17 @@ impl Lines {
         Ok(())
     }
 
-    /// Has a process that is copied from this one know that the library's state is not its own.
-    pub fn copied(&self, gone: extern "C" fn()) -> Result<(), i32> {
-        self.process().map(|process| process.host.copied(gone))
+    /// How often this process was copied from one that used the library and goes on using it.
+    pub fn copies(&self) -> u64 {
+        self.anew.load(Ordering::SeqCst)
     }
 
-    /// This process was copied from one that used the library.
+    /// This process was copied from one that used the library, and is another one to the host.
+    pub fn anew(&self) {
+        self.anew.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// This process was copied from one that used the library, which does not work in it.
     pub fn gone(&self) {
         self.copied.store(true, Ordering::SeqCst);
     }

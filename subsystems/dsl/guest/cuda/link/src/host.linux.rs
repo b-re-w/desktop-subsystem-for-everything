@@ -4,6 +4,7 @@
 use crate::{Connection, Host, BLOCK};
 use dsl_cuda_calls::ring::Bell;
 use dsl_cuda_calls::{Ask, Hello, TAKEN};
+use std::cell::UnsafeCell;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -30,6 +31,85 @@ struct Loan {
 pub struct Device;
 
 struct Socket(UnixStream);
+
+/// What a process that is copied from this one has to let go of: the connections, which would
+/// stay open for the host after this process ended, and the libraries' state.
+struct Copies {
+    lock: UnsafeCell<libc::pthread_mutex_t>,
+    held: UnsafeCell<Held>,
+}
+
+struct Held {
+    asked: bool,
+    sockets: Vec<libc::c_int>,
+    gone: Vec<extern "C" fn()>,
+}
+
+// SAFETY: `held` is only used under the lock.
+unsafe impl Sync for Copies {}
+
+static COPIES: Copies = Copies {
+    lock: UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER),
+    held: UnsafeCell::new(Held {
+        asked: false,
+        sockets: Vec::new(),
+        gone: Vec::new(),
+    }),
+};
+
+impl Copies {
+    fn locked<T>(&self, then: impl FnOnce(&mut Held) -> T) -> T {
+        // SAFETY: a lock that is always there, and what it guards.
+        unsafe {
+            libc::pthread_mutex_lock(self.lock.get());
+            let done = then(&mut *self.held.get());
+            libc::pthread_mutex_unlock(self.lock.get());
+            done
+        }
+    }
+}
+
+extern "C" fn before() {
+    // SAFETY: a lock that is always there. `after` or `in_copy` gives it back.
+    unsafe { libc::pthread_mutex_lock(COPIES.lock.get()) };
+}
+
+extern "C" fn after() {
+    // SAFETY: `before` took it on this thread.
+    unsafe { libc::pthread_mutex_unlock(COPIES.lock.get()) };
+}
+
+extern "C" fn in_copy() {
+    // SAFETY: `before` took the lock. The files are this process's copies of the connections,
+    // which nothing here uses any more once the libraries know that they were copied. They are
+    // replaced and not closed: the libraries still have their numbers, and close them later.
+    unsafe {
+        let held = &mut *COPIES.held.get();
+        for gone in &held.gone {
+            gone();
+        }
+        let nothing = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        for &socket in &held.sockets {
+            if nothing < 0 {
+                libc::close(socket);
+            } else {
+                libc::dup3(nothing, socket, libc::O_CLOEXEC);
+            }
+        }
+        if nothing >= 0 {
+            libc::close(nothing);
+        }
+    }
+    after();
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let this = self.0.as_raw_fd();
+        // Before the number can be another file's.
+        COPIES.locked(|copies| copies.sockets.retain(|&socket| socket != this));
+    }
+}
 
 impl Socket {
     /// Sends all of it. A host that is gone is an error, and no signal, which would end a program
@@ -105,6 +185,7 @@ impl Host for Device {
         }
         // SAFETY: the new file is nobody else's.
         let socket = Socket(unsafe { UnixStream::from_raw_fd(socket) });
+        COPIES.locked(|copies| copies.sockets.push(socket.0.as_raw_fd()));
         socket.send(hello)?;
         let mut answer = [0];
         (&socket.0).read_exact(&mut answer)?;
@@ -191,23 +272,20 @@ impl Host for Device {
     }
 
     fn copied(&self, gone: extern "C" fn()) {
-        extern "C" fn call_all() {
-            for gone in GONE.iter().filter_map(std::sync::OnceLock::get) {
-                gone();
+        COPIES.locked(|copies| {
+            if !copies.asked {
+                copies.asked = true;
+                // SAFETY: functions that take the lock around the copy, so that the new process
+                // has it free, and that close files and store words.
+                unsafe { libc::pthread_atfork(Some(before), Some(after), Some(in_copy)) };
             }
-        }
-        static GONE: [std::sync::OnceLock<extern "C" fn()>; 2] =
-            [const { std::sync::OnceLock::new() }; 2];
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        if let Some(room) = GONE.iter().find(|room| {
-            room.get()
-                .is_none_or(|had| std::ptr::fn_addr_eq(*had, gone))
-        }) {
-            let _ = room.set(gone);
-        }
-        ONCE.call_once(|| {
-            // SAFETY: the function only stores a word for each library.
-            unsafe { libc::pthread_atfork(None, None, Some(call_all)) };
+            if !copies
+                .gone
+                .iter()
+                .any(|&had| std::ptr::fn_addr_eq(had, gone))
+            {
+                copies.gone.push(gone);
+            }
         });
     }
 
