@@ -301,6 +301,7 @@ fn see(
             ],
             turn: turn(state.buffer_transform()),
             opaque,
+            showable: true,
             changed: (seen != Some(commit)).then(|| damage(state, seen, size)),
         },
         drm,
@@ -502,6 +503,7 @@ impl State {
         let size = frame_size(drawn, window.asked, scale);
         let alone = seen.len() == 1;
         for one in &mut seen {
+            one.layer.showable = !one.gpu || pictures.screen.shows(one.layer.image);
             upload(
                 pictures,
                 kept.entry(one.surface.clone()).or_default(),
@@ -665,7 +667,7 @@ impl State {
     pub fn open_graphics(&mut self) {
         self.lose_graphics();
         let direct = std::path::Path::new("/dev")
-            .join(format!("host-{}", super::direct::LINK))
+            .join(format!("host-{}", dsl_windows_protocol::BUFFER_LINK))
             .exists();
         let opened: io::Result<Box<dyn Screen>> = if direct {
             Direct::open().map(|direct| Box::new(direct) as Box<dyn Screen>)

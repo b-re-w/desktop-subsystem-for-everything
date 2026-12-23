@@ -884,6 +884,9 @@ impl Dispatch<WlDataSource, Source> for State {
             Event::Cancelled => {
                 if state.clips.source.as_ref() == Some(source) {
                     state.clips.source = None;
+                    // Another program holds it; what, the desktop says when a window has the keys.
+                    let clips = &mut state.clips.clips;
+                    clips.host_offers(ClipKind::Clipboard, Vec::new(), Vec::new());
                 }
                 source.destroy();
             }
@@ -924,6 +927,8 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, Source> for State {
             Event::Cancelled => {
                 if state.clips.primary_source.as_ref() == Some(source) {
                     state.clips.primary_source = None;
+                    let clips = &mut state.clips.clips;
+                    clips.host_offers(ClipKind::Primary, Vec::new(), Vec::new());
                 }
                 source.destroy();
             }

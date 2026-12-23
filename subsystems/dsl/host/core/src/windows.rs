@@ -22,8 +22,8 @@ mod host {
     use std::path::Path;
     use std::sync::{mpsc, Arc};
 
-    use dsx_process::link_listener::{Carries, LinkListener};
     use dsl_windows_protocol::{BUFFER_LINK, LINK};
+    use dsx_process::link_listener::{Carries, LinkListener};
     use dsx_transport::Stop;
 
     use super::buffers::Buffers;

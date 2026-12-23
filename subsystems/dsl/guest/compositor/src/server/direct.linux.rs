@@ -12,7 +12,8 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 
-use dsx_protocol::renderer::types::{envelope::Body, Envelope, GpuFrame, GpuImage};
+use dsl_windows_protocol::types::{buffer_message::Body, BufferPlane, WindowFrame, WindowImage};
+use dsl_windows_protocol::{frame_buffer_message, local_hello, BUFFER_LINK};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc};
 use smithay::backend::egl::{ffi::egl as ffi_egl, EGLContext, EGLDevice, EGLDisplay};
@@ -24,10 +25,8 @@ use smithay::utils::{Buffer as BufferSpace, Physical, Rectangle, Size, Transform
 
 use super::link::{dial, give};
 use super::pictures::{Rows, Screen};
+use super::windows::rect;
 use crate::gfx::{Blend, ComposeLayer, Composed, Rect, Turn};
-
-/// The host's program that takes the buffers; only a host whose GPU the guest has serves it.
-pub const LINK: &str = "dsl-buffers";
 
 struct Picture {
     texture: GlesTexture,
@@ -40,6 +39,8 @@ pub struct Direct {
     link: File,
     device: Option<libc::dev_t>,
     formats: Vec<Format>,
+    /// What the host's desktop shows, once it said so.
+    host: Option<HashSet<Format>>,
     images: HashMap<u32, Picture>,
     next: u32,
     /// The images each window's host has, by display.
@@ -52,14 +53,38 @@ fn other(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-/// One plane is all the host's windows take, so a buffer of more is drawn over first.
-fn showable(buffer: &Dmabuf) -> bool {
-    buffer.num_planes() == 1 && !buffer.y_inverted()
+/// What the apps are offered: what the driver takes and the host's desktop shows. When that is
+/// nothing they are offered all the driver takes, and theirs are drawn over.
+fn offered(driver: &[Format], host: Option<&HashSet<Format>>) -> Vec<Format> {
+    let shown = |format: &&Format| host.is_none_or(|host| host.contains(format));
+    let both: Vec<Format> = driver.iter().filter(shown).copied().collect();
+    if both.is_empty() {
+        driver.to_vec()
+    } else {
+        both
+    }
+}
+
+/// Whether every plane is in the one memory, as one descriptor goes with a buffer.
+fn in_one_piece(buffer: &Dmabuf) -> bool {
+    let mut memories = buffer.handles().map(|handle| {
+        let mut about = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: writes the structure, which is read only when it did.
+        (unsafe { libc::fstat(handle.as_raw_fd(), about.as_mut_ptr()) } == 0).then(|| {
+            // SAFETY: written just now.
+            let about = unsafe { about.assume_init() };
+            (about.st_dev, about.st_ino)
+        })
+    });
+    let first = memories.next().flatten();
+    buffer.num_planes() == 1 || first.is_some() && memories.all(|memory| memory == first)
 }
 
 impl Direct {
     pub fn open() -> io::Result<Direct> {
-        let link = File::from(dial(LINK)?);
+        let mut link = File::from(dial(BUFFER_LINK)?);
+        let hello = local_hello(concat!("dsl-compositor ", env!("CARGO_PKG_VERSION")), "");
+        link.write_all(&frame_buffer_message(Body::Hello(hello)))?;
         let device = EGLDevice::enumerate()
             .map_err(other)?
             .find(|device| !device.is_software() && device.render_device_path().is_ok())
@@ -80,6 +105,7 @@ impl Direct {
             link,
             device: number,
             formats,
+            host: None,
             images: HashMap::new(),
             next: 1,
             known: HashSet::new(),
@@ -87,13 +113,15 @@ impl Direct {
         })
     }
 
-    /// Sends one message of the renderer's, as the host's own renderer does, with a buffer's
-    /// descriptor when it has one.
+    /// Whether the host's desktop shows the buffer as it is. One it does not is drawn over.
+    fn showable(&self, buffer: &Dmabuf) -> bool {
+        let known = (self.host.as_ref()).is_none_or(|host| host.contains(&buffer.format()));
+        known && !buffer.y_inverted() && in_one_piece(buffer)
+    }
+
+    /// Sends one message, with a buffer's descriptor when it has one.
     fn tell(&mut self, body: Body, descriptor: Option<RawFd>) -> io::Result<()> {
-        let message = dsx_protocol::renderer::encode(&Envelope { body: Some(body) });
-        let mut framed = Vec::with_capacity(4 + message.len());
-        framed.extend_from_slice(&(message.len() as u32).to_le_bytes());
-        framed.extend_from_slice(&message);
+        let framed = frame_buffer_message(body);
         match descriptor {
             Some(descriptor) => give(&self.link, descriptor, &framed),
             None => self.link.write_all(&framed),
@@ -132,8 +160,10 @@ impl Direct {
         // SAFETY: made above, and the buffer holds the memory by itself.
         unsafe { ffi_egl::DestroyImageKHR(**handle, shared) };
         let buffer = made.map_err(other)?;
-        if !showable(&buffer) {
-            return Err(other("the driver shares a texture in several planes"));
+        if !self.showable(&buffer) {
+            return Err(other(
+                "the host's desktop does not show what the driver draws in",
+            ));
         }
         if let Some(picture) = self.images.get_mut(&image) {
             picture.buffer = Some(buffer.clone());
@@ -172,7 +202,26 @@ fn physical(rect: Rect) -> Rectangle<i32, Physical> {
 
 impl Screen for Direct {
     fn formats(&self) -> Vec<Format> {
-        self.formats.clone()
+        offered(&self.formats, self.host.as_ref())
+    }
+
+    fn shows(&self, image: u32) -> bool {
+        (self.images.get(&image)).is_some_and(|picture| picture.buffer.is_some())
+    }
+
+    fn host_shows(&mut self, formats: &[Format]) {
+        self.host = Some(formats.iter().copied().collect());
+        let refused: Vec<u32> = (self.images.iter())
+            .filter(|(_, picture)| {
+                (picture.buffer.as_ref()).is_some_and(|buffer| !self.showable(buffer))
+            })
+            .map(|(image, _)| *image)
+            .collect();
+        for image in refused {
+            if let Some(picture) = self.images.get_mut(&image) {
+                picture.buffer = None;
+            }
+        }
     }
 
     fn device(&self) -> Option<libc::dev_t> {
@@ -202,13 +251,8 @@ impl Screen for Direct {
 
     fn open(&mut self, image: u32, buffer: &Dmabuf) -> io::Result<()> {
         let texture = self.renderer.import_dmabuf(buffer, None).map_err(other)?;
-        self.images.insert(
-            image,
-            Picture {
-                texture,
-                buffer: showable(buffer).then(|| buffer.clone()),
-            },
-        );
+        let buffer = self.showable(buffer).then(|| buffer.clone());
+        self.images.insert(image, Picture { texture, buffer });
         Ok(())
     }
 
@@ -222,11 +266,11 @@ impl Screen for Direct {
             .collect();
         for place in told {
             self.known.remove(&place);
-            // An image of no size: the host lets go of its descriptor once it shows another.
+            // An image without planes: the host lets go of it once it shows another.
             self.tell(
-                Body::GpuImage(GpuImage {
+                Body::Image(WindowImage {
                     display_id: place.0,
-                    slot: image,
+                    image,
                     ..Default::default()
                 }),
                 None,
@@ -373,31 +417,27 @@ impl Screen for Direct {
                 .map(|handle| handle.as_raw_fd())
                 .ok_or_else(|| other("a buffer without memory"))?;
             let whole = buffer.size();
-            let about = GpuImage {
+            let about = WindowImage {
                 display_id: display,
-                slot: image,
+                image,
                 width: whole.w as u32,
                 height: whole.h as u32,
-                stride: buffer.strides().next().unwrap_or(0),
-                offset: buffer.offsets().next().unwrap_or(0),
                 fourcc: buffer.format().code as u32,
                 modifier: buffer.format().modifier.into(),
+                planes: (buffer.offsets().zip(buffer.strides()))
+                    .map(|(offset, stride)| BufferPlane { offset, stride })
+                    .collect(),
             };
-            self.tell(Body::GpuImage(about), Some(descriptor))?;
+            self.tell(Body::Image(about), Some(descriptor))?;
         }
         self.shown.insert(image);
-        let damage = changed.unwrap_or_default();
         self.tell(
-            Body::GpuFrame(GpuFrame {
+            Body::Frame(WindowFrame {
                 display_id: display,
-                slot: image,
+                image,
                 width: size.0,
                 height: size.1,
-                has_damage: changed.is_some(),
-                damage_left: damage.left,
-                damage_top: damage.top,
-                damage_right: damage.right,
-                damage_bottom: damage.bottom,
+                damage: changed.map(|at| rect(at.left, at.top, at.right, at.bottom)),
             }),
             None,
         )
@@ -409,5 +449,50 @@ impl Screen for Direct {
 
     fn busy(&self, image: u32) -> bool {
         self.shown.contains(&image)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::allocator::dmabuf::DmabufFlags;
+    use smithay::backend::allocator::Modifier;
+    use std::os::fd::OwnedFd;
+
+    fn memory(name: &std::ffi::CStr) -> OwnedFd {
+        use std::os::fd::FromRawFd;
+        // SAFETY: a new descriptor, which is owned from here on.
+        unsafe { OwnedFd::from_raw_fd(libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC)) }
+    }
+
+    #[test]
+    fn xfr16_a_buffer_of_several_planes_goes_as_it_is_only_from_one_memory() {
+        let two = |first: OwnedFd, second: OwnedFd| {
+            let mut buffer = Dmabuf::builder(
+                (64, 64),
+                Fourcc::Nv12,
+                Modifier::Linear,
+                DmabufFlags::empty(),
+            );
+            assert!(buffer.add_plane(first, 0, 0, 64));
+            assert!(buffer.add_plane(second, 1, 4096, 64));
+            buffer.build().unwrap()
+        };
+        let one = memory(c"one");
+        assert!(in_one_piece(&two(one.try_clone().unwrap(), one)));
+        assert!(!in_one_piece(&two(memory(c"one"), memory(c"other"))));
+    }
+
+    #[test]
+    fn xfr16_the_apps_are_offered_what_the_hosts_desktop_shows() {
+        let format = |modifier| Format {
+            code: Fourcc::Argb8888,
+            modifier,
+        };
+        let (linear, own) = (format(Modifier::Linear), format(Modifier::from(7)));
+        let driver = [linear, own];
+        assert_eq!(offered(&driver, None), driver);
+        assert_eq!(offered(&driver, Some(&HashSet::from([own]))), [own]);
+        assert_eq!(offered(&driver, Some(&HashSet::new())), driver);
     }
 }

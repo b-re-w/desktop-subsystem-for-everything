@@ -5,11 +5,11 @@ use std::os::fd::{AsFd, OwnedFd};
 use dsl_integration_protocol::desktop_id;
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::types::{
-    window_call::Call, AppDescribed, BufferReleased, Edge, Popup, WindowConfigure, WindowUpdated,
+    window_call::Call, AppDescribed, BufferReleased, Edge, Popup, WindowConfigure, WindowFrame,
+    WindowImage, WindowUpdated,
 };
 use dsx_base::sandbox::app_name;
 use dsx_protocol::control;
-use dsx_protocol::renderer::types::{GpuFrame, GpuImage};
 use dsx_window::compositor::drawn_title_bar::CaptionIcon;
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
@@ -35,10 +35,10 @@ use wayland_protocols::xdg::{
     toplevel_icon::v1::client::xdg_toplevel_icon_v1::XdgToplevelIconV1,
 };
 
-use super::super::buffers::BufferEvent;
-use crate::integration::is_sandbox;
+use super::super::buffers::{self, BufferEvent};
 use super::title_bar::Band;
 use super::State;
+use crate::integration::is_sandbox;
 
 /// What a surface of this process is, which every event on it is told by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,8 +96,10 @@ pub struct Window {
     pub shape: Shape,
     /// What the desktop says until its `configure` that ends it.
     coming: Shape,
+    /// The desktop said its first shape, and before it whether it draws the title bar.
+    shaped: bool,
     /// A frame that came before the desktop had the window.
-    waiting: Option<GpuFrame>,
+    waiting: Option<WindowFrame>,
     /// The size of the frame shown, in pixels.
     pub size: (u32, u32),
     /// The title bar, where neither the app nor the desktop draws one.
@@ -398,7 +400,7 @@ impl State {
                     popup,
                     parent: from,
                     place: (0, 0),
-                    by: by.clone(),
+                    by: *by,
                 }
             }
             _ => Role::Toplevel {
@@ -426,6 +428,7 @@ impl State {
                 configured: None,
                 shape: Shape::default(),
                 coming: Shape::default(),
+                shaped: false,
                 waiting: None,
                 size,
                 band: None,
@@ -525,7 +528,7 @@ impl State {
                     positioner.destroy();
                 }
                 if let Some(wanted) = &window.told.popup {
-                    *by = wanted.clone();
+                    *by = *wanted;
                 }
                 return;
             }
@@ -590,7 +593,7 @@ impl State {
                 ..
             } => {
                 // Until the desktop answers, it is taken to draw what it was asked to.
-                let asked = decoration.is_some() && window.configured.is_none();
+                let asked = decoration.is_some() && !window.shaped;
                 !window.told.app_draws_frame && !desktop_draws && !asked
             }
         };
@@ -766,20 +769,27 @@ impl State {
         }
     }
 
-    fn add_image(&mut self, about: GpuImage, memory: OwnedFd) {
-        let at = (about.display_id, about.slot);
+    fn add_image(&mut self, about: WindowImage, memory: OwnedFd) {
+        let at = (about.display_id, about.image);
         if !self.windows.contains_key(&about.display_id) {
             return;
         }
+        // The desktop ends the whole connection over a buffer it cannot show.
+        if let Err(why) = buffers::check_image(&about, &memory, &self.formats) {
+            eprintln!("dsl-hostd: a buffer of an app is not shown: {why}");
+            return;
+        }
         let params = self.globals.dmabuf.create_params(&self.qh, ());
-        params.add(
-            memory.as_fd(),
-            0,
-            about.offset,
-            about.stride,
-            (about.modifier >> 32) as u32,
-            about.modifier as u32,
-        );
+        for (at, plane) in about.planes.iter().enumerate() {
+            params.add(
+                memory.as_fd(),
+                at as u32,
+                plane.offset,
+                plane.stride,
+                (about.modifier >> 32) as u32,
+                about.modifier as u32,
+            );
+        }
         let buffer = params.create_immed(
             about.width as i32,
             about.height as i32,
@@ -829,19 +839,19 @@ impl State {
     }
 
     /// Shows a frame of a window. One that comes before the desktop has the window waits.
-    fn present(&mut self, frame: GpuFrame) {
+    fn present(&mut self, frame: WindowFrame) {
         let number = frame.display_id;
         let Some(window) = self.windows.get_mut(&number) else {
             return;
         };
         if window.configured.is_none() {
-            let over = window.waiting.replace(frame).map(|old| old.slot);
-            if let Some(old) = over.filter(|old| *old != frame.slot) {
+            let over = window.waiting.replace(frame).map(|old| old.image);
+            if let Some(old) = over.filter(|old| *old != frame.image) {
                 self.tell_released((number, old));
             }
             return;
         }
-        let Some(image) = self.images.get_mut(&(number, frame.slot)) else {
+        let Some(image) = self.images.get_mut(&(number, frame.image)) else {
             return;
         };
         let width = frame.width.clamp(1, image.size.0.max(1));
@@ -855,15 +865,14 @@ impl State {
         window.viewport.set_destination(across, down);
         image.held = true;
         window.surface.attach(Some(&image.buffer), 0, 0);
-        if frame.has_damage && !resized {
-            window.surface.damage_buffer(
-                frame.damage_left,
-                frame.damage_top,
-                (frame.damage_right - frame.damage_left).max(0),
-                (frame.damage_bottom - frame.damage_top).max(0),
-            );
-        } else {
-            window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        match frame.damage.filter(|_| !resized) {
+            Some(part) => window.surface.damage_buffer(
+                part.left,
+                part.top,
+                (part.right - part.left).max(0),
+                (part.bottom - part.top).max(0),
+            ),
+            None => window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX),
         }
         if let Some(presentation) = &self.globals.presentation {
             presentation.feedback(&window.surface, &self.qh, number);
@@ -886,16 +895,15 @@ impl State {
             return;
         };
         window.shell.ack_configure(serial);
-        let first = window.configured.is_none();
+        let first = !std::mem::replace(&mut window.shaped, true);
         let framed = window.shape.full_screen != window.coming.full_screen;
         let active = window.shape.activated != window.coming.activated
             || window.shape.maximized != window.coming.maximized;
         window.shape = window.coming;
-        self.tell_shape(number);
+        // A title bar takes its height from the app's, so it is there before the app is told.
         self.frame_window(number);
+        self.tell_shape(number);
         if first || framed || active {
-            // A title bar that came with the first shape takes its height from the app's.
-            self.tell_shape(number);
             self.paint_band(number);
         }
         let waiting = (self.windows.get_mut(&number)).and_then(|window| window.waiting.take());
@@ -919,7 +927,7 @@ impl State {
         if window.configured.as_ref() == Some(&now) {
             return;
         }
-        window.configured = Some(now.clone());
+        window.configured = Some(now);
         let guest = window.guest;
         self.tell(guest, Body::WindowConfigure(now));
     }

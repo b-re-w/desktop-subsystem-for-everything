@@ -1147,9 +1147,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                 }
             }
             Event::RepeatInfo { rate, delay } => {
-                if std::mem::replace(&mut state.seat.repeat, (rate, delay)) != (rate, delay) {
-                    state.layout_changed();
-                }
+                state.seat.repeat = (rate, delay);
+                state.layout_changed();
             }
             _ => {}
         }

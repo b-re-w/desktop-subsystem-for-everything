@@ -5,9 +5,9 @@
 // subsystem. On a Linux host the apps draw on the GPU themselves, and their buffers go to the
 // host's Wayland as they are, through a link of their own.
 //
-// That link carries length-framed renderer messages (renderer.proto): a GpuImage with the buffer
-// itself, once for each image, and a GpuFrame for each frame after it. A GpuImage of no size says
-// the image is gone.
+// That link carries BufferMessages, each after its length (four bytes, the lowest first): the
+// compositor's Hello, then a WindowImage with the buffer itself, once for each image, and a
+// WindowFrame for each frame after it. Nothing goes back on it.
 //
 // Each frame is one Envelope. The messages that say the same thing for any guest are the
 // control protocol's own (control.proto): a window here is a task there, named by the same
@@ -57,6 +57,7 @@ message Envelope {
     Monitors monitors = 40;
     dsa.control.v1.RequestTaskFrame request_frame = 41;
     BufferReleased buffer_released = 42;
+    BufferFormats buffer_formats = 43;
 
     // Both ways: the clipboard and drags.
     ClipOffer clip_offer = 60;
@@ -73,6 +74,55 @@ message BufferReleased {
   uint32 display_id = 1;
   // The image, as the buffer link named it.
   uint32 image = 2;
+}
+
+// Host to guest, on a Linux host, before its first window: what buffers the host's Wayland shows.
+// The apps are offered these, so that theirs are shown as they are.
+message BufferFormats {
+  repeated BufferFormat formats = 1;
+}
+
+message BufferFormat {
+  // The DRM format and its modifier.
+  uint32 fourcc = 1;
+  uint64 modifier = 2;
+}
+
+// What the buffer link carries.
+message BufferMessage {
+  oneof body {
+    Hello hello = 1;
+    WindowImage image = 2;
+    WindowFrame frame = 3;
+  }
+}
+
+// An image the frames of a window are in. Its memory's descriptor comes with it. One without
+// planes says that the image of this name is gone.
+message WindowImage {
+  uint32 display_id = 1;
+  uint32 image = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  uint32 fourcc = 5;
+  uint64 modifier = 6;
+  // Where each plane is in the memory.
+  repeated BufferPlane planes = 7;
+}
+
+message BufferPlane {
+  uint32 offset = 1;
+  uint32 stride = 2;
+}
+
+// A window's next frame: the top left `width` by `height` pixels of an image.
+message WindowFrame {
+  uint32 display_id = 1;
+  uint32 image = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  // Where it differs from the frame before; unset for everywhere.
+  dsa.control.v1.Rect damage = 5;
 }
 
 message Hello {

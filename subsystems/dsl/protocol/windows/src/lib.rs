@@ -20,7 +20,10 @@ pub mod types {
 
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 
-use types::{envelope::Body, Envelope, Hello, HelloAccepted, HelloRejected, RejectReason};
+use types::{
+    buffer_message, envelope::Body, BufferMessage, Envelope, Hello, HelloAccepted, HelloRejected,
+    RejectReason,
+};
 
 /// The protocol version of this build.
 pub const PROTOCOL_VERSION: u32 = types::ProtocolVersion::Current as u32;
@@ -31,6 +34,29 @@ pub const LINK: &str = "dsl-windows";
 /// The most bytes one read of a clip asks for: far below a frame's limit, so input waits for no
 /// large clip.
 pub const CLIP_PIECE: u32 = 256 * 1024;
+
+/// The name the guest reaches the buffer link by, which only a Linux host serves.
+pub const BUFFER_LINK: &str = "dsl-buffers";
+
+/// The longest message of the buffer link, which carries numbers and no pixels.
+pub const LONGEST_BUFFER_MESSAGE: usize = 4096;
+
+/// A message of the buffer link after its length, as the link carries it.
+pub fn frame_buffer_message(body: buffer_message::Body) -> Vec<u8> {
+    let message = BufferMessage { body: Some(body) }.encode_to_vec();
+    let mut framed = Vec::with_capacity(4 + message.len());
+    framed.extend_from_slice(&(message.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&message);
+    framed
+}
+
+/// Decodes one message of the buffer link, without its length.
+pub fn decode_buffer_message(message: &[u8]) -> Result<buffer_message::Body, DecodeError> {
+    BufferMessage::decode(message)
+        .map_err(|error| DecodeError(error.to_string()))?
+        .body
+        .ok_or_else(|| DecodeError("a buffer message without a body".into()))
+}
 
 /// Encodes `body` as one frame.
 pub fn encode(body: Body) -> Vec<u8> {

@@ -27,6 +27,12 @@ pub trait Screen {
     fn takes(&mut self, buffer: &Dmabuf) -> bool;
     /// Has `image` name an app's GPU buffer.
     fn open(&mut self, image: u32, buffer: &Dmabuf) -> io::Result<()>;
+    /// Whether the host can show an app's buffer `image` as it is.
+    fn shows(&self, _image: u32) -> bool {
+        true
+    }
+    /// The host says what buffers it shows.
+    fn host_shows(&mut self, _formats: &[Format]) {}
     fn close(&mut self, image: u32) -> io::Result<()>;
     /// Puts the pixels `rows` gives into `rect` of `image`.
     fn update(&mut self, image: u32, rect: Rect, drm: u32, rows: &mut Rows) -> io::Result<()>;

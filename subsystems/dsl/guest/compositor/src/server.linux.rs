@@ -26,8 +26,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::Monitors;
+use dsl_windows_protocol::types::{BufferFormats, Monitors};
 use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::keyboard::{KeyboardHandle, XkbConfig};
 use smithay::input::pointer::PointerHandle;
@@ -370,6 +371,7 @@ impl State {
             Body::BufferReleased(released) => {
                 self.buffer_released(released.display_id, released.image)
             }
+            Body::BufferFormats(told) => self.host_shows(told),
             Body::ClipOffer(offer) => self.host_offers(offer),
             Body::ClipRead(read) => self.host_reads(read),
             Body::ClipData(data) => self.host_data(data),
@@ -377,6 +379,24 @@ impl State {
             // The rest is what this side says.
             _ => {}
         }
+    }
+
+    /// The host's desktop says what buffers it shows as they are.
+    fn host_shows(&mut self, told: BufferFormats) {
+        let formats: Vec<Format> = (told.formats.iter())
+            .filter_map(|format| {
+                Some(Format {
+                    code: Fourcc::try_from(format.fourcc).ok()?,
+                    modifier: Modifier::from(format.modifier),
+                })
+            })
+            .collect();
+        let Some(mut pictures) = self.pictures.take() else {
+            return;
+        };
+        pictures.screen.host_shows(&formats);
+        self.offer_buffers(&*pictures.screen);
+        self.pictures = Some(pictures);
     }
 
     /// Offers the apps the formats of what draws now, when they are others than before.

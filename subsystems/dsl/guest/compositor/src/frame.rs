@@ -24,6 +24,8 @@ pub struct Layer {
     pub turn: Turn,
     /// Nothing below it shows through.
     pub opaque: bool,
+    /// The host can show the image as it is.
+    pub showable: bool,
     /// Its content changed since the last frame, here, in the image's pixels; `None` when it
     /// did not.
     pub changed: Option<Rect>,
@@ -197,6 +199,7 @@ impl History {
                 && layer.size == size
                 && only.crop == whole
                 && only.turn == Turn::None
+                && layer.showable
             {
                 return Plan::Post(only.image);
             }
@@ -221,6 +224,7 @@ mod tests {
             place,
             turn: Turn::None,
             opaque: false,
+            showable: true,
             changed: None,
         }
     }
@@ -236,6 +240,16 @@ mod tests {
         assert_eq!(history.next((1200, 900), &[only.clone()], 1.5), Plan::Same);
         only.changed = Some(Rect::sized(1, 1));
         assert_eq!(history.next((1200, 900), &[only], 1.5), Plan::Post(10));
+    }
+
+    #[test]
+    fn lfr4_a_buffer_the_host_cannot_show_is_drawn_over() {
+        let mut only = layer(1, [0.0, 0.0, 100.0, 100.0], (100, 100));
+        only.showable = false;
+        assert!(matches!(
+            History::default().next((100, 100), &[only], 1.0),
+            Plan::Compose { changed, .. } if changed == Rect::sized(100, 100)
+        ));
     }
 
     #[test]

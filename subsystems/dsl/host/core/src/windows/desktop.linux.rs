@@ -16,7 +16,7 @@ mod title_bar;
 #[path = "desktop/window.linux.rs"]
 mod window;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -24,7 +24,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{Monitor, Monitors};
+use dsl_windows_protocol::types::{BufferFormat, BufferFormats, Monitor, Monitors};
 use dsx_protocol::control;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
@@ -37,7 +37,7 @@ use wayland_client::protocol::{
 use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
     presentation_time::client::wp_presentation::{self, WpPresentation},
     viewporter::client::wp_viewporter::WpViewporter,
 };
@@ -197,6 +197,8 @@ pub struct State {
     connection: Connection,
     qh: QueueHandle<State>,
     globals: Globals,
+    /// The buffers the desktop shows: their DRM format and modifier.
+    formats: BTreeSet<(u32, u64)>,
     peers: HashMap<u32, Peer>,
     /// The windows by the number the frames name them by, which is of no other window ever.
     windows: BTreeMap<u32, window::Window>,
@@ -228,7 +230,7 @@ impl Desktop {
     pub fn connect(door: Door) -> Result<Desktop, String> {
         let connection = Connection::connect_to_env()
             .map_err(|error| format!("cannot reach the Wayland desktop: {error}"))?;
-        let (globals, queue) = registry_queue_init::<State>(&connection)
+        let (globals, mut queue) = registry_queue_init::<State>(&connection)
             .map_err(|error| format!("the Wayland desktop does not say what it has: {error}"))?;
         let qh = queue.handle();
         let missing = |what: &str| format!("the Wayland desktop has no {what}");
@@ -246,7 +248,8 @@ impl Desktop {
                 .bind(&qh, 1..=6, ())
                 .map_err(|_| missing("xdg_wm_base"))?,
             dmabuf: globals
-                .bind(&qh, 3..=4, ())
+                // Version 3 says its formats one by one, and later ones in a table.
+                .bind(&qh, 3..=3, ())
                 .map_err(|_| missing("zwp_linux_dmabuf_v1, which shows what the GPU drew"))?,
             viewporter: globals
                 .bind(&qh, 1..=1, ())
@@ -267,6 +270,7 @@ impl Desktop {
             connection: connection.clone(),
             qh: qh.clone(),
             globals: bound,
+            formats: BTreeSet::new(),
             peers: HashMap::new(),
             windows: BTreeMap::new(),
             numbers: HashMap::new(),
@@ -289,6 +293,10 @@ impl Desktop {
                 }
             }
         });
+        // What the desktop has to say of what was bound, before the first guest is told.
+        queue
+            .roundtrip(&mut state)
+            .map_err(|error| format!("the Wayland desktop does not answer: {error}"))?;
         Ok(Desktop { queue, state })
     }
 
@@ -363,6 +371,10 @@ impl State {
     }
 
     fn guest_up(&mut self, guest: Guest) {
+        let formats = (self.formats.iter())
+            .map(|&(fourcc, modifier)| BufferFormat { fourcc, modifier })
+            .collect();
+        guest.tell(Body::BufferFormats(BufferFormats { formats }));
         guest.tell(Body::Monitors(self.monitors()));
         if let Some(layout) = self.seat.layout.clone() {
             guest.tell(Body::KeyboardLayout(layout));
@@ -572,6 +584,27 @@ impl Dispatch<ZxdgOutputV1, u32> for State {
     }
 }
 
+impl Dispatch<ZwpLinuxDmabufV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufV1,
+        event: zwp_linux_dmabuf_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_linux_dmabuf_v1::Event::Modifier {
+            format,
+            modifier_hi,
+            modifier_lo,
+        } = event
+        {
+            let modifier = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
+            state.formats.insert((format, modifier));
+        }
+    }
+}
+
 impl Dispatch<XdgWmBase, ()> for State {
     fn event(
         _: &mut Self,
@@ -620,7 +653,6 @@ impl Dispatch<XdgToplevelIconManagerV1, ()> for State {
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlSubcompositor);
 delegate_noop!(State: ignore WlShm);
-delegate_noop!(State: ignore ZwpLinuxDmabufV1);
 delegate_noop!(State: ignore WpViewporter);
 delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore ZxdgDecorationManagerV1);
