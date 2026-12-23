@@ -1,0 +1,157 @@
+//! The units that start this program in a distribution, each when something asks for it. Nothing
+//! of them runs before.
+
+/// Where a distribution finds this program.
+pub const PROGRAM: &str = "/run/dsl/parts/integration/dsl-integration";
+
+/// The system's units: the name, the text, and whether it starts with the distribution.
+pub fn system() -> Vec<(&'static str, String, bool)> {
+    vec![
+        (
+            "dsl-open.socket",
+            format!(
+                "\
+[Unit]
+Description=Apps and files the host opens
+[Socket]
+ListenStream={folder}/{socket}
+SocketMode=0600
+Symlinks={folder}/{ready}
+Accept=yes
+MaxConnections=256
+",
+                folder = crate::SOCKETS,
+                socket = crate::OPEN_SOCKET,
+                ready = crate::OPEN_READY,
+            ),
+            true,
+        ),
+        (
+            "dsl-open@.service",
+            format!(
+                "\
+[Unit]
+Description=Opens what the host asked for
+After=dbus.socket systemd-user-sessions.service
+CollectMode=inactive-or-failed
+[Service]
+ExecStart={PROGRAM} open
+StandardInput=socket
+StandardOutput=journal
+"
+            ),
+            false,
+        ),
+        (
+            "dsl-sound.socket",
+            "\
+[Unit]
+Description=The host's sound for apps
+[Socket]
+ListenStream=/run/pulse/native
+SocketMode=0666
+DirectoryMode=0755
+"
+            .to_owned(),
+            true,
+        ),
+        (
+            "dsl-sound.service",
+            format!(
+                "\
+[Unit]
+Description=Plays and records apps' sound on the host
+StartLimitIntervalSec=0
+[Service]
+ExecStart={PROGRAM} sound
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+"
+            ),
+            false,
+        ),
+    ]
+}
+
+/// Files under `/run`, by path. An empty unit there stands for none: the sound servers that a
+/// distribution would run for each user have no sound card to serve, and the apps then use
+/// `/run/pulse/native`, the place of the system's server.
+pub fn files() -> Vec<(String, String)> {
+    let user = "/run/systemd/user";
+    let mut files: Vec<(String, String)> = [
+        "pulseaudio.service",
+        "pulseaudio.socket",
+        "pipewire-pulse.service",
+        "pipewire-pulse.socket",
+    ]
+    .iter()
+    .map(|unit| (format!("{user}/{unit}"), String::new()))
+    .collect();
+    files.extend([
+        (
+            format!("{user}/pipewire.service.d/50-dsl.conf"),
+            "[Unit]\nWants=dsl-pipewire.service\n".to_owned(),
+        ),
+        (
+            format!("{user}/dsl-pipewire.service"),
+            "\
+[Unit]
+Description=The host's sound for apps that use PipeWire
+BindsTo=pipewire.service
+After=pipewire.service
+[Service]
+ExecStart=pipewire -c /run/dsl/pipewire.conf
+"
+            .to_owned(),
+        ),
+        ("/run/dsl/pipewire.conf".to_owned(), PIPEWIRE.to_owned()),
+    ]);
+    files
+}
+
+/// A client of the user's PipeWire that gives it the host's speakers and microphone.
+const PIPEWIRE: &str = r#"context.properties = { }
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.* = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-pulse-tunnel
+      args = {
+          tunnel.mode = sink
+          pulse.server.address = "unix:/run/pulse/native"
+          stream.props = { node.name = "dsl.speakers" node.description = "Host speakers" }
+      } }
+    { name = libpipewire-module-pulse-tunnel
+      args = {
+          tunnel.mode = source
+          pulse.server.address = "unix:/run/pulse/native"
+          stream.props = { node.name = "dsl.microphone" node.description = "Host microphone" }
+      } }
+]
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfr5_nothing_of_the_integration_runs_until_it_is_asked_for() {
+        for (name, _, started) in system() {
+            assert_eq!(started, name.ends_with(".socket"), "{name}");
+        }
+    }
+
+    #[test]
+    fn lfr5_every_file_is_in_the_memory_of_run() {
+        let files = files();
+        assert!(files.iter().all(|(path, _)| path.starts_with("/run/")));
+        let empty = files.iter().filter(|(_, text)| text.is_empty()).count();
+        assert_eq!(empty, 4);
+    }
+}

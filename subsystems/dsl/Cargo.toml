@@ -6,6 +6,7 @@ resolver = "2"
 members = [
     "guest/first-files",
     "guest/init",
+    "guest/integration",
     "host/core",
     "protocol/integration",
 ]
