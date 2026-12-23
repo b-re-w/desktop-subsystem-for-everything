@@ -40,10 +40,6 @@ pub mod contain;
     target_os = "macos"
 ))]
 pub mod devices;
-/// The host's drives for a kernel in a container, from the process beside it.
-#[cfg(windows)]
-#[path = "drives.mingw.rs"]
-pub mod drives;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

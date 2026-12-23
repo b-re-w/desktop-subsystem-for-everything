@@ -1,5 +1,7 @@
 //! Tells the host which apps each distribution has, and passes on what the host opens.
 //!
+//! The host's folders come and go by the same connection ([`crate::shares`]).
+//!
 //! It is one thread of the guest's first program. The folders and files that were looked at to
 //! find the apps are the ones that are watched, so a package that is installed, updated or
 //! removed wakes it by the files it changes, and nothing is looked at in between. The host is
@@ -20,6 +22,7 @@ use dsx_transport::{host_link, FrameSender};
 use prost::Message;
 
 use crate::root::{path_of, Root};
+use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
 use crate::{apps, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
 
@@ -34,6 +37,8 @@ pub struct Distribution {
     pub root: PathBuf,
     /// Its systemd, by the number the first program knows it by.
     pub systemd: i32,
+    /// What it sees of the host's.
+    pub shares: Arc<Shares>,
 }
 
 /// Starts the thread. Called once the distributions were started: from then on the first program
@@ -440,13 +445,22 @@ fn pass_on(
 ) {
     let (id, request) = match &body {
         Body::OpenApp(asked) => (asked.distribution.clone(), Some(asked.request)),
+        Body::ChangeShares(asked) => (asked.distribution.clone(), Some(asked.request)),
         Body::ServeFiles(asked) => (asked.distribution.clone(), None),
         _ => return,
     };
     let (distributions, answer) = (Arc::clone(distributions), Arc::clone(sender));
     let run = move || {
         let error = match distributions.iter().find(|one| one.id == id) {
-            Some(one) => ask(one, body).err().unwrap_or_default(),
+            Some(one) => match body {
+                // It is the first program's to mount, for a distribution that starts too.
+                Body::ChangeShares(asked) => {
+                    (one.shares).change(one.systemd, &asked.removed, &asked.added)
+                }
+                body => ask(one, body),
+            }
+            .err()
+            .unwrap_or_default(),
             None => format!("{id} does not run"),
         };
         match request {

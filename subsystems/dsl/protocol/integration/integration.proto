@@ -6,6 +6,7 @@
 // distribution's apps, now and whenever they change, and the host asks it to open them. The
 // other is between an entry of the host's start menu and DSL's service, on the host: the entry
 // says Hello and sends one OpenApp, whose files are the host's own paths, and is told how it went.
+// The `dsl` command asks the service there too, with a ShareFolder.
 //
 // Envelope fields 1 to 3 and every field of Hello and HelloAnswer keep their numbers and types.
 syntax = "proto3";
@@ -27,10 +28,14 @@ message Envelope {
 
     // Host to guest, and an entry of the start menu to the service.
     OpenApp open_app = 20;
-    // How an OpenApp went, to whoever sent it.
+    // How an OpenApp, a ShareFolder or a ChangeShares went, to whoever sent it.
     Opened opened = 21;
     // Host to guest.
     ServeFiles serve_files = 22;
+    // The `dsl` command to the service.
+    ShareFolder share_folder = 23;
+    // Host to guest.
+    ChangeShares change_shares = 24;
   }
 }
 
@@ -122,11 +127,33 @@ message OpenApp {
 
 message Opened {
   uint64 request = 1;
-  // Why the app was not opened; empty when it was.
+  // Why what was asked was not done; empty when it was.
   string error = 2;
 }
 
 // Something on the host opens a distribution's files: its file server is to connect.
 message ServeFiles {
   string distribution = 1;
+}
+
+// The user turns something of the host's on or off for a distribution, at once and from then on.
+message ShareFolder {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // `drives`, a standard folder (`Documents`), or the whole path of a folder of the host.
+  string what = 3;
+  bool on = 4;
+}
+
+// What a distribution that runs sees of the host's is not as it was. Each text is a word as the
+// kernel's command line has it (shares.rs).
+message ChangeShares {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // These are unmounted: a file that is open in one gives an error from then on.
+  repeated string removed = 3;
+  // These are mounted, after the others are gone.
+  repeated string added = 4;
 }

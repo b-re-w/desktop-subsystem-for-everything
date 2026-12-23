@@ -22,8 +22,13 @@ impl Root {
         let path = CString::new(path)?;
         // SAFETY: plain data that the kernel reads, for which zero is a value.
         let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-        // A pipe in the place of a file would hold the caller up without O_NONBLOCK.
-        how.flags = (flags | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY) as u64;
+        // A pipe in the place of a file would hold the caller up without O_NONBLOCK. One that is
+        // only looked at is not opened, and openat2 takes neither flag with O_PATH.
+        let opened = match flags & libc::O_PATH {
+            0 => libc::O_NONBLOCK | libc::O_NOCTTY,
+            _ => 0,
+        };
+        how.flags = (flags | libc::O_CLOEXEC | opened) as u64;
         how.resolve = libc::RESOLVE_IN_ROOT;
         // SAFETY: a NUL-terminated path and a structure of the given size.
         let fd = unsafe {

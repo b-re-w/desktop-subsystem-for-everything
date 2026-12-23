@@ -8,15 +8,17 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use dsx_process::contain::Container;
+use dsx_process::link_listener::{Carries, LinkListener};
+
+use crate::kernel::CONTAINER;
+
 #[cfg(windows)]
 #[path = "channels.mingw.rs"]
 mod host;
 #[cfg(not(windows))]
 #[path = "channels.native.rs"]
 mod host;
-
-/// The name the kernel's program is given the folder of the guest's places by.
-pub const LINKS_FOLDER: &str = "dsl-links";
 
 /// Where the service answers DSL's own programs.
 pub const SERVICE: &str = "service";
@@ -35,10 +37,23 @@ pub fn link(state: &Path, name: &str) -> String {
     host::link(&whole(state), name)
 }
 
-/// The folder of [`link`]'s places, which the kernel's container has to be let into. `None` on a
-/// host whose places are in no folder.
-pub fn links_folder(state: &Path) -> Option<PathBuf> {
-    host::links_folder(&whole(state))
+/// Who connects to a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// The user's programs, outside the kernel's container.
+    User,
+    /// The kernel's process too, in its container.
+    Guest,
+}
+
+/// Listens at `place`, for `caller`.
+pub fn bind(place: &str, carries: Carries, caller: Caller) -> Result<LinkListener, String> {
+    let said = |why: io::Error| format!("{place}: {why}");
+    let inside = match caller {
+        Caller::User => None,
+        Caller::Guest => Some(Container::identity(CONTAINER).map_err(said)?),
+    };
+    LinkListener::bind(place, carries, inside.as_deref()).map_err(said)
 }
 
 /// Makes the folders the places are in, which only the user may look into.
@@ -63,9 +78,10 @@ mod tests {
         assert_ne!(place(one, SERVICE), place(Path::new("two"), SERVICE));
         assert_ne!(place(one, SERVICE), place(one, TOLD));
         assert_ne!(place(one, SERVICE), link(one, SERVICE));
-        if let Some(links) = links_folder(one) {
-            assert!(Path::new(&link(one, "a")).starts_with(&links));
-            assert!(!Path::new(&place(one, SERVICE)).starts_with(&links));
+        if cfg!(unix) {
+            // The container is let into the folder of the one, where the other is not.
+            let folder = |place: &str| Path::new(place).parent().map(Path::to_owned);
+            assert_ne!(folder(&place(one, SERVICE)), folder(&link(one, SERVICE)));
         }
     }
 }

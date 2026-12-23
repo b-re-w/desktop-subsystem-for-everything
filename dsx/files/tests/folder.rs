@@ -103,7 +103,7 @@ fn fr29_a_file_is_read_as_the_host_has_it() {
     assert_eq!(folders.read(open, 0, &mut bytes), Ok(18));
     assert_eq!(folders.look(docs, b"/word.txt"), Err(errno::ENOENT));
     folders.close(open);
-    assert_eq!(folders.read(open, 0, &mut bytes), Err(errno::EBADF));
+    assert_eq!(folders.read(open, 0, &mut bytes), Err(errno::EIO));
 }
 
 #[test]

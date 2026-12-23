@@ -7,6 +7,7 @@ use dsl_base_protocol::{check, decode, Body, LINK};
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::Listener;
 
+use crate::channels::{self, Caller};
 use crate::session::Session;
 
 /// The place the first program connects to, before the guest starts.
@@ -15,14 +16,12 @@ pub struct Control(LinkListener);
 impl Control {
     /// The name and the place of the link for the kernel's program.
     pub fn link(state: &std::path::Path) -> (String, String) {
-        (LINK.to_owned(), crate::channels::link(state, LINK))
+        (LINK.to_owned(), channels::link(state, LINK))
     }
 
     pub fn listen(state: &std::path::Path) -> Result<Control, String> {
         let (_, place) = Control::link(state);
-        LinkListener::bind(&place, Carries::Frames)
-            .map(Control)
-            .map_err(|why| format!("{place}: {why}"))
+        channels::bind(&place, Carries::Frames, Caller::Guest).map(Control)
     }
 
     /// Follows the guest on a thread that sleeps until it says something. `started` is called

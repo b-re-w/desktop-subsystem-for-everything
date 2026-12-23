@@ -31,8 +31,8 @@ use crate::spaces::{
     Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
-pub use dsx_files::folder::{drives_kept_in, EVERY_DRIVE};
 use dsx_files::folder::{About, Errno, Folders};
+pub use dsx_files::folder::{Connect, EVERY_DRIVE};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -76,6 +76,9 @@ pub struct Options {
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
+    /// How the program is reached that offers more folders, which come and go while the kernel
+    /// runs: it opens their files for this process.
+    pub offered: Option<Connect>,
     /// The host's programs the guest can connect to: what it calls each, and where it answers
     /// (a named pipe's whole name on Windows).
     pub links: Vec<Program>,
@@ -2793,6 +2796,8 @@ fn run_from(
     if Some(image.machine()) != crate::image::Machine::HOST {
         return Err(ImageError::Processor(image.machine()).into());
     }
+    // Without it the memory might begin where the kernel destroys what is on its disks.
+    let block = image.block().ok_or(ImageError::NoBlock)?;
     let span = image.span();
     let view = dsx_memory::VIEW;
     // Where each piece of the image comes from: a piece of its file, or a copy.
@@ -2812,11 +2817,15 @@ fn run_from(
     let command_line =
         CString::new(options.command_line.as_str()).map_err(|_| StartError::CommandLine)?;
     let folders = Folders::new(&options.folders).map_err(StartError::Folders)?;
+    if let Some(connect) = &options.offered {
+        (folders.follow(connect.clone())).map_err(StartError::Folders)?;
+    }
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
+    // It begins where the kernel can use it: at a multiple of the kernel's largest block.
     let memory = Arc::new(
-        Pool::with_room(options.memory as u64, options.file_room as u64)
+        Pool::for_kernel(options.memory as u64, options.file_room as u64, block)
             .map_err(StartError::Memory)?,
     );
     // The image's code and read-only data are pieces of its file; the rest is committed now,

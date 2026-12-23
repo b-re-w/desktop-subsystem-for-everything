@@ -1,15 +1,20 @@
 //! The host's file calls behind [`super::Folders`], on Linux.
 
-use std::ffi::{CString, OsString};
+use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
+
+/// The names in a folder.
+#[path = "folder_names.posix.rs"]
+mod names;
+pub(super) use names::{names, Found};
 
 /// What a file is opened for.
 #[derive(Clone, Copy)]
@@ -26,6 +31,12 @@ pub(super) enum For {
 
 /// Whether names are found by other spellings ([`About::folds`]).
 pub(super) const FOLDS: u32 = 0;
+
+/// Whether the time of the last write is noted when the file it was made through is closed.
+pub(super) const NOTES_LATE: bool = false;
+
+/// Whether a process in a container changes a file it was given as whoever gave it can.
+pub(super) const GIVEN_WHOLE: bool = true;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
@@ -219,48 +230,8 @@ pub(super) fn set_read_only(file: &File, on: bool) -> Result<()> {
     std::fs::set_permissions(itself(file), std::fs::Permissions::from_mode(mode))
 }
 
-/// A name in a folder, with its id and kind when the host said them with the name.
-pub(super) struct Found {
-    pub(super) name: OsString,
-    pub(super) is: Option<(u64, u32)>,
-}
-
-pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
-    std::fs::read_dir(itself(folder))?
-        .map(|entry| {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            Ok(Found {
-                name: entry.file_name(),
-                is: if kind.is_dir() {
-                    Some((entry.ino(), FOLDER))
-                } else if kind.is_file() {
-                    Some((entry.ino(), FILE))
-                } else {
-                    None
-                },
-            })
-        })
-        .collect()
-}
-
 /// Where a desktop's service for disks makes a folder for each user, with their drives in it.
 const MEDIA: [&str; 2] = ["/run/media", "/media"];
-
-/// The folders of all users, since the user's own is made with their first drive. The host keeps
-/// each user out of the others'.
-pub(super) fn drives_kept_in() -> Vec<PathBuf> {
-    MEDIA
-        .iter()
-        .map(PathBuf::from)
-        .filter(|media| media.is_dir())
-        .collect()
-}
-
-/// This process itself calls the host for the drives' files.
-pub(super) fn drives_calls() -> std::sync::Arc<dyn super::Calls> {
-    std::sync::Arc::new(super::Own)
-}
 
 /// The drives of the host, each by its volume's name.
 pub(super) fn drives() -> Vec<(String, PathBuf)> {

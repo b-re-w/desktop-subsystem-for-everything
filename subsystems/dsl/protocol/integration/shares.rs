@@ -1,5 +1,6 @@
 //! How the host tells the guest which of its folders and drives each distribution sees: words of
-//! the kernel's command line, since the distributions start with them.
+//! the kernel's command line, since the distributions start with them. What changes while they run
+//! comes as the same words in a message.
 
 use dsx_base::percent::decode_text;
 

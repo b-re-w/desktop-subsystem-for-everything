@@ -17,6 +17,11 @@ use std::sync::atomic::AtomicBool;
 use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
 
+/// The names in a folder.
+#[path = "folder_names.posix.rs"]
+mod names;
+pub(super) use names::{names, Found};
+
 /// What a file is opened for.
 #[derive(Clone, Copy)]
 pub(super) enum For {
@@ -32,6 +37,13 @@ pub(super) enum For {
 
 /// Whether names are found by other spellings ([`About::folds`]).
 pub(super) const FOLDS: u32 = 1;
+
+/// Whether the time of the last write is noted when the file it was made through is closed.
+pub(super) const NOTES_LATE: bool = false;
+
+/// Whether a process in a container changes a file it was given as whoever gave it can. The
+/// sandbox asks again for some changes of an open file, by where the file is.
+pub(super) const GIVEN_WHOLE: bool = false;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     let file = OpenOptions::new()
@@ -336,75 +348,6 @@ pub(super) fn set_read_only(file: &File, on: bool) -> Result<()> {
     // Through the open file itself, not the path it had: that may be another file's by now.
     // SAFETY: an open file.
     said(unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) })
-}
-
-/// A name in a folder, with its id and kind when the host said them with the name.
-pub(super) struct Found {
-    pub(super) name: OsString,
-    pub(super) is: Option<(u64, u32)>,
-}
-
-pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
-    // Read through the open folder, not the path it had: that may be another folder's by now.
-    // SAFETY: an open file; the copy is the directory stream's own, closed with it.
-    let copy = unsafe { libc::dup(folder.as_raw_fd()) };
-    said(copy)?;
-    // SAFETY: a descriptor the call takes over on success.
-    let stream = unsafe { libc::fdopendir(copy) };
-    if stream.is_null() {
-        let why = Error::last_os_error();
-        // SAFETY: the descriptor was not taken over.
-        unsafe { libc::close(copy) };
-        return Err(why);
-    }
-    // SAFETY: a stream that is open; it is read from its start.
-    unsafe { libc::rewinddir(stream) };
-    let mut found = Vec::new();
-    loop {
-        // SAFETY: errno is set to 0 so the end is told from an error.
-        unsafe { *libc::__error() = 0 };
-        // SAFETY: an open stream; the entry is read before the next call.
-        let entry = unsafe { libc::readdir(stream) };
-        if entry.is_null() {
-            let why = Error::last_os_error();
-            // SAFETY: the stream is open and not used again.
-            unsafe { libc::closedir(stream) };
-            return match why.raw_os_error() {
-                Some(0) | None => Ok(found),
-                Some(_) => Err(why),
-            };
-        }
-        // SAFETY: the entry is valid, and its name ends in zero.
-        let (name, kind, id) = unsafe {
-            let entry = &*entry;
-            (
-                CStr::from_ptr(entry.d_name.as_ptr()).to_bytes().to_vec(),
-                entry.d_type,
-                entry.d_ino,
-            )
-        };
-        if name == b"." || name == b".." {
-            continue;
-        }
-        found.push(Found {
-            name: OsString::from_vec(name),
-            is: match kind {
-                libc::DT_DIR => Some((id, FOLDER)),
-                libc::DT_REG => Some((id, FILE)),
-                _ => None,
-            },
-        });
-    }
-}
-
-/// Everything: the startup disk is one of the drives, and the others are mounted below it.
-pub(super) fn drives_kept_in() -> Vec<PathBuf> {
-    vec!["/".into()]
-}
-
-/// This process itself calls the host for the drives' files.
-pub(super) fn drives_calls() -> std::sync::Arc<dyn super::Calls> {
-    std::sync::Arc::new(super::Own)
 }
 
 /// The drives of the host, each by its volume's name.

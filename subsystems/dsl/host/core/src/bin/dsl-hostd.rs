@@ -21,14 +21,15 @@ use std::process::{ChildStderr, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::starting::{self, Starter};
-use dsl_host_core::{channels, install, layout, log, places, running, service, session_end};
+use dsl_host_core::{install, layout, log, places, running, service, session_end};
 use dsx_memory::host_facts::HostFacts;
-use dsx_process::link_listener::{Carries, LinkListener};
+use dsx_process::link_listener::Carries;
 use dsx_transport::{Closer, Listener};
 
 #[cfg(windows)]
@@ -213,12 +214,7 @@ fn run_guest(
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
-    let mut given = parts::prepare(&mut parts, &about)?;
-    // The kernel's container is let into the folder of the places it connects to.
-    let links_folder = channels::links_folder(state);
-    given
-        .folders
-        .extend(links_folder.map(|folder| (channels::LINKS_FOLDER.to_owned(), folder)));
+    let given = parts::prepare(&mut parts, &about)?;
     let mut links = vec![Control::link(state)];
     links.extend(parts::links(&parts));
     let plan = kernel::plan(&Start {
@@ -327,8 +323,7 @@ impl Answering {
         session: &Arc<Session>,
         stop: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
-        let listener =
-            LinkListener::bind(place, Carries::Frames).map_err(|why| format!("{place}: {why}"))?;
+        let listener = channels::bind(place, Carries::Frames, Caller::User)?;
         let closer = listener.closer();
         let (session, stop) = (Arc::clone(session), Arc::clone(stop));
         let thread = std::thread::Builder::new()

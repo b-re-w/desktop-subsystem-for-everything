@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use dsx_process::link_listener::{connect, Carries, LinkListener};
+use dsx_process::link_listener::{connect, Carries};
 use dsx_process::session::SessionState;
 use dsx_protocol::host_api::types::{
     envelope::Body, request, response, GetStatus, Request, Role, StopSession, WatchStatus,
@@ -15,9 +15,10 @@ use dsx_protocol::host_api::types::{
 use dsx_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
 use dsx_transport::{Connection, Listener, TransportError};
 
+use crate::channels::{self, Caller};
+use crate::layout;
 use crate::lock::Lock;
 use crate::session::Status;
-use crate::{channels, layout};
 
 #[cfg(target_os = "linux")]
 #[path = "launch.linux.rs"]
@@ -220,8 +221,7 @@ fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
     let program = programs.join(format!("dsl-hostd{}", std::env::consts::EXE_SUFFIX));
     let program = std::path::absolute(program).map_err(|why| why.to_string())?;
     let told = channels::place(state, channels::TOLD);
-    let mut listener =
-        LinkListener::bind(&told, Carries::Frames).map_err(|why| format!("{told}: {why}"))?;
+    let mut listener = channels::bind(&told, Carries::Frames, Caller::User)?;
     let text = state
         .to_str()
         .ok_or("DSL's state is in a folder whose name is not text")?;

@@ -129,6 +129,9 @@ DSX는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
 [Apache-2.0](https://github.com/thisisthepy/desktop-subsystem-for-everything/blob/main/LICENSE).
 서드파티 구성 요소는 각자의 라이선스를 따릅니다.
 
+Windows 호스트에서 게스트의 파일을 `\\dsx`에 보여 주는 데에는 WinFsp를 씁니다.
+[WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp).
+
 ## 상표
 
 Linux는 미국과 그 밖의 나라에서 Linus Torvalds의 등록 상표입니다. Microsoft와 Windows는
