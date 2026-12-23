@@ -43,6 +43,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-host-cuda"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-link",
+ "dsl-guest-cuda",
+ "dsl-guest-nvml",
+ "dsx-memory",
+ "windows-sys",
+]
+
+[[package]]
 name = "dsl-init"
 version = "0.1.0"
 dependencies = [

@@ -11,6 +11,7 @@ members = [
     "guest/first-files",
     "guest/init",
     "host/core",
+    "host/cuda",
 ]
 
 [workspace.package]
