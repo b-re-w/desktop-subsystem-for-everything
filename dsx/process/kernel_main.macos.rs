@@ -86,6 +86,9 @@ pub fn while_inside(
     run()
 }
 
+/// The container is let into the drives itself.
+pub fn reach_drives() {}
+
 /// Lets the container's programs connect to the host's programs at `links`, and to the one that
 /// says which app each output plays.
 pub fn let_connect(
@@ -103,9 +106,6 @@ pub fn let_connect(
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     dsx_process::contain::contained().then_some(dsx_kernel::networks::own_addresses)
 }
-
-/// The container is let into the drives itself.
-pub fn reach_drives() {}
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is heard on a queue of its
 /// own (`EVFILT_SIGNAL`), which the loop that carries the guest's connections waits on with the

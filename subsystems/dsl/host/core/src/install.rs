@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::distros::{Installed, Pin};
 use crate::image::{erofs, iso, squashfs, tar};
+use crate::integration::menu;
 use crate::lock::Lock;
 use crate::{blank_disk, layout, wsl};
 
@@ -38,7 +39,7 @@ impl Host for Computer {
     fn room(&self, folder: &Path) -> io::Result<u64> {
         let folders = [("state".to_owned(), folder.to_owned())];
         dsx_files::folder::Folders::new(&folders)?
-            .space(0)
+            .space(0, b"")
             .map(|(_, free)| free)
             .map_err(|number| io::Error::other(format!("the host's error {number}")))
     }
@@ -155,7 +156,8 @@ pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     installed.remove(id).map_err(|why| why.to_string())?;
     // First it is no longer installed, so it never starts from a folder that is half removed.
     write_installed(state, &installed)?;
-    clear(&layout::distribution(state, id))
+    clear(&layout::distribution(state, id))?;
+    menu::clear(state, installed.ids())
 }
 
 fn clear(folder: &Path) -> Result<(), String> {

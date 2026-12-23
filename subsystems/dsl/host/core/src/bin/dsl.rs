@@ -7,6 +7,10 @@
 //!                          adds it from its publisher's image, which was downloaded already
 //! dsl remove <id>          removes a distribution and its disks, the default one too
 //! dsl start                runs DSL until this command's input ends (dsl-hostd)
+//! dsl share <id>           the host's folders and drives a distribution sees
+//! dsl share <id> <what> on|off
+//!                          turns one on or off: `drives`, a standard folder (`Documents`), or
+//!                          the whole path of a folder; from DSL's next start on
 //! ```
 //!
 //! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
@@ -15,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use dsl_host_core::distros::{self, Processor};
-use dsl_host_core::{install, places};
+use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
+use dsl_host_core::{install, integration, layout, places};
+use dsx_files::file_share::FOLDERS;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -32,8 +38,12 @@ fn main() -> ExitCode {
         (Some(state), ["install", "--image", image, id]) => add(&state, id, Some(Path::new(image))),
         (Some(state), ["remove", id]) => install::remove(&state, id),
         (Some(_), ["start"]) => start(named.as_deref()),
+        (Some(state), ["share", id]) => shared(&state, id),
+        (Some(state), ["share", id, what, "on"]) => share(&state, id, what, true),
+        (Some(state), ["share", id, what, "off"]) => share(&state, id, what, false),
         _ => Err(
-            "usage: dsl list | dsl install [--image <file>] [<id>] | dsl remove <id> | dsl start"
+            "usage: dsl list | dsl install [--image <file>] [<id>] | dsl remove <id> | dsl start | \
+                  dsl share <id> [<folder>|drives on|off]"
                 .to_owned(),
         ),
     };
@@ -76,6 +86,36 @@ fn default_id() -> Result<&'static str, String> {
 fn add(state: &Path, id: &str, image: Option<&Path>) -> Result<(), String> {
     let pin = distros::offered_pin(id, Processor::host()).map_err(|why| why.to_string())?;
     install::install(state, &pin, image, &mut install::Computer)
+}
+
+fn check_installed(state: &Path, id: &str) -> Result<(), String> {
+    if install::read_installed(state).contains(id) {
+        Ok(())
+    } else {
+        Err(format!("{id} is not installed"))
+    }
+}
+
+fn shared(state: &Path, id: &str) -> Result<(), String> {
+    check_installed(state, id)?;
+    let chosen = Chosen::read(state, id);
+    for name in std::iter::once(ALL_DRIVES).chain(FOLDERS) {
+        let on = chosen.is_on(name, integration::is_sandbox());
+        println!("{} {name}", if on { "on " } else { "off" });
+    }
+    for folder in &chosen.folders {
+        println!("on  {}", folder.display());
+    }
+    Ok(())
+}
+
+fn share(state: &Path, id: &str, what: &str, on: bool) -> Result<(), String> {
+    check_installed(state, id)?;
+    let mut chosen = Chosen::read(state, id);
+    chosen.set(what, on)?;
+    chosen
+        .write(state, id)
+        .map_err(|e| format!("{}: {e}", layout::settings(state, id).display()))
 }
 
 fn start(state: Option<&Path>) -> Result<(), String> {

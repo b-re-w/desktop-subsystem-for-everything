@@ -78,3 +78,13 @@ pub fn first_files(programs: &Path) -> PathBuf {
 pub fn log(state: &Path) -> PathBuf {
     state.join("dsl.log")
 }
+
+/// What the user chose for one distribution: gone with it.
+pub fn settings(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("settings")
+}
+
+/// The apps' icons, and which entries of the host's start menu are DSL's.
+pub fn apps(state: &Path) -> PathBuf {
+    state.join("apps")
+}

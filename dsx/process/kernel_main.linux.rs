@@ -131,6 +131,9 @@ pub fn while_inside(
     run()
 }
 
+/// The container is let into the drives itself.
+pub fn reach_drives() {}
+
 /// The container needs no word of the host's programs its own connect to.
 pub fn let_connect(
     _container: &Container,
@@ -144,9 +147,6 @@ pub fn let_connect(
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
 }
-
-/// The container is let into the drives itself.
-pub fn reach_drives() {}
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is read from a descriptor by
 /// the loop that carries the guest's connections: no thread waits for it alone.

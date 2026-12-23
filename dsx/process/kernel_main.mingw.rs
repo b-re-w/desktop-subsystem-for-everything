@@ -119,6 +119,11 @@ pub fn while_inside(
     run()
 }
 
+/// Has the drives' files opened beside the container this process is in.
+pub fn reach_drives() {
+    dsx_process::drives::ask();
+}
+
 /// The container needs no word of the host's programs its own connect to.
 pub fn let_connect(
     _container: &Container,
@@ -131,11 +136,6 @@ pub fn let_connect(
 /// The container has the host itself keep the guest from the host's own services.
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
-}
-
-/// Has the drives' files opened beside the container this process is in.
-pub fn reach_drives() {
-    dsx_process::drives::ask();
 }
 
 /// Calls `tell` whenever the event `Local\dsx-kernel-memory-<process id>` is set. The thread
