@@ -29,6 +29,9 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
+#[cfg(windows)]
+#[path = "beside.mingw.rs"]
+mod beside;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(
@@ -37,6 +40,10 @@ pub mod contain;
     target_os = "macos"
 ))]
 pub mod devices;
+/// The host's drives for a kernel in a container, from the process beside it.
+#[cfg(windows)]
+#[path = "drives.mingw.rs"]
+pub mod drives;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

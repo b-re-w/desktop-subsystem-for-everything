@@ -189,7 +189,15 @@ impl Distribution<'_> {
                 sys::unmount(&Path::new(DISTRIBUTIONS).join(other).join(folder));
             }
         }
+        // The host's folders and drives that the user shares with it.
+        let line = fs::read_to_string("/proc/cmdline")?;
+        dsl_integration::shares::mount_all(root, self.id, &line);
         sys::enter(root)
+    }
+
+    /// Where the distribution's files are, for the guest's first program.
+    pub fn root(id: &str) -> PathBuf {
+        Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
 }
 

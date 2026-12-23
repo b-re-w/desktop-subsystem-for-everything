@@ -11,5 +11,9 @@ publish.workspace = true
 name = "dsl-init"
 path = "src/main.rs"
 
+[dependencies]
+# The units and threads that join each distribution with the host.
+dsl-integration = { path = "../integration" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

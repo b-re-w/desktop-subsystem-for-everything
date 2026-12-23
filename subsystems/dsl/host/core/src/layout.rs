@@ -53,3 +53,18 @@ pub fn kernel_image(programs: &Path) -> PathBuf {
 pub fn first_files(programs: &Path) -> PathBuf {
     programs.join("dsl-first-files.cpio")
 }
+
+/// What the guest said on its console since DSL was started from the start menu.
+pub fn log(state: &Path) -> PathBuf {
+    state.join("dsl.log")
+}
+
+/// What the user chose for one distribution: gone with it.
+pub fn settings(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("settings")
+}
+
+/// The apps' icons, and which entries of the host's start menu are DSL's.
+pub fn apps(state: &Path) -> PathBuf {
+    state.join("apps")
+}

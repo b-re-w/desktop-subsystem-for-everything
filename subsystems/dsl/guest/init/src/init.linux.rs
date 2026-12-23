@@ -6,6 +6,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 
+use dsl_integration::watch;
+
 use crate::distribution::{self, Distribution};
 use crate::sys::{self, fail};
 
@@ -122,6 +124,16 @@ fn run() -> io::Result<()> {
             }
             Err(error) => eprintln!("dsl-init: {id} cannot start: {error}"),
         }
+    }
+
+    // Tells the host their apps, on a thread of its own: no child is made after it starts.
+    let integrated = running.iter().map(|(pid, one)| watch::Distribution {
+        id: one.id.clone(),
+        root: Distribution::root(&one.id),
+        systemd: *pid,
+    });
+    if let Err(error) = watch::start(integrated.collect()) {
+        eprintln!("dsl-init: the host is not told of any app: {error}");
     }
 
     // When no distribution is left (each one's systemd stopped, as at the power button), the

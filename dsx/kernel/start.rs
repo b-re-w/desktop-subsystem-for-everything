@@ -31,6 +31,7 @@ use crate::spaces::{
     Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
+pub use dsx_files::folder::{drives_kept_in, EVERY_DRIVE};
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
@@ -81,6 +82,10 @@ pub struct Options {
     /// The host's programs in this process that the guest can connect to, after `links`: its
     /// devices, which this process uses itself.
     pub served: Vec<Served>,
+    /// How the host is asked for its own addresses, where this process is what keeps the guest
+    /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
+    /// nothing is to.
+    pub own_addresses: Option<crate::guard::Ask>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -1502,9 +1507,16 @@ fn folder_find(name: *const u8, length: u64) -> i64 {
 }
 
 kernel_abi! {
-fn folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64 {
+fn folder_space(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    total: *mut u64,
+    free: *mut u64,
+) -> i64 {
     with_folders(|folders| {
-        let space = folders.space(folder as usize)?;
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let space = folders.space(folder as usize, unsafe { given(path, length) })?;
         // SAFETY: the kernel passes two words of its own to be written.
         unsafe {
             *total = space.0;
@@ -2967,11 +2979,19 @@ fn run_from(
         move || time.raise(0, IRQ_LINK)
     })
     .with_served(&options.served, gather(&memory));
+    let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
+    let links = match &own {
+        Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
+        None => links,
+    };
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
-    let networks = Networks::new({
-        let time = time.share();
-        move || time.raise(0, IRQ_NETWORK)
-    });
+    let networks = Networks::with_own(
+        {
+            let time = time.share();
+            move || time.raise(0, IRQ_NETWORK)
+        },
+        own,
+    );
     NETWORKS.store(std::ptr::from_ref(&networks).cast_mut(), Ordering::Release);
     let pressure = Pressure::new({
         let time = time.share();

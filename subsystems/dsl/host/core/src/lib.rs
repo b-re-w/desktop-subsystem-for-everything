@@ -12,6 +12,7 @@
 
 pub mod blank_disk;
 pub mod distros;
+pub mod integration;
 pub mod kernel;
 pub mod layout;
 pub mod parts;
@@ -19,6 +20,7 @@ pub mod parts;
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]
 pub mod places;
+pub mod starting;
 pub mod units;
 pub mod windows;
 pub mod wsl;

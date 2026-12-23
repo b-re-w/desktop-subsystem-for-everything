@@ -7,7 +7,8 @@
 //! with 3 when its code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
-//! (`mount -t hosted <name> <where>`).
+//! (`mount -t hosted <name> <where>`). The path `*` is every drive the host has at the moment it
+//! is asked, each a folder there.
 //!
 //! `--link` gives the guest a program of the host to connect to by that name: the one that
 //! answers at that place (a named pipe on Windows, a Unix socket on Linux). The place has to
@@ -80,6 +81,8 @@ struct Reads<'a> {
     first_files: Option<&'a std::path::Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a std::path::Path>,
+    /// Where the host's program that says which app each output plays answers.
+    app_audio: Option<&'a str>,
 }
 
 #[cfg(any(
@@ -99,9 +102,12 @@ fn inside(
     let Reads {
         first_files,
         devices,
+        app_audio,
     } = reads;
     use dsx_kernel::links::Keeper;
+    use dsx_kernel::start::EVERY_DRIVE;
     use dsx_process::contain::Container;
+    use std::path::PathBuf;
 
     let own = std::env::current_exe()?;
     let image = std::path::absolute(image)?;
@@ -120,7 +126,20 @@ fn inside(
     read.sort();
     read.dedup();
     let programs = read.into_iter();
-    let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    // Every drive is no folder to be let into: the host says which stand for them.
+    let (drives, kept): (Vec<_>, Vec<_>) = shared
+        .iter()
+        .map(|(_, path)| path.as_path())
+        .partition(|path| path.as_os_str() == EVERY_DRIVE);
+    let of_drives = if drives.is_empty() {
+        Vec::new()
+    } else {
+        dsx_kernel::start::drives_kept_in()
+    };
+    let shared_paths = kept
+        .iter()
+        .copied()
+        .chain(of_drives.iter().map(PathBuf::as_path));
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let container = Container::open(name)?;
     let mut arguments = Vec::new();
@@ -151,8 +170,11 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
+        .and_then(|()| host::let_connect(&container, links, app_audio))
         .and_then(|()| {
-            host::while_inside(&container, || container.start(&own, &arguments)?.wait())
+            host::while_inside(&container, !drives.is_empty(), || {
+                container.start(&own, &arguments)?.wait()
+            })
         });
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
@@ -173,9 +195,10 @@ fn inside(
 ))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
-    use dsx_kernel::start::{run_image, Ended, Options};
+    use dsx_kernel::start::{run_image, Ended, Options, EVERY_DRIVE};
     use dsx_process::guests::Guests;
     use std::io::Write;
+    use std::path::PathBuf;
 
     let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // The video decoders and the cameras may ask a child of this program what this computer has.
@@ -243,7 +266,11 @@ fn main() -> ExitCode {
                 .as_deref()
                 .and_then(|folder| folder.to_str()?.split_once('='))
                 .and_then(|(name, path)| {
-                    let path = std::path::absolute(path).ok()?;
+                    let path = if path == EVERY_DRIVE {
+                        PathBuf::from(path)
+                    } else {
+                        std::path::absolute(path).ok()?
+                    };
                     folders.push((name.to_owned(), path));
                     Some(())
                 }),
@@ -279,6 +306,7 @@ fn main() -> ExitCode {
             Reads {
                 first_files: first_files.as_deref().map(std::path::Path::new),
                 devices: host::read_by_devices(&names),
+                app_audio: names.app_audio.as_deref(),
             },
             image.as_ref(),
             &rest,
@@ -289,6 +317,12 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         };
+    }
+    if folders
+        .iter()
+        .any(|(_, path)| path.as_os_str() == EVERY_DRIVE)
+    {
+        host::reach_drives();
     }
     let command_line = arguments
         .next()
@@ -335,6 +369,7 @@ fn main() -> ExitCode {
         folders,
         links,
         served: devices.served(),
+        own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {

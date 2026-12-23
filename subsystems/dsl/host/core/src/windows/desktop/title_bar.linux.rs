@@ -2,6 +2,7 @@
 //! It is a surface of its own above the content, so the app's buffer is shown as it is.
 
 use dsx_base::dbus::{proxy, PORTAL, PORTAL_PATH};
+use dsx_base::sandbox::app_name;
 use dsx_window::compositor::caption::{
     CaptionButton, CaptionHit, CaptionLayout, CaptionState, CaptionTone, TitleBarHit, DARK_SURFACE,
     LIGHT_SURFACE, TITLE_TEXT_AT_100,
@@ -17,6 +18,8 @@ use wayland_protocols::wp::viewporter::client::{
 };
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use zbus::zvariant::OwnedValue;
+
+use crate::integration::is_sandbox;
 
 use super::window::{pixels, Is};
 use super::{Door, Event, State};
@@ -135,7 +138,7 @@ impl State {
         };
         let width = window.content().0;
         let (scale, maximize) = (window.scale, window.can_maximize());
-        let title = super::super::names::title(window.title());
+        let title = app_name(window.title(), is_sandbox());
         let shape = window.shape;
         let Some(band) = &mut window.band else {
             return;

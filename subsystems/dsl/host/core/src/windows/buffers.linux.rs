@@ -47,7 +47,7 @@ pub struct Buffers {
 
 impl Buffers {
     pub fn bind(place: &Path) -> io::Result<Buffers> {
-        // The place is this process's own name, so what is there was left by one that ended.
+        // The service has this state for itself, so what is there was left by one that ended.
         match std::fs::remove_file(place) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

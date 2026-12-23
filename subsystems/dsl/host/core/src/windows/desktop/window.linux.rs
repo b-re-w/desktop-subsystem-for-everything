@@ -2,10 +2,12 @@
 
 use std::os::fd::{AsFd, OwnedFd};
 
+use dsl_integration_protocol::desktop_id;
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::types::{
     window_call::Call, AppDescribed, BufferReleased, Edge, Popup, WindowConfigure, WindowUpdated,
 };
+use dsx_base::sandbox::app_name;
 use dsx_protocol::control;
 use dsx_protocol::renderer::types::{GpuFrame, GpuImage};
 use dsx_window::compositor::drawn_title_bar::CaptionIcon;
@@ -34,7 +36,7 @@ use wayland_protocols::xdg::{
 };
 
 use super::super::buffers::BufferEvent;
-use super::super::names;
+use crate::integration::is_sandbox;
 use super::title_bar::Band;
 use super::State;
 
@@ -536,10 +538,10 @@ impl State {
                     return;
                 };
                 if old.map(|old| &old.label) != Some(&now.label) {
-                    toplevel.set_title(names::title(&now.label));
+                    toplevel.set_title(app_name(&now.label, is_sandbox()));
                 }
                 if old.map(|old| &old.package_name) != Some(&now.package_name) {
-                    toplevel.set_app_id(names::app_id(&distribution, &now.package_name));
+                    toplevel.set_app_id(desktop_id(&distribution, &now.package_name));
                 }
                 if old.is_none() || before.parent_id != window.told.parent_id {
                     toplevel.set_parent(parent.as_ref());

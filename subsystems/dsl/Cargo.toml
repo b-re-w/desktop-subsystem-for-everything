@@ -4,7 +4,15 @@
 # (`protocol/windows/`). The shared core's packages are reached by path when a part needs them.
 [workspace]
 resolver = "2"
-members = ["host/core", "guest/first-files", "guest/init", "guest/compositor", "protocol/windows"]
+members = [
+    "guest/compositor",
+    "guest/first-files",
+    "guest/init",
+    "guest/integration",
+    "host/core",
+    "protocol/integration",
+    "protocol/windows",
+]
 
 [workspace.package]
 edition = "2021"

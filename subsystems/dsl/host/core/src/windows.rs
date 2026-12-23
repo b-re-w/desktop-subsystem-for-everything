@@ -13,31 +13,29 @@ pub mod clips;
 #[path = "windows/desktop.linux.rs"]
 mod desktop;
 pub mod guests;
-pub mod names;
 
 #[cfg(target_os = "linux")]
 pub use host::Windows;
 
 #[cfg(target_os = "linux")]
 mod host {
-    use std::path::PathBuf;
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::path::Path;
+    use std::sync::{mpsc, Arc};
 
     use dsx_process::link_listener::{Carries, LinkListener};
+    use dsl_windows_protocol::{BUFFER_LINK, LINK};
     use dsx_transport::Stop;
 
-    use super::buffers::{self, Buffers};
+    use super::buffers::Buffers;
     use super::desktop::{door, Desktop, Door, Event};
     use super::guests;
-    use crate::parts::Part;
-
-    /// The name the guest reaches the windows by: `/dev/host-dsl-windows`.
-    const LINK: &str = "dsl-windows";
+    use crate::integration::link;
+    use crate::parts::{Given, Part, Running};
 
     /// The part of the service that shows the guests' windows.
     #[derive(Default)]
     pub struct Windows {
-        shown: Mutex<Option<Shown>>,
+        shown: Option<Shown>,
     }
 
     /// What runs while the guest does.
@@ -55,21 +53,7 @@ mod host {
         }
     }
 
-    impl Windows {
-        pub fn new() -> Windows {
-            Windows::default()
-        }
-    }
-
-    /// A socket of this process's for `link`, where only the user reaches it.
-    fn place(link: &str) -> PathBuf {
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("{link}-{}", std::process::id()))
-    }
-
-    fn show() -> Result<Shown, String> {
+    fn show(state: &Path) -> Result<Shown, String> {
         let said = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let (door, inside) = door().map_err(|e| said("no way into the desktop", &e))?;
         let (connected, connects) = mpsc::channel();
@@ -94,15 +78,17 @@ mod host {
             .recv()
             .map_err(|e| said("the windows' thread ended", &e))??;
 
-        let taken = Buffers::bind(&place(buffers::LINK))
+        let at = |name: &str| (name.to_owned(), link::place(state, name));
+        let links = vec![at(LINK), at(BUFFER_LINK)];
+        link::make_folder(&links[0].1).map_err(|e| said("no folder for the sockets", &e))?;
+        // First, as it finds out whether another service of this state has the places.
+        let mut listener = LinkListener::bind(&links[0].1, Carries::Frames)
+            .map_err(|e| said("no socket for the apps' windows", &e))?;
+        let taken = Buffers::bind(Path::new(&links[1].1))
             .map_err(|e| said("no socket for the apps' pictures", &e))?;
         taken
             .serve(Arc::new(door.clone()))
             .map_err(|e| said("the apps' pictures are not taken", &e))?;
-        let at = |link: &str| (link.to_owned(), place(link).display().to_string());
-        let links = vec![at(LINK), at(buffers::LINK)];
-        let mut listener = LinkListener::bind(&links[0].1, Carries::Frames)
-            .map_err(|e| said("no socket for the apps' windows", &e))?;
         let stop = Stop::new();
         let (stopped, hears) = (stop.clone(), door.clone());
         std::thread::Builder::new()
@@ -125,29 +111,23 @@ mod host {
             "windows"
         }
 
-        fn links(&self) -> Vec<(String, String)> {
-            let mut shown = self
-                .shown
-                .lock()
-                .unwrap_or_else(|broken| broken.into_inner());
-            if shown.is_none() {
-                match show() {
-                    Ok(now) => *shown = Some(now),
-                    // The rest of DSL works without a desktop, as on a server.
-                    Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),
-                }
+        fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
+            match show(running.state) {
+                Ok(now) => self.shown = Some(now),
+                // The rest of DSL works without a desktop, as on a server.
+                Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),
             }
-            shown
-                .as_ref()
+            Ok(Given::default())
+        }
+
+        fn links(&self) -> Vec<(String, String)> {
+            (self.shown.as_ref())
                 .map(|shown| shown.links.clone())
                 .unwrap_or_default()
         }
 
         fn stopped(&mut self) {
-            *self
-                .shown
-                .lock()
-                .unwrap_or_else(|broken| broken.into_inner()) = None;
+            self.shown = None;
         }
     }
 }
