@@ -12,14 +12,42 @@
 //! process is started with, and is told when the guest runs and when it stopped. The guest's
 //! side of a part registers in `guest/init/src/parts.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// What a part is told when the guest runs.
+/// What a part is told before the guest starts, and when it runs.
+#[derive(Clone)]
 pub struct Running<'a> {
     /// The installed distributions, by id, in order.
     pub distributions: &'a [String],
     /// The folder DSL keeps the user's state in.
     pub state: &'a Path,
+    /// Shuts every distribution down, as the end of the service's input does.
+    pub stop: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// What a part gives the kernel process to start with, beside its links.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Given {
+    /// Folders of the host, by the name the guest's kernel mounts each by.
+    pub folders: Vec<(String, PathBuf)>,
+    /// Arguments of the kernel's program.
+    pub arguments: Vec<String>,
+    /// Words of the kernel's command line.
+    pub words: Vec<String>,
+}
+
+impl Given {
+    fn add(&mut self, other: Given) {
+        // Two parts, or two distributions, may be given the same folder.
+        for folder in other.folders {
+            if !self.folders.contains(&folder) {
+                self.folders.push(folder);
+            }
+        }
+        self.arguments.extend(other.arguments);
+        self.words.extend(other.words);
+    }
 }
 
 /// A part of DSL beside the base system.
@@ -27,9 +55,15 @@ pub trait Part: Send {
     /// Its name, for the log.
     fn name(&self) -> &'static str;
 
+    /// The guest is about to start: the part listens at its places from here on, and says what
+    /// the kernel process starts with. An error starts nothing.
+    fn prepare(&mut self, _running: &Running<'_>) -> Result<Given, String> {
+        Ok(Given::default())
+    }
+
     /// The programs of the host the guest reaches: the name the guest opens as
     /// `/dev/host-<name>`, and the pipe (or socket) of the host that answers it. The part
-    /// listens there before [`Part::started`] is called.
+    /// listens there before [`Part::started`] is called. Asked after [`Part::prepare`].
     fn links(&self) -> Vec<(String, String)> {
         Vec::new()
     }
@@ -43,10 +77,20 @@ pub trait Part: Send {
 
 /// Every part, in the order they start.
 pub fn parts() -> Vec<Box<dyn Part>> {
-    #[allow(unused_mut)]
-    let mut parts: Vec<Box<dyn Part>> = Vec::new();
-    // Each part adds itself here: parts.push(Box::new(<its type>::new()));
-    parts
+    // Each part adds itself here: vec![Box::new(<its type>::default())]
+    Vec::new()
+}
+
+/// Prepares every part, and gathers what they give the kernel process.
+pub fn prepare(parts: &mut [Box<dyn Part>], running: &Running<'_>) -> Result<Given, String> {
+    let mut given = Given::default();
+    for part in parts {
+        let more = part
+            .prepare(running)
+            .map_err(|why| format!("{}: {why}", part.name()))?;
+        given.add(more);
+    }
+    Ok(given)
 }
 
 /// The links of every part.

@@ -10,7 +10,8 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ChildStdin, Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use dsl_host_core::distros::Installed;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
@@ -26,6 +27,24 @@ use dsx_memory::host_facts::host::MacFacts as Facts;
 use dsx_memory::host_facts::host::ProcFacts as Facts;
 
 const USAGE: &str = "usage: dsl-hostd [--state <folder>] [--report]";
+
+/// The guest's power button: the kernel process's input, whose end presses it.
+#[derive(Default)]
+struct PowerButton(Mutex<(Option<ChildStdin>, bool)>);
+
+impl PowerButton {
+    fn wire(&self, input: Option<ChildStdin>) {
+        let mut button = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Pressed before there was a guest: it is shut down as it starts.
+        if !button.1 {
+            button.0 = input;
+        }
+    }
+
+    fn press(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (None, true);
+    }
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -74,7 +93,15 @@ fn run() -> Result<ExitCode, String> {
             data: layout::data(&state, id),
         })
         .collect();
+    let button = Arc::new(PowerButton::default());
+    let pressing = Arc::clone(&button);
+    let running = Running {
+        distributions: installed.ids(),
+        state: &state,
+        stop: Arc::new(move || pressing.press()),
+    };
     let mut parts = parts::parts();
+    let given = parts::prepare(&mut parts, &running)?;
     let links = parts::links(&parts);
     let plan = kernel::plan(&Start {
         program: &program,
@@ -86,26 +113,23 @@ fn run() -> Result<ExitCode, String> {
         distributions: &distributions,
         drives: &[],
         links: &links,
+        given: &given,
     })
-    .map_err(|_| "no distribution is installed; `dsl install <distribution>` adds one")?;
+    .map_err(|why| why.to_string())?;
 
-    let mut child = Command::new(&plan.program)
-        .args(&plan.arguments)
-        .stdin(Stdio::piped())
+    let mut command = Command::new(&plan.program);
+    command.args(&plan.arguments).stdin(Stdio::piped());
+    let mut child = command
         .spawn()
         .map_err(|e| format!("starting {}: {e}", plan.program.display()))?;
-    let power_button = child.stdin.take();
-    let running = Running {
-        distributions: installed.ids(),
-        state: &state,
-    };
+    button.wire(child.stdin.take());
     for part in &mut parts {
         part.started(&running);
     }
     // The end of this program's input presses the guest's power button.
     std::thread::spawn(move || {
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
-        drop(power_button);
+        button.press();
     });
     let status = child
         .wait()
