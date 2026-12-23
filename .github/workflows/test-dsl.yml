@@ -302,3 +302,14 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
           "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture \
             l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs
+
+      # The kernel places a program at random, so the start above may not meet a clash with the
+      # host's pages. This one meets it every time.
+      - name: Run a program in place of another
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: dsx
+        run: |
+          export DSX_TEST_KERNEL_IMAGE="$GITHUB_WORKSPACE/.scratch/dsl-boot/programs/dsl-kernel"
+          export DSX_TEST_PROCESS_KERNEL="$GITHUB_WORKSPACE/.scratch/dsl-boot/programs/dsx-process-kernel"
+          timeout 300 cargo test -p dsx-process --test exec_linux -- --ignored --exact --nocapture \
+            x_fr4_a_program_runs_in_place_of_another_wherever_the_kernel_puts_it
