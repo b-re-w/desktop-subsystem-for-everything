@@ -13,6 +13,7 @@
 //! - [`crc32`]: the CRC-32 that zip archives, PNG images and disk headers keep.
 //! - `com_apartment` (Windows): COM for as long as the process runs.
 //! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
+//! - [`desktop_entry`]: the text of a freedesktop.org desktop entry.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`hour_format`]: whether the host's time format shows a 24-hour clock.
 //! - [`icon_files`]: Windows' and macOS' icon files, made from PNG images.
@@ -47,6 +48,7 @@ pub mod crc32;
 #[cfg(target_os = "linux")]
 #[path = "dbus.linux.rs"]
 pub mod dbus;
+pub mod desktop_entry;
 pub mod hex;
 pub mod hour_format;
 pub mod icon_files;
