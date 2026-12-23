@@ -5,6 +5,7 @@
 
 use super::{Begins, Guests, Host};
 use crate::clock::HostClock;
+use crate::debug;
 use crate::kernel::{start_line, Asked, Guest};
 use crate::layout::{self, Layout};
 use dsx_kernel::spaces::NARROWED_WORDS;
@@ -13,6 +14,12 @@ use dsx_syscall::pass::{self, Instruction, List, Processor};
 use std::io::{Error, Read, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+/// The processor whose calls the guest's programs make.
+const THIS: Processor = match Processor::this() {
+    Some(processor) => processor,
+    None => panic!("the calls that pass are not known for this processor"),
+};
 
 /// The Linux host: guest processes that are each a run of `program`.
 pub struct ThisHost {
@@ -37,6 +44,11 @@ impl ThisHost {
 
 impl Host for ThisHost {
     type Process = Guest;
+
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        static COUNT: OnceLock<(u8, u8)> = OnceLock::new();
+        Some(*COUNT.get_or_init(debug::count))
+    }
 
     // A process holds its own pages only where its guest maps them, or on its shelf.
     const OWN_UNPLACED: bool = false;
@@ -87,7 +99,7 @@ impl Host for ThisHost {
                 }
             })
             .collect();
-        let (words, all) = pass::narrowed_by(&program, &self.list, Processor::X86_64).words();
+        let (words, all) = pass::narrowed_by(&program, &self.list, THIS).words();
         *narrowed = words;
         all
     }
