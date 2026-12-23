@@ -94,10 +94,7 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 
 /*
  * Called when the processor takes interrupts again and some wait. More may arrive meanwhile,
- * so it goes round until none waits. Then the task gives way here if another should run, as it
- * does when a machine's interrupt returns to the kernel: a machine's processor takes what waited
- * at the instruction that turns interrupts on. Code that has them off for nearly all of its
- * time, such as a long copy to a process's pages, is interrupted almost only here.
+ * so it goes round until none waits.
  */
 void hosted_irq_deliver_pending(void)
 {
@@ -112,7 +109,6 @@ void hosted_irq_deliver_pending(void)
 		hosted_irq_handle(waiting, regs);
 		hosted_irqs_on = 1;
 	}
-	preempt_check_resched();
 }
 
 /*
