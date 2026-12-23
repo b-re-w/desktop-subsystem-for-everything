@@ -1,0 +1,217 @@
+//! The connections to the host: the window link, and the two streams of its renderer.
+//!
+//! The window link is read on a thread of its own, which hands every message to the program's
+//! loop. When the host's window manager goes away the thread dials the next one; the apps stay,
+//! and their windows are told to the new one from the start.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use dsl_windows_protocol::types::envelope::Body;
+use dsl_windows_protocol::{decode, guest_connect, local_hello, send_on, LINK};
+use dsx_transport::stream::{shut_down_both_ways, FramedConnection, StreamSocket};
+use dsx_transport::{Connection, FrameSender};
+use smithay::reexports::calloop::channel::Sender;
+
+use crate::gfx::Renderer;
+
+/// How the guest's kernel gives the socket of a program of the host: `_IO('H', 0xd0)` on its
+/// device.
+const CONNECT: libc::c_ulong = (b'H' as libc::c_ulong) << 8 | 0xd0;
+
+/// How long the host may take to answer a hello.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// While the host has no window manager: how long to the next try, which doubles from the first
+/// to the last of these. Nothing says when a program of the host starts to listen.
+const FIRST_RETRY: Duration = Duration::from_millis(250);
+const LAST_RETRY: Duration = Duration::from_secs(8);
+
+/// A connected socket of the host's program `name`.
+pub fn dial(name: &str) -> io::Result<OwnedFd> {
+    let device = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/dev/host-{name}"))?;
+    loop {
+        // SAFETY: the request takes no argument and returns a new descriptor or an error.
+        let fd = unsafe { libc::ioctl(device.as_raw_fd(), CONNECT as _) };
+        if fd >= 0 {
+            // SAFETY: the kernel just made the descriptor for this caller alone.
+            return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// How a descriptor of a GPU buffer goes to a program of the host, with the bytes that say what
+/// it is: `_IOW('H', 0xd2, struct hosted_link_gift)` on the connected socket.
+const GIVE: libc::c_ulong = 1 << 30
+    | (std::mem::size_of::<Gift>() as libc::c_ulong) << 16
+    | (b'H' as libc::c_ulong) << 8
+    | 0xd2;
+
+/// The kernel's `struct hosted_link_gift`.
+#[repr(C)]
+struct Gift {
+    fd: i32,
+    length: u32,
+    bytes: [u8; 248],
+}
+
+/// Sends `bytes` with the host's own descriptor of the GPU buffer `buffer`, after everything
+/// sent before.
+pub fn give(link: &File, buffer: RawFd, bytes: &[u8]) -> io::Result<()> {
+    let mut gift = Gift {
+        fd: buffer,
+        length: bytes.len() as u32,
+        bytes: [0; 248],
+    };
+    gift.bytes
+        .get_mut(..bytes.len())
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .copy_from_slice(bytes);
+    loop {
+        // SAFETY: the request reads the structure it is given, which is as long as it says.
+        let done = unsafe { libc::ioctl(link.as_raw_fd(), GIVE as _, &gift) };
+        if done >= 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// The window link's socket.
+struct Socket(UnixStream);
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl StreamSocket for Socket {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+    fn shutdown(&mut self) {
+        shut_down_both_ways(|how| self.0.shutdown(how));
+    }
+    fn try_clone(&self) -> io::Result<Socket> {
+        self.0.try_clone().map(Socket)
+    }
+}
+
+/// What the link's thread tells the program's loop.
+pub enum LinkEvent {
+    /// A window manager answered; this sends to it.
+    Up(Host),
+    Message(Box<Body>),
+    /// The window manager is gone.
+    Down,
+}
+
+/// The sending side of the link.
+pub struct Host(Box<dyn FrameSender>);
+
+impl Host {
+    /// Sends `body`. A failure is not told here: the link's thread sees the end of the same
+    /// connection.
+    pub fn send(&mut self, body: Body) {
+        let _ = send_on(&mut *self.0, body);
+    }
+}
+
+fn connect(distribution: &str) -> Result<(FramedConnection<Socket>, Host), String> {
+    let socket = Socket(UnixStream::from(dial(LINK).map_err(|e| e.to_string())?));
+    let mut connection = FramedConnection::new(socket);
+    let build = concat!("dsl-compositor ", env!("CARGO_PKG_VERSION"));
+    guest_connect(&mut connection, &local_hello(build, distribution), ANSWER)
+        .map_err(|e| e.to_string())?;
+    let sender = connection
+        .try_clone_sender()
+        .ok_or("the window connection cannot be shared")?;
+    Ok((connection, Host(sender)))
+}
+
+/// Keeps the link up until the program's loop is gone.
+pub fn start(distribution: String, events: Sender<LinkEvent>) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("host-link".to_owned())
+        .spawn(move || {
+            let mut wait = FIRST_RETRY;
+            let mut said = String::new();
+            loop {
+                let (mut connection, host) = match connect(&distribution) {
+                    Ok(connected) => connected,
+                    Err(why) => {
+                        if why != said {
+                            eprintln!("dsl-compositor: no window manager on the host yet: {why}");
+                            said = why;
+                        }
+                        std::thread::sleep(wait);
+                        wait = (wait * 2).min(LAST_RETRY);
+                        continue;
+                    }
+                };
+                wait = FIRST_RETRY;
+                said.clear();
+                if events.send(LinkEvent::Up(host)).is_err() {
+                    return;
+                }
+                while let Ok(frame) = connection.recv(None) {
+                    match decode(&frame) {
+                        Ok(body) => {
+                            if events.send(LinkEvent::Message(Box::new(body))).is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("dsl-compositor: dropped a message of the host: {error}")
+                        }
+                    }
+                }
+                if events.send(LinkEvent::Down).is_err() {
+                    return;
+                }
+            }
+        })
+        .map(drop)
+}
+
+/// The renderer's streams. The first stays open for as long as the renderer is used: its end
+/// tells the renderer that this program is gone.
+pub struct Graphics {
+    pub renderer: Renderer<File>,
+    _process: File,
+}
+
+impl Graphics {
+    pub fn open() -> io::Result<Graphics> {
+        let mut process = File::from(dial("graphics-process")?);
+        let stream = File::from(dial("graphics")?);
+        let renderer = Renderer::open(&mut process, stream)?;
+        Ok(Graphics {
+            renderer,
+            _process: process,
+        })
+    }
+}

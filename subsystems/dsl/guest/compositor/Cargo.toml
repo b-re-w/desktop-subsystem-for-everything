@@ -1,0 +1,31 @@
+[package]
+name = "dsl-compositor"
+version = "0.1.0"
+description = "DSL's Wayland compositor in the guest: it composes nothing and hands each app window to a window of the host"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "dsl-compositor"
+path = "src/main.rs"
+
+[dependencies]
+dsl-windows-protocol = { path = "../../protocol/windows" }
+# PNG, as the core writes it.
+dsx-base = { path = "../../../../dsx/base" }
+# The control protocol's messages, which the windows' definition uses.
+dsx-protocol = { path = "../../../../dsx/protocol" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+# The Wayland protocols' server side and XWayland's window manager (MIT). No renderer of it is
+# used to draw: on a Linux host it copies buffers of the CPU to the GPU, and on others the host does.
+smithay = { version = "0.7", default-features = false, features = ["desktop", "wayland_frontend", "xwayland", "renderer_gl"] }
+# What the window manager side does not ask the X server: who is still connected, and shapes.
+x11rb = { version = "0.13", features = ["res", "shape"] }
