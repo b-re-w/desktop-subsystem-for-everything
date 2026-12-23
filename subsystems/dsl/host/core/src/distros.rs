@@ -1,0 +1,286 @@
+//! The distributions DSL offers and the ones a user installed.
+//!
+//! Every host installs Ubuntu Server by default, and the list of more distributions recommends
+//! Zorin OS Core. Each is a user space only: the kernel is DSL's, one for all of them, and each
+//! distribution is kept apart from the others by namespaces of its own. Any of them, the default
+//! too, can be removed.
+//!
+//! Which image each distribution comes from, and its SHA-256, is `distros/pins`, which
+//! `distros/fetch.sh` also reads: one list for the script and for this code.
+
+use std::fmt;
+
+/// The pinned images, one per line: `<id> <processor> <kind> <sha256> <url>`.
+pub const PINS: &str = include_str!("../../../distros/pins");
+
+/// A distribution DSL offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offered {
+    /// Its id, which names its namespace, and its folder.
+    pub id: &'static str,
+    /// Its name as people know it.
+    pub name: &'static str,
+    /// Whether a new install has it.
+    pub default: bool,
+    /// Whether the list of more distributions recommends it.
+    pub recommended: bool,
+}
+
+/// What DSL offers, the default first. Ubuntu Server's LTS versions are those of
+/// `.github/scripts/readme/dsl-versions.toml`; the newest is the default.
+pub const OFFERED: &[Offered] = &[
+    Offered {
+        id: "ubuntu-26.04",
+        name: "Ubuntu Server 26.04 LTS",
+        default: true,
+        recommended: false,
+    },
+    Offered {
+        id: "ubuntu-24.04",
+        name: "Ubuntu Server 24.04 LTS",
+        default: false,
+        recommended: false,
+    },
+    Offered {
+        id: "zorin-18-core",
+        name: "Zorin OS 18 Core",
+        default: false,
+        recommended: true,
+    },
+];
+
+/// The processor an image is built for, which is the host's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Processor {
+    X86_64,
+    Arm64,
+}
+
+impl Processor {
+    /// The host's own processor.
+    pub const fn host() -> Self {
+        if cfg!(target_arch = "aarch64") {
+            Processor::Arm64
+        } else {
+            Processor::X86_64
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Processor::X86_64 => "x86_64",
+            Processor::Arm64 => "arm64",
+        }
+    }
+}
+
+/// One pinned image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub id: String,
+    pub processor: String,
+    /// `rootfs` or `iso`.
+    pub kind: String,
+    pub sha256: String,
+    pub url: String,
+}
+
+/// The pinned images.
+pub fn pins() -> Vec<Pin> {
+    PINS.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some(Pin {
+                id: words.next()?.to_owned(),
+                processor: words.next()?.to_owned(),
+                kind: words.next()?.to_owned(),
+                sha256: words.next()?.to_owned(),
+                url: words.next()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The image of a distribution for a processor, if there is one.
+pub fn pin(id: &str, processor: Processor) -> Option<Pin> {
+    pins()
+        .into_iter()
+        .find(|pin| pin.id == id && pin.processor == processor.name())
+}
+
+/// What DSL offers on a processor: a distribution with no image for it is not offered there.
+pub fn offered_on(processor: Processor) -> Vec<Offered> {
+    OFFERED
+        .iter()
+        .copied()
+        .filter(|offered| pin(offered.id, processor).is_some())
+        .collect()
+}
+
+/// Why a change to the installed distributions was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// DSL offers no distribution of that id, or none for this processor.
+    Unknown(String),
+    AlreadyInstalled(String),
+    NotInstalled(String),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Unknown(id) => {
+                write!(f, "DSL has no distribution called {id} for this computer")
+            }
+            Refused::AlreadyInstalled(id) => write!(f, "{id} is installed already"),
+            Refused::NotInstalled(id) => write!(f, "{id} is not installed"),
+        }
+    }
+}
+
+/// The distributions a user installed, in the order they were installed. It is kept as one
+/// id per line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Installed {
+    ids: Vec<String>,
+}
+
+impl Installed {
+    /// What a new install has.
+    pub fn first(processor: Processor) -> Self {
+        Installed {
+            ids: offered_on(processor)
+                .into_iter()
+                .filter(|offered| offered.default)
+                .map(|offered| offered.id.to_owned())
+                .collect(),
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let mut ids: Vec<String> = Vec::new();
+        for id in text.lines().map(str::trim).filter(|id| !id.is_empty()) {
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        Installed { ids }
+    }
+
+    pub fn to_text(&self) -> String {
+        self.ids.iter().map(|id| format!("{id}\n")).collect()
+    }
+
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|known| known == id)
+    }
+
+    pub fn add(&mut self, id: &str, processor: Processor) -> Result<(), Refused> {
+        if pin(id, processor).is_none() || !OFFERED.iter().any(|offered| offered.id == id) {
+            return Err(Refused::Unknown(id.to_owned()));
+        }
+        if self.contains(id) {
+            return Err(Refused::AlreadyInstalled(id.to_owned()));
+        }
+        self.ids.push(id.to_owned());
+        Ok(())
+    }
+
+    /// Removes a distribution, the default one too.
+    pub fn remove(&mut self, id: &str) -> Result<(), Refused> {
+        let before = self.ids.len();
+        self.ids.retain(|known| known != id);
+        if self.ids.len() == before {
+            return Err(Refused::NotInstalled(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// The distribution a command goes to when it names none: the first installed.
+    pub fn default_target(&self) -> Option<&str> {
+        self.ids.first().map(String::as_str)
+    }
+}
+
+/// The name a distribution is shown by.
+pub fn display_name(id: &str) -> String {
+    OFFERED
+        .iter()
+        .find(|offered| offered.id == id)
+        .map(|offered| offered.name.to_owned())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr2_ubuntu_server_is_the_default_on_every_processor() {
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let first = Installed::first(processor);
+            assert_eq!(first.ids().len(), 1);
+            assert!(first.ids()[0].starts_with("ubuntu-"));
+        }
+    }
+
+    #[test]
+    fn l_fr2_zorin_os_core_is_recommended_and_pro_is_not_offered() {
+        let zorin = OFFERED.iter().find(|o| o.id.starts_with("zorin")).unwrap();
+        assert!(zorin.recommended && !zorin.default);
+        assert!(!PINS.to_lowercase().contains("pro"));
+    }
+
+    #[test]
+    fn l_fr2_the_default_can_be_removed() {
+        let mut installed = Installed::first(Processor::X86_64);
+        let id = installed.ids()[0].clone();
+        installed.remove(&id).unwrap();
+        assert!(installed.ids().is_empty());
+        assert_eq!(installed.remove(&id), Err(Refused::NotInstalled(id)));
+    }
+
+    #[test]
+    fn l_fr2_more_distributions_can_be_added_once() {
+        let mut installed = Installed::first(Processor::X86_64);
+        installed.add("zorin-18-core", Processor::X86_64).unwrap();
+        assert_eq!(
+            installed.add("zorin-18-core", Processor::X86_64),
+            Err(Refused::AlreadyInstalled("zorin-18-core".into()))
+        );
+        // Zorin OS has no arm64 image, so it is not offered there.
+        let mut arm = Installed::first(Processor::Arm64);
+        assert!(arm.add("zorin-18-core", Processor::Arm64).is_err());
+        assert_eq!(Installed::parse(&installed.to_text()), installed);
+    }
+
+    #[test]
+    fn l_fr9_every_listed_ubuntu_lts_has_an_image_for_both_processors() {
+        let versions = include_str!("../../../../../.github/scripts/readme/dsl-versions.toml");
+        for label in versions
+            .lines()
+            .filter_map(|l| l.strip_prefix("label = \""))
+        {
+            let version = label.split_whitespace().next().unwrap();
+            let id = format!("ubuntu-{version}");
+            assert!(pin(&id, Processor::X86_64).is_some(), "{id} x86_64");
+            assert!(pin(&id, Processor::Arm64).is_some(), "{id} arm64");
+            assert!(OFFERED.iter().any(|o| o.id == id), "{id} offered");
+        }
+    }
+
+    #[test]
+    fn l_fr2_every_pin_has_a_full_sum() {
+        for pin in pins() {
+            assert_eq!(pin.sha256.len(), 64, "{}", pin.id);
+            assert!(pin.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+            assert!(pin.url.starts_with("https://"));
+        }
+    }
+}
