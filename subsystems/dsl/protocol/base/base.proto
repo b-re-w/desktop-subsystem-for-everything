@@ -1,0 +1,41 @@
+// The connection between dsl-init, the guest's first program, and dsl-hostd, DSL's service on the
+// host: which distributions are up, and what the host knows that the guest's own programs act on.
+//
+// Each frame is one Envelope. The first message is dsl-init's Hello; a service generated from
+// another definition closes the connection. Everything after it goes both ways without an order
+// between the two directions.
+syntax = "proto3";
+
+package dsl.base.v1;
+
+message Envelope {
+  oneof body {
+    Hello hello = 1;
+
+    // Guest to host.
+    DistributionUp distribution_up = 10;
+    DistributionEnded distribution_ended = 11;
+
+    // Host to guest, from 20 on.
+  }
+}
+
+// The guest's first program runs, so the kernel started.
+message Hello {
+  // The hash of the definition the program was built from.
+  bytes schema_hash = 1;
+  // The program's build, for messages.
+  string build = 2;
+}
+
+// All that a distribution is told to start is up.
+message DistributionUp {
+  string id = 1;
+}
+
+// A distribution's first process ended, or could not be started.
+message DistributionEnded {
+  string id = 1;
+  // What went wrong. Empty for one that powered off.
+  string failure = 2;
+}

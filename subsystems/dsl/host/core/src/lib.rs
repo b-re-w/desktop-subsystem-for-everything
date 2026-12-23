@@ -1,22 +1,42 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
+//! - [`channels`]: the places where DSL's programs and the guest reach the service.
+//! - [`control`]: what the guest's first program says to the service.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
+//! - [`lock`]: a file that one process at a time holds.
+//! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
+//! - [`running`]: one service and one kernel for each user at a time.
+//! - [`service`]: the service's answers to DSL's other programs.
+//! - [`session`]: what the service knows of the user's guest.
+//! - [`session_end`]: the user signs out, which shuts the guest down.
+//! - [`starting`]: reaching the service, and starting it when it does not run.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod blank_disk;
+pub mod channels;
+pub mod control;
 pub mod distros;
 pub mod kernel;
 pub mod layout;
+pub mod lock;
+pub mod log;
+#[cfg(windows)]
+mod number;
 pub mod parts;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]
 pub mod places;
+pub mod running;
+pub mod service;
+pub mod session;
+pub mod session_end;
+pub mod starting;
 pub mod units;
 pub mod wsl;

@@ -85,6 +85,8 @@ pub struct Start<'a> {
     pub distributions: &'a [Distribution],
     /// The host's drives a distribution sees: the letter and the drive's root.
     pub drives: &'a [(char, PathBuf)],
+    /// The host's folders the kernel's container is let into beside those, by name.
+    pub folders: &'a [(String, PathBuf)],
     /// The programs of the host the guest reaches, by name and pipe, from DSL's parts
     /// ([`crate::parts`]).
     pub links: &'a [(String, String)],
@@ -125,6 +127,12 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
                 letter.to_ascii_lowercase(),
                 root.display()
             ),
+        ]);
+    }
+    for (name, folder) in start.folders {
+        arguments.extend([
+            "--folder".to_owned(),
+            format!("{name}={}", folder.display()),
         ]);
     }
     for (name, pipe) in start.links {
@@ -192,6 +200,7 @@ mod tests {
             report: false,
             distributions: &distributions,
             drives: &[('C', "C:/".into())],
+            folders: &[("dsl-links".into(), "D:/dsl/run/links".into())],
             links: &links,
         };
         let plan = plan(&start).unwrap();
@@ -208,7 +217,8 @@ mod tests {
                 "data-ubuntu-26.04=D:/dsl/ubuntu-26.04/data",
                 "system-zorin-18-core=D:/dsl/zorin-18-core/system",
                 "data-zorin-18-core=D:/dsl/zorin-18-core/data",
-                "drive-c=C:/"
+                "drive-c=C:/",
+                "dsl-links=D:/dsl/run/links"
             ]
         );
         assert!(plan
@@ -241,6 +251,7 @@ mod tests {
             report: false,
             distributions: &[],
             drives: &[],
+            folders: &[],
             links: &[],
         };
         assert_eq!(plan(&start), Err(NotStarted::NoDistribution));
