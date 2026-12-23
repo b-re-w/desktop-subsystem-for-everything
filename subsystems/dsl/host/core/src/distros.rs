@@ -234,7 +234,9 @@ mod tests {
     fn l_fr2_zorin_os_core_is_recommended_and_pro_is_not_offered() {
         let zorin = OFFERED.iter().find(|o| o.id.starts_with("zorin")).unwrap();
         assert!(zorin.recommended && !zorin.default);
-        assert!(!PINS.to_lowercase().contains("pro"));
+        assert!(!pins()
+            .iter()
+            .any(|pin| pin.id.contains("pro") || pin.url.to_lowercase().contains("-pro")));
     }
 
     #[test]

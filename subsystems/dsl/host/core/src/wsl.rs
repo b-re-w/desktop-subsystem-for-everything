@@ -49,6 +49,8 @@ pub const DSL_NAMES: &[&str] = &[
 mod tests {
     use super::*;
 
+    // Only Windows has WSL, and only there are these the parts of a path.
+    #[cfg(windows)]
     #[test]
     fn l_fr7_wsl_places_are_never_written() {
         for path in [
