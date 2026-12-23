@@ -255,6 +255,9 @@ fn running(first: libc::pid_t) -> Vec<Process> {
         .filter(|process| own.is_some() && namespace(process) == own)
         .filter_map(|process| {
             let status = fs::read_to_string(process.join("status")).ok()?;
+            if has_ended(&status) {
+                return None;
+            }
             let numbers = status
                 .lines()
                 .find_map(|line| line.strip_prefix("NSpid:"))?;
@@ -271,6 +274,16 @@ fn running(first: libc::pid_t) -> Vec<Process> {
         .collect();
     found.sort_by_key(|process| process.number);
     found
+}
+
+/// Whether the process with this `/proc/<pid>/status` has ended, and is there only until its maker
+/// takes its exit code. One whose first thread has ended while others run has more threads.
+fn has_ended(status: &str) -> bool {
+    let said = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name));
+        line.unwrap_or_default().trim()
+    };
+    said("State:").starts_with('Z') && matches!(said("Threads:"), "" | "0" | "1")
 }
 
 /// Whether nothing was ever written on the disk. One that holds something else than ext4 is
@@ -513,6 +526,14 @@ mod tests {
         assert!(said.iter().all(|(number, _)| *number != helpers_number));
         assert!(helper.try_wait().unwrap().is_some());
         end.join().unwrap();
+    }
+
+    #[test]
+    fn l_nfr1_a_process_that_has_ended_does_not_run() {
+        assert!(has_ended("Name:\tsh\nState:\tZ (zombie)\nThreads:\t1\n"));
+        assert!(!has_ended("Name:\tsh\nState:\tS (sleeping)\nThreads:\t1\n"));
+        // Its first thread has ended, and two others run.
+        assert!(!has_ended("Name:\tsh\nState:\tZ (zombie)\nThreads:\t3\n"));
     }
 
     #[test]
