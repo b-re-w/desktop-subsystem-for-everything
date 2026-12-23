@@ -60,6 +60,14 @@ void hosted_regs_change(struct task_struct *task)
 	task->thread.changed = true;
 }
 
+static long carry_out(long number, const unsigned long *arguments)
+{
+	if (number == __NR_membarrier && hosted_host->passes)
+		return hosted_pass_barrier(arguments);
+	return hosted_syscalls[number](arguments[0], arguments[1], arguments[2], arguments[3],
+				       arguments[4], arguments[5]);
+}
+
 static void guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
@@ -86,10 +94,7 @@ static void guest_syscall(struct pt_regs *regs)
 		number = array_index_nospec(number, hosted_syscall_count);
 		syscall_get_arguments(current, regs, arguments);
 		hosted_pass_before(regs, number);
-		syscall_set_return_value(current, regs, 0,
-					 hosted_syscalls[number](arguments[0], arguments[1],
-								 arguments[2], arguments[3],
-								 arguments[4], arguments[5]));
+		syscall_set_return_value(current, regs, 0, carry_out(number, arguments));
 		hosted_pass_after(regs, number);
 	} else if (number != -1) {
 		/* A call the processor's Linux does not have. -1 is one a debugger took away. */
