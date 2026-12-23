@@ -95,11 +95,20 @@ clock_getres  229  114  host  if arg0 in 0,1,5,6
 gettimeofday  96   169  host  if arg1 == 0
 time          201  -    host
 
-# The host's scheduler runs every guest thread.
+# The host's scheduler runs every guest thread. rseq is not here: the host's kernel writes to a
+# registered area whenever the thread runs again, and ends the process when it cannot. The guest's
+# kernel makes an area's page read-only at a fork and takes it away at an exec, which the host's
+# kernel does not know. Nor can the guest's kernel serve it here: guest threads run with none of
+# its processors, so two with the same number may run at once. It says it has no such call.
 sched_yield   24   124  host
 getcpu        309  168  host
-rseq          334  293  host
-membarrier    324  283  host
+
+# A barrier on every processor that runs the process (or, for the first two, that runs anything)
+# is the host's to make. The commands that register a process for one (4, 16, 64 and 256) go to
+# the guest's kernel, which has the host's carry them out: a process has what it registered until
+# it runs another program, and a process it makes by fork begins with it too. The host's kernel
+# cannot know that, as every guest process is a process of its own there.
+membarrier    324  283  host  if arg0 in 0,1,2,8,32,128,512
 
 # Which pages are in memory is the host's to say and to change, as for any of its programs.
 # Advice that changes what a page holds (MADV_DONTNEED, MADV_FREE, MADV_REMOVE and the rest) is

@@ -139,6 +139,16 @@ RuntimeMaxUse=16M
 RuntimeMaxFileSize=4M
 ";
 
+/// The table of file systems a distribution starts with. The publisher's names the disks of the
+/// computer its image is made for: a root by its label, and often `/boot`. None of them is here:
+/// DSL puts the root together before systemd starts, of layers in the kernel's overlay file
+/// system, which refuses any option of a remount, and systemd would remount it with those the
+/// table gives. What a user writes into the file wins, as in any other.
+const FSTAB: &str = "\
+# DSL mounts this distribution's own disks before it starts, so none is named here.
+# Add other file systems below, as on any computer.
+";
+
 /// System units that are masked: what the host already does, what has nothing to do in DSL (a
 /// virtual network card, disks to discover, consoles), and what runs a cloud image's first
 /// start.
@@ -267,6 +277,11 @@ pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> 
             path: "/run/systemd/journald.conf.d/dsl.conf".to_owned(),
             text: JOURNALD.to_owned(),
         },
+        Entry::Overlaid {
+            path: "/etc/fstab".to_owned(),
+            text: FSTAB.into(),
+            mode: 0o644,
+        },
     ];
     for unit in MASKED_SYSTEM {
         if ssh_on && unit.starts_with("ssh.socket") {
@@ -348,14 +363,30 @@ mod tests {
     }
 
     #[test]
-    fn l_nfr1_everything_is_under_run() {
+    fn l_nfr1_everything_but_the_table_of_file_systems_is_under_run() {
         for entry in entries(&["192.0.2.1".into()], false, &[]) {
             let path = match &entry {
                 Entry::File { path, .. } | Entry::Mask { path } | Entry::Link { path, .. } => path,
-                Entry::Overlaid { path, .. } => panic!("{path} is not DSL's own"),
+                Entry::Overlaid { path, .. } => {
+                    assert_eq!(path, "/etc/fstab", "a file of the publisher's is hidden");
+                    continue;
+                }
             };
             assert!(path.starts_with("/run/"), "{path}");
         }
+    }
+
+    #[test]
+    fn l_fr3_the_table_of_file_systems_names_no_disk_the_distribution_does_not_have() {
+        let entries = entries(&[], false, &[]);
+        let table = entries.iter().find_map(|entry| match entry {
+            Entry::Overlaid { path, text, .. } if path == "/etc/fstab" => Some(text),
+            _ => None,
+        });
+        let table = std::str::from_utf8(table.unwrap()).unwrap();
+        // systemd-remount-fs remounts `/` with the options of its line when there is one.
+        assert!(table.ends_with('\n'));
+        assert!(table.lines().all(|line| line.starts_with('#')), "{table}");
     }
 
     #[test]

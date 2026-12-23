@@ -18,7 +18,7 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
-use crate::layout::{Layout, PAGE};
+use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
@@ -31,6 +31,7 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// The descriptors the host process starts with, past its input, output and error.
@@ -53,7 +54,13 @@ pub const DESCRIPTORS: RawFd = 9;
 pub const BELL: RawFd = 10;
 
 /// What a [`Start`] carries on Linux, where the handles are these fixed descriptors.
-pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u64) -> Start {
+pub fn start_line(
+    pool_len: u64,
+    changes_at: u64,
+    changes_pages: u64,
+    host_at: u64,
+    barriers: u64,
+) -> Start {
     const NONE: usize = usize::MAX;
     Start {
         pool: POOL as usize,
@@ -68,6 +75,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u
         changes_at,
         changes_pages,
         own_at: host_at,
+        barriers,
     }
 }
 
@@ -219,6 +227,8 @@ pub struct Guest {
     handing: Mutex<()>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
+    /// The kernel lets go of the process: its end is no news.
+    let_go: Arc<AtomicBool>,
     _bell: Hearing,
     _end: Hearing,
 }
@@ -233,15 +243,13 @@ struct FileNumbers {
 }
 
 impl Guest {
-    /// Starts `program`, the host process of a guest process, over `pool`, with the host's pages
-    /// of the process at `host_at` as `layout` says. Its queue of changes is in `changes_pages`
-    /// pages of the pool from `changes_at`. `asked` is called whenever it rings its bell or ends.
+    /// Starts `program`, the host process of a guest process, over `pool`, with what `start`
+    /// ([`start_line`]) says and the host's pages of the process as `layout` says. `asked` is
+    /// called whenever it rings its bell or ends.
     pub fn start(
         program: &Path,
         pool: &Arc<Pool>,
-        changes_at: u64,
-        changes_pages: u64,
-        host_at: u64,
+        start: Start,
         layout: Layout,
         asked: Asked,
     ) -> Result<Self> {
@@ -271,6 +279,8 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        let (name, value) = NO_SEQUENCES;
+        command.env(name, value);
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -300,10 +310,9 @@ impl Guest {
         drop((image, trap_theirs, control_theirs, files_theirs));
         let pid = child.id() as libc::pid_t;
         let ready = Peer::of(&child).and_then(|peer| {
-            let line = start_line(pool.len(), changes_at, changes_pages, host_at).to_line();
             let mut input =
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
-            input.write_all(line.as_bytes())?;
+            input.write_all(start.to_line().as_bytes())?;
             Ok(peer)
         });
         let peer = match ready {
@@ -334,7 +343,8 @@ impl Guest {
             }
             true
         })?;
-        let (ended, watched) = (child.clone(), channels.clone());
+        let let_go = Arc::new(AtomicBool::new(false));
+        let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
         let end = hear(process, move |_| {
             // Whatever the process held is gone: nobody waits for its threads any more.
             for channel in locked(&watched).iter() {
@@ -342,7 +352,15 @@ impl Guest {
                     channel.close();
                 }
             }
-            let _ = locked(&ended).try_wait();
+            // A process that ends by itself takes the guest's with it, and the guest's kernel can
+            // only say that it was killed: how the host's ended is said here.
+            if let Ok(Some(status)) = locked(&ended).try_wait() {
+                if !expected.load(Ordering::Acquire) {
+                    eprintln!(
+                        "the host process {pid} of a guest process ended by itself: {status}"
+                    );
+                }
+            }
             if let Some(asked) = asked.get() {
                 asked();
             }
@@ -353,8 +371,8 @@ impl Guest {
             pid,
             child,
             peer,
-            room: Room::new(host_at + layout.room, pool.len()),
-            host_at,
+            room: Room::new(start.own_at + layout.room, pool.len()),
+            host_at: start.own_at,
             control: Control::new(control),
             trap_socket,
             control_socket,
@@ -364,6 +382,7 @@ impl Guest {
             passing: Mutex::new(()),
             handing: Mutex::new(()),
             channels,
+            let_go,
             _bell: bell,
             _end: end,
         })
@@ -553,6 +572,7 @@ fn done(thread: &Channel) -> i64 {
 impl Drop for Guest {
     fn drop(&mut self) {
         // The kernel lets go of the process: it ends here, whatever its threads are doing.
+        self.let_go.store(true, Ordering::Release);
         let mut child = locked(&self.child);
         let _ = child.kill();
         let _ = child.wait();
