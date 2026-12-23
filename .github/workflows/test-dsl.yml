@@ -206,9 +206,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # Only the x86_64 one is started below.
       - name: Upload the disk
-        if: matrix.arch == 'x86_64'
         uses: actions/upload-artifact@v4
         with:
           name: dsl-system-${{ matrix.arch }}
@@ -219,15 +217,18 @@ jobs:
           compression-level: 1
 
   boot:
-    name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }})
+    name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [kernel, guest]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing.
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
+      # One line for each host and processor.
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - { os: windows-latest, arch: x86_64 }
+          - { os: ubuntu-latest, arch: x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -248,19 +249,19 @@ jobs:
       - name: Download the kernel
         uses: actions/download-artifact@v4
         with:
-          name: dsl-kernel-x86_64
+          name: dsl-kernel-${{ matrix.arch }}
           path: .scratch/dsl-boot/kernel
 
       - name: Download the first files
         uses: actions/download-artifact@v4
         with:
-          name: dsl-first-files-x86_64
+          name: dsl-first-files-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs
 
       - name: Download Ubuntu's disk
         uses: actions/download-artifact@v4
         with:
-          name: dsl-system-x86_64
+          name: dsl-system-${{ matrix.arch }}
           path: .scratch/dsl-boot/system
 
       # The programs together in one folder, as an installation has them. On Linux the program of
