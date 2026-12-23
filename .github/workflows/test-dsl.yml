@@ -2,9 +2,10 @@
 #
 #   kernel (x86_64, arm64, and arm64 for macOS) builds DSL's kernel, and checks that every option
 #     of dsl.config is in the configuration it was built with
-#   guest (x86_64, arm64) makes the guest's first files and the disk of Ubuntu Server 24.04
-#   boot (Linux and Windows, x86_64) starts that Ubuntu through dsl-hostd: systemd comes up as the
-#     first process, only what an app needs runs, and it powers off by itself, twice
+#   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
+#     its disk with the publisher's image
+#   boot (Linux and Windows, x86_64) installs and starts that Ubuntu with dsl: systemd comes up as
+#     the first process, only what an app needs runs, and it powers off by itself, twice
 #
 # ARM64 is built and not started: Linux on ARM64 has no guest processes in the core yet, and no
 # ARM64 runner of Windows or macOS has a hypervisor for a compartment.
@@ -144,7 +145,7 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   guest:
-    name: Make the guest's first files and Ubuntu's disk (${{ matrix.arch }})
+    name: Make the guest's first files and install Ubuntu (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -159,7 +160,7 @@ jobs:
       - name: Install the tools
         run: |
           bash .github/scripts/ci/apt-update.sh -q
-          sudo apt-get install -y -q erofs-utils llvm cpio xz-utils
+          sudo apt-get install -y -q attr llvm cpio xz-utils
           rustup target add ${{ matrix.target }}
 
       - name: Make the first files
@@ -178,24 +179,50 @@ jobs:
       - name: Take the publisher's image from the cache
         uses: actions/cache@v4
         with:
-          path: .scratch/dsl-distros/*/*.tar.xz
-          key: dsl-distro-${{ env.DISTRIBUTION }}-${{ matrix.arch }}-${{ hashFiles('subsystems/dsl/distros/pins') }}
+          path: .scratch/dsl-image
+          key: dsl-image-${{ env.DISTRIBUTION }}-${{ matrix.arch }}-${{ hashFiles('subsystems/dsl/distros/pins') }}
 
-      - name: Make Ubuntu's disk
-        run: bash subsystems/dsl/distros/fetch.sh "$DISTRIBUTION" ${{ matrix.arch }}
+      # A download the cache has is not made again, and is checked as any other.
+      - name: Install Ubuntu as a user does
+        run: |
+          (cd subsystems/dsl && cargo build --release -p dsl-host-core --bin dsl)
+          dsl="subsystems/dsl/target/release/dsl"
+          image=.scratch/dsl-image/image
+          if [ ! -e "$image" ]; then
+            read -r sum url < <(awk -v id="$DISTRIBUTION" -v arch=${{ matrix.arch }} \
+              '$1 == id && $2 == arch { print $4, $7 }' subsystems/dsl/distros/pins)
+            mkdir -p .scratch/dsl-image
+            curl -fL --retry 3 -o "$image.part" "$url"
+            echo "$sum  $image.part" | sha256sum -c
+            mv "$image.part" "$image"
+          fi
+          "$dsl" --state "$PWD/.scratch/dsl-state" install --image "$image" "$DISTRIBUTION"
+          "$dsl" --state "$PWD/.scratch/dsl-state" list
+          ls -ls ".scratch/dsl-state/distros/$DISTRIBUTION"/*
 
-      # The files are the publisher's: each one's bytes are compared with those in the image.
+      # The disk is read by Linux's own file system: each file's bytes, owner, mode, time, names,
+      # device and extended attributes are those that tar gives the publisher's image.
       - name: Compare the disk with the publisher's image
         run: |
-          folder=".scratch/dsl-distros/$DISTRIBUTION-${{ matrix.arch }}"
-          sudo fsck.erofs --extract="$RUNNER_TEMP/system" "$folder/system.erofs"
-          sums() { sudo find . -type f -print0 | sort -z | sudo xargs -0 sha256sum; }
-          (cd "$RUNNER_TEMP/system" && sums) > "$RUNNER_TEMP/disk.txt"
-          sudo mkdir "$RUNNER_TEMP/image"
-          sudo tar --numeric-owner -xJf "$folder"/*.tar.xz -C "$RUNNER_TEMP/image"
-          (cd "$RUNNER_TEMP/image" && sums) > "$RUNNER_TEMP/image.txt"
+          disk=".scratch/dsl-state/distros/$DISTRIBUTION/system/system.erofs"
+          disk_most=$(awk -v id="$DISTRIBUTION" -v arch=${{ matrix.arch }} \
+            '$1 == id && $2 == arch { print $6 }' subsystems/dsl/distros/pins)
+          test "$(stat --format=%s "$disk")" -le "$disk_most"
+          sudo modprobe erofs || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+          sudo mkdir "$RUNNER_TEMP/system" "$RUNNER_TEMP/image"
+          sudo mount -t erofs -o loop,ro "$disk" "$RUNNER_TEMP/system"
+          sudo tar --numeric-owner --xattrs --xattrs-include='*' -xJpf .scratch/dsl-image/image -C "$RUNNER_TEMP/image"
+          tell() {
+            sudo find . -type f -print0 | LC_ALL=C sort -z | sudo xargs -0 sha256sum
+            sudo find . -print0 | LC_ALL=C sort -z | sudo xargs -0 stat --format='%N %f %u %g %h %t:%T %.9Y'
+            sudo find . -print0 | LC_ALL=C sort -z | sudo xargs -0 getfattr --no-dereference --dump --match=- --encoding=hex
+          }
+          (cd "$RUNNER_TEMP/system" && tell) > "$RUNNER_TEMP/disk.txt"
+          (cd "$RUNNER_TEMP/image" && tell) > "$RUNNER_TEMP/image.txt"
+          sudo umount "$RUNNER_TEMP/system"
           wc -l "$RUNNER_TEMP/image.txt"
-          test -s "$RUNNER_TEMP/image.txt"
+          grep -c '^security.capability' "$RUNNER_TEMP/image.txt"
+          diff "$RUNNER_TEMP/image.txt" "$RUNNER_TEMP/disk.txt" | head -40
           cmp "$RUNNER_TEMP/image.txt" "$RUNNER_TEMP/disk.txt"
 
       - name: Upload the first files
@@ -206,15 +233,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Upload the disk
+      - name: Upload the publisher's image
         uses: actions/upload-artifact@v4
         with:
-          name: dsl-system-${{ matrix.arch }}
-          path: .scratch/dsl-distros/${{ env.DISTRIBUTION }}-${{ matrix.arch }}/system.erofs
+          name: dsl-image-${{ matrix.arch }}
+          path: .scratch/dsl-image/image
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 1
-          compression-level: 1
+          compression-level: 0
 
   boot:
     name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
@@ -258,11 +285,11 @@ jobs:
           name: dsl-first-files-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs
 
-      - name: Download Ubuntu's disk
+      - name: Download the publisher's image
         uses: actions/download-artifact@v4
         with:
-          name: dsl-system-${{ matrix.arch }}
-          path: .scratch/dsl-boot/system
+          name: dsl-image-${{ matrix.arch }}
+          path: .scratch/dsl-boot/image
 
       # The programs together in one folder, as an installation has them. On Linux the program of
       # a guest process is static, with the C library inside it.
@@ -296,7 +323,7 @@ jobs:
           root="$GITHUB_WORKSPACE"
           if [ "$RUNNER_OS" = Windows ]; then root="$(cygpath -m "$root")"; fi
           export DSL_TEST_PROGRAMS="$root/.scratch/dsl-boot/programs"
-          export DSL_TEST_SYSTEM="$root/.scratch/dsl-boot/system/system.erofs"
+          export DSL_TEST_IMAGE="$root/.scratch/dsl-boot/image/image"
           export DSL_TEST_DISTRIBUTION="$DISTRIBUTION"
           timed=(timeout 600)
           if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
