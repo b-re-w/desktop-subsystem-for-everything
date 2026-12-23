@@ -1,5 +1,6 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
+//! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
@@ -8,6 +9,7 @@
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
+pub mod blank_disk;
 pub mod distros;
 pub mod kernel;
 pub mod layout;

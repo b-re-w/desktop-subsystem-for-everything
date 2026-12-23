@@ -7,20 +7,20 @@
 //! ever written into the distribution. A user's own choice in `/etc` still wins over it.
 //!
 //! There is no kernel boot to wait for. systemd starts `dsl-apps.target` instead of the
-//! distribution's default target: D-Bus, the journal and logins, and nothing else until
-//! something asks. What stays running while no app window is open is systemd, journald (its log
-//! in memory, of a bounded size) and D-Bus; user services start when D-Bus or a socket calls
-//! for them and stop when nobody uses them. A desktop shell, file indexers, calendar and contact
-//! servers and display settings daemons are not started, because the host does that work. Jobs
-//! that a distribution runs on timers are started by the host when the host itself is idle
-//! ([`HOST_IDLE_JOBS`]), not on timers of their own. Servers that wait on a port (sshd) run
-//! only once the user turns them on, through socket activation.
+//! distribution's default target: D-Bus and the journal, and nothing else until something asks
+//! (logind, too, starts when D-Bus calls for it). What stays running while no app window is open
+//! is systemd, journald (its log in memory, of a bounded size) and D-Bus; user services start
+//! when D-Bus or a socket calls for them and stop when nobody uses them. A desktop shell, file
+//! indexers, calendar and contact servers and display settings daemons are not started, because
+//! the host does that work. Jobs that a distribution runs on timers are started by the host when
+//! the host itself is idle ([`HOST_IDLE_JOBS`]), not on timers of their own. Servers that wait on
+//! a port (sshd) run only once the user turns them on, through socket activation.
 //!
 //! The other parts of DSL (its windows, its joins with the host, CUDA) add their own units and
 //! files the same way, as [`Addition`]s: a unit goes under `/run` and is started with the
-//! target, and a file elsewhere is laid over the distribution's folder with an overlay whose
-//! upper layer is in memory ([`Entry::Overlaid`]), so the distribution's own files keep the
-//! publisher's bytes and hashes.
+//! target, and a file elsewhere is in a layer in memory between the publisher's files and what
+//! the user changed ([`Entry::Overlaid`]), so the distribution's own files keep the publisher's
+//! bytes and hashes.
 //!
 //! This file is included by the guest's first program too, so the host and the guest agree on
 //! it.
@@ -34,9 +34,9 @@ pub enum Entry {
     Mask { path: String },
     /// A symbolic link to `target`.
     Link { path: String, target: String },
-    /// A file outside `/run`, which the guest shows over the distribution's own folder: the
-    /// folder gets an overlay whose upper layer is a tmpfs, so nothing is written to the
-    /// distribution's disk. `mode` is the file's permission bits.
+    /// A file outside `/run`, which the guest shows in place of the publisher's of that name, from
+    /// a layer in memory: nothing is written to any disk. A file the user put there themselves is
+    /// shown before it. `mode` is the file's permission bits.
     Overlaid {
         path: String,
         text: Vec<u8>,
@@ -126,8 +126,8 @@ const TARGET_UNIT: &str = "\
 Description=What an app of DSL needs
 Documentation=https://github.com/thisisthepy/desktop-subsystem-for-everything
 Requires=sysinit.target dbus.socket systemd-journald.socket
-Wants=systemd-logind.service systemd-user-sessions.service
-After=sysinit.target dbus.socket systemd-journald.socket systemd-logind.service
+Wants=systemd-user-sessions.service
+After=sysinit.target dbus.socket systemd-journald.socket
 AllowIsolate=yes
 ";
 
@@ -152,6 +152,8 @@ pub const MASKED_SYSTEM: &[&str] = &[
     "cloud-final.service",
     "cloud-init.target",
     "snapd.seeded.service",
+    // It asks on the console, where nobody answers.
+    "systemd-firstboot.service",
     // The network is the host's sockets: no card to configure, no resolver of its own, and the
     // clock is the host's.
     "systemd-networkd.service",
@@ -304,14 +306,14 @@ pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> 
 }
 
 /// The arguments systemd starts with in a distribution: it is the namespace's first process and
-/// starts [`TARGET`] alone.
-pub fn systemd_arguments() -> Vec<String> {
+/// starts [`TARGET`] alone. `shown` has it say on the console what it starts.
+pub fn systemd_arguments(shown: bool) -> Vec<String> {
     vec![
         "/sbin/init".to_owned(),
         format!("--unit={TARGET}"),
         "--system".to_owned(),
         "--log-target=journal-or-kmsg".to_owned(),
-        "--show-status=false".to_owned(),
+        format!("--show-status={shown}"),
     ]
 }
 
@@ -331,7 +333,7 @@ mod tests {
 
     #[test]
     fn l_fr3_systemd_starts_only_the_apps_target() {
-        let arguments = systemd_arguments();
+        let arguments = systemd_arguments(false);
         assert_eq!(arguments[0], "/sbin/init");
         assert!(arguments.contains(&format!("--unit={TARGET}")));
         let entries = entries(&[], false, &[]);
@@ -341,6 +343,8 @@ mod tests {
         // Nothing the target pulls in is a desktop, a network card or a timer.
         assert!(!text.contains("graphical.target") && !text.contains("network-online"));
         assert!(!text.contains("timers.target"));
+        // The one that keeps logins starts when D-Bus is asked for it.
+        assert!(!text.contains("logind"));
     }
 
     #[test]

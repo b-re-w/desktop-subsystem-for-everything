@@ -1,0 +1,179 @@
+//! The system calls the guest's first process makes, each with its error said.
+
+use std::ffi::CString;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+/// The last system call's error, with what was being done.
+pub fn fail(what: &str) -> io::Error {
+    let error = io::Error::last_os_error();
+    io::Error::new(error.kind(), format!("{what}: {error}"))
+}
+
+pub fn c(text: &str) -> CString {
+    CString::new(text).expect("no NUL in a name DSL makes")
+}
+
+pub fn c_path(path: &Path) -> CString {
+    CString::new(path.as_os_str().as_bytes()).expect("no NUL in a path DSL makes")
+}
+
+/// `mount(2)`, making the folder it is mounted at first. An empty `kind` or `data` is none.
+pub fn mount(
+    source: &str,
+    target: &Path,
+    kind: &str,
+    flags: libc::c_ulong,
+    data: &str,
+) -> io::Result<()> {
+    // Nothing is made where something is: the folder may be in a file system nobody writes.
+    if !target.exists() {
+        std::fs::create_dir_all(target)?;
+    }
+    let (source_c, target_c, kind_c, data_c) = (c(source), c_path(target), c(kind), c(data));
+    let given = |text: &CString| match text.as_bytes() {
+        [] => std::ptr::null(),
+        _ => text.as_ptr(),
+    };
+    // SAFETY: every pointer is null or a NUL-terminated string that outlives the call.
+    let done = unsafe {
+        libc::mount(
+            source_c.as_ptr(),
+            target_c.as_ptr(),
+            given(&kind_c),
+            flags,
+            given(&data_c).cast(),
+        )
+    };
+    match done {
+        0 => Ok(()),
+        _ => Err(fail(&format!("mounting {source} at {}", target.display()))),
+    }
+}
+
+/// Takes what is mounted at `target`, and all that is mounted in it, out of this namespace.
+pub fn unmount(target: &Path) {
+    let target = c_path(target);
+    // SAFETY: a NUL-terminated path. Nothing being mounted there is as good.
+    unsafe { libc::umount2(target.as_ptr(), libc::MNT_DETACH) };
+}
+
+/// Makes `root` this process's `/`, where the first files were.
+pub fn enter(root: &Path) -> io::Result<()> {
+    std::env::set_current_dir(root)?;
+    mount(".", Path::new("/"), "", libc::MS_MOVE, "")?;
+    chroot_here()
+}
+
+/// Makes the current folder this process's `/`.
+pub fn chroot_here() -> io::Result<()> {
+    // SAFETY: a NUL-terminated path.
+    if unsafe { libc::chroot(c".".as_ptr()) } != 0 {
+        return Err(fail("chroot"));
+    }
+    std::env::set_current_dir("/")
+}
+
+/// A child that is a copy of this process, in new namespaces of the kinds `flags` names: 0 in
+/// the child and its number here.
+pub fn clone(flags: libc::c_int) -> io::Result<libc::pid_t> {
+    let flags = (flags | libc::SIGCHLD) as libc::c_ulong;
+    // SAFETY: this process has one thread, and with no stack given the child goes on with its
+    // own copy of this one's, as after a fork.
+    let pid = unsafe { libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize) };
+    match pid {
+        -1 => Err(fail("starting a process")),
+        pid => Ok(pid as libc::pid_t),
+    }
+}
+
+/// Runs `arguments[0]` in place of this program. It comes back only with why it could not.
+pub fn exec(arguments: &[String], environment: &[&str]) -> io::Error {
+    let arguments: Vec<CString> = arguments.iter().map(|text| c(text)).collect();
+    let environment: Vec<CString> = environment.iter().map(|text| c(text)).collect();
+    let list = |texts: &[CString]| -> Vec<*const libc::c_char> {
+        texts
+            .iter()
+            .map(|text| text.as_ptr())
+            .chain([std::ptr::null()])
+            .collect()
+    };
+    let (argv, envp) = (list(&arguments), list(&environment));
+    // SAFETY: NUL-terminated lists of NUL-terminated strings, which outlive the call.
+    unsafe { libc::execve(argv[0], argv.as_ptr(), envp.as_ptr()) };
+    fail(&format!("running {}", arguments[0].to_string_lossy()))
+}
+
+/// Waits for the child `pid` to end.
+pub fn wait(pid: libc::pid_t) -> io::Result<libc::c_int> {
+    let mut status = 0;
+    // SAFETY: a child of this process.
+    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return Err(fail("waiting for a process"));
+        }
+    }
+    Ok(status)
+}
+
+/// A child that has ended, if one has and nobody asked yet.
+pub fn ended_child() -> Option<(libc::pid_t, libc::c_int)> {
+    let mut status = 0;
+    // SAFETY: asks for any child, and does not wait.
+    let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+    (pid > 0).then_some((pid, status))
+}
+
+/// Signals that are read as they come instead of interrupting.
+pub struct Signals {
+    fd: libc::c_int,
+    before: libc::sigset_t,
+}
+
+impl Signals {
+    pub fn block(signals: &[libc::c_int]) -> io::Result<Self> {
+        // SAFETY: the sets are this call's own, and made empty before they are used.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for signal in signals {
+                libc::sigaddset(&mut set, *signal);
+            }
+            if libc::sigprocmask(libc::SIG_BLOCK, &set, &mut before) != 0 {
+                return Err(fail("blocking signals"));
+            }
+            match libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) {
+                -1 => Err(fail("signalfd")),
+                fd => Ok(Signals { fd, before }),
+            }
+        }
+    }
+
+    pub fn fd(&self) -> libc::c_int {
+        self.fd
+    }
+
+    /// The next signal that came, if one did.
+    pub fn next(&self) -> io::Result<Option<libc::c_int>> {
+        // SAFETY: plain data, for which all zeros is a value.
+        let mut came: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&came);
+        // SAFETY: the buffer has this size.
+        let read = unsafe { libc::read(self.fd, (&raw mut came).cast(), size) };
+        if read == size as isize {
+            return Ok(Some(came.ssi_signo as libc::c_int));
+        }
+        match io::Error::last_os_error().kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(fail("reading a signal")),
+        }
+    }
+
+    /// Gives a child, before it runs another program, the signals as they were.
+    pub fn restore(&self) {
+        // SAFETY: the set this process began with.
+        unsafe { libc::sigprocmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+    }
+}

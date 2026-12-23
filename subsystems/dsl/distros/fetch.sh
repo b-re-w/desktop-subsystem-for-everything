@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Fetches one distribution's pinned image into .scratch/dsl-distros/, checks its SHA-256
-# against `pins`, and unpacks its user space into a folder of its own, unchanged.
+# against `pins`, and makes the disk DSL mounts from its user space, unchanged.
 #
 #   fetch.sh <id> [processor]     processor is x86_64 (the default) or arm64
 #
-# Then makes the disk DSL mounts from that user space (root.ext4) and prints its path. An
-# image whose sum differs is deleted and nothing is unpacked. A rootfs tarball is unpacked as
-# it is; from an ISO the live system's squashfs (casper/filesystem.squashfs) is unpacked, which
-# is the user space the installer copies. Unpacking keeps owners, modes, links and extended
-# attributes, so it runs as root.
+# It prints the disk's path (system.erofs). An image whose sum differs is deleted and nothing is
+# made of it. A tarball of the user space is taken as it is; from an ISO the live system's squashfs
+# (casper/filesystem.squashfs) is, which is the user space the installer copies. It needs
+# mkfs.erofs (erofs-utils 1.7 or later).
 set -euo pipefail
 
 id="${1:?usage: fetch.sh <id> [x86_64|arm64]}"
@@ -24,7 +23,6 @@ fi
 
 work="$repo/.scratch/dsl-distros/$id-$arch"
 image="$work/${url##*/}"
-root="$work/root"
 mkdir -p "$work"
 if [[ ! -e "$image" ]]; then
     echo "fetching $url" >&2
@@ -37,34 +35,37 @@ if ! echo "$sum  $image" | sha256sum -c --status; then
     exit 1
 fi
 
-if [[ ! -e "$work/.unpacked" ]]; then
-    rm -rf "$root"
-    mkdir -p "$root"
+# The distribution's disk, which DSL's kernel mounts: an EROFS of the user space as it is. It is
+# not compressed, and the end of each file is in a block of its own, so that the pages of a file
+# in the guest are the host's own pages of this one. Nobody writes it: what changes is on a disk
+# of the user's.
+disk="$work/system.erofs"
+if [[ ! -e "$disk" ]]; then
+    plain=(-b4096 -Enoinline_data)
     case "$kind" in
         rootfs)
-            tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJf "$image" -C "$root"
+            # The owners, modes and links come from the tar itself, so nothing is unpacked and
+            # no administrator is needed.
+            xz -dc "$image" > "$work/root.tar"
+            mkfs.erofs "${plain[@]}" --tar=f "$disk.part" "$work/root.tar" >&2
+            rm -f "$work/root.tar"
             ;;
         iso)
+            # Unpacking keeps the owners and the devices, so this one runs as root.
+            root="$work/root"
             squash="$work/filesystem.squashfs"
             bsdtar -xOf "$image" casper/filesystem.squashfs > "$squash"
-            unsquashfs -f -d "$root" -xattrs "$squash"
+            rm -rf "$root"
+            unsquashfs -d "$root" -xattrs "$squash" >&2
             rm -f "$squash"
+            mkfs.erofs "${plain[@]}" "$disk.part" "$root" >&2
+            rm -rf "$root"
             ;;
         *)
             echo "unknown kind $kind in pins" >&2
             exit 2
             ;;
     esac
-    # The marker sits beside the user space, not in it, so the tree stays the publisher's.
-    touch "$work/.unpacked"
-fi
-
-# The distribution's disk, which DSL's kernel mounts: an ext4 made from the user space as it
-# is. The file is sparse: it takes room only for what is written, and what the guest discards
-# gives the room back. Its size is only the most it may grow to.
-disk="$work/root.ext4"
-if [[ ! -e "$disk" ]]; then
-    mke2fs -q -t ext4 -L "$id" -E root_owner=0:0 -d "$root" "$disk.part" "${DSL_DISK_SIZE:-256G}"
     mv "$disk.part" "$disk"
 fi
 echo "$disk"
