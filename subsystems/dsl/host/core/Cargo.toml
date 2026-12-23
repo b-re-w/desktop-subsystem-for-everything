@@ -19,6 +19,9 @@ path = "src/bin/dsl.rs"
 # How much memory the computer has.
 dsx-memory = { path = "../../../../dsx/memory" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Files that take room only for what is written to them.
 windows-sys = { version = "0.61", features = [
