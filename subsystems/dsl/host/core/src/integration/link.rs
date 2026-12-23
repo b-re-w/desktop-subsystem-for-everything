@@ -4,15 +4,10 @@
 use std::io;
 use std::path::Path;
 
+use dsx_base::number::number;
+
 /// The name of the place where an entry asks for its app.
 pub const ENTRIES: &str = "entries";
-
-/// A number for `text` that stays the same from one build to the next (FNV-1a).
-pub fn number(text: &[u8]) -> u64 {
-    text.iter().fold(0xcbf2_9ce4_8422_2325, |number, byte| {
-        (number ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
 
 /// The place `name` of the service that keeps its state in `state`: a pipe on Windows, a socket
 /// elsewhere. Those the guest connects to are in a folder of their own, which the container of
@@ -58,6 +53,5 @@ mod tests {
         if cfg!(unix) {
             assert_ne!(folder(&one), folder(&place(Path::new("one"), "player")));
         }
-        assert_eq!(number(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 }
