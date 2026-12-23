@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _ASM_HOSTED_PASS_H
+#define _ASM_HOSTED_PASS_H
+
+/*
+ * Calls of a guest process that the host's kernel carries out itself, where it does
+ * (kernel/pass.c). Each is nothing where it does not.
+ */
+
+struct mm_struct;
+struct pt_regs;
+struct task_struct;
+
+/* Before the thread runs its code again: what it was given still holds, or it goes. */
+void hosted_pass_enter(void);
+/* Around a call this kernel carries out for the thread: what the call may change. */
+void hosted_pass_before(struct pt_regs *regs, unsigned long number);
+void hosted_pass_after(struct pt_regs *regs, unsigned long number);
+/* A task is made by `current`, with clone's `flags`. */
+void hosted_pass_clone(struct task_struct *task, unsigned long flags);
+/* The address space ends: what it was given goes with it. */
+void hosted_pass_end(struct mm_struct *mm);
+
+struct file;
+/* Whether `file` is a file of a host folder (fs/folder.c), and the host's number for it. */
+bool hosted_folder_open(struct file *file, unsigned long *open);
+
+/*
+ * The thread's call `number` on `file`, a file of the host's GPU whose host number is `object`,
+ * is made again by the host's kernel: the descriptor passes with `rights`, and with the request
+ * `command` (0 for none). The call then returns -ERESTARTNOINTR. False when it cannot pass: a
+ * thread whose every call comes here, or one whose filters may refuse the call.
+ */
+bool hosted_pass_device(struct file *file, unsigned long object, unsigned long rights,
+			unsigned int command, unsigned long number);
+
+/*
+ * The thread's call `number` on the host GPU's object `object`, with `first` and `second` after
+ * its descriptor, made once by the host's process of the thread (kernel/device.c), for a call
+ * that does not pass. What it returned.
+ */
+long hosted_device_carry(unsigned long object, unsigned long number, unsigned long first,
+			 unsigned long second);
+
+/*
+ * The current thread, which the host let go, asked for something again: the task waits for
+ * that holding no processor (kernel/guest.c).
+ */
+void hosted_guest_away(void);
+
+#endif

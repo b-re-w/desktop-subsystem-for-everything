@@ -441,6 +441,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-gfx-sys"
+version = "0.1.0"
+dependencies = [
+ "dsx-hal",
+]
+
+[[package]]
 name = "dsx-hal"
 version = "0.1.0"
 dependencies = [
@@ -513,6 +520,7 @@ dependencies = [
  "dsx-transport",
  "libc",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
@@ -545,7 +553,9 @@ dependencies = [
 name = "dsx-proxy"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
@@ -591,6 +601,7 @@ dependencies = [
  "windows-numerics",
  "windows-sys 0.61.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]

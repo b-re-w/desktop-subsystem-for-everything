@@ -9,6 +9,7 @@
 
 #[cfg_attr(windows, path = "contain.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
 
 use std::fs::File;
@@ -60,6 +61,21 @@ impl Container {
         self.0.admit(folder, host::Right::None)
     }
 
+    /// Lets programs of the host connect to what programs inside listen on over the host's own
+    /// addresses (127.0.0.1, ::1 and its addresses on its networks), for as long as what is
+    /// returned is kept. Programs inside still reach no program of the host that way, and
+    /// connections from other computers are the host firewall's to allow or block by program, as
+    /// before.
+    ///
+    /// Windows drops what comes over those addresses to a program in a container from a program
+    /// outside it, and the rule that lets it through is the computer's: only an administrator,
+    /// such as the host's service, may add it. It goes when what is returned does, and when this
+    /// process ends.
+    #[cfg(windows)]
+    pub fn reachable_from_host(&self) -> Result<Reachable> {
+        self.0.reachable().map(|rule| Reachable { _rule: rule })
+    }
+
     /// Whom programs inside run as, for another thread to act as, where that is not this
     /// process's user.
     #[cfg(windows)]
@@ -99,6 +115,20 @@ impl Container {
             .start(program, arguments, Some((input, output)))
             .map(Contained)
     }
+}
+
+/// Ends this process when the program that started it in a container ends, on a host that ends
+/// no program with another by itself (macOS). A program not started in a container goes on.
+#[cfg(target_os = "macos")]
+pub fn follow_starter() -> Result<()> {
+    host::follow_starter()
+}
+
+/// Programs of the host reach programs inside a container over the host's own addresses while
+/// this is kept ([`Container::reachable_from_host`]).
+#[cfg(windows)]
+pub struct Reachable {
+    _rule: host::Reachable,
 }
 
 /// A program running inside a container.

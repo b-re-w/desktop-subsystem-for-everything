@@ -93,12 +93,14 @@ This file is shared by both repositories and kept identical in them (rule 5).
    window.linuxX64.rs   Linux on x86_64 only
    window.mingw.rs      Windows
    window.macos.rs      macOS
+   window.posix.rs      every Linux host and every Apple host
    ```
 
    The suffixes follow Kotlin Multiplatform's default source set names (`linux`,
    `linuxX64`, `linuxArm64`, `mingw`, `mingwX64`, `apple`, `macos`, `macosArm64`, `ios`,
    `android`, `native`, `jvm`, `wasmJs`), so the same name means the same hosts in Rust and
-   Kotlin. Kotlin files use the same rule with source sets; Rust picks the file with
+   Kotlin. `posix` is the one custom source set group: every Linux host and every Apple
+   host, as `group("posix") { withLinux(); withApple() }`. Kotlin files use the same rule with source sets; Rust picks the file with
    `#[cfg]` and `#[path]` on the module. The common file never names an operating system
    API; only the suffixed files do. A difference between guests is not a suffix: it goes in
    that subsystem's folder under `subsystems/`.
@@ -420,6 +422,29 @@ quoted figures from before 1.0 as current, and made issues when asked for pull r
    that fits the SPEC, take it and say so instead of asking. On 2026-12-17 a session asked
    for an exception to FR-28 (a network device in the guest kernel), and the way that needs
    no exception was found only after the owner told it to research.
+8. **Judge a trade-off against the whole intent before asking.** When a choice would give
+   up part of a goal, first restate the project's purpose and every condition it must meet
+   (INTENT §1 and §2, and the conditions of the decision involved, such as D1's
+   compatibility, memory and sandbox), then weigh each option against all of them. An option
+   that gives up one of those conditions or a hard constraint is not a recommendation: it
+   shows that the search is not finished. Look for the way that keeps every condition, often
+   one level lower (in `arch/`, in a hook the upstream already has), before offering the
+   owner a choice between two losses. Ask only when that search fails, and say what was
+   checked and which condition each remaining option costs. On 2026-12-20 a session asked
+   whether to run the macOS guest kernel with 16 KiB pages, which breaks app compatibility,
+   as the only alternative to a VM, which D1 removed. Only after the owner told it to restate
+   the project's purpose did it find the way that keeps 4 KiB pages.
+9. **When only two options with a trade-off seem left, reason dialectically.** Take one as
+   the thesis and the other as the antithesis. For each, write down what it keeps and what
+   it gives up, and find why each loss happens: the mechanism or assumption that forces it.
+   Then build the synthesis: a third design that keeps what both keep, by removing or moving
+   the cause of each loss rather than choosing between the losses. In the 16 KiB case, the
+   thesis (a 16 KiB kernel) kept "no VM" and lost compatibility because the kernel's own
+   mappings had to match the host's page; the antithesis (a 4 KiB kernel in a VM) kept
+   compatibility and lost "no VM" because only a VM gave 4 KiB mappings. The synthesis
+   keeps 4 KiB guest pages and makes only the kernel's own mappings 16 KiB-granular. Bring
+   the owner the synthesis, or, if none holds, the thesis, the antithesis and why each
+   attempted synthesis failed.
 
 ## When something breaks
 
@@ -555,10 +580,12 @@ Never introduce anything that violates these. If a task seems to require it, sto
 ## Architecture rules
 
 - **Two structures, one per branch.** `preview` (1.2.0) keeps today's structure: the
-  dedicated VM below. `develop` (1.3.0) builds the new one: the guest's real kernel as one
+  dedicated VM below, and 1.2 is its last minor (v1). `develop` (2.0) builds the new one: the guest's real kernel as one
   host process, and every guest process as a host process with its own isolation
   compartment (D1). A bug fix for the VM goes to `preview`; work on the new structure goes
-  to `develop` and never back into `preview`.
+  to `develop` and never back into `preview`. When 2.0 ships, `preview` is split off as
+  `preview-v1` and keeps 1.2.x going for about a year. The code that carries a VM user's
+  `/data` into the new structure lives there, never in `develop`.
 - **The new structure (D1), on `develop`.** No VM. The real kernel runs as a host program
   (`dsa-kernel.exe` on Windows); only its `arch/` is new, and everything above it (VFS,
   network, scheduler, memory management, SELinux) stays the real kernel's. Each Android

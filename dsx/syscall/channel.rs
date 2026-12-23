@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 #[path = "channel.mingw.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+#[path = "channel.linux.rs"]
+mod host;
 #[cfg(target_os = "macos")]
 #[path = "channel.macos.rs"]
 mod host;
@@ -40,8 +43,27 @@ pub const FRAME: usize = 40;
 /// A thread's registers, in the order its processor's module gives.
 pub type Frame = [u64; FRAME];
 
+/// How many words an ARM64 thread's debug registers are ([`Reply::SetDebugPairs`]).
+pub const DEBUG_PAIRS: usize = 64;
+
+/// How many words an ARM64 thread's pointer authentication keys are ([`Reply::SetKeys`]): five
+/// keys of two words each.
+pub const KEYS: usize = 10;
+
+/// How many words the shared memory has for a request or a reply: room for the longest.
+const WORDS: usize = if FRAME > DEBUG_PAIRS {
+    FRAME
+} else {
+    DEBUG_PAIRS
+};
+
 /// Why a guest thread left its compartment, or what it has done since the kernel's last
 /// reply.
+///
+/// A frame is carried in the value itself, not behind a pointer: on a host whose guest threads
+/// are taken in by a signal (Linux), the thread's side runs in the signal's handler, which takes
+/// no memory from the heap.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// The thread exists and has no registers yet. `place` is where in the process's
@@ -50,24 +72,37 @@ pub enum Request {
     Start { place: u32 },
     /// The code made a system call.
     Syscall(Call),
+    /// The host's kernel broke off `call`, which it carried out for the code itself, when the
+    /// kernel asked to have the thread: the call returned `result` (`-ERESTARTSYS`,
+    /// `-ERESTARTNOINTR` or `-ERESTART_RESTARTBLOCK`, negated as a raw call returns it), and the
+    /// registers stand after its instruction. The kernel makes it again or ends it as Linux
+    /// does with a call a signal broke off: again, it is the host's kernel that makes it.
+    Broke { call: Call, result: u64 },
     /// The code touched an address in a way nothing attached there allows.
     Memory {
         address: u64,
         write: bool,
         execute: bool,
     },
-    /// The processor raised an exception.
+    /// The processor raised an exception: an x86-64 one, by its vector.
     Fault { vector: u8 },
+    /// The ARM64 processor raised an exception, which `syndrome` says (ESR_EL1, with its
+    /// class in bits 26 to 31) and which touched `address` (FAR_EL1) when its class has one.
+    Exception { syndrome: u64, address: u64 },
     /// The processor raised the debug exception, and said `status` of it, as the bits of DR6:
     /// which breakpoint the code met, or that it ran one instruction.
     Debug { status: u64 },
     /// Whether the thread took the debug registers the kernel gave ([`Reply::SetDebug`]). It
     /// does not when its processor refuses them, and is then as it was.
     DebugSet { taken: bool },
+    /// Whether the ARM64 thread took the pointer authentication keys the kernel gave
+    /// ([`Reply::SetKeys`]). It does not when its processor gives it no keys of its own, and is
+    /// then as it was.
+    KeysSet { taken: bool },
     /// The changes to the address space that the kernel asked to have applied are applied.
     Applied,
     /// The frame the kernel asked for.
-    Frame(Box<Frame>),
+    Frame(Frame),
     /// Said on a process's control channel: the process waits for the next thread to start
     /// ([`Reply::Spawn`]). The thread it started before runs, and waits on its own channel.
     Spawned,
@@ -87,6 +122,11 @@ pub enum Request {
     /// What the word the kernel asked about held before the thread changed it
     /// ([`Reply::Word`]), or `None` when no page the process may write is there.
     Word(Option<u32>),
+    /// What the host's kernel returned for a call the kernel had the thread make
+    /// ([`Reply::Host`]), or for a descriptor it had the thread take
+    /// ([`Reply::TakeDescriptor`]) or a filter it had it add ([`Reply::Narrow`]): the value, or the
+    /// error's number negated, as a raw system call returns it.
+    Done(u64),
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -97,7 +137,9 @@ pub enum Request {
 }
 
 /// What a guest thread does next. Before it runs code again, it applies the changes the
-/// kernel queued for its process's address space.
+/// kernel queued for its process's address space. A frame is carried in the value, as in
+/// [`Request`].
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Return from the system call with this result.
@@ -111,7 +153,7 @@ pub enum Reply {
     /// Send the thread's frame.
     WantFrame,
     /// Run on with exactly this frame.
-    SetFrame(Box<Frame>),
+    SetFrame(Frame),
     /// Write the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the pool at `at`, where `len` bytes are free
     /// for it, and say [`Request::Extended`]. It is what a signal's frame holds.
@@ -122,6 +164,15 @@ pub enum Reply {
     /// Give the thread these debug registers, DR0 to DR3 and then DR7, from its next run on,
     /// and say [`Request::DebugSet`]: a debugger set a breakpoint or a watchpoint.
     SetDebug([u64; 5]),
+    /// Give the ARM64 thread these debug registers from its next run on, and say
+    /// [`Request::DebugSet`]: each breakpoint's value and control register (DBGBVR<n>_EL1,
+    /// DBGBCR<n>_EL1) for sixteen, then each watchpoint's (DBGWVR<n>_EL1, DBGWCR<n>_EL1) for
+    /// sixteen, with those the processor does not have at 0.
+    SetDebugPairs([u64; DEBUG_PAIRS]),
+    /// Give the ARM64 thread these pointer authentication keys from its next run on, and say
+    /// [`Request::KeysSet`]: each key low then high, APIA, APIB, APDA, APDB and APGA. `enabled`
+    /// turns on those of the first four that sign and authenticate, a bit each in that order.
+    SetKeys { keys: [u64; KEYS], enabled: u64 },
     /// The process runs another program from here on, in an address space of its own: let go
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
@@ -131,6 +182,10 @@ pub enum Reply {
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
     /// thread asks for its registers with [`Request::Start`].
+    ///
+    /// On a host whose threads have pages of the host's in the process, which cannot be handed a
+    /// handle by another process, the first word is where the thread's pages are instead, and
+    /// the channel's file comes over the process's socket to the kernel's process just before.
     Spawn([usize; 3]),
     /// Make a socket of the host's and say [`Request::Socket`]. To the host it is this process
     /// that reaches the network with it, whoever uses it then.
@@ -154,9 +209,46 @@ pub enum Reply {
     },
     /// The thread ends. The process and its other threads go on.
     End,
+    /// Make the call on the host after all, as the guest's code made it or with what the kernel
+    /// changed in it, and return to the guest's code with what the host's kernel returns: the
+    /// kernel checked it, and the host executes it. Only a host whose kernel is Linux sends it,
+    /// where a guest process's code runs with no compartment.
+    Pass(Call),
+    /// Make this call on the host from the process's own code and say [`Request::Done`]: what the
+    /// kernel needs the host process to do for it, such as closing the host's descriptor of a
+    /// guest descriptor that is gone. Only a host whose kernel is Linux sends it.
+    Host(Call),
+    /// Take the host descriptor that comes next over the process's own socket, put it at
+    /// `number`, and say [`Request::Done`]: the kernel passes a descriptor of the guest's to the
+    /// host. Only a host whose kernel is Linux sends it.
+    TakeDescriptor { number: u64 },
+    /// Send these calls, which the list passes, to the kernel from now on, on this thread or on
+    /// every thread of the process, and say [`Request::Done`]: the guest's own seccomp filter
+    /// might not allow them, or a debugger follows the thread. `calls` is a bit for each call's
+    /// number, and `all` all calls. Only a host whose kernel is Linux sends it.
+    Narrow {
+        calls: [u64; NARROWED],
+        all: bool,
+        all_threads: bool,
+    },
     /// The process ends with this status, whatever its other threads are doing.
     Exit(i32),
+    /// The thread whose pages of the host's are at this address in the process has ended: the
+    /// process waits until its host thread is gone from them and lets go of what it kept there,
+    /// so the kernel may give the addresses to something else. Sent on the process's control
+    /// channel only, by a host whose threads have such pages. The process answers
+    /// [`Request::Applied`] once it is done, as for [`Reply::Apply`], and goes on at
+    /// [`Reply::Resume`].
+    Release(u64),
 }
+
+/// The number of [`Reply::TakeDescriptor`] that has the process keep the descriptor among its
+/// own, where no descriptor of the guest's is, and say its number in [`Request::Done`]: for a
+/// call the kernel then has the process make with it ([`Reply::Host`]), such as mapping a file.
+pub const OWN_DESCRIPTOR: u64 = u64::MAX;
+
+/// How many words [`Reply::Narrow`] names its calls in.
+pub const NARROWED: usize = 8;
 
 /// What a socket of the host's is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +286,10 @@ const WORD_HELD: u32 = 14;
 const NO_WORD: u32 = 15;
 const DEBUG: u32 = 16;
 const DEBUG_SET: u32 = 17;
+const DONE: u32 = 18;
+const BROKE: u32 = 19;
+const EXCEPTION: u32 = 20;
+const KEYS_SET: u32 = 21;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -211,12 +307,24 @@ const NAMES: u32 = 13;
 const PROXY: u32 = 14;
 const WORD: u32 = 15;
 const SET_DEBUG: u32 = 16;
+const PASS: u32 = 17;
+const HOST: u32 = 18;
+const TAKE_DESCRIPTOR: u32 = 19;
+const NARROW: u32 = 20;
+const RELEASE: u32 = 21;
+const SET_DEBUG_PAIRS: u32 = 22;
+const SET_KEYS: u32 = 23;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
 const TAKEN: u32 = 2;
 const ANSWERED: u32 = 3;
 const CLOSED: u32 = 4;
+
+/// What the kernel's word of sleep holds while the thread runs free ([`Channel::let_go`]): the
+/// thread's side rings its process's bell when it asks, rather than waking a sleeper. A thread
+/// whose side cannot ring a bell is never let go.
+pub const AWAY: u32 = 2;
 
 /// What both processes map. A fresh mapping is all zeroes, which is an idle channel.
 #[repr(C, align(64))]
@@ -226,7 +334,7 @@ pub(crate) struct Slot {
     caller_asleep: AtomicU32,
     // Which request, then which reply, and the words that belong to it.
     kind: AtomicU32,
-    words: [AtomicU64; FRAME],
+    words: [AtomicU64; WORDS],
 }
 
 /// Which of the two sleepers a wake is for.
@@ -292,8 +400,26 @@ impl Channel {
         self.slot().words[index].load(Ordering::Relaxed)
     }
 
-    fn frame(&self) -> Box<Frame> {
-        Box::new(std::array::from_fn(|index| self.word(index)))
+    /// Writes a call: its number, its arguments, and where it goes on.
+    fn put_call(&self, kind: u32, call: &Call) {
+        let mut words = [0; 2 + ARGUMENTS];
+        words[0] = call.number;
+        words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
+        words[1 + ARGUMENTS] = call.next;
+        self.put(kind, &words);
+    }
+
+    /// Reads what [`Channel::put_call`] wrote.
+    fn read_call(&self) -> Call {
+        Call {
+            number: self.word(0),
+            arguments: std::array::from_fn(|index| self.word(index + 1)),
+            next: self.word(1 + ARGUMENTS),
+        }
+    }
+
+    fn frame(&self) -> Frame {
+        std::array::from_fn(|index| self.word(index))
     }
 
     /// Tells the kernel's side why the thread left its compartment and waits for what it does
@@ -316,12 +442,14 @@ impl Channel {
         let slot = self.slot();
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
-            Request::Syscall(call) => {
-                self.put(SYSCALL, &[call.number]);
-                for (to, from) in slot.words[1..].iter().zip(call.arguments) {
-                    to.store(from, Ordering::Relaxed);
-                }
-                slot.words[1 + ARGUMENTS].store(call.next, Ordering::Relaxed);
+            Request::Syscall(call) => self.put_call(SYSCALL, call),
+            Request::Broke { call, result } => {
+                let mut words = [0; 3 + ARGUMENTS];
+                words[0] = call.number;
+                words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
+                words[1 + ARGUMENTS] = call.next;
+                words[2 + ARGUMENTS] = *result;
+                self.put(BROKE, &words);
             }
             Request::Memory {
                 address,
@@ -329,10 +457,14 @@ impl Channel {
                 execute,
             } => self.put(MEMORY, &[*address, *write as u64, *execute as u64]),
             Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
+            Request::Exception { syndrome, address } => {
+                self.put(EXCEPTION, &[*syndrome, *address]);
+            }
             Request::Debug { status } => self.put(DEBUG, &[*status]),
             Request::DebugSet { taken } => self.put(DEBUG_SET, &[*taken as u64]),
+            Request::KeysSet { taken } => self.put(KEYS_SET, &[*taken as u64]),
             Request::Applied => self.put(APPLIED, &[]),
-            Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
+            Request::Frame(frame) => self.put(FRAME_SENT, frame),
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
             Request::Renewed => self.put(RENEWED, &[]),
@@ -342,6 +474,7 @@ impl Channel {
             Request::Socket(Err(error)) => self.put(NO_SOCKET, &[*error as u32 as u64]),
             Request::Word(Some(held)) => self.put(WORD_HELD, &[u64::from(*held)]),
             Request::Word(None) => self.put(NO_WORD, &[]),
+            Request::Done(result) => self.put(DONE, &[*result]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -384,7 +517,23 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
+            RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
+            SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
+            SET_KEYS => Reply::SetKeys {
+                keys: std::array::from_fn(|index| self.word(index)),
+                enabled: self.word(KEYS),
+            },
+            PASS => Reply::Pass(self.read_call()),
+            HOST => Reply::Host(self.read_call()),
+            TAKE_DESCRIPTOR => Reply::TakeDescriptor {
+                number: self.word(0),
+            },
+            NARROW => Reply::Narrow {
+                calls: std::array::from_fn(|index| self.word(index)),
+                all: self.word(NARROWED) & 1 != 0,
+                all_threads: self.word(NARROWED) & 2 != 0,
+            },
             WORD => Reply::Word {
                 address: self.word(0),
                 op: self.word(1) as u32,
@@ -417,11 +566,12 @@ impl Channel {
             START => Request::Start {
                 place: self.word(0) as u32,
             },
-            SYSCALL => Request::Syscall(Call {
-                number: self.word(0),
-                arguments: std::array::from_fn(|index| self.word(index + 1)),
-                next: self.word(1 + ARGUMENTS),
-            }),
+            SYSCALL => Request::Syscall(self.read_call()),
+            BROKE => Request::Broke {
+                call: self.read_call(),
+                result: self.word(2 + ARGUMENTS),
+            },
+            DONE => Request::Done(self.word(0)),
             MEMORY => Request::Memory {
                 address: self.word(0),
                 write: self.word(1) != 0,
@@ -449,10 +599,17 @@ impl Channel {
             DEBUG_SET => Request::DebugSet {
                 taken: self.word(0) != 0,
             },
+            KEYS_SET => Request::KeysSet {
+                taken: self.word(0) != 0,
+            },
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
                 vector: self.word(0) as u8,
+            },
+            EXCEPTION => Request::Exception {
+                syndrome: self.word(0),
+                address: self.word(1),
             },
             _ => Request::Fault { vector: u8::MAX },
         })
@@ -465,8 +622,9 @@ impl Channel {
             Reply::Resume => self.put(RESUME, &[]),
             Reply::Apply => self.put(APPLY, &[]),
             Reply::WantFrame => self.put(WANT_FRAME, &[]),
-            Reply::SetFrame(frame) => self.put(SET_FRAME, &frame[..]),
+            Reply::SetFrame(frame) => self.put(SET_FRAME, frame),
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
+            Reply::Release(at) => self.put(RELEASE, &[*at]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {
@@ -478,6 +636,13 @@ impl Channel {
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
+            Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
+            Reply::SetKeys { keys, enabled } => {
+                let mut words = [0; KEYS + 1];
+                words[..KEYS].copy_from_slice(keys);
+                words[KEYS] = *enabled;
+                self.put(SET_KEYS, &words);
+            }
             Reply::Word {
                 address,
                 op,
@@ -498,6 +663,19 @@ impl Channel {
                 changes_at,
                 changes_pages,
             } => self.put(RENEW, &[*changes_at, *changes_pages]),
+            Reply::Pass(call) => self.put_call(PASS, call),
+            Reply::Host(call) => self.put_call(HOST, call),
+            Reply::TakeDescriptor { number } => self.put(TAKE_DESCRIPTOR, &[*number]),
+            Reply::Narrow {
+                calls,
+                all,
+                all_threads,
+            } => {
+                let mut words = [0; NARROWED + 1];
+                words[..NARROWED].copy_from_slice(calls);
+                words[NARROWED] = u64::from(*all) | u64::from(*all_threads) << 1;
+                self.put(NARROW, &words);
+            }
         }
         if self
             .slot()
@@ -507,6 +685,22 @@ impl Channel {
         {
             self.wake(Side::Caller);
         }
+    }
+
+    /// [`Channel::reply`], after which the kernel's side does not wait for the thread's next
+    /// request: the thread runs free. When the thread next asks, its side sees [`AWAY`] in the
+    /// kernel's word of sleep and rings its process's bell instead of waking a sleeper, and
+    /// the kernel's process looks at [`Channel::asked`] then.
+    pub fn let_go(&self, reply: Reply) {
+        // Before the reply: the thread may ask again as soon as it has it.
+        self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
+        self.reply(reply);
+    }
+
+    /// Whether the thread asked for something that the kernel's side has not taken yet, or the
+    /// channel is closed: [`Channel::next`] does not wait then.
+    pub fn asked(&self) -> bool {
+        matches!(self.slot().state.load(Ordering::SeqCst), CALLED | CLOSED)
     }
 
     /// Sends a system call and waits for its result: [`Channel::request`] for a kernel's side
@@ -541,11 +735,25 @@ impl Channel {
         }
     }
 
-    /// Wakes `side` if it sleeps. It costs a call into the host only then.
+    /// Wakes `side` if it sleeps, or rings the process's bell when the kernel let the thread go
+    /// ([`AWAY`]). It costs a call into the host only then.
     fn wake(&self, side: Side) {
-        if self.asleep(side).swap(0, Ordering::SeqCst) == 1 {
-            self.shared.wake(side);
+        match self.asleep(side).swap(0, Ordering::SeqCst) {
+            1 => self.shared.wake(side),
+            AWAY => self.shared.ring(),
+            _ => {}
         }
+    }
+
+    /// Has the thread's side ring `bell`, a descriptor of the process's own, when it asks while
+    /// the kernel let it go ([`Channel::let_go`]). On a host whose threads are never let go it
+    /// does nothing.
+    ///
+    /// # Safety
+    ///
+    /// `bell` stays open for as long as the channel is used.
+    pub unsafe fn rings(&self, bell: usize) {
+        self.shared.rings(bell);
     }
 
     /// Waits as `side` until the state is one `ready` accepts, and returns it. `late` is what to

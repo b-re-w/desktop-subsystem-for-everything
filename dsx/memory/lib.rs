@@ -4,9 +4,10 @@
 //! The guest's kernel decides everything about memory, as it does on real hardware: which page
 //! a process gets, when two processes share one, when a write makes a private copy. What it
 //! calls physical memory is a [`Pool`], host memory that the kernel's process and every guest
-//! process map. Where the kernel would write a page table entry, it sends a [`Change`]
-//! instead, and the guest process's [`AddressSpace`] attaches that page of the pool to its
-//! compartment at the address the kernel chose.
+//! process reach. Where the kernel would write a page table entry, it sends a [`Change`]
+//! instead, and the guest process's [`AddressSpace`] puts that page of the pool at the address
+//! the kernel chose: in its compartment on a host with compartments, at its own address on
+//! Linux.
 //!
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
 //! - [`code`]: the kernel's image file, whose code and read-only data the pool shows as pages of
@@ -15,7 +16,8 @@
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
 //! - `own`: the pages of a guest process that live in its own host process.
-//! - [`peer`]: a process the kernel's process started, to hand it what both share.
+//! - [`peer`]: a process the kernel's process started, to hand it what both share and to reach
+//!   its own pages.
 //! - [`pool`]: the pool, and a process's view of it.
 //! - `attach`: what a compartment must be able to do to take an address space's changes, on
 //!   every host.
@@ -24,43 +26,58 @@
 
 mod access;
 mod attach;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod book;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod changes;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod code;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod file;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod gather;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod groups;
 pub mod host_facts;
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+#[path = "mach.macos.rs"]
+mod mach;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod own;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod peer;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod pool;
-#[cfg(windows)]
+pub mod slots;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod space;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod window;
 
 pub use access::Access;
 pub use attach::{Attach, Memory};
-#[cfg(windows)]
-pub use changes::Changes;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use changes::{Changes, Taken};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use code::{CodeFile, CodePages};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use file::FileMemory;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use peer::Peer;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use pool::Pool;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+pub use pool::PoolFile;
+#[cfg(target_os = "macos")]
+pub use space::OwnPages;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use space::{AddressSpace, Change};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "linux")]
+pub use space::{Room, FILE_NUMBERS};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use window::Window;
 
 /// The size of a page of guest memory, in bytes.

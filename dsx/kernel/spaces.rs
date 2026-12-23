@@ -212,6 +212,29 @@ pub trait Spaces: Sync {
     /// from a thread of the host that is not that processor's.
     fn interrupt(&self, processor: usize);
 
+    /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
+    /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
+    /// runs it again at once. Otherwise the host keeps `task` in mind, and once the thread asks
+    /// it calls what [`Spaces::on_wake`] gave and has [`Spaces::woken`] give `task` once:
+    /// [`Waited::Kept`] for a task it keeps now, [`Waited::Held`] for one it kept already.
+    fn wait(&self, _thread: u64, _task: u64) -> Waited {
+        Waited::Asked
+    }
+
+    /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
+    /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
+    fn take(&self, _thread: u64) {}
+
+    /// The tasks whose threads asked since the kernel last called, as many as fit in `tasks`.
+    /// How many; those left over come with the next call.
+    fn woken(&self, _tasks: &mut [u64]) -> usize {
+        0
+    }
+
+    /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
+    /// [`Spaces::woken`] which. Called once, before any thread runs.
+    fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
+
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. `false` when the thread is gone.
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
@@ -227,18 +250,191 @@ pub trait Spaces: Sync {
     /// thread is gone or the area is not one it can have.
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool;
 
-    /// Gives the thread the debug registers `registers`: DR0 to DR3, then DR7. It has them
-    /// from its next run on. `false`, with the thread as it was, when the thread is gone or
-    /// its processor does not take them.
-    fn set_debug(&self, _thread: u64, _registers: [u64; 5]) -> bool {
+    /// Gives the thread the debug registers `registers` ([`DEBUG_WORDS`]): on x86-64 DR0 to
+    /// DR3, then DR7; on ARM64 each breakpoint's value and control register for sixteen, then
+    /// each watchpoint's, in pairs. It has them from its next run on. `false`, with the thread
+    /// as it was, when the thread is gone or its processor does not take them.
+    fn set_debug(&self, _thread: u64, _registers: [u64; DEBUG_WORDS]) -> bool {
         false
     }
+
+    /// Gives the ARM64 thread its pointer authentication keys ([`KEY_WORDS`]: each key low then
+    /// high, APIA, APIB, APDA, APDB and APGA) and turns on those of the first four that `enabled`
+    /// names, a bit each in that order. It has them from its next run on. `false`, with the
+    /// thread as it was, when the thread is gone or its processor gives it no keys of its own.
+    fn set_keys(&self, _thread: u64, _keys: [u64; KEY_WORDS], _enabled: u64) -> bool {
+        false
+    }
+
+    /// The length in bytes of the SVE vector registers a guest thread has: one for every
+    /// thread, 0 when a thread has no SVE.
+    fn vector_length(&self) -> u64 {
+        0
+    }
+
+    /// Whether the host's kernel carries out some of a guest process's calls itself, once the
+    /// kernel checked what they use: a host whose kernel is Linux, where a guest process runs
+    /// as an ordinary process of it. The calls below are only made when it does.
+    ///
+    /// A process that does keeps a table of the rights each of its descriptors has, which its
+    /// own threads read before each call (`dsx_syscall::pass`). A new process starts with no
+    /// rights and no host descriptors of the guest's, also one made by fork or one whose host
+    /// process goes on with a new program (`pass`): everything the old one was given goes.
+    fn passes(&self) -> bool {
+        false
+    }
+
+    /// The process of guest thread `thread` holds `file` at its descriptor `fd` as well, and the
+    /// host's kernel carries out the calls on it that `rights` name (`dsx_syscall::pass`'s
+    /// rights). The thread puts the descriptor in place before it runs on, and the rights hold
+    /// only from then: until then no thread of the process uses them. 0, or the error's number
+    /// negated.
+    fn pass_file(&self, _thread: u64, _fd: u64, _file: &std::fs::File, _rights: u8) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The process of guest thread `thread` maps `length` bytes of `file` from `offset` at its
+    /// address `address`, shared, with `access` (`HOSTED_ACCESS_*`), as the host's kernel maps
+    /// that file: a device's memory, such as a GPU's buffer, which only the host's kernel can
+    /// map. The kernel has set the range aside for it and maps no page there itself; the
+    /// mapping goes with the range ([`Spaces::unmap`]). 0, or the error's number negated.
+    fn map_file(
+        &self,
+        _thread: u64,
+        _address: u64,
+        _length: u64,
+        _file: &std::fs::File,
+        _offset: u64,
+        _access: u64,
+    ) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The process of guest thread `thread` holds `file` among its own descriptors, where no
+    /// descriptor of the guest's is, for a call the thread then makes with it
+    /// ([`Spaces::call_away`]): its number there, or the error's number negated. It is there
+    /// until [`Spaces::drop_own`].
+    fn give_file(&self, _thread: u64, _file: &std::fs::File) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// Guest thread `thread`, which is in a system call the kernel carries out, makes the call
+    /// `number` with `arguments` on the host itself: one the kernel checked and that only the
+    /// host's kernel can carry out where the guest's code is, as a request on a device whose
+    /// argument points into the process's memory. 1 when the thread is let go meanwhile, as
+    /// after [`Spaces::run`] said [`Left::Away`]: the kernel's task waits for it with
+    /// [`Spaces::wait`], holding no processor, and then takes what the call returned with
+    /// [`Spaces::called`]. 0 when [`Spaces::called`] waits for it itself, on a host whose
+    /// threads are not let go. The error's number negated when the call was not made.
+    fn call_away(&self, _thread: u64, _number: u64, _arguments: [u64; 6]) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// What the call that [`Spaces::call_away`] had guest thread `thread` make returned, as a
+    /// raw system call returns it. Called once the thread asked.
+    fn called(&self, _thread: u64) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The process of guest thread `thread` closes its own descriptor `own`
+    /// ([`Spaces::give_file`]), or one the host's kernel made for it in a call
+    /// ([`Spaces::fetch_file`]).
+    fn drop_own(&self, _thread: u64, _own: u64) {}
+
+    /// The file that the host's kernel made at descriptor `fd` of the process of guest thread
+    /// `thread`, in a call the thread made for the kernel ([`Spaces::call_away`]), as a file of
+    /// this process's. The process keeps its descriptor until [`Spaces::drop_own`].
+    fn fetch_file(&self, _thread: u64, _fd: u64) -> std::io::Result<std::fs::File> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// The rights descriptor `fd` of the process of `space` has from now on. Rights taken
+    /// away are gone when this returns.
+    fn pass_rights(&self, _space: u64, _fd: u64, _rights: u8) {}
+
+    /// The process of guest thread `thread` closes its host descriptor `fd` before the thread
+    /// runs on.
+    fn pass_close(&self, _thread: u64, _fd: u64) {}
+
+    /// The device request `command` on descriptor `fd` of the process of `space` passes from
+    /// now on. `false` when the process's table holds no more requests.
+    fn pass_command(&self, _space: u64, _fd: u64, _command: u32) -> bool {
+        false
+    }
+
+    /// Which calls that may pass the guest's own seccomp filter `program` (classic BPF, one
+    /// instruction a word) does not let through whatever their arguments: the bits it sets in
+    /// `narrowed`, by number. `true` when that is every call, or when the host cannot tell.
+    fn pass_judge(&self, _program: &[u64], _narrowed: &mut [u64; NARROWED_WORDS]) -> bool {
+        true
+    }
+
+    /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the
+    /// calls `narrowed` names, and with `all` every call, to the kernel from before it runs on.
+    fn pass_narrow(
+        &self,
+        _thread: u64,
+        _narrowed: &[u64; NARROWED_WORDS],
+        _all: bool,
+        _all_threads: bool,
+    ) {
+    }
+
+    /// Where guest thread `thread`'s id is cleared when it ends, 0 for nowhere. The kernel
+    /// clears it; the host wakes whoever waits on the word in its own futex queues.
+    fn clear_tid(&self, _thread: u64, _address: u64) {}
+
+    /// How many pages of its own the host has in each guest process: where a process's own code
+    /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses
+    /// of the process. The kernel sets them aside in every program's memory map, where it gives
+    /// the program nothing, and says where ([`Spaces::place_host`]). 0 for a host that has none
+    /// there, as one with compartments.
+    fn host_pages(&self) -> u64 {
+        0
+    }
+
+    /// As [`Spaces::host_pages`], for each thread of a guest process
+    /// ([`Spaces::place_thread_host`]).
+    fn host_thread_pages(&self) -> u64 {
+        0
+    }
+
+    /// The host's pages of the process of `space` are at `address` from now on. The kernel
+    /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
+    /// names.
+    fn place_host(&self, _space: u64, _address: u64) {}
+
+    /// The host's pages of guest thread `thread` are at `address`, from before the thread first
+    /// runs, until it is closed.
+    fn place_thread_host(&self, _thread: u64, _address: u64) {}
 }
 
-/// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order x86-64
-/// programs and debuggers know, then the FS base and the GS base.
+/// How many words a set of calls takes, a bit for each by its number (`HOSTED_NARROWED_WORDS`).
+pub const NARROWED_WORDS: usize = 8;
+
+/// EOPNOTSUPP negated, for a host that passes no call.
+const NOT_SUPPORTED: i64 = -95;
+
+/// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order the
+/// processor's programs and debuggers know, then its thread pointers. On x86-64 those are the
+/// FS base and the GS base; on ARM64 TPIDR_EL0 and TPIDR2_EL0.
 pub type Registers = [u64; REGISTERS];
+#[cfg(target_arch = "x86_64")]
 pub const REGISTERS: usize = 23;
+#[cfg(target_arch = "aarch64")]
+pub const REGISTERS: usize = 38;
+
+/// How many words of debug registers the kernel gives a thread ([`Spaces::set_debug`]): DR0 to
+/// DR3 and DR7 on x86-64, and on ARM64 the value and control registers of sixteen breakpoints
+/// and of sixteen watchpoints.
+#[cfg(target_arch = "x86_64")]
+pub const DEBUG_WORDS: usize = 5;
+#[cfg(target_arch = "aarch64")]
+pub const DEBUG_WORDS: usize = 64;
+
+/// How many words of pointer authentication keys the kernel gives an ARM64 thread
+/// ([`Spaces::set_keys`]): five keys of two words each.
+pub const KEY_WORDS: usize = 10;
 
 /// The operations on a word of a process ([`Spaces::user_word`]): the futex's own (`FUTEX_OP_*`),
 /// and a compare and exchange.
@@ -249,33 +445,82 @@ pub const WORD_ANDN: u32 = 3;
 pub const WORD_XOR: u32 = 4;
 pub const WORD_CMPXCHG: u32 = 16;
 
+#[cfg(target_arch = "x86_64")]
 pub const R15: usize = 0;
+#[cfg(target_arch = "x86_64")]
 pub const R14: usize = 1;
+#[cfg(target_arch = "x86_64")]
 pub const R13: usize = 2;
+#[cfg(target_arch = "x86_64")]
 pub const R12: usize = 3;
+#[cfg(target_arch = "x86_64")]
 pub const BP: usize = 4;
+#[cfg(target_arch = "x86_64")]
 pub const BX: usize = 5;
+#[cfg(target_arch = "x86_64")]
 pub const R11: usize = 6;
+#[cfg(target_arch = "x86_64")]
 pub const R10: usize = 7;
+#[cfg(target_arch = "x86_64")]
 pub const R9: usize = 8;
+#[cfg(target_arch = "x86_64")]
 pub const R8: usize = 9;
+#[cfg(target_arch = "x86_64")]
 pub const AX: usize = 10;
+#[cfg(target_arch = "x86_64")]
 pub const CX: usize = 11;
+#[cfg(target_arch = "x86_64")]
 pub const DX: usize = 12;
+#[cfg(target_arch = "x86_64")]
 pub const SI: usize = 13;
+#[cfg(target_arch = "x86_64")]
 pub const DI: usize = 14;
 /// The number of the system call the thread left for.
+#[cfg(target_arch = "x86_64")]
 pub const ORIG_AX: usize = 15;
+#[cfg(target_arch = "x86_64")]
 pub const IP: usize = 16;
+#[cfg(target_arch = "x86_64")]
 pub const CS: usize = 17;
+#[cfg(target_arch = "x86_64")]
 pub const FLAGS: usize = 18;
+#[cfg(target_arch = "x86_64")]
 pub const SP: usize = 19;
+#[cfg(target_arch = "x86_64")]
 pub const SS: usize = 20;
+#[cfg(target_arch = "x86_64")]
 pub const FS_BASE: usize = 21;
+#[cfg(target_arch = "x86_64")]
 pub const GS_BASE: usize = 22;
 
 /// Where a system call's six arguments are, in their order.
+#[cfg(target_arch = "x86_64")]
 pub const ARGUMENTS: [usize; 6] = [DI, SI, DX, R10, R8, R9];
+
+/// The places of an ARM64 thread's registers: x0 to x30 at their own number, then these.
+#[cfg(target_arch = "aarch64")]
+pub const SP: usize = 31;
+#[cfg(target_arch = "aarch64")]
+pub const PC: usize = 32;
+#[cfg(target_arch = "aarch64")]
+pub const PSTATE: usize = 33;
+/// The first argument of the system call the thread left for, which its result replaces in x0.
+/// The kernel keeps it; the host never writes it.
+#[cfg(target_arch = "aarch64")]
+pub const ORIG_X0: usize = 34;
+/// The number of that call, or -1. The kernel keeps it too.
+#[cfg(target_arch = "aarch64")]
+pub const SYSCALLNO: usize = 35;
+#[cfg(target_arch = "aarch64")]
+pub const TPIDR: usize = 36;
+#[cfg(target_arch = "aarch64")]
+pub const TPIDR2: usize = 37;
+/// Where an ARM64 system call's number is: x8.
+#[cfg(target_arch = "aarch64")]
+pub const NUMBER: usize = 8;
+/// Where an ARM64 system call's six arguments are, in their order: x0 to x5.
+#[cfg(target_arch = "aarch64")]
+pub const ARGUMENTS: [usize; 6] = [0, 1, 2, 3, 4, 5];
 
 /// Why a thread left its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,23 +530,53 @@ pub enum Left {
     /// It touched `address` in a way nothing attached there allows.
     Memory { address: u64, access: Access },
     /// The processor raised the exception `vector`.
+    #[cfg(target_arch = "x86_64")]
     Fault { vector: u64 },
     /// The processor raised the debug exception (vector 1), and said of it `status`, as the
     /// bits of DR6: which breakpoint it met, or that it ran one instruction.
+    #[cfg(target_arch = "x86_64")]
     Debug { status: u64 },
+    /// The processor raised an exception, and said of it `syndrome` (ESR) and the address it
+    /// was about, `address` (FAR), 0 where the exception has none. Breakpoints, watchpoints and
+    /// steps are such exceptions too, told apart by their syndrome.
+    #[cfg(target_arch = "aarch64")]
+    Fault { syndrome: u64, address: u64 },
     /// An interrupt waits for the kernel.
     Interrupt,
+    /// The thread was let go: its code runs on the host with no processor of the kernel's, and
+    /// so do the calls the host's kernel makes for it. The kernel's task waits until the thread
+    /// asks for something ([`Spaces::wait`]) and runs it again then, which brings what it asked.
+    Away,
+    /// The host's kernel broke off the call `number`, which it carried out for the thread
+    /// itself, when the kernel asked to have the thread. The call returned `result` (one of
+    /// Linux's codes for a call to make again, negated), and the registers stand after its
+    /// instruction.
+    Broken { number: u64, result: u64 },
     /// The host cannot run the thread any more.
     Gone,
+}
+
+/// What [`Spaces::wait`] says of a thread that is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// It asked for something, or is gone: the task runs it again now.
+    Asked,
+    /// The host keeps the task in mind from now on, and gives it once the thread asks.
+    Kept,
+    /// The host kept the task in mind already.
+    Held,
 }
 
 /// A host that holds no guest processes. The kernel starts and runs its own threads; a
 /// process it is asked for fails as out of memory.
 pub struct NoSpaces;
 
-/// The addresses of an x86-64 process with four levels of page table: what a host without
-/// compartments says it gives.
+/// The addresses of a process with 48 bits of addresses (four levels of page table on x86-64,
+/// and on ARM64 with 4 KiB pages): what a host without compartments says it gives.
+#[cfg(target_arch = "x86_64")]
 pub const WHOLE: (u64, u64) = (0, 0x7fff_ffff_f000);
+#[cfg(target_arch = "aarch64")]
+pub const WHOLE: (u64, u64) = (0, 1 << 48);
 
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}

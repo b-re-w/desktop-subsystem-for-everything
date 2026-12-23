@@ -6,7 +6,10 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
 fn main() -> ExitCode {
     use dsx_kernel::spaces::Recorded;
     use dsx_kernel::start::{run_image, Ended, Options};
@@ -34,8 +37,8 @@ fn main() -> ExitCode {
         // It is there to run programs, and none runs here.
         file_room: 0,
         command_line,
-        // As many processors as the host has, each a thread of this process.
-        processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        // As many processors as the host has, in all its groups, each a thread of this process.
+        processors: dsx_kernel::processors::count(),
         folders: Vec::new(),
         first_files: Vec::new(),
         links: Vec::new(),
@@ -68,7 +71,10 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+#[cfg(not(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+)))]
 fn main() -> ExitCode {
     let _ = writeln!(
         std::io::stderr(),

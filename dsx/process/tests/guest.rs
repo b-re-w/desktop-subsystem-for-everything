@@ -87,11 +87,11 @@ fn map(guest: u64, at: u64, access: Access) -> Change {
 }
 
 /// The frame a thread starts with: at the code, with a stack pointer and clean flags.
-fn entry() -> Box<Frame> {
+fn entry() -> Frame {
     let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
     frame[FRAME_RIP] = CODE_AT;
     frame[FRAME_RFLAGS] = 0x2;
-    Box::new(frame)
+    frame
 }
 
 /// The call with one argument whose next instruction is at `next`.
@@ -245,6 +245,7 @@ fn fr44_a_process_writes_to_a_page_of_its_own_and_the_kernel_has_it_brought() {
         guest: DATA_AT,
         pages: 1,
         at: data,
+        own: data,
         access: Access::READ_WRITE,
     }));
     channel.reply(Reply::Resume);
@@ -258,6 +259,7 @@ fn fr44_a_process_writes_to_a_page_of_its_own_and_the_kernel_has_it_brought() {
         guest: DATA_AT,
         pages: 1,
         at: data,
+        own: data,
     }));
     assert!(guest.settle());
     pool.read(data, &mut there).unwrap();
@@ -570,7 +572,9 @@ fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
     // kernel's process ends, and the wait for the thread's next request ends with it.
     drop(guest);
     let (send, ended) = std::sync::mpsc::channel();
-    std::thread::spawn(move || send.send(channel.next()));
+    std::thread::spawn(move || {
+        let _ = send.send(channel.next());
+    });
     assert_eq!(
         ended.recv_timeout(std::time::Duration::from_secs(10)),
         Ok(None),

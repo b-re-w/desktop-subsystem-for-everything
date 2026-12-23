@@ -147,7 +147,10 @@
  * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names. A rule of its own that forbids a user every way is the answer
- * too, and the last rule, for everything that no route took, leaves the way to the host. It asks
+ * too, and the last rule, for everything that no route took, leaves the way to the host. A
+ * program's VPN (TUN) carries what an app sends to the VPN app's file and its answer back, a
+ * socket the VPN app protected goes to the host, and when the VPN ends its device is gone and the
+ * way is the host's. It asks
  * for a name, in a datagram and in a stream, and the host's resolver answers, unless a program of
  * the guest answers names itself.
  * A program of its control group is shown all of that as packets: it finds each byte counted, and
@@ -215,6 +218,18 @@
  * reached. Nobody tries on a timer meanwhile. Where the host gave no such program it passes over
  * the check.
  *
+ * Then it checks the host's memory pressure: 50. /proc/pressure/memory opens, says how long
+ * programs stalled, and takes a trigger, which the host watches for; where the host tells no
+ * pressure, the trigger is refused as not supported, and the check passes over the rest.
+ *
+ * Then it checks the host's GPU: 51. the first render node, where the host shows one, answers
+ * which driver it is, through the host's kernel; where it shows none, the check passes over it.
+ * 52. The node's device is on the bus the host says it is on, under /sys/dev/char.
+ *
+ * Then it checks that the kernel's timer goes off on time: 53. it sleeps a millisecond again and
+ * again, says what one sleep took, and on average one takes less than two. A host whose waits
+ * end on its own clock's tick (15.6 ms on Windows by default) would make each sleep that long.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -245,6 +260,12 @@
 /* How many of its instructions have a probe. */
 #define PROBES		18
 #define EVENT_SIZE	72
+/*
+ * The fifty-third check: how many sleeps of a millisecond, and the nanoseconds one may take on
+ * average, a millisecond late at most.
+ */
+#define SLEEPS		200
+#define MOST_SLEEP	2000000
 #define SET_BPF		0x40042408
 #define BPF_PROBE	2
 #define BPF_EVENT	5
@@ -265,6 +286,21 @@
 #define ROUNDS		1000
 /* The seconds the token may take. On a host with nothing else to do it is far less than one. */
 #define AT_ONCE_SECONDS	10
+/*
+ * What each thread of the sixth check keeps of its turns, for the failure to say: what
+ * getrusage says of the thread, then its turns, its longest wait for one in time stamp counts,
+ * and the processor it ended on.
+ */
+#define RUSAGE_THREAD	1
+#define RECORD		256
+#define RECORD_TURNS	144
+#define RECORD_LONGEST	152
+#define RECORD_CPU	160
+/* Where struct rusage has the time of user code and of the kernel, and both counts of switches. */
+#define USAGE_USER	0
+#define USAGE_KERNEL	16
+#define USAGE_ASKED	128
+#define USAGE_FORCED	136
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
 #define LARGE_SIZE	4000
@@ -347,6 +383,21 @@
 #define FRA_UID_RANGE	20
 #define ENETUNREACH	101
 #define EDESTADDRREQ	89
+#define EEXIST		17
+#define ENODEV		19
+#define TUNSETIFF	0x400454ca
+#define IFF_TUN		0x0001
+#define IFF_NO_PI	0x1000
+#define SIOCSIFADDR	0x8916
+#define SOL_SOCKET	1
+#define SO_MARK		36
+#define FR_ACT_TO_TBL	1
+#define FIB_RULE_INVERT	2
+#define FRA_FWMARK	10
+#define FRA_FWMASK	16
+/* The table of a program's VPN, and the mark that protect() puts on the VPN app's own sockets. */
+#define VPN_TABLE	50
+#define PROTECTED	0x20000
 #define NLMSG_ERROR	2
 #define NLMSG_DONE	3
 #define IFA_LOCAL	2
@@ -415,6 +466,9 @@
 #define O_DIRECTORY	0x10000
 #define EPERM		1
 #define ENOENT		2
+#define EOPNOTSUPP	95
+/* _IOWR('d', 0, struct drm_version), whose 64 bytes say the driver's numbers and names. */
+#define DRM_IOCTL_VERSION	0xc0406400
 #define EPIPE		32
 #define EROFS		30
 #define O_CREAT		0x40
@@ -713,17 +767,25 @@ fault_after:
 	movl	$CLOCK_MONOTONIC, %edi
 	leaq	began(%rip), %rsi
 	syscall
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, began_count(%rip)
 	movl	$1, %r13d		/* the next thread's number; this one is 0 */
 2:	cmpq	threads(%rip), %r13
 	jae	3f
-	/* Thread n's stack is the nth of the stacks, and it starts with n in r13 too. */
+	/*
+	 * Thread n's stack is the nth of the stacks, and it starts with n in r13 too. The kernel
+	 * keeps its id in the nth word of turn_ids until it ends, for a failure to wait for it.
+	 */
 	movl	$56, %eax		/* clone */
-	movl	$CLONE_THREADS, %edi
+	movl	$CLONE_JOINABLE, %edi
 	imulq	$THREAD_STACK, %r13, %rsi
 	leaq	stacks(%rip), %rcx
 	addq	%rcx, %rsi
-	xorl	%edx, %edx
-	xorl	%r10d, %r10d
+	leaq	turn_ids(%rip), %rdx
+	leaq	(%rdx, %r13, 4), %rdx
+	movq	%rdx, %r10
 	xorl	%r8d, %r8d
 	syscall
 	testq	%rax, %rax
@@ -738,11 +800,15 @@ fault_after:
 	movl	$CLOCK_MONOTONIC, %edi
 	leaq	ended(%rip), %rsi
 	syscall
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, ended_count(%rip)
+	call	keep_turns
 	movq	ended(%rip), %rax
 	subq	began(%rip), %rax
-	movl	$73, %ebx
 	cmpq	$AT_ONCE_SECONDS, %rax
-	jge	failed
+	jge	not_at_once
 
 	/*
 	 * 7. /proc/cpuinfo, read whole: one processor line for each thread of the sixth check, and
@@ -4069,6 +4135,118 @@ sampled_return:
 	movl	$(link_back_end - link_back), %edx
 	syscall
 again_done:
+
+	movl	$50, check_now(%rip)
+	/* 50. The host's memory pressure, and a trigger on it. */
+	movl	$2, %eax		/* open */
+	leaq	pressure_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$70, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	xorl	%eax, %eax		/* read */
+	movq	%r13, %rdi
+	leaq	pressure_room(%rip), %rsi
+	movl	$256, %edx
+	syscall
+	movl	$71, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	leaq	pressure_trigger(%rip), %rsi
+	movl	$(pressure_trigger_end - pressure_trigger), %edx
+	syscall
+	cmpq	$-EOPNOTSUPP, %rax
+	je	pressure_done
+	movl	$72, %ebx
+	cmpq	$(pressure_trigger_end - pressure_trigger), %rax
+	jne	check_failed
+	/* One trigger for each open file, as Linux's own. */
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	leaq	pressure_trigger(%rip), %rsi
+	movl	$(pressure_trigger_end - pressure_trigger), %edx
+	syscall
+	movl	$73, %ebx
+	cmpq	$-EBUSY, %rax
+	jne	check_failed
+pressure_done:
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+
+	movl	$51, check_now(%rip)
+	/* 51. The host's first render node says which driver it is. */
+	movl	$2, %eax		/* open */
+	leaq	render_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	cmpq	$-ENOENT, %rax
+	je	render_done
+	movl	$74, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	movl	$16, %eax		/* ioctl */
+	movq	%r13, %rdi
+	movl	$DRM_IOCTL_VERSION, %esi
+	leaq	render_version(%rip), %rdx
+	syscall
+	movl	$75, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	/* The name's length: the host's driver has a name. */
+	movl	$76, %ebx
+	cmpq	$0, render_version + 16(%rip)
+	je	check_failed
+
+	movl	$52, check_now(%rip)
+	/* 52. The node's device, as the host describes it, is on a bus, where libdrm reads it. */
+	movl	$89, %eax		/* readlink */
+	leaq	render_subsystem(%rip), %rdi
+	leaq	pressure_room(%rip), %rsi
+	movl	$256, %edx
+	syscall
+	movl	$77, %ebx
+	testq	%rax, %rax
+	jle	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+render_done:
+
+	movl	$53, check_now(%rip)
+	/* 53. A millisecond's sleep, again and again, ends on time. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$SLEEPS, %r12d
+1:	movl	$35, %eax		/* nanosleep */
+	leaq	millisecond(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$78, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	decl	%r12d
+	jnz	1b
+	movl	$SLEEPS, %ecx
+	leaq	sleep_cost(%rip), %rsi
+	movl	$(sleep_cost_end - sleep_cost), %edx
+	leaq	sleep_digits_end(%rip), %rdi
+	call	say_cost
+	/* say_cost read the clock into `ended`: the whole time, in nanoseconds. */
+	movq	ended(%rip), %rax
+	subq	began(%rip), %rax
+	imulq	$1000000000, %rax, %rax
+	addq	ended + 8(%rip), %rax
+	subq	began + 8(%rip), %rax
+	movl	$79, %ebx
+	cmpq	$(SLEEPS * MOST_SLEEP), %rax
+	jae	check_failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -4114,6 +4292,134 @@ check_failed:
 	syscall
 	movq	%r14, %rbx
 	jmp	failed
+
+/* Puts the text from label s to s_end at rdi, and leaves rdi behind it. */
+#define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
+
+/*
+ * The sixth check's token took AT_ONCE_SECONDS or more. This says how long, and for each thread
+ * its turns, its longest wait for one, the time the kernel counted it on a processor and its
+ * switches, then what each processor did (/proc/stat), and fails with 73.
+ *
+ * Threads the kernel ran at once each have about the whole time on a processor, each on its own
+ * one, and few switches they did not ask for: then the host did not run them at once. Threads
+ * the kernel put on fewer processors share one, with a part of the time each and a switch they
+ * did not ask for at about every turn, and a processor of /proc/stat stayed idle or busy with
+ * something else meanwhile.
+ */
+not_at_once:
+	/* The other threads keep their records before they end: each one's end is waited for. */
+	movl	$1, %r12d
+1:	cmpq	threads(%rip), %r12
+	jae	3f
+2:	leaq	turn_ids(%rip), %rdi
+	leaq	(%rdi, %r12, 4), %rdi
+	movl	(%rdi), %edx
+	testl	%edx, %edx
+	jz	4f
+	movl	$202, %eax		/* futex */
+	movl	$FUTEX_WAIT, %esi	/* the kernel's wake at a thread's end is not private */
+	xorl	%r10d, %r10d
+	syscall
+	jmp	2b
+4:	incq	%r12
+	jmp	1b
+	/* The whole time in nanoseconds, to r15, and in time stamp counts, to r14. */
+3:	movq	ended(%rip), %r15
+	subq	began(%rip), %r15
+	imulq	$1000000000, %r15, %r15
+	addq	ended + 8(%rip), %r15
+	subq	began + 8(%rip), %r15
+	movq	ended_count(%rip), %r14
+	subq	began_count(%rip), %r14
+	jnz	5f
+	incq	%r14			/* never a division by 0 */
+5:	movl	$10, %r9d
+	leaq	turn_room(%rip), %rdi
+	PUT(went_round)
+	movq	%r15, %rax
+	call	put_number
+	PUT(went_round_ns)
+	movq	%r14, %rax
+	call	put_number
+	PUT(went_round_counts)
+	call	say_turns
+	xorl	%r12d, %r12d
+6:	cmpq	threads(%rip), %r12
+	jae	7f
+	movq	%r12, %r13
+	shlq	$8, %r13		/* RECORD bytes each */
+	leaq	turn_records(%rip), %rax
+	addq	%rax, %r13
+	leaq	turn_room(%rip), %rdi
+	PUT(turn_thread)
+	movq	%r12, %rax
+	call	put_number
+	PUT(turn_processor)
+	movl	RECORD_CPU(%r13), %eax
+	call	put_number
+	PUT(turn_turns)
+	movq	RECORD_TURNS(%r13), %rax
+	call	put_number
+	PUT(turn_longest)
+	/* In nanoseconds: no wait is longer than the whole, so the quotient fits. */
+	movq	RECORD_LONGEST(%r13), %rax
+	cmpq	%r14, %rax
+	cmovaq	%r14, %rax
+	mulq	%r15
+	divq	%r14
+	call	put_number
+	PUT(turn_ns)
+	movq	USAGE_USER(%r13), %rax
+	imulq	$1000000, %rax, %rax
+	addq	USAGE_USER + 8(%r13), %rax
+	call	put_number
+	PUT(turn_own)
+	movq	USAGE_KERNEL(%r13), %rax
+	imulq	$1000000, %rax, %rax
+	addq	USAGE_KERNEL + 8(%r13), %rax
+	call	put_number
+	PUT(turn_kernel)
+	movq	USAGE_ASKED(%r13), %rax
+	call	put_number
+	PUT(turn_asked)
+	movq	USAGE_FORCED(%r13), %rax
+	call	put_number
+	PUT(turn_forced)
+	call	say_turns
+	incq	%r12
+	jmp	6b
+	/*
+	 * What each processor did since the kernel started, which is mostly this check: the
+	 * seventh check mounts /proc only after it.
+	 */
+7:	movl	$165, %eax		/* mount */
+	leaq	proc_name(%rip), %rdi
+	leaq	proc_dir(%rip), %rsi
+	leaq	proc_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	leaq	stat_path(%rip), %rdi
+	call	read_whole
+	js	8f
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	text(%rip), %rsi
+	movq	%r15, %rdx
+	syscall
+8:	movl	$73, %ebx
+	jmp	failed
+
+/* Writes what is in turn_room up to rdi. */
+say_turns:
+	leaq	turn_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	ret
 
 data_failed:
 	movq	%rax, %r14
@@ -5233,6 +5539,7 @@ far_away:
 	call	see_networks
 	call	see_routes
 	call	see_rules
+	call	see_vpn
 	call	ask_names
 	call	count_packets
 	call	connect_seen
@@ -5704,6 +6011,217 @@ see_rules:
 	movl	$(rules_line_end - rules_line), %edx
 	syscall
 	ret
+
+/*
+ * A program's VPN, as Android makes one for an app that uses VpnService: a TUN device, a table
+ * with the way through it, and a rule that sends there what is not marked as protected. What an
+ * app sends is then a packet that the VPN app reads from its file, and what the VPN app writes
+ * there comes back to the app. A socket marked as protected, as protect() marks the VPN app's own,
+ * goes past the rule to the host. When the file is closed the device is gone, and the way is the
+ * host's again. A kernel without TUN has no such device, and this is passed over.
+ */
+see_vpn:
+	movb	$'$', %r15b
+	movl	$133, %eax		/* mknod */
+	leaq	tun_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	movl	$((10 << 8) | 200), %edx
+	syscall
+	testq	%rax, %rax
+	jz	1f
+	cmpq	$-EEXIST, %rax
+	jne	not_outside
+1:	movl	$2, %eax		/* open */
+	leaq	tun_path(%rip), %rdi
+	movl	$(O_RDWR | O_NONBLOCK), %esi
+	syscall
+	cmpq	$-ENODEV, %rax
+	je	9f
+	cmpq	$-ENXIO, %rax
+	je	9f
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, tun_file(%rip)
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$TUNSETIFF, %esi
+	leaq	tun_device(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	/* Its address, up, and its number for the route. */
+	call	for_datagrams
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCSIFADDR, %esi
+	leaq	tun_address(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCSIFFLAGS, %esi
+	leaq	tun_up(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCGIFINDEX, %esi
+	leaq	tun_device(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	tun_device + 16(%rip), %eax
+	movl	%eax, tun_route_device(%rip)
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	leaq	tun_route(%rip), %rsi
+	movl	$(tun_route_end - tun_route), %edx
+	call	add_route
+	leaq	tun_rule(%rip), %rsi
+	movl	$(tun_rule_end - tun_rule), %edx
+	call	add_route
+	leaq	tun_rule_last(%rip), %rsi
+	movl	$(tun_rule_last_end - tun_rule_last), %edx
+	call	add_route
+
+	/* What the app sends is a packet in the VPN app's file. */
+	movb	$'.', %r15b
+	call	for_datagrams
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movabsq	$0x6e7574206e707676, %rax	/* "vvpn tun" */
+	movq	%rax, text(%rip)
+	xorl	%r8d, %r8d
+	call	send_word
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$64, %edx
+	syscall
+	cmpq	$36, %rax		/* IPv4 20, UDP 8, the word 8 */
+	jne	not_outside
+	cmpb	$0x45, tun_packet(%rip)
+	jne	not_outside
+	cmpb	$17, tun_packet + 9(%rip)	/* UDP */
+	jne	not_outside
+	movl	elsewhere + 4(%rip), %eax
+	cmpl	%eax, tun_packet + 16(%rip)
+	jne	not_outside
+	movq	text(%rip), %rax
+	cmpq	%rax, tun_packet + 28(%rip)
+	jne	not_outside
+
+	/*
+	 * The VPN app's answer: the same packet the other way. Swapping the addresses leaves the
+	 * header's sum as it was, and a UDP sum of 0 is none.
+	 */
+	movb	$'?', %r15b
+	movl	tun_packet + 12(%rip), %eax
+	movl	tun_packet + 16(%rip), %ecx
+	movl	%ecx, tun_packet + 12(%rip)
+	movl	%eax, tun_packet + 16(%rip)
+	rorl	$16, tun_packet + 20(%rip)	/* the ports */
+	movw	$0, tun_packet + 26(%rip)
+	movl	$1, %eax		/* write */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$36, %edx
+	syscall
+	cmpq	$36, %rax
+	jne	not_outside
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$2000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	movq	$0, text(%rip)
+	call	take_word
+	jne	not_outside
+	movq	tun_packet + 28(%rip), %rax
+	cmpq	%rax, text(%rip)
+	jne	not_outside
+	movl	elsewhere + 4(%rip), %eax
+	cmpl	%eax, address + 4(%rip)
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* A protected socket goes to the host, and nothing comes into the file. */
+	movb	$'_', %r15b
+	call	for_datagrams
+	movl	$54, %eax		/* setsockopt */
+	movq	%r12, %rdi
+	movl	$SOL_SOCKET, %esi
+	movl	$SO_MARK, %edx
+	leaq	protected_mark(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movabsq	$0x746365746f727070, %rax	/* "pprotect" */
+	movq	%rax, text(%rip)
+	xorl	%r8d, %r8d
+	call	send_word
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$64, %edx
+	syscall
+	cmpq	$-EAGAIN, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* The VPN ends: its device is gone, and the app's way is the host's again. */
+	movb	$'"', %r15b
+	movl	$3, %eax		/* close */
+	movq	tun_file(%rip), %rdi
+	syscall
+	call	for_datagrams
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCGIFINDEX, %esi
+	leaq	tun_device(%rip), %rdx
+	syscall
+	cmpq	$-ENODEV, %rax
+	jne	not_outside
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movw	$RTM_DELRULE, tun_rule + 4(%rip)
+	movw	$5, tun_rule + 6(%rip)	/* with an answer */
+	leaq	tun_rule(%rip), %rsi
+	movl	$(tun_rule_end - tun_rule), %edx
+	call	add_route
+	movw	$RTM_DELRULE, tun_rule_last + 4(%rip)
+	movw	$5, tun_rule_last + 6(%rip)	/* with an answer */
+	leaq	tun_rule_last(%rip), %rsi
+	movl	$(tun_rule_last_end - tun_rule_last), %edx
+	call	add_route
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	vpn_line(%rip), %rsi
+	movl	$(vpn_line_end - vpn_line), %edx
+	syscall
+9:	ret
 
 /*
  * Names, which the host's resolver answers: in a datagram, in a stream whose program says that it
@@ -6916,6 +7434,7 @@ faults:
 /* A thread the sixth check started takes its turns, then ends, alone. */
 thread:
 	call	turns
+	call	keep_turns
 	movl	$60, %eax		/* exit */
 	xorl	%edi, %edi
 	syscall
@@ -7097,27 +7616,64 @@ adds:
 /*
  * Thread r13's turns: the token's values r13, r13 + threads and so on, each passed on by
  * adding one. Only the thread whose turn it is writes the token. Returns when the token has
- * gone round ROUNDS times, whoever had the last turn.
+ * gone round ROUNDS times, whoever had the last turn, with the turns it had in r9 and its
+ * longest wait for one in r10, in time stamp counts. The counter is read, never the kernel
+ * asked: rdtsc runs in the thread's own code.
  */
 turns:
-	movq	threads(%rip), %rdx
-	imulq	$ROUNDS, %rdx, %r8
+	movq	threads(%rip), %r11
+	imulq	$ROUNDS, %r11, %r8
 	movq	%r13, %rcx
+	xorl	%r9d, %r9d
+	xorl	%r10d, %r10d
 1:	cmpq	%r8, %rcx
 	jae	3f
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, %rsi		/* when the wait for this turn began */
 2:	cmpq	%rcx, token(%rip)
 	je	4f
 	pause
 	jmp	2b
-4:	leaq	1(%rcx), %rax
+4:	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	subq	%rsi, %rax
+	cmpq	%r10, %rax
+	cmovaq	%rax, %r10
+	incq	%r9
+	leaq	1(%rcx), %rax
 	movq	%rax, token(%rip)
-	addq	%rdx, %rcx
+	addq	%r11, %rcx
 	jmp	1b
 3:	cmpq	%r8, token(%rip)
 	je	5f
 	pause
 	jmp	3b
 5:	ret
+
+/*
+ * Keeps what thread r13 had of its turns (r9 and r10, as `turns` left them) in its record, with
+ * what the kernel counted of the thread and the processor it is on now.
+ */
+keep_turns:
+	movq	%r13, %r8
+	shlq	$8, %r8			/* RECORD bytes each */
+	leaq	turn_records(%rip), %rax
+	addq	%rax, %r8
+	movq	%r9, RECORD_TURNS(%r8)
+	movq	%r10, RECORD_LONGEST(%r8)
+	movl	$98, %eax		/* getrusage */
+	movl	$RUSAGE_THREAD, %edi
+	movq	%r8, %rsi
+	syscall
+	movl	$309, %eax		/* getcpu */
+	leaq	RECORD_CPU(%r8), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	ret
 
 /*
  * The fortieth check's second thread: it has the kernel pass the barrier on its processor,
@@ -7928,6 +8484,16 @@ misc_path:
 	.asciz	"/proc/misc"
 link_path:
 	.asciz	"/to-host"
+pressure_path:
+	.asciz	"/proc/pressure/memory"
+/* A trigger a program without privilege may set on any host: a window of whole seconds by two. */
+pressure_trigger:
+	.ascii	"some 150000 2000000"
+pressure_trigger_end:
+render_path:
+	.asciz	"/dev/dri/renderD128"
+render_subsystem:
+	.asciz	"/sys/dev/char/226:128/device/subsystem"
 sensors_path:
 	.asciz	"/to-sensors"
 peer_path:
@@ -8009,6 +8575,44 @@ check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+went_round:
+	.ascii	"init: check 6: the token went round in "
+went_round_end:
+went_round_ns:
+	.ascii	" ns, "
+went_round_ns_end:
+went_round_counts:
+	.ascii	" time stamp counts\n"
+went_round_counts_end:
+turn_thread:
+	.ascii	"init: thread "
+turn_thread_end:
+turn_processor:
+	.ascii	" ended on processor "
+turn_processor_end:
+turn_turns:
+	.ascii	": "
+turn_turns_end:
+turn_longest:
+	.ascii	" turns, the longest wait for one "
+turn_longest_end:
+turn_ns:
+	.ascii	" ns, "
+turn_ns_end:
+turn_own:
+	.ascii	" us on a processor in its own code, "
+turn_own_end:
+turn_kernel:
+	.ascii	" us in the kernel, "
+turn_kernel_end:
+turn_asked:
+	.ascii	" switches it asked for, "
+turn_asked_end:
+turn_forced:
+	.ascii	" it did not\n"
+turn_forced_end:
+stat_path:
+	.asciz	"/proc/stat"
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
@@ -8096,6 +8700,9 @@ long_sleep:
 	.quad	60, 0
 short_sleep:
 	.quad	0, 20000000
+/* The fifty-third check's sleep. */
+millisecond:
+	.quad	0, 1000000
 proc_name:
 	.asciz	"proc"
 proc_dir:
@@ -8295,6 +8902,11 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+sleep_cost:
+	.ascii	"init: a sleep of a millisecond took            "
+sleep_digits_end:
+	.ascii	" ns\n"
+sleep_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:
@@ -8325,6 +8937,9 @@ echoed_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
+vpn_line:
+	.ascii	"init: a VPN app's device carried the app's packets, and its protected socket went to the host\n"
+vpn_line_end:
 asked_line:
 	.ascii	"init: the host's resolver answered a name\n"
 asked_line_end:
@@ -8421,6 +9036,71 @@ rule_last:
 	.short	8, FRA_PRIORITY
 	.long	200
 rule_last_end:
+/* A program's VPN: its device, at first and when it is gone, and what it is told to be. */
+tun_path:
+	.asciz	"/tun"
+	.balign	8
+tun_file:
+	.quad	0
+tun_device:
+	.asciz	"tun0"
+	.skip	11
+	.short	IFF_TUN | IFF_NO_PI
+	.skip	22
+tun_address:
+	.asciz	"tun0"
+	.skip	11
+	.short	AF_INET, 0
+	.byte	10, 9, 0, 1
+	.skip	16
+tun_up:
+	.asciz	"tun0"
+	.skip	11
+	.short	1			/* IFF_UP */
+	.skip	22
+/* The way to the address that `elsewhere` names, through the device, in a table of its own. */
+tun_route:
+	.long	tun_route_end - tun_route
+	.short	RTM_NEWROUTE, 0x405
+	.long	1, 0
+	.byte	AF_INET, 32, 0, 0, VPN_TABLE, 4, 253, 1	/* on the device, RTN_UNICAST */
+	.long	0
+	.short	8, 1			/* RTA_DST */
+	.byte	192, 0, 2, 7
+	.short	8, 4			/* RTA_OIF */
+tun_route_device:
+	.long	0
+	.short	8, 7			/* RTA_PREFSRC */
+	.byte	10, 9, 0, 1
+tun_route_end:
+/* What is not marked as protected looks in that table first, as Android's rule for a VPN has it. */
+tun_rule:
+	.long	tun_rule_end - tun_rule
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0, VPN_TABLE, 0, 0, FR_ACT_TO_TBL
+	.long	FIB_RULE_INVERT
+	.short	8, FRA_PRIORITY
+	.long	100
+	.short	8, FRA_FWMARK
+	.long	PROTECTED
+	.short	8, FRA_FWMASK
+	.long	PROTECTED
+tun_rule_end:
+tun_rule_last:
+	.long	tun_rule_last_end - tun_rule_last
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0, 0, 0, 0, FR_ACT_UNREACHABLE
+	.long	0
+	.short	8, FRA_PRIORITY
+	.long	200
+tun_rule_last_end:
+protected_mark:
+	.long	PROTECTED
+	.balign	8
+tun_packet:
+	.skip	64
 ping_to:
 	.short	AF_INET, 0
 	.long	0
@@ -8548,6 +9228,13 @@ scan:
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
+/* The fiftieth check: what /proc/pressure/memory says. */
+pressure_room:
+	.skip	256
+	.balign	8
+/* The fifty-first check: the render node's struct drm_version, asked with no room for names. */
+render_version:
+	.skip	64
 	.balign	8
 /* The forty-seventh check: the word the child writes, and a word its debugger reads. */
 watch_word:
@@ -8622,6 +9309,18 @@ began:
 	.skip	16
 ended:
 	.skip	16
+/* The time stamp counts at those two moments. */
+began_count:
+	.skip	8
+ended_count:
+	.skip	8
+/* What each thread kept of its turns, its id while it runs, and a line of what the failure says. */
+turn_records:
+	.skip	MOST_THREADS * RECORD
+turn_ids:
+	.skip	MOST_THREADS * 4
+turn_room:
+	.skip	256
 	.balign	64
 token:
 	.skip	64

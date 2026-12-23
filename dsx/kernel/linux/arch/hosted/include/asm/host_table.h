@@ -75,6 +75,15 @@ struct hosted_host {
 	 *
 	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 	 * the code runs if one waits already, and out of the running code when one arrives.
+	 *
+	 * With HOSTED_LEFT_FAULT, `left` says which exception: on x86-64 its vector in detail, and
+	 * for the debug exception (1) DR6's bits in address; on ARM64 its syndrome (ESR) in detail
+	 * and the address it was about (FAR) in address, 0 where the exception has none.
+	 *
+	 * On ARM64 the registers are struct pt_regs (x0 to x30, sp, pc, pstate, orig_x0 and
+	 * syscallno), then TPIDR_EL0 and TPIDR2_EL0. The word at x0 takes a system call's result.
+	 * When the thread leaves for a system call, the host writes x0 to x5, x8 and pc, and
+	 * nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 	 */
 	unsigned long (*guest_open)(unsigned long space);
 	void (*guest_close)(unsigned long thread);
@@ -87,8 +96,12 @@ struct hosted_host {
 	unsigned long user_start;
 	unsigned long user_end;
 	/*
-	 * A thread's extended state: its floating point and vector registers, as an XSAVE area
-	 * in the standard form, which is what a signal's frame holds.
+	 * A thread's extended state: its floating point and vector registers, as a signal's frame
+	 * holds them. On x86-64 that is an XSAVE area in the standard form. On ARM64 it is records
+	 * of struct sigcontext's reserved space, one after another, each with its magic and size as
+	 * ARM64's Linux writes them: fpsimd_context first, then those of SVE, SME's ZA and ZT, and
+	 * FPMR, as the thread has them, and no record of another kind and no end record. Each record's
+	 * size is a multiple of 16, and `features` is 0.
 	 *
 	 * guest_extended writes it into the kernel's memory at physical address `at`, where
 	 * `capacity` bytes are free, writes which parts the area has (the bits of XCR0) to
@@ -172,7 +185,8 @@ struct hosted_host {
 	long (*file_list)(unsigned long open, unsigned long from, char *names, unsigned long room);
 	/*
 	 * When an instruction from `from` up to `to` touches memory that is not there, the
-	 * processor goes on at `at`, with what it had in its registers except for rsi. Any other
+	 * processor goes on at `at`, with what it had in its registers except for the second
+	 * argument's (rsi on x86-64, x1 on ARM64), which the host may change. Any other
 	 * such touch by the kernel's code ends the kernel. The kernel says it once.
 	 */
 	void (*fault_continue)(unsigned long from, unsigned long to, unsigned long at);
@@ -462,12 +476,20 @@ struct hosted_host {
 	 * processor takes interrupts again; `out`, `flags` and `ret` are its last three
 	 * instructions. A processor at one of those is not given a second record. The kernel says
 	 * it once, before it first takes interrupts.
+	 *
+	 * On ARM64 the host writes the address 16 bytes below the stack pointer and the record,
+	 * with the condition flags in pstate, below that. `out` and `flags` are the same
+	 * instruction, from which the address to go on at is still 16 bytes below the stack pointer;
+	 * at `ret` it is in x15.
 	 */
 	void (*interrupt_entry)(unsigned long entry, unsigned long on, unsigned long out, unsigned long flags, unsigned long ret);
 	/*
 	 * The debug registers of the guest thread `thread`, as the HOSTED_DEBUG_WORDS words at
-	 * `registers`: DR0 to DR3, the addresses of its four breakpoints, and DR7, which of them are
-	 * on and what each watches. The thread has them from its next run on, wherever it runs, and
+	 * `registers`: on x86-64 DR0 to DR3, the addresses of its four breakpoints, and DR7, which
+	 * of them are on and what each watches; on ARM64 64 words, each breakpoint's value and
+	 * control register (DBGBVR<n>_EL1, DBGBCR<n>_EL1) for sixteen, then each watchpoint's
+	 * (DBGWVR<n>_EL1, DBGWCR<n>_EL1) for sixteen, in pairs, with those the processor does not
+	 * have at 0. The thread has them from its next run on, wherever it runs, and
 	 * a thread starts with none. Returns 0, with the thread as it was, when the thread is gone
 	 * or its processor does not take the values.
 	 */
@@ -484,6 +506,246 @@ struct hosted_host {
 	 */
 	unsigned long (*link_presence)(unsigned long index);
 	unsigned long (*link_presence_news)(void);
+	/*
+	 * Whether the host's kernel carries out some calls of guest processes itself, once this
+	 * kernel checked what they use (a host whose kernel is Linux): 1, or 0 where every call of a
+	 * guest process comes here. With 0 the kernel makes none of the pass_ calls below.
+	 */
+	unsigned long passes;
+	/*
+	 * The process of guest thread `thread` holds the host's file behind `open` (file_open) at its
+	 * descriptor `fd` too, and the host's kernel carries out the calls on it that `rights`
+	 * (HOSTED_PASS_*) name, from before the thread runs on. 0, or a negative error number, and
+	 * then no call on the descriptor passes.
+	 */
+	long (*pass_file)(unsigned long thread, unsigned long fd, unsigned long open, unsigned long rights);
+	/*
+	 * The calls on descriptor `fd` of the process of address space `space` that the host's
+	 * kernel carries out from now on: `rights` names them, 0 none. Rights taken away are gone
+	 * before this returns, whatever the process's threads are doing.
+	 */
+	void (*pass_rights)(unsigned long space, unsigned long fd, unsigned long rights);
+	/*
+	 * The process of guest thread `thread` closes its descriptor `fd` on the host, before the
+	 * thread runs on. Its rights were taken away first (pass_rights).
+	 */
+	void (*pass_close)(unsigned long thread, unsigned long fd);
+	/*
+	 * The device request `command` on descriptor `fd` of the process of address space `space`,
+	 * which has HOSTED_PASS_IOCTL, passes from now on. 0 when the host keeps no more requests for
+	 * the process, and the request goes on coming here.
+	 */
+	unsigned long (*pass_command)(unsigned long space, unsigned long fd, unsigned long command);
+	/*
+	 * Which calls that may pass the classic BPF program `program`, `length` instructions of 8
+	 * bytes as a seccomp filter has them, does not let through whatever their arguments: a bit
+	 * for each by its number, in HOSTED_NARROWED_WORDS words at `narrowed`. Returns 1 when that is
+	 * all of them, or when the host cannot tell.
+	 */
+	unsigned long (*pass_judge)(const unsigned long *program, unsigned long length, unsigned long *narrowed);
+	/*
+	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
+	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and with `all` every
+	 * call, to this kernel from before it runs on. A thread never sends fewer than it did.
+	 */
+	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long all, unsigned long all_threads);
+	/*
+	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
+	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
+	 * waits on that word in its own futex queues.
+	 */
+	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
+	/*
+	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
+	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
+	 * that hands its other calls here runs in the process itself, at its addresses. The kernel sets
+	 * them aside in the process's memory map, gives the process nothing there, and shows them as
+	 * [host] in /proc/<pid>/maps. The host keeps its own pages there whatever space_unmap names.
+	 */
+	unsigned long host_pages;
+	unsigned long host_thread_pages;
+	/*
+	 * The host's pages of the process of address space `space` are at `address` from now on: in
+	 * every program of the process, and in a space made by fork where its maker has them.
+	 */
+	void (*space_host)(unsigned long space, unsigned long address);
+	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
+	void (*guest_host_pages)(unsigned long thread, unsigned long address);
+	/*
+	 * The memory of the host as the guest's programs have it: the host counts the memory of the
+	 * kernel's process and of every guest process together. Writes, in bytes, all there is (less
+	 * where the host's user set a limit), what is free, what a program could have and what they
+	 * use, 4 words at `figures`. 1, or 0 when the host tells none and the kernel's own stand.
+	 */
+	unsigned long (*memory_figures)(unsigned long *figures);
+	/*
+	 * How long the guest's programs stalled for memory, as /proc/pressure/memory says it: up to
+	 * `room` bytes at `to`. How many bytes.
+	 */
+	unsigned long (*pressure_read)(char *to, unsigned long room);
+	/*
+	 * Has the host tell when programs stalled for memory `stall` microseconds within a window of
+	 * `window`, some of them or, with `full`, all at once. The watch's number, or a negative error
+	 * number. The host sets HOSTED_IRQ_PRESSURE in the first processor's word when one fired.
+	 */
+	long (*pressure_watch)(unsigned long full, unsigned long stall, unsigned long window);
+	void (*pressure_unwatch)(unsigned long watch);
+	/*
+	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
+	 * many; those left over come with the next call.
+	 */
+	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
+	/*
+	 * The host's GPU render nodes that guest processes may use: the minor number of each, as many
+	 * as `capacity` at `minors`. How many there are; none where the host's kernel does not carry
+	 * out calls of guest processes.
+	 */
+	unsigned long (*device_find)(unsigned long *minors, unsigned long capacity);
+	/*
+	 * Opens the host's render node of minor number `minor` for a guest process. The host's number
+	 * for the open file, below 2^31, or a negative error number.
+	 */
+	long (*device_open)(unsigned long minor);
+	/* The host forgets its open file or shared object `object`. */
+	void (*device_close)(unsigned long object);
+	/*
+	 * Carries out the device request `command` on the host's open file or shared object `object`,
+	 * with its argument of `length` bytes at `argument`, which it reads and writes. A request that
+	 * takes a descriptor has the host's number of an object at byte `taken` of the argument; one
+	 * that makes a descriptor has the host's number of the object it made at byte `made` after
+	 * it; each u64 max where the request has none. The request's result, or a negative error
+	 * number.
+	 */
+	long (*device_command)(unsigned long object, unsigned long command, void *argument, unsigned long length, unsigned long taken, unsigned long made);
+	/* As pass_file, for the host's open file or shared object `object`. */
+	long (*pass_device)(unsigned long thread, unsigned long fd, unsigned long object, unsigned long rights);
+	/*
+	 * The process of guest thread `thread` maps `length` bytes of the host's open file or shared
+	 * object `object` from `offset` at its `address`, shared, with `access` (HOSTED_ACCESS_*), as
+	 * the host's kernel maps that file. The kernel maps no page of its own there. 0, or a negative
+	 * error number.
+	 */
+	long (*device_map)(unsigned long thread, unsigned long address, unsigned long length, unsigned long object, unsigned long offset, unsigned long access);
+	/* Moves the position in `object` as lseek. The new position, or a negative error number. */
+	long (*device_seek)(unsigned long object, long offset, unsigned long whence);
+	/*
+	 * Which of `events` (POLLIN, POLLPRI, POLLOUT) `object` is ready for now. With `watch`, when it
+	 * is ready for none, the host also tells once when it is: it sets HOSTED_IRQ_DEVICE in the
+	 * first processor's word, and device_news says which.
+	 */
+	unsigned long (*device_ready)(unsigned long object, unsigned long events, unsigned long watch);
+	/*
+	 * The objects that became ready since the kernel last asked, as many as `capacity` at
+	 * `objects`. How many; those left over come with the next call.
+	 */
+	unsigned long (*device_news)(unsigned long *objects, unsigned long capacity);
+	/*
+	 * What the host's processor is, for a kernel of ARM64: its 64 ID registers (op0 3, op1 0,
+	 * CRn 0: MIDR_EL1, MPIDR_EL1, REVIDR_EL1, ID_AA64PFR0_EL1 and the rest), each at the place
+	 * CRm * 8 + op2 of the words at `ids`, as the processor has them for a program of the host.
+	 * What the host cannot learn of the processor, and a register it does not have, is 0.
+	 * Returns how many it wrote: 64 on ARM64, 0 on x86-64, whose processor the kernel asks itself.
+	 */
+	unsigned long (*processor_ids)(unsigned long *ids);
+	/*
+	 * The kernel wrote the instructions in the `length` bytes at `at`, of its own memory: a
+	 * processor runs them from now on, at that address or at another of the same memory, in the
+	 * kernel's code or in a guest process's. On ARM64, whose processors do not see their own writes
+	 * in the instructions they fetch, the host brings them in, as a program of the host does for
+	 * code it wrote; on x86-64 there is nothing to do.
+	 */
+	void (*code_written)(unsigned long at, unsigned long length);
+	/*
+	 * The kernel's task `task` is about to wait for guest thread `thread`, which was let go
+	 * (HOSTED_LEFT_AWAY). 1 when the thread has asked for something already, or is gone: the task
+	 * runs it again at once. Otherwise the host keeps `task` until the thread asks, then sets
+	 * HOSTED_IRQ_GUEST in the first processor's word and guests_woken gives `task` once: 0 when it
+	 * keeps `task` from now on, 2 when it kept it already.
+	 */
+	unsigned long (*guest_wait)(unsigned long thread, unsigned long task);
+	/*
+	 * The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
+	 * host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
+	 */
+	void (*guest_take)(unsigned long thread);
+	/*
+	 * The tasks whose threads asked since the kernel last called, as many as `capacity` at
+	 * `tasks`. How many; those left over come with the next call.
+	 */
+	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
+	/*
+	 * The process of guest thread `thread` holds the host's open file or shared object `object`
+	 * among its own descriptors, for a call device_start has the thread make with it. Its number
+	 * there, or a negative error number. It is there until device_drop.
+	 */
+	long (*device_give)(unsigned long thread, unsigned long object);
+	/*
+	 * Guest thread `thread`, in a system call the kernel carries out, makes the call `number` with
+	 * the 6 `arguments` on the host itself, where its argument points into the process's own
+	 * memory. 1 when the thread is let go meanwhile: the kernel's task waits for it with guest_wait,
+	 * as for a thread the run let go, then takes the result with device_called. 0 when
+	 * device_called waits for it itself. A negative error number when the call was not made.
+	 */
+	long (*device_start)(unsigned long thread, unsigned long number, const unsigned long *arguments);
+	/*
+	 * What the call device_start had guest thread `thread` make returned, or a negative error
+	 * number. Called once the thread asked.
+	 */
+	long (*device_called)(unsigned long thread);
+	/* The process of guest thread `thread` closes its own descriptor `own`. */
+	void (*device_drop)(unsigned long thread, unsigned long own);
+	/*
+	 * The fence that the host's kernel made at descriptor `fd` of the process of guest thread
+	 * `thread`, in a call device_start had the thread make, as the host's object: its number, or a
+	 * negative error number when it is no fence there. The process closes its descriptor of it.
+	 */
+	long (*device_fetch)(unsigned long thread, unsigned long fd);
+	/*
+	 * A new eventfd of the host's, as an object: a sync object signals it for an eventfd of the
+	 * guest's. Its number, or a negative error number.
+	 */
+	long (*device_eventfd)(void);
+	/*
+	 * The device requests of the open render node `object` whose arguments may hold descriptors
+	 * of fences (its driver's submissions), as many as `capacity` at `commands`. How many.
+	 */
+	unsigned long (*device_fenced)(unsigned long object, unsigned long *commands, unsigned long capacity);
+	/*
+	 * Where the request `command` on the open render node `object`, with its argument of `length`
+	 * bytes at `argument`, holds descriptors of fences: at `spots`, 4 words, the byte of a
+	 * descriptor it takes, the byte where it writes one it makes, and the byte of a pointer and the
+	 * byte in what it points at where it writes that instead, each u64 max for none. 0 when it holds
+	 * none, 1 when the request is made by the guest's process (its argument points into its
+	 * memory), 2 when the kernel carries it out with device_command.
+	 */
+	unsigned long (*device_fences)(unsigned long object, unsigned long command, const void *argument, unsigned long length, unsigned long *spots);
+	/*
+	 * What the host says of the device behind its render node `minor`, as text of `capacity` bytes
+	 * at most at `text`: a line "device <subsystem> <name>" for the device and each it is part of
+	 * that a program reads, outermost first, and after each "attr <name> <value>" for its files and
+	 * "event <KEY>=<value>" for its uevent. Its length, or a negative error number.
+	 */
+	long (*device_facts)(unsigned long minor, char *text, unsigned long capacity);
+	/*
+	 * The pointer authentication keys of guest thread `thread`, for a kernel of ARM64: the ten words
+	 * at `keys` are each key low then high, in the order APIA, APIB, APDA, APDB and APGA, and
+	 * `enabled` says which of the first four sign and authenticate pointers, a bit each in that
+	 * order (PR_PAC_APIAKEY to PR_PAC_APDBKEY). The thread has them from its next run on. 1, or 0
+	 * with the thread as it was when the thread is gone or its processor gives a guest thread no
+	 * keys of its own; always 0 on x86-64.
+	 */
+	unsigned long (*guest_keys)(unsigned long thread, const unsigned long *keys, unsigned long enabled);
+	/*
+	 * The length in bytes of the SVE vector registers a guest thread's code has, for a kernel of
+	 * ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
+	 */
+	unsigned long (*guest_vector_length)(void);
+	/*
+	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
+	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
+	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
+	 */
+	unsigned long (*code_free)(unsigned long at, unsigned long len);
 };
 
 #endif

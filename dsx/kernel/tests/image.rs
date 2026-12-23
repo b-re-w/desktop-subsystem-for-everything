@@ -1,6 +1,6 @@
 //! The kernel's image is read from a file and placed in memory with its addresses filled in.
 
-use dsx_kernel::image::{Access, Image, ImageError};
+use dsx_kernel::image::{Access, Image, ImageError, Machine};
 
 const HEADER: usize = 64;
 const SEGMENT: usize = 56;
@@ -146,11 +146,11 @@ fn nfr5_a_file_that_is_not_a_kernel_image_is_refused_with_the_reason() {
         Err(ImageError::NotAnImage(_))
     ));
 
-    let mut arm = sample.bytes.clone();
-    put16(&mut arm, 18, 183);
+    let mut arm32 = sample.bytes.clone();
+    put16(&mut arm32, 18, 40);
     assert_eq!(
-        Image::parse(&arm).unwrap_err().to_string(),
-        "the file is not a kernel image: it is not x86-64 code"
+        Image::parse(&arm32).unwrap_err().to_string(),
+        "the file is not a kernel image: it is not x86-64 or ARM64 code"
     );
 
     let mut fixed = sample.bytes.clone();
@@ -314,4 +314,52 @@ fn fr48_a_part_that_lies_elsewhere_in_the_file_than_in_the_image_is_copied() {
     let image = Image::parse(&bytes).unwrap();
     assert_eq!(image.file_piece(0, 0x1000), None);
     assert_eq!(image.file_piece(0, 0x800), Some(0x800));
+}
+
+#[test]
+fn fr48_an_arm64_image_is_placed_with_arm64s_relocations() {
+    let mut sample = Sample::new();
+    put16(&mut sample.bytes, 18, 183);
+    // ARM64 numbers "the image's address plus a constant" R_AARCH64_RELATIVE.
+    put64(&mut sample.bytes, RELOCATION_AT + 8, 1027);
+    let image = Image::parse(&sample.bytes).expect("an ARM64 image");
+    assert_eq!(image.machine(), Machine::Aarch64);
+    let mut memory = vec![0u8; image.span()];
+    let placed = image.place(&mut memory, 0x4000_0000).unwrap();
+    assert_eq!(placed.relocations, 1);
+    assert_eq!(word(&memory, WORD_AT), 0x4000_0000 + ADDEND);
+
+    // x86-64's number means something else on ARM64, and is not applied there.
+    put64(&mut sample.bytes, RELOCATION_AT + 8, 8);
+    let image = Image::parse(&sample.bytes).unwrap();
+    assert_eq!(
+        image.place(&mut memory, 0x4000_0000).unwrap_err(),
+        ImageError::Relocation(8)
+    );
+    assert_eq!(
+        Image::parse(&Sample::new().bytes).unwrap().machine(),
+        Machine::X86_64
+    );
+}
+
+#[test]
+fn nfr1_an_image_placed_on_new_memory_leaves_its_zero_pages_untouched() {
+    let bytes = two_parts(0x1000);
+    let image = Image::parse(&bytes).unwrap();
+    // A byte that is not zero stands for a page placing would have touched: memory the host
+    // has just committed is zeros, and a page written with zeros is given memory all the same.
+    let mut memory = vec![0xaau8; image.span()];
+    image
+        .place_on_zeros(&mut memory, 0x4000_0000, 0x1000, |at| at < 0x2000)
+        .unwrap();
+    assert!(memory[..0x2000].iter().all(|byte| *byte == 0xaa));
+    assert_eq!(
+        &memory[0x2000..0x2100],
+        &bytes[0x3000..0x3100],
+        "the file's bytes of a part that is copied are written"
+    );
+    assert!(
+        memory[0x2100..].iter().all(|byte| *byte == 0xaa),
+        "the room after the file's bytes is not written"
+    );
 }

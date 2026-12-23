@@ -11,9 +11,15 @@
 //! carries the rest by itself: nothing here copies what goes over it.
 
 #[cfg_attr(windows, path = "host.mingw.rs")]
-#[cfg_attr(not(windows), path = "host.rs")]
+#[cfg_attr(target_os = "linux", path = "host.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "host.macos.rs")]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    path = "host.rs"
+)]
 pub mod host;
 mod request;
+pub mod settings;
 pub mod sign;
 
 use request::Request;

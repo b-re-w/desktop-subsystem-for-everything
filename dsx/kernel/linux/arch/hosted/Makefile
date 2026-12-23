@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 #
-# The kernel is built as x86-64 code that the host process loads and calls.
+# The kernel is built as code of the host's own processor, x86-64 or ARM64, that the host process
+# loads and calls (HOSTED_ARM64 in Kconfig says which).
 #
 # It never runs in an interrupt handler of the processor itself, so nothing below a stack
 # pointer is safe from an interrupt the host process delivers: no red zone.
@@ -15,11 +16,25 @@
 
 KBUILD_DEFCONFIG := hosted_defconfig
 
-KBUILD_CFLAGS += -m64 -mno-red-zone -mgeneral-regs-only
+KBUILD_CFLAGS += -mgeneral-regs-only
 KBUILD_CFLAGS += -fPIE -include $(srctree)/include/linux/hidden.h
+LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
+
+ifdef CONFIG_HOSTED_ARM64
+# Code every ARM64 processor runs, the first of them included: atomic operations are the
+# exclusive loads and stores, inline and not calls into a library.
+#
+# x18 is the host's: Windows keeps the thread's own block in it, and macOS reserves it. The
+# kernel's code runs on the host's threads, so it never uses it. x15 carries the address an
+# interrupt of the kernel's code returns to (kernel/interrupt_arm64.S), so no code keeps a value
+# there either.
+KBUILD_CFLAGS += -march=armv8-a -mno-outline-atomics -ffixed-x18 -ffixed-x15
+KBUILD_LDFLAGS += -m aarch64elf
+else
+KBUILD_CFLAGS += -m64 -mno-red-zone
 KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
-LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
+endif
 
 # The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
 # so each part lies in the file where it lies in the image, counted in such pieces
@@ -56,6 +71,10 @@ LDFLAGS_vmlinux += --wrap=task_current_syscall
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
+
+# The memory programs are told of is the host's, which counts the memory of every guest process:
+# who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
+LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
 
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.

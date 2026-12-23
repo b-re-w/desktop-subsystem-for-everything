@@ -7,15 +7,16 @@
 //! host little.
 
 use crate::PAGE;
-#[cfg(windows)]
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
-#[cfg(windows)]
 use std::sync::{Mutex, MutexGuard};
 
 #[cfg_attr(windows, path = "pool.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "pool.macos.rs")]
 mod host;
+#[cfg(target_os = "linux")]
+pub use host::PoolFile;
 
 /// One process's view of a pool.
 pub struct Pool {
@@ -25,14 +26,11 @@ pub struct Pool {
     room: u64,
     // By its place in the room, what each piece shows: the file's handle, and where in it the
     // piece begins.
-    #[cfg(windows)]
     files: Mutex<BTreeMap<u64, (u32, u64)>>,
     // By its place in the pool, what each piece of the kernel's image file shows: the file's
     // handle, and where in it the piece begins ([`Pool::show_code`]).
-    #[cfg(windows)]
     code: Mutex<BTreeMap<u64, (u32, u64)>>,
     // Where the last of those pieces ends: a page past it is none of them, without the lock.
-    #[cfg(windows)]
     code_end: std::sync::atomic::AtomicU64,
 }
 
@@ -46,8 +44,6 @@ impl Pool {
     /// pages, in this process only. Pages of host files are shown there ([`Pool::show_file`]),
     /// so a kernel reaches them at addresses that follow its memory's. The room takes no
     /// memory. It is a whole number of pieces of [`crate::VIEW`] bytes, and so is `len`.
-    ///
-    /// A host whose code for it is not written yet refuses any `room` but 0.
     pub fn with_room(len: u64, room: u64) -> Result<Self> {
         if len % crate::VIEW != 0 || room % crate::VIEW != 0 {
             return Err(Error::new(
@@ -69,20 +65,38 @@ impl Pool {
             host: host::Section::create(len, room)?,
             len,
             room,
-            #[cfg(windows)]
             files: Mutex::default(),
-            #[cfg(windows)]
             code: Mutex::default(),
-            #[cfg(windows)]
             code_end: Default::default(),
         })
     }
 
     /// This process's handle of the pool. Another process opens the pool from a handle of its
     /// own to the same thing, which whoever started it gives it.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn handle(&self) -> usize {
         self.host.handle()
+    }
+
+    /// The memory entries the pool is made of, in order, as this process names them: another
+    /// process opens the pool from send rights of its own to them ([`Pool::open`]).
+    #[cfg(target_os = "macos")]
+    pub fn entries(&self) -> &[u32] {
+        self.host.entries()
+    }
+
+    /// Opens a pool of `len` bytes from send rights of this process's own to the memory entries
+    /// its maker has ([`Pool::entries`]), in that order. The pool owns them from now on.
+    #[cfg(target_os = "macos")]
+    pub fn open(entries: Vec<u32>, len: u64) -> Result<Self> {
+        Ok(Self {
+            host: host::Section::open(entries, len)?,
+            len,
+            room: 0,
+            files: Mutex::default(),
+            code: Mutex::default(),
+            code_end: Default::default(),
+        })
     }
 
     /// Opens a pool of `len` bytes from the handle its maker gave.
@@ -91,13 +105,16 @@ impl Pool {
     ///
     /// `handle` is this process's own handle of a pool of `len` bytes, from [`Pool::handle`]
     /// of the process that made it, and nothing else uses or closes it.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub unsafe fn open(handle: usize, len: u64) -> Result<Self> {
         Ok(Self {
             // SAFETY: the caller's contract.
             host: unsafe { host::Section::open(handle, len)? },
             len,
             room: 0,
+            files: Mutex::default(),
+            code: Mutex::default(),
+            code_end: Default::default(),
         })
     }
 
@@ -117,8 +134,10 @@ impl Pool {
 
     /// The piece of [`crate::VIEW`] bytes that holds the page at `at`, as this process has it:
     /// its handle here, and a number no other piece of this process had. `None` when it has none.
-    /// The handle stays this pool's: another process is given a duplicate ([`crate::Peer::give`]).
-    #[cfg(windows)]
+    /// The handle stays this pool's: another process is given a duplicate.
+    ///
+    /// A host whose processes map pages of the pool straight from its file (Linux) has no
+    /// pieces, and says `None`.
     pub fn piece(&self, at: u64) -> Option<(usize, u64)> {
         self.check(at, 1).ok()?;
         self.host.piece(at)
@@ -213,7 +232,6 @@ impl Pool {
     /// after them cannot be read.
     ///
     /// The bytes are the host's own cache of the file, as [`crate::FileMemory`] says.
-    #[cfg(windows)]
     pub fn show_file(
         &self,
         at: u64,
@@ -228,6 +246,12 @@ impl Pool {
                 "the bytes are not a piece of the file",
             ));
         }
+        if write && !file.is_writable() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the file's memory is for reading alone",
+            ));
+        }
         let len = (file.len() - from).min(crate::VIEW);
         let mut files = self.files();
         files.remove(&piece);
@@ -239,7 +263,6 @@ impl Pool {
 
     /// Shows nothing any more in the piece of the room at `at`. A piece that showed nothing
     /// stays so.
-    #[cfg(windows)]
     pub fn hide_file(&self, at: u64) -> Result<()> {
         let piece = self.room_piece(at)?;
         let mut files = self.files();
@@ -250,7 +273,6 @@ impl Pool {
     /// What is shown at `at`: in the room, the file's handle in this process
     /// ([`crate::FileMemory::handle`]) and which of its bytes; among the pool's pages, the same
     /// of the kernel's image file where [`Pool::show_code`] showed it. `None` where nothing is.
-    #[cfg(windows)]
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
         if at < self.len {
@@ -260,19 +282,34 @@ impl Pool {
             let code = self.code.lock().unwrap_or_else(|held| held.into_inner());
             return (code.get(&(at - inside))).map(|(file, from)| (*file, from + inside));
         }
-        let piece = self.room_piece(at - inside).ok()?;
-        self.files()
-            .get(&piece)
+        (self.files().get(&self.room_piece(at - inside).ok()?))
             .map(|(file, from)| (*file, from + inside))
     }
 
-    #[cfg(windows)]
+    /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
+    /// after the host refused a read or a write of it: a program of the host cut short the file
+    /// shown there, which this host allows while the file is mapped. The kernel then reads zeros
+    /// there, and what it writes stays in that page alone, as with a page of its own cache of a
+    /// file that was cut short, instead of ending on a fault that is not its own. `false`, and
+    /// nothing changes, when the address is not in the room, nothing is shown there, or the
+    /// page is still inside the file: the host could not read it, which is no zeros but a fault.
+    ///
+    /// It takes no lock and allocates nothing: a fault's handler calls it.
+    #[cfg(unix)]
+    pub fn zero_cut_page(&self, address: u64) -> bool {
+        let Some(at) = address.checked_sub(self.host.base() as u64) else {
+            return false;
+        };
+        at >= self.len
+            && at < self.len + self.room
+            && self.host.zero_cut_page(at - at % PAGE).is_ok()
+    }
+
     fn files(&self) -> MutexGuard<'_, BTreeMap<u64, (u32, u64)>> {
         self.files.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Where in the room the piece at `at` is.
-    #[cfg(windows)]
     fn room_piece(&self, at: u64) -> Result<u64> {
         match at.checked_sub(self.len) {
             Some(piece) if piece < self.room && piece % crate::VIEW == 0 => Ok(piece),
@@ -307,10 +344,8 @@ impl Pool {
             ));
         }
         self.host.show_code(at, &code.host, from, len)?;
-        #[cfg(windows)]
         (self.code.lock().unwrap_or_else(|held| held.into_inner()))
             .insert(at, (code.host.handle(), from));
-        #[cfg(windows)]
         self.code_end
             .fetch_max(at + len, std::sync::atomic::Ordering::AcqRel);
         Ok(())
@@ -353,7 +388,9 @@ impl Pool {
 
     /// Where each piece of [`crate::VIEW`] bytes is that is committed now, in order. The process
     /// that made the pool knows.
-    #[cfg(windows)]
+    ///
+    /// A host whose processes map pages of the pool straight from its file (Linux) hands out no
+    /// pieces, and has none.
     pub fn pieces(&self) -> Vec<u64> {
         self.host.committed_pieces()
     }
@@ -392,6 +429,39 @@ impl Pool {
         self.host.allow_code(first, end - first)
     }
 
+    /// The size of the pages in which [`Pool::seal_code`] works, on a host that never lets
+    /// memory be written and run at once (macOS). `None` on a host whose kernel's code may be
+    /// run where it is written ([`Pool::show_code`], [`Pool::allow_code`]), which seals nothing.
+    pub fn code_grain(&self) -> Option<u64> {
+        #[cfg(target_os = "macos")]
+        return Some(self.host.host_page());
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// Has the kernel's code in the `len` bytes from `at` be run, and written no more, once its
+    /// addresses are filled in: on a host that never lets memory be written and run at once,
+    /// whole pages of [`Pool::code_grain`] bytes. Nothing changes on a host that has no grain.
+    pub fn seal_code(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        #[cfg(target_os = "macos")]
+        return self.host.seal_code(at, len);
+        #[cfg(not(target_os = "macos"))]
+        Ok(())
+    }
+
+    /// Has the kernel's code in the `len` bytes from `at`, which it frees once it has started, be
+    /// the pool's memory again, to be written: on a host that seals code
+    /// ([`Pool::code_grain`]), whole pages of that grain, which run no more. Nothing changes on
+    /// another host, where that code was written in the pool's memory.
+    pub fn free_code(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        #[cfg(target_os = "macos")]
+        return self.host.free_code(at, len);
+        #[cfg(not(target_os = "macos"))]
+        Ok(())
+    }
+
     /// Gives the host back the memory of the whole pages from `at` for `len` bytes. What was
     /// in them is lost: they read as zeros, and take host memory again when they are next
     /// touched. A piece of [`crate::VIEW`] bytes that they cover whole is not committed any
@@ -423,9 +493,14 @@ impl Pool {
     /// what is in them, and this process has them again when it next touches them. A process
     /// that attached a page holds it from then on, and so would keep its memory from the host
     /// after the kernel freed it.
-    #[cfg(windows)]
+    ///
+    /// A host whose processes map the pool's memory entries whole (macOS) counts the pages once,
+    /// in the footprint of the kernel's process, however many processes touch them: nothing is
+    /// held, and there is nothing to let go of.
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn let_go(&self, at: u64, len: u64) {
         debug_assert!(self.check(at, len).is_ok() && at % PAGE == 0 && len % PAGE == 0);
+        #[cfg(windows)]
         self.host.let_go(at, len);
     }
 
@@ -433,7 +508,9 @@ impl Pool {
     /// them again to read and write. What is in them stays, and other processes' views are as
     /// they were. A touch meanwhile is a fault, which is how a debug build finds code that
     /// reads a page whose bytes are elsewhere.
-    #[cfg(windows)]
+    ///
+    /// It is meant for pages that a guest process holds, never for the kernel's code: a host
+    /// whose processes map from the pool's file (Linux) gives the pages back only read and write.
     pub fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
         self.check(at, len)?;
         if at % PAGE != 0 || len % PAGE != 0 {

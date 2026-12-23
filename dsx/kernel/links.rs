@@ -11,8 +11,8 @@
 //! guest's kernel has made no packet of it: the host's own network does all of that.
 //!
 //! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
-//! `sockets.mingw.rs`). A program of the host that runs in this process is reached without
-//! either ([`served`]).
+//! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
+//! the host that runs in this process is reached without either ([`served`]).
 
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
@@ -33,12 +33,27 @@ pub use host::open_own;
 /// Says, for a program of the host, that it listens again ([`listens_name`]).
 #[cfg(windows)]
 pub use host::{listening_again, Inside};
+#[cfg(unix)]
+#[path = "links.posix.rs"]
+pub(crate) mod host;
+/// Has the loop that carries the guest's connections say when a descriptor of this process's is
+/// ready to be read, each time, with no thread of its own.
+#[cfg(unix)]
+pub use host::{hear, Hearing};
+/// Opens a Unix socket of the host for this process's own use, as the guest's connections are
+/// opened, and says, for a program of the host, that it listens again ([`listens_name`]) and,
+/// over what that gives, when it has room again.
+#[cfg(unix)]
+pub use host::{listening_again, open_own, Listening};
 #[path = "served.rs"]
 pub mod served;
 #[cfg(windows)]
 #[path = "sockets.mingw.rs"]
 pub(crate) mod sockets;
-#[cfg(not(windows))]
+#[cfg(unix)]
+#[path = "sockets.posix.rs"]
+pub(crate) mod sockets;
+#[cfg(not(any(windows, unix)))]
 mod sockets {
     //! No guest process runs on these hosts yet, so there is no socket of one.
     use super::{Link, SocketAddr, UNREACHABLE};
@@ -57,13 +72,13 @@ mod sockets {
         Err(UNREACHABLE)
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 mod host {
     //! No guest process runs on these hosts yet, so nothing asks for a connection.
     use super::{Link, Program};
     use std::sync::Arc;
 
-    pub(super) fn carry(link: &Arc<Link>, _: &Program) {
+    pub(super) fn carry(link: &Arc<Link>, _: &Program, _: Option<&Returns>) {
         link.refused();
     }
 
@@ -94,7 +109,10 @@ pub const ENDED: u64 = 8;
 pub const BROKEN: u64 = 16;
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
-#[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
+#[cfg_attr(
+    any(windows, unix),
+    expect(dead_code, reason = "the host says why itself")
+)]
 const UNREACHABLE: i32 = 101;
 
 /// What can be set of a connection that leaves the computer, as the kernel numbers it
@@ -161,8 +179,10 @@ pub struct Program {
 /// What a program of the host that serves the guest at `place` is told to say it listens again
 /// by: the last part of its place, with `.listens` after it. The kernel's process has a pipe of
 /// that name among its own (on Windows, under `\\.\pipe\LOCAL\`), and the program opens it once
-/// and closes it right after it has begun to listen, also when it started again. `None` for a
-/// place that has no last part.
+/// and closes it right after it has begun to listen, also when it started again. On Linux the
+/// program keeps that connection for as long as it listens instead, and says over it when it has
+/// room again for a connection that found its queue full. `None` for a place that has no last
+/// part.
 pub fn listens_name(place: &str) -> Option<String> {
     let last = place.rsplit(['\\', '/']).next()?;
     (!last.is_empty()).then(|| format!("{last}.listens"))
@@ -202,8 +222,11 @@ impl Presence {
 
     /// The program said it listens again.
     #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only Windows hears a program say so")
+        not(any(windows, unix)),
+        expect(
+            dead_code,
+            reason = "only a host with programs that serve the guest hears it"
+        )
     )]
     pub(crate) fn listens(&self) {
         let mut state = self.state();
@@ -286,7 +309,7 @@ trait Carrier: Send + Sync {
     /// The socket it is carried by, if it is one.
     #[cfg_attr(
         not(windows),
-        expect(dead_code, reason = "only Windows has sockets here")
+        expect(dead_code, reason = "only Windows asks a carrier for its socket")
     )]
     fn socket(&self) -> Option<usize> {
         None
@@ -448,7 +471,7 @@ fn end_of_head(bytes: &[u8]) -> Option<usize> {
 const ANSWER_HEAD: usize = 12;
 
 #[cfg_attr(
-    not(windows),
+    not(any(windows, unix)),
     expect(dead_code, reason = "only a host that carries bytes says how it went")
 )]
 impl Link {
@@ -459,6 +482,11 @@ impl Link {
     /// The host's program answered.
     fn answered(self: &Arc<Self>, carrier: Box<dyn Carrier>) {
         let _ = self.carrier.set(carrier);
+        self.taken();
+    }
+
+    /// The host's program took the connection, whose carrier is set already.
+    fn taken(self: &Arc<Self>) {
         if let Some((program, _)) = &self.program {
             program.reached();
         }
@@ -487,12 +515,15 @@ impl Link {
         self.tell();
     }
 
-    /// There is no such program, or it takes no one.
-    fn refused(&self) {
+    /// There is no such program, or it takes no one, or the guest gave up waiting for it. A
+    /// carrier that was set while it was waited for is closed.
+    fn refused(self: &Arc<Self>) {
         let mut state = self.state();
+        state.writing = false;
         state.ended = true;
         state.broken = true;
         self.lost(&mut state);
+        self.go_on(&mut state);
         drop(state);
         self.tell();
     }
@@ -898,8 +929,9 @@ pub struct Links {
     listens: Listens,
     /// Whether each of `programs` is there, by the same place.
     presences: Vec<Arc<Presence>>,
-    /// What hears each of `programs` say that it listens again, for those the host can hear.
-    _returns: Vec<host::Returns>,
+    /// What hears each of `programs` say that it listens again, by the same place, for those the
+    /// host can hear.
+    returns: Vec<Option<host::Returns>>,
 }
 
 impl Links {
@@ -929,7 +961,7 @@ impl Links {
             })
             .collect();
         let returns = (programs.iter().zip(&presences))
-            .filter_map(|(program, presence)| host::returns(program, presence))
+            .map(|(program, presence)| host::returns(program, presence))
             .collect();
         Self {
             programs: programs.to_vec(),
@@ -940,7 +972,7 @@ impl Links {
             echoes: Echoes::default(),
             listens: Listens::default(),
             presences,
-            _returns: returns,
+            returns,
         }
     }
 
@@ -1000,7 +1032,7 @@ impl Links {
             .ok_or(io::ErrorKind::NotFound)?;
         let presence = &self.presences[index];
         let link = self.begin_for(None, Some((presence.clone(), presence.listened())));
-        host::carry(&link, &self.programs[index]);
+        host::carry(&link, &self.programs[index], self.returns[index].as_ref());
         Ok(link.number)
     }
 
@@ -1100,18 +1132,27 @@ impl Links {
         self.listens.ipv6(place)
     }
 
+    /// Whether [`Links::listen`] and [`Links::accept`] take a socket for who comes next, made
+    /// before by the guest process that listens. A host that makes the socket of who came itself
+    /// takes none, and nothing is made for it.
+    pub fn takes_sockets_for_listens(&self) -> bool {
+        Listens::given()
+    }
+
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
-    /// gets the host's `socket`, which is this function's to close.
-    pub fn listen(&self, place: u64, socket: usize, backlog: i32) -> Result<(), i32> {
+    /// gets the host's `socket`, which is this function's to close, or one the host makes when it
+    /// takes none ([`Links::takes_sockets_for_listens`]).
+    pub fn listen(&self, place: u64, socket: Option<usize>, backlog: i32) -> Result<(), i32> {
         let listens = self.listens.listen(place, backlog);
         // Without a socket given, it is closed.
         self.listens.provide(place, socket).and(listens)
     }
 
     /// The connection of who came to `place`, and whose it is. The next one gets the host's
-    /// `socket`, which is this function's to close. [`crate::listens::AGAIN`] when nobody came,
-    /// which the state says by [`BYTES`], and [`crate::listens::WENT`] when they left again.
-    pub fn accept(&self, place: u64, socket: usize) -> Result<(u64, SocketAddr), i32> {
+    /// `socket`, which is this function's to close, as for [`Links::listen`].
+    /// [`crate::listens::AGAIN`] when nobody came, which the state says by [`BYTES`], and
+    /// [`crate::listens::WENT`] when they left again.
+    pub fn accept(&self, place: u64, socket: Option<usize>) -> Result<(u64, SocketAddr), i32> {
         let came = self.listens.take(place);
         // What is wrong with it is heard of when the next one is asked for.
         let _ = self.listens.provide(place, socket);

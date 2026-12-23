@@ -3,19 +3,25 @@
 #define _ASM_HOSTED_HOST_H
 
 /*
- * What the host process gives the kernel when it starts it. The kernel is x86-64 System V
- * code whatever the host is, so every call here is a System V call that the host process
- * answers.
+ * What the host process gives the kernel when it starts it. The kernel is code of the host's
+ * processor in the calling convention Linux has there (System V on x86-64, AAPCS64 on ARM64)
+ * whatever the host's operating system is, so every call here is such a call that the host
+ * process answers.
  */
 /* Why a guest thread left its code. */
 struct hosted_left {
 	unsigned long reason;
 	/*
-	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT with the debug
-	 * exception (1): what the processor says of it, as the bits of DR6 (0 when it said nothing).
+	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT on x86-64 with the
+	 * debug exception (1): what the processor says of it, as the bits of DR6 (0 when it said
+	 * nothing). HOSTED_LEFT_FAULT on ARM64: the address the exception was about (FAR), or 0.
 	 */
 	unsigned long address;
-	/* HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector. */
+	/*
+	 * HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector on x86-64,
+	 * the syndrome (ESR) on ARM64. HOSTED_LEFT_BROKEN: what the call returned, and `address`
+	 * holds its number.
+	 */
 	unsigned long detail;
 };
 
@@ -27,9 +33,34 @@ struct hosted_left {
 #define HOSTED_LEFT_INTERRUPT	4UL
 /* The host cannot run the thread any more. */
 #define HOSTED_LEFT_GONE	5UL
+/*
+ * The host's kernel broke off a call it carried out for the thread itself, to give the thread
+ * to the kernel (kernel/pass.c). The registers stand after the call's instruction.
+ */
+#define HOSTED_LEFT_BROKEN	6UL
+/*
+ * The host let the thread go: its code, and the calls the host's kernel carries out for it, run
+ * on the host with no processor of the kernel's. The task waits until the thread asks for
+ * something (guest_wait), and runs it again then, which brings what it asked.
+ */
+#define HOSTED_LEFT_AWAY	7UL
 
-/* What guest_debug gives a thread: DR0 to DR3, then DR7. */
-#define HOSTED_DEBUG_WORDS	5
+/* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
+#define HOSTED_WAIT_KEPT	0UL
+#define HOSTED_WAIT_ASKED	1UL
+#define HOSTED_WAIT_HELD	2UL
+
+/*
+ * The calls on a passed descriptor that the host's kernel carries out (pass_file,
+ * pass_rights): reads and writes of a stream, reads and writes at a place the call names,
+ * fsync and fdatasync, and the device requests allowed one by one (pass_command).
+ */
+#define HOSTED_PASS_READ	1UL
+#define HOSTED_PASS_WRITE	2UL
+#define HOSTED_PASS_READ_AT	4UL
+#define HOSTED_PASS_WRITE_AT	8UL
+#define HOSTED_PASS_SYNC	16UL
+#define HOSTED_PASS_IOCTL	32UL
 
 /*
  * What the host says of a file. The id and the moment it was made name it while it exists. A
@@ -134,8 +165,12 @@ struct hosted_network {
 #define HOSTED_NETWORK_TEMPORARY	1	/* made up for a while */
 #define HOSTED_NETWORK_DEPRECATED	2	/* not for new connections */
 
-/* struct pt_regs, then the FS base and the GS base. */
-#define HOSTED_REGISTERS	23
+/* HOSTED_REGISTERS and HOSTED_DEBUG_WORDS are the processor's. */
+#ifdef CONFIG_HOSTED_ARM64
+#include <asm/processor_arm64.h>
+#else
+#include <asm/processor_x86_64.h>
+#endif
 
 /*
  * The table itself: every value and call the host gives, in the order they lie in memory. It is
@@ -209,6 +244,12 @@ struct hosted_network {
 #define HOSTED_IRQ_POWER	128UL
 /* The host has other addresses (networks). Only the first processor gets it. */
 #define HOSTED_IRQ_NETWORK	256UL
+/* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
+#define HOSTED_IRQ_PRESSURE	512UL
+/* An object of the host's GPU is ready (device_news). Only the first processor gets it. */
+#define HOSTED_IRQ_DEVICE	1024UL
+/* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
+#define HOSTED_IRQ_GUEST	2048UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -256,6 +297,21 @@ static inline void hosted_network_interrupt(void)
 {
 }
 #endif
+
+/* Wakes those who wait on the host's memory pressure (HOSTED_IRQ_PRESSURE). */
+#ifdef CONFIG_PROC_FS
+void hosted_pressure_interrupt(void);
+#else
+static inline void hosted_pressure_interrupt(void)
+{
+}
+#endif
+
+/* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
+void hosted_device_interrupt(void);
+
+/* Wakes the tasks whose threads were let go and asked for something (HOSTED_IRQ_GUEST). */
+void hosted_guest_interrupt(void);
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY
