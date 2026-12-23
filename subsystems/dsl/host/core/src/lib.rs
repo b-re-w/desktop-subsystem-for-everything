@@ -2,6 +2,7 @@
 //!
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
+//! - [`command_line`]: a command for the guest's shell, as it was typed.
 //! - [`control`]: what the guest's first program says to the service.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
@@ -14,12 +15,14 @@
 //! - [`service`]: the service's answers to DSL's other programs.
 //! - [`session`]: what the service knows of the user's guest.
 //! - [`session_end`]: the user signs out, which shuts the guest down.
+//! - [`shells`]: the shells of the host's terminals in the guest.
 //! - [`starting`]: reaching the service, and starting it when it does not run.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod blank_disk;
 pub mod channels;
+pub mod command_line;
 pub mod control;
 pub mod distros;
 pub mod kernel;
@@ -37,6 +40,7 @@ pub mod running;
 pub mod service;
 pub mod session;
 pub mod session_end;
+pub mod shells;
 pub mod starting;
 pub mod units;
 pub mod wsl;

@@ -27,6 +27,7 @@ use dsl_host_core::distros::Installed;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::session::{why_ended, Session};
+use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{channels, layout, log, places, running, service, session_end};
 use dsx_memory::host_facts::HostFacts;
@@ -216,12 +217,18 @@ fn run_guest(
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
+    // A shell opens in the distribution that was installed first.
+    let first = installed.ids().first().cloned().unwrap_or_default();
+    let shells = Arc::new(Shells::new(Arc::clone(&session), first));
+    shells
+        .take(Shells::listen(state)?)
+        .map_err(|why| why.to_string())?;
     // The kernel's container is let into the folder of the places it connects to.
     let folders: Vec<_> = channels::links_folder(state)
         .map(|folder| (channels::LINKS_FOLDER.to_owned(), folder))
         .into_iter()
         .collect();
-    let mut links = vec![Control::link(state)];
+    let mut links = vec![Control::link(state), Shells::link(state)];
     links.extend(parts::links(&parts));
     let plan = kernel::plan(&Start {
         program: &program,
@@ -241,10 +248,11 @@ fn run_guest(
     {
         let (asked, stop) = (Arc::clone(&session), Arc::clone(&stop));
         let (answering, waiting) = (Arc::clone(&answering), Arc::clone(waiting));
+        let opens = Arc::clone(&shells);
         let place = channels::place(state, channels::SERVICE);
         let started = move |how: Result<(), String>| {
             // From here on the parts, the guest and the service all take connections.
-            match how.and_then(|()| answering.start(&place, &asked)) {
+            match how.and_then(|()| answering.start(&place, &asked, &opens)) {
                 Ok(()) => waiting.tell(Ok(())),
                 Err(why) => {
                     eprintln!("dsl-hostd: {why}");
@@ -254,7 +262,7 @@ fn run_guest(
             }
         };
         control
-            .follow(Arc::clone(&session), started)
+            .follow(Arc::clone(&session), shells, started)
             .map_err(|why| why.to_string())?;
     }
 
@@ -324,13 +332,18 @@ fn pass_on(errors: ChildStderr) -> JoinHandle<String> {
 struct Answering(Mutex<Option<(Closer, JoinHandle<()>)>>);
 
 impl Answering {
-    fn start(&self, place: &str, session: &Arc<Session>) -> Result<(), String> {
+    fn start(
+        &self,
+        place: &str,
+        session: &Arc<Session>,
+        shells: &Arc<Shells>,
+    ) -> Result<(), String> {
         let listener = channels::bind(place, Caller::User)?;
         let closer = listener.closer();
-        let session = Arc::clone(session);
+        let (session, shells) = (Arc::clone(session), Arc::clone(shells));
         let thread = std::thread::Builder::new()
             .name("dsl-service".into())
-            .spawn(move || service::serve(listener, &session))
+            .spawn(move || service::serve(listener, &session, &shells))
             .map_err(|why| why.to_string())?;
         *lock(&self.0) = Some((closer, thread));
         Ok(())

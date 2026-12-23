@@ -15,8 +15,12 @@ message Envelope {
     // Guest to host.
     DistributionUp distribution_up = 10;
     DistributionEnded distribution_ended = 11;
+    ShellNotOpened shell_not_opened = 12;
+    // The first and only message of this definition on a shell's own connection.
+    ShellOpened shell_opened = 13;
 
-    // Host to guest, from 20 on.
+    // Host to guest.
+    OpenShell open_shell = 20;
   }
 }
 
@@ -37,5 +41,30 @@ message DistributionUp {
 message DistributionEnded {
   string id = 1;
   // What went wrong. Empty for one that powered off.
+  string failure = 2;
+}
+
+// Asks for a shell in a distribution that is up. The guest answers with a new connection to the
+// service's place for shells, which begins with ShellOpened, or with ShellNotOpened.
+message OpenShell {
+  // Which shell the answer is for.
+  uint64 shell = 1;
+  string distribution = 2;
+  // What the user's shell runs; empty for a login shell.
+  string command = 3;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 4;
+  uint32 cols = 5;
+  // Whether the shell has a terminal of its own.
+  bool pty = 6;
+}
+
+// This connection carries the shell from here on, in the shell messages of the core's local API.
+message ShellOpened {
+  uint64 shell = 1;
+}
+
+message ShellNotOpened {
+  uint64 shell = 1;
   string failure = 2;
 }

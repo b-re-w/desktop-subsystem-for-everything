@@ -4,7 +4,8 @@
 #     of dsl.config is in the configuration it was built with
 #   guest (x86_64, arm64) makes the guest's first files and the disk of Ubuntu Server 24.04
 #   boot (Linux and Windows, x86_64) starts that Ubuntu through dsl-hostd: systemd comes up as the
-#     first process, only what an app needs runs, and it powers off by itself, twice
+#     first process, only what an app needs runs, and it powers off by itself, twice; then
+#     `dsl shell` opens shells in it and `apt-get update` reaches the network
 #
 # ARM64 is built and not started: Linux on ARM64 has no guest processes in the core yet, and no
 # ARM64 runner of Windows or macOS has a hypervisor for a compartment.
@@ -288,20 +289,40 @@ jobs:
         working-directory: subsystems/dsl
         run: cargo test -p dsl-host-core --test boot --no-run
 
-      # One that is still running after ten minutes is stopped, and on Windows says first where
-      # each of its threads is.
-      - name: Start Ubuntu twice
-        working-directory: subsystems/dsl
+      # DSL's state is in a folder with a short name, as a user's is: the name of a socket on
+      # Linux is at most 107 bytes. One that is still running after ten minutes is stopped, and
+      # on Windows says first where each of its threads is.
+      - name: Say how a test on Ubuntu runs
         run: |
-          root="$GITHUB_WORKSPACE"
-          if [ "$RUNNER_OS" = Windows ]; then root="$(cygpath -m "$root")"; fi
-          export DSL_TEST_PROGRAMS="$root/.scratch/dsl-boot/programs"
-          export DSL_TEST_SYSTEM="$root/.scratch/dsl-boot/system/system.erofs"
-          export DSL_TEST_DISTRIBUTION="$DISTRIBUTION"
+          root="$GITHUB_WORKSPACE" state="$HOME/dsl-test"
+          if [ "$RUNNER_OS" = Windows ]; then
+            root="$(cygpath -m "$root")" state="$(cygpath -m "$RUNNER_TEMP")/dsl"
+          fi
+          {
+            echo "DSL_TEST_PROGRAMS=$root/.scratch/dsl-boot/programs"
+            echo "DSL_TEST_SYSTEM=$root/.scratch/dsl-boot/system/system.erofs"
+            echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
+            echo "DSL_TEST_STATE=$state"
+          } >> "$GITHUB_ENV"
+          cat > .scratch/dsl-boot/test.sh <<'END'
           timed=(timeout 600)
           if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
-          "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture \
-            l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs
+          "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture "$1"
+          END
+
+      - name: Start Ubuntu twice
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs
+
+      - name: Open shells in Ubuntu
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run
+
+      - name: Update Ubuntu's package lists from a shell
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr6_a_distribution_reaches_the_network_and_its_names
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.

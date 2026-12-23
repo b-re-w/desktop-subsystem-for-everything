@@ -118,19 +118,32 @@ pub fn wait(pid: libc::pid_t) -> io::Result<libc::c_int> {
     Ok(status)
 }
 
-/// Waits for the process `pid`, whose child it may not be, to end. One that ended already is not
-/// waited for.
-pub fn wait_for_end(pid: libc::pid_t) -> io::Result<()> {
+/// A descriptor of the process `pid`, which stays that process's.
+pub fn open_process(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: plain values; the result is a new descriptor of this process's.
     let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as libc::c_int;
     if process < 0 {
-        return match io::Error::last_os_error().raw_os_error() {
-            Some(libc::ESRCH) => Ok(()),
-            _ => Err(fail("asking for the end of a process")),
-        };
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: the descriptor was made above and is this value's own.
-    let process = unsafe { OwnedFd::from_raw_fd(process) };
+    Ok(unsafe { OwnedFd::from_raw_fd(process) })
+}
+
+/// Closes every descriptor of a new process but its input and its outputs. What was opened before
+/// it began is not used in it any more.
+pub fn close_all() {
+    // SAFETY: plain values. The values that hold those descriptors are never dropped here.
+    unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) };
+}
+
+/// Waits for the process `pid`, whose child it may not be, to end. One that ended already is not
+/// waited for.
+pub fn wait_for_end(pid: libc::pid_t) -> io::Result<()> {
+    let process = match open_process(pid) {
+        Ok(process) => process,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+        Err(error) => return Err(error),
+    };
     let mut wait = libc::pollfd {
         fd: process.as_raw_fd(),
         events: libc::POLLIN,

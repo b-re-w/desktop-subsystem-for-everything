@@ -356,6 +356,8 @@ name = "dsl-init"
 version = "0.1.0"
 dependencies = [
  "dsl-base-protocol",
+ "dsx-protocol",
+ "dsx-shell",
  "dsx-transport",
  "libc",
 ]
@@ -480,6 +482,13 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

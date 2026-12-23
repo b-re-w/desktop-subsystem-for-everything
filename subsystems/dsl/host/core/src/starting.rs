@@ -1,13 +1,16 @@
 //! Reaching DSL's service, and starting it for a program that needs DSL.
 //!
-//! [`ensure`] starts DSL for whoever needs it. The service then lives as long as the guest runs, whoever started it. Nothing here
-//! asks again after a time: the service says when it takes requests, or why it ended.
+//! [`ensure`] starts DSL for whoever needs it. The service then lives as long as the guest runs,
+//! whoever started it. Nothing here asks again after a time: the service says when it takes
+//! requests, or why it ended.
 
 use std::path::Path;
 use std::time::Duration;
 
 use dsx_process::link_listener::connect;
 use dsx_process::session::SessionState;
+use dsx_process::shell_client;
+use dsx_process::terminal::ShellSpec;
 use dsx_protocol::host_api::types::{
     envelope::Body, request, response, GetStatus, Request, Role, WatchStatus,
 };
@@ -120,6 +123,17 @@ impl Service {
     /// How the guest is; `None` when the service ended.
     pub fn status(&mut self) -> Result<Option<Status>, String> {
         ended(self.state(request::Body::GetStatus(GetStatus {})))
+    }
+
+    /// Opens a shell once its distribution is up. The connection carries the shell alone from here
+    /// on, so this is used up.
+    pub fn shell(mut self, spec: &ShellSpec) -> Result<Box<dyn Connection>, String> {
+        match self.ask(shell_client::open(spec)) {
+            Ok(response::Body::Done(_)) => Ok(self.connection),
+            Ok(_) => Err("DSL's service answered something else".to_owned()),
+            Err(Over::Ended) => Err("DSL ended before the shell was open".to_owned()),
+            Err(Over::Failed(why)) => Err(why),
+        }
     }
 
     /// Sleeps until `enough` says so of the guest's status, which it is told now and at every

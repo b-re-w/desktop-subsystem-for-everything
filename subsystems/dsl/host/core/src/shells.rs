@@ -1,0 +1,267 @@
+//! The shells of the host's terminals in the guest.
+//!
+//! A program asks the service for a shell, and the service asks the guest's first program, which
+//! answers with a connection for that shell alone. The service then passes what comes on one to
+//! the other as it is. It keeps nothing in between: a terminal that takes no more holds up its
+//! own shell and no other.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use dsl_base_protocol::{decode, encode, types, Body, SHELL_LINK};
+use dsx_process::link_listener::LinkListener;
+use dsx_process::terminal::NOT_STARTED;
+use dsx_protocol::host_api;
+use dsx_protocol::host_api::types::{envelope, OpenShell, ShellExited};
+use dsx_transport::{Connection, FrameSender, Listener, TransportError};
+
+use crate::channels::{self, Caller};
+use crate::session::Session;
+
+/// How long the guest may take to say which shell a connection is for, which it does at once.
+const FIRST_WORD: Duration = Duration::from_secs(5);
+
+type Opened = Result<Box<dyn Connection>, String>;
+
+#[derive(Default)]
+struct Now {
+    /// The guest's first program, while it is there.
+    guest: Option<Box<dyn FrameSender>>,
+    /// The number of the last shell.
+    last: u64,
+    /// Who waits for each shell that is asked for.
+    awaited: BTreeMap<u64, Sender<Opened>>,
+}
+
+/// The shells of this service's guest.
+pub struct Shells {
+    session: Arc<Session>,
+    /// The distribution a shell opens in.
+    distribution: String,
+    now: Mutex<Now>,
+}
+
+impl Shells {
+    pub fn new(session: Arc<Session>, distribution: String) -> Shells {
+        Shells {
+            session,
+            distribution,
+            now: Mutex::default(),
+        }
+    }
+
+    /// The name and the place of the link for the kernel's program.
+    pub fn link(state: &Path) -> (String, String) {
+        (SHELL_LINK.to_owned(), channels::link(state, SHELL_LINK))
+    }
+
+    /// Where the guest connects for each shell, before the guest starts.
+    pub fn listen(state: &Path) -> Result<LinkListener, String> {
+        channels::bind(&Shells::link(state).1, Caller::Guest)
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the guest's connections on a thread that sleeps until one comes.
+    pub fn take(self: &Arc<Self>, mut listener: impl Listener + 'static) -> io::Result<()> {
+        let shells = Arc::clone(self);
+        let run = move || loop {
+            let mut connection = match listener.accept(None) {
+                Ok(connection) => connection,
+                Err(TransportError::Closed) => return,
+                Err(why) => {
+                    eprintln!("dsl-hostd: a shell of the guest could not connect: {why}");
+                    return;
+                }
+            };
+            let first = connection.recv(Some(FIRST_WORD)).ok();
+            match first.map(|frame| decode(&frame)) {
+                Some(Ok(Body::ShellOpened(opened))) => shells.opened(opened.shell, Ok(connection)),
+                _ => eprintln!("dsl-hostd: a connection of the guest is for no shell"),
+            }
+        };
+        std::thread::Builder::new()
+            .name("dsl-shells".into())
+            .spawn(run)
+            .map(drop)
+    }
+
+    /// The guest's first program can be asked for shells.
+    pub fn guest_is_there(&self, guest: Option<Box<dyn FrameSender>>) {
+        self.now().guest = guest;
+    }
+
+    /// It cannot any more, and neither can one it was asked for come.
+    pub fn guest_is_gone(&self) {
+        let mut now = self.now();
+        now.guest = None;
+        now.awaited.clear();
+    }
+
+    /// The guest answered for the shell `number`. One that nobody waits for is closed.
+    pub fn opened(&self, number: u64, how: Opened) {
+        if let Some(waits) = self.now().awaited.remove(&number) {
+            let _ = waits.send(how);
+        }
+    }
+
+    /// Opens a shell once its distribution is up, and gives the connection that carries it.
+    pub fn open(&self, asked: OpenShell) -> Opened {
+        self.session.wait_until_up(&self.distribution)?;
+        let gone = || format!("{} is shut down", self.distribution);
+        let answer = {
+            let mut now = self.now();
+            now.last += 1;
+            let shell = now.last;
+            let (answers, answer) = channel();
+            now.awaited.insert(shell, answers);
+            let ask = encode(Body::OpenShell(types::OpenShell {
+                shell,
+                distribution: self.distribution.clone(),
+                // One line already, from DSL's own command.
+                command: asked.command.join(" "),
+                rows: asked.rows,
+                cols: asked.cols,
+                pty: asked.pty,
+            }));
+            let asked = now.guest.as_mut().map(|guest| guest.send(&ask));
+            if !matches!(asked, Some(Ok(()))) {
+                now.awaited.remove(&shell);
+                return Err(gone());
+            }
+            answer
+        };
+        answer.recv().map_err(|_| gone())?
+    }
+}
+
+/// Passes what the terminal's program and the shell say to each other until one of them leaves.
+pub fn pass(client: Box<dyn Connection>, shell: Box<dyn Connection>) -> Result<(), TransportError> {
+    let unshared = || TransportError::Unsupported("sending while receiving".into());
+    let mut to_client = client.try_clone_sender().ok_or_else(unshared)?;
+    let mut to_shell = shell.try_clone_sender().ok_or_else(unshared)?;
+    let (client_leaves, shell_ends) = (client.closer()?, shell.closer()?);
+    let (mut client, mut shell) = (client, shell);
+    let input = std::thread::Builder::new()
+        .name("dsl-shell-in".into())
+        .spawn(move || {
+            pass_on(&mut *client, &mut *to_shell);
+            // The terminal is gone, which the guest hangs the shell up for.
+            shell_ends.close();
+        })
+        .map_err(TransportError::from)?;
+    if pass_on(&mut *shell, &mut *to_client) {
+        // It ended without a word when its distribution did. After the shell's own end nobody
+        // reads this.
+        let end = envelope::Body::ShellExited(ShellExited {
+            exit_code: NOT_STARTED,
+            error: "the distribution shut down".into(),
+        });
+        let end = host_api::encode(&host_api::types::Envelope { body: Some(end) });
+        if to_client.send(&end).is_err() {
+            client_leaves.close();
+        }
+    } else {
+        client_leaves.close();
+    }
+    // The program leaves once it has read the shell's end.
+    let _ = input.join();
+    Ok(())
+}
+
+/// Passes each frame on. True once `from` has no more, and false when `to` takes none.
+fn pass_on(from: &mut dyn Connection, to: &mut dyn FrameSender) -> bool {
+    loop {
+        match from.recv(None) {
+            Ok(frame) => {
+                if to.send(&frame).is_err() {
+                    return false;
+                }
+            }
+            Err(TransportError::Timeout) => {}
+            Err(_) => return true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsx_transport::memory::connection_pair;
+
+    fn asked() -> OpenShell {
+        OpenShell {
+            command: vec!["true".into()],
+            ..OpenShell::default()
+        }
+    }
+
+    #[test]
+    fn l_fr6_the_guest_answers_for_the_shell_it_was_asked_for() {
+        let session = Arc::new(Session::new(&["a".into()]));
+        let shells = Arc::new(Shells::new(Arc::clone(&session), "a".into()));
+        let (service, mut guest) = connection_pair();
+        shells.guest_is_there(service.try_clone_sender());
+        let open = |shells: &Arc<Shells>| {
+            let shells = Arc::clone(shells);
+            std::thread::spawn(move || shells.open(asked()).map(drop))
+        };
+        // It waits for the distribution, which starts.
+        let waiting = open(&shells);
+        session.up("a");
+        let Ok(Body::OpenShell(first)) = decode(&guest.recv(None).unwrap()) else {
+            panic!("the guest was asked for something else");
+        };
+        assert_eq!(
+            (first.distribution, first.command),
+            ("a".into(), "true".into())
+        );
+        // One that nobody asked for is let go.
+        shells.opened(first.shell + 1, Ok(Box::new(connection_pair().0)));
+        shells.opened(first.shell, Ok(Box::new(connection_pair().0)));
+        assert_eq!(waiting.join().unwrap(), Ok(()));
+
+        let waiting = open(&shells);
+        let Ok(Body::OpenShell(second)) = decode(&guest.recv(None).unwrap()) else {
+            panic!("the guest was asked for something else");
+        };
+        shells.opened(second.shell, Err("no room".into()));
+        assert_eq!(waiting.join().unwrap(), Err("no room".into()));
+
+        let waiting = open(&shells);
+        guest.recv(None).unwrap();
+        shells.guest_is_gone();
+        assert!(waiting.join().unwrap().is_err());
+        assert!(shells.open(asked()).is_err());
+    }
+
+    #[test]
+    fn l_fr6_what_is_said_passes_both_ways_and_each_side_hears_the_others_end() {
+        let start = || {
+            let ((client, service), (shell, guest)) = (connection_pair(), connection_pair());
+            let passing = std::thread::spawn(move || pass(Box::new(service), Box::new(shell)));
+            (client, guest, passing)
+        };
+        let (mut client, mut guest, passing) = start();
+        client.send(b"keys").unwrap();
+        assert_eq!(guest.recv(None).unwrap(), b"keys");
+        guest.send(b"output").unwrap();
+        guest.close();
+        assert_eq!(client.recv(None).unwrap(), b"output");
+        let end = host_api::decode(&client.recv(None).unwrap()).unwrap().body;
+        assert!(matches!(end, Some(envelope::Body::ShellExited(end)) if !end.error.is_empty()));
+        client.close();
+        passing.join().unwrap().unwrap();
+
+        let (mut client, mut guest, passing) = start();
+        client.close();
+        assert_eq!(guest.recv(None), Err(TransportError::Closed));
+        passing.join().unwrap().unwrap();
+    }
+}

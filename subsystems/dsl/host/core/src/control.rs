@@ -9,6 +9,7 @@ use dsx_transport::Listener;
 
 use crate::channels::{self, Caller};
 use crate::session::Session;
+use crate::shells::Shells;
 
 /// The place the first program connects to, before the guest starts.
 pub struct Control(LinkListener);
@@ -29,6 +30,7 @@ impl Control {
     pub fn follow(
         mut self,
         session: Arc<Session>,
+        shells: Arc<Shells>,
         started: impl FnOnce(Result<(), String>) + Send + 'static,
     ) -> std::io::Result<()> {
         let run = move || {
@@ -38,6 +40,7 @@ impl Control {
             let hello = guest.recv(None).ok().and_then(|frame| decode(&frame).ok());
             // The guest has one first program.
             drop(self);
+            shells.guest_is_there(guest.try_clone_sender());
             started(match hello {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
@@ -46,10 +49,14 @@ impl Control {
                 match decode(&frame) {
                     Ok(Body::DistributionUp(up)) => session.up(&up.id),
                     Ok(Body::DistributionEnded(ended)) => session.ended(&ended.id, &ended.failure),
-                    Ok(Body::Hello(_)) => {}
+                    Ok(Body::ShellNotOpened(shell)) => {
+                        shells.opened(shell.shell, Err(shell.failure));
+                    }
+                    Ok(Body::Hello(_) | Body::ShellOpened(_) | Body::OpenShell(_)) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),
                 }
             }
+            shells.guest_is_gone();
         };
         std::thread::Builder::new()
             .name("dsl-control".into())

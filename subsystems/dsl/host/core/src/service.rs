@@ -1,5 +1,5 @@
-//! The service's answers to DSL's own programs, in the core's local API: how the guest is, and
-//! every change of it.
+//! The service's answers to DSL's own programs, in the core's local API: how the guest is,
+//! every change of it, and a shell in it.
 //!
 //! The service lives as long as the guest it runs, so nothing of DSL is left in the computer's
 //! memory while DSL is stopped. Whoever wants DSL starts the service ([`crate::starting`]).
@@ -15,6 +15,7 @@ use dsx_transport::accept_wait::{Held, Release};
 use dsx_transport::{Connection, Listener, TransportError};
 
 use crate::session::Session;
+use crate::shells::{self, Shells};
 
 /// How long a program that connected may take for its first message.
 const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -26,19 +27,20 @@ pub fn build() -> String {
 
 /// Answers every program that connects to `listener`, each on a thread that sleeps until it says
 /// something.
-pub fn serve(mut listener: impl Listener, session: &Arc<Session>) {
+pub fn serve(mut listener: impl Listener, session: &Arc<Session>, shells: &Arc<Shells>) {
     let held = Held::new();
     loop {
         let mark = held.mark();
         match listener.accept(None) {
             Ok(connection) => {
-                let (session, hold) = (Arc::clone(session), held.hold());
+                let (session, shells) = (Arc::clone(session), Arc::clone(shells));
+                let hold = held.hold();
                 let answering = std::thread::Builder::new()
                     .name("dsl-host-api".into())
                     .spawn(move || {
                         let _hold = hold;
                         // A program that leaves is no failure of the service's.
-                        let _ = answer(connection, &session);
+                        let _ = answer(connection, &session, &shells);
                     });
                 if let Err(why) = answering {
                     eprintln!("dsl-hostd: a program could not be answered: {why}");
@@ -57,7 +59,11 @@ pub fn serve(mut listener: impl Listener, session: &Arc<Session>) {
 }
 
 /// Answers one program until it leaves.
-fn answer(mut connection: Box<dyn Connection>, session: &Session) -> Result<(), TransportError> {
+fn answer(
+    mut connection: Box<dyn Connection>,
+    session: &Session,
+    shells: &Shells,
+) -> Result<(), TransportError> {
     let hello = local_hello(Role::Service, &build());
     if let Err(why) = service_accept(&mut *connection, &hello, HANDSHAKE) {
         eprintln!("dsl-hostd: a program was refused: {why}");
@@ -73,7 +79,7 @@ fn answer(mut connection: Box<dyn Connection>, session: &Session) -> Result<(), 
             return Ok(());
         };
         let status = || response::Body::Status(session.status().to_wire());
-        let mut watch = None;
+        let (mut watch, mut shell) = (None, None);
         let body = match body {
             // Whoever reached the service has a guest that runs.
             Some(request::Body::GetStatus(_) | request::Body::StartSession(_)) => status(),
@@ -84,6 +90,13 @@ fn answer(mut connection: Box<dyn Connection>, session: &Session) -> Result<(), 
                     None => error(ErrorCode::Unavailable, "this connection takes no watch"),
                 }
             }
+            Some(request::Body::OpenShell(asked)) => match shells.open(asked) {
+                Ok(opened) => {
+                    shell = Some(opened);
+                    response::Body::Done(Done {})
+                }
+                Err(why) => error(ErrorCode::Unavailable, &why),
+            },
             _ => error(
                 ErrorCode::UnknownRequest,
                 "DSL's service does not know this request",
@@ -94,6 +107,9 @@ fn answer(mut connection: Box<dyn Connection>, session: &Session) -> Result<(), 
             body: Some(body),
         };
         send(&mut *connection, Body::Response(answer))?;
+        if let Some(shell) = shell {
+            return shells::pass(connection, shell);
+        }
         if let Some(watch) = watch {
             session.watch(watch)?;
         }

@@ -359,9 +359,20 @@ fn make_devices(dev: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a device leads to what the host serves to the guest's first program alone, which a
+/// distribution's programs could otherwise pass themselves off as.
+fn is_first_programs(device: &str) -> bool {
+    device.strip_prefix("host-").is_some_and(|name| {
+        [dsl_base_protocol::LINK, dsl_base_protocol::SHELL_LINK].contains(&name)
+    })
+}
+
 fn copy_devices(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_first_programs) {
+            continue;
+        }
         let target = to.join(entry.file_name());
         let about = entry.metadata()?;
         if about.is_dir() {

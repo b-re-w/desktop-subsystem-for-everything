@@ -23,6 +23,9 @@ use types::{Envelope, Hello};
 /// The name the guest reaches DSL's service by: `/dev/host-dsl-base`.
 pub const LINK: &str = "dsl-base";
 
+/// The name the guest opens a shell's own connection by: `/dev/host-dsl-shell`.
+pub const SHELL_LINK: &str = "dsl-shell";
+
 /// Encodes `body` as one frame.
 pub fn encode(body: Body) -> Vec<u8> {
     Envelope { body: Some(body) }.encode_to_vec()
