@@ -7,6 +7,8 @@
 
 #[path = "desktop/clips.linux.rs"]
 mod clips;
+#[path = "desktop/pen.linux.rs"]
+mod pen;
 #[path = "desktop/seat.linux.rs"]
 mod seat;
 #[path = "desktop/shm.linux.rs"]

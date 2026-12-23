@@ -317,7 +317,20 @@ impl State {
         if tool == PointerTool::Touch {
             return self.touched(&event, action);
         }
-        // A pen is a pointer whose tip is the first button.
+        if matches!(tool, PointerTool::Pen | PointerTool::Eraser) {
+            let (x, y) = (f64::from(event.x), f64::from(event.y));
+            let (id, x, y) = self.window_under(event.task_id, x, y);
+            if action == PointerAction::Down {
+                self.dismiss_popups_unless(Some(id));
+            }
+            let under = self.under(id, x, y);
+            // The cursor the app asks for is this window's.
+            self.input.over = Some(id);
+            if self.pen_event(&event, tool, action, under) {
+                return;
+            }
+        }
+        // To an app that knows no pens, it is a pointer whose tip is the first button.
         let buttons = match (tool, action) {
             (PointerTool::Mouse, _) => event.buttons,
             (_, PointerAction::Down | PointerAction::Move) => {
@@ -422,6 +435,7 @@ impl State {
         pointer.frame(self);
         let touch = self.touch.clone();
         touch.cancel(self);
+        self.pen_taken();
     }
 
     /// Lets go of the button a drag is held with.

@@ -38,6 +38,9 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_seat_v2::ZwpTabletSeatV2,
+};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ChangeCause, ContentHint, ContentPurpose, ZwpTextInputV3},
@@ -97,9 +100,13 @@ pub struct Seat {
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
     touch: Option<WlTouch>,
-    shapes: Option<WpCursorShapeManagerV1>,
+    /// Its pens come by themselves.
+    _tablets: Option<ZwpTabletSeatV2>,
+    pub(super) pen: super::pen::Held,
+    pub(super) shapes: Option<WpCursorShapeManagerV1>,
     shape: Option<WpCursorShapeDeviceV1>,
     picture: Option<Picture>,
+    pen_picture: Option<Picture>,
     constraints: Option<ZwpPointerConstraintsV1>,
     relatives: Option<ZwpRelativePointerManagerV1>,
     held: Option<Held>,
@@ -144,14 +151,20 @@ impl Seat {
         let texts: Option<ZwpTextInputManagerV3> = globals.bind(qh, 1..=1, ()).ok();
         let text = (texts.as_ref().zip(seat.as_ref()))
             .map(|(texts, seat)| texts.get_text_input(seat, qh, ()));
+        let tablets: Option<ZwpTabletManagerV2> = globals.bind(qh, 1..=1, ()).ok();
+        let tablets = (tablets.as_ref().zip(seat.as_ref()))
+            .map(|(tablets, seat)| tablets.get_tablet_seat(seat, qh, ()));
         Seat {
             seat,
+            _tablets: tablets,
+            pen: super::pen::Held::default(),
             pointer: None,
             keyboard: None,
             touch: None,
             shapes: globals.bind(qh, 1..=1, ()).ok(),
             shape: None,
             picture: None,
+            pen_picture: None,
             constraints: globals.bind(qh, 1..=1, ()).ok(),
             relatives: globals.bind(qh, 1..=1, ()).ok(),
             held: None,
@@ -212,12 +225,17 @@ fn edge_shape(edge: ResizeEdge) -> Shape {
 
 impl State {
     /// The window's own pixels of a point in the desktop's units.
-    fn point(&self, number: u32, at: (f64, f64)) -> Option<(f32, f32)> {
+    pub(super) fn point(&self, number: u32, at: (f64, f64)) -> Option<(f32, f32)> {
         let scale = f64::from(self.windows.get(&number)?.scale) / 120.0;
         Some(((at.0 * scale) as f32, (at.1 * scale) as f32))
     }
 
-    fn tell_pointer(&self, number: u32, tool: PointerTool, mut event: control::PointerEvent) {
+    pub(super) fn tell_pointer(
+        &self,
+        number: u32,
+        tool: PointerTool,
+        mut event: control::PointerEvent,
+    ) {
         let Some(window) = self.windows.get(&number) else {
             return;
         };
@@ -242,7 +260,7 @@ impl State {
     }
 
     /// The edge the pointer is on, for a window nobody else gives edges.
-    fn edge_under(&self, is: Is, at: (f64, f64)) -> Option<ResizeEdge> {
+    pub(super) fn edge_under(&self, is: Is, at: (f64, f64)) -> Option<ResizeEdge> {
         let (number, down) = match is {
             Is::Window(number) => (number, true),
             Is::Band(number) => (number, false),
@@ -255,7 +273,7 @@ impl State {
         edge_at((width, height + band), at.0, y)
     }
 
-    fn band_under(&self, number: u32, at: (f64, f64)) -> Option<BandPart> {
+    pub(super) fn band_under(&self, number: u32, at: (f64, f64)) -> Option<BandPart> {
         let window = self.windows.get(&number)?;
         let width = window.content().0;
         Some(band_part(
@@ -267,7 +285,7 @@ impl State {
         ))
     }
 
-    fn hover_band(&mut self, number: u32, part: Option<BandPart>) {
+    pub(super) fn hover_band(&mut self, number: u32, part: Option<BandPart>) {
         let pressed = (self.seat.band_press.as_ref())
             .filter(|press| press.window == number)
             .and_then(|press| match press.part {
@@ -380,7 +398,7 @@ impl State {
         }
     }
 
-    fn resize_window(&mut self, over: Is, serial: u32, edge: ResizeEdge) {
+    pub(super) fn resize_window(&mut self, over: Is, serial: u32, edge: ResizeEdge) {
         let (Is::Window(number) | Is::Band(number)) = over else {
             return;
         };
@@ -434,6 +452,24 @@ impl State {
             serial,
         });
         self.hover_band(number, Some(part));
+    }
+
+    /// A finger or a pen on a title bar takes the window at once: it hovers over nothing first.
+    pub(super) fn band_touched(&mut self, number: u32, serial: u32, time: u32, at: (f64, f64)) {
+        match self.band_under(number, at) {
+            Some(BandPart::Drag) => {
+                self.band_pressed(number, serial, time, 1, at);
+                if self.seat.band_press.take().is_some() {
+                    self.move_window(number, serial);
+                }
+            }
+            Some(_) => {
+                self.band_pressed(number, serial, time, 1, at);
+                self.band_released(number, at);
+                self.hover_band(number, None);
+            }
+            None => {}
+        }
     }
 
     fn band_released(&mut self, number: u32, at: (f64, f64)) {
@@ -503,6 +539,44 @@ impl State {
         if self.seat.over == Some(Is::Window(number)) {
             self.show_cursor();
         }
+        self.show_pen_cursor();
+    }
+
+    /// What the app of a window has for a cursor. The protocol numbers the shapes as the
+    /// desktop's does.
+    pub(super) fn cursor_over(&self, number: u32) -> CursorShape {
+        (self.seat.cursors.get(&number)).map_or(CursorShape::Default, WindowCursor::shape)
+    }
+
+    /// The cursor an app drew, on a surface for the pointer or for the pen, and its hot point.
+    pub(super) fn cursor_picture(
+        &mut self,
+        number: u32,
+        pen: bool,
+    ) -> Option<(WlSurface, i32, i32)> {
+        let scale = self.windows.get(&number).map_or(120, |window| window.scale);
+        let image = self.seat.cursors.get(&number)?.image.as_ref()?;
+        let drawn = self.drawn(image)?;
+        let (width, height) = (units(image.width, scale), units(image.height, scale));
+        let (hot_x, hot_y) = (
+            units(image.hot_x.max(0) as u32, scale),
+            units(image.hot_y.max(0) as u32, scale),
+        );
+        let slot = if pen {
+            &mut self.seat.pen_picture
+        } else {
+            &mut self.seat.picture
+        };
+        let picture = slot.get_or_insert_with(|| {
+            let surface = (self.globals.compositor).create_surface(&self.qh, Is::Picture);
+            let viewport = (self.globals.viewporter).get_viewport(&surface, &self.qh, ());
+            Picture { surface, viewport }
+        });
+        (picture.viewport).set_destination(width.max(1), height.max(1));
+        picture.surface.attach(Some(&drawn), 0, 0);
+        picture.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        picture.surface.commit();
+        Some((picture.surface.clone(), hot_x, hot_y))
     }
 
     /// Gives the pointer the look of what it is over.
@@ -530,41 +604,13 @@ impl State {
         {
             return pointer.set_cursor(came, None, 0, 0);
         }
-        let cursor = self.seat.cursors.get(&number);
-        let shape = cursor.map_or(CursorShape::Default, |cursor| cursor.shape());
-        match shape {
+        match self.cursor_over(number) {
             CursorShape::Hidden => pointer.set_cursor(came, None, 0, 0),
             CursorShape::Image => {
-                let scale = self.windows.get(&number).map_or(120, |window| window.scale);
-                let Some(image) = cursor.and_then(|cursor| cursor.image.as_ref()) else {
-                    return;
-                };
-                let Some(drawn) = self.drawn(image) else {
-                    return;
-                };
-                let picture = self.seat.picture.get_or_insert_with(|| {
-                    let surface = self
-                        .globals
-                        .compositor
-                        .create_surface(&self.qh, Is::Picture);
-                    let viewport = (self.globals.viewporter).get_viewport(&surface, &self.qh, ());
-                    Picture { surface, viewport }
-                });
-                picture.viewport.set_destination(
-                    units(image.width, scale).max(1),
-                    units(image.height, scale).max(1),
-                );
-                picture.surface.attach(Some(&drawn), 0, 0);
-                picture.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-                picture.surface.commit();
-                pointer.set_cursor(
-                    came,
-                    Some(&picture.surface),
-                    units(image.hot_x.max(0) as u32, scale),
-                    units(image.hot_y.max(0) as u32, scale),
-                );
+                if let Some((picture, x, y)) = self.cursor_picture(number, false) {
+                    pointer.set_cursor(came, Some(&picture), x, y);
+                }
             }
-            // The protocol numbers the shapes as the desktop's does.
             shape => set(
                 self,
                 Shape::try_from(shape as u32).unwrap_or(Shape::Default),
@@ -888,7 +934,7 @@ impl State {
     }
 }
 
-fn what_is(surface: &WlSurface) -> Option<Is> {
+pub(super) fn what_is(surface: &WlSurface) -> Option<Is> {
     surface.data::<Is>().copied()
 }
 
@@ -1182,21 +1228,7 @@ impl Dispatch<WlTouch, ()> for State {
                         state.seat.fingers.insert(id, (number, (x, y)));
                         state.finger(number, id, (x, y), PointerAction::Down);
                     }
-                    Some(Is::Band(number)) => match state.band_under(number, (x, y)) {
-                        // A finger takes the window at once: it hovers over nothing first.
-                        Some(BandPart::Drag) => {
-                            state.band_pressed(number, serial, time, 1, (x, y));
-                            if state.seat.band_press.take().is_some() {
-                                state.move_window(number, serial);
-                            }
-                        }
-                        Some(_) => {
-                            state.band_pressed(number, serial, time, 1, (x, y));
-                            state.band_released(number, (x, y));
-                            state.hover_band(number, None);
-                        }
-                        None => {}
-                    },
+                    Some(Is::Band(number)) => state.band_touched(number, serial, time, (x, y)),
                     _ => {}
                 }
             }

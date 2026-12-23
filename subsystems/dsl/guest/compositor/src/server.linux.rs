@@ -11,6 +11,8 @@ pub mod frames;
 pub mod input;
 #[path = "server/link.linux.rs"]
 pub mod link;
+#[path = "server/pen.linux.rs"]
+pub mod pen;
 #[path = "server/pictures.linux.rs"]
 pub mod pictures;
 #[path = "server/text_input.linux.rs"]
@@ -72,7 +74,7 @@ use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::socket::ListeningSocketSource;
-use smithay::wayland::tablet_manager::TabletSeatHandler;
+use smithay::wayland::tablet_manager::TabletManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
@@ -106,6 +108,7 @@ struct Globals {
     relative_pointer: RelativePointerManagerState,
     pointer_constraints: PointerConstraintsState,
     cursor_shape: CursorShapeManagerState,
+    tablets: TabletManagerState,
     icons: XdgToplevelIconManager,
     text_input: GlobalId,
 }
@@ -152,6 +155,7 @@ pub struct State {
     pub input: input::Input,
     pub text: text_input::TextInputs,
     pub clips: clips::Clips,
+    pub pen: pen::Pen,
     pub x11: xwayland::X11,
 }
 
@@ -200,6 +204,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         relative_pointer: RelativePointerManagerState::new::<State>(&dh),
         pointer_constraints: PointerConstraintsState::new::<State>(&dh),
         cursor_shape: CursorShapeManagerState::new::<State>(&dh),
+        tablets: TabletManagerState::new::<State>(&dh),
         icons: XdgToplevelIconManager::new::<State>(&dh),
         text_input: text_input::global(&dh),
     };
@@ -238,6 +243,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         input: input::Input::default(),
         text: text_input::TextInputs::default(),
         clips: clips::Clips::default(),
+        pen: pen::Pen::default(),
         x11: xwayland::X11::default(),
     };
     state.set_layout(crate::keymap::plain_layout());
@@ -598,8 +604,6 @@ impl FractionalScaleHandler for State {
         });
     }
 }
-
-impl TabletSeatHandler for State {}
 
 smithay::delegate_compositor!(State);
 smithay::delegate_shm!(State);
