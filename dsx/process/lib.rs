@@ -19,6 +19,7 @@
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
+//! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
@@ -28,6 +29,9 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
+#[cfg(windows)]
+#[path = "beside.mingw.rs"]
+mod beside;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(
@@ -36,6 +40,10 @@ pub mod contain;
     target_os = "macos"
 ))]
 pub mod devices;
+/// The host's drives for a kernel in a container, from the process beside it.
+#[cfg(windows)]
+#[path = "drives.mingw.rs"]
+pub mod drives;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
@@ -52,6 +60,12 @@ pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 pub mod layout;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "linux",
+    target_os = "macos"
+))]
+pub mod link_listener;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "linux", target_arch = "x86_64"),

@@ -1,8 +1,9 @@
-//! The guest's sound on the user's speakers, and the user's microphone in the guest, through
-//! PulseAudio's API: the Linux host's [`AudioDevice`].
+//! The guest's sound on the user's speakers, and the user's microphone in the guest: the Linux
+//! host's [`AudioDevice`].
 //!
-//! PulseAudio's API is what every Linux desktop speaks: PipeWire serves it through
-//! `pipewire-pulse`, and PulseAudio itself where it still runs. The library is loaded when a
+//! PipeWire takes the sound and gives the microphone's directly, by its own API
+//! ([`pipewire_stream`]). Where it does not have the user's sound, PulseAudio does, and its API
+//! ([`pulse_stream`] and the simple one) serves instead. The library is loaded when a
 //! stream opens (`libpulse-simple.so.0`, `libpulse.so.0`), so a computer without it still
 //! runs the subsystem, without sound. Each stream goes to the user's default device and
 //! follows it when the user picks another, because no device is named.
@@ -34,6 +35,10 @@ use crate::audio::{
 // Each output as its app in the desktop's mixer, through the asynchronous API.
 #[path = "audio/pulse_stream.linux.rs"]
 pub mod pulse_stream;
+
+// The same, and the microphone, directly by PipeWire's own API.
+#[path = "audio/pipewire_stream.linux.rs"]
+pub mod pipewire_stream;
 
 // The default sink's speakers, read and followed for the guest's outputs.
 #[path = "audio/pulse_layout.linux.rs"]
@@ -264,6 +269,8 @@ pub struct PulseAudio {
     names: MixerNames,
     /// The icon theme the user's app icons are in, where the mixer finds each app's icon.
     icon_theme: Option<PathBuf>,
+    /// PipeWire took no output, so PulseAudio has the user's sound.
+    only_pulse: AtomicBool,
 }
 
 impl PulseAudio {
@@ -277,7 +284,18 @@ impl PulseAudio {
             volumes,
             names,
             icon_theme,
+            only_pulse: AtomicBool::new(false),
         }
+    }
+
+    /// Whether to ask PipeWire itself.
+    fn direct(&self) -> bool {
+        !self.only_pulse.load(Ordering::Relaxed)
+    }
+
+    fn not_direct(&self, why: &str) {
+        eprintln!("sound: PulseAudio's API is used, since PipeWire's does not serve: {why}");
+        self.only_pulse.store(true, Ordering::Relaxed);
     }
 
     /// The same devices, with the apps' icons found in the icon theme folder `theme`: for a
@@ -356,6 +374,21 @@ impl AudioDevice for PulseAudio {
             channels: layout.channels() as u16,
             sample: SampleType::I16,
         };
+        if self.direct() {
+            let source = source.clone();
+            let played = pipewire_stream::play(
+                name,
+                layout,
+                move || Renderer::with_speakers(format, layout, source.clone()),
+                Arc::clone(&self.volumes),
+                self.icon_theme.clone(),
+                self.names,
+            );
+            match played {
+                Ok(playback) => return Ok(Box::new(playback)),
+                Err(why) => self.not_direct(&why),
+            }
+        }
         let renderer = Renderer::with_speakers(format, layout, source)?;
         let playback = pulse_stream::play(
             name,
@@ -386,6 +419,18 @@ impl AudioDevice for PulseAudio {
     }
 
     fn record(&self, name: &str, mut sink: CaptureSink) -> Result<Box<dyn Recording>, String> {
+        if self.direct() {
+            match pipewire_stream::record(name, sink, &self.names) {
+                Ok(recording) => return Ok(Box::new(recording)),
+                Err((why, Some(back))) => {
+                    eprintln!("sound: PipeWire gives no microphone: {why}");
+                    sink = back;
+                }
+                Err((why, None)) => {
+                    return Err(format!("the microphone cannot be opened: {why}"));
+                }
+            }
+        }
         let stream = Stream::open(PA_STREAM_RECORD, name, &self.names)
             .map_err(|why| format!("the microphone cannot be opened: {why}"))?;
         let running = Running::start(name, stream, move |stream, stop, delay| {

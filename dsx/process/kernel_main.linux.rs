@@ -125,6 +125,7 @@ pub fn read_by_devices(names: &Names) -> Option<&Path> {
 /// Runs `run`: nothing outside the container answers for it.
 pub fn while_inside(
     _container: &Container,
+    _drives: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
@@ -143,6 +144,9 @@ pub fn let_connect(
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
 }
+
+/// The container is let into the drives itself.
+pub fn reach_drives() {}
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is read from a descriptor by
 /// the loop that carries the guest's connections: no thread waits for it alone.
