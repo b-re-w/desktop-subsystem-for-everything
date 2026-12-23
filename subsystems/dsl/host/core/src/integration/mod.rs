@@ -16,6 +16,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dsx_base::sandbox::System;
+use dsx_files::folder::Offered;
 use dsx_process::contain::Container;
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::{Closer, Connection, Listener, TransportError};
@@ -120,6 +121,7 @@ pub struct Integration {
     closers: Vec<Closer>,
     opening: Option<Arc<opening::Opening>>,
     sound: Option<Arc<sound::Sound>>,
+    offered: Option<Arc<Offered>>,
     #[cfg(windows)]
     files: Vec<files::Shown>,
 }
@@ -227,12 +229,16 @@ impl Part for Integration {
         given.arguments.extend(["--offered".to_owned(), folders]);
         self.opening = Some(opening);
         self.sound = Some(sound);
+        self.offered = Some(shares.offered());
         Ok(given)
     }
 
     fn stopped(&mut self) {
         for closer in self.closers.drain(..) {
             closer.close();
+        }
+        if let Some(offered) = self.offered.take() {
+            offered.end();
         }
         #[cfg(windows)]
         self.files.clear();
