@@ -135,6 +135,9 @@ fix in hand.
 [Apache-2.0](https://github.com/thisisthepy/desktop-subsystem-for-everything/blob/main/LICENSE).
 Each third-party component keeps its own licence.
 
+On a Windows host, a guest's files at `\\dsx` are shown through WinFsp:
+[WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp).
+
 ## Trademarks
 
 Linux is the registered trademark of Linus Torvalds in the U.S. and other countries.
