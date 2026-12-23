@@ -1011,6 +1011,7 @@ fn device_facts(minor: u64, text: *mut u8, capacity: u64) -> i64 {
 /// The guest's error numbers the memory pressure and device calls answer with, which are
 /// Linux's on every host.
 mod libc_errno {
+    pub const ENOENT: i32 = 2;
     pub const EBADF: i32 = 9;
     pub const ENODEV: i32 = 19;
     pub const EINVAL: i32 = 22;
