@@ -1,350 +1,196 @@
-//! The first process of DSL's guest.
+//! The first process of DSL's guest: one loop that waits for the distributions and for the host.
 
-use std::ffi::CString;
+use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixDatagram;
+use std::path::Path;
 
-use crate::units::{self, Entry};
+use crate::distribution::{self, Distribution};
+use crate::sys::{self, fail};
 
-/// Where each distribution's disk is mounted, in the first namespace.
-const DISTRIBUTIONS: &str = "/distros";
-
-/// The programs of DSL's parts, in the guest's first files.
-const PARTS: &str = "/dsl";
-
-/// Where a distribution sees them.
-const PARTS_IN_DISTRIBUTION: &str = "run/dsl/parts";
-
-/// Where the upper layers of the overlays are, in the distribution's `/run`.
-const OVERLAYS: &str = "run/dsl/overlays";
-
-fn fail(what: &str) -> io::Error {
-    let error = io::Error::last_os_error();
-    io::Error::new(error.kind(), format!("{what}: {error}"))
-}
-
-fn c(text: &str) -> CString {
-    CString::new(text).expect("no NUL in a name DSL makes")
-}
-
-fn c_path(path: &Path) -> CString {
-    CString::new(path.as_os_str().as_bytes()).expect("no NUL in a path DSL makes")
-}
-
-/// `mount(2)`, making the target folder first.
-fn mount(
-    source: &str,
-    target: &Path,
-    kind: &str,
-    flags: libc::c_ulong,
-    data: &str,
-) -> io::Result<()> {
-    std::fs::create_dir_all(target)?;
-    let (source_c, target_c, kind_c, data_c) = (c(source), c_path(target), c(kind), c(data));
-    // SAFETY: every pointer is a NUL-terminated string that outlives the call.
-    let done = unsafe {
-        libc::mount(
-            source_c.as_ptr(),
-            target_c.as_ptr(),
-            if kind.is_empty() {
-                std::ptr::null()
-            } else {
-                kind_c.as_ptr()
-            },
-            flags,
-            if data.is_empty() {
-                std::ptr::null()
-            } else {
-                data_c.as_ptr().cast()
-            },
-        )
-    };
-    if done != 0 {
-        return Err(fail(&format!("mounting {source} at {}", target.display())));
-    }
-    Ok(())
-}
+/// The signal at which systemd, as the first process of a container, powers off: `SIGRTMIN+4` as
+/// the distribution's C library counts (glibc, whose first is 34). The one this program is linked
+/// with counts from 35, where the same words would ask for a reboot.
+const SYSTEMD_POWER_OFF: libc::c_int = 34 + 4;
 
 /// The words of the kernel's command line that DSL reads.
+#[derive(Default)]
 struct CommandLine {
     distributions: Vec<String>,
     drives: Vec<char>,
+    /// Whether to say what runs in a distribution once it is up (`dsl.report`), for tests.
+    report: bool,
 }
 
-fn command_line() -> CommandLine {
-    let text = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    let mut line = CommandLine {
-        distributions: Vec::new(),
-        drives: Vec::new(),
-    };
-    for word in text.split_whitespace() {
-        if let Some(ids) = word.strip_prefix("dsl.distros=") {
-            line.distributions = ids
-                .split(',')
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-                .collect();
-        } else if let Some(letters) = word.strip_prefix("dsl.drives=") {
-            line.drives = letters
-                .split(',')
-                .filter_map(|l| l.chars().next())
-                .collect();
-        }
-    }
-    line
-}
-
-/// The host's DNS servers, as the kernel's own `/etc/resolv.conf` has them from the host.
-fn nameservers() -> Vec<String> {
-    std::fs::read_to_string("/etc/resolv.conf")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| line.strip_prefix("nameserver "))
-        .map(|server| server.trim().to_owned())
-        .collect()
-}
-
-/// Puts a file outside `/run` into the distribution: the nearest folder of the distribution's
-/// own that holds it gets an overlay whose upper layer is in the distribution's `/run`, which is
-/// memory. The distribution's disk is not written.
-fn overlay(
-    root: &Path,
-    path: &str,
-    bytes: &[u8],
-    mode: u32,
-    made: &mut Vec<PathBuf>,
-) -> io::Result<()> {
-    let relative = Path::new(path.trim_start_matches('/'));
-    let mut folder = relative.parent().unwrap_or(Path::new("")).to_path_buf();
-    while !root.join(&folder).is_dir() {
-        folder = folder.parent().unwrap_or(Path::new("")).to_path_buf();
-    }
-    let first = folder.components().next().map(|c| c.as_os_str().to_owned());
-    if folder.as_os_str().is_empty()
-        || matches!(
-            first.as_deref().and_then(|f| f.to_str()),
-            Some("run" | "proc" | "sys" | "dev")
-        )
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{path} would cover the root or a file system of the kernel's"),
-        ));
-    }
-    if !made.iter().any(|done| folder.starts_with(done)) {
-        let layer = root.join(OVERLAYS).join(made.len().to_string());
-        let (upper, work) = (layer.join("upper"), layer.join("work"));
-        std::fs::create_dir_all(&upper)?;
-        std::fs::create_dir_all(&work)?;
-        let lower = root.join(&folder);
-        mount(
-            "overlay",
-            &lower,
-            "overlay",
-            0,
-            &format!(
-                "lowerdir={},upperdir={},workdir={}",
-                lower.display(),
-                upper.display(),
-                work.display()
-            ),
-        )?;
-        made.push(folder);
-    }
-    let target = root.join(relative);
-    std::fs::create_dir_all(target.parent().expect("a file's folder"))?;
-    std::fs::write(&target, bytes)?;
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
-}
-
-/// What a distribution's root gets before its systemd starts.
-fn prepare_root(root: &Path, drives: &[char], nameservers: &[String]) -> io::Result<()> {
-    let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
-    mount("proc", &root.join("proc"), "proc", quiet, "")?;
-    mount("sysfs", &root.join("sys"), "sysfs", quiet, "")?;
-    mount("cgroup2", &root.join("sys/fs/cgroup"), "cgroup2", quiet, "")?;
-    mount(
-        "devtmpfs",
-        &root.join("dev"),
-        "devtmpfs",
-        libc::MS_NOSUID,
-        "mode=0755",
-    )?;
-    mount(
-        "devpts",
-        &root.join("dev/pts"),
-        "devpts",
-        libc::MS_NOSUID | libc::MS_NOEXEC,
-        "newinstance,ptmxmode=0666,mode=0620",
-    )?;
-    mount(
-        "tmpfs",
-        &root.join("run"),
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=0755",
-    )?;
-    if Path::new(PARTS).is_dir() {
-        let parts = root.join(PARTS_IN_DISTRIBUTION);
-        mount(PARTS, &parts, "", libc::MS_BIND | libc::MS_REC, "")?;
-        mount(
-            "none",
-            &parts,
-            "",
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY,
-            "",
-        )?;
-    }
-    for letter in drives {
-        mount(
-            &format!("drive-{letter}"),
-            &root.join(format!("mnt/{letter}")),
-            "hosted",
-            libc::MS_NOSUID | libc::MS_NODEV,
-            "",
-        )?;
-    }
-    let mut overlaid = Vec::new();
-    for entry in units::entries(nameservers, false, &crate::parts::additions()) {
-        match entry {
-            Entry::File { path, text } => {
-                let path = root.join(path.trim_start_matches('/'));
-                std::fs::create_dir_all(path.parent().expect("a path under /run"))?;
-                std::fs::write(&path, text)?;
-            }
-            Entry::Mask { path } => link(root, &path, "/dev/null")?,
-            Entry::Link { path, target } => link(root, &path, &target)?,
-            Entry::Overlaid { path, text, mode } => {
-                overlay(root, &path, &text, mode, &mut overlaid)?
+impl CommandLine {
+    fn read() -> Self {
+        let mut line = CommandLine::default();
+        let text = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+        for word in text.split_whitespace() {
+            if let Some(ids) = word.strip_prefix("dsl.distros=") {
+                line.distributions = ids
+                    .split(',')
+                    .filter(|id| !id.is_empty() && !id.contains('/') && *id != "." && *id != "..")
+                    .map(str::to_owned)
+                    .collect();
+            } else if let Some(letters) = word.strip_prefix("dsl.drives=") {
+                line.drives = letters
+                    .split(',')
+                    .filter_map(|letter| letter.chars().next())
+                    .filter(char::is_ascii_lowercase)
+                    .collect();
+            } else if word == "dsl.report" {
+                line.report = true;
             }
         }
+        line
     }
-    Ok(())
 }
 
-fn link(root: &Path, path: &str, target: &str) -> io::Result<()> {
-    let path = root.join(path.trim_start_matches('/'));
-    std::fs::create_dir_all(path.parent().expect("a path under /run"))?;
-    let _ = std::fs::remove_file(&path);
-    std::os::unix::fs::symlink(target, &path)
+/// A distribution that runs.
+struct Running {
+    id: String,
+    /// Where its systemd says that it is up.
+    notify: UnixDatagram,
+    up: bool,
 }
 
-/// Starts one distribution. Its systemd is the first process of a namespace of process numbers
-/// of its own, and the child this returns waits for it.
-fn start(id: &str, drives: &[char], nameservers: &[String]) -> io::Result<libc::pid_t> {
-    let root = PathBuf::from(DISTRIBUTIONS).join(id);
-    mount(&format!("/dev/{id}"), &root, "ext4", libc::MS_NOATIME, "")?;
-    // SAFETY: the first process has no other thread.
-    let keeper = unsafe { libc::fork() };
-    if keeper < 0 {
-        return Err(fail("fork"));
-    }
-    if keeper > 0 {
-        return Ok(keeper);
-    }
-    let result = (|| -> io::Result<()> {
-        let flags = libc::CLONE_NEWNS
-            | libc::CLONE_NEWUTS
-            | libc::CLONE_NEWIPC
-            | libc::CLONE_NEWCGROUP
-            | libc::CLONE_NEWPID;
-        // SAFETY: changes this process's own namespaces.
-        if unsafe { libc::unshare(flags) } != 0 {
-            return Err(fail("unshare"));
-        }
-        // The new namespace of process numbers begins with the next child.
-        // SAFETY: a single-threaded child.
-        let first = unsafe { libc::fork() };
-        if first < 0 {
-            return Err(fail("fork into the namespace"));
-        }
-        if first > 0 {
-            let mut status = 0;
-            // SAFETY: waits for its own child.
-            unsafe { libc::waitpid(first, &mut status, 0) };
-            std::process::exit(0);
-        }
-        mount(
-            "none",
-            Path::new("/"),
-            "",
-            libc::MS_REC | libc::MS_PRIVATE,
-            "",
-        )?;
-        prepare_root(&root, drives, nameservers)?;
-        let host = c(id);
-        // SAFETY: a NUL-terminated name of this length.
-        if unsafe { libc::sethostname(host.as_ptr(), id.len()) } != 0 {
-            return Err(fail("sethostname"));
-        }
-        std::env::set_current_dir(&root)?;
-        let dot = c(".");
-        // SAFETY: the distribution's root becomes this process's.
-        if unsafe { libc::chroot(dot.as_ptr()) } != 0 {
-            return Err(fail("chroot"));
-        }
-        std::env::set_current_dir("/")?;
-        let arguments: Vec<CString> = units::systemd_arguments().iter().map(|a| c(a)).collect();
-        let mut argv: Vec<*const libc::c_char> = arguments.iter().map(|a| a.as_ptr()).collect();
-        argv.push(std::ptr::null());
-        // systemd runs as in a container: it leaves the hardware to the host.
-        let environment = [
-            c("container=dsl"),
-            c("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
-        ];
-        let mut envp: Vec<*const libc::c_char> = environment.iter().map(|e| e.as_ptr()).collect();
-        envp.push(std::ptr::null());
-        // SAFETY: NUL-terminated arrays of NUL-terminated strings.
-        unsafe { libc::execve(argv[0], argv.as_ptr(), envp.as_ptr()) };
-        Err(fail("starting systemd"))
-    })();
-    if let Err(error) = result {
-        eprintln!("dsl-init: {id} cannot start: {error}");
-    }
-    std::process::exit(1);
+/// What the kernel runs as `/sbin/poweroff` when the host presses the power button: the first
+/// process is told, and stops the distributions.
+pub fn power_off() -> ! {
+    // SAFETY: a signal to the guest's first process, which waits for it.
+    let sent = unsafe { libc::kill(1, libc::SIGTERM) };
+    std::process::exit(i32::from(sent != 0));
 }
 
-pub fn main() {
+pub fn main() -> ! {
     if std::process::id() != 1 {
         eprintln!("dsl-init is the guest's first process, and runs only as that");
         std::process::exit(1);
     }
-    let base = || -> io::Result<()> {
-        mount("proc", Path::new("/proc"), "proc", 0, "")?;
-        mount("sysfs", Path::new("/sys"), "sysfs", 0, "")?;
-        mount("devtmpfs", Path::new("/dev"), "devtmpfs", 0, "mode=0755")?;
-        mount("cgroup2", Path::new("/sys/fs/cgroup"), "cgroup2", 0, "")?;
-        Ok(())
-    };
-    if let Err(error) = base() {
+    let end = run();
+    if let Err(error) = &end {
         eprintln!("dsl-init: {error}");
     }
-    let line = command_line();
-    let nameservers = nameservers();
-    let mut keepers = 0;
+    // SAFETY: nothing of the guest runs any more, or nothing can.
+    unsafe {
+        libc::sync();
+        libc::reboot(libc::RB_POWER_OFF);
+    }
+    std::process::exit(1);
+}
+
+fn run() -> io::Result<()> {
+    let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    sys::mount("proc", Path::new("/proc"), "proc", quiet, "")?;
+    sys::mount("sysfs", Path::new("/sys"), "sysfs", quiet, "")?;
+    sys::mount(
+        "devtmpfs",
+        Path::new("/dev"),
+        "devtmpfs",
+        libc::MS_NOSUID,
+        "",
+    )?;
+    let cgroups = Path::new("/sys/fs/cgroup");
+    sys::mount("cgroup2", cgroups, "cgroup2", quiet, "nsdelegate")?;
+    distribution::share_controllers(cgroups)?;
+
+    let line = CommandLine::read();
+    // Blocked before the first child, so none of its ends is missed.
+    let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
+    let mut running: BTreeMap<libc::pid_t, Running> = BTreeMap::new();
     for id in &line.distributions {
-        match start(id, &line.drives, &nameservers) {
-            Ok(_) => keepers += 1,
+        let started = Distribution {
+            id,
+            others: &line.distributions,
+            drives: &line.drives,
+            shown: line.report,
+        }
+        .start(&signals);
+        match started {
+            Ok((pid, notify)) => {
+                let id = id.clone();
+                running.insert(
+                    pid,
+                    Running {
+                        id,
+                        notify,
+                        up: false,
+                    },
+                );
+            }
             Err(error) => eprintln!("dsl-init: {id} cannot start: {error}"),
         }
     }
-    if keepers == 0 {
-        eprintln!("dsl-init: no distribution runs");
-    }
-    // The first process takes every orphan's end. When nothing is left to run (every
-    // distribution's systemd stopped, as at the power button), the guest powers off.
-    loop {
-        let mut status = 0;
-        // SAFETY: waits for any child.
-        let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
-        if pid < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
-            // SAFETY: nothing runs any more.
-            unsafe {
-                libc::sync();
-                libc::reboot(libc::RB_POWER_OFF);
+
+    // When no distribution is left (each one's systemd stopped, as at the power button), the
+    // guest powers off.
+    while !running.is_empty() {
+        let mut waits = vec![wait_for(signals.fd())];
+        waits.extend(running.values().map(|one| wait_for(one.notify.as_raw_fd())));
+        // SAFETY: a list of this length, which outlives the call.
+        if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, -1) } < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
             }
+            return Err(fail("waiting"));
+        }
+        for ((pid, one), wait) in running.iter_mut().zip(&waits[1..]) {
+            if wait.revents != 0 {
+                heard(*pid, one, line.report);
+            }
+        }
+        if waits[0].revents == 0 {
+            continue;
+        }
+        while let Some(signal) = signals.next()? {
+            if signal == libc::SIGTERM {
+                for pid in running.keys() {
+                    // SAFETY: a signal to a child of this process.
+                    unsafe { libc::kill(*pid, SYSTEMD_POWER_OFF) };
+                }
+            }
+        }
+        // One signal may stand for the ends of several children.
+        while let Some((pid, status)) = sys::ended_child() {
+            let Some(one) = running.remove(&pid) else {
+                continue;
+            };
+            // A distribution that powered itself off ends as if by an interrupt.
+            if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGINT {
+                println!("dsl-init: {} powered off", one.id);
+            } else {
+                eprintln!("dsl-init: {} ended by itself ({status:#x})", one.id);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wait_for(fd: i32) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+/// What a distribution's systemd said: `READY=1` once everything it was told to start is up.
+fn heard(pid: libc::pid_t, one: &mut Running, report: bool) {
+    let mut bytes = [0; 4096];
+    while let Ok(length) = one.notify.recv(&mut bytes) {
+        let text = String::from_utf8_lossy(&bytes[..length]);
+        if one.up || !text.lines().any(|line| line == "READY=1") {
+            continue;
+        }
+        one.up = true;
+        println!("dsl-init: {} is up", one.id);
+        if report {
+            for (number, name) in distribution::processes(pid) {
+                println!("dsl-init: {} runs {number} {name}", one.id);
+            }
+            println!("dsl-init: {} said all it runs", one.id);
         }
     }
 }

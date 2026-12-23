@@ -1,0 +1,12 @@
+[package]
+name = "dsl-first-files"
+version = "0.1.0"
+description = "Packs the first files of DSL's guest: dsl-init and the programs of DSL's parts"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dsl-first-files"
+path = "src/main.rs"

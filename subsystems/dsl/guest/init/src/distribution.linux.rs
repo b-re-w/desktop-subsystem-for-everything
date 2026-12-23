@@ -1,0 +1,451 @@
+//! One distribution: its file systems, its namespaces and the start of its systemd.
+//!
+//! Its root is made of layers, the first of which that has a file wins:
+//!
+//! 1. what the user and the distribution's own tools wrote, on a disk of the user's (ext4);
+//! 2. the files DSL adds, in memory and made anew at each start;
+//! 3. the publisher's user space, on a disk nobody writes (EROFS). Its files are read as the
+//!    host's own pages, so every distribution shares the host's one cache.
+//!
+//! So a file the publisher shipped keeps its bytes for good, and everything that changes is on
+//! the user's disk. That disk comes empty from the host; the distribution's own `mke2fs` makes
+//! its file system at the first start.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixDatagram;
+use std::path::{Component, Path, PathBuf};
+
+use crate::sys::{self, c_path, fail, mount};
+use crate::units::{self, Entry};
+
+/// Where each distribution's file systems are, in the first namespace.
+const DISTRIBUTIONS: &str = "/distros";
+
+/// The programs of DSL's parts, in the guest's first files.
+const PARTS: &str = "/dsl";
+
+/// The file systems of a distribution, by the names of their folders, the one its programs see
+/// first.
+const FILE_SYSTEMS: [&str; 4] = ["root", "added", "data", "system"];
+
+/// The ends of the names of a distribution's two disks.
+const DATA_DISK: &str = "-data";
+
+pub struct Distribution<'a> {
+    pub id: &'a str,
+    /// Every distribution that is asked for, this one too.
+    pub others: &'a [String],
+    /// The host's drives it sees, by letter.
+    pub drives: &'a [char],
+    /// Whether its systemd says on the console what it starts.
+    pub shown: bool,
+}
+
+impl Distribution<'_> {
+    /// Starts it. Gives the number of its systemd, which is the first process of a namespace
+    /// of process numbers of its own, and where that says it is up.
+    pub fn start(&self, signals: &sys::Signals) -> io::Result<(libc::pid_t, UnixDatagram)> {
+        let place = Path::new(DISTRIBUTIONS).join(self.id);
+        let root = self.make_root(&place)?;
+        let run = root.join("run");
+        fs::create_dir_all(run.join("dsl"))?;
+        let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
+        notify.set_nonblocking(true)?;
+        let group = Path::new("/sys/fs/cgroup").join(self.id);
+        fs::create_dir_all(&group)?;
+        let flags =
+            libc::CLONE_NEWNS | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC | libc::CLONE_NEWPID;
+        let pid = sys::clone(flags)?;
+        if pid != 0 {
+            return Ok((pid, notify));
+        }
+        let error = match self.enter(&root, &group) {
+            Ok(()) => {
+                signals.restore();
+                sys::exec(
+                    &units::systemd_arguments(self.shown),
+                    &[
+                        // systemd runs as in a container: it leaves the hardware to the host.
+                        "container=dsl",
+                        "NOTIFY_SOCKET=/run/dsl/notify",
+                        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ],
+                )
+            }
+            Err(error) => error,
+        };
+        eprintln!("dsl-init: {} cannot start: {error}", self.id);
+        std::process::exit(1);
+    }
+
+    /// Puts the layers together, and what every start makes anew over them.
+    fn make_root(&self, place: &Path) -> io::Result<PathBuf> {
+        let [root, added, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
+        let fixed = libc::MS_RDONLY | libc::MS_NODEV;
+        mount(
+            &format!("/dev/{}", self.id),
+            &system,
+            "erofs",
+            fixed,
+            "dax=always",
+        )?;
+        let disk = format!("/dev/{}{DATA_DISK}", self.id);
+        if is_blank(&disk)? {
+            format(&disk, &system)?;
+        }
+        // The kernel would fill the tables of every inode the disk may ever have, gigabytes that
+        // nobody reads, so it is told not to. What is deleted goes back to the host.
+        let options = "discard,noinit_itable";
+        mount(
+            &disk,
+            &data,
+            "ext4",
+            libc::MS_NODEV | libc::MS_NOATIME,
+            options,
+        )?;
+        for folder in ["files", "work"] {
+            fs::create_dir_all(data.join(folder))?;
+        }
+        mount("tmpfs", &added, "tmpfs", libc::MS_NODEV, "mode=0755")?;
+        // The host says which DNS servers it has once the guest runs.
+        let entries = units::entries(&[], false, &crate::parts::additions());
+        for entry in &entries {
+            if let Entry::Overlaid { path, text, mode } = entry {
+                add(&added, &system, path, text, *mode)?;
+            }
+        }
+        mount(
+            "overlay",
+            &root,
+            "overlay",
+            0,
+            &format!(
+                "lowerdir={}:{},upperdir={},workdir={}",
+                added.display(),
+                system.display(),
+                data.join("files").display(),
+                data.join("work").display()
+            ),
+        )?;
+
+        let run = root.join("run");
+        let memory = libc::MS_NOSUID | libc::MS_NODEV;
+        mount("tmpfs", &run, "tmpfs", memory, "mode=0755")?;
+        make_devices(&root.join("dev"))?;
+        if Path::new(PARTS).is_dir() {
+            let parts = run.join("dsl/parts");
+            mount(PARTS, &parts, "", libc::MS_BIND | libc::MS_REC, "")?;
+            let fixed = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+            mount("none", &parts, "", fixed, "")?;
+        }
+        for letter in self.drives {
+            let seen = root.join(format!("mnt/{letter}"));
+            mount(&format!("drive-{letter}"), &seen, "hosted", memory, "")?;
+        }
+        for entry in &entries {
+            match entry {
+                Entry::File { path, text } => fs::write(below(&root, path)?, text)?,
+                Entry::Mask { path } => link(&below(&root, path)?, "/dev/null")?,
+                Entry::Link { path, target } => link(&below(&root, path)?, target)?,
+                Entry::Overlaid { .. } => {}
+            }
+        }
+        Ok(root)
+    }
+
+    /// In the new process: what only its own namespaces can have, then the distribution's root
+    /// as its own.
+    fn enter(&self, root: &Path, group: &Path) -> io::Result<()> {
+        mount(
+            "none",
+            Path::new("/"),
+            "",
+            libc::MS_REC | libc::MS_PRIVATE,
+            "",
+        )?;
+        // Its own group of processes is the root of the groups it sees.
+        fs::write(group.join("cgroup.procs"), "0")?;
+        // SAFETY: changes this process's own namespace.
+        if unsafe { libc::unshare(libc::CLONE_NEWCGROUP) } != 0 {
+            return Err(fail("a namespace of cgroups"));
+        }
+        let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+        mount("proc", &root.join("proc"), "proc", quiet, "")?;
+        // Read only, which tells systemd that the devices are not its to set up: it then waits
+        // for none of the disks that the image's fstab names.
+        let sys = root.join("sys");
+        mount("sysfs", &sys, "sysfs", quiet | libc::MS_RDONLY, "")?;
+        mount("cgroup2", &sys.join("fs/cgroup"), "cgroup2", quiet, "")?;
+        let name = self.id.replace('.', "-");
+        // SAFETY: a name of this length.
+        if unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } != 0 {
+            return Err(fail("naming the distribution"));
+        }
+        for other in self.others.iter().filter(|other| *other != self.id) {
+            for folder in FILE_SYSTEMS {
+                sys::unmount(&Path::new(DISTRIBUTIONS).join(other).join(folder));
+            }
+        }
+        sys::enter(root)
+    }
+}
+
+/// Lets every distribution's group of processes have limits of every kind.
+pub fn share_controllers(cgroups: &Path) -> io::Result<()> {
+    let kinds = fs::read_to_string(cgroups.join("cgroup.controllers"))?;
+    for kind in kinds.split_whitespace() {
+        fs::write(cgroups.join("cgroup.subtree_control"), format!("+{kind}"))?;
+    }
+    Ok(())
+}
+
+/// The processes that run in the namespace whose first process is `first`: each one's number
+/// there and its name.
+pub fn processes(first: libc::pid_t) -> Vec<(u32, String)> {
+    let namespace = |process: &Path| fs::read_link(process.join("ns/pid")).ok();
+    let own = namespace(&PathBuf::from(format!("/proc/{first}")));
+    let mut found: Vec<(u32, String)> = fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|process| own.is_some() && namespace(process) == own)
+        .filter_map(|process| {
+            let status = fs::read_to_string(process.join("status")).ok()?;
+            let numbers = status
+                .lines()
+                .find_map(|line| line.strip_prefix("NSpid:"))?;
+            let name = fs::read_to_string(process.join("comm")).ok()?;
+            let number = numbers.split_whitespace().last()?.parse().ok()?;
+            Some((number, name.trim().to_owned()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether nothing was ever written on the disk. One that holds something else than ext4 is
+/// refused, so nothing of the user's is ever written over.
+fn is_blank(disk: &str) -> io::Result<bool> {
+    let mut start = [0; 64 << 10];
+    fs::File::open(disk)?.read_exact(&mut start)?;
+    if start[1024 + 56..1024 + 58] == [0x53, 0xef] {
+        return Ok(false);
+    }
+    if start.iter().all(|byte| *byte == 0) {
+        return Ok(true);
+    }
+    let why = format!("{disk} holds something that is not DSL's");
+    Err(io::Error::new(io::ErrorKind::InvalidData, why))
+}
+
+/// Makes the file system of the user's disk with the distribution's own `mke2fs`.
+fn format(disk: &str, system: &Path) -> io::Result<()> {
+    let pid = sys::clone(libc::CLONE_NEWNS)?;
+    if pid == 0 {
+        let made = mount(
+            "none",
+            Path::new("/"),
+            "",
+            libc::MS_REC | libc::MS_PRIVATE,
+            "",
+        )
+        .and_then(|()| mount("/dev", &system.join("dev"), "", libc::MS_BIND, ""))
+        .and_then(|()| mount("proc", &system.join("proc"), "proc", 0, ""))
+        .and_then(|()| std::env::set_current_dir(system))
+        .and_then(|()| sys::chroot_here());
+        let error = match made {
+            Ok(()) => sys::exec(
+                &[
+                    "/sbin/mke2fs",
+                    "-F",
+                    "-q",
+                    "-t",
+                    "ext4",
+                    // Nothing is kept back for root, and the journal stays small.
+                    "-m",
+                    "0",
+                    "-J",
+                    "size=64",
+                    "-E",
+                    "lazy_itable_init=1,lazy_journal_init=1,nodiscard",
+                    disk,
+                ]
+                .map(str::to_owned),
+                &["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+            ),
+            Err(error) => error,
+        };
+        eprintln!("dsl-init: {error}");
+        std::process::exit(1);
+    }
+    match sys::wait(pid)? {
+        0 => Ok(()),
+        status => Err(io::Error::other(format!(
+            "mke2fs made no file system on {disk} ({status:#x})"
+        ))),
+    }
+}
+
+/// The distribution's `/dev`: the kernel's character devices, and terminals of its own. The
+/// disks, its own and those of the others, are not in it.
+fn make_devices(dev: &Path) -> io::Result<()> {
+    mount("tmpfs", dev, "tmpfs", libc::MS_NOSUID, "mode=0755")?;
+    copy_devices(Path::new("/dev"), dev)?;
+    let options = "newinstance,ptmxmode=0666,mode=0620,gid=5";
+    let flags = libc::MS_NOSUID | libc::MS_NOEXEC;
+    mount("devpts", &dev.join("pts"), "devpts", flags, options)?;
+    let shared = dev.join("shm");
+    let memory = libc::MS_NOSUID | libc::MS_NODEV;
+    mount("tmpfs", &shared, "tmpfs", memory, "mode=1777")?;
+    for (name, target) in [
+        ("ptmx", "pts/ptmx"),
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+    ] {
+        link(&dev.join(name), target)?;
+    }
+    Ok(())
+}
+
+fn copy_devices(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let about = entry.metadata()?;
+        if about.is_dir() {
+            fs::create_dir_all(&target)?;
+            copy_devices(&entry.path(), &target)?;
+        } else if about.file_type().is_char_device() {
+            // SAFETY: a NUL-terminated path.
+            let made = unsafe {
+                libc::mknod(
+                    c_path(&target).as_ptr(),
+                    about.mode() as libc::mode_t,
+                    about.rdev() as libc::dev_t,
+                )
+            };
+            if made != 0 {
+                return Err(fail(&format!("making {}", target.display())));
+            }
+            std::os::unix::fs::chown(&target, Some(about.uid()), Some(about.gid()))?;
+            fs::set_permissions(&target, about.permissions())?;
+        }
+    }
+    Ok(())
+}
+
+/// The place of `path` in `root`, with the folders it is in.
+fn below(root: &Path, path: &str) -> io::Result<PathBuf> {
+    let path = root.join(path.trim_start_matches('/'));
+    fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+    Ok(path)
+}
+
+fn link(path: &Path, target: &str) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    std::os::unix::fs::symlink(target, path)
+}
+
+/// Puts a file DSL adds into its layer. The folders it is in look as the publisher's do, since
+/// this layer's are what the distribution sees.
+fn add(added: &Path, system: &Path, path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+    let real = follow(system, Path::new(path))?;
+    let mut place = added.to_owned();
+    let mut shown = system.to_owned();
+    for part in real.parent().into_iter().flat_map(Path::components) {
+        place.push(part);
+        shown.push(part);
+        if !place.exists() {
+            fs::create_dir(&place)?;
+            if let Ok(about) = fs::symlink_metadata(&shown) {
+                std::os::unix::fs::chown(&place, Some(about.uid()), Some(about.gid()))?;
+                fs::set_permissions(&place, about.permissions())?;
+            }
+        }
+    }
+    let file = added.join(&real);
+    fs::write(&file, bytes)?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(mode))
+}
+
+/// Where `path` is in `system` once the links in it are followed, as a program with `system`
+/// as its root finds it, without the first `/`: `/lib/x` is `usr/lib/x` where `/lib` is a link.
+fn follow(system: &Path, path: &Path) -> io::Result<PathBuf> {
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let mut left = parts(path);
+    let mut real = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = left.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::Normal(_)) => {}
+            Some(Component::ParentDir) => {
+                real.pop();
+                continue;
+            }
+            Some(Component::RootDir) => {
+                real = PathBuf::new();
+                continue;
+            }
+            _ => continue,
+        }
+        let next = real.join(&part);
+        match fs::read_link(system.join(&next)) {
+            // The file itself takes the place of a link of its name.
+            Ok(target) if !left.is_empty() => {
+                links += 1;
+                if links > 40 {
+                    return Err(io::Error::other(format!("{} has no end", path.display())));
+                }
+                left.extend(parts(&target));
+            }
+            _ => real = next,
+        }
+    }
+    Ok(real)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr2_an_added_file_goes_where_the_publishers_links_lead() {
+        let base = std::env::temp_dir().join(format!("dsl-init-{}", std::process::id()));
+        let (system, added) = (base.join("system"), base.join("added"));
+        fs::create_dir_all(system.join("usr/lib/x")).unwrap();
+        fs::create_dir_all(&added).unwrap();
+        std::os::unix::fs::symlink("usr/lib", system.join("lib")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib/x", system.join("usr/y")).unwrap();
+        fs::set_permissions(system.join("usr/lib"), fs::Permissions::from_mode(0o711)).unwrap();
+        assert_eq!(
+            follow(&system, Path::new("/lib/a.so")).unwrap(),
+            Path::new("usr/lib/a.so")
+        );
+        assert_eq!(
+            follow(&system, Path::new("/usr/y/../b")).unwrap(),
+            Path::new("usr/lib/b")
+        );
+        add(&added, &system, "/lib/a.so", b"added", 0o755).unwrap();
+        assert_eq!(fs::read(added.join("usr/lib/a.so")).unwrap(), b"added");
+        assert!(!added.join("lib").exists());
+        let mode = fs::metadata(added.join("usr/lib")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o711);
+        assert!(fs::read_dir(system.join("usr/lib/x"))
+            .unwrap()
+            .next()
+            .is_none());
+        fs::remove_dir_all(&base).unwrap();
+    }
+}
