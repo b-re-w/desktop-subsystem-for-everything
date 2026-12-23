@@ -237,6 +237,11 @@
  * included: 52. AT_PAGESZ says 4096, and code put at a 4 KiB boundary that is no 16 KiB boundary
  * runs while the page beside it is still written, as an app's native code aligned to 4 KiB does.
  *
+ * Then it checks what the host keeps no place for: 53. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -285,6 +290,8 @@
 .equ	SYS_fallocate, 47
 .equ	SYS_faccessat, 48
 .equ	SYS_chdir, 49
+.equ	SYS_fchmodat, 53
+.equ	SYS_fchownat, 54
 .equ	SYS_openat, 56
 .equ	SYS_close, 57
 .equ	SYS_pipe2, 59
@@ -7966,6 +7973,105 @@ render_done:
 	mov	x1, #0x8000
 	call_kernel munmap
 
+	mov	w9, #53
+	str_at	w9, check_now
+	/* 53. What the guest says of a host's file is kept, and is not another file's. */
+	mov	w19, #80
+	mov	x0, #AT_FDCWD
+	addr	x1, records_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0755
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	addr	x0, records_type
+	addr	x1, records_dir
+	addr	x2, records_type
+	mov	x3, #0
+	addr	x4, nothing_more
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #81
+	addr	x0, shared_name
+	addr	x1, recorded_dir
+	addr	x2, shared_type
+	mov	x3, #0
+	addr	x4, recorded_options
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #82
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0101
+	mov	x3, #0644
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel fchownat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #04711
+	call_kernel fchmodat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #83
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #0
+	b.ne	check_failed
+	mov	w19, #84
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0101
+	mov	x3, #0666
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #85
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #OWNER
+	b.ne	check_failed
+	mov	w19, #86
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8774,6 +8880,21 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:

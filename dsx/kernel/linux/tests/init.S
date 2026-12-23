@@ -230,6 +230,11 @@
  * again, says what one sleep took, and on average one takes less than two. A host whose waits
  * end on its own clock's tick (15.6 ms on Windows by default) would make each sleep that long.
  *
+ * Then it checks what the host keeps no place for: 54. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -4246,6 +4251,107 @@ render_done:
 	movl	$79, %ebx
 	cmpq	$(SLEEPS * MOST_SLEEP), %rax
 	jae	check_failed
+
+	movl	$54, check_now(%rip)
+	/* 54. What the guest says of a host's file is kept, and is not another file's. */
+	movl	$80, %ebx
+	movl	$83, %eax		/* mkdir */
+	leaq	records_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$83, %eax		/* mkdir */
+	leaq	recorded_dir(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$165, %eax		/* mount */
+	leaq	records_type(%rip), %rdi
+	leaq	records_dir(%rip), %rsi
+	leaq	records_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	nothing_more(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$81, %ebx
+	movl	$165, %eax		/* mount */
+	leaq	shared_name(%rip), %rdi
+	leaq	recorded_dir(%rip), %rsi
+	leaq	shared_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	recorded_options(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$82, %ebx
+	movl	$85, %eax		/* creat */
+	leaq	recorded_path(%rip), %rdi
+	movl	$0644, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$92, %eax		/* chown */
+	leaq	recorded_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$90, %eax		/* chmod */
+	leaq	recorded_path(%rip), %rdi
+	movl	$04711, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$4, %eax		/* stat */
+	leaq	recorded_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$83, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0100711, about_file + STAT_MODE(%rip)
+	jne	check_failed
+	cmpl	$0, about_file + STAT_UID(%rip)
+	jne	check_failed
+	movl	$84, %ebx
+	movl	$87, %eax		/* unlink */
+	leaq	replaced_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$85, %eax		/* creat */
+	leaq	replaced_path(%rip), %rdi
+	movl	$0666, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$4, %eax		/* stat */
+	leaq	recorded_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$85, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0100711, about_file + STAT_MODE(%rip)
+	jne	check_failed
+	cmpl	$OWNER, about_file + STAT_UID(%rip)
+	jne	check_failed
+	movl	$86, %ebx
+	movl	$87, %eax		/* unlink */
+	leaq	recorded_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -8469,6 +8575,21 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:
