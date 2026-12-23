@@ -17,6 +17,8 @@ pub mod pictures;
 pub mod text_input;
 #[path = "server/windows.linux.rs"]
 pub mod windows;
+#[path = "server/xdnd.linux.rs"]
+pub mod xdnd;
 #[path = "server/xwayland.linux.rs"]
 pub mod xwayland;
 

@@ -16,6 +16,7 @@ use dsl_windows_protocol::types::{
 };
 use dsl_windows_protocol::CLIP_PIECE;
 use smithay::input::pointer::{GrabStartData, MotionEvent};
+use smithay::input::touch::{GrabStartData as TouchStart, MotionEvent as TouchMotion, UpEvent};
 use smithay::input::Seat;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
@@ -23,7 +24,7 @@ use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAct
 use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::SERIAL_COUNTER;
+use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use smithay::wayland::selection::data_device::{
     clear_data_device_selection, request_data_device_client_selection, set_data_device_selection,
     start_dnd, with_source_metadata, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
@@ -36,6 +37,7 @@ use smithay::wayland::selection::primary_selection::{
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 
 use super::input::now;
+use super::windows::Role;
 use super::State;
 use crate::clips::{address, for_apps, for_host, local_files, source_name, FILES};
 
@@ -52,6 +54,18 @@ enum Source {
     Wayland(SelectionTarget),
     X11(SelectionTarget),
     Drag(WlDataSource),
+    X11Drag,
+}
+
+/// What is under the drag of an X11 app, which says itself when it lets go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Under {
+    #[default]
+    Nothing,
+    App,
+    X11,
+    /// The host, which has done this with it.
+    Host(DragAction),
 }
 
 /// What an app offers the host.
@@ -111,7 +125,16 @@ pub struct Clips {
     icon: Option<WlSurface>,
     /// What the app under it would do.
     accepts: DragAction,
+    under: Under,
+    /// An X11 app's drag is over the Wayland apps as a finger's, as the pointer stays with the
+    /// X11 app: that drags for as long as it has the button.
+    touching: bool,
+    /// Where the pointer was when it began.
+    began: Point<f64, Logical>,
 }
+
+/// The finger of [`Clips::touching`], which no screen has.
+const FINGER: Option<u32> = Some(u32::MAX);
 
 fn kind_of(target: SelectionTarget) -> ClipKind {
     match target {
@@ -120,7 +143,7 @@ fn kind_of(target: SelectionTarget) -> ClipKind {
     }
 }
 
-fn pipe() -> io::Result<(File, OwnedFd)> {
+pub fn pipe() -> io::Result<(File, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: the call fills the two descriptors it is given room for.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -133,7 +156,7 @@ fn pipe() -> io::Result<(File, OwnedFd)> {
 }
 
 /// Has reads and writes of a pipe return at once.
-fn wait_never(pipe: &impl AsFd) -> io::Result<()> {
+pub fn wait_never(pipe: &impl AsFd) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let fd = pipe.as_fd().as_raw_fd();
     // SAFETY: plain calls on an open descriptor.
@@ -334,6 +357,9 @@ impl State {
                 source.send(name, pipe.as_fd());
                 Ok(())
             }
+            Source::X11Drag => self
+                .read_x11_drag(name, pipe)
+                .map_err(|error| error.to_string()),
         };
         if let Err(error) = done {
             eprintln!("dsl-compositor: a copied content is not read: {error}");
@@ -770,9 +796,13 @@ impl State {
             .is_some_and(|offered| offered.id == step.offer_id)
             && self.clips.host_drag.is_none()
             && !self.clips.host.contains_key(&ClipKind::Drag);
+        let from_x11 = own && self.x11_app_drags();
         let Some(what) = step.step else { return };
         match what {
             Step::Over(over) => {
+                if self.x11_takes_drop() {
+                    return;
+                }
                 let Some((focus, location)) = self.under_drag(&over) else {
                     return;
                 };
@@ -803,23 +833,61 @@ impl State {
                         metadata,
                     );
                 }
-                pointer.motion(
-                    self,
-                    focus,
-                    &MotionEvent {
-                        location,
-                        serial,
-                        time: now(),
-                    },
-                );
-                pointer.frame(self);
+                let x11 = self.windows.get(&over.window_id).and_then(|window| {
+                    let Role::X11(window) = &window.role else {
+                        return None;
+                    };
+                    Some(window.window_id())
+                });
+                let focus = focus.filter(|_| x11.is_none());
+                if from_x11 {
+                    self.x11_drag_moves(focus, location, wayland_actions(over.actions));
+                } else {
+                    pointer.motion(
+                        self,
+                        focus,
+                        &MotionEvent {
+                            location,
+                            serial,
+                            time: now(),
+                        },
+                    );
+                    pointer.frame(self);
+                }
+                match x11 {
+                    Some(window) => {
+                        self.clips.under = Under::X11;
+                        let action = drag_action(wayland_actions(over.actions));
+                        let names = self.dragged_names();
+                        let at = (over.x, over.y);
+                        self.drag_over_x11(over.window_id, window, at, action, &names);
+                    }
+                    None => self.clips.under = Under::App,
+                }
+                if x11.is_none() {
+                    self.leave_x11_window();
+                }
+            }
+            Step::Left(_) if from_x11 => {
+                self.leave_x11_window();
+                self.finger_moves(None, self.clips.began);
+                self.clips.under = Under::Nothing;
+                self.answer_x11_drag(DragAction::None);
             }
             Step::Left(_) => {
+                self.leave_x11_window();
                 self.drag_nowhere();
                 if self.clips.host_drag.is_some() {
                     self.end_host_drag();
                 }
             }
+            Step::Dropped(_) if from_x11 => {
+                // The app has the last answer before its button.
+                self.answer_x11_drag_first(self.clips.accepts);
+                self.let_go();
+            }
+            // Its app reads what is dragged from now on, so the drag ends once it has.
+            Step::Dropped(_) if self.is_drag_over_x11() && self.drop_on_x11() => {}
             Step::Dropped(_) => {
                 // Letting go of the button is the drop, for the grab of either side.
                 self.let_go();
@@ -827,29 +895,247 @@ impl State {
             Step::Finished(action) => {
                 // The drag this side's app began ended at the host.
                 let action = DragAction::try_from(action).unwrap_or_default();
-                let done = matches!(action, DragAction::Copy | DragAction::Move);
-                if let (
-                    true,
-                    Some(Offered {
-                        source: Source::Drag(source),
-                        ..
-                    }),
-                ) = (done, self.clips.offered.get(&ClipKind::Drag))
-                {
-                    if source.version() >= 3 {
-                        source.action(match action {
-                            DragAction::Move => DndAction::Move,
-                            _ => DndAction::Copy,
-                        });
-                        source.dnd_drop_performed();
-                        source.dnd_finished();
-                    }
+                if from_x11 {
+                    self.clips.under = Under::Host(action);
+                    self.answer_x11_drag_first(action);
+                    self.let_go();
+                } else {
+                    self.own_drag_finished(action);
                 }
-                self.drag_nowhere();
-                self.let_go();
-                self.clips.offered.remove(&ClipKind::Drag);
             }
             Step::Accepts(_) => {}
+        }
+    }
+
+    /// What an app of this side dragged was taken by the host or by an X11 app, or not.
+    fn own_drag_finished(&mut self, action: DragAction) {
+        let done = matches!(action, DragAction::Copy | DragAction::Move);
+        if let (
+            true,
+            Some(Offered {
+                source: Source::Drag(source),
+                ..
+            }),
+        ) = (done, self.clips.offered.get(&ClipKind::Drag))
+        {
+            if source.version() >= 3 {
+                source.action(match action {
+                    DragAction::Move => DndAction::Move,
+                    _ => DndAction::Copy,
+                });
+                source.dnd_drop_performed();
+                source.dnd_finished();
+            }
+        }
+        self.drag_nowhere();
+        self.let_go();
+        self.clips.offered.remove(&ClipKind::Drag);
+    }
+
+    /// An X11 app's drag is at another place of the apps' windows.
+    fn x11_drag_moves(
+        &mut self,
+        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        location: Point<f64, Logical>,
+        actions: DndAction,
+    ) {
+        // The app asks what is under its drag when the pointer moves.
+        let pointer = self.pointer.clone();
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location: self.clips.began + location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: now(),
+            },
+        );
+        pointer.frame(self);
+        if focus.is_some() && !self.clips.touching {
+            self.clips.touching = true;
+            let metadata = SourceMetadata {
+                mime_types: self.dragged_names(),
+                dnd_action: actions,
+            };
+            let (display, seat) = (self.display.clone(), self.seat.clone());
+            start_dnd::<State>(
+                &display,
+                &seat,
+                self,
+                SERIAL_COUNTER.next_serial(),
+                None,
+                Some(TouchStart {
+                    focus: None,
+                    slot: FINGER.into(),
+                    location,
+                }),
+                metadata,
+            );
+        }
+        self.finger_moves(focus, location);
+    }
+
+    fn finger_moves(
+        &mut self,
+        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        location: Point<f64, Logical>,
+    ) {
+        if self.clips.touching {
+            let touch = self.touch.clone();
+            let event = TouchMotion {
+                slot: FINGER.into(),
+                location,
+                time: now(),
+            };
+            touch.motion(self, focus, &event);
+        }
+    }
+
+    fn leave_x11_window(&mut self) {
+        if self.is_drag_over_x11() {
+            self.drag_off_x11();
+            self.drag_accepted(DragAction::None);
+        }
+    }
+
+    /// What an X11 app shows of what it drags.
+    pub fn x11_drag_icon(&mut self, icon: Option<WlSurface>) {
+        self.clips.icon = icon;
+    }
+
+    /// An X11 app says what it drags.
+    pub fn x11_drag_offered(&mut self, names: Vec<String>) {
+        let known = matches!(
+            self.clips.offered.get(&ClipKind::Drag),
+            Some(Offered {
+                source: Source::X11Drag,
+                ..
+            })
+        );
+        if known {
+            return;
+        }
+        self.clips.began = self.pointer.current_location();
+        self.clips.accepts = DragAction::None;
+        self.clips.under = Under::Nothing;
+        self.clips.host.remove(&ClipKind::Drag);
+        self.offered(ClipKind::Drag, Source::X11Drag, names);
+    }
+
+    /// An X11 app let go of its drag, as what is under it takes it.
+    pub fn x11_app_dropped(&mut self) {
+        let under = self.clips.under;
+        match under {
+            Under::X11 => {
+                if !self.drop_on_x11() {
+                    self.finish_x11_drag(DragAction::None);
+                }
+            }
+            Under::App if self.clips.touching => {
+                self.clips.touching = false;
+                let touch = self.touch.clone();
+                let event = UpEvent {
+                    slot: FINGER.into(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: now(),
+                };
+                touch.up(self, &event);
+            }
+            Under::Host(action) => self.finish_x11_drag(action),
+            _ => self.finish_x11_drag(DragAction::None),
+        }
+    }
+
+    /// An X11 app's drag is over.
+    pub fn x11_drag_gone(&mut self) {
+        if self.clips.touching {
+            // Over nothing, so that ending it drops nothing.
+            self.finger_moves(None, self.clips.began);
+            self.clips.touching = false;
+            let touch = self.touch.clone();
+            touch.cancel(self);
+        }
+        self.clips.under = Under::Nothing;
+        self.clips.icon = None;
+        self.withdrawn(ClipKind::Drag);
+    }
+
+    /// The X server ends, and the drags of its apps and onto them with it.
+    pub fn x11_drags_end(&mut self) {
+        let onto = self.x11_takes_drop();
+        let from = self.x11_app_drags();
+        self.x11.drags = None;
+        if from {
+            self.x11_drag_gone();
+        } else if onto {
+            self.x11_drop_done(DragAction::None);
+        }
+    }
+
+    /// The names of what is dragged over the apps, whoever drags it.
+    pub fn dragged_names(&self) -> Vec<String> {
+        if let Some(offer) = self.clips.host.get(&ClipKind::Drag) {
+            return for_apps(&offer.mime_types);
+        }
+        (self.clips.offered.get(&ClipKind::Drag))
+            .map(|offered| offered.names.clone())
+            .unwrap_or_default()
+    }
+
+    /// Has whoever drags write `name` of it into `pipe`.
+    pub fn read_dragged(&mut self, name: String, pipe: OwnedFd) {
+        if self.clips.host.contains_key(&ClipKind::Drag) {
+            self.paste(ClipKind::Drag, name, pipe);
+            return;
+        }
+        let known = self.clips.offered.get(&ClipKind::Drag).and_then(|offered| {
+            let name = source_name(&offered.names, &name)?.to_owned();
+            Some((offered.source.clone(), name))
+        });
+        if let Some((source, name)) = known {
+            self.send_from(&source, name, pipe);
+        }
+    }
+
+    /// What is under a drag would do this with it.
+    pub fn drag_accepted(&mut self, action: DragAction) {
+        if self.x11_app_drags() {
+            self.clips.accepts = action;
+            self.answer_x11_drag(action);
+        } else if self.clips.host_drag.is_some() {
+            self.tell_accepts(action);
+        } else if let Some(Offered {
+            source: Source::Drag(source),
+            names,
+            ..
+        }) = self.clips.offered.get(&ClipKind::Drag)
+        {
+            source.target(
+                names
+                    .first()
+                    .filter(|_| action != DragAction::None)
+                    .cloned(),
+            );
+            if source.version() >= 3 {
+                source.action(match action {
+                    DragAction::Copy => DndAction::Copy,
+                    DragAction::Move => DndAction::Move,
+                    DragAction::Ask => DndAction::Ask,
+                    _ => DndAction::None,
+                });
+            }
+        }
+    }
+
+    /// The X11 app that something was dropped on is done with it.
+    pub fn x11_drop_done(&mut self, action: DragAction) {
+        if self.x11_app_drags() {
+            self.finish_x11_drag(action);
+        } else if self.clips.host_drag.is_some() {
+            self.finish_host_drag(action);
+            self.end_host_drag();
+        } else {
+            self.own_drag_finished(action);
         }
     }
 
@@ -1035,20 +1321,26 @@ impl ClientDndGrabHandler for State {
 impl ServerDndGrabHandler for State {
     fn accept(&mut self, name: Option<String>, _: Seat<State>) {
         if name.is_none() {
-            self.tell_accepts(DragAction::None);
+            self.drag_accepted(DragAction::None);
         }
     }
 
     fn action(&mut self, action: DndAction, _: Seat<State>) {
-        self.tell_accepts(drag_action(action));
+        self.drag_accepted(drag_action(action));
     }
 
     fn cancelled(&mut self, _: Seat<State>) {
+        if self.x11_app_drags() {
+            // The seat is busy ending the drag while this is called.
+            self.handle
+                .insert_idle(|state| state.finish_x11_drag(DragAction::None));
+            return;
+        }
         self.finish_host_drag(DragAction::None);
     }
 
     fn send(&mut self, name: String, pipe: OwnedFd, _: Seat<State>) {
-        self.paste(ClipKind::Drag, name, pipe);
+        self.read_dragged(name, pipe);
     }
 
     fn finished(&mut self, _: Seat<State>) {
@@ -1056,6 +1348,10 @@ impl ServerDndGrabHandler for State {
             DragAction::Unspecified => DragAction::Copy,
             action => action,
         };
+        if self.x11_app_drags() {
+            self.finish_x11_drag(action);
+            return;
+        }
         self.finish_host_drag(action);
     }
 }

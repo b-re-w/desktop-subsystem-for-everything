@@ -21,7 +21,7 @@ use dsl_windows_protocol::types::{window_call::Call, AppDescribed, Edge};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
@@ -36,6 +36,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::windows::{scale_of, Role, Window};
+use super::xdnd::Drags;
 use super::State;
 
 /// The name the X server is started by, and which smithay looks for.
@@ -296,6 +297,8 @@ pub struct X11 {
     server: Option<Server>,
     pub wm: Option<X11Wm>,
     asker: Option<Asker>,
+    pub drags: Option<Drags>,
+    drag_events: Option<RegistrationToken>,
     /// The windows the pointer goes through.
     through: HashSet<u32>,
     /// Apps without a window that are still connected.
@@ -497,6 +500,8 @@ impl State {
                 Ok(asker) => self.x11.asker = Some(asker),
                 Err(error) => eprintln!("dsl-compositor: the X server does not answer: {error}"),
             }
+            let number = display.number;
+            self.x11.drag_events = self.follow_x11_drags(number);
         }
         self.scale_x11();
         self.clips_for_x11();
@@ -550,6 +555,28 @@ impl State {
         self.x11.through.contains(&window.window_id())
     }
 
+    /// The pointer is in a window of an X11 app.
+    pub fn pointer_in_x11(&self) -> bool {
+        let focus = self.pointer.current_focus();
+        let client = focus.and_then(|surface| surface.client());
+        (self.x11.server.as_ref())
+            .is_some_and(|server| client.is_some_and(|client| client.id() == server.client.id()))
+    }
+
+    /// Takes the picture of a drag that just began from the windows, if it is there already.
+    pub fn take_x11_drag_icon(&mut self) {
+        let shown = self.windows.iter().find_map(|(id, window)| {
+            let Role::X11(x11) = &window.role else {
+                return None;
+            };
+            self.passes_input(x11).then(|| (*id, x11.wl_surface()))
+        });
+        if let Some((id, surface)) = shown {
+            self.remove_window(id);
+            self.x11_drag_icon(surface);
+        }
+    }
+
     pub fn raise_x11(&mut self, window: &X11Surface) {
         if let Some(wm) = self.x11.wm.as_mut() {
             if let Err(error) = wm.raise_window(window) {
@@ -574,6 +601,10 @@ impl State {
         }
         for target in [SelectionTarget::Clipboard, SelectionTarget::Primary] {
             self.x11_cleared(target);
+        }
+        self.x11_drags_end();
+        if let Some(token) = self.x11.drag_events.take() {
+            self.handle.remove(token);
         }
         self.x11.asker = None;
         self.x11.wm = None;
@@ -629,7 +660,7 @@ impl State {
     }
 
     fn x11_shown(&mut self, window: X11Surface) {
-        if self.x11_window(&window).is_some() {
+        if self.x11_window(&window).is_some() || self.is_own_x11(window.window_id()) {
             return;
         }
         let scale = self
@@ -641,6 +672,11 @@ impl State {
             match self.x11.asker.as_ref().map(|asker| asker.passes_input(id)) {
                 Some(Ok(true)) => {
                     self.x11.through.insert(id);
+                    if self.x11_app_drags() {
+                        // What the app shows of its drag; the host moves it with the pointer.
+                        self.x11_drag_icon(window.wl_surface());
+                        return;
+                    }
                 }
                 Some(Err(error)) => {
                     eprintln!("dsl-compositor: an X11 window's shape is not known: {error}")

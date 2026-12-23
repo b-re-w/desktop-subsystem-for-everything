@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::types::{
-    CursorImage, CursorShape, KeyPressed, KeyboardLayout, WindowCursor,
+    CursorImage, CursorShape, DragAction, KeyPressed, KeyboardLayout, WindowCursor,
 };
 use dsx_protocol::control::{self, PointerAction, PointerTool};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState, TouchSlot};
@@ -138,7 +138,7 @@ pub struct Input {
     /// The window the pointer is in.
     over: Option<i32>,
     /// The buttons down, as the host says them.
-    buttons: u32,
+    pub buttons: u32,
     /// The cursor an app draws itself.
     cursor: Option<WlSurface>,
     /// The window whose app has the pointer locked.
@@ -307,6 +307,11 @@ impl State {
     }
 
     pub fn pointer_event(&mut self, event: control::PointerEvent) {
+        if event.buttons != 0 && self.x11_takes_drop() {
+            // The app never said what it did with the last one, and the user goes on.
+            self.drag_off_x11();
+            self.x11_drop_done(DragAction::None);
+        }
         let tool = PointerTool::try_from(event.tool).unwrap_or_default();
         let action = PointerAction::try_from(event.action).unwrap_or_default();
         if tool == PointerTool::Touch {
