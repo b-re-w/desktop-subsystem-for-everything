@@ -4,6 +4,7 @@
 //! core. The plain files are the same on every host; a file with a host's suffix is that
 //! host's own.
 //!
+//! - [`app_bundle`]: the text of a macOS application bundle's `Info.plist`.
 //! - [`background_process`]: starting a helper program without the busy pointer (the starting
 //!   part on Windows only).
 //! - [`child_probe`]: running this program again, briefly, to ask something of a driver stack
@@ -37,6 +38,7 @@
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 
+pub mod app_bundle;
 pub mod background_process;
 pub mod child_probe;
 pub mod clock_trace;
