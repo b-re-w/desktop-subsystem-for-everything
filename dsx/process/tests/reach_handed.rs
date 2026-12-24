@@ -316,17 +316,18 @@ fn x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost() {
     // The run inside closed its places: nobody listens there, and the ports are free.
     inside.go();
     inside.next();
-    for to in places {
-        drop(TcpListener::bind(to).unwrap_or_else(|why| panic!("{to} is not free: {why}")));
-    }
-    // It ends with a place open, as when the kernel's process ends by a fault.
+    let left: Vec<_> = (places.into_iter())
+        .filter_map(|to| Some((to, TcpListener::bind(to).err()?)))
+        .collect();
+    assert!(left.is_empty(), "not free: {left:?}");
+    // It is ended with a place open, as when the kernel's process is.
     let [left] = inside.ports()[..] else {
         panic!("the run inside has one more port");
     };
     let left = at(Ipv4Addr::LOCALHOST, left);
     drop(TcpStream::connect_timeout(&left, COMES).unwrap());
-    inside.go();
-    inside.end();
+    inside.run.end().unwrap();
+    inside.run.wait().unwrap();
     drop(TcpListener::bind(left).unwrap_or_else(|why| panic!("{left} is not free: {why}")));
     drop(listeners);
     let nobody = host.accept().map(|_| ()).unwrap_err();
@@ -380,6 +381,7 @@ fn servers_inside(host_port: u16) {
     // What is made outside is not given before it listens, and is no way out once it is.
     let outside = outside().expect("this runs in a container");
     let raw = at(Ipv4Addr::LOCALHOST, ports[4]);
+    let raw_again = at(Ipv6Addr::LOCALHOST, ports[4]);
     let held = outside.hold(raw, false).unwrap();
     say(&ports);
     wait_to_go();
@@ -387,6 +389,15 @@ fn servers_inside(host_port: u16) {
     // SAFETY: the socket was just opened here, and nothing else owns it.
     let listener = unsafe { TcpListener::from_raw_socket(socket as _) };
     assert_eq!(listener.local_addr().unwrap(), raw);
+    // Once the other side has answered another request it has closed its own, so that the port is
+    // free when this one is closed.
+    outside.let_go(outside.hold(raw_again, false).unwrap());
+    let alone = handles_of(stream(false));
+    assert_eq!(
+        handles_of(socket),
+        alone,
+        "somebody else has the listener too"
+    );
     say(&[]);
     let mut came = accept(&listener);
     assert_eq!(came.read(&mut [0; 1]).unwrap(), 0, "the other side ended");
@@ -585,6 +596,31 @@ fn say(ports: &[u16]) {
 /// Waits, inside, until the test lets this go on.
 fn wait_to_go() {
     std::io::stdin().read_exact(&mut [0]).unwrap();
+}
+
+/// How many handles there are to what `socket` is one of, in every process.
+fn handles_of(socket: SOCKET) -> u32 {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryObject(
+            handle: HANDLE,
+            what: i32,
+            told: *mut u32,
+            size: u32,
+            length: *mut u32,
+        ) -> i32;
+    }
+    /// What is the same for every kind of object. The third of its numbers is this one.
+    const BASIC: i32 = 0;
+    let mut told = [0u32; 14];
+    // SAFETY: an open handle, and room of the size given.
+    let status = unsafe {
+        let size = size_of_val(&told) as u32;
+        let told = told.as_mut_ptr();
+        NtQueryObject(socket as HANDLE, BASIC, told, size, null_mut())
+    };
+    assert_eq!(status, 0, "{status:#x}");
+    told[2]
 }
 
 /// Opens, inside, the socket the test hands in next.

@@ -365,7 +365,8 @@ mod localhost {
         let (link, whose) = guest.links.accept(place, Some(socket())).unwrap();
         assert_eq!(whose, other.local_addr().unwrap());
         assert_eq!(guest.links.here(link), Some(at));
-        assert_eq!(guest.wait(link, SPACE), SPACE);
+        // The host says more of it than that, such as that it is made.
+        assert_eq!(guest.wait(link, SPACE) & SPACE, SPACE);
         guest.send(link, b"inside");
         guest.links.finish(link);
         other.set_read_timeout(Some(SOON)).unwrap();
