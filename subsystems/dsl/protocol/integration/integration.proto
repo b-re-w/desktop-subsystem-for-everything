@@ -1,0 +1,159 @@
+// The connections of DSL's integration with the host: the guest's apps for the host's start
+// menu, and the opening of them.
+//
+// Two connections speak it. One is between the guest's first program and DSL's service on the
+// host: the guest says Hello, the host answers, and from then on the guest sends each
+// distribution's apps, now and whenever they change, and the host asks it to open them. The
+// other is between an entry of the host's start menu and DSL's service, on the host: the entry
+// says Hello and sends one OpenApp, whose files are the host's own paths, and is told how it went.
+// The `dsl` command asks the service there too, with a ShareFolder.
+//
+// Envelope fields 1 to 3 and every field of Hello and HelloAnswer keep their numbers and types.
+syntax = "proto3";
+
+package dsl.integration.v1;
+
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_CURRENT = 1;
+}
+
+message Envelope {
+  oneof body {
+    Hello hello = 1;
+    HelloAnswer hello_answer = 2;
+
+    // Guest to host.
+    Apps apps = 10;
+
+    // Host to guest, and an entry of the start menu to the service.
+    OpenApp open_app = 20;
+    // How an OpenApp, a ShareFolder or a ChangeShares went, to whoever sent it.
+    Opened opened = 21;
+    // Host to guest.
+    ServeFiles serve_files = 22;
+    // The `dsl` command to the service.
+    ShareFolder share_folder = 23;
+    // Host to guest.
+    ChangeShares change_shares = 24;
+  }
+}
+
+message Hello {
+  uint32 protocol_version = 1;
+  // The hash of the definition the sender was generated from (32 bytes).
+  bytes schema_hash = 2;
+  // Free text naming the sender's build, for error reports only.
+  string build = 3;
+}
+
+message HelloAnswer {
+  // Why the sender is refused; empty when it is not.
+  string refused = 1;
+}
+
+// A text in one language. An empty language is the text for every other.
+message Localized {
+  // As the entry's key has it: `ko`, `pt_BR`, `sr@latin`.
+  string language = 1;
+  string text = 2;
+}
+
+message Icon {
+  oneof image {
+    bytes png = 1;
+    bytes svg = 2;
+  }
+}
+
+// A kind of file an app opens.
+message FileType {
+  // The MIME type.
+  string mime = 1;
+  // The extensions of its files, without a dot, as the distribution's MIME database has them.
+  repeated string extensions = 2;
+}
+
+// One more way to open an app ("New Window").
+message Action {
+  string id = 1;
+  repeated Localized names = 2;
+}
+
+message App {
+  // The desktop file id: `org.gnome.TextEditor.desktop`.
+  string id = 1;
+  repeated Localized names = 2;
+  repeated Localized comments = 3;
+  // Its images, the best first; none when the theme has none. An app has a drawing, or up to
+  // one picture for each of the sizes a host's icon holds.
+  repeated Icon icons = 4;
+  repeated FileType file_types = 5;
+  // `mailto`, from `x-scheme-handler/mailto`.
+  repeated string url_schemes = 6;
+  // It runs in a terminal.
+  bool terminal = 7;
+  repeated Action actions = 8;
+  // The registered categories, for a host whose menu has them.
+  repeated string categories = 9;
+}
+
+// The apps of one distribution: all of them first, then what a package changed.
+message Apps {
+  // The id the distribution is installed under.
+  string distribution = 1;
+  // The apps that are new or not as they were.
+  repeated App apps = 2;
+  // App.id of each app that is gone.
+  repeated string removed = 3;
+  // The apps that came before this message count no more: this begins the whole list.
+  bool whole = 4;
+  // The change goes on in the next message; the host acts once the last came.
+  bool more = 5;
+}
+
+message OpenApp {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // App.id
+  string app = 3;
+  // Action.id, or empty.
+  string action = 4;
+  // Paths and URLs to open. Towards the service a path is the host's; towards the guest it is
+  // `<name the kernel mounts the folder by>:<path below it>`, and the guest knows where that is.
+  repeated string files = 5;
+}
+
+message Opened {
+  uint64 request = 1;
+  // Why what was asked was not done; empty when it was.
+  string error = 2;
+}
+
+// Something on the host opens a distribution's files: its file server is to connect.
+message ServeFiles {
+  string distribution = 1;
+}
+
+// The user turns something of the host's on or off for a distribution, at once and from then on.
+message ShareFolder {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // `drives`, a standard folder (`Documents`), or the whole path of a folder of the host.
+  string what = 3;
+  bool on = 4;
+}
+
+// What a distribution that runs sees of the host's is not as it was. Each text is a word as the
+// kernel's command line has it (shares.rs).
+message ChangeShares {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // These are unmounted: a file that is open in one gives an error from then on.
+  repeated string removed = 3;
+  // These are mounted, after the others are gone.
+  repeated string added = 4;
+}

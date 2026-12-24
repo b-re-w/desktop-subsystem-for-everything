@@ -3,7 +3,14 @@
 # packages are reached by path when a part needs them.
 [workspace]
 resolver = "2"
-members = ["host/core", "guest/first-files", "guest/init", "protocol/base"]
+members = [
+    "guest/first-files",
+    "guest/init",
+    "guest/integration",
+    "host/core",
+    "protocol/base",
+    "protocol/integration",
+]
 
 [workspace.package]
 edition = "2021"

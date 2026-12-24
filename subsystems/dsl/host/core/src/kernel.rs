@@ -5,10 +5,11 @@
 //! in the guest (`dsl-init`) mounts each distribution's disk and starts it in namespaces of its
 //! own, with systemd as the first process there. A distribution has two disks: its publisher's
 //! user space, which nobody writes and whose pages are the host's own cache of the file, and one
-//! of the user's, which holds all that changed. The host's drives are folders of the host, which
-//! a distribution sees under `/mnt/<letter>` without a virtual file system between.
+//! of the user's, which holds all that changed.
 
 use std::path::{Path, PathBuf};
+
+use crate::parts::Given;
 
 /// The name the guest's log and the host's lists call DSL's guest.
 pub const GUEST_NAME: &str = "DSL";
@@ -33,14 +34,8 @@ pub const DATA_DISK: &str = "-data";
 /// The word that has the guest say what runs in each distribution once it is up.
 pub const REPORT_WORD: &str = "dsl.report";
 
-/// The prefix of the name the kernel mounts a drive of the host by.
-pub const DRIVE_FOLDER: &str = "drive-";
-
 /// The kernel command line's word that names the installed distributions, in order.
 pub const DISTRIBUTIONS_WORD: &str = "dsl.distros=";
-
-/// The kernel command line's word that names the drives of the host, by letter.
-pub const DRIVES_WORD: &str = "dsl.drives=";
 
 /// A distribution on the host: its id and the folders its disks are in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +58,25 @@ pub struct Plan {
 pub enum NotStarted {
     /// No distribution is installed: there is nothing for the kernel to run.
     NoDistribution,
+    /// The distributions and what they share do not fit in the kernel's command line.
+    LineTooLong,
 }
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotStarted::NoDistribution => {
+                "no distribution is installed; `dsl install <distribution>` adds one"
+            }
+            NotStarted::LineTooLong => {
+                "more folders are shared with the distributions than the kernel can be told of"
+            }
+        })
+    }
+}
+
+/// The room of the kernel's command line, with the zero after it.
+const COMMAND_LINE: usize = 4096;
 
 /// What starts DSL's kernel process.
 #[derive(Debug, Clone)]
@@ -83,13 +96,11 @@ pub struct Start<'a> {
     pub report: bool,
     /// The installed distributions, in the order they were installed.
     pub distributions: &'a [Distribution],
-    /// The host's drives a distribution sees: the letter and the drive's root.
-    pub drives: &'a [(char, PathBuf)],
-    /// The host's folders the kernel's container is let into beside those, by name.
-    pub folders: &'a [(String, PathBuf)],
     /// The programs of the host the guest reaches, by name and pipe, from DSL's parts
     /// ([`crate::parts`]).
     pub links: &'a [(String, String)],
+    /// What the parts give it beside those.
+    pub given: &'a Given,
 }
 
 /// The kernel process's arguments.
@@ -119,25 +130,16 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
             ]);
         }
     }
-    for (letter, root) in start.drives {
-        arguments.extend([
-            "--folder".to_owned(),
-            format!(
-                "{DRIVE_FOLDER}{}={}",
-                letter.to_ascii_lowercase(),
-                root.display()
-            ),
-        ]);
+    for (name, pipe) in start.links {
+        arguments.extend(["--link".to_owned(), format!("{name}={pipe}")]);
     }
-    for (name, folder) in start.folders {
+    for (name, folder) in &start.given.folders {
         arguments.extend([
             "--folder".to_owned(),
             format!("{name}={}", folder.display()),
         ]);
     }
-    for (name, pipe) in start.links {
-        arguments.extend(["--link".to_owned(), format!("{name}={pipe}")]);
-    }
+    arguments.extend_from_slice(&start.given.arguments);
     // The end of the input is the power button: the kernel is asked to power off, and each
     // distribution's systemd stops its units.
     arguments.push("--power-button".to_owned());
@@ -152,16 +154,13 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
             "hosted_disk_writable={id}{DATA_DISK}={DATA_FOLDER}{id}/{DATA_FILE}"
         ));
     }
-    let letters: Vec<String> = start
-        .drives
-        .iter()
-        .map(|(letter, _)| letter.to_ascii_lowercase().to_string())
-        .collect();
-    if !letters.is_empty() {
-        line.push(format!("{DRIVES_WORD}{}", letters.join(",")));
-    }
+    line.extend_from_slice(&start.given.words);
     line.push(if start.report { REPORT_WORD } else { "quiet" }.to_owned());
-    arguments.push(line.join(" "));
+    let line = line.join(" ");
+    if line.len() >= COMMAND_LINE {
+        return Err(NotStarted::LineTooLong);
+    }
+    arguments.push(line);
     Ok(Plan {
         program: start.program.to_owned(),
         arguments,
@@ -191,6 +190,11 @@ mod tests {
     fn l_fr1_two_distributions_run_on_one_kernel_process() {
         let distributions = distributions();
         let links = [("dsl-example".to_owned(), r"\\.\pipe\dsl-example".to_owned())];
+        let given = Given {
+            folders: vec![("share-1".into(), "D:/work".into())],
+            arguments: vec!["--sound-name".into(), "DSL".into()],
+            words: vec!["dsl.share=ubuntu-26.04:share-1:work".into()],
+        };
         let start = Start {
             program: Path::new("dsx-process-kernel.exe"),
             image: Path::new("dsl-kernel"),
@@ -199,9 +203,8 @@ mod tests {
             memory_mb: 65536,
             report: false,
             distributions: &distributions,
-            drives: &[('C', "C:/".into())],
-            folders: &[("dsl-links".into(), "D:/dsl/run/links".into())],
             links: &links,
+            given: &given,
         };
         let plan = plan(&start).unwrap();
         let folders: Vec<_> = plan
@@ -217,8 +220,7 @@ mod tests {
                 "data-ubuntu-26.04=D:/dsl/ubuntu-26.04/data",
                 "system-zorin-18-core=D:/dsl/zorin-18-core/system",
                 "data-zorin-18-core=D:/dsl/zorin-18-core/data",
-                "drive-c=C:/",
-                "dsl-links=D:/dsl/run/links"
+                "share-1=D:/work"
             ]
         );
         assert!(plan
@@ -231,7 +233,7 @@ mod tests {
              hosted_disk_writable=ubuntu-26.04-data=data-ubuntu-26.04/data.img \
              hosted_disk=zorin-18-core=system-zorin-18-core/system.erofs \
              hosted_disk_writable=zorin-18-core-data=data-zorin-18-core/data.img \
-             dsl.drives=c quiet"
+             dsl.share=ubuntu-26.04:share-1:work quiet"
         );
         // The guest has all of the host's memory to use, and always runs in the container.
         assert_eq!(
@@ -250,9 +252,8 @@ mod tests {
             memory_mb: 65536,
             report: false,
             distributions: &[],
-            drives: &[],
-            folders: &[],
             links: &[],
+            given: &Given::default(),
         };
         assert_eq!(plan(&start), Err(NotStarted::NoDistribution));
     }

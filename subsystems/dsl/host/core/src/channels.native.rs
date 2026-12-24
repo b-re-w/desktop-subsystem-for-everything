@@ -21,10 +21,6 @@ pub fn link(state: &Path, name: &str) -> String {
     links(state).join(name).display().to_string()
 }
 
-pub fn links_folder(state: &Path) -> Option<PathBuf> {
-    Some(links(state))
-}
-
 pub fn make_folders(state: &Path) -> io::Result<()> {
     std::fs::create_dir_all(links(state))?;
     std::fs::set_permissions(folder(state), Permissions::from_mode(0o700))

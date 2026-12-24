@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dsl_base_protocol::{decode, encode, types, Body, SHELL_LINK};
-use dsx_process::link_listener::LinkListener;
+use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api;
 use dsx_protocol::host_api::types::{envelope, OpenShell, ShellExited};
@@ -61,7 +61,7 @@ impl Shells {
 
     /// Where the guest connects for each shell, before the guest starts.
     pub fn listen(state: &Path) -> Result<LinkListener, String> {
-        channels::bind(&Shells::link(state).1, Caller::Guest)
+        channels::bind(&Shells::link(state).1, Carries::Frames, Caller::Guest)
     }
 
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -95,6 +95,14 @@ impl Shells {
     /// The guest's first program can be asked for shells.
     pub fn guest_is_there(&self, guest: Option<Box<dyn FrameSender>>) {
         self.now().guest = guest;
+    }
+
+    /// Tells the guest's first program something else, by the same way: one message at a time.
+    pub fn tell_guest(&self, body: Body) {
+        if let Some(guest) = &mut self.now().guest {
+            // One that is gone hears nothing.
+            let _ = guest.send(&encode(body));
+        }
     }
 
     /// It cannot any more, and neither can one it was asked for come.
