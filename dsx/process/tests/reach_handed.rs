@@ -320,7 +320,9 @@ fn x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost() {
         .filter_map(|to| Some((to, TcpListener::bind(to).err()?)))
         .collect();
     assert!(left.is_empty(), "not free: {left:?}");
-    // It is ended with a place open, as when the kernel's process is.
+    // It is ended with a place open, as when the kernel's process is. The place has a port that was
+    // looked at above, so it waits for that.
+    inside.go();
     let [left] = inside.ports()[..] else {
         panic!("the run inside has one more port");
     };
@@ -338,8 +340,14 @@ fn x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost() {
     );
 }
 
-/// Has the kernel's side of servers that listen, and answers whoever comes to them.
+/// Has the kernel's side of servers that listen, and answers whoever comes to them. It starts this
+/// program once more, as the kernel's process starts a guest's: that run has no port of the host's
+/// and only waits.
 fn servers_inside(host_port: u16) {
+    if host_port == 0 {
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        return;
+    }
     const IN_USE: i32 = 98;
     let mut port = [0; 2];
     std::io::stdin().read_exact(&mut port).unwrap();
@@ -398,6 +406,20 @@ fn servers_inside(host_port: u16) {
         alone,
         "somebody else has the listener too"
     );
+    // Nor has a program that is started while it listens, which would keep the port.
+    let mut started = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", SERVERS])
+        .env(SERVERS_INSIDE, "0")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        handles_of(socket),
+        alone,
+        "a program that was started has the listener too"
+    );
+    drop(started.stdin.take());
+    assert!(started.wait().unwrap().success());
     say(&[]);
     let mut came = accept(&listener);
     assert_eq!(came.read(&mut [0; 1]).unwrap(), 0, "the other side ended");
@@ -452,6 +474,7 @@ fn servers_inside(host_port: u16) {
         links.close(place);
     }
     say(&[]);
+    wait_to_go();
     place(at(Ipv4Addr::LOCALHOST, v4_alone.0.port())).unwrap();
     say(&[v4_alone.0.port()]);
     wait_to_go();

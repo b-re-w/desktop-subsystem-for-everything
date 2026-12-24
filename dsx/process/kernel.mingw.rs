@@ -58,7 +58,10 @@ impl Guest {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let control = Arc::new(Channel::create(Channel::SPIN)?);
         let stops = Stops::create()?;
-        let mut child = Command::new(program).stdin(Stdio::piped()).spawn()?;
+        let mut child = {
+            let _none = crate::localhost::none_handed();
+            Command::new(program).stdin(Stdio::piped()).spawn()?
+        };
         let line = (&*channel, &*control, &stops);
         // The tie comes before the process is told what it is: it runs nothing of a guest
         // that it could go on with alone.

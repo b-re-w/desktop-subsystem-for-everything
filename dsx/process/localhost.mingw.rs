@@ -23,12 +23,13 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Error, Read, Result, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Networking::WinSock::{
-    bind, listen, setsockopt, WSADuplicateSocketW, WSAGetLastError, WSASocketW, AF_INET, AF_INET6,
-    FROM_PROTOCOL_INFO, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_IPV6,
-    IPV6_V6ONLY, SOCKADDR_IN, SOCKADDR_IN6, SOCKET, SOMAXCONN, WSAEACCES, WSAEADDRINUSE,
-    WSAEADDRNOTAVAIL, WSAPROTOCOL_INFOW, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
+    bind, closesocket, listen, setsockopt, WSADuplicateSocketW, WSAGetLastError, WSASocketW,
+    AF_INET, AF_INET6, FROM_PROTOCOL_INFO, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET, IN_ADDR,
+    IN_ADDR_0, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_IN, SOCKADDR_IN6, SOCKET, SOMAXCONN, WSAEACCES,
+    WSAEADDRINUSE, WSAEADDRNOTAVAIL, WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
 };
 
 /// What the pipe is called.
@@ -62,6 +63,16 @@ const OTHER: i32 = 5;
 
 /// How long the host's description of a socket for another process is.
 const DESCRIBED: usize = size_of::<WSAPROTOCOL_INFOW>();
+
+/// Held while a listener is handed to this process, and while this process starts another: Windows
+/// puts the listener here as one that any program started then inherits, and a program that has it
+/// keeps its port after the guest closed it.
+static HANDED: Mutex<()> = Mutex::new(());
+
+/// Keeps listeners from being handed to this process, until what is returned goes.
+pub(crate) fn none_handed() -> MutexGuard<'static, ()> {
+    HANDED.lock().unwrap_or_else(|held| held.into_inner())
+}
 
 /// Makes listeners for the kernel's process in a container, for as long as it is kept.
 pub struct Listeners {
@@ -302,6 +313,7 @@ impl Outside for Asks {
     }
 
     fn listen(&self, held: u32) -> std::result::Result<usize, i32> {
+        let _none_starts = none_handed();
         self.ask(LISTEN, None, held, |pipe, _| {
             let mut described = [0; DESCRIBED];
             pipe.read_exact(&mut described)?;
@@ -318,7 +330,9 @@ impl Outside for Asks {
     }
 }
 
-/// Opens the socket that was described for this process, as the caller's own.
+/// Opens the socket that was described for this process, as the caller's own, which no program that
+/// is started from here on inherits. Windows does not heed the flag for that when it is given a
+/// description, so it is said again.
 fn open(described: [u8; DESCRIBED]) -> Result<usize> {
     // The host's sockets are ready for use once this process made one.
     drop(HostSocket::new(Kind {
@@ -329,13 +343,20 @@ fn open(described: [u8; DESCRIBED]) -> Result<usize> {
     // SAFETY: numbers and characters alone, which any bytes are.
     let about: WSAPROTOCOL_INFOW = unsafe { std::mem::transmute(described) };
     let any = FROM_PROTOCOL_INFO;
-    let how = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
     // SAFETY: the description is read during the call.
-    let socket: SOCKET = unsafe { WSASocketW(any, any, any, &about, 0, how) };
+    let socket: SOCKET = unsafe { WSASocketW(any, any, any, &about, 0, WSA_FLAG_OVERLAPPED) };
     if socket == INVALID_SOCKET {
         // SAFETY: nothing was called since.
         let why = unsafe { WSAGetLastError() };
         return Err(Error::from_raw_os_error(why));
+    }
+    // SAFETY: the socket was just opened, and is closed once when it is not returned.
+    unsafe {
+        if SetHandleInformation(socket as HANDLE, HANDLE_FLAG_INHERIT, 0) == 0 {
+            let why = Error::last_os_error();
+            closesocket(socket);
+            return Err(why);
+        }
     }
     Ok(socket)
 }
