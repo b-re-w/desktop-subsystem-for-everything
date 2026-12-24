@@ -45,11 +45,31 @@ impl Socket {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
         sockets::have(socket, at)?;
-        let here = sockets::here(socket).ok_or_else(last)?;
+        Self::here(busy, socket, ipv6_alone)
+    }
+
+    /// One at `at`, of localhost, and at no other address.
+    pub(super) fn alone(socket: usize, at: SocketAddr) -> Result<(Self, SocketAddr), i32> {
+        Self::new(socket, at, true)
+    }
+
+    /// One that has its address and listens already.
+    pub(super) fn listening(socket: usize) -> Result<(Self, SocketAddr), i32> {
+        sockets::ready();
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
+        let (mut this, here) = Self::here(busy.map_err(number_of)?, socket, true)?;
+        // One for IPv6 at an address of IPv4 has the sockets of those who come be for both.
+        this.ipv6_alone = here.ip().to_canonical().is_ipv6();
+        Ok((this, here))
+    }
+
+    fn here(busy: Busy, number: SOCKET, ipv6_alone: bool) -> Result<(Self, SocketAddr), i32> {
+        let here = sockets::here(number).ok_or_else(last)?;
         let this = Self {
             busy,
-            number: socket,
-            ipv6: at.is_ipv6(),
+            number,
+            ipv6: here.is_ipv6(),
             ipv6_alone,
             told: Told(UnsafeCell::new([0; 2 * ADDRESS])),
         };

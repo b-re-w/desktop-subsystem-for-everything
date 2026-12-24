@@ -419,6 +419,45 @@ fn fr49_others_connect_to_a_place_where_the_guest_listens() {
 }
 
 #[test]
+fn x_fr7_a_place_at_localhost_alone_is_there_unless_the_host_has_the_port() {
+    const IN_USE: i32 = 98;
+    let localhost = dsx_kernel::localhost::Localhost::with_own();
+    let Guest { links, raised } = Guest::new(&[]);
+    let links = links.with_localhost(Some(localhost));
+    let guest = Guest { links, raised };
+    let at = {
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        free.local_addr().unwrap()
+    };
+    // The guest process makes the socket here.
+    assert!(guest.links.bind_outside(at).is_none());
+    // Twice, as when a server starts again: its last connection still ends.
+    for _ in 0..2 {
+        let place = guest.links.bind(socket(false), at, false).unwrap();
+        guest.links.listen(place, None, 8).unwrap();
+        assert!(!guest.links.wants(place));
+        let mut other = TcpStream::connect(at).unwrap();
+        guest.wait(place, BYTES);
+        let (link, whose) = guest.links.accept(place, None).unwrap();
+        assert_eq!(whose, other.local_addr().unwrap());
+        guest.links.close(link);
+        assert!(!matches!(other.read(&mut [0; 1]), Ok(1)));
+        guest.links.close(place);
+        assert!(TcpStream::connect(at).is_err(), "the guest gave it up");
+    }
+    // Neither at that address nor at every one: who connects there reaches the host's program.
+    for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+        let host = TcpListener::bind((ip, 0)).unwrap();
+        let taken = (Ipv4Addr::LOCALHOST, host.local_addr().unwrap().port()).into();
+        assert_eq!(
+            guest.links.bind(socket(false), taken, false),
+            Err(IN_USE),
+            "{ip}"
+        );
+    }
+}
+
+#[test]
 fn fr49_datagrams_go_and_come_through_a_socket_of_the_guest_process() {
     let guest = Guest::new(&[]);
     let link = guest

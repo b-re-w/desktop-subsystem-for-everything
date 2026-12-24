@@ -45,6 +45,7 @@ fn main() -> ExitCode {
         first_files: Vec::new(),
         links: Vec::new(),
         served: Vec::new(),
+        localhost: None,
         own_addresses: None,
         on_fault: Some(|fault| {
             eprintln!("{fault}");

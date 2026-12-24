@@ -86,6 +86,7 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 /// Runs `run`: nothing outside the container answers for it.
 pub fn while_inside(
     _container: &Container,
+    _localhost: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
@@ -100,6 +101,11 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
 /// while it runs in a container: the host's sandbox cannot name them.
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     dsx_process::contain::contained().then_some(dsx_kernel::networks::own_addresses)
+}
+
+/// The host has its programs reach the container's sockets at localhost.
+pub fn localhost() -> dsx_kernel::localhost::Localhost {
+    dsx_kernel::localhost::Localhost::with_own()
 }
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is heard on a queue of its

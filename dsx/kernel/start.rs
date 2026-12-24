@@ -25,6 +25,7 @@ use crate::gpu::Gpu;
 use crate::image::{Image, ImageError};
 use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
+use crate::localhost::Localhost;
 use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
@@ -92,6 +93,9 @@ pub struct Options {
     /// The host's programs in this process that the guest can connect to, after `links`: its
     /// devices, which this process uses itself.
     pub served: Vec<Served>,
+    /// Has the host's programs reach the guest's servers at localhost, also those that listen for
+    /// the guest alone. `None` when they are the guest's alone.
+    pub localhost: Option<Localhost>,
     /// How the host is asked for its own addresses, where this process is what keeps the guest
     /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
     /// nothing is to.
@@ -1289,10 +1293,14 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
     else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), false) else {
-        return NO_SOCKET;
+    let bound = match links.bind_outside(at) {
+        Some(bound) => bound,
+        None => match spaces.socket(thread, at.is_ipv6(), false) {
+            Ok(socket) => links.bind(socket, at, ipv6_alone != 0),
+            Err(_) => return NO_SOCKET,
+        },
     };
-    match links.bind(socket, at, ipv6_alone != 0) {
+    match bound {
         Ok(place) => place as i64,
         Err(error) => -i64::from(error),
     }
@@ -1318,9 +1326,14 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
     let Some(socket) = socket_for(links, thread, place) else {
         return NO_SOCKET;
     };
-    links
-        .listen(place, socket, backlog.try_into().unwrap_or(i32::MAX))
-        .map_or_else(|error| -i64::from(error), |()| 0)
+    let mut listens = links.listen(place, socket, backlog.try_into().unwrap_or(i32::MAX));
+    while listens.is_ok() && links.wants(place) {
+        let Some(socket) = socket_for(links, thread, place) else {
+            return NO_SOCKET;
+        };
+        listens = links.provide(place, socket);
+    }
+    listens.map_or_else(|error| -i64::from(error), |()| 0)
 }
 }
 
@@ -3231,7 +3244,9 @@ fn run_from(
         }),
         Ordering::Release,
     );
+    let localhost = options.localhost.is_some();
     let table = host_table! {
+        localhost: u64::from(localhost),
         memory_base: address,
         memory_size: memory.len(),
         vmalloc_start: mapped.window.address() as u64,
@@ -3265,7 +3280,8 @@ fn run_from(
         move || time.raise(0, IRQ_LINK)
     })
     .with_served(&options.served, gather(&memory))
-    .with_loans(locate(&memory));
+    .with_loans(locate(&memory))
+    .with_localhost(options.localhost);
     let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
     let links = match &own {
         Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),

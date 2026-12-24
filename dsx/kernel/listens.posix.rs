@@ -9,6 +9,10 @@ use crate::links::host::{checked, Busy};
 use crate::links::sockets::{self, last, number_of};
 use crate::poll::{self, errno};
 use std::net::SocketAddr;
+#[cfg(target_os = "macos")]
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
@@ -37,6 +41,45 @@ impl Socket {
                 sockets::here(socket).ok_or_else(last)
             })
             .ok_or(super::GONE)??;
+        Ok((Self { busy }, here))
+    }
+
+    /// One at `at`, of localhost, and at no other address. It has the port again while the last
+    /// connections of who had it before still end, as every server of a developer's has it.
+    pub(super) fn alone(socket: usize, at: SocketAddr) -> Result<(Self, SocketAddr), i32> {
+        let reuse = |socket: RawFd| {
+            let on: libc::c_int = 1;
+            sockets::set(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, &on);
+        };
+        reuse(socket as RawFd);
+        let made = Self::new(socket, at, true)?;
+        // macOS then gives an address of a port that another program has at every address, and
+        // Linux does not. Nobody else has it at every address when this can.
+        #[cfg(target_os = "macos")]
+        {
+            let (family, every) = match at {
+                SocketAddr::V4(_) => (libc::AF_INET, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                SocketAddr::V6(_) => (libc::AF_INET6, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            };
+            // SAFETY: plain call.
+            let tries = unsafe { libc::socket(family, libc::SOCK_STREAM, 0) };
+            if tries < 0 {
+                return Err(last());
+            }
+            // SAFETY: made just now, and this function's own.
+            let tries = unsafe { OwnedFd::from_raw_fd(tries) };
+            reuse(tries.as_raw_fd());
+            sockets::have(tries.as_raw_fd(), SocketAddr::new(every, at.port()))?;
+        }
+        Ok(made)
+    }
+
+    /// One that has its address and listens already.
+    pub(super) fn listening(socket: usize) -> Result<(Self, SocketAddr), i32> {
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
+        let here = busy.with(|socket| sockets::here(socket).ok_or_else(last));
+        let here = here.ok_or(super::GONE)??;
         Ok((Self { busy }, here))
     }
 

@@ -18,6 +18,7 @@ use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
+use crate::localhost::Localhost;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -1091,6 +1092,13 @@ impl Links {
         self
     }
 
+    /// With the host's programs reaching, at localhost, what the guest has listen there
+    /// ([`Localhost`]).
+    pub fn with_localhost(mut self, localhost: Option<Localhost>) -> Self {
+        self.listens.at_localhost(localhost);
+        self
+    }
+
     /// With `guard` asked before each connection and each datagram: what is to go to the host's
     /// own services is refused, and nothing of it reaches the host.
     pub fn with_guard(mut self, guard: Guard) -> Self {
@@ -1227,6 +1235,12 @@ impl Links {
         self.listens.bind(&self.shared, socket, at, ipv6_alone)
     }
 
+    /// As [`Links::bind`] for `at`, an address of localhost, where a program outside the guest's
+    /// container makes the socket. `None` where [`Links::bind`] is to be asked, with one.
+    pub fn bind_outside(&self, at: SocketAddr) -> Option<Result<u64, i32>> {
+        self.listens.alone(&self.shared, at)
+    }
+
     /// Whether the sockets given to [`Links::listen`] and [`Links::accept`] for `place` are to be
     /// for IPv6. `None` when there is no such place.
     pub fn ipv6(&self, place: u64) -> Option<bool> {
@@ -1247,6 +1261,17 @@ impl Links {
         let listens = self.listens.listen(place, backlog);
         // Without a socket given, it is closed.
         self.listens.provide(place, socket).and(listens)
+    }
+
+    /// Whether `place` takes one more socket for who comes next, beside the one of
+    /// [`Links::listen`]: it may be at localhost by itself too ([`Links::with_localhost`]).
+    pub fn wants(&self, place: u64) -> bool {
+        self.listens.wants(place)
+    }
+
+    /// Gives it that socket, which is this function's to close, as for [`Links::listen`].
+    pub fn provide(&self, place: u64, socket: Option<usize>) -> Result<(), i32> {
+        self.listens.provide(place, socket)
     }
 
     /// The connection of who came to `place`, and whose it is. The next one gets the host's

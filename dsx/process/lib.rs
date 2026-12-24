@@ -92,6 +92,9 @@ pub mod layout;
     target_os = "macos"
 ))]
 pub mod link_listener;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "localhost.mingw.rs"]
+pub mod localhost;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(

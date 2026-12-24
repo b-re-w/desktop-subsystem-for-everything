@@ -4,7 +4,8 @@
 //!
 //! Windows drops what comes over 127.0.0.1 and ::1 from a program outside a container to a socket
 //! of one inside, and knows whose a socket is by the program that made it. That is known from
-//! research, and no document of Windows' promises it, so these tests are what shows it. They also
+//! research, and no document of Windows' promises it, so these tests are what shows it, for the
+//! socket and for all of the way that a guest's server has ([`dsx_process::localhost`]). They also
 //! look at what the program inside gains by such a listener, which must be nothing: it still reaches
 //! no program of the host.
 //!
@@ -17,7 +18,9 @@
 //! listens on the host's own addresses alone.
 #![cfg(windows)]
 
+use dsx_kernel::links::{Links, BYTES, SPACE};
 use dsx_process::contain::{Contained, Container};
+use dsx_process::localhost::{localhost, outside, Listeners};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -28,20 +31,22 @@ use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
     bind, connect, listen, sendto, setsockopt, shutdown, AcceptEx, WSADuplicateSocketW, WSAIoctl,
     WSASocketW, AF_INET, AF_INET6, FROM_PROTOCOL_INFO, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
-    IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, LPFN_DISCONNECTEX, SD_SEND,
-    SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE,
-    SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, TF_REUSE_SOCKET, WSAID_DISCONNECTEX,
-    WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
+    IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, LPFN_DISCONNECTEX, SD_BOTH,
+    SD_SEND, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+    SOCKADDR_STORAGE, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, TF_REUSE_SOCKET,
+    WSAID_DISCONNECTEX, WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
 const STREAMS: &str = "x_fr7_a_listener_handed_into_the_container_is_reached_over_loopback";
 const DATAGRAMS: &str = "x_fr7_a_datagram_socket_handed_into_the_container_reaches_the_host";
+const SERVERS: &str = "x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost";
 /// Set for the runs inside the container, to the port of a program of the host's. Each test has
 /// its own, as both may run at once.
 const STREAMS_INSIDE: &str = "DSX_TEST_HANDED_STREAMS";
 const DATAGRAMS_INSIDE: &str = "DSX_TEST_HANDED_DATAGRAMS";
+const SERVERS_INSIDE: &str = "DSX_TEST_HANDED_SERVERS";
 /// What the run inside writes before the ports it has.
 const PORTS: &str = "dsx-test-ports";
 /// What goes each way.
@@ -248,6 +253,196 @@ fn streams_inside(host_port: u16) {
         drop((came, listener, own));
         say(&[]);
     }
+    wait_to_go();
+}
+
+/// The way of the product: the process that started the container makes the listeners, and the
+/// kernel's side inside has them beside the guest's own.
+#[test]
+fn x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost() {
+    if let Ok(port) = std::env::var(SERVERS_INSIDE) {
+        return servers_inside(port.parse().unwrap());
+    }
+    let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    host.set_nonblocking(true).unwrap();
+    let host_port = host.local_addr().unwrap().port();
+    let mut inside = Inside::start("servers", SERVERS, SERVERS_INSIDE, host_port);
+    let listeners = Listeners::start(&inside.container).unwrap();
+    // A program of the host that has a port at every address. It does not listen, or the host's
+    // firewall would ask the user about this one.
+    let everywhere = stream(false);
+    // SAFETY: just made, and owned by what is made of it.
+    let everywhere = unsafe { TcpListener::from_raw_socket(everywhere as _) };
+    let (place, length) = address(at(Ipv4Addr::UNSPECIFIED, 0));
+    // SAFETY: an open socket, and an address as long as is said.
+    let bound = unsafe {
+        let socket = everywhere.as_raw_socket() as SOCKET;
+        bind(socket, (&raw const place).cast(), length)
+    };
+    assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
+    let port = everywhere.local_addr().unwrap().port();
+    inside.to.write_all(&port.to_le_bytes()).unwrap();
+
+    // Every address of IPv4, every one of both kinds, and localhost alone of each kind.
+    let [v4, both, v4_alone, v6_alone, raw] = inside.ports()[..] else {
+        panic!("the run inside has five ports");
+    };
+    let raw = at(Ipv4Addr::LOCALHOST, raw);
+    let refused = TcpStream::connect_timeout(&raw, COMES);
+    assert!(refused.is_err(), "{raw} was reached before it listens");
+    inside.go();
+    inside.next();
+    // The run inside waits for this one, to look at what it has then.
+    drop(TcpStream::connect_timeout(&raw, COMES).unwrap());
+    inside.next();
+    let places = [
+        at(Ipv4Addr::LOCALHOST, v4),
+        at(Ipv4Addr::LOCALHOST, both),
+        at(Ipv6Addr::LOCALHOST, both),
+        at(Ipv4Addr::LOCALHOST, v4_alone),
+        at(Ipv6Addr::LOCALHOST, v6_alone),
+    ];
+    // Twice each: whoever comes next has a listener too.
+    for to in places.into_iter().chain(places) {
+        let mut reached = TcpStream::connect_timeout(&to, COMES)
+            .unwrap_or_else(|why| panic!("{to} in the container was not reached: {why}"));
+        reached.set_read_timeout(Some(COMES)).unwrap();
+        let mut answer = [0; ANSWERED.len()];
+        reached.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, ANSWERED, "what {to} answered");
+        drop(reached);
+        inside.next();
+    }
+    // The run inside closed its places: nobody listens there, and the ports are free.
+    inside.go();
+    inside.next();
+    for to in places {
+        drop(TcpListener::bind(to).unwrap_or_else(|why| panic!("{to} is not free: {why}")));
+    }
+    // It ends with a place open, as when the kernel's process ends by a fault.
+    let [left] = inside.ports()[..] else {
+        panic!("the run inside has one more port");
+    };
+    let left = at(Ipv4Addr::LOCALHOST, left);
+    drop(TcpStream::connect_timeout(&left, COMES).unwrap());
+    inside.go();
+    inside.end();
+    drop(TcpListener::bind(left).unwrap_or_else(|why| panic!("{left} is not free: {why}")));
+    drop(listeners);
+    let nobody = host.accept().map(|_| ()).unwrap_err();
+    assert_eq!(
+        nobody.kind(),
+        ErrorKind::WouldBlock,
+        "the host's program was reached from inside"
+    );
+}
+
+/// Has the kernel's side of servers that listen, and answers whoever comes to them.
+fn servers_inside(host_port: u16) {
+    const IN_USE: i32 = 98;
+    let mut port = [0; 2];
+    std::io::stdin().read_exact(&mut port).unwrap();
+    let everywhere_port = u16::from_le_bytes(port);
+    // What is left as this process ends is never closed.
+    let links = Box::leak(Box::new({
+        let (raise, raised) = std::sync::mpsc::channel();
+        let raise = std::sync::Mutex::new(raise);
+        let links = Links::new(&[], move || {
+            let _ = raise.lock().unwrap().send(());
+        });
+        (links.with_localhost(Some(localhost())), raised)
+    }));
+    let (links, raised) = (&links.0, &links.1);
+    let until = |link: u64, states: u64| {
+        while links.state(link) & states == 0 {
+            raised.recv_timeout(COMES).expect("nobody was told");
+            while links.news(&mut [0; 8]) > 0 {}
+        }
+    };
+    // As the kernel does for a socket of the guest's that listens.
+    let place = |to: SocketAddr| {
+        let place = match links.bind_outside(to) {
+            Some(place) => place?,
+            None => links.bind(stream(to.is_ipv6()), to, false)?,
+        };
+        links.listen(place, Some(stream(to.is_ipv6())), 8)?;
+        while links.wants(place) {
+            links.provide(place, Some(stream(to.is_ipv6())))?;
+        }
+        Ok::<_, i32>(place)
+    };
+    // Ports that nobody has: the guest's kernel chooses them before the host hears of them.
+    let ports = [(); 5].map(|()| {
+        let free = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        free.local_addr().unwrap().port()
+    });
+
+    // What is made outside is not given before it listens, and is no way out once it is.
+    let outside = outside().expect("this runs in a container");
+    let raw = at(Ipv4Addr::LOCALHOST, ports[4]);
+    let held = outside.hold(raw, false).unwrap();
+    say(&ports);
+    wait_to_go();
+    let socket = outside.listen(held).unwrap();
+    // SAFETY: the socket was just opened here, and nothing else owns it.
+    let listener = unsafe { TcpListener::from_raw_socket(socket as _) };
+    assert_eq!(listener.local_addr().unwrap(), raw);
+    say(&[]);
+    let mut came = accept(&listener);
+    assert_eq!(came.read(&mut [0; 1]).unwrap(), 0, "the other side ended");
+    let host = at(Ipv4Addr::LOCALHOST, host_port);
+    assert!(!connects(socket, host));
+    // SAFETY: an open socket.
+    unsafe { shutdown(socket, SD_BOTH) };
+    assert!(!connects(socket, host));
+    if let Some(again) = disconnected(&came) {
+        assert!(!connects(again, host));
+    }
+    drop((came, listener));
+    say(&[]);
+
+    // A port that a program of the host has, at localhost or at every address, is that program's.
+    for port in [host_port, everywhere_port] {
+        let taken = place(at(Ipv4Addr::LOCALHOST, port));
+        assert_eq!(taken, Err(IN_USE), "{port}");
+    }
+    let [v4, both, v4_alone, v6_alone, _] = ports;
+    let places = [
+        at(Ipv4Addr::UNSPECIFIED, v4),
+        at(Ipv6Addr::UNSPECIFIED, both),
+        at(Ipv4Addr::LOCALHOST, v4_alone),
+        at(Ipv6Addr::LOCALHOST, v6_alone),
+    ]
+    .map(|to| {
+        (
+            to,
+            place(to).unwrap_or_else(|error| panic!("{to}: {error}")),
+        )
+    });
+    let [v4, both, v4_alone, v6_alone] = places;
+    let answered = [v4, both, both, v4_alone, v6_alone];
+    for (to, place) in answered.into_iter().chain(answered) {
+        until(place, BYTES);
+        let next = Some(stream(to.is_ipv6()));
+        let (link, whose) = links.accept(place, next).unwrap();
+        assert!(whose.ip().to_canonical().is_loopback(), "{whose}");
+        until(link, SPACE);
+        let (room, length) = links.space(link);
+        assert!(length >= ANSWERED.len());
+        // SAFETY: the room is this side's until it says `sent`.
+        unsafe { std::ptr::copy_nonoverlapping(ANSWERED.as_ptr(), room, ANSWERED.len()) };
+        links.sent(link, ANSWERED.len());
+        links.finish(link);
+        say(&[]);
+        links.close(link);
+    }
+    wait_to_go();
+    for (_, place) in places {
+        links.close(place);
+    }
+    say(&[]);
+    place(at(Ipv4Addr::LOCALHOST, v4_alone.0.port())).unwrap();
+    say(&[v4_alone.0.port()]);
     wait_to_go();
 }
 

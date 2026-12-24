@@ -15,6 +15,10 @@
  * the host has the port. It is told of both who connects from within the guest, as the kernel's
  * own TCP has it, and of who connects to the host.
  *
+ * Where the host's programs are to reach the guest's servers at localhost (hosted_host->localhost),
+ * one that listens at 127.0.0.1 or ::1 is there on the host as well, unless a program of the host
+ * is: the program has what it asked for either way.
+ *
  * Connections within the guest stay this kernel's own, so a socket is the kernel's until it is
  * connected to somewhere else, and again after it is disconnected. The kernel's TCP takes a
  * socket of the host's for one that is closed (sk_state stays TCP_CLOSE), and so has no timer
@@ -253,7 +257,11 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	       no_way_here(sk, to);
 }
 
-bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
+/*
+ * The address the socket is bound to, as the host is to have it. False when it has none that could
+ * be the host's too.
+ */
+static bool address_of(struct sock *sk, struct hosted_address *at)
 {
 	struct inet_sock *inet = inet_sk(sk);
 
@@ -267,22 +275,38 @@ bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
 		memcpy(at->bytes, &sk->sk_v6_rcv_saddr, sizeof(at->bytes));
 		if (ipv6_addr_type(&sk->sk_v6_rcv_saddr) & IPV6_ADDR_LINKLOCAL)
 			at->scope = hosted_network_index(sk->sk_bound_dev_if);
-		return !ipv6_addr_loopback(&sk->sk_v6_rcv_saddr);
+		return true;
 	}
 	memcpy(at->bytes, &inet->inet_rcv_saddr, sizeof(inet->inet_rcv_saddr));
-	return !ipv4_is_loopback(inet->inet_rcv_saddr);
+	return true;
 }
 
-/* Takes the port the socket has here of the host too, when others are to use it. Locked. */
-static int take_place(struct sock *sk)
+bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
 {
-	struct hosted_address at;
+	return address_of(sk, at) && !hosted_is_loopback(at);
+}
+
+/*
+ * Whether the socket is for the guest alone at an address where the host's programs are to reach it
+ * too. The others of 127.0.0.0/8 stay the guest's: systemd-resolved listens at some of them.
+ */
+static bool is_at_localhost(struct sock *sk, struct hosted_address *at)
+{
+	__be32 address;
+
+	if (!hosted_host->localhost || !address_of(sk, at) || !hosted_is_loopback(at))
+		return false;
+	memcpy(&address, at->bytes, sizeof(address));
+	return at->ipv6 || address == htonl(INADDR_LOOPBACK);
+}
+
+/* Has the socket be at `at` on the host too. Locked. */
+static int take_address(struct sock *sk, const struct hosted_address *at)
+{
 	long place;
 	int error;
 
-	if (place_of(sk) || link_of(sk) || !hosted_is_for_others(sk, &at))
-		return 0;
-	place = hosted_host->socket_bind(current->thread.guest, &at, ipv6_only_sock(sk));
+	place = hosted_host->socket_bind(current->thread.guest, at, ipv6_only_sock(sk));
 	if (place < 0)
 		return place;
 	error = hosted_link_join(sk, place);
@@ -292,6 +316,16 @@ static int take_place(struct sock *sk)
 	}
 	WRITE_ONCE(outside(sk)->place, place);
 	return 0;
+}
+
+/* Takes the port the socket has here of the host too, when others are to use it. Locked. */
+static int take_place(struct sock *sk)
+{
+	struct hosted_address at;
+
+	if (place_of(sk) || link_of(sk) || !hosted_is_for_others(sk, &at))
+		return 0;
+	return take_address(sk, &at);
 }
 
 static void leave_place(struct sock *sk)
@@ -593,6 +627,7 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 /* The kernel chooses the port when the program has not. Locked. */
 static int place_to_listen(struct sock *sk, int backlog)
 {
+	struct hosted_address at;
 	int error, tries = HOSTED_PORTS_TRIED;
 	bool chosen;
 
@@ -604,13 +639,23 @@ static int place_to_listen(struct sock *sk, int backlog)
 		if (error && chosen)
 			unbind(sk);
 	} while (error == -EADDRINUSE && chosen && --tries);
-	if (error || !place_of(sk))
+	if (error)
 		return error;
+	/* That a program of the host has the port there is no news to this one: the host says so. */
+	if (is_at_localhost(sk, &at)) {
+		if ((place_of(sk) || !take_address(sk, &at)) &&
+		    hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog))
+			leave_place(sk);
+		return 0;
+	}
+	if (!place_of(sk))
+		return 0;
 	return hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);
 }
 
 static int outside_listen(struct socket *sock, int backlog)
 {
+	struct hosted_address at;
 	struct sock *sk = sock->sk;
 	int error = 0;
 
@@ -620,7 +665,17 @@ static int outside_listen(struct socket *sock, int backlog)
 	if (sock->state == SS_UNCONNECTED && (sk->sk_state == TCP_CLOSE || place_of(sk)))
 		error = place_to_listen(sk, backlog);
 	release_sock(sk);
-	return error ?: own(sock)->listen(sock, backlog);
+	if (error)
+		return error;
+	error = own(sock)->listen(sock, backlog);
+	if (error) {
+		lock_sock(sk);
+		/* Nobody of the host is to come to one that nobody of the guest comes to. */
+		if (sk->sk_state == TCP_CLOSE && is_at_localhost(sk, &at))
+			leave_place(sk);
+		release_sock(sk);
+	}
+	return error;
 }
 
 /* What a connection has of the socket it came to, as the kernel's own TCP gives it. */

@@ -2,7 +2,7 @@
 //!
 //! `dsx-process-kernel [--inside <container> [--as <user>]] [--folder <name>=<path>]...
 //! [--offered <place>] [--link <name>=<place>]... [--service-link <name>=<place>]...
-//! [--memory <MiB>] [--power-button] [--first-files <archive>] [<the devices' names>]...
+//! [--memory <MiB>] [--power-button] [--localhost] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel halted with, or
 //! with 3 when its code faulted, after saying where.
 //!
@@ -40,6 +40,11 @@
 //! With `--power-button` the end of this program's input is the machine's power button: the
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
 //! disks yet.
+//!
+//! With `--localhost` the host's programs reach the guest's servers at the host's localhost, also
+//! those that listen at 127.0.0.1 or ::1 alone (`dsx_kernel::localhost`). Nothing more is open to
+//! the network by it. Without it such a server is the guest's alone, and on Windows no server of
+//! the guest is reached there.
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
@@ -109,6 +114,8 @@ struct Reaches<'a> {
     app_audio: Option<&'a str>,
     /// Where the host's program that offers folders answers.
     offered: Option<&'a str>,
+    /// Whether the host's programs reach the guest's servers at localhost.
+    localhost: bool,
 }
 
 #[cfg(any(
@@ -135,6 +142,7 @@ fn inside(
         nodes,
         app_audio,
         offered,
+        localhost,
     } = reaches;
     use dsx_kernel::links::Keeper;
     use dsx_kernel::start::EVERY_DRIVE;
@@ -209,6 +217,9 @@ fn inside(
     if let Some(place) = offered {
         arguments.extend(["--offered".to_owned(), place.to_owned()]);
     }
+    if localhost {
+        arguments.push("--localhost".to_owned());
+    }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
@@ -231,7 +242,9 @@ fn inside(
         })
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| {
-            host::while_inside(&container, || container.start(&own, &arguments)?.wait())
+            host::while_inside(&container, localhost, || {
+                container.start(&own, &arguments)?.wait()
+            })
         });
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
@@ -290,7 +303,7 @@ fn ended() -> u32 {
         "usage: dsx-process-kernel [--inside <container> [--as <user>]] [--folder <name>=<path>]... \
          [--system-folder <name>=<path>]... [--device <path>]... [--offered <place>] \
          [--link <name>=<place>]... [--service-link <name>=<place>]... \
-         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--first-files <archive>] {} \
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--localhost] [--first-files <archive>] {} \
          [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     );
@@ -304,6 +317,7 @@ fn ended() -> u32 {
     let mut memory: usize = 64;
     let mut memory_in: Option<std::path::PathBuf> = None;
     let mut power_button = false;
+    let mut localhost = false;
     let mut first_files = None;
     let mut disk_keys: Vec<String> = Vec::new();
     let mut names = host::names();
@@ -325,6 +339,10 @@ fn ended() -> u32 {
                 .map(|folder| memory_in = Some(folder.into())),
             Some("--power-button") => {
                 power_button = true;
+                Some(())
+            }
+            Some("--localhost") => {
+                localhost = true;
                 Some(())
             }
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
@@ -417,6 +435,7 @@ fn ended() -> u32 {
                 nodes: &nodes,
                 app_audio: names.app_audio.as_deref(),
                 offered: offered.as_deref(),
+                localhost,
             },
             image.as_ref(),
             &rest,
@@ -478,6 +497,7 @@ fn ended() -> u32 {
         links,
         served: devices.served(),
         own_addresses: host::own_addresses(),
+        localhost: localhost.then(host::localhost),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {

@@ -313,6 +313,117 @@ mod listens {
     }
 }
 
+/// The guest's servers at the host's localhost, by listeners that somebody else makes.
+mod localhost {
+    use super::{socket, Guest, SOON};
+    use dsx_kernel::links::{BYTES, SPACE};
+    use dsx_kernel::localhost::{Localhost, Outside};
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::os::windows::io::IntoRawSocket;
+    use std::sync::{Arc, Mutex};
+
+    const IN_USE: i32 = 98;
+
+    /// As the program outside the container, in this process.
+    #[derive(Default)]
+    struct Made(Mutex<BTreeMap<u32, SocketAddr>>);
+
+    impl Outside for Made {
+        fn hold(&self, at: SocketAddr, _: bool) -> Result<u32, i32> {
+            drop(TcpListener::bind(at).map_err(|_| IN_USE)?);
+            self.0.lock().unwrap().insert(at.port().into(), at);
+            Ok(at.port().into())
+        }
+        fn listen(&self, held: u32) -> Result<usize, i32> {
+            let at = self.0.lock().unwrap().remove(&held).unwrap();
+            let listener = TcpListener::bind(at).map_err(|_| IN_USE)?;
+            Ok(listener.into_raw_socket() as usize)
+        }
+        fn let_go(&self, held: u32) {
+            self.0.lock().unwrap().remove(&held).unwrap();
+        }
+    }
+
+    fn guest() -> (Guest, Arc<Made>) {
+        let made = Arc::new(Made::default());
+        let Guest { links, raised } = Guest::new();
+        let links = links.with_localhost(Some(Localhost::with(made.clone())));
+        (Guest { links, raised }, made)
+    }
+
+    /// A port that nobody has.
+    fn free() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn answers(guest: &Guest, place: u64, at: SocketAddr) {
+        let mut other = TcpStream::connect(at).unwrap();
+        guest.wait(place, BYTES);
+        let (link, whose) = guest.links.accept(place, Some(socket())).unwrap();
+        assert_eq!(whose, other.local_addr().unwrap());
+        assert_eq!(guest.links.here(link), Some(at));
+        assert_eq!(guest.wait(link, SPACE), SPACE);
+        guest.send(link, b"inside");
+        guest.links.finish(link);
+        other.set_read_timeout(Some(SOON)).unwrap();
+        let mut said = Vec::new();
+        other.read_to_end(&mut said).unwrap();
+        assert_eq!(said, b"inside");
+        let _ = other.write_all(b"done");
+        guest.links.close(link);
+    }
+
+    #[test]
+    fn x_fr7_a_place_at_every_address_is_at_localhost_by_a_listener_made_outside() {
+        let (guest, made) = guest();
+        let port = free();
+        let at = (Ipv4Addr::LOCALHOST, port).into();
+        let everywhere = (Ipv4Addr::UNSPECIFIED, port).into();
+        assert!(guest.links.bind_outside(everywhere).is_none());
+        let place = guest.links.bind(socket(), everywhere, false).unwrap();
+        assert_eq!(made.0.lock().unwrap().len(), 1);
+        assert!(TcpStream::connect(at).is_err(), "nobody listens yet");
+        guest.links.listen(place, Some(socket()), 8).unwrap();
+        assert!(made.0.lock().unwrap().is_empty());
+        // Whoever comes there gets a socket of the guest process's too.
+        assert!(guest.links.wants(place));
+        guest.links.provide(place, Some(socket())).unwrap();
+        assert!(!guest.links.wants(place));
+        for _ in 0..3 {
+            answers(&guest, place, at);
+        }
+        guest.links.close(place);
+        assert!(TcpStream::connect(at).is_err(), "the guest gave it up");
+    }
+
+    #[test]
+    fn x_fr7_a_port_at_localhost_is_let_go_when_the_guest_never_listens() {
+        let (guest, made) = guest();
+        let everywhere = (Ipv4Addr::UNSPECIFIED, free()).into();
+        let place = guest.links.bind(socket(), everywhere, false).unwrap();
+        assert_eq!(made.0.lock().unwrap().len(), 1);
+        guest.links.close(place);
+        assert!(made.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn x_fr7_a_place_at_localhost_alone_is_made_outside() {
+        let (guest, _) = guest();
+        let at: SocketAddr = (Ipv4Addr::LOCALHOST, free()).into();
+        let place = guest.links.bind_outside(at).unwrap().unwrap();
+        guest.links.listen(place, Some(socket()), 8).unwrap();
+        assert!(!guest.links.wants(place));
+        answers(&guest, place, at);
+        guest.links.close(place);
+        // A program of the host has it now, and the guest is told so.
+        let _host = TcpListener::bind(at).unwrap();
+        assert_eq!(guest.links.bind_outside(at), Some(Err(IN_USE)));
+    }
+}
+
 mod datagrams {
     use super::{Guest, SOON};
     use dsx_kernel::datagrams::{Wanted, AGAIN};
