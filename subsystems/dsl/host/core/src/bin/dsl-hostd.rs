@@ -7,8 +7,8 @@
 //!
 //! The host starts it with `--tell` for the program that needs DSL
 //! (`dsl_host_core::starting::ensure`). It then has no terminal: what it and the guest say goes
-//! to `dsl.log` of its state, and it runs until every distribution shut down or the user signs
-//! out. Without `--tell` the end of its input stops DSL, as the end of the test
+//! to `dsl.log` of its state, and it runs until DSL is stopped, every distribution shut down or
+//! the user signs out. Without `--tell` the end of its input stops DSL, as the end of the test
 //! that started it does.
 //!
 //! `--state` names another folder than the user's own for DSL's state, and with `--report` the
@@ -21,16 +21,16 @@ use std::process::{ChildStderr, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use dsl_host_core::channels::Caller;
+use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
-use dsl_host_core::distros::Installed;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
-use dsl_host_core::{channels, layout, log, places, running, service, session_end};
+use dsl_host_core::{install, layout, log, places, running, service, session_end};
 use dsx_memory::host_facts::HostFacts;
+use dsx_process::link_listener::Carries;
 use dsx_transport::{Closer, Listener};
 
 #[cfg(windows)]
@@ -183,8 +183,7 @@ fn run_guest(
         .physical_memory_kb()
         .ok_or("the computer does not say how much memory it has")?
         >> 10;
-    let installed =
-        Installed::parse(&std::fs::read_to_string(layout::installed(state)).unwrap_or_default());
+    let installed = install::read_installed(state);
     let distributions: Vec<Distribution> = installed
         .ids()
         .iter()
@@ -214,6 +213,7 @@ fn run_guest(
     let about = Running {
         distributions: installed.ids(),
         state,
+        stop: Arc::clone(&stop),
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
@@ -223,11 +223,7 @@ fn run_guest(
     shells
         .take(Shells::listen(state)?)
         .map_err(|why| why.to_string())?;
-    // The kernel's container is let into the folder of the places it connects to.
-    let folders: Vec<_> = channels::links_folder(state)
-        .map(|folder| (channels::LINKS_FOLDER.to_owned(), folder))
-        .into_iter()
-        .collect();
+    let given = parts::prepare(&mut parts, &about)?;
     let mut links = vec![Control::link(state), Shells::link(state)];
     links.extend(parts::links(&parts));
     let plan = kernel::plan(&Start {
@@ -238,11 +234,10 @@ fn run_guest(
         memory_mb,
         report: arguments.report,
         distributions: &distributions,
-        drives: &[],
-        folders: &folders,
         links: &links,
+        given: &given,
     })
-    .map_err(|_| "no distribution is installed; `dsl install <distribution>` adds one")?;
+    .map_err(|why| why.to_string())?;
 
     let answering = Arc::new(Answering::default());
     {
@@ -252,7 +247,7 @@ fn run_guest(
         let place = channels::place(state, channels::SERVICE);
         let started = move |how: Result<(), String>| {
             // From here on the parts, the guest and the service all take connections.
-            match how.and_then(|()| answering.start(&place, &asked, &opens)) {
+            match how.and_then(|()| answering.start(&place, &asked, &opens, &stop)) {
                 Ok(()) => waiting.tell(Ok(())),
                 Err(why) => {
                     eprintln!("dsl-hostd: {why}");
@@ -338,13 +333,15 @@ impl Answering {
         place: &str,
         session: &Arc<Session>,
         shells: &Arc<Shells>,
+        stop: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
-        let listener = channels::bind(place, Caller::User)?;
+        let listener = channels::bind(place, Carries::Frames, Caller::User)?;
         let closer = listener.closer();
         let (session, shells) = (Arc::clone(session), Arc::clone(shells));
+        let stop = Arc::clone(stop);
         let thread = std::thread::Builder::new()
             .name("dsl-service".into())
-            .spawn(move || service::serve(listener, &session, &shells))
+            .spawn(move || service::serve(listener, &session, &shells, &stop))
             .map_err(|why| why.to_string())?;
         *lock(&self.0) = Some((closer, thread));
         Ok(())

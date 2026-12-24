@@ -13,6 +13,8 @@
 #[allow(dead_code)]
 mod units;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod jobs;
 mod parts;
 
 #[cfg(target_os = "linux")]

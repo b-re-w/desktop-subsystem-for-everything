@@ -1,0 +1,638 @@
+//! Tells the host which apps each distribution has, and passes on what the host opens.
+//!
+//! The host's folders come and go by the same connection ([`crate::shares`]).
+//!
+//! It is one thread of the guest's first program. The folders and files that were looked at to
+//! find the apps are the ones that are watched, so a package that is installed, updated or
+//! removed wakes it by the files it changes, and nothing is looked at in between. The host is
+//! told only of the apps that are not as they were.
+
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::CString;
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use dsl_integration_protocol::{decode, encode, greet, App, Apps, Body, Opened, LINK};
+use dsx_transport::{host_link, FrameSender};
+use prost::Message;
+
+use crate::root::{path_of, Root};
+use crate::shares::Shares;
+use crate::tree::{Kind, Tree};
+use crate::{apps, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
+
+/// The most bytes of apps in one message, which leaves room for one app more.
+const MESSAGE: usize = 4 * 1024 * 1024;
+
+/// A distribution that runs.
+#[derive(Debug, Clone)]
+pub struct Distribution {
+    pub id: String,
+    /// Where its disk is mounted for the guest's first program.
+    pub root: PathBuf,
+    /// Its systemd, by the number the first program knows it by.
+    pub systemd: i32,
+    /// What it sees of the host's.
+    pub shares: Arc<Shares>,
+}
+
+/// Starts the thread. Called once the distributions were started: from then on the first program
+/// has more than one thread, and a child of its may use no lock that one of them may have held.
+pub fn start(distributions: Vec<Distribution>) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("integration".into())
+        .spawn(move || {
+            let distributions: Arc<[Distribution]> = distributions.into();
+            // Each time round is a connection; between two the thread sleeps until the host's
+            // program listens again.
+            while let Some(why) = connected(&distributions) {
+                eprintln!("dsl-init: the host's start menu is not told of apps: {why}");
+            }
+        })
+        .map(drop)
+}
+
+/// Serves one connection. `None` when the kernel has no such link, or it cannot be waited for.
+fn connected(distributions: &Arc<[Distribution]>) -> Option<String> {
+    let link = match host_link::wait_and_link(LINK) {
+        Ok(link) => link?,
+        Err(error) => {
+            eprintln!("dsl-init: the host's start menu cannot be reached: {error}");
+            return None;
+        }
+    };
+    let socket = link.as_raw_fd();
+    let mut connection = host_link::framed(link);
+    if let Err(why) = greet(&mut *connection, crate::BUILD) {
+        // This host's service was built from another definition: only another one can answer.
+        eprintln!("dsl-init: the host's service refuses this guest: {why}");
+        return None;
+    }
+    let Some(sender) = connection.try_clone_sender() else {
+        return Some("the connection is of one way".into());
+    };
+    let sender = Arc::new(Mutex::new(sender));
+    let asked = {
+        let (distributions, sender) = (Arc::clone(distributions), Arc::clone(&sender));
+        std::thread::Builder::new()
+            .name("opening".into())
+            .spawn(move || {
+                while let Ok(frame) = connection.recv(None) {
+                    match decode(&frame) {
+                        Ok(Some(body)) => pass_on(&distributions, body, &sender),
+                        Ok(None) => {}
+                        Err(why) => eprintln!("dsl-init: {why}"),
+                    }
+                }
+                connection
+            })
+    };
+    let asked = match asked {
+        Ok(asked) => asked,
+        Err(error) => return Some(error.to_string()),
+    };
+    let told = tell(distributions, socket, &sender);
+    // The other thread has the connection, and with it the socket that was waited on.
+    if let Ok(mut connection) = asked.join() {
+        connection.close();
+    }
+    Some(told.err().map_or("the host went away".into(), |error| {
+        format!("the files cannot be watched: {error}")
+    }))
+}
+
+fn send(sender: &Mutex<Box<dyn FrameSender>>, body: Body) -> bool {
+    let mut sender = sender.lock().unwrap_or_else(PoisonError::into_inner);
+    sender.send(&encode(body)).is_ok()
+}
+
+/// Sends the apps, then their changes, until the host goes away.
+fn tell(
+    distributions: &[Distribution],
+    socket: RawFd,
+    sender: &Mutex<Box<dyn FrameSender>>,
+) -> io::Result<()> {
+    let mut watched: Vec<(Watched, BTreeMap<String, u64>)> = Vec::new();
+    for one in distributions {
+        let mut watched_one = Watched::new(&one.root)?;
+        let found = watched_one.apps();
+        let known = found.iter().map(|(id, app)| (id.clone(), number(app)));
+        let known = known.collect();
+        for message in messages(&one.id, found.into_values().collect(), Vec::new(), true) {
+            if !send(sender, message) {
+                return Ok(());
+            }
+        }
+        watched.push((watched_one, known));
+    }
+    loop {
+        let mut waits: Vec<libc::pollfd> = watched
+            .iter()
+            .map(|(one, _)| (one.events.as_raw_fd(), libc::POLLIN))
+            .chain([(socket, libc::POLLRDHUP)])
+            .map(|(fd, events)| libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: a list of this length, which lives through the call.
+        if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if waits.pop().is_some_and(|socket| socket.revents != 0) {
+            return Ok(());
+        }
+        for (at, wait) in waits.iter().enumerate() {
+            let (one, known) = &mut watched[at];
+            if wait.revents == 0 || !one.changed()? {
+                continue;
+            }
+            let found = one.apps();
+            let (new, removed) = change(known, found);
+            if new.is_empty() && removed.is_empty() {
+                continue;
+            }
+            for message in messages(&distributions[at].id, new, removed, false) {
+                if !send(sender, message) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// What an app is, in a number: enough to see that it changed, without its pictures in memory.
+fn number(app: &App) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    app.encode_to_vec().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The apps of `found` that `known` has not or has otherwise, and those that are gone. `known`
+/// is `found` afterwards.
+fn change(
+    known: &mut BTreeMap<String, u64>,
+    found: BTreeMap<String, App>,
+) -> (Vec<App>, Vec<String>) {
+    let removed: Vec<String> = known
+        .keys()
+        .filter(|id| !found.contains_key(*id))
+        .cloned()
+        .collect();
+    known.retain(|id, _| found.contains_key(id));
+    let new = found
+        .into_values()
+        .filter(|app| {
+            let number = number(app);
+            known.insert(app.id.clone(), number) != Some(number)
+        })
+        .collect();
+    (new, removed)
+}
+
+/// The messages that say one change, each of a size a frame takes.
+fn messages(distribution: &str, apps: Vec<App>, removed: Vec<String>, whole: bool) -> Vec<Body> {
+    let message = |removed, whole| Apps {
+        distribution: distribution.to_owned(),
+        apps: Vec::new(),
+        removed,
+        whole,
+        more: false,
+    };
+    let mut all = vec![message(removed, whole)];
+    let mut size = 0;
+    for app in apps {
+        let length = app.encoded_len();
+        if size > 0 && size + length > MESSAGE {
+            all.last_mut().expect("there is one").more = true;
+            all.push(message(Vec::new(), false));
+            size = 0;
+        }
+        size += length;
+        all.last_mut().expect("there is one").apps.push(app);
+    }
+    all.into_iter().map(Body::Apps).collect()
+}
+
+/// A distribution's files, each folder of which is watched once something in it was looked at.
+struct Watched {
+    root: Root,
+    events: OwnedFd,
+    looked: RefCell<Looked>,
+}
+
+#[derive(Default)]
+struct Looked {
+    /// Folders whose names were listed.
+    listed: BTreeSet<String>,
+    /// Files that were read or looked for, there or not.
+    asked: BTreeSet<String>,
+    /// What is watched: the number the kernel gave, and the paths that folder was reached by.
+    watches: HashMap<i32, BTreeSet<String>>,
+    /// The folders that are watched already, by path.
+    folders: BTreeSet<String>,
+}
+
+fn parent(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) | None => "/",
+        Some(at) => &path[..at],
+    }
+}
+
+impl Watched {
+    fn new(folder: &Path) -> io::Result<Watched> {
+        // SAFETY: no pointers; the descriptor is this caller's alone.
+        let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if events < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Watched {
+            root: Root::open(folder)?,
+            // SAFETY: just made, and nobody else's.
+            events: unsafe { OwnedFd::from_raw_fd(events) },
+            looked: RefCell::default(),
+        })
+    }
+
+    /// Looks for the distribution's apps, and watches everything that was looked at.
+    fn apps(&mut self) -> BTreeMap<String, App> {
+        let before = std::mem::take(&mut *self.looked.borrow_mut());
+        let home = user::find(self).home;
+        let found = apps::apps(self, &home);
+        // Watches that were not asked for again are of folders nothing depends on now.
+        let looked = self.looked.borrow();
+        for old in before.watches.keys() {
+            if !looked.watches.contains_key(old) {
+                // SAFETY: a watch of this descriptor's; one that ended by itself is an error
+                // that says so.
+                unsafe { libc::inotify_rm_watch(self.events.as_raw_fd(), *old) };
+            }
+        }
+        found
+    }
+
+    /// Watches the folder at `path`, or the nearest one above it that is there. Before it is
+    /// read, so no change falls between the two.
+    fn watch(&self, path: &str) {
+        let mut at = path;
+        loop {
+            if self.looked.borrow().folders.contains(at) {
+                return;
+            }
+            let opened = self.root.at(at, libc::O_PATH | libc::O_DIRECTORY);
+            let made = opened.ok().and_then(|folder| {
+                let name = CString::new(path_of(&folder)).ok()?;
+                let mask = libc::IN_CLOSE_WRITE
+                    | libc::IN_CREATE
+                    | libc::IN_DELETE
+                    | libc::IN_MOVED_FROM
+                    | libc::IN_MOVED_TO
+                    | libc::IN_ATTRIB
+                    | libc::IN_DELETE_SELF
+                    | libc::IN_MOVE_SELF
+                    | libc::IN_ONLYDIR;
+                // SAFETY: a NUL-terminated path that outlives the call.
+                let watch = unsafe {
+                    libc::inotify_add_watch(self.events.as_raw_fd(), name.as_ptr(), mask)
+                };
+                (watch >= 0).then_some(watch)
+            });
+            if let Some(watch) = made {
+                let mut looked = self.looked.borrow_mut();
+                looked.folders.insert(at.to_owned());
+                let paths = looked.watches.entry(watch).or_default();
+                paths.insert(at.to_owned());
+                return;
+            }
+            if at == "/" {
+                return;
+            }
+            at = parent(at);
+        }
+    }
+
+    /// Reads the events there are. Whether one of them is of something the apps depend on.
+    fn changed(&self) -> io::Result<bool> {
+        let mut changed = false;
+        let mut buffer = [0u8; 16 * 1024];
+        loop {
+            // SAFETY: a buffer of this length.
+            let read = unsafe {
+                libc::read(
+                    self.events.as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            if read < 0 {
+                let error = io::Error::last_os_error();
+                return match error.kind() {
+                    io::ErrorKind::WouldBlock => Ok(changed),
+                    io::ErrorKind::Interrupted => continue,
+                    _ => Err(error),
+                };
+            }
+            let mut left = &buffer[..read as usize];
+            while let Some((event, rest)) = Event::read(left) {
+                changed |= self.looked.borrow().matters(&event);
+                left = rest;
+            }
+        }
+    }
+}
+
+/// `struct inotify_event`, and its name.
+struct Event<'a> {
+    watch: i32,
+    mask: u32,
+    name: &'a str,
+}
+
+impl Event<'_> {
+    const HEAD: usize = 16;
+
+    fn read(bytes: &[u8]) -> Option<(Event<'_>, &[u8])> {
+        let word = |at: usize| Some(bytes.get(at..at + 4)?.try_into().expect("4 bytes"));
+        let length = u32::from_ne_bytes(word(12)?) as usize;
+        let name = bytes.get(Event::HEAD..Event::HEAD + length)?;
+        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+        let event = Event {
+            watch: i32::from_ne_bytes(word(0)?),
+            mask: u32::from_ne_bytes(word(4)?),
+            name: std::str::from_utf8(name).unwrap_or_default(),
+        };
+        Some((event, &bytes[Event::HEAD + length..]))
+    }
+}
+
+impl Looked {
+    fn matters(&self, event: &Event<'_>) -> bool {
+        // Events were lost, or a folder itself went.
+        if event.mask & (libc::IN_Q_OVERFLOW | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0 {
+            return true;
+        }
+        let Some(folders) = self.watches.get(&event.watch) else {
+            return false;
+        };
+        folders.iter().any(|folder| {
+            let path = if folder == "/" {
+                format!("/{}", event.name)
+            } else {
+                format!("{folder}/{}", event.name)
+            };
+            // A file is new once it was written; the names a package manager and an editor write
+            // under first are not looked at by anybody.
+            let is_folder = event.mask & libc::IN_ISDIR != 0;
+            let begun = event.mask & libc::IN_CREATE != 0 && !is_folder;
+            let passing = [".dpkg-new", ".dpkg-tmp", ".dpkg-old", ".tmp", "~"]
+                .iter()
+                .any(|end| event.name.ends_with(end))
+                || event.name.contains(";");
+            let listed = self.listed.contains(folder) && !passing && !begun;
+            let below = format!("{path}/");
+            let leads = |paths: &BTreeSet<String>| {
+                paths
+                    .range(below.clone()..)
+                    .next()
+                    .is_some_and(|next| next.starts_with(&below))
+            };
+            listed
+                || self.asked.contains(&path)
+                || self.listed.contains(&path)
+                || leads(&self.asked)
+                || leads(&self.listed)
+        })
+    }
+}
+
+impl Tree for Watched {
+    fn read(&self, path: &str, most: usize) -> Option<Vec<u8>> {
+        self.watch(parent(path));
+        self.looked.borrow_mut().asked.insert(path.to_owned());
+        self.root.read(path, most)
+    }
+
+    fn list(&self, path: &str) -> Vec<(String, Kind)> {
+        self.watch(path);
+        self.looked.borrow_mut().listed.insert(path.to_owned());
+        self.root.list(path)
+    }
+
+    fn runs(&self, path: &str) -> bool {
+        self.watch(parent(path));
+        self.looked.borrow_mut().asked.insert(path.to_owned());
+        self.root.runs(path)
+    }
+}
+
+/// Passes a request of the host's on to the distribution it is for, on a thread of its own: an
+/// app may be asked for while its distribution still starts.
+fn pass_on(
+    distributions: &Arc<[Distribution]>,
+    body: Body,
+    sender: &Arc<Mutex<Box<dyn FrameSender>>>,
+) {
+    let (id, request) = match &body {
+        Body::OpenApp(asked) => (asked.distribution.clone(), Some(asked.request)),
+        Body::ChangeShares(asked) => (asked.distribution.clone(), Some(asked.request)),
+        Body::ServeFiles(asked) => (asked.distribution.clone(), None),
+        _ => return,
+    };
+    let (distributions, answer) = (Arc::clone(distributions), Arc::clone(sender));
+    let run = move || {
+        let error = match distributions.iter().find(|one| one.id == id) {
+            Some(one) => match body {
+                // It is the first program's to mount, for a distribution that starts too.
+                Body::ChangeShares(asked) => {
+                    (one.shares).change(one.systemd, &asked.removed, &asked.added)
+                }
+                body => ask(one, body),
+            }
+            .err()
+            .unwrap_or_default(),
+            None => format!("{id} does not run"),
+        };
+        match request {
+            Some(request) => {
+                send(&answer, Body::Opened(Opened { request, error }));
+            }
+            None if !error.is_empty() => eprintln!("dsl-init: {id}'s files: {error}"),
+            None => {}
+        }
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("request".into())
+        .spawn(run)
+    {
+        eprintln!("dsl-init: a request of the host's is lost: {error}");
+    }
+}
+
+/// Has the distribution's systemd start the program that does what `body` asks, and waits for
+/// its answer when it is an app that is opened.
+fn ask(distribution: &Distribution, body: Body) -> Result<(), String> {
+    let folder = format!("/proc/{}/root{SOCKETS}", distribution.systemd);
+    let socket = wait_for_socket(Path::new(&folder))
+        .map_err(|error| format!("{} does not start: {error}", distribution.id))?;
+    let mut connection = host_link::framed(socket);
+    let opens = matches!(body, Body::OpenApp(_));
+    connection
+        .send(&encode(body))
+        .map_err(|error| error.to_string())?;
+    if !opens {
+        return Ok(());
+    }
+    let frame = connection
+        .recv(None)
+        .map_err(|_| format!("{} did not open it; its journal says why", distribution.id))?;
+    match decode(&frame)? {
+        Some(Body::Opened(opened)) if opened.error.is_empty() => Ok(()),
+        Some(Body::Opened(opened)) => Err(opened.error),
+        _ => Err("the distribution's answer is not one".into()),
+    }
+}
+
+/// Connects to the socket in `folder` that systemd listens on. While the distribution starts it
+/// is not there: the link beside it comes when it is, and the kernel says when a name comes.
+fn wait_for_socket(folder: &Path) -> io::Result<OwnedFd> {
+    // SAFETY: no pointers; the descriptor is this caller's alone.
+    let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if events < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: just made, and nobody else's.
+    let events = unsafe { OwnedFd::from_raw_fd(events) };
+    let name = CString::new(folder.to_string_lossy().into_owned())?;
+    // Watched before the look, so the link cannot come between the two.
+    let mask = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_UNMOUNT;
+    // SAFETY: a NUL-terminated path that outlives the call.
+    if unsafe { libc::inotify_add_watch(events.as_raw_fd(), name.as_ptr(), mask) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    while std::fs::symlink_metadata(folder.join(OPEN_READY)).is_err() {
+        let mut buffer = [0u8; 4096];
+        // SAFETY: a buffer of this length.
+        let read =
+            unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        let mut left = &buffer[..read.max(0) as usize];
+        while let Some((event, rest)) = Event::read(left) {
+            if event.mask & (libc::IN_DELETE_SELF | libc::IN_UNMOUNT | libc::IN_IGNORED) != 0 {
+                return Err(io::Error::other("it stopped"));
+            }
+            left = rest;
+        }
+    }
+    let socket = std::os::unix::net::UnixStream::connect(folder.join(OPEN_SOCKET))?;
+    Ok(socket.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=One\nExec=one\n";
+
+    fn distribution(what: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("dsl-watch-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("usr/share/applications")).unwrap();
+        folder
+    }
+
+    fn ids(apps: &BTreeMap<String, App>) -> Vec<&str> {
+        apps.keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn lfr5_a_package_wakes_the_watch_by_the_files_it_changes() {
+        let folder = distribution("package");
+        let mut watched = Watched::new(&folder).unwrap();
+        assert!(watched.apps().is_empty());
+        assert!(!watched.changed().unwrap());
+
+        // As dpkg writes it: under another name first.
+        let one = folder.join("usr/share/applications/one.desktop");
+        let new = one.with_extension("desktop.dpkg-new");
+        std::fs::write(&new, ENTRY).unwrap();
+        assert!(!watched.changed().unwrap());
+        std::fs::rename(&new, &one).unwrap();
+        assert!(watched.changed().unwrap());
+        assert_eq!(ids(&watched.apps()), ["one.desktop"]);
+
+        std::fs::remove_file(&one).unwrap();
+        assert!(watched.changed().unwrap());
+        assert!(watched.apps().is_empty());
+
+        // A folder that was not there: Flatpak's, which its first app makes.
+        let export = folder.join("var/lib/flatpak/exports/share/applications");
+        std::fs::create_dir_all(&export).unwrap();
+        assert!(watched.changed().unwrap());
+        assert!(watched.apps().is_empty());
+        std::fs::write(export.join("two.desktop"), ENTRY).unwrap();
+        assert!(watched.changed().unwrap());
+        assert_eq!(ids(&watched.apps()), ["two.desktop"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn lfr5_only_what_changed_is_told() {
+        let app = |id: &str, terminal| App {
+            id: id.into(),
+            terminal,
+            ..App::default()
+        };
+        let list = |apps: &[App]| -> BTreeMap<String, App> {
+            apps.iter()
+                .map(|app| (app.id.clone(), app.clone()))
+                .collect()
+        };
+        let mut known = BTreeMap::new();
+        let first = change(&mut known, list(&[app("a", false), app("b", false)]));
+        assert_eq!((first.0.len(), first.1.len()), (2, 0));
+        let same = change(&mut known, list(&[app("a", false), app("b", false)]));
+        assert_eq!((same.0.len(), same.1.len()), (0, 0));
+        let (new, removed) = change(&mut known, list(&[app("a", true)]));
+        assert_eq!(new, [app("a", true)]);
+        assert_eq!(removed, ["b"]);
+    }
+
+    #[test]
+    fn lfr5_a_long_list_goes_in_several_messages() {
+        let app = |id: &str| App {
+            id: id.into(),
+            icons: vec![dsl_integration_protocol::Icon {
+                image: Some(dsl_integration_protocol::icon::Image::Png(vec![
+                    0;
+                    MESSAGE / 2
+                        + 1
+                ])),
+            }],
+            ..App::default()
+        };
+        let sent = messages("d", vec![app("a"), app("b")], vec!["c".into()], true);
+        let [Body::Apps(first), Body::Apps(second)] = &sent[..] else {
+            panic!("{} messages", sent.len());
+        };
+        assert!(first.whole && first.more && first.removed == ["c"]);
+        assert!(!second.whole && !second.more && second.apps[0].id == "b");
+        // Even no app at all is said: the host may still have entries of an earlier time.
+        assert_eq!(messages("d", Vec::new(), Vec::new(), true).len(), 1);
+    }
+}

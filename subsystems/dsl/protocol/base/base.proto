@@ -19,8 +19,9 @@ message Envelope {
     // The first and only message of this definition on a shell's own connection.
     ShellOpened shell_opened = 13;
 
-    // Host to guest.
+    // Host to guest, from 20 on.
     OpenShell open_shell = 20;
+    HostIdle host_idle = 21;
   }
 }
 
@@ -30,6 +31,11 @@ message Hello {
   bytes schema_hash = 1;
   // The program's build, for messages.
   string build = 2;
+}
+
+// Whether nobody uses the host now, sent when that changes.
+message HostIdle {
+  bool idle = 1;
 }
 
 // All that a distribution is told to start is up.

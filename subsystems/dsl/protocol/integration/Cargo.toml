@@ -1,0 +1,22 @@
+[package]
+name = "dsl-integration-protocol"
+version = "0.1.0"
+description = "What DSL's guest, its service on the host and the host's start menu tell each other about the guest's apps"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+dsx-base = { path = "../../../../dsx/base" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+prost = "0.14"
+
+[build-dependencies]
+dsx-protocol-schema = { path = "../../../../dsx/protocol/schema" }
+prost-build = { version = "0.14", default-features = false }
+# Reads the definition in Rust, so building needs no protoc on the computer.
+protox = "0.9"

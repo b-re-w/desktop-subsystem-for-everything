@@ -3,13 +3,28 @@
 
 use std::sync::Arc;
 
+use dsl_base_protocol::types::HostIdle;
 use dsl_base_protocol::{check, decode, Body, LINK};
-use dsx_process::link_listener::LinkListener;
+use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::Listener;
 
 use crate::channels::{self, Caller};
+use crate::idle;
 use crate::session::Session;
 use crate::shells::Shells;
+
+/// Tells the guest when nobody uses the host, and when somebody does again: the distributions'
+/// own jobs start in between.
+fn tell_idle(shells: &Arc<Shells>) {
+    let shells = Arc::clone(shells);
+    let tell = move |idle| {
+        // A guest that is gone has no jobs.
+        shells.tell_guest(Body::HostIdle(HostIdle { idle }));
+    };
+    if let Err(why) = idle::listen(tell) {
+        eprintln!("dsl-hostd: the host does not say when it is idle: {why}");
+    }
+}
 
 /// The place the first program connects to, before the guest starts.
 pub struct Control(LinkListener);
@@ -22,7 +37,7 @@ impl Control {
 
     pub fn listen(state: &std::path::Path) -> Result<Control, String> {
         let (_, place) = Control::link(state);
-        channels::bind(&place, Caller::Guest).map(Control)
+        channels::bind(&place, Carries::Frames, Caller::Guest).map(Control)
     }
 
     /// Follows the guest on a thread that sleeps until it says something. `started` is called
@@ -45,6 +60,7 @@ impl Control {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
             });
+            tell_idle(&shells);
             while let Ok(frame) = guest.recv(None) {
                 match decode(&frame) {
                     Ok(Body::DistributionUp(up)) => session.up(&up.id),
@@ -52,7 +68,12 @@ impl Control {
                     Ok(Body::ShellNotOpened(shell)) => {
                         shells.opened(shell.shell, Err(shell.failure));
                     }
-                    Ok(Body::Hello(_) | Body::ShellOpened(_) | Body::OpenShell(_)) => {}
+                    Ok(
+                        Body::Hello(_)
+                        | Body::ShellOpened(_)
+                        | Body::OpenShell(_)
+                        | Body::HostIdle(_),
+                    ) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),
                 }
             }

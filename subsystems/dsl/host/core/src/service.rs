@@ -1,5 +1,5 @@
-//! The service's answers to DSL's own programs, in the core's local API: how the guest is,
-//! every change of it, and a shell in it.
+//! The service's answers to DSL's own programs, in the core's local API: how the guest is, to
+//! stop it, every change of it, and a shell in it.
 //!
 //! The service lives as long as the guest it runs, so nothing of DSL is left in the computer's
 //! memory while DSL is stopped. Whoever wants DSL starts the service ([`crate::starting`]).
@@ -26,21 +26,26 @@ pub fn build() -> String {
 }
 
 /// Answers every program that connects to `listener`, each on a thread that sleeps until it says
-/// something.
-pub fn serve(mut listener: impl Listener, session: &Arc<Session>, shells: &Arc<Shells>) {
+/// something. `stop` shuts the guest down.
+pub fn serve(
+    mut listener: impl Listener,
+    session: &Arc<Session>,
+    shells: &Arc<Shells>,
+    stop: &Arc<dyn Fn() + Send + Sync>,
+) {
     let held = Held::new();
     loop {
         let mark = held.mark();
         match listener.accept(None) {
             Ok(connection) => {
                 let (session, shells) = (Arc::clone(session), Arc::clone(shells));
-                let hold = held.hold();
+                let (stop, hold) = (Arc::clone(stop), held.hold());
                 let answering = std::thread::Builder::new()
                     .name("dsl-host-api".into())
                     .spawn(move || {
                         let _hold = hold;
                         // A program that leaves is no failure of the service's.
-                        let _ = answer(connection, &session, &shells);
+                        let _ = answer(connection, &session, &shells, &*stop);
                     });
                 if let Err(why) = answering {
                     eprintln!("dsl-hostd: a program could not be answered: {why}");
@@ -63,6 +68,7 @@ fn answer(
     mut connection: Box<dyn Connection>,
     session: &Session,
     shells: &Shells,
+    stop: &(dyn Fn() + Send + Sync),
 ) -> Result<(), TransportError> {
     let hello = local_hello(Role::Service, &build());
     if let Err(why) = service_accept(&mut *connection, &hello, HANDSHAKE) {
@@ -83,6 +89,10 @@ fn answer(
         let body = match body {
             // Whoever reached the service has a guest that runs.
             Some(request::Body::GetStatus(_) | request::Body::StartSession(_)) => status(),
+            Some(request::Body::StopSession(_)) => {
+                stop();
+                status()
+            }
             Some(request::Body::WatchStatus(_)) => {
                 watch = connection.try_clone_sender();
                 match watch {
