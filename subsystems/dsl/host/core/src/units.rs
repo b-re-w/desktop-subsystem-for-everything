@@ -12,8 +12,8 @@
 //! is systemd, journald (its log in memory, of a bounded size) and D-Bus; user services start
 //! when D-Bus or a socket calls for them and stop when nobody uses them. A desktop shell, file
 //! indexers, calendar and contact servers and display settings daemons are not started, because
-//! the host does that work. Jobs that a distribution runs on timers are started by the host when
-//! the host itself is idle ([`HOST_IDLE_JOBS`]), not on timers of their own. Servers that wait on
+//! the host does that work. Jobs that a distribution runs on timers start while nobody uses the
+//! host ([`HOST_IDLE_JOBS`]), not on timers of their own. Servers that wait on
 //! a port (sshd) run only once the user turns them on, through socket activation.
 //!
 //! The other parts of DSL (its windows, its joins with the host, CUDA) add their own units and
@@ -247,24 +247,66 @@ pub const MASKED_USER: &[&str] = &[
     "zorin-connect.service",
 ];
 
-/// Timers whose jobs the host starts when the host is idle instead, so the guest does not wake
-/// on its own schedule. Each pairs the timer with the service it starts.
-pub const HOST_IDLE_JOBS: &[(&str, &str)] = &[
-    ("apt-daily.timer", "apt-daily.service"),
-    ("apt-daily-upgrade.timer", "apt-daily-upgrade.service"),
-    ("man-db.timer", "man-db.service"),
-    ("fstrim.timer", "fstrim.service"),
-    ("motd-news.timer", "motd-news.service"),
-    ("e2scrub_all.timer", "e2scrub_all.service"),
-    ("logrotate.timer", "logrotate.service"),
-    ("dpkg-db-backup.timer", "dpkg-db-backup.service"),
-    ("fwupd-refresh.timer", "fwupd-refresh.service"),
-    (
-        "update-notifier-download.timer",
-        "update-notifier-download.service",
-    ),
-    ("snapd.snap-repair.timer", "snapd.snap-repair.service"),
+/// A job a distribution runs on a timer of its own, which runs while the host is idle instead, so
+/// the guest does not wake the computer for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Job {
+    /// The name its timer and its service share.
+    pub name: &'static str,
+    /// How often it runs, in days, as its timer has it. One that runs several times a day runs
+    /// once.
+    pub days: u32,
+}
+
+const fn every(days: u32, name: &'static str) -> Job {
+    Job { name, days }
+}
+
+pub const HOST_IDLE_JOBS: &[Job] = &[
+    every(1, "apt-daily"),
+    every(1, "apt-daily-upgrade"),
+    every(1, "man-db"),
+    every(1, "motd-news"),
+    every(1, "logrotate"),
+    every(1, "dpkg-db-backup"),
+    every(1, "fwupd-refresh"),
+    every(1, "update-notifier-download"),
+    every(1, "snapd.snap-repair"),
+    every(7, "fstrim"),
+    every(7, "e2scrub_all"),
 ];
+
+/// The folder of the jobs that are to start now, each an empty file with its service's name.
+pub const JOBS: &str = "/run/dsl/jobs";
+
+/// Starts the jobs in [`JOBS`]. systemd is told by the kernel when a file comes there.
+const JOBS_PATH: &str = "\
+[Unit]
+Description=Jobs for while the host is idle
+[Path]
+DirectoryNotEmpty=/run/dsl/jobs
+";
+
+const JOBS_SERVICE: &str = "\
+[Unit]
+Description=Starts the jobs for while the host is idle
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+WorkingDirectory=/run/dsl/jobs
+ExecStart=/bin/sh -c 'set -- *; rm -f -- \"$$@\"; exec systemctl --no-block start -- \"$$@\"'
+";
+
+fn jobs() -> [Addition; 2] {
+    [("path", JOBS_PATH, true), ("service", JOBS_SERVICE, false)].map(|(kind, text, started)| {
+        Addition::Unit {
+            scope: Scope::System,
+            name: format!("dsl-jobs.{kind}"),
+            text: text.to_owned(),
+            started,
+        }
+    })
+}
 
 /// Everything under `/run` for one distribution. `nameservers` are the host's DNS servers,
 /// which the distribution's `/etc/resolv.conf` reaches through systemd-resolved's own path,
@@ -293,9 +335,9 @@ pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> 
             path: format!("/run/systemd/system/{unit}"),
         });
     }
-    for (timer, _) in HOST_IDLE_JOBS {
+    for job in HOST_IDLE_JOBS {
         entries.push(Entry::Mask {
-            path: format!("/run/systemd/system/{timer}"),
+            path: format!("/run/systemd/system/{}.timer", job.name),
         });
     }
     for unit in MASKED_USER {
@@ -316,7 +358,7 @@ pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> 
             text: format!("# The host's DNS servers, which DSL writes at each start.\n{resolv}"),
         });
     }
-    for addition in additions {
+    for addition in jobs().iter().chain(additions) {
         addition.place(&mut entries);
     }
     entries
@@ -410,6 +452,19 @@ mod tests {
         assert!(!masked
             .iter()
             .any(|path| path.contains("dbus") || path.contains("journald")));
+    }
+
+    #[test]
+    fn l_nfr1_the_jobs_wait_for_the_host_without_a_process() {
+        assert!(JOBS_PATH.contains(&format!("DirectoryNotEmpty={JOBS}\n")));
+        assert!(JOBS_SERVICE.contains(&format!("WorkingDirectory={JOBS}\n")));
+        let entries = entries(&[], false, &[]);
+        let wanted = |name: &str| {
+            let link = format!("/run/systemd/system/{TARGET}.wants/{name}");
+            let mut entries = entries.iter();
+            entries.any(|entry| matches!(entry, Entry::Link { path, .. } if *path == link))
+        };
+        assert!(wanted("dsl-jobs.path") && !wanted("dsl-jobs.service"));
     }
 
     #[test]

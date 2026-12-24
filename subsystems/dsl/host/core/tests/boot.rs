@@ -5,7 +5,7 @@
 //! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsx-process-kernel`,
 //!   `dsx-process-host`, `dsl-kernel` and `dsl-first-files.cpio`, and on Linux
 //!   `dsx-process-guard` with the privileges an installation gives it;
-//! - `DSL_TEST_SYSTEM`: the distribution's user space (`system.erofs`);
+//! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
 //! - `DSL_TEST_DISTRIBUTION`: its id;
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
 //!   name of a socket is at most 107 bytes. Without it, a folder of the build's.
@@ -75,18 +75,17 @@ fn processes(said: &[String], id: &str) -> Vec<(u32, String)> {
 
 /// A folder for DSL's state with the distribution installed in it.
 fn installed(programs: &Path, name: &str, id: &str) -> PathBuf {
-    let system = given("DSL_TEST_SYSTEM");
+    let image = given("DSL_TEST_IMAGE");
     let state = std::env::var_os("DSL_TEST_STATE")
         .map_or_else(|| env!("CARGO_TARGET_TMPDIR").into(), PathBuf::from)
         .join(name);
     let _ = std::fs::remove_dir_all(&state);
-    let folder = state.join("distros").join(id).join("system");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::copy(&system, folder.join("system.erofs")).unwrap();
     let installed = program(programs, "dsl")
         .arg("--state")
         .arg(&state)
-        .args(["install", id])
+        .args(["install", "--image"])
+        .arg(&image)
+        .arg(id)
         .status()
         .unwrap();
     assert!(installed.success());
@@ -94,7 +93,7 @@ fn installed(programs: &Path, name: &str, id: &str) -> PathBuf {
 }
 
 #[test]
-#[ignore = "needs DSL's kernel and a distribution's user space"]
+#[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs() {
     let programs = given("DSL_TEST_PROGRAMS");
     let id = std::env::var("DSL_TEST_DISTRIBUTION").expect("DSL_TEST_DISTRIBUTION is not set");
@@ -227,7 +226,7 @@ fn shell(name: &str) -> Shell {
 }
 
 #[test]
-#[ignore = "needs DSL's kernel and a distribution's user space"]
+#[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run() {
     let shell = shell("shell");
     let said = |done: &Output| String::from_utf8_lossy(&done.stdout).trim().to_owned();
@@ -302,7 +301,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
 }
 
 #[test]
-#[ignore = "needs DSL's kernel and a distribution's user space"]
+#[ignore = "needs DSL's kernel and a distribution's image"]
 fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     let shell = shell("net");
     shell.say_faults();
@@ -343,7 +342,7 @@ fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
 /// another user before it has systemd start it, and `hello` is a program alone, installed from a
 /// shell that a user types in.
 #[test]
-#[ignore = "needs DSL's kernel and a distribution's user space"]
+#[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     let shell = shell("apt");
     shell.say_faults();

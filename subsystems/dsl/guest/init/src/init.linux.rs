@@ -5,13 +5,16 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
-use dsl_base_protocol::types::{DistributionEnded, DistributionUp, OpenShell, ShellNotOpened};
+use dsl_base_protocol::types::{DistributionEnded, DistributionUp, ShellNotOpened};
 use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
+use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
 
 use crate::distribution::{self, Distribution};
+use crate::jobs;
 use crate::shell;
 use crate::sys::{self, fail};
 
@@ -24,7 +27,6 @@ const SYSTEMD_POWER_OFF: libc::c_int = 34 + 4;
 #[derive(Default)]
 struct CommandLine {
     distributions: Vec<String>,
-    drives: Vec<char>,
     /// Whether to say what runs in a distribution once it is up (`dsl.report`), for tests.
     report: bool,
 }
@@ -39,12 +41,6 @@ impl CommandLine {
                     .split(',')
                     .filter(|id| !id.is_empty() && !id.contains('/') && *id != "." && *id != "..")
                     .map(str::to_owned)
-                    .collect();
-            } else if let Some(letters) = word.strip_prefix("dsl.drives=") {
-                line.drives = letters
-                    .split(',')
-                    .filter_map(|letter| letter.chars().next())
-                    .filter(char::is_ascii_lowercase)
                     .collect();
             } else if word == "dsl.report" {
                 line.report = true;
@@ -99,14 +95,13 @@ impl Host {
         self.0.as_ref().map_or(-1, |(_, waits)| waits.as_raw_fd())
     }
 
-    /// The shells the service asked for since it was asked last.
-    fn asked(&mut self) -> Vec<OpenShell> {
+    /// What the service said since it was asked last.
+    fn asked(&mut self) -> Vec<Body> {
         let mut asked = Vec::new();
         while let Some((connection, _)) = &mut self.0 {
             match connection.recv(Some(Duration::ZERO)) {
                 Ok(frame) => match decode(&frame) {
-                    Ok(Body::OpenShell(shell)) => asked.push(shell),
-                    Ok(_) => {}
+                    Ok(body) => asked.push(body),
                     Err(error) => eprintln!("dsl-init: the host's service: {error}"),
                 },
                 Err(TransportError::Timeout) => break,
@@ -129,6 +124,15 @@ impl Host {
         let id = id.to_owned();
         self.tell(Body::DistributionEnded(DistributionEnded { id, failure }));
     }
+}
+
+/// Asks for the jobs whose time has come and passed by `late` in every distribution that runs, and
+/// gives when the next one's has.
+fn ask_for_jobs(running: &BTreeMap<libc::pid_t, Running>, late: Duration) -> Option<Instant> {
+    let places: Vec<_> = (running.values())
+        .map(|one| Distribution::jobs(&one.id))
+        .collect();
+    jobs::ask(&places, SystemTime::now(), late).map(|left| Instant::now() + left)
 }
 
 /// What the kernel runs as `/sbin/poweroff` when the host presses the power button: the first
@@ -176,22 +180,28 @@ fn run() -> io::Result<()> {
     // Blocked before the first child, so none of its ends is missed.
     let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
     let mut running: BTreeMap<libc::pid_t, Running> = BTreeMap::new();
+    let mut integrated = Vec::new();
     for id in &line.distributions {
         let started = Distribution {
             id,
             others: &line.distributions,
-            drives: &line.drives,
             shown: line.report,
         }
         .start(&signals);
         match started {
-            Ok((pid, notify)) => {
-                let id = id.clone();
+            Ok(started) => {
+                // Tells the host its apps, and has the host's folders come and go.
+                integrated.push(watch::Distribution {
+                    id: id.clone(),
+                    root: Distribution::root(id),
+                    systemd: started.systemd,
+                    shares: Arc::new(started.shares),
+                });
                 running.insert(
-                    pid,
+                    started.systemd,
                     Running {
-                        id,
-                        notify,
+                        id: id.clone(),
+                        notify: started.notify,
                         up: false,
                     },
                 );
@@ -200,15 +210,30 @@ fn run() -> io::Result<()> {
         }
     }
 
+    ask_for_jobs(&running, jobs::TOO_LATE);
+    // Its thread starts after the last distribution, whose first process is a bare copy of this one.
+    if let Err(error) = watch::start(integrated) {
+        eprintln!("dsl-init: the host is not told of any app: {error}");
+    }
+
     // The processes that open a shell, until each is in its distribution.
     let mut shells: BTreeMap<libc::pid_t, u64> = BTreeMap::new();
+    // When the next job of a distribution is due, while the host is idle.
+    let mut next_job: Option<Instant> = None;
     // When no distribution is left (each one's systemd stopped, as at the power button), the
     // guest powers off.
     while !running.is_empty() {
         let mut waits = vec![wait_for(signals.fd()), wait_for(host.fd())];
         waits.extend(running.values().map(|one| wait_for(one.notify.as_raw_fd())));
+        // A job that is further away than a wait can be long is looked at once more on the way. The
+        // milliseconds are rounded up, or the last one would be spent awake.
+        let wait = next_job.map_or(-1, |due| {
+            let left = due.saturating_duration_since(Instant::now());
+            let left = left.as_nanos().div_ceil(1_000_000);
+            libc::c_int::try_from(left).unwrap_or(libc::c_int::MAX)
+        });
         // SAFETY: a list of this length, which outlives the call.
-        if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, -1) } < 0 {
+        if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, wait) } < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
@@ -221,6 +246,18 @@ fn run() -> io::Result<()> {
         }
         if waits[1].revents != 0 {
             for asked in host.asked() {
+                let asked = match asked {
+                    Body::OpenShell(asked) => asked,
+                    Body::HostIdle(host) => {
+                        next_job = if host.idle {
+                            ask_for_jobs(&running, Duration::ZERO)
+                        } else {
+                            None
+                        };
+                        continue;
+                    }
+                    _ => continue,
+                };
                 let up = |one: &Running| one.up && one.id == asked.distribution;
                 let opened = match running.iter().find(|(_, one)| up(one)) {
                     Some((systemd, _)) => shell::open(&asked, *systemd, &signals),
@@ -234,6 +271,9 @@ fn run() -> io::Result<()> {
                     Err(error) => host.no_shell(asked.shell, error.to_string()),
                 }
             }
+        }
+        if next_job.is_some_and(|due| due <= Instant::now()) {
+            next_job = ask_for_jobs(&running, Duration::ZERO);
         }
         if waits[0].revents == 0 {
             continue;

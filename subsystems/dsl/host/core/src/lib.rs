@@ -5,10 +5,16 @@
 //! - [`command_line`]: a command for the guest's shell, as it was typed.
 //! - [`control`]: what the guest's first program says to the service.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
+//! - [`fetch`]: downloads a publisher's image.
+//! - [`idle`]: when nobody uses the host, as the host says it.
+//! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
+//! - [`install`]: installs and removes distributions, whole or not at all.
+//! - [`integration`]: the guest's apps, sound and files on the host, and the host's in the guest.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
+//! - [`number`]: a number for what has to keep one name.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`running`]: one service and one kernel for each user at a time.
@@ -25,12 +31,16 @@ pub mod channels;
 pub mod command_line;
 pub mod control;
 pub mod distros;
+pub mod fetch;
+pub mod idle;
+pub mod image;
+pub mod install;
+pub mod integration;
 pub mod kernel;
 pub mod layout;
 pub mod lock;
 pub mod log;
-#[cfg(windows)]
-mod number;
+pub mod number;
 pub mod parts;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]

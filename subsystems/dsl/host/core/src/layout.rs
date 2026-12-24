@@ -10,6 +10,8 @@
 //! ended                              why the service last ended
 //! dsl.log                            what the service and the guest said since the last start
 //! run/                               where the service is reached (Linux and macOS)
+//! changing                           held by a command that installs or removes
+//! installing/<id>/                   a distribution that is being installed
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/data/data.img         all that the user and the distribution changed
 //! ```
@@ -24,6 +26,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::kernel::{DATA_FILE, SYSTEM_FILE};
+
+/// The folders of a distribution's two disks in its own.
+pub const SYSTEM: &str = "system";
+pub const DATA: &str = "data";
 
 pub fn installed(state: &Path) -> PathBuf {
     state.join("installed")
@@ -54,9 +60,14 @@ pub fn service_job(state: &Path) -> PathBuf {
     state.join("dsl-hostd.plist")
 }
 
-/// What the guest said on its console and the service said of errors, since DSL last started.
-pub fn log(state: &Path) -> PathBuf {
-    state.join("dsl.log")
+/// Held by a command that installs or removes a distribution.
+pub fn changing(state: &Path) -> PathBuf {
+    state.join("changing")
+}
+
+/// Where a distribution is made before it is installed.
+pub fn installing(state: &Path, id: &str) -> PathBuf {
+    state.join("installing").join(id)
 }
 
 /// The folder of all that is a distribution's.
@@ -66,7 +77,7 @@ pub fn distribution(state: &Path, id: &str) -> PathBuf {
 
 /// The folder the kernel reads a distribution's user space from.
 pub fn system(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join("system")
+    distribution(state, id).join(SYSTEM)
 }
 
 pub fn system_disk(state: &Path, id: &str) -> PathBuf {
@@ -75,7 +86,7 @@ pub fn system_disk(state: &Path, id: &str) -> PathBuf {
 
 /// The folder the kernel writes the user's disk in.
 pub fn data(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join("data")
+    distribution(state, id).join(DATA)
 }
 
 pub fn data_disk(state: &Path, id: &str) -> PathBuf {
@@ -88,4 +99,19 @@ pub fn kernel_image(programs: &Path) -> PathBuf {
 
 pub fn first_files(programs: &Path) -> PathBuf {
     programs.join("dsl-first-files.cpio")
+}
+
+/// What the guest said on its console and the service said of errors, since DSL last started.
+pub fn log(state: &Path) -> PathBuf {
+    state.join("dsl.log")
+}
+
+/// What the user chose for one distribution: gone with it.
+pub fn settings(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("settings")
+}
+
+/// The apps' icons, and which entries of the host's start menu are DSL's.
+pub fn apps(state: &Path) -> PathBuf {
+    state.join("apps")
 }

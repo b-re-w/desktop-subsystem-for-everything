@@ -1,18 +1,18 @@
 //! Reaching DSL's service, and starting it for a program that needs DSL.
 //!
-//! [`ensure`] starts DSL for whoever needs it. The service then lives as long as the guest runs,
-//! whoever started it. Nothing here asks again after a time: the service says when it takes
-//! requests, or why it ended.
+//! [`ensure`] is the one way DSL starts: `dsl start`, `dsl shell` and the entries of the host's
+//! start menu use it. The service then lives as long as the guest runs, whoever started it.
+//! Nothing here asks again after a time: the service says when it takes requests, or why it ended.
 
 use std::path::Path;
 use std::time::Duration;
 
-use dsx_process::link_listener::connect;
+use dsx_process::link_listener::{connect, Carries};
 use dsx_process::session::SessionState;
 use dsx_process::shell_client;
 use dsx_process::terminal::ShellSpec;
 use dsx_protocol::host_api::types::{
-    envelope::Body, request, response, GetStatus, Request, Role, WatchStatus,
+    envelope::Body, request, response, GetStatus, Request, Role, StopSession, WatchStatus,
 };
 use dsx_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
 use dsx_transport::{Connection, Listener, TransportError};
@@ -136,6 +136,11 @@ impl Service {
         }
     }
 
+    /// Shuts the guest down. [`Service::watch`] says when it is.
+    pub fn stop(&mut self) -> Result<(), String> {
+        ended(self.state(request::Body::StopSession(StopSession {}))).map(drop)
+    }
+
     /// Sleeps until `enough` says so of the guest's status, which it is told now and at every
     /// change, and gives that status; `None` when the service ended before.
     pub fn watch(&mut self, enough: impl Fn(&Status) -> bool) -> Result<Option<Status>, String> {
@@ -229,7 +234,7 @@ fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
     let program = programs.join(format!("dsl-hostd{}", std::env::consts::EXE_SUFFIX));
     let program = std::path::absolute(program).map_err(|why| why.to_string())?;
     let told = channels::place(state, channels::TOLD);
-    let mut listener = channels::bind(&told, Caller::User)?;
+    let mut listener = channels::bind(&told, Carries::Frames, Caller::User)?;
     let text = state
         .to_str()
         .ok_or("DSL's state is in a folder whose name is not text")?;

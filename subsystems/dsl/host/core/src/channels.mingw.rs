@@ -2,7 +2,7 @@
 //! Windows finds in whatever case it is written.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::number::number;
 
@@ -13,10 +13,6 @@ pub fn place(state: &Path, name: &str) -> String {
 
 pub fn link(state: &Path, name: &str) -> String {
     place(state, &format!("link-{name}"))
-}
-
-pub fn links_folder(_state: &Path) -> Option<PathBuf> {
-    None
 }
 
 pub fn make_folders(_state: &Path) -> io::Result<()> {

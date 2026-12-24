@@ -37,7 +37,7 @@ pub fn open(
     systemd: libc::pid_t,
     signals: &sys::Signals,
 ) -> io::Result<libc::pid_t> {
-    let pid = sys::clone(0)?;
+    let pid = sys::fork()?;
     if pid != 0 {
         return Ok(pid);
     }
@@ -59,7 +59,7 @@ pub fn open(
         Ok(())
     });
     if let Err(why) = &done {
-        eprintln!("dsl-init: a shell: {why}");
+        sys::say(&format!("dsl-init: a shell: {why}"));
     }
     std::process::exit(i32::from(done.is_err()));
 }
@@ -94,7 +94,7 @@ fn enter(systemd: libc::pid_t) -> io::Result<()> {
         return Err(fail("entering the distribution"));
     }
     // A process has its number for good, so the distribution's process is a child of this one.
-    match sys::clone(0)? {
+    match sys::fork()? {
         0 => std::env::set_current_dir("/"),
         _ => std::process::exit(0),
     }

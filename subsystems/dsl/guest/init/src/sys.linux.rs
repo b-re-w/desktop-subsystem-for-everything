@@ -77,16 +77,36 @@ pub fn chroot_here() -> io::Result<()> {
 }
 
 /// A child that is a copy of this process, in new namespaces of the kinds `flags` names: 0 in
-/// the child and its number here.
+/// the child and its number here. Only for a process with one thread: with more of them, the copy
+/// may have a lock that a thread it does not have holds ([`fork`]).
 pub fn clone(flags: libc::c_int) -> io::Result<libc::pid_t> {
     let flags = (flags | libc::SIGCHLD) as libc::c_ulong;
-    // SAFETY: this process has one thread, and with no stack given the child goes on with its
+    // SAFETY: the caller's process has one thread, and with no stack given the child goes on with its
     // own copy of this one's, as after a fork.
     let pid = unsafe { libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize) };
     match pid {
         -1 => Err(fail("starting a process")),
         pid => Ok(pid as libc::pid_t),
     }
+}
+
+/// A child that is a copy of this process, which may have other threads: 0 in the child and its
+/// number here. The C library sees to its own locks, such as the memory allocator's. The child
+/// does not take the ones of Rust's `std::io` for its output, which another thread may have held.
+pub fn fork() -> io::Result<libc::pid_t> {
+    // SAFETY: musl's `fork` leaves the child a memory allocator it can use, and the child uses
+    // nothing else that a thread of the parent may have held.
+    match unsafe { libc::fork() } {
+        -1 => Err(fail("starting a process")),
+        pid => Ok(pid),
+    }
+}
+
+/// Says a line without the lock of `eprintln!`, for a child of [`fork`].
+pub fn say(line: &str) {
+    let line = format!("{line}\n");
+    // SAFETY: bytes that outlive the call. A console that takes nothing loses the line.
+    unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
 }
 
 /// Runs `arguments[0]` in place of this program. It comes back only with why it could not.
