@@ -47,6 +47,13 @@ jobs:
       - name: Show the host target
         run: rustc -vV
 
+      # DSL's compositor reads keymaps with it.
+      - name: Install the library for keymaps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libxkbcommon-dev
+
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
