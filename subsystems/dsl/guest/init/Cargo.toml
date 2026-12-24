@@ -25,3 +25,8 @@ dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-shell = { path = "../../../../dsx/process/shell" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The service and the command line, which the tests put a shell of the guest behind.
+dsl-host-core = { path = "../../host/core" }
+dsx-process = { path = "../../../../dsx/process" }

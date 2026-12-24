@@ -334,6 +334,31 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert!(cat.stdout == bytes, "{} bytes came back", cat.stdout.len());
     assert_eq!(cat.status.code(), Some(0));
 
+    // A `dsl shell` that is killed ends its command, also one that reads nothing while more input
+    // waits than anything on the way holds. (`tail` leaves once the process it is told of has.)
+    let mut stuck = program(&shell.programs, "dsl")
+        .arg("--state")
+        .arg(&shell.state)
+        .args(["shell", "--", "sh", "-c", "echo $$; exec sleep 1000"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut number = String::new();
+    let mut output = std::io::BufReader::new(stuck.stdout.take().unwrap());
+    std::io::BufRead::read_line(&mut output, &mut number).unwrap();
+    let mut input = stuck.stdin.take().unwrap();
+    let writing =
+        std::thread::spawn(move || std::io::Write::write_all(&mut input, &vec![b'a'; 4 << 20]));
+    // It waits: what is written has nowhere to go.
+    shell.must(&["sleep", "1"]);
+    assert!(!writing.is_finished());
+    stuck.kill().unwrap();
+    stuck.wait().unwrap();
+    assert!(writing.join().unwrap().is_err());
+    let gone = format!("--pid={}", number.trim());
+    shell.must(&["timeout", "30", "tail", "-f", &gone, "/dev/null"]);
+
     let soon = Duration::from_secs(60);
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(

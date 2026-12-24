@@ -3,7 +3,9 @@
 //! A program asks the service for a shell, and the service asks the guest's first program, which
 //! answers with a connection for that shell alone. The service then passes what comes on one to
 //! the other as it is. It keeps nothing in between: a terminal that takes no more holds up its
-//! own shell and no other.
+//! own shell and no other. A shell that takes no input holds up nothing here: the program sends no
+//! more than a window of it that the guest has not answered, and the guest always takes that, so the
+//! service hears at once that the program is gone.
 
 use std::collections::BTreeMap;
 use std::io;
