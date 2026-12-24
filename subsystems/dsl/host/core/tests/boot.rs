@@ -414,41 +414,95 @@ fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     shell.update();
 }
 
-/// A web server that listens on every address opens at `localhost` in the host's browser. The
-/// server is a service of the distribution's systemd, which says it started once it listens.
-#[cfg(target_os = "linux")]
+/// What a user develops in the distribution opens at `localhost` in the host's browser, also a server
+/// that listens there alone, as those of developers' tools do. The servers are a service of the
+/// distribution's systemd, which says it started once they listen.
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
     use std::io::Read;
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
     const LIMIT: Duration = Duration::from_secs(60);
+
+    // A program of the host has a port that the distribution's server wants too.
+    let taken = SocketAddr::from((Ipv4Addr::LOCALHOST, 3005));
+    let host = TcpListener::bind(taken).unwrap();
 
     let shell = shell("localhost");
     shell.say_faults();
-    let server = "import os, socket; \
-         places = [socket.create_server(('0.0.0.0', 3000)), \
-         socket.create_server(('::', 3001), family=socket.AF_INET6)]; \
-         os.fork() and os._exit(0); \
-         [place.accept()[0].sendall(b'inside') for place in places]";
-    shell.must(&[
-        "systemd-run",
-        "--unit=dsl-test-server",
-        "--service-type=forking",
-        "python3",
-        "-c",
-        server,
-    ]);
-    for at in [
-        SocketAddr::from((Ipv4Addr::LOCALHOST, 3000)),
-        SocketAddr::from((Ipv6Addr::LOCALHOST, 3001)),
-    ] {
-        let mut reached = TcpStream::connect_timeout(&at, LIMIT)
-            .unwrap_or_else(|why| panic!("the server at {at} was not reached: {why}"));
-        reached.set_read_timeout(Some(LIMIT)).unwrap();
-        let mut said = String::new();
-        reached.read_to_string(&mut said).unwrap();
-        assert_eq!(said, "inside", "what {at} said");
+    // Those at localhost alone have the same ports the second time, as when a developer starts a
+    // server again at once.
+    for every in [3010, 3020] {
+        let server = format!(
+            "import os, socket, threading; \
+             new = socket.create_server; six = socket.AF_INET6; \
+             places = [new(('0.0.0.0', {every})), new(('::', {}), family=six), \
+             new(('::', {}), family=six, dualstack_ipv6=True), \
+             new(('127.0.0.1', 3003)), new(('::1', 3004), family=six), new(('127.0.0.1', 3005))]; \
+             os.fork() and os._exit(0); \
+             [threading.Thread(target=lambda place=place: \
+             [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]).start() \
+             for place in places]",
+            every + 1,
+            every + 2
+        );
+        shell.must(&[
+            "systemd-run",
+            "--unit=dsl-test-server",
+            "--service-type=forking",
+            "python3",
+            "-c",
+            &server,
+        ]);
+        let places = [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, every)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, every + 1)),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, every + 2)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, every + 2)),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 3003)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 3004)),
+        ];
+        // The distribution's own list has each server once, where it listens.
+        let listens = shell.must(&["ss", "--no-header", "--listening", "--tcp", "--numeric"]);
+        let mut listens: Vec<&str> = (listens.lines())
+            .filter_map(|line| line.split_whitespace().nth(3))
+            .filter(|at| {
+                let port = at.rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+                port.is_some_and(|port: u16| (3000..3030).contains(&port))
+            })
+            .collect();
+        listens.sort_unstable();
+        let mut expected = [
+            format!("0.0.0.0:{every}"),
+            format!("[::]:{}", every + 1),
+            format!("*:{}", every + 2),
+            "127.0.0.1:3003".into(),
+            "[::1]:3004".into(),
+            "127.0.0.1:3005".into(),
+        ];
+        expected.sort_unstable();
+        assert_eq!(listens, expected);
+        for at in places {
+            let mut reached = TcpStream::connect_timeout(&at, LIMIT)
+                .unwrap_or_else(|why| panic!("the server at {at} was not reached: {why}"));
+            reached.set_read_timeout(Some(LIMIT)).unwrap();
+            let mut said = String::new();
+            reached.read_to_string(&mut said).unwrap();
+            assert_eq!(said, "inside", "what {at} said");
+        }
+        // The port the host's program has is still that program's on the host, and the server's
+        // in the distribution.
+        let asks = "import socket; print(socket.create_connection(('127.0.0.1', 3005)).recv(9))";
+        assert_eq!(shell.must(&["python3", "-c", asks]).trim(), "b'inside'");
+        let reached = TcpStream::connect_timeout(&taken, LIMIT).unwrap();
+        let (_, whose) = host.accept().unwrap();
+        assert_eq!(whose, reached.local_addr().unwrap());
+
+        shell.must(&["systemctl", "stop", "dsl-test-server.service"]);
+        for at in places {
+            let reached = TcpStream::connect_timeout(&at, LIMIT);
+            assert!(reached.is_err(), "{at} is still there after the server");
+        }
     }
 }
 
