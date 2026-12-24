@@ -31,6 +31,13 @@ pub fn take(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// Nobody holds it any more, whoever has a copy of the open file.
+pub fn let_go(file: &File) {
+    // Only a file that is not open could fail here.
+    // SAFETY: the file is open for the call.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+}
+
 pub fn wait(path: &Path) -> io::Result<File> {
     let file = open(path)?;
     loop {
