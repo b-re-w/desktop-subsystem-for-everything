@@ -1157,8 +1157,8 @@ impl<H: Host> Guests<H> {
     /// driver of the host's that still holds one holds what no program has any more, and the page
     /// that is used next is a new one of the host's: a hole in the pool's file takes a page out of
     /// the file however many hold it ([`Pool::pages_alone`]).
-    fn orphan(&self, run: Option<(u64, u64)>) {
-        let (Some((at, pages)), Some(memory)) = (run, self.memory.get()) else {
+    fn orphan(&self, (at, pages): (u64, u64)) {
+        let Some(memory) = self.memory.get() else {
             return;
         };
         if let Err(why) = memory.discard(at, pages * PAGE) {
@@ -2024,8 +2024,18 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(owners) = self.owners.get() else {
             return;
         };
-        // Pages side by side that a driver of the host's may hold, by where they begin.
-        let mut held: Option<(u64, u64)> = None;
+        // Pages side by side that a driver of the host's may hold, by where they begin, and the
+        // spaces whose own they are.
+        let mut held: Vec<(u64, u64)> = Vec::new();
+        let mut having: BTreeSet<u64> = BTreeSet::new();
+        let its_own = |page: u64| matches!(owners.of(at + page * PAGE), Owner::Space { .. });
+        // A process that ends has the pages that others still use brought back, and holds none of
+        // them for the kernel: the last of the others may free one meanwhile. The kernel hands a
+        // page out again as soon as this returns, so one on its way is waited for here. Its bytes
+        // would come over what is in it by then, and it would not read as zeros.
+        let claim = (0..pages)
+            .any(its_own)
+            .then(|| self.moves.claim(at, pages * PAGE));
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
@@ -2045,22 +2055,28 @@ impl<H: Host> Spaces for Guests<H> {
                         });
                     }
                 }
-                // The process may still have the page in the kernel's memory, for a request of
-                // another of its threads: not once it has let go.
                 if let_go {
-                    self.applied(space);
+                    having.insert(space);
                 }
             }
-            held = match (held, let_go) {
-                (Some((from, pages)), true) => Some((from, pages + 1)),
-                (None, true) => Some((at, 1)),
-                (run, false) => {
-                    self.orphan(run);
-                    None
+            if let_go {
+                match held.last_mut() {
+                    Some((from, pages)) if *from + *pages * PAGE == at => *pages += 1,
+                    _ => held.push((at, 1)),
                 }
-            };
+            }
         }
-        self.orphan(held);
+        // The pages are the kernel's from here on, and nobody has one before this returns, so
+        // whoever wants a claim on them does not wait for the processes below.
+        drop(claim);
+        // A process may still have its page in the kernel's memory, for a request of another of its
+        // threads: not once it has let go.
+        for space in having {
+            self.applied(space);
+        }
+        for run in held {
+            self.orphan(run);
+        }
     }
 
     fn device_holds(&self, space: u64, at: u64, pages: u64) {

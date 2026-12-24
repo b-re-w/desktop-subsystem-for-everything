@@ -298,6 +298,75 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
 }
 
 #[test]
+fn fr44_a_page_freed_while_its_process_closes_is_handed_out_again_only_once_it_came() {
+    const FREED: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FREED]);
+    // The process takes its time to bring the page, which a process forked from it still uses.
+    manner.silent.store(1, Ordering::SeqCst);
+    let early = std::thread::scope(|scope| {
+        let guests = &guests;
+        let space = made[0].0;
+        scope.spawn(move || guests.close(space, true));
+        manner.asked.pass();
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            // The other process frees the page, and the kernel hands it out as a new one.
+            guests.drop_pages(FREED, 1);
+            guests.owners().unwrap().set(FREED, Owner::New);
+            let _ = tell.send(());
+        });
+        let early = told.recv_timeout(Duration::from_secs(1)).is_ok();
+        manner.answers.open();
+        early
+    });
+    assert!(
+        !early,
+        "the page was handed out again while its old bytes were still to come into it"
+    );
+    assert_eq!(
+        guests.owners().unwrap().of(FREED),
+        Owner::New,
+        "the page does not read as zeros any more for whoever got it"
+    );
+}
+
+/// A page that a driver of the host's may hold is free only once its process let go of it, and
+/// whoever wants a claim on it meanwhile does not wait for that process.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_held_page_waits_for_its_process_without_a_claim() {
+    const FREED: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FREED]);
+    let space = made[0].0;
+    // At a second address it is in the kernel's memory too, where the driver may hold it.
+    guests.map(space, AT + PAGE, 1, FREED, Access::READ_WRITE);
+    guests.device_holds(space, FREED, 1);
+    manner.silent.store(1, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            guests.drop_pages(FREED, 1);
+            let _ = tell.send(());
+        });
+        manner.asked.pass();
+        let (claimed, claims) = mpsc::channel();
+        scope.spawn(move || {
+            guests.bring(FREED, None);
+            let _ = claimed.send(());
+        });
+        let went = claims.recv_timeout(SOON);
+        let early = told.try_recv().is_ok();
+        manner.answers.open();
+        went.expect("a claim on the page waited for a process that does not answer");
+        assert!(!early, "the page was free while its process still had it");
+    });
+    assert_eq!(guests.owners().unwrap().of(FREED), Owner::Kernel);
+}
+
+#[test]
 fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     const PAGE_AT: u64 = 16 * PAGE;
     let manner = Arc::new(Manner::default());
