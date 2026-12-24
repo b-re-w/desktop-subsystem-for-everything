@@ -132,7 +132,11 @@ fn run(
         let frame = match host.recv(None) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => continue,
-            Err(_) => break,
+            Err(TransportError::Closed) => break,
+            Err(why) => {
+                eprintln!("dsl-init: a shell lost the host's side: {why}");
+                break;
+            }
         };
         let taken = match dsx_protocol::host_api::decode(&frame).map(|envelope| envelope.body) {
             Ok(Some(envelope::Body::ShellInput(input))) => {
