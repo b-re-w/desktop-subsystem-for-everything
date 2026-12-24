@@ -1,0 +1,22 @@
+[package]
+name = "dsl-guest-cuda"
+version = "0.1.0"
+description = "DSL's libcuda.so.1: the CUDA driver API of the guest, on the host's GPU"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "cuda"
+path = "src/lib.rs"
+# The library a program of the guest loads, and the same code for the test that has both sides.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dsl-cuda-calls = { path = "calls" }
+dsl-cuda-link = { path = "link" }
+
+[build-dependencies]
+dsl-cuda-calls = { path = "calls" }

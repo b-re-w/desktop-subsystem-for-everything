@@ -42,6 +42,8 @@ pub enum Entry {
         text: Vec<u8>,
         mode: u32,
     },
+    /// A symbolic link to `target` outside `/run`, in that layer too.
+    OverlaidLink { path: String, target: String },
 }
 
 /// Whom a unit is for.
@@ -71,6 +73,9 @@ pub enum Addition {
         bytes: Vec<u8>,
         mode: u32,
     },
+    /// A symbolic link to `target` at an absolute path of the distribution, such as a library a
+    /// part has in its own folder or the host has.
+    Link { path: String, target: String },
 }
 
 impl Addition {
@@ -112,6 +117,14 @@ impl Addition {
                         mode: *mode,
                     });
                 }
+            }
+            Addition::Link { path, target } => {
+                let (path, target) = (path.clone(), target.clone());
+                entries.push(if path.starts_with("/run/") {
+                    Entry::Link { path, target }
+                } else {
+                    Entry::OverlaidLink { path, target }
+                });
             }
         }
     }
@@ -415,6 +428,9 @@ mod tests {
                     assert_eq!(path, "/etc/fstab", "a file of the publisher's is hidden");
                     continue;
                 }
+                Entry::OverlaidLink { path, .. } => {
+                    panic!("{path} is not DSL's own")
+                }
             };
             assert!(path.starts_with("/run/"), "{path}");
         }
@@ -493,6 +509,18 @@ mod tests {
             path: format!("/run/systemd/system/{TARGET}.wants/dsl-example.service"),
             target: "/run/systemd/system/dsl-example.service".into(),
         }));
+    }
+
+    #[test]
+    fn lfr8_an_added_link_outside_run_is_overlaid_not_written() {
+        let link = Addition::Link {
+            path: "/usr/lib/x86_64-linux-gnu/libcuda.so.1".into(),
+            target: "/run/dsl/parts/cuda/libcuda.so.1".into(),
+        };
+        assert!(matches!(
+            entries(&[], false, &[link]).last(),
+            Some(Entry::OverlaidLink { path, .. }) if path.ends_with("libcuda.so.1")
+        ));
     }
 
     #[test]
