@@ -414,6 +414,44 @@ fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     shell.update();
 }
 
+/// A web server that listens on every address opens at `localhost` in the host's browser. The
+/// server is a service of the distribution's systemd, which says it started once it listens.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
+    use std::io::Read;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    let shell = shell("localhost");
+    shell.say_faults();
+    let server = "import os, socket; \
+         places = [socket.create_server(('0.0.0.0', 3000)), \
+         socket.create_server(('::', 3001), family=socket.AF_INET6)]; \
+         os.fork() and os._exit(0); \
+         [place.accept()[0].sendall(b'inside') for place in places]";
+    shell.must(&[
+        "systemd-run",
+        "--unit=dsl-test-server",
+        "--service-type=forking",
+        "python3",
+        "-c",
+        server,
+    ]);
+    for at in [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 3000)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, 3001)),
+    ] {
+        let mut reached = TcpStream::connect_timeout(&at, LIMIT)
+            .unwrap_or_else(|why| panic!("the server at {at} was not reached: {why}"));
+        reached.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut said = String::new();
+        reached.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "inside", "what {at} said");
+    }
+}
+
 /// As a user installs a program: `at` has a service, whose files its maintainer script gives to
 /// another user before it has systemd start it, and `hello` is a program alone, installed from a
 /// shell that a user types in.
