@@ -212,7 +212,11 @@ jobs:
           sudo modprobe erofs || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
           sudo mkdir "$RUNNER_TEMP/system" "$RUNNER_TEMP/image"
           sudo mount -t erofs -o loop,ro "$disk" "$RUNNER_TEMP/system"
-          sudo tar --numeric-owner --xattrs --xattrs-include='*' -xJpf .scratch/dsl-image/image -C "$RUNNER_TEMP/image"
+          sudo tar --numeric-owner --xattrs --xattrs-include='*' -xvJpf .scratch/dsl-image/image -C "$RUNNER_TEMP/image" \
+            > "$RUNNER_TEMP/names.txt"
+          # An image that says nothing of its topmost folder leaves it the time of this step here,
+          # and none on the disk.
+          grep -qxE '\./?' "$RUNNER_TEMP/names.txt" || sudo touch --date=@0 "$RUNNER_TEMP/image"
           tell() {
             sudo find . -type f -print0 | LC_ALL=C sort -z | sudo xargs -0 sha256sum
             sudo find . -print0 | LC_ALL=C sort -z | sudo xargs -0 stat --format='%N %f %u %g %h %t:%T %.9Y'
