@@ -4,7 +4,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::number::number;
+use dsx_base::number::number;
 
 pub fn place(state: &Path, name: &str) -> String {
     let state = state.to_string_lossy().to_lowercase();

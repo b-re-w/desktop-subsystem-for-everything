@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dsl_integration_protocol::{desktop_id, localized, App, Apps};
+use dsx_base::number::number;
 use dsx_base::sandbox;
 use dsx_base::ui_language::UiLanguage;
 use dsx_files::file_names::{file_stem, free_name};
@@ -16,7 +17,6 @@ use prost::Message;
 
 use super::{is_sandbox, say};
 use crate::layout;
-use crate::number::number;
 
 #[cfg(windows)]
 #[path = "../../../platform/windows/integration/menu.rs"]

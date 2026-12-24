@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dsl_integration_protocol::shares::{Place, Seen, DRIVES, FOLDER};
+use dsx_base::number::number;
 use dsx_files::file_share::{ShareHost, FOLDERS};
 use dsx_files::folder::{Offered, EVERY_DRIVE};
 
 use super::{lock, say};
 use crate::layout;
-use crate::number::number;
 
 /// The word the drives are chosen by.
 pub const ALL_DRIVES: &str = "drives";
