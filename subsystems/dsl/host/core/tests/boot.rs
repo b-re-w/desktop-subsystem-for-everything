@@ -292,9 +292,18 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
     // Each of these was the last shell as it ended, with no window open: the kernel was told once
-    // for each to let go of the files nothing uses. It may still be at it as the next one opens.
-    let dropped = r#"until grep -q "^drop_pagecache [1-9]" /proc/vmstat; do sleep 0.1; done"#;
-    shell.must(&["timeout", "60", "sh", "-c", dropped]);
+    // for each to let go of the files nothing used. This one ends so too, and leaves a file to be
+    // written. Once it is, and the disk rests, the kernel does it once more by itself, while the
+    // next shell is open and nobody tells it anything.
+    let count = "$(sed -n 's/^drop_pagecache //p' /proc/vmstat)";
+    let write = format!(
+        "sysctl --quiet --write vm.dirty_expire_centisecs=100 vm.dirty_writeback_centisecs=100; \
+         echo {count}; echo written > /root/written"
+    );
+    let before: u64 = said(&shell.run(&["sh", "-c", &write])).parse().unwrap();
+    let after = before + 2;
+    let dropped = format!("until [ {count} -ge {after} ]; do sleep 0.1; done");
+    shell.must(&["timeout", "60", "sh", "-c", &dropped]);
 
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
     let expected: Vec<String> = devices_of_the_host(&shell.id)
