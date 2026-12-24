@@ -881,6 +881,13 @@ struct hosted_host {
 	 * the kernel's memory before it returns: the page is another one of the host's from then on.
 	 */
 	void (*device_holds)(unsigned long space, unsigned long at, unsigned long pages);
+	/*
+	 * Whether programs of the host reach the guest's servers at localhost: 1 or 0. With 1 the kernel
+	 * calls socket_bind and socket_listen also for a socket that listens at 127.0.0.1 or ::1 alone, one
+	 * right after the other. When either returns an error for such a one, the host has said why, and
+	 * the socket listens for the guest alone.
+	 */
+	unsigned long localhost;
 };
 
 #endif
