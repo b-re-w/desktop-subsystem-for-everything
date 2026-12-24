@@ -31,6 +31,7 @@ pub mod menu;
 pub mod opener;
 pub mod opening;
 pub mod shares;
+pub mod shell_folder;
 pub mod sound;
 
 /// The name of the place where an entry asks for its app.

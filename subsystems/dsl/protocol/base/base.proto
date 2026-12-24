@@ -63,6 +63,10 @@ message OpenShell {
   uint32 cols = 5;
   // Whether the shell has a terminal of its own.
   bool pty = 6;
+  // The folder the shell starts in, and what a folder that is not there does, as the local API
+  // says them.
+  string folder = 7;
+  bool folder_or_home = 8;
 }
 
 // This connection carries the shell from here on, in the shell messages of the core's local API.
