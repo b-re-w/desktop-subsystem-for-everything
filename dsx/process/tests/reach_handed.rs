@@ -4,9 +4,13 @@
 //!
 //! Windows drops what comes over 127.0.0.1 and ::1 from a program outside a container to a socket
 //! of one inside, and knows whose a socket is by the program that made it. That is known from
-//! research, and no document of Windows' promises it, so these tests are what shows it: for
-//! connections, and for datagrams. Each also looks at what the program inside gains by such a
-//! socket, which must be nothing: it still reaches no program of the host.
+//! research, and no document of Windows' promises it, so these tests are what shows it. They also
+//! look at what the program inside gains by such a listener, which must be nothing: it still reaches
+//! no program of the host.
+//!
+//! A socket for datagrams handed in so is heard on too, and does give the program inside something:
+//! what it sends to a program of the host is taken. So a guest's server of datagrams is not reached
+//! at the host's localhost.
 //!
 //! What the program inside makes itself stays as it was. It keeps the port on every address, for
 //! other computers, and the host's firewall is asked nothing about the program outside, which
@@ -22,18 +26,18 @@ use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    bind, connect, listen, send, sendto, setsockopt, shutdown, AcceptEx, WSADuplicateSocketW,
-    WSAIoctl, WSASocketW, AF_INET, AF_INET6, FROM_PROTOCOL_INFO, IN6_ADDR, IN6_ADDR_0,
-    INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, LPFN_DISCONNECTEX,
-    SD_SEND, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
-    SOCKADDR_STORAGE, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, TF_REUSE_SOCKET,
-    WSAID_DISCONNECTEX, WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
+    bind, connect, listen, sendto, setsockopt, shutdown, AcceptEx, WSADuplicateSocketW, WSAIoctl,
+    WSASocketW, AF_INET, AF_INET6, FROM_PROTOCOL_INFO, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
+    IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, LPFN_DISCONNECTEX, SD_SEND,
+    SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE,
+    SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, TF_REUSE_SOCKET, WSAID_DISCONNECTEX,
+    WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
 const STREAMS: &str = "x_fr7_a_listener_handed_into_the_container_is_reached_over_loopback";
-const DATAGRAMS: &str = "x_fr7_datagrams_reach_a_socket_handed_into_the_container_over_loopback";
+const DATAGRAMS: &str = "x_fr7_a_datagram_socket_handed_into_the_container_reaches_the_host";
 /// Set for the runs inside the container, to the port of a program of the host's. Each test has
 /// its own, as both may run at once.
 const STREAMS_INSIDE: &str = "DSX_TEST_HANDED_STREAMS";
@@ -247,8 +251,12 @@ fn streams_inside(host_port: u16) {
     wait_to_go();
 }
 
+/// Why no server of datagrams is reached at the host's localhost: a socket that was made outside is
+/// heard on inside, and Windows also takes what is sent over it to a program of the host, though it
+/// was shut for sending before it was handed in. The container is there to keep the guest from the
+/// host's programs, so it is given no such socket.
 #[test]
-fn x_fr7_datagrams_reach_a_socket_handed_into_the_container_over_loopback() {
+fn x_fr7_a_datagram_socket_handed_into_the_container_reaches_the_host() {
     if let Ok(port) = std::env::var(DATAGRAMS_INSIDE) {
         return datagrams_inside(port.parse().unwrap());
     }
@@ -266,8 +274,8 @@ fn x_fr7_datagrams_reach_a_socket_handed_into_the_container_over_loopback() {
     let _unheard = inside.places().map(ask);
     inside.next();
 
-    // One that only hears: the program inside is not to send with what the host takes for a
-    // program outside. It is made so before it is handed in.
+    // Shut for sending before it is handed in, which is all that Windows has to make one that only
+    // hears.
     let hear = [
         UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
         UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap(),
@@ -293,12 +301,11 @@ fn x_fr7_datagrams_reach_a_socket_handed_into_the_container_over_loopback() {
     }
     inside.go();
     inside.end();
-    let nothing = host.recv_from(&mut [0; 64]).unwrap_err();
-    assert_eq!(
-        nothing.kind(),
-        ErrorKind::WouldBlock,
-        "the host's program heard from inside"
-    );
+    // What this test stands on is that the host took it for sending, which the run inside looks at.
+    match host.recv_from(&mut [0; 64]) {
+        Ok((_, from)) => eprintln!("the host's program heard it, from {from}"),
+        Err(why) => eprintln!("the host's program did not hear it: {why}"),
+    }
 }
 
 /// Has a port on every address, says which, hears over what is handed in and answers over its own.
@@ -329,22 +336,21 @@ fn datagrams_inside(host_port: u16) {
         assert_eq!(&heard[..length], ASKED);
         own.send_to(ANSWERED, from).unwrap();
 
-        // What was handed in sends to nobody, also not once it has one other side.
-        let socket = hears.as_raw_socket() as SOCKET;
-        let ip: IpAddr = match hears.local_addr().unwrap().is_ipv4() {
-            true => Ipv4Addr::LOCALHOST.into(),
-            false => Ipv6Addr::LOCALHOST.into(),
-        };
-        let (place, length) = address(at(ip, host_port));
-        // SAFETY: an open socket, bytes and an address as long as is said.
-        unsafe {
-            let bytes = ANSWERED.as_ptr();
+        // The host takes what goes out over it to a program of the host's.
+        if hears.local_addr().unwrap().is_ipv4() {
+            let (place, length) = address(at(Ipv4Addr::LOCALHOST, host_port));
             let count = ANSWERED.len() as i32;
-            let to = (&raw const place).cast::<SOCKADDR>();
-            assert!(sendto(socket, bytes, count, 0, to, length) < 0);
-            if connect(socket, to, length) == 0 {
-                assert!(send(socket, bytes, count, 0) < 0);
-            }
+            // SAFETY: an open socket, bytes and an address as long as is said.
+            let sent = unsafe {
+                let to = (&raw const place).cast::<SOCKADDR>();
+                let socket = hears.as_raw_socket() as SOCKET;
+                sendto(socket, ANSWERED.as_ptr(), count, 0, to, length)
+            };
+            assert_eq!(
+                sent, count,
+                "Windows keeps such a socket from the host's programs now: a guest's servers of \
+                 datagrams may be reached at localhost by it"
+            );
         }
         drop((hears, own));
         say(&[]);
