@@ -1,0 +1,132 @@
+//! One window of the host for each window of the distributions' apps, with input, the clipboard
+//! and the input method.
+//!
+//! A compositor in each distribution hands its apps' windows over a connection of its own
+//! ([`guests`]), and this side makes them windows of the host's desktop. On a Linux host the
+//! apps' GPU buffers come beside it as they are ([`buffers`]) and go to the host's Wayland.
+
+#[cfg(target_os = "linux")]
+#[path = "windows/buffers.linux.rs"]
+pub mod buffers;
+pub mod clips;
+#[cfg(target_os = "linux")]
+#[path = "windows/desktop.linux.rs"]
+mod desktop;
+pub mod guests;
+
+#[cfg(target_os = "linux")]
+pub use host::Windows;
+
+#[cfg(target_os = "linux")]
+mod host {
+    use std::path::Path;
+    use std::sync::{mpsc, Arc};
+
+    use dsl_windows_protocol::{BUFFER_LINK, LINK};
+    use dsx_process::link_listener::Carries;
+    use dsx_transport::Stop;
+
+    use super::buffers::Buffers;
+    use super::desktop::{door, Desktop, Door, Event};
+    use super::guests;
+    use crate::channels::{self, Caller};
+    use crate::parts::{Given, Part, Running};
+
+    /// The part of the service that shows the guests' windows.
+    #[derive(Default)]
+    pub struct Windows {
+        shown: Option<Shown>,
+    }
+
+    /// What runs while the guest does.
+    struct Shown {
+        stop: Stop,
+        door: Door,
+        _buffers: Buffers,
+        links: Vec<(String, String)>,
+    }
+
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            self.stop.stop();
+            self.door.send(Event::End);
+        }
+    }
+
+    fn show(state: &Path) -> Result<Shown, String> {
+        let said = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
+        let (door, inside) = door().map_err(|e| said("no way into the desktop", &e))?;
+        let (connected, connects) = mpsc::channel();
+        let own = door.clone();
+        std::thread::Builder::new()
+            .name("dsl-desktop".into())
+            .spawn(move || {
+                let desktop = match Desktop::connect(own) {
+                    Ok(desktop) => desktop,
+                    Err(error) => {
+                        let _ = connected.send(Err(error));
+                        return;
+                    }
+                };
+                let _ = connected.send(Ok(()));
+                if let Err(error) = desktop.run(&inside) {
+                    eprintln!("dsl-hostd: {error}");
+                }
+            })
+            .map_err(|e| said("the windows' thread does not start", &e))?;
+        connects
+            .recv()
+            .map_err(|e| said("the windows' thread ended", &e))??;
+
+        let at = |name: &str| (name.to_owned(), channels::link(state, name));
+        let links = vec![at(LINK), at(BUFFER_LINK)];
+        // First, as it finds out whether another service of this state has the places.
+        let mut listener = channels::bind(&links[0].1, Carries::Frames, Caller::Guest)
+            .map_err(|e| said("no socket for the apps' windows", &e))?;
+        let taken = Buffers::bind(Path::new(&links[1].1))
+            .map_err(|e| said("no socket for the apps' pictures", &e))?;
+        taken
+            .serve(Arc::new(door.clone()))
+            .map_err(|e| said("the apps' pictures are not taken", &e))?;
+        let stop = Stop::new();
+        let (stopped, hears) = (stop.clone(), door.clone());
+        std::thread::Builder::new()
+            .name("dsl-windows".into())
+            .spawn(move || {
+                let hears: Arc<dyn guests::Hears> = Arc::new(hears);
+                guests::serve(&mut listener, &stopped, &hears);
+            })
+            .map_err(|e| said("the apps' windows are not served", &e))?;
+        Ok(Shown {
+            stop,
+            door,
+            _buffers: taken,
+            links,
+        })
+    }
+
+    impl Part for Windows {
+        fn name(&self) -> &'static str {
+            "windows"
+        }
+
+        fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
+            match show(running.state) {
+                Ok(now) => self.shown = Some(now),
+                // The rest of DSL works without a desktop, as on a server.
+                Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),
+            }
+            Ok(Given::default())
+        }
+
+        fn links(&self) -> Vec<(String, String)> {
+            (self.shown.as_ref())
+                .map(|shown| shown.links.clone())
+                .unwrap_or_default()
+        }
+
+        fn stopped(&mut self) {
+            self.shown = None;
+        }
+    }
+}

@@ -78,7 +78,11 @@ pub trait Part: Send {
 /// Every part, in the order they start.
 pub fn parts() -> Vec<Box<dyn Part>> {
     // Each part adds itself here.
-    vec![Box::new(crate::integration::Integration::default())]
+    vec![
+        #[cfg(target_os = "linux")]
+        Box::new(crate::windows::Windows::default()),
+        Box::new(crate::integration::Integration::default()),
+    ]
 }
 
 /// Prepares every part, and gathers what they give the kernel process.

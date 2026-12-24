@@ -7,12 +7,33 @@
 
 use crate::units::{Addition, Scope};
 
+#[path = "../../compositor/src/units.rs"]
+mod windows;
+
 /// What every part adds to every distribution, in the order the parts start.
 pub fn additions() -> Vec<Addition> {
     let mut additions: Vec<Addition> = Vec::new();
     // Each part adds its own here: additions.extend(<part>::additions());
+    additions.extend(windows());
     additions.extend(integration());
     additions
+}
+
+/// The apps' windows on the host.
+fn windows() -> [Addition; 2] {
+    [
+        Addition::Unit {
+            scope: Scope::User,
+            name: windows::UNIT.to_owned(),
+            text: windows::unit(),
+            started: true,
+        },
+        Addition::File {
+            path: windows::ENVIRONMENT.to_owned(),
+            bytes: windows::environment().into_bytes(),
+            mode: 0o644,
+        },
+    ]
 }
 
 /// The host's start menu, sound and files.
