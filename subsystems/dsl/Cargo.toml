@@ -6,10 +6,15 @@
 resolver = "2"
 members = [
     "guest/compositor",
+    "guest/cuda",
+    "guest/cuda/calls",
+    "guest/cuda/link",
+    "guest/cuda/nvml",
     "guest/first-files",
     "guest/init",
     "guest/integration",
     "host/core",
+    "host/cuda",
     "protocol/base",
     "protocol/integration",
     "protocol/windows",

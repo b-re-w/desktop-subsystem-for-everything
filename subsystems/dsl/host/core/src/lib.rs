@@ -4,6 +4,7 @@
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`command_line`]: a command for the guest's shell, as it was typed.
 //! - [`control`]: what the guest's first program says to the service.
+//! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`fetch`]: downloads a publisher's image.
 //! - [`idle`]: when nobody uses the host, as the host says it.
@@ -30,6 +31,8 @@ pub mod blank_disk;
 pub mod channels;
 pub mod command_line;
 pub mod control;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod cuda;
 pub mod distros;
 pub mod fetch;
 pub mod idle;

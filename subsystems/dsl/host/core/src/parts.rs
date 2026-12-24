@@ -82,6 +82,8 @@ pub fn parts() -> Vec<Box<dyn Part>> {
         #[cfg(target_os = "linux")]
         Box::new(crate::windows::Windows::default()),
         Box::new(crate::integration::Integration::default()),
+        #[cfg(any(windows, target_os = "linux"))]
+        Box::new(crate::cuda::Cuda::default()),
     ]
 }
 

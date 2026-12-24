@@ -16,6 +16,7 @@ pub fn additions() -> Vec<Addition> {
     // Each part adds its own here: additions.extend(<part>::additions());
     additions.extend(windows());
     additions.extend(integration());
+    additions.extend(crate::cuda::additions());
     additions
 }
 

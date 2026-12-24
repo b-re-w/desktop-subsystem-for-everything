@@ -1,0 +1,47 @@
+[package]
+name = "dsl-host-cuda"
+version = "0.1.0"
+description = "The host's side of DSL's CUDA: the driver API and NVML of the host's own driver, called for programs of the guest"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "dsl_host_cuda"
+path = "src/lib.rs"
+
+# One process for each program of the guest that uses the GPU.
+[[bin]]
+name = "dsl-cuda"
+path = "src/bin/dsl-cuda.rs"
+
+[dependencies]
+dsl-cuda-calls = { path = "../../guest/cuda/calls" }
+
+[target.'cfg(windows)'.dependencies]
+dsx-base = { path = "../../../../dsx/base" }
+dsx-memory = { path = "../../../../dsx/memory" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+dsl-cuda-calls = { path = "../../guest/cuda/calls" }
+
+[dev-dependencies]
+# The guest's libraries themselves, so that a test goes the whole way.
+dsl-guest-cuda = { path = "../../guest/cuda" }
+dsl-guest-nvml = { path = "../../guest/cuda/nvml" }
+dsl-cuda-link = { path = "../../guest/cuda/link" }

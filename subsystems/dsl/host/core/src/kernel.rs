@@ -192,8 +192,18 @@ mod tests {
         let links = [("dsl-example".to_owned(), r"\\.\pipe\dsl-example".to_owned())];
         let given = Given {
             folders: vec![("share-1".into(), "D:/work".into())],
-            arguments: vec!["--sound-name".into(), "DSL".into()],
-            words: vec!["dsl.share=ubuntu-26.04:share-1:work".into()],
+            arguments: vec![
+                "--sound-name".into(),
+                "DSL".into(),
+                "--system-folder".into(),
+                "nvidia-0=/usr/lib64".into(),
+                "--device".into(),
+                "/dev/nvidiactl".into(),
+            ],
+            words: vec![
+                "dsl.share=ubuntu-26.04:share-1:work".into(),
+                "dsl.nvidia=580.95.05:1".into(),
+            ],
         };
         let start = Start {
             program: Path::new("dsx-process-kernel.exe"),
@@ -233,8 +243,15 @@ mod tests {
              hosted_disk_writable=ubuntu-26.04-data=data-ubuntu-26.04/data.img \
              hosted_disk=zorin-18-core=system-zorin-18-core/system.erofs \
              hosted_disk_writable=zorin-18-core-data=data-zorin-18-core/data.img \
-             dsl.share=ubuntu-26.04:share-1:work quiet"
+             dsl.share=ubuntu-26.04:share-1:work dsl.nvidia=580.95.05:1 quiet"
         );
+        let given: Vec<_> = plan
+            .arguments
+            .windows(2)
+            .filter(|pair| ["--system-folder", "--device"].contains(&pair[0].as_str()))
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(given, ["nvidia-0=/usr/lib64", "/dev/nvidiactl"]);
         // The guest has all of the host's memory to use, and always runs in the container.
         assert_eq!(
             plan.arguments[..4],

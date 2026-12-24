@@ -481,8 +481,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-cuda-calls"
+version = "0.1.0"
+
+[[package]]
+name = "dsl-cuda-link"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "libc",
+]
+
+[[package]]
 name = "dsl-first-files"
 version = "0.1.0"
+
+[[package]]
+name = "dsl-guest-cuda"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-link",
+]
+
+[[package]]
+name = "dsl-guest-nvml"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-link",
+]
 
 [[package]]
 name = "dsl-host-core"
@@ -490,6 +518,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "dsl-base-protocol",
+ "dsl-host-cuda",
  "dsl-integration-protocol",
  "dsl-windows-protocol",
  "dsx-base",
@@ -512,6 +541,19 @@ dependencies = [
  "wayland-protocols",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsl-host-cuda"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-link",
+ "dsl-guest-cuda",
+ "dsl-guest-nvml",
+ "dsx-base",
+ "dsx-memory",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

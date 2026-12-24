@@ -65,6 +65,10 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 block2 = "0.6"
 objc2 = "0.6"
 
+# CUDA, which neither macOS nor Android has.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+dsl-host-cuda = { path = "../cuda" }
+
 [target.'cfg(windows)'.dependencies]
 # The shortcuts of the start menu, and the window that hears that the user signs out.
 dsx-window = { path = "../../../../dsx/window" }
