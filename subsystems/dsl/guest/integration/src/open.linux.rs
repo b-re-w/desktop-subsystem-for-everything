@@ -108,19 +108,21 @@ fn mounted(name: &str, mounts: &str) -> Option<String> {
         if source.next() != Some("hosted") || source.next() != Some(name) {
             return None;
         }
-        // A blank in a path is written as its octal number.
-        let place = mount.split(' ').nth(4)?;
-        let blanks = [
-            ("\\040", " "),
-            ("\\011", "\t"),
-            ("\\012", "\n"),
-            ("\\134", "\\"),
-        ];
-        let plain = blanks
-            .iter()
-            .fold(place.to_owned(), |text, (from, to)| text.replace(from, to));
-        Some(plain)
+        Some(plain(mount.split(' ').nth(4)?))
     })
+}
+
+/// A path as a `mountinfo` writes it, without the octal numbers that stand for its blanks.
+pub(crate) fn plain(path: &str) -> String {
+    let blanks = [
+        ("\\040", " "),
+        ("\\011", "\t"),
+        ("\\012", "\n"),
+        ("\\134", "\\"),
+    ];
+    blanks
+        .iter()
+        .fold(path.to_owned(), |text, (from, to)| text.replace(from, to))
 }
 
 /// The command that has D-Bus start an app that is only started so.

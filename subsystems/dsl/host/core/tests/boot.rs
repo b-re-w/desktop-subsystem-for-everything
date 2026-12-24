@@ -92,12 +92,43 @@ fn installed(programs: &Path, name: &str, id: &str) -> PathBuf {
     state
 }
 
+/// Has the distribution see a folder of the host, before DSL runs or while it does.
+fn share(programs: &Path, state: &Path, id: &str, folder: &Path) {
+    let shared = program(programs, "dsl")
+        .arg("--state")
+        .arg(state)
+        .args(["share", id])
+        .arg(folder)
+        .arg("on")
+        .status()
+        .unwrap();
+    assert!(shared.success());
+}
+
+/// The devices in a distribution's `/dev` that lead to the host's programs, and why each is there.
+/// Only root opens them ([`l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run`]
+/// looks). What the host tells the guest's first program goes over others, which must not be here:
+/// who opened one of those would be taken for that program.
+fn devices_of_the_host(id: &str) -> Vec<String> {
+    // The distribution's own service opens it, for each connection that shows this distribution's
+    // files, and no other's, to the user's programs on the host. Only Windows shows the
+    // guests' files so (at `\\dsx`), and no other host has anything for the service to talk to.
+    let files = cfg!(windows).then(|| format!("host-dsl-files-{id}"));
+    // The distribution's own service says over it which app a sound is of, and hears how loud the
+    // user has it. It has no part in the sound itself.
+    files.into_iter().chain(["host-dsl-sound".into()]).collect()
+}
+
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs() {
     let programs = given("DSL_TEST_PROGRAMS");
     let id = std::env::var("DSL_TEST_DISTRIBUTION").expect("DSL_TEST_DISTRIBUTION is not set");
     let state = installed(&programs, "boot", &id);
+    // The distribution unmounts it as it powers off, as it does all of its file systems.
+    let shared = state.join("shared-by-the-test");
+    std::fs::create_dir(&shared).unwrap();
+    share(&programs, &state, &id, &shared);
 
     // The first start makes the file system of the user's disk, and the second finds it.
     for start in ["first", "second"] {
@@ -132,6 +163,7 @@ fn l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs() {
 struct Shell {
     programs: PathBuf,
     state: PathBuf,
+    id: String,
 }
 
 impl Shell {
@@ -182,6 +214,18 @@ impl Shell {
         }
     }
 
+    /// Has the distribution see the folder `name` that this makes in the test's state, and gives
+    /// it with where the distribution has it.
+    fn share(&self, name: &str) -> (PathBuf, String) {
+        let folder = self.state.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        share(&self.programs, &self.state, &self.id, &folder);
+        let mounts = self.must(&["findmnt", "--noheadings", "--output=TARGET", "--list"]);
+        let end = format!("/{name}");
+        let place = mounts.lines().map(str::trim).find(|it| it.ends_with(&end));
+        (folder, place.expect("it is not mounted").to_owned())
+    }
+
     /// Fetches the lists of packages, all of them.
     fn update(&self) {
         let text = self.must(&["apt-get", "-o", "Acquire::Retries=0", "update"]);
@@ -222,7 +266,11 @@ fn shell(name: &str) -> Shell {
     let programs = given("DSL_TEST_PROGRAMS");
     let id = std::env::var("DSL_TEST_DISTRIBUTION").expect("DSL_TEST_DISTRIBUTION is not set");
     let state = installed(&programs, name, &id);
-    Shell { programs, state }
+    Shell {
+        programs,
+        state,
+        id,
+    }
 }
 
 #[test]
@@ -243,8 +291,18 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(said(&both), "root\n/root\nsystemd");
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
-    // The way to the service is the guest's first program's alone.
-    assert!(!shell.must(&["ls", "/dev"]).contains("host-dsl"));
+    let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
+    let expected: Vec<String> = devices_of_the_host(&shell.id)
+        .iter()
+        .map(|name| format!("/dev/{name} 600 root"))
+        .collect();
+    assert_eq!(devices.lines().collect::<Vec<_>>(), expected);
+
+    // The user unmounts a folder of the host as any other file system. What was written in another
+    // one right before the distribution powers off is the host's.
+    let (_, unmounted) = shell.share("test-unmounted");
+    shell.must(&["umount", &unmounted]);
+    let (kept, place) = shell.share("test-kept");
 
     // What it is given on its input comes out as it was, to the last byte.
     let bytes: Vec<u8> = (0..300_000u32).map(|n| (n * 7 % 251) as u8).collect();
@@ -298,6 +356,24 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     window.until("code-130", soon);
     window.type_in("exit 3\r");
     assert_eq!(window.end(), 3);
+
+    let write = r#"
+import mmap, sys
+with open(sys.argv[1] + "/mapped", "wb+") as file:
+    file.truncate(8192)
+    pages = mmap.mmap(file.fileno(), 8192)
+    pages[:] = b"m" * 8192
+    with open(sys.argv[1] + "/written", "wb") as other:
+        other.write(b"w" * 5000)
+"#;
+    shell.must(&["python3", "-c", write, &place]);
+    let log = layout::log(&shell.state);
+    drop(shell);
+    let read = |name: &str| std::fs::read(kept.join(name)).unwrap();
+    assert!(read("mapped") == [b'm'; 8192]);
+    assert!(read("written") == [b'w'; 5000]);
+    let log = String::from_utf8_lossy(&std::fs::read(log).unwrap()).into_owned();
+    assert!(!log.contains("Failed unmounting"), "{log}");
 }
 
 #[test]

@@ -982,8 +982,17 @@ mod tests {
 
     #[test]
     fn lfr5_a_guests_file_never_leaves_its_folder() {
-        assert_eq!(file_name("../../.bashrc"), "....bashrc");
+        // Without its slashes it is one name, whatever else is in it.
+        assert_eq!(file_name("../../.bashrc"), ".....bashrc");
         assert_eq!(file_name(".."), "file");
+        assert_eq!(file_name("../"), "file");
+        assert_eq!(file_name("/./"), "file");
         assert_eq!(file_name("a\nb.txt"), "ab.txt");
+        let folder = Path::new("/drag");
+        for name in ["../../.bashrc", "/etc/passwd", "..", "../", "", "a/../../b"] {
+            let place = free_place(folder, &file_name(name));
+            assert_eq!(place.parent(), Some(folder), "{name:?}: {place:?}");
+            assert!(place.file_name().is_some(), "{name:?}: {place:?}");
+        }
     }
 }

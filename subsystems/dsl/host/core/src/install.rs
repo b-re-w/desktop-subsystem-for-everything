@@ -384,7 +384,8 @@ mod tests {
         .unwrap();
         let running = Lock::take(&layout::running(&state)).unwrap();
         assert!(running.is_some());
-        assert!(remove(&state, &pin.id).unwrap_err().contains("dsl stop"));
+        let why = remove(&state, &pin.id).unwrap_err();
+        assert!(why.contains("dsl stop"), "{why}");
         assert!(layout::system_disk(&state, &pin.id).exists());
         drop(running);
         remove(&state, &pin.id).unwrap();

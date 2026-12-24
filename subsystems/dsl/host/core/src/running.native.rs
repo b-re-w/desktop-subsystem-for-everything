@@ -15,7 +15,7 @@ pub fn kernel_left(_state: &Path, _wait: bool) -> io::Result<bool> {
 }
 
 pub fn start(lock: &Lock, _state: &Path, kernel: &mut Command) -> io::Result<Child> {
-    let file = lock.file().as_raw_fd();
+    let file = lock.give().as_raw_fd();
     // SAFETY: only calls that may be made between a fork and an exec. The signals this service
     // waits for ([`crate::session_end`]) are blocked in it, and are not to be in the kernel.
     unsafe {
