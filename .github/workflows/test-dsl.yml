@@ -432,3 +432,14 @@ jobs:
           bash "$GITHUB_WORKSPACE/.scratch/dsl-boot/told.sh" \
             timeout 300 cargo test -p dsx-process --test exec_linux -- --ignored --exact --nocapture \
             x_fr4_a_program_runs_in_place_of_another_wherever_the_kernel_puts_it
+
+      # What a program says of where it ended is read with the program itself.
+      - name: Keep DSL's programs of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-programs-${{ matrix.os }}
+          path: |
+            .scratch/dsl-boot/programs/dsl*
+            .scratch/dsl-boot/programs/dsx-*
+          retention-days: 7
