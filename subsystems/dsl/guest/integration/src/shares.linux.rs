@@ -1,8 +1,10 @@
 //! The host's folders and drives in a distribution: each a mount of the host's own folder, so
 //! there is no copy and nothing to bring up to date.
 //!
-//! The guest's first program makes the mounts and holds them, those the distribution starts with
-//! and those that come while it runs ([`Shares::change`]). One that is taken away is shut down
+//! The guest's first program makes the mounts, those the distribution starts with and those that
+//! come while it runs ([`Shares::change`]). It holds another mount of the same file system, which
+//! is at no place: the kernel does not unmount one that somebody holds, and the distribution
+//! unmounts its own as it powers off, or when its user says so. One that is taken away is shut down
 //! wherever the distribution has put it, not only unmounted: a file that is open in it gives an
 //! error (EIO) from then on, and a page of one that a program has mapped ends the program as a
 //! file cut short does (SIGBUS). Nothing is lost by that, since what a program wrote was the host's
@@ -17,12 +19,13 @@ use std::fs::{File, Permissions};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{chown, PermissionsExt};
+use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use dsl_integration_protocol::shares::{Place, Seen, DRIVES};
 
+use crate::open::plain;
 use crate::root::{path_of, Root};
 use crate::user;
 
@@ -35,8 +38,10 @@ struct Made {
     seen: Seen,
     /// Where in the distribution it goes.
     at: String,
-    /// The mount: it stays the same one when it is moved, and once it is unmounted.
-    mount: OwnedFd,
+    /// The mount that goes there. Nobody holds it once it is in its place.
+    placed: Option<OwnedFd>,
+    /// Another one of the same file system, by which it is known wherever the first is.
+    held: OwnedFd,
 }
 
 /// What one distribution sees of the host's.
@@ -86,7 +91,8 @@ impl Shares {
             // By its descriptor: a link the distribution has on the way leads nowhere else.
             let target = Root::open(&self.root)
                 .and_then(|tree| tree.at(&one.at, libc::O_PATH | libc::O_DIRECTORY));
-            if let Err(error) = target.and_then(|target| attach(&one.mount, &target)) {
+            let Some(mount) = &one.placed else { continue };
+            if let Err(error) = target.and_then(|target| attach(mount, &target)) {
                 eprintln!("dsl-init: {id} does not see {:?}: {error}", one.seen);
             }
         }
@@ -101,8 +107,12 @@ impl Shares {
         }
     }
 
-    /// `entered` ends once the distribution's first program runs.
+    /// The process that puts the mounts in their places has them, and `entered` ends once it
+    /// runs the distribution's first program. This one lets go of them.
     pub fn entering(&self, entered: File) {
+        for one in &mut *self.made.lock().unwrap_or_else(PoisonError::into_inner) {
+            one.placed = None;
+        }
         *self.entered.lock().unwrap_or_else(PoisonError::into_inner) = Some(entered);
     }
 
@@ -118,17 +128,14 @@ impl Shares {
             while let Some(at) = made.iter().position(|one| one.seen == seen) {
                 let one = made.swap_remove(at);
                 // First that nothing of it is reached, wherever it is mounted, then its place.
-                if let Err(why) = shut_down(&one.mount) {
+                if let Err(why) = shut_down(&one.held) {
                     failed.push(format!("{}: {why}", one.at));
                 }
                 let gone = self
                     .wait_until_entered()
-                    .and_then(|()| within(systemd, || detach(&one.mount)));
-                match gone {
-                    // The distribution unmounted it itself.
-                    Err(why) if why.raw_os_error() == Some(libc::EINVAL) => {}
-                    Err(why) => failed.push(format!("{} stays, without files: {why}", one.at)),
-                    Ok(()) => {}
+                    .and_then(|()| take_away(systemd, &one.held));
+                if let Err(why) = gone {
+                    failed.push(format!("{} stays, without files: {why}", one.at));
                 }
             }
         }
@@ -140,9 +147,11 @@ impl Shares {
             let done = self.wait_until_entered().and_then(|()| {
                 // As the distribution's programs see it, with what they mounted.
                 let tree = Root::open(Path::new(&format!("/proc/{systemd}/root")))?;
-                let one = make(&self.root, &tree, seen.clone())?;
+                let mut one = make(&self.root, &tree, seen.clone())?;
                 let target = tree.at(&one.at, libc::O_PATH | libc::O_DIRECTORY)?;
-                within(systemd, || attach(&one.mount, &target))?;
+                if let Some(mount) = one.placed.take() {
+                    within(systemd, || attach(&mount, &target))?;
+                }
                 Ok(one)
             });
             match done {
@@ -198,7 +207,7 @@ fn make(root: &Path, tree: &Root, seen: Seen) -> io::Result<Made> {
         _ => std::fs::create_dir_all(&records)?,
     }
     std::fs::set_permissions(&records, Permissions::from_mode(0o700))?;
-    let mount = new_mount(&[
+    let placed = new_mount(&[
         (c"source", folder),
         (c"uid", &user.uid.to_string()),
         (c"gid", &user.gid.to_string()),
@@ -206,7 +215,13 @@ fn make(root: &Path, tree: &Root, seen: Seen) -> io::Result<Made> {
         (c"dmode", "0755"),
         (c"records", &records.to_string_lossy()),
     ])?;
-    Ok(Made { seen, at, mount })
+    let held = another(&placed)?;
+    Ok(Made {
+        seen,
+        at,
+        placed: Some(placed),
+        held,
+    })
 }
 
 /// The kernel's numbers for its calls on mounts (`linux/mount.h`).
@@ -218,6 +233,8 @@ const MOUNT_ATTR_NOSUID: libc::c_uint = 2;
 const MOUNT_ATTR_NODEV: libc::c_uint = 4;
 const MOVE_MOUNT_F_EMPTY_PATH: libc::c_uint = 4;
 const MOVE_MOUNT_T_EMPTY_PATH: libc::c_uint = 0x40;
+const OPEN_TREE_CLONE: libc::c_uint = 1;
+const OPEN_TREE_CLOEXEC: libc::c_uint = libc::O_CLOEXEC as libc::c_uint;
 /// `linux/fs.h`: shuts a file system down, with nothing written first.
 const FS_IOC_SHUTDOWN: u32 = 0x8004_587d;
 const FS_SHUTDOWN_FLAGS_NOLOGFLUSH: u32 = 2;
@@ -269,6 +286,21 @@ fn new_mount(options: &[(&CStr, &str)]) -> io::Result<OwnedFd> {
     }
 }
 
+/// Another mount of the file system of `mount`, which is at no place.
+fn another(mount: &OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: an open mount and an empty NUL-terminated path; the descriptor it gives is this
+    // caller's alone.
+    unsafe {
+        let made = libc::syscall(
+            libc::SYS_open_tree,
+            mount.as_raw_fd(),
+            c"".as_ptr(),
+            OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as libc::c_uint,
+        );
+        Ok(OwnedFd::from_raw_fd(done(made)? as i32))
+    }
+}
+
 /// Puts `mount` over the folder `target`, which is in this thread's namespace of mounts.
 fn attach(mount: &OwnedFd, target: &File) -> io::Result<()> {
     // SAFETY: two open descriptors, and two empty NUL-terminated paths.
@@ -285,11 +317,48 @@ fn attach(mount: &OwnedFd, target: &File) -> io::Result<()> {
     .map(drop)
 }
 
-/// Takes `mount` from its place in this thread's namespace of mounts, whatever that is by now.
-fn detach(mount: &OwnedFd) -> io::Result<()> {
+/// Takes the mounts of the file system of `held` from their places in the distribution whose
+/// first program is `systemd`, wherever those are by now. There is none when the distribution
+/// unmounted it itself.
+fn take_away(systemd: i32, held: &OwnedFd) -> io::Result<()> {
+    let device = File::open(format!("/proc/self/fd/{}", held.as_raw_fd()))?
+        .metadata()?
+        .dev();
+    let tree = Root::open(Path::new(&format!("/proc/{systemd}/root")))?;
+    let mounts = std::fs::read_to_string(format!("/proc/{systemd}/mountinfo"))?;
+    for place in places(&mounts, device) {
+        let folder = tree.at(&place, libc::O_PATH | libc::O_DIRECTORY)?;
+        if folder.metadata()?.dev() != device {
+            return Err(io::Error::other(format!(
+                "something else is mounted over {place}"
+            )));
+        }
+        within(systemd, || detach(&folder))?;
+    }
+    Ok(())
+}
+
+/// Where `mounts`, a process's `mountinfo`, has the whole of the file system `device`, the last
+/// one mounted first.
+fn places(mounts: &str, device: u64) -> Vec<String> {
+    let device = format!("{}:{}", libc::major(device), libc::minor(device));
+    mounts
+        .lines()
+        .rev()
+        .filter_map(|line| {
+            let mut words = line.split(' ').skip(2);
+            let whole = words.next()? == device && words.next()? == "/";
+            whole.then(|| words.next().map(plain)).flatten()
+        })
+        .collect()
+}
+
+/// Takes the mount that `folder` is the root of from its place in this thread's namespace of
+/// mounts.
+fn detach(folder: &File) -> io::Result<()> {
     // SAFETY: an open folder, and a NUL-terminated path: the folder this thread is in.
     unsafe {
-        done(libc::fchdir(mount.as_raw_fd()).into())?;
+        done(libc::fchdir(folder.as_raw_fd()).into())?;
         done(libc::umount2(c".".as_ptr(), libc::MNT_DETACH).into()).map(drop)
     }
 }
@@ -389,6 +458,20 @@ fn mount_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x_fr21_the_places_of_a_folder_of_the_host_are_found() {
+        let mounts = "\
+22 1 0:30 / / rw,relatime - overlay overlay rw,lowerdir=/a
+40 22 0:41 / /home/ana/My\\040Work rw,nosuid,nodev - hosted dsl-0 rw
+41 22 0:42 / /mnt rw,nosuid,nodev - hosted dsx-drives rw
+42 22 0:41 /inner /srv/part rw,nosuid,nodev - hosted dsl-0 rw
+43 22 0:41 / /srv/whole rw,nosuid,nodev - hosted dsl-0 rw
+";
+        let found = places(mounts, libc::makedev(0, 41));
+        assert_eq!(found, ["/srv/whole", "/home/ana/My Work"]);
+        assert!(places(mounts, libc::makedev(0, 4)).is_empty());
+    }
 
     #[test]
     fn x_fr21_a_folder_is_made_where_the_host_folder_goes() {
