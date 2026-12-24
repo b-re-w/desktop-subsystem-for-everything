@@ -34,9 +34,10 @@ pub const DATA_DISK: &str = "-data";
 /// The word that has the guest say what runs in each distribution once it is up.
 pub const REPORT_WORD: &str = "dsl.report";
 
-/// The word that has the kernel drop files as well, those that nothing used since it last did, when
-/// it is told to let go of what it does not use. A distribution's own files are on a disk of the kernel's, whose pages the
-/// host cannot take back.
+/// The word that has the kernel drop files as well when it is told to let go of what it does not
+/// use: those that nothing used since it last did, and what the last program used once more by
+/// itself some time later. A distribution's own files are on a disk of the kernel's, whose pages
+/// the host cannot take back.
 pub const LET_GO_WORD: &str = "hosted_let_go=files";
 
 /// The kernel command line's word that names the installed distributions, in order.

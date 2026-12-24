@@ -228,8 +228,7 @@ fn run_guest(
     {
         let (asked, stop) = (Arc::clone(&session), Arc::clone(&stop));
         let (answering, waiting) = (Arc::clone(&answering), Arc::clone(waiting));
-        let opens = Arc::clone(&shells);
-        let (looking, watches) = (Arc::clone(&looking), Arc::clone(&looking));
+        let (opens, looking) = (Arc::clone(&shells), Arc::clone(&looking));
         let place = channels::place(state, channels::SERVICE);
         let started = move |how: Result<(), String>| {
             // From here on the parts, the guest and the service all take connections.
@@ -243,7 +242,7 @@ fn run_guest(
             }
         };
         control
-            .follow(Arc::clone(&session), shells, watches, started)
+            .follow(Arc::clone(&session), shells, started)
             .map_err(|why| why.to_string())?;
     }
 

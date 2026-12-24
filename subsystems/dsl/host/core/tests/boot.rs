@@ -291,19 +291,36 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(said(&both), "root\n/root\nsystemd");
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
-    // Each of these was the last shell as it ended, with no window open: the kernel was told once
-    // for each to let go of the files nothing used. This one ends so too, and leaves a file to be
-    // written. Once it is, and the disk rests, the kernel does it once more by itself, while the
-    // next shell is open and nobody tells it anything.
-    let count = "$(sed -n 's/^drop_pagecache //p' /proc/vmstat)";
-    let write = format!(
-        "sysctl --quiet --write vm.dirty_expire_centisecs=100 vm.dirty_writeback_centisecs=100; \
-         echo {count}; echo written > /root/written"
+    // Each of these was the last shell as it ended, with no window open. So is the next one, which
+    // leaves a file that it read, one that it wrote, and the inodes of all it looked at. They stay
+    // for a command that may follow. None does, and within a minute they are gone, although a shell
+    // is open by then and nobody tells the kernel anything.
+    shell.must(&["sh", "-c", "head -c 64M /dev/urandom > /root/read; sync"]);
+    let held = r#"
+held() {
+    set -- $(sed -n 's/^\(Active\|Inactive\)(file): *\([0-9]*\) kB$/\2/p' /proc/meminfo) \
+        $(cat /proc/sys/fs/inode-nr)
+    echo $(($1 + $2)) $3
+}
+"#;
+    let last =
+        "set -- $(held); find /usr > /dev/null; cp /root/read /root/written; echo $2 $(held)";
+    let left = shell.must(&["sh", "-c", &format!("{held}{last}")]);
+    let left: Vec<u64> = left
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let [inodes_before, files, inodes] = left[..] else {
+        panic!("{left:?}");
+    };
+    assert!(inodes > inodes_before, "{left:?}");
+    let files = files.saturating_sub(96 << 10);
+    let inodes = (inodes_before + inodes) / 2;
+    let gone = format!(
+        "{held}until set -- $(held); [ $1 -le {files} ] && [ $2 -le {inodes} ]; do sleep 1; done"
     );
-    let before: u64 = said(&shell.run(&["sh", "-c", &write])).parse().unwrap();
-    let after = before + 2;
-    let dropped = format!("until [ {count} -ge {after} ]; do sleep 0.1; done");
-    shell.must(&["timeout", "60", "sh", "-c", &dropped]);
+    shell.must(&["timeout", "60", "sh", "-c", &gone]);
+    shell.must(&["rm", "/root/read", "/root/written"]);
 
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
     let expected: Vec<String> = devices_of_the_host(&shell.id)

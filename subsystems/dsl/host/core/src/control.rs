@@ -10,16 +10,14 @@ use dsx_transport::Listener;
 
 use crate::channels::{self, Caller};
 use crate::idle;
-use crate::looking::Looking;
 use crate::session::Session;
 use crate::shells::Shells;
 
 /// Tells the guest when nobody uses the host, and when somebody does again: the distributions'
-/// own jobs start in between, and what nothing used since may go.
-fn tell_idle(shells: &Arc<Shells>, looking: Arc<Looking>) {
+/// own jobs start in between.
+fn tell_idle(shells: &Arc<Shells>) {
     let shells = Arc::clone(shells);
     let tell = move |idle| {
-        looking.host_is_idle(idle);
         // A guest that is gone has no jobs.
         shells.tell_guest(Body::HostIdle(HostIdle { idle }));
     };
@@ -48,7 +46,6 @@ impl Control {
         mut self,
         session: Arc<Session>,
         shells: Arc<Shells>,
-        looking: Arc<Looking>,
         started: impl FnOnce(Result<(), String>) + Send + 'static,
     ) -> std::io::Result<()> {
         let run = move || {
@@ -63,7 +60,7 @@ impl Control {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
             });
-            tell_idle(&shells, looking);
+            tell_idle(&shells);
             while let Ok(frame) = guest.recv(None) {
                 match decode(&frame) {
                     Ok(Body::DistributionUp(up)) => session.up(&up.id),

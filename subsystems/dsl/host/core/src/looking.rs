@@ -2,14 +2,9 @@
 //!
 //! When the last of them ends, the guest is told once to let go of what nothing uses. Nothing in
 //! it is stopped: its services, containers and jobs go on. An open shell counts although nothing
-//! is typed in it.
-//!
-//! The guest keeps what was used since it was last told, so that the next command of a script finds
-//! its files. It is told again when the host says that its user left or came back while nobody looks
-//! at the guest: what the last program used, and nothing since, goes then at the latest.
-//!
-//! All of this follows what the shells, the compositors and the host say; nothing here waits or
-//! asks.
+//! is typed in it. All of this follows what the shells and the compositors do; nothing here waits
+//! or asks. The guest keeps the files that were used just before, for a script's next command, and
+//! lets go of them by itself some time after it was last told.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,8 +18,6 @@ struct Now {
     shells: usize,
     /// Each window, by its compositor's connection and its number there.
     windows: BTreeSet<(u32, i32)>,
-    /// Whether the host's user is away, as the host said last.
-    is_away: bool,
 }
 
 impl Now {
@@ -69,17 +62,6 @@ impl Looking {
     pub fn shell(&self) -> OpenShell<'_> {
         self.change(|now| now.shells += 1);
         OpenShell(self)
-    }
-
-    /// The host says whether its user is away, first as it is and then each time that changes.
-    pub fn host_is_idle(&self, is_away: bool) {
-        let tells = {
-            let mut now = self.now();
-            std::mem::replace(&mut now.is_away, is_away) != is_away && !now.is_looked_at()
-        };
-        if tells {
-            (self.nobody)();
-        }
     }
 
     fn hear(&self, event: &GuestEvent) {
@@ -212,24 +194,6 @@ pub mod tests {
 
         // Whoever shows the windows hears all of it.
         assert_eq!(windows.shows.0.lock().unwrap().len(), 6);
-    }
-
-    #[test]
-    fn l_nfr1_the_host_becoming_idle_asks_again_when_nobody_looks() {
-        let (looking, asked) = counting();
-        // How it is as the guest starts is no change.
-        looking.host_is_idle(false);
-        assert_eq!(asked.load(Ordering::SeqCst), 0);
-        looking.host_is_idle(true);
-        looking.host_is_idle(true);
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-        looking.host_is_idle(false);
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
-        let shell = looking.shell();
-        looking.host_is_idle(true);
-        assert_eq!(asked.load(Ordering::SeqCst), 2, "a shell is open");
-        drop(shell);
-        assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 
     #[test]
