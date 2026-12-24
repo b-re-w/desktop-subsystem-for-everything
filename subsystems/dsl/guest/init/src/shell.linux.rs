@@ -6,17 +6,19 @@
 //! shell, and one that writes faster than its terminal takes holds up nothing else.
 //!
 //! What the shell is like is as `wsl.exe` has it: the user's login shell when no command is given,
-//! and otherwise the same shell run for that command.
+//! and otherwise the same shell run for that command, in the folder the host names.
 
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
 use dsl_base_protocol::types::{OpenShell, ShellOpened};
 use dsl_base_protocol::{Body, SHELL_LINK};
+use dsl_integration::open::here;
 use dsx_protocol::host_api::types::{self, envelope};
 use dsx_shell::{Said, NOT_STARTED};
 use dsx_transport::{host_link, Connection, TransportError};
@@ -125,9 +127,18 @@ fn run(
         let mut sender = sender.lock().unwrap_or_else(PoisonError::into_inner);
         send(|frame| sender.send(frame), body)
     };
+    // The distribution's mounts, where the folders of the host have their places.
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let (folder, why) = account.folder(asked, &mounts)?;
+    if let Some(why) = why {
+        let end = if asked.pty { "\r\n" } else { "\n" };
+        let data = format!("dsl: {why}{end}").into_bytes();
+        say(Said::Output { data, stderr: true })?;
+    }
     let cells = |count: u32| u16::try_from(count).unwrap_or(u16::MAX);
     let terminal = (asked.pty).then(|| (cells(asked.rows), cells(asked.cols)));
-    let mut shell = dsx_shell::start(account.command(asked, language()), terminal, say)?;
+    let command = account.command(asked, language(), &folder);
+    let mut shell = dsx_shell::start(command, terminal, say)?;
     loop {
         let frame = match host.recv(None) {
             Ok(frame) => frame,
@@ -195,8 +206,38 @@ impl<'a> Account<'a> {
         })
     }
 
-    /// The user's login shell, or what was asked for.
-    fn command(&self, asked: &OpenShell, language: Option<String>) -> Command {
+    /// The folder the shell starts in, and why it is the home instead of the one asked for. An
+    /// error when that one is not there and no other will do.
+    fn folder(&self, asked: &OpenShell, mounts: &str) -> io::Result<(String, Option<String>)> {
+        let home = self.home.trim_end_matches('/');
+        let named = match asked.folder.as_str() {
+            "" | "~" => return Ok((self.home_or_root().to_owned(), None)),
+            folder => match folder.strip_prefix("~/") {
+                Some(below) => format!("{home}/{below}"),
+                None => here(folder, mounts),
+            },
+        };
+        if Path::new(&named).is_dir() {
+            return Ok((named, None));
+        }
+        let why = format!("the distribution has no folder {named}");
+        if !asked.folder_or_home {
+            return Err(io::Error::other(why));
+        }
+        let why = format!("the shell opens in your home folder: {why}");
+        Ok((self.home_or_root().to_owned(), Some(why)))
+    }
+
+    fn home_or_root(&self) -> &'a str {
+        if Path::new(self.home).is_dir() {
+            self.home
+        } else {
+            "/"
+        }
+    }
+
+    /// The user's login shell, or what was asked for, in `folder`.
+    fn command(&self, asked: &OpenShell, language: Option<String>, folder: &str) -> Command {
         let mut command = if asked.command.is_empty() {
             let mut shell = Command::new(self.shell);
             let name = self.shell.rsplit('/').next().unwrap_or(self.shell);
@@ -217,8 +258,7 @@ impl<'a> Account<'a> {
             .env("SHELL", self.shell)
             .env("TERM", "xterm-256color")
             .envs(language.map(|language| ("LANG", language)));
-        let is_there = std::path::Path::new(self.home).is_dir();
-        command.current_dir(if is_there { self.home } else { "/" });
+        command.current_dir(folder);
         command
     }
 }
@@ -262,12 +302,40 @@ mod tests {
             shell: "/bin/sh",
         };
         let mut asked = OpenShell::default();
-        let command = root.command(&asked, Some("C.UTF-8".into()));
+        let command = root.command(&asked, Some("C.UTF-8".into()), "/");
         assert_eq!(command.get_program(), "/bin/sh");
         assert_eq!(command.get_args().count(), 0);
         asked.command = "printf '%s %s' \"$HOME\" \"$USER\"".into();
-        let said = root.command(&asked, None).output().unwrap();
+        let said = root.command(&asked, None, "/").output().unwrap();
         assert_eq!(said.stdout, b"/ root");
+    }
+
+    #[test]
+    fn lfr12_the_shell_starts_in_the_folder_it_is_told() {
+        let root = Account {
+            name: "root",
+            home: "/",
+            shell: "/bin/sh",
+        };
+        let mut asked = OpenShell::default();
+        let mounts = "36 25 0:31 / /usr rw - hosted share-1 rw\n";
+        let at = |asked: &OpenShell| root.folder(asked, mounts).map(|(folder, _)| folder);
+        for (told, there) in [
+            ("", "/"),
+            ("~", "/"),
+            ("~/usr", "/usr"),
+            ("/usr/bin", "/usr/bin"),
+            ("share-1:bin", "/usr/bin"),
+        ] {
+            asked.folder = told.into();
+            assert_eq!(at(&asked).unwrap(), there, "{told:?}");
+        }
+        asked.folder = "/no/such/folder".into();
+        assert!(at(&asked).is_err());
+        asked.folder_or_home = true;
+        let (folder, why) = root.folder(&asked, mounts).unwrap();
+        assert_eq!(folder, "/");
+        assert!(why.unwrap().contains("/no/such/folder"));
     }
 
     #[test]
