@@ -18,6 +18,7 @@ use dsx_protocol::host_api::{client_connect, decode, local_hello, send, Handshak
 use dsx_transport::{Connection, Listener, TransportError};
 
 use crate::channels::Caller;
+use crate::integration::shell_folder::Folder;
 use crate::lock::Lock;
 use crate::session::Status;
 use crate::{channels, layout};
@@ -127,8 +128,17 @@ impl Service {
 
     /// Opens a shell once its distribution is up. The connection carries the shell alone from here
     /// on, so this is used up.
-    pub fn shell(mut self, spec: &ShellSpec) -> Result<Box<dyn Connection>, String> {
-        match self.ask(shell_client::open(spec)) {
+    pub fn shell(
+        mut self,
+        spec: &ShellSpec,
+        folder: &Folder,
+    ) -> Result<Box<dyn Connection>, String> {
+        let mut open = shell_client::open(spec);
+        if let request::Body::OpenShell(open) = &mut open {
+            open.folder = folder.at.clone();
+            open.folder_or_home = folder.or_home;
+        }
+        match self.ask(open) {
             Ok(response::Body::Done(_)) => Ok(self.connection),
             Ok(_) => Err("DSL's service answered something else".to_owned()),
             Err(Over::Ended) => Err("DSL ended before the shell was open".to_owned()),

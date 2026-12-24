@@ -9,9 +9,19 @@
 //! dsl start                starts DSL, and ends once every distribution is up
 //! dsl stop                 shuts every distribution down, and ends once DSL is gone
 //! dsl status               whether DSL runs, and why it last ended when it does not
-//! dsl shell                opens a shell in a distribution, starting DSL when it does not run
+//! dsl shell                opens a shell in a distribution, starting DSL when it does not run.
+//!                          It starts in the current folder as the distribution has it, and in
+//!                          the home folder, saying why, when the distribution does not see it
 //! dsl shell -- <command> [<argument>...]
 //!                          has the shell there run one command, and ends with its exit code
+//! dsl shell --cd <folder> [-- <command>...]
+//!                          starts in that folder, of the host or of the distribution; `~` is
+//!                          the user's home there. No shell opens when it is not there. An entry
+//!                          of the start menu or of a terminal's profiles opens `--cd ~`.
+//!                          On Linux and macOS a path that begins with `/` is the
+//!                          distribution's, unless it is in the host user's home, in a shared
+//!                          folder or on a drive other than the one at `/`; a relative path is
+//!                          always the host's
 //! dsl share <id>           the host's folders and drives a distribution sees
 //! dsl share <id> <what> on|off
 //!                          turns one on or off: `drives`, a standard folder (`Documents`), or
@@ -26,6 +36,7 @@ use std::process::ExitCode;
 
 use dsl_host_core::distros::{self, Processor};
 use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
+use dsl_host_core::integration::shell_folder::{Folder, Places};
 use dsl_host_core::integration::{self, opener};
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::{self, Service};
@@ -52,16 +63,17 @@ fn main() -> ExitCode {
         (Some(state), ["start"]) => start(&state),
         (Some(state), ["stop"]) => stop(&state),
         (Some(state), ["status"]) => status(&state),
-        (Some(state), ["shell"]) => return shell(&state, Vec::new()),
-        (Some(state), ["shell", "--", command @ ..]) if !command.is_empty() => {
-            return shell(&state, vec![command_line::line(command)])
+        (Some(state), ["shell", rest @ ..]) if shell_words(rest).is_some() => {
+            let (cd, command) = shell_words(rest).unwrap_or_default();
+            let command = command.map(command_line::line).into_iter().collect();
+            return shell(&state, cd, command);
         }
         (Some(state), ["share", id]) => shared(&state, id),
         (Some(state), ["share", id, what, "on"]) => share(&state, id, what, true),
         (Some(state), ["share", id, what, "off"]) => share(&state, id, what, false),
         _ => Err(
             "usage: dsl list | dsl install [--image <file>] [<id>] | dsl remove <id> | dsl start | \
-             dsl stop | dsl status | dsl shell [-- <command>] | \
+             dsl stop | dsl status | dsl shell [--cd <folder>] [-- <command>] | \
              dsl share <id> [<folder>|drives on|off]"
                 .to_owned(),
         ),
@@ -107,11 +119,46 @@ fn add(state: &Path, id: &str, image: Option<&Path>) -> Result<(), String> {
     install::install(state, &pin, image, &mut install::Computer)
 }
 
+/// The folder `--cd` names and the command after `--`, of the words after `shell`; `None` for
+/// other words.
+fn shell_words<'a>(words: &'a [&'a str]) -> Option<(Option<&'a str>, Option<&'a [&'a str]>)> {
+    let (cd, words) = match words {
+        ["--cd", folder, rest @ ..] => (Some(*folder), rest),
+        words => (None, words),
+    };
+    match words {
+        [] => Some((cd, None)),
+        ["--", command @ ..] if !command.is_empty() => Some((cd, Some(command))),
+        _ => None,
+    }
+}
+
+/// The folder the shell starts in: what `--cd` names, and else the current folder, or the home
+/// with a line that says why.
+fn start_folder(state: &Path, cd: Option<&str>) -> Result<Folder, String> {
+    let installed = install::read_installed(state);
+    // The distribution a shell opens in. Without one, DSL says so as it starts.
+    let Some(id) = installed.ids().first() else {
+        return Ok(Folder::default());
+    };
+    let places = Places::of(&Chosen::read(state, id));
+    if let Some(cd) = cd {
+        return places.chosen(cd);
+    }
+    let current = std::env::current_dir().map_err(|why| format!("the current folder: {why}"));
+    let (folder, why) = places.current(current);
+    if let Some(why) = why {
+        eprintln!("dsl: the shell opens in your home folder: {why}");
+    }
+    Ok(folder)
+}
+
 /// Opens a shell in the terminal this program is in, and ends as the shell does.
-fn shell(state: &Path, command: Vec<String>) -> ExitCode {
+fn shell(state: &Path, cd: Option<&str>, command: Vec<String>) -> ExitCode {
     let spec = shell_client::here(command);
-    let ended = starting::ensure(state, None)
-        .and_then(|service| service.shell(&spec))
+    // Before DSL is started: a folder that is not there opens nothing.
+    let ended = start_folder(state, cd)
+        .and_then(|folder| starting::ensure(state, None)?.shell(&spec, &folder))
         .and_then(|connection| shell_client::run(connection, spec.pty));
     let code = ended.unwrap_or_else(|error| {
         eprintln!("dsl: {error}");
@@ -201,4 +248,23 @@ fn status(state: &Path) -> Result<(), String> {
         println!("{more}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_words;
+
+    #[test]
+    fn lfr12_cd_and_the_command_are_told_apart() {
+        assert_eq!(shell_words(&[]), Some((None, None)));
+        assert_eq!(shell_words(&["--cd", "~"]), Some((Some("~"), None)));
+        let command: &[&str] = &["pwd", "--cd"];
+        assert_eq!(
+            shell_words(&["--cd", "/srv", "--", "pwd", "--cd"]),
+            Some((Some("/srv"), Some(command)))
+        );
+        assert_eq!(shell_words(&["--cd"]), None);
+        assert_eq!(shell_words(&["--"]), None);
+        assert_eq!(shell_words(&["pwd"]), None);
+    }
 }

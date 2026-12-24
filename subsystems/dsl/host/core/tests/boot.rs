@@ -167,11 +167,23 @@ struct Shell {
 }
 
 impl Shell {
+    /// In the user's home, wherever the test runs.
     fn run(&self, command: &[&str]) -> Output {
-        let done = program(&self.programs, "dsl")
+        self.run_as(None, &["--cd", "~"], command)
+    }
+
+    /// `dsl shell <words> -- <command>`, from the folder `from` of the host's.
+    fn run_as(&self, from: Option<&Path>, words: &[&str], command: &[&str]) -> Output {
+        let mut dsl = program(&self.programs, "dsl");
+        if let Some(from) = from {
+            dsl.current_dir(from);
+        }
+        let done = dsl
             .arg("--state")
             .arg(&self.state)
-            .args(["shell", "--"])
+            .arg("shell")
+            .args(words)
+            .arg("--")
             .args(command)
             .stdin(Stdio::null())
             .output()
@@ -556,4 +568,83 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     // It goes away as it came, and no package is left half done.
     shell.must(&["apt-get", "purge", "--yes", "at", "hello"]);
     assert_eq!(shell.must(&["dpkg", "--audit"]), "");
+}
+
+/// Where the distribution has the host's folder `folder`, which `share` of the test made, while it
+/// sees the drives: on Windows under `/mnt`, by the drive's letter. A runner of another host has
+/// no drive that the folder is in, so it is where the folder is shared.
+fn where_the_guest_has(folder: &Path, shared_at: &str) -> String {
+    if !cfg!(windows) {
+        return shared_at.to_owned();
+    }
+    let text = folder.to_str().unwrap().replace('\\', "/");
+    let (letter, below) = text.split_once(":/").unwrap();
+    format!("/mnt/{}/{below}", letter.to_ascii_lowercase())
+}
+
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named() {
+    let shell = shell("folder");
+    let said = |done: &Output| String::from_utf8_lossy(&done.stdout).trim().to_owned();
+    let complained = |done: &Output| String::from_utf8_lossy(&done.stderr).trim().to_owned();
+    let (folder, shared_at) = shell.share("work");
+    let inside = folder.join("sub");
+    std::fs::create_dir(&inside).unwrap();
+
+    // The host's current folder, as the distribution has it: with a command, and without a word
+    // about it.
+    let here = shell.run_as(Some(&inside), &[], &["pwd"]);
+    assert_eq!(
+        said(&here),
+        where_the_guest_has(&inside, &format!("{shared_at}/sub"))
+    );
+    assert_eq!(complained(&here), "");
+
+    // `--cd` takes the home, a path of the distribution's and one of the host's.
+    let pwd = |cd: &str| {
+        let done = shell.run_as(Some(&inside), &["--cd", cd], &["pwd"]);
+        assert_eq!(done.status.code(), Some(0), "{cd}");
+        said(&done)
+    };
+    assert_eq!(pwd("~"), "/root");
+    assert_eq!(pwd("/usr/share"), "/usr/share");
+    assert_eq!(
+        pwd(folder.to_str().unwrap()),
+        where_the_guest_has(&folder, &shared_at)
+    );
+
+    // One that is not there opens nothing.
+    let missing = shell.state.join("no-such-folder");
+    for cd in ["/no/such/folder", missing.to_str().unwrap()] {
+        let done = shell.run_as(None, &["--cd", cd], &["echo", "opened"]);
+        assert_ne!(done.status.code(), Some(0), "{cd}");
+        assert_eq!(said(&done), "", "{cd}");
+    }
+
+    // With the drives off, a shared folder is in the home.
+    let drives = |on: &str| {
+        let done = program(&shell.programs, "dsl")
+            .arg("--state")
+            .arg(&shell.state)
+            .args(["share", &shell.id, "drives", on])
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    drives("off");
+    let here = shell.run_as(Some(&inside), &[], &["pwd"]);
+    assert_eq!(said(&here), format!("{shared_at}/sub"));
+
+    // A folder the distribution does not see opens the home, and one line says why.
+    let unseen = shell.state.join("unseen");
+    std::fs::create_dir(&unseen).unwrap();
+    let home = shell.run_as(Some(&unseen), &[], &["pwd"]);
+    assert_eq!(home.status.code(), Some(0));
+    assert_eq!(said(&home), "/root");
+    let why = complained(&home);
+    assert!(
+        why.contains("home folder") && why.lines().count() == 1,
+        "{why}"
+    );
 }

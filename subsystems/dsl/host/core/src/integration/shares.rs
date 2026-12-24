@@ -140,7 +140,7 @@ pub struct Shares {
 
 impl Shares {
     /// What a distribution sees now for which the user chose this.
-    fn now(chosen: &Chosen) -> Shares {
+    pub(super) fn now(chosen: &Chosen) -> Shares {
         let host = host_folders();
         let find = |name: &str| host.as_ref().and_then(|host| host.folder(name));
         Shares::of(chosen, super::is_sandbox(), &find)
@@ -172,6 +172,17 @@ impl Shares {
             drives: chosen.is_on(ALL_DRIVES, sandbox),
             folders,
         }
+    }
+
+    /// Whether the drives are seen.
+    pub(super) fn drives(&self) -> bool {
+        self.drives
+    }
+
+    /// The name the kernel mounts each folder it sees by, and where that folder is.
+    pub(super) fn mounted(&self) -> impl Iterator<Item = (&str, &Path)> + '_ {
+        let folders = self.folders.iter();
+        folders.map(|folder| (folder.name.as_str(), folder.path.as_path()))
     }
 
     /// The host's file or folder `path` as the guest is told of it: the name the kernel mounts
@@ -242,7 +253,7 @@ impl Shares {
 }
 
 /// The user's standard folders on this host.
-fn host_folders() -> Option<Box<dyn ShareHost>> {
+pub(super) fn host_folders() -> Option<Box<dyn ShareHost>> {
     #[cfg(windows)]
     {
         let sid = dsx_base::user::current_user_sid().ok()?;

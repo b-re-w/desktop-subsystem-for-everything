@@ -137,6 +137,8 @@ impl Shells {
                 rows: asked.rows,
                 cols: asked.cols,
                 pty: asked.pty,
+                folder: asked.folder,
+                folder_or_home: asked.folder_or_home,
             }));
             let asked = now.guest.as_mut().map(|guest| guest.send(&ask));
             if !matches!(asked, Some(Ok(()))) {
@@ -210,6 +212,7 @@ mod tests {
     fn asked() -> OpenShell {
         OpenShell {
             command: vec!["true".into()],
+            folder: "/srv".into(),
             ..OpenShell::default()
         }
     }
@@ -231,8 +234,8 @@ mod tests {
             panic!("the guest was asked for something else");
         };
         assert_eq!(
-            (first.distribution, first.command),
-            ("a".into(), "true".into())
+            (first.distribution, first.command, first.folder),
+            ("a".into(), "true".into(), "/srv".into())
         );
         // One that nobody asked for is let go.
         shells.opened(first.shell + 1, Ok(Box::new(connection_pair().0)));

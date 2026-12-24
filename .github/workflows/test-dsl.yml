@@ -411,6 +411,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run
 
+      - name: Open a shell in the current folder
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named
+
       - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl

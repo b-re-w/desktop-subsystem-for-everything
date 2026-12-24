@@ -91,7 +91,7 @@ fn open(asked: &OpenApp) -> Result<(), String> {
 /// Where the host's file `file` is here: the host names the folder it is in as the kernel mounts
 /// it (`share-1a2b:a/b.txt`), and `mounts` (`/proc/self/mountinfo`) says where that is. Anything
 /// else stays as it is.
-fn here(file: &str, mounts: &str) -> String {
+pub fn here(file: &str, mounts: &str) -> String {
     let place = file.split_once(':').and_then(|(name, below)| {
         let known = name == DRIVES || name.starts_with(FOLDER);
         let place = known.then(|| mounted(name, mounts)).flatten()?;
