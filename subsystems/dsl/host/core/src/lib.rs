@@ -15,6 +15,8 @@
 //! - [`layout`]: what is where in the folder of a user's state.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
+//! - [`looking`]: whether a shell or a window of the guest is open.
+//! - [`orders`]: what the service tells the guest's kernel while it runs.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`running`]: one service and one kernel for each user at a time.
@@ -43,6 +45,8 @@ pub mod kernel;
 pub mod layout;
 pub mod lock;
 pub mod log;
+pub mod looking;
+pub mod orders;
 pub mod parts;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]

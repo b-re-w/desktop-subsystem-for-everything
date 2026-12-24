@@ -291,6 +291,11 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(said(&both), "root\n/root\nsystemd");
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
+    // Each of these was the last shell as it ended, with no window open: the kernel was told once
+    // for each to let go of the files nothing uses. It may still be at it as the next one opens.
+    let dropped = r#"until grep -q "^drop_pagecache [1-9]" /proc/vmstat; do sleep 0.1; done"#;
+    shell.must(&["timeout", "60", "sh", "-c", dropped]);
+
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
     let expected: Vec<String> = devices_of_the_host(&shell.id)
         .iter()

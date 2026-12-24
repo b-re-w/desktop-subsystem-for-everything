@@ -34,6 +34,11 @@ pub const DATA_DISK: &str = "-data";
 /// The word that has the guest say what runs in each distribution once it is up.
 pub const REPORT_WORD: &str = "dsl.report";
 
+/// The word that has the kernel drop the files nothing uses as well, when it is told to let go of
+/// what it does not use. A distribution's own files are on a disk of the kernel's, whose pages the
+/// host cannot take back.
+pub const LET_GO_WORD: &str = "hosted_let_go=files";
+
 /// The kernel command line's word that names the installed distributions, in order.
 pub const DISTRIBUTIONS_WORD: &str = "dsl.distros=";
 
@@ -141,8 +146,8 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
     }
     arguments.extend_from_slice(&start.given.arguments);
     // The end of the input is the power button: the kernel is asked to power off, and each
-    // distribution's systemd stops its units.
-    arguments.push("--power-button".to_owned());
+    // distribution's systemd stops its units. Until then its lines are the service's orders.
+    arguments.extend(["--power-button".to_owned(), "--orders".to_owned()]);
     arguments.push(start.image.display().to_string());
     let ids: Vec<&str> = start.distributions.iter().map(|d| d.id.as_str()).collect();
     let mut line = vec![format!("{DISTRIBUTIONS_WORD}{}", ids.join(","))];
@@ -154,6 +159,7 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
             "hosted_disk_writable={id}{DATA_DISK}={DATA_FOLDER}{id}/{DATA_FILE}"
         ));
     }
+    line.push(LET_GO_WORD.to_owned());
     line.extend_from_slice(&start.given.words);
     line.push(if start.report { REPORT_WORD } else { "quiet" }.to_owned());
     let line = line.join(" ");
@@ -243,6 +249,7 @@ mod tests {
              hosted_disk_writable=ubuntu-26.04-data=data-ubuntu-26.04/data.img \
              hosted_disk=zorin-18-core=system-zorin-18-core/system.erofs \
              hosted_disk_writable=zorin-18-core-data=data-zorin-18-core/data.img \
+             hosted_let_go=files \
              dsl.share=ubuntu-26.04:share-1:work dsl.nvidia=580.95.05:1 quiet"
         );
         let given: Vec<_> = plan
@@ -252,6 +259,10 @@ mod tests {
             .map(|pair| pair[1].as_str())
             .collect();
         assert_eq!(given, ["nvidia-0=/usr/lib64", "/dev/nvidiactl"]);
+        // The service gives the kernel orders, and the end of them shuts the guest down.
+        for word in ["--orders", "--power-button"] {
+            assert!(plan.arguments.contains(&word.to_owned()), "{word}");
+        }
         // The guest has all of the host's memory to use, and always runs in the container.
         assert_eq!(
             plan.arguments[..4],

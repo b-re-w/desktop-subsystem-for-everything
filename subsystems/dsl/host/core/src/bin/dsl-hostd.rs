@@ -17,13 +17,15 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, ChildStdin, Command, ExitCode, Stdio};
+use std::process::{ChildStderr, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
+use dsl_host_core::looking::Looking;
+use dsl_host_core::orders::Kernel;
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
@@ -47,28 +49,6 @@ const DIED: &str = "DSL's service crashed; it starts again when it is asked for"
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The guest's power button: the kernel process's input, whose end presses it.
-#[derive(Default)]
-struct PowerButton(Mutex<(Option<ChildStdin>, bool)>);
-
-impl PowerButton {
-    fn wire(&self, input: Option<ChildStdin>) {
-        let mut button = lock(&self.0);
-        // Pressed before there was a guest: it is shut down as it starts.
-        if !button.1 {
-            button.0 = input;
-        }
-    }
-
-    fn press(&self) {
-        *lock(&self.0) = (None, true);
-    }
-
-    fn is_pressed(&self) -> bool {
-        lock(&self.0).1
-    }
 }
 
 /// Whoever started the service, until that was told how the start went.
@@ -195,12 +175,16 @@ fn run_guest(
         .collect();
 
     let session = Arc::new(Session::new(installed.ids()));
-    let button = Arc::new(PowerButton::default());
+    let guest = Arc::new(Kernel::default());
+    let looking = {
+        let guest = Arc::clone(&guest);
+        Arc::new(Looking::new(move || guest.let_go()))
+    };
     let stop: Arc<dyn Fn() + Send + Sync> = {
-        let (session, button) = (Arc::clone(&session), Arc::clone(&button));
+        let (session, guest) = (Arc::clone(&session), Arc::clone(&guest));
         Arc::new(move || {
             session.stopping();
-            button.press();
+            guest.press();
         })
     };
     {
@@ -214,6 +198,7 @@ fn run_guest(
         distributions: installed.ids(),
         state,
         stop: Arc::clone(&stop),
+        looking: Arc::clone(&looking),
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
@@ -243,11 +228,11 @@ fn run_guest(
     {
         let (asked, stop) = (Arc::clone(&session), Arc::clone(&stop));
         let (answering, waiting) = (Arc::clone(&answering), Arc::clone(waiting));
-        let opens = Arc::clone(&shells);
+        let (opens, looking) = (Arc::clone(&shells), Arc::clone(&looking));
         let place = channels::place(state, channels::SERVICE);
         let started = move |how: Result<(), String>| {
             // From here on the parts, the guest and the service all take connections.
-            match how.and_then(|()| answering.start(&place, &asked, &opens, &stop)) {
+            match how.and_then(|()| answering.start(&place, &asked, &opens, &looking, &stop)) {
                 Ok(()) => waiting.tell(Ok(())),
                 Err(why) => {
                     eprintln!("dsl-hostd: {why}");
@@ -269,7 +254,9 @@ fn run_guest(
     let mut kernel = running
         .start(state, &mut command)
         .map_err(|e| format!("starting {}: {e}", plan.program.display()))?;
-    button.wire(kernel.stdin.take());
+    if let Some(input) = kernel.stdin.take() {
+        guest.runs(input);
+    }
     let errors = kernel.stderr.take().map(pass_on);
     for part in &mut parts {
         part.started(&about);
@@ -292,7 +279,7 @@ fn run_guest(
     let why = why_ended(
         status.code(),
         &running::how_ended(status),
-        button.is_pressed(),
+        guest.is_pressed(),
         &said.unwrap_or_default(),
     );
     eprintln!("dsl-hostd: {why}");
@@ -333,15 +320,16 @@ impl Answering {
         place: &str,
         session: &Arc<Session>,
         shells: &Arc<Shells>,
+        looking: &Arc<Looking>,
         stop: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let listener = channels::bind(place, Carries::Frames, Caller::User)?;
         let closer = listener.closer();
         let (session, shells) = (Arc::clone(session), Arc::clone(shells));
-        let stop = Arc::clone(stop);
+        let (looking, stop) = (Arc::clone(looking), Arc::clone(stop));
         let thread = std::thread::Builder::new()
             .name("dsl-service".into())
-            .spawn(move || service::serve(listener, &session, &shells, &stop))
+            .spawn(move || service::serve(listener, &session, &shells, &looking, &stop))
             .map_err(|why| why.to_string())?;
         *lock(&self.0) = Some((closer, thread));
         Ok(())

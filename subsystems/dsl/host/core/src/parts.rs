@@ -15,6 +15,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::looking::Looking;
+
 /// What a part is told before the guest starts, and when it runs.
 #[derive(Clone)]
 pub struct Running<'a> {
@@ -24,6 +26,8 @@ pub struct Running<'a> {
     pub state: &'a Path,
     /// Shuts every distribution down, as the end of the service's input does.
     pub stop: Arc<dyn Fn() + Send + Sync>,
+    /// Who looks at the guest: a part that shows windows of it counts them there.
+    pub looking: Arc<Looking>,
 }
 
 /// What a part gives the kernel process to start with, beside its links.
