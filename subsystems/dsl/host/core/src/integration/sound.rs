@@ -85,7 +85,9 @@ impl Sound {
     pub fn serve_player(&self, connection: Box<dyn Connection>) {
         let watch = lock(&self.0).hub.watch();
         let set = |change: &VolumeChange| self.set(change);
-        serve_player(connection, BUILD, watch, is_app_name, &set, &say);
+        // No icon of an app is named, so the mixer shows the player's own.
+        let icon = |_: &str, _: &str| None;
+        serve_player(connection, BUILD, watch, is_app_name, &icon, &set, &say);
     }
 
     /// The user set an app's volume in the host's mixer.
@@ -157,6 +159,7 @@ mod tests {
             app_label: "Music".into(),
             volume: 1.0,
             muted: false,
+            icon: String::new(),
         };
         let shown = named(vec![stream, AppStream::unknown("a 2")], true);
         assert_eq!(shown[0].app_label, "Music (Sandbox)");
