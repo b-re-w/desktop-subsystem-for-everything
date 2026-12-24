@@ -153,6 +153,45 @@ impl Shell {
         done
     }
 
+    /// Runs a command that must succeed. When it does not, everything that may say why is shown:
+    /// the package tools' own logs, the units that failed, the journal and the kernel's log.
+    fn must(&self, command: &[&str]) -> String {
+        let done = self.run(command);
+        if !done.status.success() {
+            self.look_around();
+            panic!("{command:?} ended with {}", done.status);
+        }
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    }
+
+    /// Has the kernel's log say which program ended by a fault, and where.
+    fn say_faults(&self) {
+        self.must(&["sysctl", "--write", "kernel.print-fatal-signals=1"]);
+    }
+
+    fn look_around(&self) {
+        for look in [
+            "tail -n 100 /var/log/apt/term.log /var/log/dpkg.log",
+            "dpkg --audit",
+            "systemctl --failed --no-pager; systemctl list-jobs --no-pager",
+            "journalctl --boot --no-pager --lines 300",
+            "dmesg | tail -n 100",
+            "date; df -h; cat /proc/meminfo; ps -ef",
+        ] {
+            self.run(&["sh", "-c", look]);
+        }
+    }
+
+    /// Fetches the lists of packages, all of them.
+    fn update(&self) {
+        let text = self.must(&["apt-get", "-o", "Acquire::Retries=0", "update"]);
+        // It ends with 0 even when it reached nothing.
+        if !text.contains("Get:") || text.contains("Err:") {
+            self.look_around();
+            panic!("apt-get update did not get every list: {text}");
+        }
+    }
+
     /// Returns once a `sleep` of the distribution's sleeps in the guest's kernel.
     fn wait_for_sleep(&self) {
         let end = Instant::now() + Duration::from_secs(60);
@@ -196,6 +235,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     let uname = shell.run(&["uname", "-r"]);
     assert_eq!(uname.status.code(), Some(0));
     assert!(said(&uname).starts_with(|c: char| c.is_ascii_digit()));
+    shell.say_faults();
     let seven = shell.run(&["sh", "-c", "exit 7"]);
     assert_eq!(seven.status.code(), Some(7));
     // The two outputs stay apart, and the shell is root's in the distribution.
@@ -204,7 +244,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
     // The way to the service is the guest's first program's alone.
-    assert!(!said(&shell.run(&["ls", "/dev"])).contains("host-dsl"));
+    assert!(!shell.must(&["ls", "/dev"]).contains("host-dsl"));
 
     // What it is given on its input comes out as it was, to the last byte.
     let bytes: Vec<u8> = (0..300_000u32).map(|n| (n * 7 % 251) as u8).collect();
@@ -262,20 +302,79 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
 
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
-fn l_fr6_a_distribution_reaches_the_network_and_its_names() {
+fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     let shell = shell("net");
+    shell.say_faults();
     // What there is, for a failure to be read from.
     for look in [
         "ls -l /etc/resolv.conf; cat /etc/resolv.conf",
         "cat /proc/net/dev /proc/net/route",
-        "getent hosts archive.ubuntu.com",
+        "ip address; ip route",
         "systemctl --failed --no-pager",
     ] {
         shell.run(&["sh", "-c", look]);
     }
-    let update = shell.run(&["apt-get", "-o", "Acquire::Retries=0", "update"]);
-    let text = String::from_utf8_lossy(&update.stdout).into_owned();
-    assert_eq!(update.status.code(), Some(0));
-    // It ends with 0 even when it reached nothing.
-    assert!(text.contains("Get:") && !text.contains("Err:"), "{text}");
+    let names = shell.must(&["getent", "ahosts", "archive.ubuntu.com"]);
+    assert!(names.contains("STREAM"), "{names}");
+
+    // A server's certificate holds between two dates, so the distribution's clock is the host's.
+    let host = || {
+        let now = std::time::SystemTime::now();
+        now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    };
+    let before = host();
+    let clock: u64 = shell.must(&["date", "+%s"]).trim().parse().unwrap();
+    assert!((before..=host()).contains(&clock), "{before} and {clock}");
+    let page = shell.must(&[
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--verbose",
+        "https://cloud-images.ubuntu.com/releases/noble/release/SHA256SUMS",
+    ]);
+    assert!(page.contains("ubuntu-24.04-server-cloudimg"), "{page}");
+
+    shell.update();
+}
+
+/// As a user installs a program: `at` has a service, whose files its maintainer script gives to
+/// another user before it has systemd start it, and `hello` is a program alone, installed from a
+/// shell that a user types in.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
+    let shell = shell("apt");
+    shell.say_faults();
+    shell.update();
+    shell.must(&["apt-get", "install", "--yes", "at"]);
+    let about = shell.must(&["dpkg-query", "--status", "at"]);
+    assert!(about.contains("Status: install ok installed"), "{about}");
+    // What the maintainer script did.
+    let owner = shell.must(&["stat", "--format=%U", "/var/spool/cron/atjobs"]);
+    assert_eq!(owner.trim(), "daemon");
+    shell.must(&["systemctl", "status", "--no-pager", "atd.service"]);
+    // The program runs, and so does its service: it is told of the job, and does it at once.
+    let job = "mkfifo /tmp/done && echo 'echo did-it > /tmp/done' | at now";
+    shell.must(&["sh", "-c", job]);
+    let did = shell.must(&["timeout", "60", "cat", "/tmp/done"]);
+    assert_eq!(did.trim(), "did-it");
+
+    let state = shell.state.to_str().unwrap();
+    let mut window = terminal::Terminal::start(
+        &shell
+            .programs
+            .join(format!("dsl{}", std::env::consts::EXE_SUFFIX)),
+        &["--state", state, "shell"],
+        (30, 100),
+    );
+    window.type_in("apt install hello; echo installed-$?; hello\r");
+    window.until("installed-0", Duration::from_secs(180));
+    window.until("Hello, world!", Duration::from_secs(60));
+    window.type_in("exit\r");
+    assert_eq!(window.end(), 0);
+
+    // It goes away as it came, and no package is left half done.
+    shell.must(&["apt-get", "purge", "--yes", "at", "hello"]);
+    assert_eq!(shell.must(&["dpkg", "--audit"]), "");
 }

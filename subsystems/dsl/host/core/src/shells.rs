@@ -193,7 +193,11 @@ fn pass_on(from: &mut dyn Connection, to: &mut dyn FrameSender) -> bool {
                 }
             }
             Err(TransportError::Timeout) => {}
-            Err(_) => return true,
+            Err(TransportError::Closed) => return true,
+            Err(why) => {
+                eprintln!("dsl-hostd: a shell's connection was lost: {why}");
+                return true;
+            }
         }
     }
 }
