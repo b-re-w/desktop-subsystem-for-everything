@@ -5,7 +5,7 @@
 #   guest (x86_64, arm64) makes the guest's first files and the disk of Ubuntu Server 24.04
 #   boot (Linux and Windows, x86_64) starts that Ubuntu through dsl-hostd: systemd comes up as the
 #     first process, only what an app needs runs, and it powers off by itself, twice; then
-#     `dsl shell` opens shells in it and `apt-get update` reaches the network
+#     `dsl shell` opens shells in it, and `apt` reaches the network and installs packages
 #
 # ARM64 is built and not started: Linux on ARM64 has no guest processes in the core yet, and no
 # ARM64 runner of Windows or macOS has a hypervisor for a compartment.
@@ -346,10 +346,15 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run
 
-      - name: Update Ubuntu's package lists from a shell
+      - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
-        run: bash ../../.scratch/dsl-boot/test.sh l_fr6_a_distribution_reaches_the_network_and_its_names
+        run: bash ../../.scratch/dsl-boot/test.sh x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names
+
+      - name: Install packages in Ubuntu
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.
