@@ -432,7 +432,7 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
     shell.say_faults();
     // Those at localhost alone have the same ports the second time, as when a developer starts a
     // server again at once.
-    for every in [3010, 3020] {
+    for (every, killed) in [(3010, false), (3020, true)] {
         let server = format!(
             "import os, socket, threading; \
              new = socket.create_server; six = socket.AF_INET6; \
@@ -498,6 +498,17 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
         let (_, whose) = host.accept().unwrap();
         assert_eq!(whose, reached.local_addr().unwrap());
 
+        if killed {
+            // It has no time to close anything itself.
+            let kill = [
+                "systemctl",
+                "kill",
+                "--signal=KILL",
+                "dsl-test-server.service",
+            ];
+            shell.must(&kill);
+        }
+        // This returns once no process of it is left.
         shell.must(&["systemctl", "stop", "dsl-test-server.service"]);
         for at in places {
             let reached = TcpStream::connect_timeout(&at, LIMIT);
