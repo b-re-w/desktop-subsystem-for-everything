@@ -105,6 +105,21 @@ fn share(programs: &Path, state: &Path, id: &str, folder: &Path) {
     assert!(shared.success());
 }
 
+/// The devices in a distribution's `/dev` that lead to the host's programs, and why each is there.
+/// Only root opens them ([`l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run`]
+/// looks). What the host tells the guest's first program goes over others, which must not be here:
+/// who opened one of those would be taken for that program.
+fn devices_of_the_host(id: &str) -> [String; 2] {
+    [
+        // The distribution's own service opens it, for each connection that shows this
+        // distribution's files, and no other's, to the user's programs on the host.
+        format!("host-dsl-files-{id}"),
+        // The distribution's own service says over it which app a sound is of, and hears how loud
+        // the user has it. It has no part in the sound itself.
+        "host-dsl-sound".into(),
+    ]
+}
+
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs() {
@@ -277,8 +292,10 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(said(&both), "root\n/root\nsystemd");
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
-    // The way to the service is the guest's first program's alone.
-    assert!(!shell.must(&["ls", "/dev"]).contains("host-dsl"));
+    let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
+    let mut expected = devices_of_the_host(&shell.id).map(|name| format!("/dev/{name} 600 root"));
+    expected.sort();
+    assert_eq!(devices.lines().collect::<Vec<_>>(), expected);
 
     // The user unmounts a folder of the host as any other file system. What was written in another
     // one right before the distribution powers off is the host's.

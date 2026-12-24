@@ -18,6 +18,8 @@ dsl-integration = { path = "../integration" }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Tells DSL's service on the host which distributions are up.
 dsl-base-protocol = { path = "../../protocol/base" }
+# The names of the devices that join a distribution with the host.
+dsl-integration-protocol = { path = "../../protocol/integration" }
 # Shells for the host's terminal, and what is said of them.
 dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-shell = { path = "../../../../dsx/process/shell" }

@@ -20,6 +20,7 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 
 use dsl_integration::shares::Shares;
+use dsl_integration_protocol::{FILES_LINK, LINK};
 
 use crate::jobs::Place;
 use crate::sys::{self, c_path, fail, mount};
@@ -161,7 +162,7 @@ impl Distribution<'_> {
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;
         mount("tmpfs", &run, "tmpfs", memory, "mode=0755")?;
-        make_devices(&root.join("dev"))?;
+        make_devices(&root.join("dev"), self.id)?;
         if Path::new(PARTS).is_dir() {
             let parts = run.join("dsl/parts");
             mount(PARTS, &parts, "", libc::MS_BIND | libc::MS_REC, "")?;
@@ -388,11 +389,11 @@ fn format(disk: &str, system: &Path) -> io::Result<()> {
     }
 }
 
-/// The distribution's `/dev`: the kernel's character devices, and terminals of its own. The
-/// disks, its own and those of the others, are not in it.
-fn make_devices(dev: &Path) -> io::Result<()> {
+/// The `/dev` of the distribution `id`: the kernel's character devices, and terminals of its
+/// own. The disks, its own and those of the others, are not in it.
+fn make_devices(dev: &Path, id: &str) -> io::Result<()> {
     mount("tmpfs", dev, "tmpfs", libc::MS_NOSUID, "mode=0755")?;
-    copy_devices(Path::new("/dev"), dev)?;
+    copy_devices(Path::new("/dev"), dev, id)?;
     let options = "newinstance,ptmxmode=0666,mode=0620,gid=5";
     let flags = libc::MS_NOSUID | libc::MS_NOEXEC;
     mount("devpts", &dev.join("pts"), "devpts", flags, options)?;
@@ -411,25 +412,28 @@ fn make_devices(dev: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether a device leads to what the host serves to the guest's first program alone, which a
-/// distribution's programs could otherwise pass themselves off as.
-fn is_first_programs(device: &str) -> bool {
+/// Whether a device leads to what the host serves to somebody else than the distribution `id`,
+/// whom its programs could otherwise pass themselves off as: to the guest's first program, or to
+/// another distribution, whose files the host's programs would then find to be this one's.
+fn is_for_others(device: &str, id: &str) -> bool {
     device.strip_prefix("host-").is_some_and(|name| {
-        [dsl_base_protocol::LINK, dsl_base_protocol::SHELL_LINK].contains(&name)
+        [dsl_base_protocol::LINK, dsl_base_protocol::SHELL_LINK, LINK].contains(&name)
+            || name.strip_prefix(FILES_LINK).is_some_and(|of| of != id)
     })
 }
 
-fn copy_devices(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_devices(from: &Path, to: &Path, id: &str) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
-        if entry.file_name().to_str().is_some_and(is_first_programs) {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| is_for_others(name, id)) {
             continue;
         }
         let target = to.join(entry.file_name());
         let about = entry.metadata()?;
         if about.is_dir() {
             fs::create_dir_all(&target)?;
-            copy_devices(&entry.path(), &target)?;
+            copy_devices(&entry.path(), &target, id)?;
         } else if about.file_type().is_char_device() {
             // SAFETY: a NUL-terminated path.
             let made = unsafe {
@@ -570,6 +574,28 @@ mod tests {
         assert!(said.iter().all(|(number, _)| *number != helpers_number));
         assert!(helper.try_wait().unwrap().is_some());
         end.join().unwrap();
+    }
+
+    #[test]
+    fn l_fr6_a_distribution_has_no_device_that_is_for_somebody_else() {
+        let id = "ubuntu-24.04";
+        for others in [
+            "host-dsl-base",
+            "host-dsl-shell",
+            "host-dsl-integration",
+            "host-dsl-files-ubuntu-24.10",
+            "host-dsl-files-ubuntu-24.04-old",
+        ] {
+            assert!(is_for_others(others, id), "{others}");
+        }
+        for own in [
+            "host-dsl-files-ubuntu-24.04",
+            "host-dsl-sound",
+            "null",
+            "dsl-integration",
+        ] {
+            assert!(!is_for_others(own, id), "{own}");
+        }
     }
 
     #[test]

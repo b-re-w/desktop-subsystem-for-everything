@@ -562,6 +562,7 @@ version = "0.1.0"
 dependencies = [
  "dsl-base-protocol",
  "dsl-integration",
+ "dsl-integration-protocol",
  "dsx-protocol",
  "dsx-shell",
  "dsx-transport",
