@@ -17,7 +17,11 @@
 //! dsl shell --cd <folder> [-- <command>...]
 //!                          starts in that folder, of the host or of the distribution; `~` is
 //!                          the user's home there. No shell opens when it is not there. An entry
-//!                          of the start menu or of a terminal's profiles opens `--cd ~`
+//!                          of the start menu or of a terminal's profiles opens `--cd ~`.
+//!                          On Linux and macOS a path that begins with `/` is the
+//!                          distribution's, unless it is in the host user's home, in a shared
+//!                          folder or on a drive other than the one at `/`; a relative path is
+//!                          always the host's
 //! dsl share <id>           the host's folders and drives a distribution sees
 //! dsl share <id> <what> on|off
 //!                          turns one on or off: `drives`, a standard folder (`Documents`), or

@@ -103,6 +103,19 @@ impl Places {
         Ok(format!("{name}:{below}"))
     }
 
+    /// Whether the host's folder `path`, outside the host user's home, is what a path that begins
+    /// with `/` means: one in a shared folder, or on a drive that is not the one at `/`. That one
+    /// has every path of the host's, and those are the guest's to name.
+    fn is_the_hosts(&self, path: &str) -> bool {
+        let drives = self
+            .drives
+            .iter()
+            .filter(|(_, root)| root.parent().is_some());
+        drives
+            .chain(&self.seen)
+            .any(|(_, root)| Path::new(path).starts_with(root))
+    }
+
     /// Where the shell starts when `--cd` names no folder, and why that is the home instead of
     /// the host's current folder.
     pub fn current(&self, current: Result<PathBuf, String>) -> (Folder, Option<String>) {
@@ -144,10 +157,16 @@ impl Places {
             if home == Some(cd.trim_end_matches('/')) {
                 return at("~".to_owned());
             }
-            if let Some(guest) = host(cd).and_then(|path| self.guest(&path).ok()) {
-                return at(guest);
-            }
             let below = home.and_then(|home| cd.strip_prefix(home)?.strip_prefix('/'));
+            if let Some(path) = host(cd) {
+                if below.is_some() {
+                    if let Ok(guest) = self.guest(&path) {
+                        return at(guest);
+                    }
+                } else if self.is_the_hosts(&path) {
+                    return at(self.guest(&path)?);
+                }
+            }
             return at(below.map_or_else(|| cd.to_owned(), |below| format!("~/{below}")));
         }
         let path = host(cd).ok_or_else(|| format!("{cd} is not a folder on this computer"))?;
@@ -274,6 +293,38 @@ mod tests {
         let why = windows(false).chosen_with(r"D:\work", &unseen);
         assert!(why.unwrap_err().contains("sharing is off"));
         assert!(unix().chosen_with("no", &none).is_err());
+    }
+
+    #[test]
+    fn lfr12_a_path_from_the_root_is_the_guests_though_the_drive_at_the_root_is_seen() {
+        let mut places = unix();
+        places.drives.extend(folders(&[("HD", "/")]));
+        let host = |path: &str| Some(path.to_owned());
+        let cd = |cd: &str| places.chosen_with(cd, &host);
+        for guests in ["/etc", "/usr/src", "/tmp", "/opt/work", "/"] {
+            assert_eq!(cd(guests), Ok(folder(guests, false)), "{guests}");
+        }
+        for (of_the_host, guest) in [
+            ("/home/me", "~"),
+            ("/home/me/x", "/mnt/HD/home/me/x"),
+            ("/media/me/usb/a", "/mnt/usb/a"),
+        ] {
+            assert_eq!(cd(of_the_host), Ok(folder(guest, false)), "{of_the_host}");
+        }
+        // A relative path is the host's wherever it leads.
+        let there = |_: &str| Some("/opt/work".to_owned());
+        assert_eq!(
+            places.chosen_with(".", &there),
+            Ok(folder("/mnt/HD/opt/work", false))
+        );
+        // With the drives off, a shared folder is still the host's, and so is another drive,
+        // which is not seen then.
+        places.drives_on = false;
+        places.seen = folders(&[("share-2", "/srv/shared")]);
+        let cd = |cd: &str| places.chosen_with(cd, &host);
+        assert_eq!(cd("/srv/shared/a"), Ok(folder("share-2:a", false)));
+        assert_eq!(cd("/etc"), Ok(folder("/etc", false)));
+        assert!(cd("/media/me/usb").is_err());
     }
 
     #[test]
