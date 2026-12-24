@@ -27,6 +27,8 @@ dsl-base-protocol = { path = "../../protocol/base" }
 dsx-memory = { path = "../../../../dsx/memory" }
 # The guest's apps in the host's start menu, their sound and the files of both sides.
 dsl-integration-protocol = { path = "../../protocol/integration" }
+# The messages of the guests' compositors.
+dsl-windows-protocol = { path = "../../protocol/windows" }
 dsx-base = { path = "../../../../dsx/base" }
 # How much room a disk of the host has, and the folders both sides see.
 dsx-files = { path = "../../../../dsx/files" }
@@ -50,7 +52,13 @@ ruzstd = "0.8"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The login manager, which knows when nobody uses the computer.
+# The guests' windows on the host's desktop: its Wayland client, pure Rust, and the protocols it
+# speaks; the title bar, the keyboard's layout and the input method are the core's.
+dsx-window = { path = "../../../../dsx/window" }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+# Whether the desktop is dark, which its portal says, and the login manager, which knows when
+# nobody uses the computer.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

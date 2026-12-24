@@ -161,7 +161,7 @@ jobs:
       - name: Install the tools
         run: |
           bash .github/scripts/ci/apt-update.sh -q
-          sudo apt-get install -y -q attr llvm cpio xz-utils
+          sudo apt-get install -y -q attr llvm cpio xz-utils libxkbcommon-dev
           rustup target add ${{ matrix.target }}
 
       - name: Make the first files

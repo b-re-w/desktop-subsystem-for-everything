@@ -1,15 +1,18 @@
 # DSL's Rust workspace: the host's side (`host/core/`, the `dsl-hostd` service and the `dsl`
-# command) and the guest's first program (`guest/init/`, `dsl-init`). The shared core's
-# packages are reached by path when a part needs them.
+# command), the guest's first program (`guest/init/`, `dsl-init`), the guest's Wayland
+# compositor (`guest/compositor/`) and what the compositor and the host say to each other
+# (`protocol/windows/`). The shared core's packages are reached by path when a part needs them.
 [workspace]
 resolver = "2"
 members = [
+    "guest/compositor",
     "guest/first-files",
     "guest/init",
     "guest/integration",
     "host/core",
     "protocol/base",
     "protocol/integration",
+    "protocol/windows",
 ]
 
 [workspace.package]
