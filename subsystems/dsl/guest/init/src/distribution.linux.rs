@@ -247,7 +247,16 @@ impl Distribution<'_> {
             }
         }
         shares.place();
-        sys::enter(root)
+        sys::enter(root)?;
+        // A mount made in the distribution shows in its services and containers that ask for that,
+        // as on a computer. systemd leaves this to whoever starts it in a container.
+        mount(
+            "none",
+            Path::new("/"),
+            "",
+            libc::MS_REC | libc::MS_SHARED,
+            "",
+        )
     }
 
     /// Where its jobs are asked for, and when each last started.
