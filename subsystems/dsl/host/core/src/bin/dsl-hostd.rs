@@ -183,10 +183,14 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 
 /// What the user's service holds until its very end. The log has all that was said before the next
 /// service may start, and before `dsl stop`, which waits for the same, returns.
-type Held = Option<(log::UntilWritten, running::Running)>;
+type UntilEnd = Option<(log::UntilWritten, running::Running)>;
 
 /// Runs DSL. As the user's service it says all to its log, which `held` then has.
-fn run(arguments: &Arguments, waiting: &Arc<Waiting>, held: &mut Held) -> Result<ExitCode, String> {
+fn run(
+    arguments: &Arguments,
+    waiting: &Arc<Waiting>,
+    held: &mut UntilEnd,
+) -> Result<ExitCode, String> {
     let state = arguments.state.as_path();
     layout::make_folder(state)
         .and_then(|()| channels::make_folders(state))
