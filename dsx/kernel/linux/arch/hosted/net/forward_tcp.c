@@ -123,7 +123,12 @@ static int lead_everywhere(struct net *net, struct net_device *device)
 	struct fib_table *table = fib_new_table(net, RT_TABLE_MAIN);
 	int error;
 
-	if (!table)
+	/*
+	 * No address is this network's own, and the kernel makes the table of those with the first one:
+	 * without it, it takes every address for a broadcast, and an end that is bound to one
+	 * (new_end()) sends from none.
+	 */
+	if (!table || !fib_new_table(net, RT_TABLE_LOCAL))
 		return -ENOMEM;
 	error = fib_table_insert(net, table, &v4, NULL);
 	return error ?: ip6_route_add(&v6, GFP_KERNEL, NULL);
