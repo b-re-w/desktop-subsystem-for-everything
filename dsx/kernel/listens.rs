@@ -83,11 +83,22 @@ pub const WENT: i32 = 103;
 const GONE: i32 = 9;
 
 /// Where a program of the guest listens for connections, on the host as in the guest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listening {
     pub port: u16,
     /// The guest's number for the user the program is one of. Each app of Android's has its own.
     pub user: u32,
+    pub program: Program,
+}
+
+/// Which program of the guest listens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Program {
+    /// The control group right below the root that it is in; empty for the root itself. Each
+    /// distribution of Linux has its own, where the users of all have the same numbers.
+    pub group: String,
+    /// What the kernel calls it. It chooses that itself, so it is for showing alone.
+    pub name: String,
 }
 
 /// What hears where the guest's programs listen.
@@ -123,6 +134,7 @@ struct State {
     asked: bool,
     /// Whose program it is, once the kernel said.
     user: Option<u32>,
+    program: Program,
 }
 
 /// One such place.
@@ -171,6 +183,7 @@ impl Place {
                 listening: false,
                 asked: false,
                 user: None,
+                program: Program::default(),
             }),
             whose,
         });
@@ -265,6 +278,7 @@ struct Queue {
     missing: bool,
     over: bool,
     user: Option<u32>,
+    program: Program,
 }
 
 impl Queue {
@@ -582,19 +596,22 @@ impl Held {
 
     /// Where a program listens, once it does and the kernel said whose it is.
     fn listening(&self) -> Option<Listening> {
-        let user = match self {
+        let (user, program) = match self {
             Self::One(place) => {
                 let state = place.state();
-                state.user.filter(|_| state.listening)
+                let user = state.user.filter(|_| state.listening);
+                (user, state.program.clone())
             }
             Self::Apart(apart) => {
                 let queue = locked(&apart.queue);
-                queue.user.filter(|_| queue.backlog.is_some())
+                let user = queue.user.filter(|_| queue.backlog.is_some());
+                (user, queue.program.clone())
             }
         };
         Some(Listening {
             port: self.here().port(),
             user: user?,
+            program,
         })
     }
 
@@ -638,6 +655,18 @@ impl Listens {
         match self.place(number) {
             Some(Held::One(place)) => place.state().user = Some(user),
             Some(Held::Apart(apart)) => locked(&apart.queue).user = Some(user),
+            None => {}
+        }
+    }
+
+    pub(crate) fn of_program(&self, number: u64, group: &str, name: &str) {
+        let program = Program {
+            group: group.to_owned(),
+            name: name.to_owned(),
+        };
+        match self.place(number) {
+            Some(Held::One(place)) => place.state().program = program,
+            Some(Held::Apart(apart)) => locked(&apart.queue).program = program,
             None => {}
         }
     }
