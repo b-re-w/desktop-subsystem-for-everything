@@ -1,0 +1,14 @@
+# DSW's Rust workspace. For now it holds the sandbox: apps of the host's own system, run on the
+# host's own kernel and shut in by it. `host/core` decides, `host/view` says where a program's
+# files and keys really are, and `host/platform/windows` is what only a Windows host can do.
+[workspace]
+resolver = "2"
+members = [
+    "host/view",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
