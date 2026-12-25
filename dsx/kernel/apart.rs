@@ -1244,6 +1244,17 @@ mod tests {
             socket
         }
 
+        /// A port that nobody has, for connections or for datagrams. The host gives the ones it
+        /// chooses itself, for the other tests and programs, from 32768 on, so none of them gets
+        /// this one meanwhile.
+        fn nobodys_port() -> u16 {
+            let every = |port| SocketAddr::from(([0; 4], port));
+            let free = |&port: &u16| {
+                TcpListener::bind(every(port)).is_ok() && UdpSocket::bind(every(port)).is_ok()
+            };
+            (20011..32768).find(free).unwrap()
+        }
+
         #[test]
         fn fr28_who_comes_to_any_address_comes_to_one_socket_of_the_guests() {
             host_is_at(&[HERE, THERE]);
@@ -1834,7 +1845,7 @@ mod tests {
         fn nfr5_a_port_that_nobody_has_takes_no_socket_more_than_the_question() {
             host_is_at(&[HERE, THERE]);
             let guest = Guest::new();
-            let free = other(HERE, 0).local_addr().unwrap().port();
+            let free = nobodys_port();
             let exact = Wanted {
                 exact: true,
                 ..Wanted::default()
