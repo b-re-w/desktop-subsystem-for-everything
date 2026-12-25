@@ -168,6 +168,25 @@ EXT(hosted_interrupt_return):
 	ret
 
 /*
+ * hosted_try_copy(to, from, length): copies, and returns how many bytes are left. That is 0 unless
+ * it came to memory that is not there: the host then has the processor go on at the end of the
+ * instruction, with what it had left to do in %rcx (host_table.h, fault_continue).
+ */
+	.globl	EXT(hosted_try_copy)
+	.globl	EXT(hosted_try_copy_from)
+	.globl	EXT(hosted_try_copy_to)
+	.align	4, 0x90
+EXT(hosted_try_copy):
+	movq	%rdx, %rcx
+	cld
+EXT(hosted_try_copy_from):
+	rep
+	movsb
+EXT(hosted_try_copy_to):
+	movq	%rcx, %rax
+	ret
+
+/*
  * Entries from a mode of the processor, or from a sleep of the machine, that a host program
  * never comes from.
  */
