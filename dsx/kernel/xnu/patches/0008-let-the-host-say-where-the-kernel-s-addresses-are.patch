@@ -199,6 +199,24 @@ index 9707f8ed0a14..dab20aa9ee62 100644
  #if CONFIG_KERNEL_TAGGING
  	if (ptr) {
  		ptr = vm_memtag_insert_tag(ptr, val.lck_ptr_tag);
+diff --git a/osfmk/kern/socd_client_kern.h b/osfmk/kern/socd_client_kern.h
+index 2a20e6f5f74b..ff76d77e80c7 100644
+--- a/osfmk/kern/socd_client_kern.h
++++ b/osfmk/kern/socd_client_kern.h
+@@ -90,10 +90,11 @@ do { \
+ #define SOCD_PACK_LSB(h, lsb) ((((uint64_t)(SOCD_##h)) & 0xfffffffffffffffe) | ((uint64_t)(SOCD_##lsb) & 0x1))
+ 
+ /* Test macros for proper functionality locally before nominating. */
+-#if !defined(__arm64__)
++/* A hosted kernel learns its own addresses when it starts, as an arm64 one does. */
++#if !defined(__arm64__) && !CONFIG_HOSTED
+ static_assert(SOCD_PACK_2X32(VALUE(0xffff1000), VALUE(0xffff1200)) == 0xffff1000ffff1200, "PACK_2X32 failed to return expected output.");
+ static_assert(SOCD_PACK_LSB(VALUE(0xffff), VALUE(0x0)) == 0xfffe, "PACK_LSB failed to return expected output.");
+-#endif // !defined(__arm64__)
++#endif // !defined(__arm64__) && !CONFIG_HOSTED
+ 
+ #define _SOCD_TRACE_XNU(cls, mode, func, ...) \
+    SOCD_TRACE(KDBG_EVENTID(DBG_DRIVERS, DBG_SOCDIAGS, SOCD_TRACE_EVENTID(SOCD_TRACE_CLASS_XNU, mode, SOCD_TRACE_CODE_XNU_##cls)) | (func), ## __VA_ARGS__)
 diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
 index 9edf8c5c0c01..afb582d82978 100644
 --- a/osfmk/kern/zalloc.c

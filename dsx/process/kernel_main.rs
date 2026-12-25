@@ -38,7 +38,9 @@
 //! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
-//! gives a page when it is first used. On Linux `--memory-in` names a folder of a file system in
+//! gives a page when it is first used. `--map-range` says how many addresses the kernel may map
+//! other memory in, 1024 MiB when it is not given: XNU gives each kind of object addresses of its
+//! own and asks for more. They take no memory. On Linux `--memory-in` names a folder of a file system in
 //! memory to have it in, which `--inside` gives by itself where there is a `--device`; without one
 //! the guest has no such device. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
@@ -128,6 +130,8 @@ pub struct Command {
     pub links: Vec<Program>,
     /// The kernel's memory, in MiB.
     pub memory: usize,
+    /// The addresses the kernel may map other memory in, in MiB.
+    pub map_range: usize,
     /// The folder of a file system in memory to have it in, on a host that needs one.
     pub memory_in: Option<PathBuf>,
     pub power_button: bool,
@@ -168,6 +172,7 @@ impl Command {
             offered: None,
             links: Vec::new(),
             memory: 64,
+            map_range: 1024,
             memory_in: None,
             power_button: false,
             orders: false,
@@ -198,6 +203,11 @@ impl Command {
                     .and_then(|size| size.to_str()?.parse().ok())
                     .filter(|size| (1..=1 << 20).contains(size))
                     .map(|size| command.memory = size),
+                Some("--map-range") => arguments
+                    .next()
+                    .and_then(|size| size.to_str()?.parse().ok())
+                    .filter(|size| (1..=1 << 20).contains(size))
+                    .map(|size| command.map_range = size),
                 Some("--memory-in") => arguments
                     .next()
                     .map(|folder| command.memory_in = Some(folder.into())),
@@ -333,7 +343,7 @@ pub fn usage(name: &str) -> String {
          [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--crash-watch] \
+         [--memory <MiB>] [--map-range <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -703,6 +713,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         offered,
         links,
         memory,
+        map_range,
         memory_in,
         power_button,
         orders,
@@ -721,7 +732,12 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
-        let mut machine = vec!["--memory".to_owned(), memory.to_string()];
+        let mut machine = vec![
+            "--memory".to_owned(),
+            memory.to_string(),
+            "--map-range".to_owned(),
+            map_range.to_string(),
+        ];
         if power_button {
             machine.push("--power-button".to_owned());
         }
@@ -814,8 +830,8 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     let rules = crate::localhost_ports::at_first(localhost, names.kernel_memory.is_some());
     let options = Options {
         memory: memory << 20,
-        map_range: 1 << 30,
-        // The kernel's records of so many pages take a quarter of the range above.
+        map_range: map_range << 20,
+        // Linux's records of so many pages take 256 MiB of the range above.
         file_room: 16 << 30,
         memory_in,
         command_line,
@@ -841,6 +857,9 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         }),
         // A kernel that panicked said why on its console; its memory goes when this returns.
         on_halt: Some(|halted, stack| {
+            // A kernel made to be tested may stop before anybody can ask it.
+            #[cfg(feature = "settle-dump")]
+            say_what_the_host_holds();
             if halted == code::PANICKED.into() {
                 let ended = halt_code(code::PANICKED.into(), host_refused());
                 crate::crash::fall(ended, 0, stack);
@@ -893,6 +912,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             held.shared >> 10,
             held.own >> 10
         );
+        say_what_the_host_holds();
     }));
     match run_image(&file, options, &mut show, guests) {
         Ok(Ended::Halted(code)) => halt_code(code as u32, host_refused()),
@@ -908,6 +928,13 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             }
         }
     }
+}
+
+/// Says what the host holds for this process: its own memory for the kernel's mappings is in no
+/// other number.
+fn say_what_the_host_holds() {
+    let held = dsx_memory::host_facts::host::held_for_this_process();
+    eprintln!("memory: the host holds for the kernel's process: {held}");
 }
 
 /// What the program ends with when the kernel halted with `halted`; `host_refused` says that the
