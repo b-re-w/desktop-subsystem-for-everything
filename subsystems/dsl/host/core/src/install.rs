@@ -12,6 +12,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use crate::choosing;
 use crate::distros::{Installed, Pin};
 use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::menu;
@@ -152,11 +153,14 @@ pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     let _change = change(state)?;
     let _still = Running::take(state)
         .map_err(|why| format!("{}: {why}", layout::running(state).display()))?
-        .ok_or("DSL is running, and a distribution is removed only while it is not: `dsl stop`")?;
+        .ok_or(
+            "DSL is running, and a distribution is removed only while it is not: `dsl stop --all`",
+        )?;
     let mut installed = read_installed(state);
     installed.remove(id).map_err(|why| why.to_string())?;
     // First it is no longer installed, so it never starts from a folder that is half removed.
     write_installed(state, &installed)?;
+    choosing::forget(state, id)?;
     clear(&layout::distribution(state, id))?;
     menu::clear(state, installed.ids())
 }

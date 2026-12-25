@@ -87,7 +87,9 @@ mod tests {
     fn l_fr1_the_job_names_the_program_as_it_is() {
         let launch = Launch {
             program: std::path::Path::new("/Apps/A & B/dsl-hostd"),
-            arguments: ["--state", "/s", "--tell", "/t"].map(str::to_owned),
+            arguments: ["--state", "/s", "--tell", "/t", "--start", "a"]
+                .map(str::to_owned)
+                .into(),
             state: std::path::Path::new("/s"),
         };
         let job = job("a", &launch);

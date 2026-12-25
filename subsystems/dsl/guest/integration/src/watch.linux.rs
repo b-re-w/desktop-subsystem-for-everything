@@ -41,24 +41,87 @@ pub struct Distribution {
     pub shares: Arc<Shares>,
 }
 
-/// Starts the thread. Called once the distributions were started: from then on the first program
-/// has more than one thread, and a child of its may use no lock that one of them may have held.
-pub fn start(distributions: Vec<Distribution>) -> io::Result<()> {
+/// The distributions that run, for the threads that look at them.
+struct List {
+    now: Mutex<Vec<Distribution>>,
+    /// Can be read once the list is another.
+    changed: OwnedFd,
+}
+
+impl List {
+    fn new() -> io::Result<List> {
+        // SAFETY: no pointers; the descriptor is this caller's alone.
+        let changed = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if changed < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(List {
+            now: Mutex::default(),
+            // SAFETY: just made, and nobody else's.
+            changed: unsafe { OwnedFd::from_raw_fd(changed) },
+        })
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Vec<Distribution>)) {
+        change(&mut self.now.lock().unwrap_or_else(PoisonError::into_inner));
+        let one = 1u64;
+        // SAFETY: eight bytes that outlive the call. It wakes who waits, and one that is awake
+        // already needs no more.
+        unsafe { libc::write(self.changed.as_raw_fd(), (&raw const one).cast(), 8) };
+    }
+
+    /// The list as it is, of which the next change wakes this thread again.
+    fn now(&self) -> Vec<Distribution> {
+        let mut count = 0u64;
+        // SAFETY: room for eight bytes. Before the list is read, so no change is missed.
+        unsafe { libc::read(self.changed.as_raw_fd(), (&raw mut count).cast(), 8) };
+        self.now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn find(&self, id: &str) -> Option<Distribution> {
+        let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        now.iter().find(|one| one.id == id).cloned()
+    }
+}
+
+/// The thread that tells the host of the distributions there are.
+pub struct Watch(Arc<List>);
+
+impl Watch {
+    /// A distribution started.
+    pub fn add(&self, distribution: Distribution) {
+        self.0.change(|all| all.push(distribution));
+    }
+
+    /// The distribution `id` ended. Its apps stay in the host's start menu, which starts it for
+    /// them.
+    pub fn remove(&self, id: &str) {
+        self.0.change(|all| all.retain(|one| one.id != id));
+    }
+}
+
+/// Starts the thread. From then on the first program has more than one thread, and a child of its
+/// may use no lock that one of them may have held.
+pub fn start() -> io::Result<Watch> {
+    let list = Arc::new(List::new()?);
+    let watch = Watch(Arc::clone(&list));
     std::thread::Builder::new()
         .name("integration".into())
         .spawn(move || {
-            let distributions: Arc<[Distribution]> = distributions.into();
             // Each time round is a connection; between two the thread sleeps until the host's
             // program listens again.
-            while let Some(why) = connected(&distributions) {
+            while let Some(why) = connected(&list) {
                 eprintln!("dsl-init: the host's start menu is not told of apps: {why}");
             }
-        })
-        .map(drop)
+        })?;
+    Ok(watch)
 }
 
 /// Serves one connection. `None` when the kernel has no such link, or it cannot be waited for.
-fn connected(distributions: &Arc<[Distribution]>) -> Option<String> {
+fn connected(distributions: &Arc<List>) -> Option<String> {
     let link = match host_link::wait_and_link(LINK) {
         Ok(link) => link?,
         Err(error) => {
@@ -111,30 +174,56 @@ fn send(sender: &Mutex<Box<dyn FrameSender>>, body: Body) -> bool {
     sender.send(&encode(body)).is_ok()
 }
 
-/// Sends the apps, then their changes, until the host goes away.
-fn tell(
-    distributions: &[Distribution],
-    socket: RawFd,
-    sender: &Mutex<Box<dyn FrameSender>>,
-) -> io::Result<()> {
-    let mut watched: Vec<(Watched, BTreeMap<String, u64>)> = Vec::new();
-    for one in distributions {
-        let mut watched_one = Watched::new(&one.root)?;
-        let found = watched_one.apps();
-        let known = found.iter().map(|(id, app)| (id.clone(), number(app)));
-        let known = known.collect();
-        for message in messages(&one.id, found.into_values().collect(), Vec::new(), true) {
-            if !send(sender, message) {
-                return Ok(());
+/// The files of one distribution that runs, and the apps of it that the host was told of.
+struct Told {
+    id: String,
+    systemd: i32,
+    files: Watched,
+    known: BTreeMap<String, u64>,
+}
+
+/// Sends the apps of each distribution as it starts, then their changes, until the host goes away.
+fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io::Result<()> {
+    let mut told: Vec<Told> = Vec::new();
+    let mut is_another = true;
+    loop {
+        if is_another {
+            let now = list.now();
+            let is = |one: &Distribution, told: &Told| {
+                (one.id.as_str(), one.systemd) == (told.id.as_str(), told.systemd)
+            };
+            told.retain(|told| now.iter().any(|one| is(one, told)));
+            for one in &now {
+                if told.iter().any(|told| is(one, told)) {
+                    continue;
+                }
+                let mut files = match Watched::new(&one.root) {
+                    Ok(files) => files,
+                    Err(why) => {
+                        eprintln!("dsl-init: the apps of {} are not seen: {why}", one.id);
+                        continue;
+                    }
+                };
+                let found = files.apps();
+                let known = found.iter().map(|(id, app)| (id.clone(), number(app)));
+                let known = known.collect();
+                for message in messages(&one.id, found.into_values().collect(), Vec::new(), true) {
+                    if !send(sender, message) {
+                        return Ok(());
+                    }
+                }
+                told.push(Told {
+                    id: one.id.clone(),
+                    systemd: one.systemd,
+                    files,
+                    known,
+                });
             }
         }
-        watched.push((watched_one, known));
-    }
-    loop {
-        let mut waits: Vec<libc::pollfd> = watched
-            .iter()
-            .map(|(one, _)| (one.events.as_raw_fd(), libc::POLLIN))
-            .chain([(socket, libc::POLLRDHUP)])
+        let changed = (list.changed.as_raw_fd(), libc::POLLIN);
+        let mut waits: Vec<libc::pollfd> = [(socket, libc::POLLRDHUP), changed]
+            .into_iter()
+            .chain((told.iter()).map(|one| (one.files.events.as_raw_fd(), libc::POLLIN)))
             .map(|(fd, events)| libc::pollfd {
                 fd,
                 events,
@@ -145,24 +234,25 @@ fn tell(
         if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, -1) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
+                is_another = false;
                 continue;
             }
             return Err(error);
         }
-        if waits.pop().is_some_and(|socket| socket.revents != 0) {
+        if waits[0].revents != 0 {
             return Ok(());
         }
-        for (at, wait) in waits.iter().enumerate() {
-            let (one, known) = &mut watched[at];
-            if wait.revents == 0 || !one.changed()? {
+        is_another = waits[1].revents != 0;
+        for (one, wait) in told.iter_mut().zip(&waits[2..]) {
+            if wait.revents == 0 || !one.files.changed()? {
                 continue;
             }
-            let found = one.apps();
-            let (new, removed) = change(known, found);
+            let found = one.files.apps();
+            let (new, removed) = change(&mut one.known, found);
             if new.is_empty() && removed.is_empty() {
                 continue;
             }
-            for message in messages(&distributions[at].id, new, removed, false) {
+            for message in messages(&one.id, new, removed, false) {
                 if !send(sender, message) {
                     return Ok(());
                 }
@@ -438,11 +528,7 @@ impl Tree for Watched {
 
 /// Passes a request of the host's on to the distribution it is for, on a thread of its own: an
 /// app may be asked for while its distribution still starts.
-fn pass_on(
-    distributions: &Arc<[Distribution]>,
-    body: Body,
-    sender: &Arc<Mutex<Box<dyn FrameSender>>>,
-) {
+fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn FrameSender>>>) {
     let (id, request) = match &body {
         Body::OpenApp(asked) => (asked.distribution.clone(), Some(asked.request)),
         Body::ChangeShares(asked) => (asked.distribution.clone(), Some(asked.request)),
@@ -451,13 +537,13 @@ fn pass_on(
     };
     let (distributions, answer) = (Arc::clone(distributions), Arc::clone(sender));
     let run = move || {
-        let error = match distributions.iter().find(|one| one.id == id) {
+        let error = match distributions.find(&id) {
             Some(one) => match body {
                 // It is the first program's to mount, for a distribution that starts too.
                 Body::ChangeShares(asked) => {
                     (one.shares).change(one.systemd, &asked.removed, &asked.added)
                 }
-                body => ask(one, body),
+                body => ask(&one, body),
             }
             .err()
             .unwrap_or_default(),
@@ -589,6 +675,48 @@ mod tests {
         assert!(watched.changed().unwrap());
         assert_eq!(ids(&watched.apps()), ["two.desktop"]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_a_distribution_that_starts_later_is_told_and_one_that_ended_is_not_watched() {
+        use dsx_transport::memory::connection_pair;
+        use dsx_transport::Connection;
+        use std::os::unix::net::UnixStream;
+
+        let folders = ["later-a", "later-b"].map(distribution);
+        let start = |at: usize, systemd| Distribution {
+            id: ["a", "b"][at].to_owned(),
+            root: folders[at].clone(),
+            systemd,
+            shares: Arc::new(Shares::make(&folders[at], "none", &[])),
+        };
+        let list = Arc::new(List::new().unwrap());
+        let watch = Watch(Arc::clone(&list));
+        let (guest, mut host) = connection_pair();
+        let sender = Mutex::new(guest.try_clone_sender().unwrap());
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        watch.add(start(0, 7));
+        let telling = {
+            let list = Arc::clone(&list);
+            std::thread::spawn(move || tell(&list, theirs.as_raw_fd(), &sender))
+        };
+        let mut told = || match decode(&host.recv(None).unwrap()).unwrap() {
+            Some(Body::Apps(apps)) => (apps.distribution, apps.whole),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(told(), ("a".into(), true));
+        watch.add(start(1, 8));
+        assert_eq!(told(), ("b".into(), true));
+        watch.remove("a");
+        assert!(list.find("a").is_none() && list.find("b").is_some());
+        // It starts again, with another systemd.
+        watch.add(start(0, 9));
+        assert_eq!(told(), ("a".into(), true));
+        drop(ours);
+        telling.join().unwrap().unwrap();
+        for folder in folders {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]

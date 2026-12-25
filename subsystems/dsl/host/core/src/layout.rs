@@ -131,6 +131,11 @@ pub fn settings(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("settings")
 }
 
+/// The distribution the user made the default one, by its id.
+pub fn default_distribution(state: &Path) -> PathBuf {
+    state.join("default")
+}
+
 /// The other settings that the user chose for that distribution.
 pub fn options(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("options")

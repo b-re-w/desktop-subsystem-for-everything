@@ -22,6 +22,7 @@ use dsx_transport::{Closer, Connection, Listener, TransportError};
 use crate::channels::{self, Caller};
 use crate::distros::display_name;
 use crate::parts::{Given, Part, Running};
+use crate::power::Joined;
 
 #[cfg(windows)]
 #[path = "../../../platform/windows/integration/files.rs"]
@@ -128,7 +129,17 @@ impl Part for Integration {
             menu,
             Arc::clone(&shares),
             Arc::clone(&running.session),
+            Arc::clone(&running.power),
         ));
+        let (seen, told) = (Arc::clone(&shares), Arc::downgrade(&opening));
+        running.power.join(Joined {
+            shares: Box::new(move |id| seen.words(id)),
+            settings_read: Arc::new(move |id| {
+                if let Some(opening) = told.upgrade() {
+                    opening.settings_read(id);
+                }
+            }),
+        });
 
         let place = channels::place(state, ENTRIES);
         let entries = Arc::clone(&opening);
@@ -203,7 +214,6 @@ impl Part for Integration {
         )?);
 
         let mut given = Given {
-            words: shares.words(),
             arguments: sound::arguments(state, &place),
             ..Given::default()
         };

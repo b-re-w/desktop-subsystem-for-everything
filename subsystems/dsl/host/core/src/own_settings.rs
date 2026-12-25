@@ -17,7 +17,7 @@ use std::io;
 use std::path::Path;
 
 pub use dsl_base_protocol::settings::Setting;
-use dsl_base_protocol::settings::{effective, ROOT};
+use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 pub use dsl_base_protocol::types::Settings;
 
 use crate::integration::shares::{Chosen, ALL_DRIVES};
@@ -27,9 +27,14 @@ use crate::layout;
 /// What the name of a file ends with until it takes the place of the one before.
 const NEW: &str = "new";
 
-/// The settings that are kept here.
-pub fn kept() -> impl Iterator<Item = Setting> {
-    (Setting::ALL.into_iter()).filter(|setting| *setting != Setting::Drives)
+/// The settings that the user chooses here. The drives are among the shared folders, and programs
+/// of Windows' are there on Windows, where DSL is no sandbox.
+pub fn shown() -> impl Iterator<Item = Setting> {
+    (Setting::ALL.into_iter()).filter(|setting| match setting {
+        Setting::Drives => false,
+        Setting::WindowsPrograms | Setting::WindowsPath => cfg!(windows) && !is_sandbox(),
+        _ => true,
+    })
 }
 
 fn parse(text: &str) -> Settings {
@@ -61,7 +66,9 @@ pub fn first(state: &Path, id: &str) -> Settings {
 
 /// The value each setting of the distribution `id` has.
 pub fn now(state: &Path, id: &str) -> Settings {
-    effective(&chosen(state, id), &first(state, id), is_sandbox())
+    let mut now = effective(&chosen(state, id), &first(state, id), is_sandbox());
+    now.host_name = Some(host_name_of(id, &now));
+    now
 }
 
 /// Who a shell of the distribution `id` is for when nobody is named: the user that was chosen on

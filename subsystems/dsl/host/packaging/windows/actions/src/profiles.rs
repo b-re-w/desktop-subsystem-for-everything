@@ -27,8 +27,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use crate::pinned::Pinned;
 use crate::registry::{wide, Key, COMPUTER, USERS};
 
-/// The user's distributions and the list of them, in the folder of DSL's state.
-const KEPT: [&str; 2] = ["distros", "installed"];
+/// The user's distributions, the list of them and which one is the default, in the folder of DSL's state.
+const KEPT: [&str; 3] = ["distros", "installed", "default"];
 
 /// The folder of DSL's state, in the one for the user's local data.
 const STATE: &str = "DSL";

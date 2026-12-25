@@ -6,7 +6,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dsl_integration_protocol::{Body, ServeFiles};
 use dsx_files::guest_view::host::{ShownAs, ShownDrive};
 use dsx_files::guest_view::Guests;
 use dsx_process::link_listener::Carries;
@@ -34,9 +33,7 @@ impl Shown {
                 if asked != own {
                     return false;
                 }
-                let distribution = distribution.clone();
-                let asked =
-                    opening.ask(move |_| (Body::ServeFiles(ServeFiles { distribution }), None));
+                let asked = opening.serve_files(distribution.clone());
                 if let Err(why) = &asked {
                     say(&format!("the guest's files are not there: {why}"));
                 }

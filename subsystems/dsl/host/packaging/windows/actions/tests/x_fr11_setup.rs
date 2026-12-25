@@ -121,6 +121,11 @@ fn x_fr11_a_service_is_asked_with_the_state_it_was_started_with() {
     let state = stopping::state_named(&arguments);
     assert_eq!(state.as_deref(), Some(r"D:\my state"));
     assert_eq!(stopping::state_named(&["dsl-hostd".to_owned()]), None);
+    // This DSL knew no `--all`: its `dsl stop` ends every distribution.
+    let words = |service: &[String]| stopping::stop_all(service).join(" ");
+    assert_eq!(words(&arguments), r"--state D:\my state stop");
+    let newer = stopping::arguments_of(&format!("{line} --start ubuntu-26.04"));
+    assert_eq!(words(&newer), r"--state D:\my state stop --all");
 }
 
 #[test]
@@ -138,6 +143,7 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
     }
     std::fs::write(state.join(r"distros\ubuntu-26.04\data\data.img"), "disk").unwrap();
     std::fs::write(state.join("installed"), "ubuntu-26.04\n").unwrap();
+    std::fs::write(state.join("default"), "ubuntu-26.04").unwrap();
     std::fs::write(state.join("dsl.log"), "log").unwrap();
     let index = "ubuntu-26.04\torg.x.Edit.desktop\tEdit\t00ff\n\
                  ubuntu-26.04\tevil.desktop\t..\\..\\outside\t00ff\n";
@@ -153,7 +159,7 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     left.sort();
-    assert_eq!(left, ["distros", "installed"]);
+    assert_eq!(left, ["default", "distros", "installed"]);
     assert!(state.join(r"distros\ubuntu-26.04\data\data.img").is_file());
     assert!(!menu.join("Edit.lnk").exists());
     assert!(menu.join("Mine.lnk").exists());

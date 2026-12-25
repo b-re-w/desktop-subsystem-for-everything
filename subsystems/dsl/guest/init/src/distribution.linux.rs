@@ -19,16 +19,23 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 
+use dsl_base_protocol::settings::{effective, host_name_of};
+use dsl_base_protocol::types::{DistributionMemory, Settings};
 use dsl_integration::shares::Shares;
+use dsl_integration_protocol::shares::Seen;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
 use crate::jobs::Place;
 use crate::services::{self, Layers};
+use crate::settings;
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
 
 /// Where each distribution's file systems are, in the first namespace.
 const DISTRIBUTIONS: &str = "/distros";
+
+/// Where the kernel has the groups of processes, one of which is each distribution's.
+const GROUPS: &str = "/sys/fs/cgroup";
 
 /// The programs of DSL's parts, in the guest's first files.
 const PARTS: &str = "/dsl";
@@ -42,7 +49,13 @@ const DATA_DISK: &str = "-data";
 
 pub struct Distribution<'a> {
     pub id: &'a str,
-    /// Every distribution that is asked for, this one too.
+    /// What the user chose for it on the host.
+    pub chosen: &'a Settings,
+    /// Whether the guest and the host are the same system.
+    pub sandbox: bool,
+    /// What it sees of the host's folders, as words.
+    pub shares: &'a [String],
+    /// The distributions that run already.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
     pub shown: bool,
@@ -56,41 +69,73 @@ pub struct Started {
     pub notify: UnixDatagram,
     /// What it sees of the host's.
     pub shares: Shares,
+    /// What its own file says of its settings.
+    pub first: Settings,
 }
 
 impl Distribution<'_> {
     /// Starts it.
     pub fn start(&self, signals: &sys::Signals) -> io::Result<Started> {
         let place = Path::new(DISTRIBUTIONS).join(self.id);
-        let root = self.make_root(&place)?;
+        let (root, first) = match self.make_root(&place) {
+            Ok(made) => made,
+            Err(why) => {
+                // It may be started again.
+                Self::clear(self.id);
+                return Err(why);
+            }
+        };
+        let started = self.start_in(&root, first, signals);
+        if started.is_err() {
+            Self::clear(self.id);
+        }
+        started
+    }
+
+    fn start_in(
+        &self,
+        root: &Path,
+        first: Settings,
+        signals: &sys::Signals,
+    ) -> io::Result<Started> {
+        let settings = effective(self.chosen, &first, self.sandbox);
         let run = root.join("run");
         fs::create_dir_all(run.join("dsl"))?;
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
         notify.set_nonblocking(true)?;
-        let group = Path::new("/sys/fs/cgroup").join(self.id);
+        let group = Path::new(GROUPS).join(self.id);
+        // Whatever the last end left would keep it from being divided again.
+        let _ = remove_groups(&group);
         fs::create_dir_all(&group)?;
         let flags =
             libc::CLONE_NEWNS | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC | libc::CLONE_NEWPID;
-        // The host's folders and drives that the user shares with it.
-        let line = fs::read_to_string("/proc/cmdline")?;
-        let shares = Shares::make(&root, self.id, &line);
+        // The host's folders and drives that the user shares with it. Its own file may do without
+        // the drives.
+        let (id, drives) = (self.id.to_owned(), settings.drives != Some(false));
+        let hidden = Seen::Drives { distribution: id }.word();
+        let words = self.shares.iter().map(String::as_str);
+        let words: Vec<&str> = words.filter(|word| drives || *word != hidden).collect();
+        let shares = Shares::make(root, self.id, &words);
         // The child's end closes when it runs systemd.
         let (entered, entering) = UnixStream::pair()?;
-        let pid = sys::clone(flags)?;
+        let pid = sys::fork_in(flags)?;
         if pid != 0 {
             shares.entering(OwnedFd::from(entered).into());
             return Ok(Started {
                 systemd: pid,
                 notify,
                 shares,
+                first,
             });
         }
         drop(entered);
-        let error = match self.enter(&root, &group, &shares) {
+        let error = match self.enter(root, &group, &shares, &settings) {
             Ok(()) => {
                 signals.restore();
+                let mut arguments = units::systemd_arguments(self.shown);
+                arguments.extend(settings::host_name_word(&settings));
                 sys::exec(
-                    &units::systemd_arguments(self.shown),
+                    &arguments,
                     &[
                         // systemd runs as in a container: it leaves the hardware to the host.
                         "container=dsl",
@@ -101,13 +146,26 @@ impl Distribution<'_> {
             }
             Err(error) => error,
         };
-        eprintln!("dsl-init: {} cannot start: {error}", self.id);
+        sys::say(&format!("dsl-init: {} cannot start: {error}", self.id));
         drop(entering);
-        std::process::exit(1);
+        sys::end(1);
+    }
+
+    /// Takes away what a start of `id` made and its end leaves, once nothing of it runs: another
+    /// start makes it anew, and its disk is whole on the host.
+    pub fn clear(id: &str) {
+        let place = Path::new(DISTRIBUTIONS).join(id);
+        for folder in FILE_SYSTEMS {
+            sys::unmount(&place.join(folder));
+        }
+        let group = Path::new(GROUPS).join(id);
+        if let Err(why) = remove_groups(&group) {
+            eprintln!("dsl-init: {} is left: {why}", group.display());
+        }
     }
 
     /// Puts the layers together, and what every start makes anew over them.
-    fn make_root(&self, place: &Path) -> io::Result<PathBuf> {
+    fn make_root(&self, place: &Path) -> io::Result<(PathBuf, Settings)> {
         let [root, added, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
         let fixed = libc::MS_RDONLY | libc::MS_NODEV;
         mount(
@@ -143,8 +201,12 @@ impl Distribution<'_> {
         };
         let turned_on = services::turned_on(layers);
         additions.extend(units::services(turned_on.iter().map(String::as_str)));
+        let first = settings::read(self.id, layers);
+        let settings = effective(self.chosen, &first, self.sandbox);
+        additions.extend(settings::additions(self.id, &settings));
         // The host says which DNS servers it has once the guest runs.
         let mut entries = units::entries(&[], &additions);
+        settings::leave_out(&mut entries, &settings);
         entries.extend(services::kept_down(layers));
         entries.extend(services::moved(&user));
         for entry in &entries {
@@ -189,12 +251,18 @@ impl Distribution<'_> {
                 Entry::Overlaid { .. } | Entry::OverlaidLink { .. } | Entry::Hidden { .. } => {}
             }
         }
-        Ok(root)
+        Ok((root, first))
     }
 
     /// In the new process: what only its own namespaces can have, then the distribution's root
     /// as its own.
-    fn enter(&self, root: &Path, group: &Path, shares: &Shares) -> io::Result<()> {
+    fn enter(
+        &self,
+        root: &Path,
+        group: &Path,
+        shares: &Shares,
+        settings: &Settings,
+    ) -> io::Result<()> {
         mount(
             "none",
             Path::new("/"),
@@ -215,12 +283,12 @@ impl Distribution<'_> {
         let sys = root.join("sys");
         mount("sysfs", &sys, "sysfs", quiet | libc::MS_RDONLY, "")?;
         mount("cgroup2", &sys.join("fs/cgroup"), "cgroup2", quiet, "")?;
-        let name = self.id.replace('.', "-");
+        let name = host_name_of(self.id, settings);
         // SAFETY: a name of this length.
         if unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } != 0 {
             return Err(fail("naming the distribution"));
         }
-        for other in self.others.iter().filter(|other| *other != self.id) {
+        for other in self.others {
             for folder in FILE_SYSTEMS {
                 sys::unmount(&Path::new(DISTRIBUTIONS).join(other).join(folder));
             }
@@ -243,6 +311,21 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// Removes the group of processes at `group` and those in it. None of them has a process any more.
+fn remove_groups(group: &Path) -> io::Result<()> {
+    let inside = match fs::read_dir(group) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
+        inside => inside?,
+    };
+    for entry in inside {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_groups(&entry.path())?;
+        }
+    }
+    fs::remove_dir(group)
 }
 
 /// Lets every distribution's group of processes have limits of every kind.
@@ -328,6 +411,43 @@ fn running(first: libc::pid_t) -> Vec<Process> {
     found
 }
 
+/// The memory the programs of the distribution `id` use, whose first process is `first`, as the
+/// kernel counts it: a page that several processes have is a part of each.
+pub fn memory(id: &str, first: libc::pid_t) -> DistributionMemory {
+    let mut all = DistributionMemory {
+        id: id.to_owned(),
+        ..DistributionMemory::default()
+    };
+    let namespace = |process: &Path| fs::read_link(process.join("ns/pid")).ok();
+    let own = namespace(&PathBuf::from(format!("/proc/{first}")));
+    let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
+    for process in processes.map(|entry| entry.path()) {
+        if own.is_none() || namespace(&process) != own {
+            continue;
+        }
+        // One that has ended meanwhile has none.
+        if let Ok(counted) = fs::read_to_string(process.join("smaps_rollup")) {
+            count(&counted, &mut all);
+        }
+    }
+    all
+}
+
+/// Adds what a process's `smaps_rollup` says to `all`.
+fn count(rollup: &str, all: &mut DistributionMemory) {
+    let kb = |name: &str| -> u64 {
+        let line = rollup.lines().find_map(|line| line.strip_prefix(name));
+        let number = line.and_then(|line| line.strip_prefix(':')?.trim().strip_suffix("kB"));
+        number.map_or(0, |number| number.trim().parse().unwrap_or(0))
+    };
+    let (whole, anonymous) = (kb("Pss"), kb("Pss_Anon"));
+    let private = kb("Private_Clean") + kb("Private_Dirty");
+    all.private_kb += private;
+    all.shared_kb += whole.saturating_sub(private);
+    all.anonymous_kb += anonymous;
+    all.file_kb += whole.saturating_sub(anonymous);
+}
+
 /// Whether the process with this `/proc/<pid>/status` has ended, and is there only until its maker
 /// takes its exit code. One whose first thread has ended while others run has more threads.
 fn has_ended(status: &str) -> bool {
@@ -355,19 +475,20 @@ fn is_blank(disk: &str) -> io::Result<bool> {
 
 /// Makes the file system of the user's disk with the distribution's own `mke2fs`.
 fn format(disk: &str, system: &Path) -> io::Result<()> {
-    let pid = sys::clone(libc::CLONE_NEWNS)?;
+    let pid = sys::fork()?;
     if pid == 0 {
-        let made = mount(
-            "none",
-            Path::new("/"),
-            "",
-            libc::MS_REC | libc::MS_PRIVATE,
-            "",
-        )
-        .and_then(|()| mount("/dev", &system.join("dev"), "", libc::MS_BIND, ""))
-        .and_then(|()| mount("proc", &system.join("proc"), "proc", 0, ""))
-        .and_then(|()| std::env::set_current_dir(system))
-        .and_then(|()| sys::chroot_here());
+        // SAFETY: changes this new process alone.
+        let own = match unsafe { libc::unshare(libc::CLONE_NEWNS) } {
+            0 => Ok(()),
+            _ => Err(fail("a namespace of mounts")),
+        };
+        let private = libc::MS_REC | libc::MS_PRIVATE;
+        let made = own
+            .and_then(|()| mount("none", Path::new("/"), "", private, ""))
+            .and_then(|()| mount("/dev", &system.join("dev"), "", libc::MS_BIND, ""))
+            .and_then(|()| mount("proc", &system.join("proc"), "proc", 0, ""))
+            .and_then(|()| std::env::set_current_dir(system))
+            .and_then(|()| sys::chroot_here());
         let error = match made {
             Ok(()) => sys::exec(
                 &[
@@ -390,8 +511,8 @@ fn format(disk: &str, system: &Path) -> io::Result<()> {
             ),
             Err(error) => error,
         };
-        eprintln!("dsl-init: {error}");
-        std::process::exit(1);
+        sys::say(&format!("dsl-init: {error}"));
+        sys::end(1);
     }
     match sys::wait(pid)? {
         0 => Ok(()),
@@ -617,6 +738,23 @@ mod tests {
         ] {
             assert!(!is_for_others(own, id), "{own}");
         }
+    }
+
+    #[test]
+    fn l_fr13_shared_memory_is_counted_once_for_all_who_have_it() {
+        let rollup = "5581-7ffd ---p 00000000 00:00 0    [rollup]\n\
+            Rss:                3000 kB\nPss:                1200 kB\nPss_Dirty:           800 kB\n\
+            Pss_Anon:            700 kB\nPss_File:            400 kB\nPss_Shmem:           100 kB\n\
+            Private_Clean:       200 kB\nPrivate_Dirty:       650 kB\n";
+        let mut all = DistributionMemory::default();
+        count(rollup, &mut all);
+        count(rollup, &mut all);
+        assert_eq!((all.private_kb, all.shared_kb), (1700, 700));
+        assert_eq!((all.anonymous_kb, all.file_kb), (1400, 1000));
+        assert_eq!(
+            all.private_kb + all.shared_kb,
+            all.anonymous_kb + all.file_kb
+        );
     }
 
     #[test]

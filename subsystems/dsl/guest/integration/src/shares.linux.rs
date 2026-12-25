@@ -56,12 +56,12 @@ pub struct Shares {
 }
 
 impl Shares {
-    /// Makes the mounts that `words` of the kernel's command line give the distribution `id`,
+    /// Makes the mounts that `words`, as the host says them, give the distribution `id`,
     /// whose files are at `root`. Nobody sees them before [`Shares::place`]. One that cannot be
     /// made is said and left out: the distribution starts without it.
-    pub fn make(root: &Path, id: &str, words: &str) -> Shares {
+    pub fn make(root: &Path, id: &str, words: &[&str]) -> Shares {
         let mut made = Vec::new();
-        for seen in words.split_whitespace().filter_map(Seen::parse) {
+        for seen in words.iter().filter_map(|word| Seen::parse(word)) {
             if seen.distribution() != id {
                 continue;
             }
@@ -93,7 +93,7 @@ impl Shares {
                 .and_then(|tree| tree.at(&one.at, libc::O_PATH | libc::O_DIRECTORY));
             let Some(mount) = &one.placed else { continue };
             if let Err(error) = target.and_then(|target| attach(mount, &target)) {
-                eprintln!("dsl-init: {id} does not see {:?}: {error}", one.seen);
+                say(&format!("{id} does not see {:?}: {error}", one.seen));
             }
         }
         // The mounts have the folder already; whoever is root in the distribution gets an empty
@@ -103,7 +103,7 @@ impl Shares {
         let done = prepare(&self.root)
             .and_then(|()| mount_at("none", &hidden, "tmpfs", flags, "size=0,mode=0700"));
         if let Err(error) = done {
-            eprintln!("dsl-init: {} is open to {id}: {error}", hidden.display());
+            say(&format!("{} is open to {id}: {error}", hidden.display()));
         }
     }
 
@@ -174,6 +174,14 @@ impl Shares {
         }
         Ok(())
     }
+}
+
+/// Says a line without the lock of `eprintln!`, which another thread of the guest's first program
+/// may have held as the new process was made of it.
+fn say(line: &str) {
+    let line = format!("dsl-init: {line}\n");
+    // SAFETY: bytes that outlive the call. A console that takes nothing loses the line.
+    unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
 }
 
 fn prepare(root: &Path) -> io::Result<()> {

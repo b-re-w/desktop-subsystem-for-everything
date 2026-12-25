@@ -1,7 +1,7 @@
 //! The system calls the guest's first process makes, each with its error said.
 
 use std::ffi::CString;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -76,18 +76,44 @@ pub fn chroot_here() -> io::Result<()> {
     std::env::set_current_dir("/")
 }
 
-/// A child that is a copy of this process, in new namespaces of the kinds `flags` names: 0 in
-/// the child and its number here. Only for a process with one thread: with more of them, the copy
-/// may have a lock that a thread it does not have holds ([`fork`]).
-pub fn clone(flags: libc::c_int) -> io::Result<libc::pid_t> {
-    let flags = (flags | libc::SIGCHLD) as libc::c_ulong;
-    // SAFETY: the caller's process has one thread, and with no stack given the child goes on with its
-    // own copy of this one's, as after a fork.
-    let pid = unsafe { libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize) };
-    match pid {
-        -1 => Err(fail("starting a process")),
-        pid => Ok(pid as libc::pid_t),
+/// A child that is a copy of this process as [`fork`] makes it, in new namespaces of the kinds
+/// `flags` names: 0 in the child and its number here.
+///
+/// The C library makes no such child itself, and one that it did not make has a memory allocator
+/// that a thread of this process may have held. So a process in between enters the namespaces and
+/// makes the child, which is this process's own as soon as the one in between ends: this is the
+/// first process of its namespace, to which the kernel gives every child whose maker is gone.
+pub fn fork_in(flags: libc::c_int) -> io::Result<libc::pid_t> {
+    let (mut told, mut tells) = std::os::unix::net::UnixStream::pair()?;
+    let between = fork()?;
+    if between == 0 {
+        drop(told);
+        // SAFETY: changes this new process alone.
+        let entered = match unsafe { libc::unshare(flags) } {
+            0 => fork(),
+            _ => Err(fail("new namespaces")),
+        };
+        match entered {
+            Ok(0) => return Ok(0),
+            Ok(pid) => {
+                let _ = tells.write_all(&pid.to_ne_bytes());
+            }
+            Err(why) => say(&format!("dsl-init: {why}")),
+        }
+        end(0);
     }
+    drop(tells);
+    let mut pid = [0; size_of::<libc::pid_t>()];
+    let read = told.read_exact(&mut pid);
+    wait(between)?;
+    read.map_err(|_| io::Error::other("no process could be made in namespaces of its own"))?;
+    Ok(libc::pid_t::from_ne_bytes(pid))
+}
+
+/// Ends a child of [`fork`], with nothing of the parent's done a second time.
+pub fn end(code: libc::c_int) -> ! {
+    // SAFETY: it does not come back.
+    unsafe { libc::_exit(code) }
 }
 
 /// A child that is a copy of this process, which may have other threads: 0 in the child and its

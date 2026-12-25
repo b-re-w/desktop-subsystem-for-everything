@@ -2,10 +2,13 @@
 //!
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
+//! - [`choosing`]: which distribution is meant when none is named.
 //! - [`command_line`]: a command for the guest's shell, as it was typed.
+//! - [`commands`]: what the `dsl` command does with one distribution.
 //! - [`container`]: the container of the host that the user's kernel runs in.
 //! - [`control`]: what the guest's first program says to the service.
 //! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
+//! - [`disk_use`]: how much of the host's disk a distribution takes.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`fetch`]: downloads a publisher's image.
 //! - [`idle`]: when nobody uses the host, as the host says it.
@@ -21,6 +24,7 @@
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`ports`]: the distributions' ports at the host's `localhost`.
+//! - [`power`]: starts and ends each distribution while the others go on.
 //! - [`running`]: one service and one kernel for each user at a time.
 //! - [`service`]: the service's answers to DSL's other programs.
 //! - [`session`]: what the service knows of the user's guest.
@@ -35,11 +39,14 @@
 
 pub mod blank_disk;
 pub mod channels;
+pub mod choosing;
 pub mod command_line;
+pub mod commands;
 pub mod container;
 pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;
+pub mod disk_use;
 pub mod distros;
 pub mod fetch;
 pub mod idle;
@@ -58,6 +65,7 @@ pub mod parts;
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]
 pub mod places;
 pub mod ports;
+pub mod power;
 pub mod running;
 pub mod service;
 pub mod session;

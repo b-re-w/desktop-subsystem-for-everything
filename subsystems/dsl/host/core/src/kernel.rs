@@ -54,7 +54,7 @@ pub struct Plan {
 pub enum NotStarted {
     /// No distribution is installed: there is nothing for the kernel to run.
     NoDistribution,
-    /// The distributions and what they share do not fit in the kernel's command line.
+    /// The distributions do not fit in the kernel's command line.
     LineTooLong,
 }
 
@@ -65,7 +65,8 @@ impl std::fmt::Display for NotStarted {
                 "no distribution is installed; `dsl install <distribution>` adds one"
             }
             NotStarted::LineTooLong => {
-                "more folders are shared with the distributions than the kernel can be told of"
+                "more distributions are installed than the kernel can be told of; `dsl remove <id>` \
+                 removes one"
             }
         })
     }

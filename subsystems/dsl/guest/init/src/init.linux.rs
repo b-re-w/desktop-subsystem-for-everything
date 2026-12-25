@@ -1,4 +1,8 @@
 //! The first process of DSL's guest: one loop that waits for the distributions and for the host.
+//!
+//! The host says which distribution starts and which one ends, and that the guest powers off when
+//! none is left. A guest without that host starts every distribution it has, and powers off with
+//! the last one.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -8,7 +12,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use dsl_base_protocol::types::{DistributionEnded, DistributionUp, ShellNotOpened};
+use dsl_base_protocol::types::{
+    DistributionEnded, DistributionUp, MemoryUse, SettingsRead, ShellNotOpened, StartDistribution,
+};
 use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
 use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
@@ -57,6 +63,22 @@ struct Running {
     /// Where its systemd says that it is up.
     notify: UnixDatagram,
     up: bool,
+    /// Whether it was asked to end.
+    asked: bool,
+}
+
+impl Running {
+    /// Has the distribution whose systemd is `systemd` shut down.
+    fn end(&mut self, systemd: libc::pid_t, force: bool) {
+        self.asked = true;
+        let signal = if force {
+            libc::SIGKILL
+        } else {
+            SYSTEMD_POWER_OFF
+        };
+        // SAFETY: a signal to a child of this process that was not waited for yet.
+        unsafe { libc::kill(systemd, signal) };
+    }
 }
 
 /// DSL's service on the host, as long as it listens.
@@ -111,6 +133,10 @@ impl Host {
             }
         }
         asked
+    }
+
+    fn listens(&self) -> bool {
+        self.0.is_some()
     }
 
     fn no_shell(&mut self, shell: u64, failure: String) {
@@ -176,59 +202,63 @@ fn run() -> io::Result<()> {
     sys::mount("cgroup2", cgroups, "cgroup2", quiet, "nsdelegate")?;
     distribution::share_controllers(cgroups)?;
 
-    let mut host = Host::reach();
-    let line = CommandLine::read();
-    // Blocked before the first child, so none of its ends is missed.
-    let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
-    let mut running: BTreeMap<libc::pid_t, Running> = BTreeMap::new();
-    let mut integrated = Vec::new();
-    for id in &line.distributions {
-        let started = Distribution {
-            id,
-            others: &line.distributions,
-            shown: line.report,
-        }
-        .start(&signals);
-        match started {
-            Ok(started) => {
-                // Tells the host its apps, and has the host's folders come and go.
-                integrated.push(watch::Distribution {
-                    id: id.clone(),
-                    root: Distribution::root(id),
-                    systemd: started.systemd,
-                    shares: Arc::new(started.shares),
-                });
-                running.insert(
-                    started.systemd,
-                    Running {
-                        id: id.clone(),
-                        notify: started.notify,
-                        up: false,
-                    },
-                );
-            }
-            Err(error) => host.ended(id, format!("cannot start: {error}")),
+    let mut guest = Guest {
+        host: Host::reach(),
+        line: CommandLine::read(),
+        // Blocked before the first child, so none of its ends is missed.
+        signals: sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?,
+        // Tells the host the apps, and has the host's folders come and go.
+        watch: watch::start()
+            .inspect_err(|why| eprintln!("dsl-init: the host is not told of any app: {why}"))
+            .ok(),
+        running: BTreeMap::new(),
+        shells: BTreeMap::new(),
+        is_idle: false,
+        next_job: None,
+        is_ending: false,
+    };
+    if !guest.host.listens() {
+        for id in guest.line.distributions.clone() {
+            guest.start(StartDistribution {
+                id,
+                ..StartDistribution::default()
+            });
         }
     }
-
-    ask_for_jobs(&running, jobs::TOO_LATE);
-    // Its thread starts after the last distribution, whose first process is a bare copy of this one.
-    if let Err(error) = watch::start(integrated) {
-        eprintln!("dsl-init: the host is not told of any app: {error}");
+    // A distribution that nobody asked to end may end too: each one's systemd stops as at the
+    // power button.
+    while !guest.running.is_empty() || (guest.host.listens() && !guest.is_ending) {
+        guest.wait()?;
     }
+    Ok(())
+}
 
-    // The processes that open a shell, until each is in its distribution.
-    let mut shells: BTreeMap<libc::pid_t, u64> = BTreeMap::new();
-    // When the next job of a distribution is due, while the host is idle.
-    let mut next_job: Option<Instant> = None;
-    // When no distribution is left (each one's systemd stopped, as at the power button), the
-    // guest powers off.
-    while !running.is_empty() {
-        let mut waits = vec![wait_for(signals.fd()), wait_for(host.fd())];
-        waits.extend(running.values().map(|one| wait_for(one.notify.as_raw_fd())));
+/// All that the loop has.
+struct Guest {
+    host: Host,
+    line: CommandLine,
+    signals: sys::Signals,
+    watch: Option<watch::Watch>,
+    /// The distributions, each by its systemd.
+    running: BTreeMap<libc::pid_t, Running>,
+    /// The processes that open a shell, until each is in its distribution.
+    shells: BTreeMap<libc::pid_t, u64>,
+    /// Whether nobody uses the host.
+    is_idle: bool,
+    /// When the next job of a distribution is due, while the host is idle.
+    next_job: Option<Instant>,
+    /// Whether the guest powers off, so nothing starts any more.
+    is_ending: bool,
+}
+
+impl Guest {
+    /// Waits until something happens, and does what is to be done then.
+    fn wait(&mut self) -> io::Result<()> {
+        let mut waits = vec![wait_for(self.signals.fd()), wait_for(self.host.fd())];
+        waits.extend((self.running.values()).map(|one| wait_for(one.notify.as_raw_fd())));
         // A job that is further away than a wait can be long is looked at once more on the way. The
         // milliseconds are rounded up, or the last one would be spent awake.
-        let wait = next_job.map_or(-1, |due| {
+        let wait = self.next_job.map_or(-1, |due| {
             let left = due.saturating_duration_since(Instant::now());
             let left = left.as_nanos().div_ceil(1_000_000);
             libc::c_int::try_from(left).unwrap_or(libc::c_int::MAX)
@@ -236,78 +266,175 @@ fn run() -> io::Result<()> {
         // SAFETY: a list of this length, which outlives the call.
         if unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as libc::nfds_t, wait) } < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
+                return Ok(());
             }
             return Err(fail("waiting"));
         }
-        for ((pid, one), wait) in running.iter_mut().zip(&waits[2..]) {
+        for ((pid, one), wait) in self.running.iter_mut().zip(&waits[2..]) {
             if wait.revents != 0 {
-                heard(*pid, one, line.report, &mut host);
+                heard(*pid, one, self.line.report, &mut self.host);
             }
         }
         if waits[1].revents != 0 {
-            for asked in host.asked() {
-                let asked = match asked {
-                    Body::OpenShell(asked) => asked,
-                    Body::HostIdle(host) => {
-                        next_job = if host.idle {
-                            ask_for_jobs(&running, Duration::ZERO)
-                        } else {
-                            None
-                        };
-                        continue;
-                    }
-                    _ => continue,
-                };
+            for asked in self.host.asked() {
+                self.asked(asked);
+            }
+        }
+        if self.next_job.is_some_and(|due| due <= Instant::now()) {
+            self.next_job = ask_for_jobs(&self.running, Duration::ZERO);
+        }
+        if waits[0].revents == 0 {
+            return Ok(());
+        }
+        while let Some(signal) = self.signals.next()? {
+            if signal == libc::SIGTERM {
+                self.is_ending = true;
+                for (pid, one) in &mut self.running {
+                    one.end(*pid, false);
+                }
+            }
+        }
+        // One signal may stand for the ends of several children.
+        while let Some((pid, status)) = sys::ended_child() {
+            self.ended(pid, status);
+        }
+        Ok(())
+    }
+
+    /// Does what the host asks for.
+    fn asked(&mut self, asked: Body) {
+        match asked {
+            Body::StartDistribution(start) => self.start(start),
+            Body::StopDistribution(stop) => {
+                // One that ended meanwhile was said already.
+                let one = self.running.iter_mut().find(|(_, one)| one.id == stop.id);
+                if let Some((systemd, one)) = one {
+                    one.end(*systemd, stop.force);
+                }
+            }
+            Body::OpenShell(asked) => {
                 let up = |one: &Running| one.up && one.id == asked.distribution;
-                let opened = match running.iter().find(|(_, one)| up(one)) {
-                    Some((systemd, _)) => shell::open(&asked, *systemd, &signals),
+                let opened = match self.running.iter().find(|(_, one)| up(one)) {
+                    Some((systemd, _)) => shell::open(&asked, *systemd, &self.signals),
                     None => Err(io::Error::other(format!(
                         "{} is not up",
                         asked.distribution
                     ))),
                 };
                 match opened {
-                    Ok(pid) => drop(shells.insert(pid, asked.shell)),
-                    Err(error) => host.no_shell(asked.shell, error.to_string()),
+                    Ok(pid) => drop(self.shells.insert(pid, asked.shell)),
+                    Err(error) => self.host.no_shell(asked.shell, error.to_string()),
                 }
             }
-        }
-        if next_job.is_some_and(|due| due <= Instant::now()) {
-            next_job = ask_for_jobs(&running, Duration::ZERO);
-        }
-        if waits[0].revents == 0 {
-            continue;
-        }
-        while let Some(signal) = signals.next()? {
-            if signal == libc::SIGTERM {
-                for pid in running.keys() {
-                    // SAFETY: a signal to a child of this process.
-                    unsafe { libc::kill(*pid, SYSTEMD_POWER_OFF) };
-                }
+            Body::HostIdle(host) => {
+                self.is_idle = host.idle;
+                self.next_job = if host.idle {
+                    ask_for_jobs(&self.running, Duration::ZERO)
+                } else {
+                    None
+                };
             }
-        }
-        // One signal may stand for the ends of several children.
-        while let Some((pid, status)) = sys::ended_child() {
-            if let Some(shell) = shells.remove(&pid) {
-                if status != 0 {
-                    host.no_shell(shell, "the guest could not open a shell".to_owned());
-                }
-                continue;
+            Body::AskMemory(asked) => {
+                let distributions = (self.running.iter())
+                    .map(|(systemd, one)| distribution::memory(&one.id, *systemd))
+                    .collect();
+                self.host.tell(Body::MemoryUse(MemoryUse {
+                    request: asked.request,
+                    distributions,
+                }));
             }
-            let Some(one) = running.remove(&pid) else {
-                continue;
-            };
-            // A distribution that powered itself off ends as if by an interrupt.
-            if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGINT {
-                println!("dsl-init: {} powered off", one.id);
-                host.ended(&one.id, String::new());
-            } else {
-                host.ended(&one.id, format!("ended by itself ({status:#x})"));
-            }
+            // With nothing left that runs, the loop is over.
+            Body::PowerOff(_) => self.is_ending = true,
+            _ => {}
         }
     }
-    Ok(())
+
+    /// Starts a distribution, whichever others run.
+    fn start(&mut self, start: StartDistribution) {
+        let id = &start.id;
+        if self.running.values().any(|one| one.id == *id) {
+            return;
+        }
+        // Its disks are there for one that was installed when the guest started.
+        let refused = if self.is_ending {
+            Some("cannot start: the guest powers off")
+        } else if !self.line.distributions.contains(id) {
+            Some("cannot start: it has no disk here")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            return self.host.ended(id, why.to_owned());
+        }
+        let others: Vec<String> = self.running.values().map(|one| one.id.clone()).collect();
+        let started = Distribution {
+            id,
+            chosen: &start.chosen.clone().unwrap_or_default(),
+            sandbox: start.sandbox,
+            shares: &start.shares,
+            others: &others,
+            shown: self.line.report,
+        }
+        .start(&self.signals);
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => return self.host.ended(id, format!("cannot start: {error}")),
+        };
+        if let Some(watch) = &self.watch {
+            watch.add(watch::Distribution {
+                id: id.clone(),
+                root: Distribution::root(id),
+                systemd: started.systemd,
+                shares: Arc::new(started.shares),
+            });
+        }
+        let one = Running {
+            id: id.clone(),
+            notify: started.notify,
+            up: false,
+            asked: false,
+        };
+        // A job that waited too long for the host to be idle starts now.
+        jobs::ask(&[Distribution::jobs(id)], SystemTime::now(), jobs::TOO_LATE);
+        self.running.insert(started.systemd, one);
+        if self.is_idle {
+            self.next_job = ask_for_jobs(&self.running, Duration::ZERO);
+        }
+        // From here on the host's folders can change in it.
+        self.host.tell(Body::SettingsRead(SettingsRead {
+            id: id.clone(),
+            first: Some(started.first),
+        }));
+    }
+
+    /// The child `pid` of this process ended.
+    fn ended(&mut self, pid: libc::pid_t, status: libc::c_int) {
+        if let Some(shell) = self.shells.remove(&pid) {
+            if status != 0 {
+                let why = "the guest could not open a shell".to_owned();
+                self.host.no_shell(shell, why);
+            }
+            return;
+        }
+        let Some(one) = self.running.remove(&pid) else {
+            return;
+        };
+        if let Some(watch) = &self.watch {
+            watch.remove(&one.id);
+        }
+        Distribution::clear(&one.id);
+        // A distribution that powered itself off ends as if by an interrupt.
+        let off = libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGINT;
+        if off {
+            println!("dsl-init: {} powered off", one.id);
+        }
+        let failure = if off || one.asked {
+            String::new()
+        } else {
+            format!("ended by itself ({status:#x})")
+        };
+        self.host.ended(&one.id, failure);
+    }
 }
 
 fn wait_for(fd: i32) -> libc::pollfd {
@@ -327,6 +454,10 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
             continue;
         }
         one.up = true;
+        if one.asked {
+            // It may have been asked before it could hear it.
+            one.end(pid, false);
+        }
         println!("dsl-init: {} is up", one.id);
         let id = one.id.clone();
         host.tell(Body::DistributionUp(DistributionUp { id }));

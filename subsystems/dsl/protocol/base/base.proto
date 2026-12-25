@@ -18,10 +18,16 @@ message Envelope {
     ShellNotOpened shell_not_opened = 12;
     // The first and only message of this definition on a shell's own connection.
     ShellOpened shell_opened = 13;
+    SettingsRead settings_read = 14;
+    MemoryUse memory_use = 15;
 
     // Host to guest, from 20 on.
     OpenShell open_shell = 20;
     HostIdle host_idle = 21;
+    StartDistribution start_distribution = 22;
+    StopDistribution stop_distribution = 23;
+    AskMemory ask_memory = 24;
+    PowerOff power_off = 25;
   }
 }
 
@@ -67,6 +73,10 @@ message OpenShell {
   // says them.
   string folder = 7;
   bool folder_or_home = 8;
+  // Whose shell it is, by the name the distribution has them by. Without one there the shell does
+  // not start, or with `user_or_root` it is root's and says why.
+  string user = 9;
+  bool user_or_root = 10;
 }
 
 // This connection carries the shell from here on, in the shell messages of the core's local API.
