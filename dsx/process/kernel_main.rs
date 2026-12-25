@@ -4,7 +4,7 @@
 //! [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
+//! [--power-button] [--orders] [--localhost] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
@@ -58,6 +58,11 @@
 //! With `--power-button` the end of this program's input is the machine's power button: the
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
 //! disks yet.
+//!
+//! With `--localhost` the host's programs reach the guest's servers at the host's localhost, also
+//! those that listen at 127.0.0.1 or ::1 alone (`dsx_kernel::localhost`). Nothing more is open to
+//! the network by it, and the guest's programs reach no server of the host's. Without it such a
+//! server is the guest's alone, and on Windows no server of the guest is reached there.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
 //! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
@@ -126,6 +131,8 @@ pub struct Command {
     pub power_button: bool,
     /// The input is orders ([`crate::orders`]), and not typed for the console.
     pub orders: bool,
+    /// The host's programs reach the guest's servers at the host's localhost.
+    pub localhost: bool,
     /// The program that started this one keeps a record when it ends wrongly: the word it is to
     /// say comes first on the input ([`crate::crash`]).
     pub crash_watch: bool,
@@ -162,6 +169,7 @@ impl Command {
             memory_in: None,
             power_button: false,
             orders: false,
+            localhost: false,
             crash_watch: false,
             last_lines: None,
             first_files: None,
@@ -197,6 +205,10 @@ impl Command {
                 }
                 Some("--orders") => {
                     command.orders = true;
+                    Some(())
+                }
+                Some("--localhost") => {
+                    command.localhost = true;
                     Some(())
                 }
                 Some(crate::crash::OPTION) => {
@@ -319,7 +331,7 @@ pub fn usage(name: &str) -> String {
          [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--crash-watch] \
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -342,6 +354,8 @@ struct Reaches<'a> {
     services: [Option<&'a str>; 3],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
+    /// Whether the host's programs reach the guest's servers at localhost.
+    localhost: bool,
 }
 
 fn inside(
@@ -361,6 +375,7 @@ fn inside(
         nodes,
         services,
         offered,
+        localhost,
     } = reaches;
     use crate::contain::Container;
 
@@ -446,6 +461,9 @@ fn inside(
         };
         arguments.extend([option.to_owned(), place.to_owned()]);
     }
+    if localhost {
+        arguments.push("--localhost".to_owned());
+    }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
@@ -469,7 +487,9 @@ fn inside(
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
-            host::while_inside(&container, || container.start(&own, &arguments)?.wait())
+            host::while_inside(&container, localhost, || {
+                container.start(&own, &arguments)?.wait()
+            })
         });
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
@@ -667,6 +687,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         memory_in,
         power_button,
         orders,
+        localhost,
         crash_watch,
         last_lines,
         first_files,
@@ -710,6 +731,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
                     names.kernel_memory.as_deref(),
                 ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
+                localhost,
             },
             path.as_ref(),
             &rest,
@@ -785,6 +807,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         links,
         served: devices.served(),
         listening,
+        localhost: localhost.then(|| {
+            use dsx_kernel::localhost::{Every, Localhost, Rules};
+            Localhost::new(Rules::new(std::sync::Arc::new(Every)), host::opens())
+        }),
         own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
@@ -884,6 +910,19 @@ fn fault_code(fault: &Fault) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A subsystem that does not ask for it, as Android's does not, has all as it was.
+    #[test]
+    fn x_fr7_no_server_of_the_guests_is_opened_at_localhost_unless_it_is_asked_for() {
+        let opened = |options: &[&str]| {
+            let given = options.iter().chain(&["image", "--localhost"]);
+            Command::parse(given.map(OsString::from)).unwrap().localhost
+        };
+        // What follows the image is the guest's.
+        assert!(!opened(&[]));
+        assert!(!opened(&["--memory", "1024", "--power-button", "--orders"]));
+        assert!(opened(&["--memory", "1024", "--localhost"]));
+    }
 
     #[test]
     fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {
