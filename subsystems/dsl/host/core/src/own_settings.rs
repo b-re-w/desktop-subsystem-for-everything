@@ -174,7 +174,9 @@ mod tests {
         keep_first(&state, "a", &read).unwrap();
         let now_ = now(&state, "a");
         assert_eq!(now_.default_user.as_deref(), Some("ana"));
-        assert_eq!((now_.host_name, now_.hosts_file), (None, Some(false)));
+        // A name that no host can have is as none: the distribution's id names it.
+        assert_eq!(now_.host_name.as_deref(), Some("a"));
+        assert_eq!(now_.hosts_file, Some(false));
         assert_eq!(now_.drives, Some(false));
         choose(&state, "a", Setting::DefaultUser, Some("root")).unwrap();
         choose(&state, "a", Setting::HostsFile, Some("on")).unwrap();
