@@ -1,0 +1,452 @@
+//! Installing, running and removing an app of the sandbox.
+
+use std::path::Path;
+
+use dsx_base::ui_language::UiLanguage;
+
+use dsw_view::paths::same;
+
+use crate::app::{App, Id, Permissions, Program};
+use crate::notice::{cannot_run, Need, Notice};
+
+/// A run of one program of an app.
+#[derive(Debug, Clone, Copy)]
+pub struct Run<'a> {
+    pub id: &'a Id,
+    pub program: &'a Program,
+    pub permissions: &'a Permissions,
+    /// Whether the program installs the app.
+    pub installs: bool,
+}
+
+/// How a run ended: with the last program of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ended {
+    /// What the program that was started ended with.
+    pub code: u32,
+    /// The app tried to install a driver, and was ended.
+    pub driver: bool,
+    /// The app tried to install a service, and was refused it.
+    pub service: bool,
+}
+
+impl Ended {
+    /// What the app cannot do without, when that kept it from running. An installer that goes on
+    /// without its service installed an app that works.
+    fn need(&self) -> Option<Need> {
+        if self.driver {
+            Some(Need::Driver)
+        } else if self.service && self.code != 0 {
+            Some(Need::Service)
+        } else {
+            None
+        }
+    }
+}
+
+/// What a host does for the sandbox.
+pub trait Platform {
+    /// What was written down of each app.
+    fn records(&self) -> Result<Vec<String>, String>;
+    /// What was written down of the app `id`; `None` when there is no such app.
+    fn record(&self, id: &Id) -> Result<Option<String>, String>;
+    /// Writes down a new app; `false` when there is one with this id.
+    fn claim(&self, id: &Id, record: &str) -> Result<bool, String>;
+    /// Writes down an app anew.
+    fn keep(&self, id: &Id, record: &str) -> Result<(), String>;
+    /// The host's folders for its system, its programs and what those keep.
+    fn system_folders(&self) -> Result<Vec<String>, String>;
+    /// Makes the container of an app, its folder and its key.
+    fn make(&self, id: &Id) -> Result<(), String>;
+    /// Copies the host's file `file` to the app's own files, and says what program it is there.
+    fn bring(&self, id: &Id, file: &Path) -> Result<Program, String>;
+    /// The programs the app put into the start menu and on the desktop of its own.
+    fn programs(&self, id: &Id) -> Result<Vec<Program>, String>;
+    /// Runs a program, until it and all it started are gone.
+    fn run(&self, run: Run) -> Result<Ended, String>;
+    /// Ends the app's programs, and removes its files, its keys, its container, and last what was
+    /// written down of it.
+    fn remove(&self, id: &Id) -> Result<(), String>;
+    /// The language the user reads.
+    fn language(&self) -> UiLanguage;
+    /// Shows a notice. `true` when the user chose to open the app in DSW.
+    fn show(&self, notice: &Notice) -> Result<bool, String>;
+}
+
+/// What came of an app that was installed or run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome<T> {
+    Done(T),
+    /// The app cannot run in the sandbox, and the user was told. `open_in_dsw` is what they chose.
+    CannotRun {
+        need: Need,
+        open_in_dsw: bool,
+    },
+}
+
+pub struct Sandbox<P>(pub P);
+
+impl<P: Platform> Sandbox<P> {
+    /// Every installed app.
+    pub fn list(&self) -> Result<Vec<App>, String> {
+        let records = self.0.records()?;
+        let mut apps: Vec<App> = records.iter().filter_map(|text| App::read(text)).collect();
+        apps.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(apps)
+    }
+
+    pub fn find(&self, id: &str) -> Result<App, String> {
+        let id = self.existing(id)?;
+        let text = self.0.record(&id)?.unwrap_or_default();
+        App::read(&text).ok_or_else(|| {
+            format!("what was written down of {id} cannot be read: remove it and install it again")
+        })
+    }
+
+    fn existing(&self, id: &str) -> Result<Id, String> {
+        let unknown = || format!("no app {id} is installed: `dsw list` shows them");
+        let found = Id::new(id).ok_or_else(unknown)?;
+        match self.0.record(&found)? {
+            Some(_) => Ok(found),
+            None => Err(unknown()),
+        }
+    }
+
+    /// Runs the installer `file` with files and settings of its own. When the app cannot be
+    /// installed, nothing of it stays.
+    pub fn install(&self, file: &Path, permissions: Permissions) -> Result<Outcome<App>, String> {
+        let name = file
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("{} is not a file", file.display()))?;
+        let mut app = App {
+            id: Id::of_name(&name, |id| !matches!(self.0.record(id), Ok(None))),
+            name,
+            programs: Vec::new(),
+            permissions,
+        };
+        // Written down first: an installation that is cut off can then be found and removed.
+        if !self.0.claim(&app.id, &app.json().to_string())? {
+            return Err(format!("{} is being installed already", app.id));
+        }
+        match self.fill(&mut app, file) {
+            Ok(Outcome::Done(())) => Ok(Outcome::Done(app)),
+            Ok(Outcome::CannotRun { need, open_in_dsw }) => {
+                self.0.remove(&app.id)?;
+                Ok(Outcome::CannotRun { need, open_in_dsw })
+            }
+            Err(why) => match self.0.remove(&app.id) {
+                Ok(()) => Err(why),
+                Err(left) => Err(format!("{why}; and what it left was not removed: {left}")),
+            },
+        }
+    }
+
+    fn fill(&self, app: &mut App, file: &Path) -> Result<Outcome<()>, String> {
+        self.0.make(&app.id)?;
+        let installer = self.0.bring(&app.id, file)?;
+        let ended = self.0.run(Run {
+            id: &app.id,
+            program: &installer,
+            permissions: &app.permissions,
+            installs: true,
+        })?;
+        if let Some(need) = ended.need() {
+            return self.refuse(&app.name, need);
+        }
+        app.programs = self.0.programs(&app.id)?;
+        if app.programs.is_empty() {
+            if ended.code != 0 {
+                return Err(format!(
+                    "{} ended with {} and installed no program",
+                    file.display(),
+                    ended.code
+                ));
+            }
+            // A program that needs no installation.
+            app.programs = vec![installer];
+        }
+        if let [only] = app.programs.as_slice() {
+            app.name = only.name.clone();
+        }
+        self.0.keep(&app.id, &app.json().to_string())?;
+        Ok(Outcome::Done(()))
+    }
+
+    /// Runs the program of the app `id` that is called `program`, or is at that path as the app
+    /// sees it. Without a name it is the only one the app has.
+    pub fn run(&self, id: &str, program: Option<&str>) -> Result<Outcome<u32>, String> {
+        let app = self.find(id)?;
+        let by_path;
+        let program = match program {
+            None => match app.programs.as_slice() {
+                [only] => only,
+                programs => return Err(several(id, programs)),
+            },
+            Some(name) => {
+                let known = (app.programs.iter())
+                    .find(|program| same(&program.name, name) || same(&program.path, name));
+                match known {
+                    Some(program) => program,
+                    None if name.contains('\\') => {
+                        by_path = Program {
+                            name: app.name.clone(),
+                            path: name.to_owned(),
+                            ..Program::default()
+                        };
+                        &by_path
+                    }
+                    None => return Err(several(id, &app.programs)),
+                }
+            }
+        };
+        let ended = self.0.run(Run {
+            id: &app.id,
+            program,
+            permissions: &app.permissions,
+            installs: false,
+        })?;
+        match ended.need() {
+            Some(need) => self.refuse(&program.name, need),
+            None => Ok(Outcome::Done(ended.code)),
+        }
+    }
+
+    fn refuse<T>(&self, name: &str, need: Need) -> Result<Outcome<T>, String> {
+        let notice = cannot_run(self.0.language(), name, need);
+        Ok(Outcome::CannotRun {
+            need,
+            open_in_dsw: self.0.show(&notice)?,
+        })
+    }
+
+    /// Removes the app `id` with everything it ever wrote.
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        self.0.remove(&self.existing(id)?)
+    }
+
+    /// Changes what the app `id` may use, from its next start on.
+    pub fn permit(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Permissions, &[String]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut app = self.find(id)?;
+        change(&mut app.permissions, &self.0.system_folders()?)?;
+        self.0.keep(&app.id, &app.json().to_string())
+    }
+}
+
+fn several(id: &str, programs: &[Program]) -> String {
+    let names: Vec<&str> = programs.iter().map(|program| &*program.name).collect();
+    format!(
+        "say which program of {id}, by its name or its path as the app sees it: {}",
+        names.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// A host that has what a test gives it.
+    #[derive(Default)]
+    struct Host {
+        records: RefCell<BTreeMap<String, String>>,
+        /// What was made for an app and is there still.
+        made: RefCell<Vec<Id>>,
+        /// How each run ends, and what the installer leaves in the start menu.
+        ends: Ended,
+        installs: Vec<Program>,
+        ran: RefCell<Vec<(String, bool, Permissions)>>,
+        shown: RefCell<Vec<Notice>>,
+        opens_in_dsw: Cell<bool>,
+    }
+
+    impl Platform for Host {
+        fn records(&self) -> Result<Vec<String>, String> {
+            Ok(self.records.borrow().values().cloned().collect())
+        }
+        fn record(&self, id: &Id) -> Result<Option<String>, String> {
+            Ok(self.records.borrow().get(id.as_str()).cloned())
+        }
+        fn claim(&self, id: &Id, record: &str) -> Result<bool, String> {
+            let is_new = self.record(id)?.is_none();
+            if is_new {
+                self.keep(id, record)?;
+            }
+            Ok(is_new)
+        }
+        fn keep(&self, id: &Id, record: &str) -> Result<(), String> {
+            let mut records = self.records.borrow_mut();
+            records.insert(id.to_string(), record.to_owned());
+            Ok(())
+        }
+        fn system_folders(&self) -> Result<Vec<String>, String> {
+            Ok(vec![r"C:\Windows".into()])
+        }
+        fn make(&self, id: &Id) -> Result<(), String> {
+            self.made.borrow_mut().push(id.clone());
+            Ok(())
+        }
+        fn bring(&self, _: &Id, file: &Path) -> Result<Program, String> {
+            Ok(program(&file.file_stem().unwrap().to_string_lossy()))
+        }
+        fn programs(&self, _: &Id) -> Result<Vec<Program>, String> {
+            Ok(self.installs.clone())
+        }
+        fn run(&self, run: Run) -> Result<Ended, String> {
+            assert!(self.made.borrow().contains(run.id));
+            self.ran.borrow_mut().push((
+                run.program.path.clone(),
+                run.installs,
+                run.permissions.clone(),
+            ));
+            Ok(self.ends.clone())
+        }
+        fn remove(&self, id: &Id) -> Result<(), String> {
+            self.made.borrow_mut().retain(|made| made != id);
+            self.records.borrow_mut().remove(id.as_str());
+            Ok(())
+        }
+        fn language(&self) -> UiLanguage {
+            UiLanguage::English
+        }
+        fn show(&self, notice: &Notice) -> Result<bool, String> {
+            self.shown.borrow_mut().push(notice.clone());
+            Ok(self.opens_in_dsw.get())
+        }
+    }
+
+    fn program(name: &str) -> Program {
+        Program {
+            name: name.into(),
+            path: format!(r"C:\Program Files\App\{name}.exe"),
+            ..Program::default()
+        }
+    }
+
+    fn install(host: Host) -> (Sandbox<Host>, Result<Outcome<App>, String>) {
+        let sandbox = Sandbox(host);
+        let installed = sandbox.install(Path::new("App Setup.exe"), Permissions::default());
+        (sandbox, installed)
+    }
+
+    fn is_empty(sandbox: &Sandbox<Host>) -> bool {
+        sandbox.0.records.borrow().is_empty() && sandbox.0.made.borrow().is_empty()
+    }
+
+    #[test]
+    fn w_fr11_an_installed_app_runs_with_what_it_is_allowed_and_leaves_nothing() {
+        let (sandbox, installed) = install(Host {
+            installs: vec![program("App")],
+            ..Host::default()
+        });
+        let Ok(Outcome::Done(app)) = installed else {
+            panic!("{installed:?}");
+        };
+        assert_eq!((app.id.as_str(), &*app.name), ("app-setup", "App"));
+        assert_eq!(sandbox.list().unwrap(), std::slice::from_ref(&app));
+        sandbox
+            .permit("app-setup", |may, kept| may.open(r"D:\Work", true, kept))
+            .unwrap();
+        assert_eq!(sandbox.run("app-setup", None), Ok(Outcome::Done(0)));
+        assert_eq!(sandbox.run("app-setup", Some("app")), Ok(Outcome::Done(0)));
+        let ran = sandbox.0.ran.take();
+        assert_eq!(ran[0].0, r"C:\Program Files\App\App Setup.exe");
+        assert!(ran[0].1 && ran[0].2 == Permissions::default());
+        assert_eq!(ran[1].0, r"C:\Program Files\App\App.exe");
+        assert!(!ran[1].1);
+        assert_eq!(ran[1].2.folders, [(r"D:\Work".to_owned(), true)]);
+        sandbox.remove("app-setup").unwrap();
+        assert!(is_empty(&sandbox));
+        assert!(sandbox.run("app-setup", None).is_err());
+        assert!(sandbox.remove("app-setup").is_err());
+    }
+
+    #[test]
+    fn w_fr11_an_installer_that_fails_leaves_nothing() {
+        let (sandbox, installed) = install(Host {
+            ends: Ended {
+                code: 5,
+                ..Ended::default()
+            },
+            ..Host::default()
+        });
+        assert!(installed.unwrap_err().contains("ended with 5"));
+        assert!(is_empty(&sandbox));
+        assert!(sandbox.0.shown.borrow().is_empty());
+    }
+
+    #[test]
+    fn w_fr11_a_program_that_needs_no_installation_is_the_app() {
+        let (sandbox, installed) = install(Host::default());
+        let Ok(Outcome::Done(app)) = installed else {
+            panic!("{installed:?}");
+        };
+        assert_eq!(app.programs, [program("App Setup")]);
+        assert_eq!(sandbox.run("app-setup", None), Ok(Outcome::Done(0)));
+    }
+
+    #[test]
+    fn w_fr11_of_several_programs_the_user_says_which() {
+        let (sandbox, _) = install(Host {
+            installs: vec![program("One"), program("Two")],
+            ..Host::default()
+        });
+        assert!(sandbox
+            .run("app-setup", None)
+            .unwrap_err()
+            .contains("One, Two"));
+        assert!(sandbox.run("app-setup", Some("Three")).is_err());
+        assert!(sandbox.run("app-setup", Some("two")).is_ok());
+        assert!(sandbox
+            .run("app-setup", Some(r"C:\Tools\three.exe"))
+            .is_ok());
+        assert_eq!(sandbox.0.ran.borrow()[2].0, r"C:\Tools\three.exe");
+    }
+
+    #[test]
+    fn w_fr12_an_app_that_installs_a_driver_is_told_of_and_offered_in_dsw() {
+        for opens in [false, true] {
+            let (sandbox, installed) = install(Host {
+                ends: Ended {
+                    driver: true,
+                    ..Ended::default()
+                },
+                opens_in_dsw: Cell::new(opens),
+                ..Host::default()
+            });
+            let expected = Outcome::CannotRun {
+                need: Need::Driver,
+                open_in_dsw: opens,
+            };
+            assert_eq!(installed, Ok(expected));
+            assert!(is_empty(&sandbox));
+            let shown = sandbox.0.shown.take();
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].open_in_dsw, "Open in DSW");
+            assert!(shown[0].heading.contains("App Setup"));
+        }
+    }
+
+    #[test]
+    fn w_fr12_an_installer_that_does_without_its_service_installed_the_app() {
+        for (code, is_told) in [(0, false), (1603, true)] {
+            let (sandbox, installed) = install(Host {
+                ends: Ended {
+                    code,
+                    service: true,
+                    driver: false,
+                },
+                installs: vec![program("App")],
+                ..Host::default()
+            });
+            assert_eq!(matches!(installed, Ok(Outcome::CannotRun { .. })), is_told);
+            assert_eq!(is_empty(&sandbox), is_told);
+        }
+    }
+}
