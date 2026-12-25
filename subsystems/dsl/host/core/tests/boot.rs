@@ -10,7 +10,7 @@
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
 //!   name of a socket is at most 107 bytes. Without it, a folder of the build's.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -188,13 +188,45 @@ impl Shell {
             .stdin(Stdio::null())
             .output()
             .unwrap();
+        Self::show(&format!("{command:?}"), &done);
+        done
+    }
+
+    fn show(command: &str, done: &Output) {
         println!(
-            "{command:?}: {}\n{}{}",
+            "{command}: {}\n{}{}",
             done.status,
             String::from_utf8_lossy(&done.stdout),
             String::from_utf8_lossy(&done.stderr)
         );
-        done
+    }
+
+    /// Has a shell of the distribution run `script`, which must succeed. It comes over the
+    /// shell's input: what is after `dsl shell --` is read by the user's shell first, which puts
+    /// its own values in place of each `$` in it. On Windows nobody quotes that against it.
+    fn script(&self, script: &str) {
+        let mut dsl = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .args(["shell", "--cd", "~", "--", "sh"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The shell has read all of it before it runs any, and its programs read none of it.
+        let input = format!("{{\n{script}\n}} < /dev/null\n");
+        dsl.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let done = dsl.wait_with_output().unwrap();
+        Self::show(script, &done);
+        if !done.status.success() {
+            self.look_around();
+            panic!("the script ended with {}", done.status);
+        }
     }
 
     /// Runs a command that must succeed. When it does not, everything that may say why is shown:
@@ -272,9 +304,9 @@ impl Shell {
 
     /// Returns once `unit` is in the state `state`, which it reaches by itself.
     fn wait_for_unit(&self, unit: &str, state: &str) {
-        let wait =
-            format!("until [ \"$(systemctl is-active {unit})\" = {state} ]; do sleep 0.1; done");
-        self.must(&["timeout", "60", "sh", "-c", &wait]);
+        self.script(&format!(
+            "timeout 60 sh -c 'until [ \"$(systemctl is-active {unit})\" = {state} ]; do sleep 0.1; done'"
+        ));
     }
 
     /// The states of `units`, in their order.
@@ -568,7 +600,7 @@ echo 'Port 22022' > /etc/ssh/sshd_config.d/test.conf
 unit online "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
 systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd-networkd udisks2
 "#;
-    shell.must(&["sh", "-c", units]);
+    shell.script(units);
     shell.power_off();
     let with = opens();
     println!("a shell opened in {without:?} without services, and in {with:?} with them");
