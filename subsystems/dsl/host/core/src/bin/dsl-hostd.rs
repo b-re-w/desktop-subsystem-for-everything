@@ -124,6 +124,7 @@ impl Arguments {
 }
 
 fn main() -> ExitCode {
+    let mut held = None;
     let waiting = Arc::new(Waiting::default());
     let done = Arguments::read().and_then(|arguments| {
         if arguments.leave {
@@ -132,7 +133,7 @@ fn main() -> ExitCode {
         if let Some(place) = &arguments.tell {
             *lock(&waiting.0) = Some(Starter::at(place)?);
         }
-        run(&arguments, &waiting)
+        run(&arguments, &waiting, &mut held)
     });
     starting::over();
     match done {
@@ -149,7 +150,12 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |why| format!("{}: {why}", path.display())
 }
 
-fn run(arguments: &Arguments, waiting: &Arc<Waiting>) -> Result<ExitCode, String> {
+/// What the user's service holds until its very end. The log has all that was said before the next
+/// service may start, and before `dsl stop`, which waits for the same, returns.
+type Held = Option<(log::UntilWritten, running::Running)>;
+
+/// Runs DSL. As the user's service it says all to its log, which `held` then has.
+fn run(arguments: &Arguments, waiting: &Arc<Waiting>, held: &mut Held) -> Result<ExitCode, String> {
     let state = arguments.state.as_path();
     layout::make_folder(state)
         .and_then(|()| channels::make_folders(state))
@@ -163,15 +169,20 @@ fn run(arguments: &Arguments, waiting: &Arc<Waiting>) -> Result<ExitCode, String
             .map_err(at(state))?
             .ok_or("DSL already runs")?
     };
-    if is_service {
+    let own;
+    let running = if is_service {
         let path = layout::log(state);
-        log::open(&path).and_then(log::say_to).map_err(at(&path))?;
-    }
+        let log = log::say_to(&path).map_err(at(&path))?;
+        &held.insert((log, running)).1
+    } else {
+        own = running;
+        &own
+    };
     let ended = layout::ended(state);
     // In one piece, so that whoever follows the folder hears that DSL starts or ended.
     let say_ended = |why: &str| replace_in_new_folder(&ended, why.as_bytes(), "new");
     say_ended(DIED).map_err(at(&ended))?;
-    let done = run_guest(arguments, waiting, &running);
+    let done = run_guest(arguments, waiting, running);
     let (Ok((_, why)) | Err(why)) = &done;
     say_ended(why).map_err(at(&ended))?;
     done.map(|(code, _)| code)
