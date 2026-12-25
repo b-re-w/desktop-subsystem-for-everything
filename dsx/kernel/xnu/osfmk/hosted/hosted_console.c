@@ -62,17 +62,19 @@ hosted_print(const char *text)
 void
 hosted_not_yet(const char *what)
 {
+	hosted_ending();
 	hosted_print("dsx: not written yet: ");
 	hosted_print(what);
 	hosted_print("\n");
-	hosted_table->halt(HOSTED_EXIT_NOT_YET);
+	hosted_end(HOSTED_EXIT_NOT_YET);
 }
 
 void
 hosted_panic(const char *format, va_list *arguments)
 {
+	hosted_ending();
 	hosted_print("panic: ");
 	_doprnt(format, arguments, serial_putc, 16);
 	hosted_print("\n");
-	hosted_table->halt(HOSTED_EXIT_PANIC);
+	hosted_end(HOSTED_EXIT_PANIC);
 }

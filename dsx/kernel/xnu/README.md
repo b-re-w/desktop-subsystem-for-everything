@@ -13,14 +13,15 @@ public yet.
 ## Status
 
 The kernel compiles and links for x86-64, starts on its own path and prints its version line, on
-Windows and on Linux. The physical map of the kernel's own memory is written and has not run yet:
-the kernel is to go through the start of its virtual memory, stop where it asks for the machine's
-interrupt controller (`machine_init`), say so and end with code 64. Before that it prints how many
-pages the host shows for it. "DSG kernel test" in `.github/workflows/` builds it on Linux and
-starts it on Windows and on Linux with DSG's own program (`subsystems/dsg/host/kernel`).
+Windows and on Linux. What follows is written and has not run yet: the physical map of the kernel's
+own memory, its time and timers, its interrupts, every processor the host has, and free memory going
+back to the host. The kernel is to start its scheduler and IOKit, stop before the BSD side
+(`bsd_init`), say so and end with code 64. Before that it prints what it has of the host's memory,
+that its first thread ran on each processor, and how long a wait of 10 ms took. "DSG kernel test" in
+`.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
+(`subsystems/dsg/host/kernel`).
 
-Not written: interrupts and the timer, idle, other processors, the memory of guest processes,
-giving free memory back to the host, and ARM64.
+Not written: the memory of guest processes and their system calls, the BSD side's needs, and ARM64.
 
 ## Contents
 
@@ -31,8 +32,8 @@ giving free memory back to the host, and ARM64.
   Public Source License 2.0. What they change is inside `#if CONFIG_HOSTED`, except what
   building outside macOS needs.
 - `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console,
-  the interrupt flag, what the host shows of the kernel's memory, what it has back of it, and the
-  cryptography's table.
+  interrupts, the time, processors, what the host shows of the kernel's memory, what it has back of
+  it, and the cryptography's table.
 - `crypto/`: the cryptography the kernel calls (see "Cryptography").
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`) and small stand-ins for macOS's tools.
@@ -49,10 +50,17 @@ giving free memory back to the host, and ARM64.
   entered a page, the host is made to show what the tables say (`hosted_views_follow()`). Physical
   memory as a whole is where the host gave it, so what is reached through it needs no view.
 - **Interrupts.** The interrupt flag is a field of the processor's data. The host sets bits in
-  memory, and the kernel looks at them where it turns interrupts on.
+  memory, and the kernel looks at them where it turns interrupts on, where it allows preemption
+  again, and where it spins or waits for another processor. Nothing interrupts a loop that does none
+  of these.
+- **Time.** It is counted in nanoseconds since the start, from the processor's counter while the
+  host vouches for it and from the host's clock otherwise. What reads the counter itself on a PC
+  gets nanoseconds too. A processor's timer is one of the host's.
+- **Processors.** Each is a thread of the host's. The kernel sees them as the cores of one package.
+  One with nothing to run, and one that has waited long for a lock, waits in the host.
 - **Text is not written.** A `static_if` asks its key, where a PC's kernel rewrites its code.
 - **The processor is the host's.** The kernel describes it from `CPUID` alone and reads no model
-  specific register.
+  specific register, and what it writes to one goes nowhere.
 
 ## Cryptography
 

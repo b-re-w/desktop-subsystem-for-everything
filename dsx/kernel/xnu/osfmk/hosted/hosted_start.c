@@ -13,9 +13,12 @@
 #include <kern/timer_call.h>
 #include <console/serial_protos.h>
 #include <i386/cpu_data.h>
+#include <i386/cpuid.h>
 #include <i386/misc_protos.h>
 #include <i386/mp.h>
 #include <i386/mp_desc.h>
+#include <i386/pmCPU.h>
+#include <i386/tsc.h>
 #include <machine/pal_routines.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/protos.h>
@@ -28,9 +31,18 @@
 
 extern unsigned long __stack_chk_guard;
 extern int disableConsoleOutput;
+extern int insn_copyin_count;
+extern int nx_enabled;
 extern bool serial_console_enabled;
 extern void serial_putc(char c);
 extern void hosted_main(const struct hosted_host *table) __attribute__((noreturn));
+
+/* How much of a program's text is kept when it faults, as i386_init.c says it. */
+#if DEVELOPMENT || DEBUG
+#define DEFAULT_INSN_COPYIN_COUNT x86_INSTRUCTION_STATE_MAX_INSN_BYTES
+#else
+#define DEFAULT_INSN_COPYIN_COUNT 192
+#endif
 
 static boot_args hosted_boot_args;
 
@@ -40,6 +52,8 @@ static boot_args hosted_boot_args;
  * reads a copy.
  */
 static SECURITY_READ_ONLY_LATE(struct hosted_host) hosted_table_copy;
+/* The host's own, which only the host's program can read. */
+static SECURITY_READ_ONLY_LATE(const volatile unsigned long *) outside;
 
 /*
  * The device tree a boot loader hands over, with nothing in it but what is no device: a hosted
@@ -70,13 +84,26 @@ uint32_t hosted_device_tree[] __attribute__((aligned(8))) = {
 };
 const uint32_t hosted_device_tree_size = sizeof(hosted_device_tree);
 
-/* How many processors the host has for the kernel, and how many of them the kernel is to start. */
+void
+hosted_go_outside(void)
+{
+	unsigned int ring;
+
+	/* A host program's code runs in ring 3, and the kernel's code in a compartment in ring 0. */
+	__asm__ volatile ("movl %%cs, %0" : "=r" (ring));
+	if ((ring & 3) == 0) {
+		/* It is not there. Back in the host's program the same instruction reads it. */
+		(void)*outside;
+	}
+}
+
+/* How many processors the kernel makes room for, and how many of them it is to start. */
 static void
 hosted_processors_count(void)
 {
 	unsigned int cpus;
 
-	max_cpus_from_firmware = (unsigned int)MIN(MAX(hosted_table->processors, 1), MAX_CPUS);
+	max_cpus_from_firmware = hosted_processors();
 	if (PE_parse_boot_argn("cpus", &cpus, sizeof(cpus)) && 0 < cpus && cpus < max_ncpus) {
 		max_ncpus = cpus;
 	}
@@ -93,6 +120,8 @@ hosted_main(const struct hosted_host *table)
 
 	hosted_table_copy = *table;
 	hosted_table = &hosted_table_copy;
+	outside = (const volatile unsigned long *)table;
+	current_cpu_datap()->cpu_hosted_pending = &hosted_table_copy.pending[0];
 	if (table->random(&guard, 1) == 0 ||
 	    table->random(seed, sizeof(seed) / sizeof(seed[0])) == 0) {
 		hosted_print("dsx: the host has no random numbers\n");
@@ -115,9 +144,12 @@ hosted_main(const struct hosted_host *table)
 
 	cpu_data_alloc(TRUE);
 	pal_i386_init();
+	/* The time runs from here. The kernel turns its times into the counter's in what follows. */
+	tsc_init();
 
 	kernel_startup_bootstrap();
 	timer_call_init();
+	cpu_init();
 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
 
 	serial_console_enabled = true;
@@ -142,12 +174,22 @@ hosted_main(const struct hosted_host *table)
 	 */
 	(void)early_random();
 
+	insn_copyin_count = DEFAULT_INSN_COPYIN_COUNT;
+	/* The branch records are registers of the processor, which are the host's. */
+	last_branch_enabled_modes = LBR_ENABLED_NONE;
+	if (!(cpuid_extfeatures() & CPUID_EXTFEATURE_XD)) {
+		nx_enabled = 0;
+	}
+
 	/* The memory of each processor's data is taken as the memory manager starts. */
 	hosted_processors_count();
 	hosted_vm_init(&hosted_boot_args);
+	PE_init_platform(TRUE, &hosted_boot_args);
+	PE_create_console();
 
 	thread = thread_bootstrap();
 	machine_set_current_thread(thread);
+	power_management_init();
 	processor_bootstrap();
 
 	machine_startup();

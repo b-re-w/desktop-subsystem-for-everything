@@ -5,6 +5,7 @@
  * image loaded and its addresses filled in.
  */
 #include <i386/asm.h>
+#include <i386/proc_reg.h>
 #include <assym.s>
 
 /*
@@ -63,6 +64,49 @@ EXT(hosted_start):
 	xorl	%ebp, %ebp
 	call	EXT(hosted_main)
 	ud2
+
+/*
+ * The same for each processor after the first. The host starts a thread at the address it is given
+ * and hands it the table, so the address says which processor it is: 16 bytes for each.
+ */
+	.globl	EXT(hosted_processor_entries)
+	.align	4, 0x90
+EXT(hosted_processor_entries):
+	.rept	MAX_CPUS
+	.align	4, 0x90
+	leaq	0(%rip), %rax
+	jmp	processor_entry
+	.endr
+	.align	4, 0x90
+processor_entry:
+	cld
+	leaq	EXT(hosted_processor_entries)(%rip), %rcx
+	subq	%rcx, %rax
+	shrq	$4, %rax
+	leaq	EXT(cpu_data_ptr)(%rip), %rcx
+	movq	(%rcx,%rax,8), %rax
+	movq	CPU_INT_STACK_TOP(%rax), %rsp	/* it has the processor's pointer already */
+	xorl	%ebp, %ebp
+	call	EXT(hosted_processor_main)
+	ud2
+
+/*
+ * hosted_on_interrupt_stack(function, argument, top): calls function(argument) on the stack that
+ * ends at `top`, and returns on this one.
+ */
+	.globl	EXT(hosted_on_interrupt_stack)
+	.align	4, 0x90
+EXT(hosted_on_interrupt_stack):
+	pushq	%rbp
+	movq	%rsp, %rbp
+	movq	%rdx, %rsp
+	andq	$-16, %rsp
+	movq	%rdi, %rax
+	movq	%rsi, %rdi
+	call	*%rax
+	movq	%rbp, %rsp
+	popq	%rbp
+	ret
 
 /*
  * Entries from a mode of the processor, or from a sleep of the machine, that a host program

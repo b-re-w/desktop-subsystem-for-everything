@@ -7,6 +7,8 @@
 
 #include <stdarg.h>
 #include <stdint.h>
+#include <mach/boolean.h>
+#include <mach/kern_return.h>
 #include <sys/cdefs.h>
 
 struct hosted_host;
@@ -29,11 +31,57 @@ extern void hosted_not_yet(const char *what) __attribute__((noreturn, cold));
 /* Writes the panic's message and ends. */
 extern void hosted_panic(const char *format, va_list *arguments) __attribute__((noreturn, cold));
 
+/*
+ * Before the last words, and after them. The first lets one processor through and stops the others
+ * that come. The second stops those that still run and ends the host process with `code`.
+ */
+extern void hosted_ending(void) __attribute__((cold));
+extern void hosted_end(int code) __attribute__((noreturn, cold));
+
+/*
+ * Goes on in the host's program when this code runs in the compartment of a guest's program. That
+ * compartment runs its own thread alone, so a processor leaves it before it takes another thread.
+ */
+extern void hosted_go_outside(void);
+
 /* A processor waits for an interrupt with nothing to run, and takes it. */
 extern void hosted_wait(void);
 
+/*
+ * A processor waits for the one that holds a lock to say that it is free. Interrupts are off. They
+ * are on when it returns if `enable` is set.
+ */
+extern void hosted_wait_for_lock(boolean_t enable);
+
+/* One turn of a loop that waits for another processor. */
+extern void hosted_pause(void);
+
+/* Has the processor do what its timer's interrupt does. Interrupts are on. */
+extern void hosted_timer_now(void);
+
 /* A processor stops for good. */
 extern void hosted_stop(void) __attribute__((noreturn));
+
+/* How many processors the host has for the kernel, as many of them as the kernel can have. */
+extern unsigned int hosted_processors(void);
+
+/* Tells the kernel of all processors and starts them. On the first one, in a thread. */
+extern void hosted_processors_start(void);
+
+/* Starts one that the kernel knows. It runs when it says so (processor_wait_for_start()). */
+extern kern_return_t hosted_processor_start(int cpu);
+
+/*
+ * Says what the kernel has of the host at the end of its start: memory, processors and the time.
+ * In a thread with interrupts on, which is bound to the first processor before and after.
+ */
+extern void hosted_report(void);
+
+/* Nanoseconds since the kernel's start. */
+extern uint64_t hosted_time(void);
+
+/* The host said that the processor's counter may or may not be used from now on. */
+extern void hosted_time_changed(void);
 
 /* Text for whoever reads the host process's output, with no lock and no console. */
 extern void hosted_print(const char *text);

@@ -12,8 +12,9 @@
  *   nobody ever used is no different from one that went back.
  *
  * A piece comes when the free queue has no page left, and goes when all of its pages are free and
- * the kernel says that it has nothing better to do (vm_page_give_back()). Nothing looks for either
- * on a timer. The free queue gives pages of broken pieces first, and the lowest piece that is away
+ * a processor has nothing better to do: a thread of the lowest priority gives it back
+ * (vm_page_give_back()), and the last page of a piece that comes free wakes it. Nothing looks for
+ * either on a timer. The free queue gives pages of broken pieces first, and the lowest piece that is away
  * comes first, so what is in use stays together.
  *
  * The kernel keeps three things of every page: its record (struct vm_page), the head of the list of
@@ -27,6 +28,9 @@
 #include <mach/vm_param.h>
 #include <kern/debug.h>
 #include <kern/locks.h>
+#include <kern/sched.h>
+#include <kern/sched_prim.h>
+#include <kern/thread.h>
 #include <vm/pmap.h>
 #include <vm/vm_page_internal.h>
 #include <i386/pmap_internal.h>
@@ -68,6 +72,8 @@ static uint32_t pieces;
 static uint32_t away_from;
 static uint32_t whole_from;
 static struct hosted_pages_counts counts;
+/* The thread that gives pieces back waits for one. With the free queue's lock. */
+static bool giver_waits;
 
 static uint32_t
 piece_of(ppnum_t page)
@@ -262,6 +268,39 @@ hosted_piece_whole(ppnum_t page)
 	put(whole, piece, true);
 	whole_from = MIN(whole_from, piece);
 	counts.whole++;
+	if (giver_waits) {
+		giver_waits = false;
+		thread_wakeup(&giver_waits);
+	}
+}
+
+/* What the thread runs each time it is woken. */
+static void
+give(__unused void *parameter, __unused wait_result_t result)
+{
+	bool taken = vm_page_give_back();
+
+	vm_free_page_lock();
+	/* What the host did not take now is tried again with the next piece. */
+	if (!taken || counts.whole == 0) {
+		giver_waits = true;
+		assert_wait(&giver_waits, THREAD_UNINT);
+	}
+	vm_free_page_unlock();
+	thread_block(give);
+	/*NOTREACHED*/
+}
+
+void
+hosted_pages_giver_start(void)
+{
+	thread_t thread;
+
+	if (kernel_thread_start_priority(give, NULL, DEPRESSPRI, &thread) != KERN_SUCCESS) {
+		panic("no thread to give memory back with");
+	}
+	thread_set_thread_name(thread, "hosted_pages");
+	thread_deallocate(thread);
 }
 
 void

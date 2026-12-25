@@ -92,6 +92,9 @@ extern ppnum_t hosted_pieces_run(uint32_t count, ppnum_t last, ppnum_t mask);
  */
 extern uint32_t hosted_memory_retire(vm_offset_t address, vm_size_t length);
 
+/* Has a thread give the host each piece that is free as a whole, when nothing else is to run. */
+extern void hosted_pages_giver_start(void);
+
 extern void hosted_pages_count(struct hosted_pages_counts *counts);
 
 __END_DECLS
