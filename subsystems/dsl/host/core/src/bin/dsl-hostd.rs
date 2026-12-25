@@ -381,7 +381,7 @@ fn run_guest(
 fn write_tarball(power: Arc<Power>, id: String, starter: Starter) {
     let run = move || {
         let ready = |to: &mut dyn Connection, how: Result<(), String>| {
-            Starter::say(to, how.as_ref().map(drop).map_err(String::as_str));
+            Starter::say(to, how.as_ref().copied().map_err(String::as_str));
         };
         power.export(&id, starter.connection(), ready);
         power.end_if_unused();
