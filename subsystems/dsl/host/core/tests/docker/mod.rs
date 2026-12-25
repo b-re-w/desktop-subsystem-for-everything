@@ -361,9 +361,11 @@ all() {
     ten "$1 docker run on the host network" docker run --rm --network host busybox /bin/true
 }
 all 'as it is,'
-echo 1 > /sys/kernel/rcu_expedited
+# The distribution's own is for reading alone, as in any container of systemd's.
+hurry() { unshare --mount sh -c "mount -t sysfs sysfs /mnt && echo $1 > /mnt/kernel/rcu_expedited"; }
+hurry 1
 all 'RCU hurried,'
-echo 0 > /sys/kernel/rcu_expedited
+hurry 0
 "#,
     )?;
     println!("== l_fr21 measured, ten times each:\n{steps}");
