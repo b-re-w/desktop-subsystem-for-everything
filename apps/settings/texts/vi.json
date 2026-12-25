@@ -19,6 +19,8 @@
   "Option_resolv-conf": "DSL ghi /etc/resolv.conf",
   "Option_windows-programs": "Chạy chương trình Windows",
   "Option_windows-path": "Thêm PATH của Windows",
+  "User_None": "Chưa được thiết lập. Terminal đầu tiên của bản phân phối này sẽ hỏi tên và mật khẩu.",
+  "User_SetUp": "Thiết lập",
   "Ports_Title": "Cổng tại localhost",
   "Ports_Text": "Các chương trình trên máy tính này truy cập máy chủ trong bản phân phối này tại localhost. Một cổng sẽ mở cho đến khi bạn tắt nó.",
   "Ports_Empty": "Không có chương trình nào trong bản phân phối này đang lắng nghe trên cổng.",

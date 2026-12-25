@@ -19,6 +19,8 @@
   "Option_resolv-conf": "DSL записывает /etc/resolv.conf",
   "Option_windows-programs": "Запускать программы Windows",
   "Option_windows-path": "Добавлять PATH из Windows",
+  "User_None": "Ещё не настроен. Первый терминал этого дистрибутива запросит имя и пароль.",
+  "User_SetUp": "Настроить",
   "Ports_Title": "Порты на localhost",
   "Ports_Text": "Программы на этом компьютере обращаются к серверам этого дистрибутива через localhost. Порт открыт, пока вы его не выключите.",
   "Ports_Empty": "Ни одна программа в этом дистрибутиве не прослушивает порт.",

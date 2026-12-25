@@ -77,6 +77,11 @@ impl Instance {
         words(&["set-default", &self.id])
     }
 
+    /// The words that open a terminal window, which asks for the default user.
+    pub fn set_up_user(&self) -> Vec<String> {
+        words(&["set-up-user", &self.id])
+    }
+
     /// The words that turn a setting on or off.
     pub fn turn(&self, setting: &str, on: bool) -> Vec<String> {
         words(&["option", &self.id, setting, on_or_off(on)])
@@ -132,6 +137,11 @@ impl Instance {
 impl Setting {
     pub fn title(&self, texts: &Texts) -> String {
         texts.get(&format!("Option_{}", self.name))
+    }
+
+    /// Whether this is the default user, and nobody is yet.
+    pub fn needs_user(&self) -> bool {
+        self.name == "default-user" && self.value.is_empty()
     }
 }
 

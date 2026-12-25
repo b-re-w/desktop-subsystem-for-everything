@@ -19,6 +19,8 @@
   "Option_resolv-conf": "由 DSL 写入 /etc/resolv.conf",
   "Option_windows-programs": "运行 Windows 程序",
   "Option_windows-path": "添加 Windows 的 PATH",
+  "User_None": "尚未设置。首次打开此发行版的终端时会询问用户名和密码。",
+  "User_SetUp": "设置",
   "Ports_Title": "localhost 端口",
   "Ports_Text": "此计算机上的程序通过 localhost 访问此发行版中的服务器。端口在关闭之前一直开放。",
   "Ports_Empty": "此发行版中没有程序在侦听端口。",

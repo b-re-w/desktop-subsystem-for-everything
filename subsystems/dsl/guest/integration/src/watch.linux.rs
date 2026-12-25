@@ -37,7 +37,8 @@ pub struct Distribution {
     pub root: PathBuf,
     /// Its systemd, by the number the first program knows it by.
     pub systemd: i32,
-    /// Its default user as it started, whose own apps the host's start menu has too.
+    /// Its default user as it started, or the first one that was set up since. The host's start
+    /// menu has this user's own apps too.
     pub user: String,
     /// What it sees of the host's.
     pub shares: Arc<Shares>,
@@ -81,6 +82,15 @@ impl List {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The default user of the distribution `id` is another.
+    fn give_to(&self, id: &str, user: &str) {
+        self.change(|all| {
+            for one in all.iter_mut().filter(|one| one.id == id) {
+                user.clone_into(&mut one.user);
+            }
+        });
     }
 
     fn find(&self, id: &str) -> Option<Distribution> {
@@ -192,7 +202,7 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
         if is_another {
             let now = list.now();
             let is = |one: &Distribution, told: &Told| {
-                (one.id.as_str(), one.systemd) == (told.id.as_str(), told.systemd)
+                (&one.id, one.systemd, &one.user) == (&told.id, told.systemd, &told.files.user)
             };
             told.retain(|told| now.iter().any(|one| is(one, told)));
             for one in &now {
@@ -536,6 +546,7 @@ fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn Fra
     let (id, request) = match &body {
         Body::OpenApp(asked) => (asked.distribution.clone(), Some(asked.request)),
         Body::ChangeShares(asked) => (asked.distribution.clone(), Some(asked.request)),
+        Body::UseDefaultUser(asked) => (asked.distribution.clone(), Some(asked.request)),
         Body::ServeFiles(asked) => (asked.distribution.clone(), None),
         _ => return,
     };
@@ -546,6 +557,10 @@ fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn Fra
                 // It is the first program's to mount, for a distribution that starts too.
                 Body::ChangeShares(asked) => {
                     (one.shares).change(one.systemd, &asked.removed, &asked.added)
+                }
+                Body::UseDefaultUser(asked) => {
+                    distributions.give_to(&id, &asked.user);
+                    one.shares.give_to(one.systemd, &asked.user)
                 }
                 body => ask(&one, body),
             }
@@ -714,6 +729,9 @@ mod tests {
         assert_eq!(told(), ("b".into(), true));
         watch.remove("a");
         assert!(list.find("a").is_none() && list.find("b").is_some());
+        // Its first user was set up: their own apps are among its apps now.
+        list.give_to("b", "bo");
+        assert_eq!(told(), ("b".into(), true));
         // It starts again, with another systemd.
         watch.add(start(0, 9));
         assert_eq!(told(), ("a".into(), true));

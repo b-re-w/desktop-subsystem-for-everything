@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 
 use dsl_integration_protocol::{
     decode, greet, send, AskMemory, Body, Distribution, DistributionMemory, OpenApp, OpenShell,
-    ShareFolder, StartDistribution, StopDistribution, WatchDistributions,
+    ShareFolder, StartDistribution, StopDistribution, UseDefaultUser, WatchDistributions,
 };
 use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
 use dsx_transport::Connection;
 
 use super::{BUILD, ENTRIES};
-use crate::{channels, places, starting};
+use crate::{channels, first_user, places, starting};
 
 /// What an entry asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -87,6 +87,8 @@ fn whole(file: &str) -> Result<String, String> {
 pub fn open(asked: &Asked) -> Result<(), String> {
     let state = asked.state.clone().or_else(places::state);
     let state = state.ok_or("this user has no folder for DSL's state")?;
+    // As with WSL, an app waits while its user is being set up.
+    first_user::wait(&state, &asked.distribution)?;
     let programs = asked.programs.as_deref();
     let mut connection = service(&state, programs, &asked.distribution)?;
     let body = Body::OpenApp(OpenApp {
@@ -175,6 +177,20 @@ pub fn share(state: &Path, distribution: &str, what: &str, on: bool) -> Result<b
         on,
     });
     ask(&mut *connection, body).map(|()| true)
+}
+
+/// Has a distribution that runs give what it sees of the host's to its new default user, and
+/// waits until it did.
+pub fn use_default_user(state: &Path, distribution: &str) -> Result<(), String> {
+    let Some(mut connection) = running(state)? else {
+        return Ok(());
+    };
+    let body = Body::UseDefaultUser(UseDefaultUser {
+        request: 1,
+        distribution: distribution.to_owned(),
+        user: String::new(),
+    });
+    ask(&mut *connection, body)
 }
 
 /// How each distribution is while the service runs: now, and again at each change.

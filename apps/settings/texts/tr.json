@@ -19,6 +19,8 @@
   "Option_resolv-conf": "/etc/resolv.conf dosyasını DSL yazar",
   "Option_windows-programs": "Windows programlarını çalıştır",
   "Option_windows-path": "Windows PATH değerini ekle",
+  "User_None": "Henüz ayarlanmadı. Bu dağıtımın ilk terminali bir ad ve parola sorar.",
+  "User_SetUp": "Ayarla",
   "Ports_Title": "localhost bağlantı noktaları",
   "Ports_Text": "Bu bilgisayardaki programlar bu dağıtımdaki sunuculara localhost üzerinden erişir. Bir bağlantı noktası, siz kapatana kadar açıktır.",
   "Ports_Empty": "Bu dağıtımda bir bağlantı noktasını dinleyen program yok.",
