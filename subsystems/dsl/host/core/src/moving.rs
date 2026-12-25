@@ -139,7 +139,10 @@ impl<'a> Copy<'a> {
         let how = if has_holes { READ | WRITE | OWN } else { WRITE };
         let (to, _) = self.folders.open(TO, path.as_bytes(), how)?;
         let sized = match has_holes {
-            true => self.folders.resize(to, length),
+            // Windows gives a file room for all of its length, unless it hears of the holes first.
+            true => {
+                (self.folders.skip(to, 0, length, 0)).and_then(|()| self.folders.resize(to, length))
+            }
             false => Ok(()),
         };
         let done = sized
