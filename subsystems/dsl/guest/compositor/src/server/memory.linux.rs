@@ -93,7 +93,7 @@ impl Memory {
 
     /// Lends the next buffer, when the host has the one before.
     fn lend_next(&mut self) {
-        while let Some((image, buffer)) = self.loans.next() {
+        while let Some((image, buffer)) = self.loans.take_next() {
             // Where it is mapped is asked now: an app that made its memory larger since may have
             // had it moved.
             let lent = described(image, &buffer, self.page).and_then(|about| {

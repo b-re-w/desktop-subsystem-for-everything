@@ -82,7 +82,7 @@ impl<B> Loans<B> {
     }
 
     /// The buffer to lend now, when the host answered for the one before.
-    pub fn next(&mut self) -> Option<(u32, B)> {
+    pub fn take_next(&mut self) -> Option<(u32, B)> {
         if self.out.is_some() {
             return None;
         }
@@ -176,13 +176,13 @@ mod tests {
         let (first, second) = (loans.name(), loans.name());
         loans.lend(first, "first");
         loans.lend(second, "second");
-        assert_eq!(loans.next(), Some((first, "first")));
-        assert_eq!(loans.next(), None);
+        assert_eq!(loans.take_next(), Some((first, "first")));
+        assert_eq!(loans.take_next(), None);
         // An answer to something else changes nothing.
         loans.answered(second);
-        assert_eq!(loans.next(), None);
+        assert_eq!(loans.take_next(), None);
         loans.answered(first);
-        assert_eq!(loans.next(), Some((second, "second")));
+        assert_eq!(loans.take_next(), Some((second, "second")));
     }
 
     #[test]
@@ -191,11 +191,11 @@ mod tests {
         let (told, not) = (loans.name(), loans.name());
         loans.lend(told, ());
         loans.lend(not, ());
-        loans.next();
+        loans.take_next();
         assert!(loans.gone(told));
         assert!(!loans.gone(not));
         loans.answered(told);
-        assert_eq!(loans.next(), None);
+        assert_eq!(loans.take_next(), None);
     }
 
     #[test]
