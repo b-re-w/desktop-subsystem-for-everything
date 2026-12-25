@@ -20,6 +20,8 @@ pub struct Package {
     pub library: PathBuf,
     /// Whether its files are in a cabinet beside it, and not in itself.
     pub beside: bool,
+    /// What its values end with.
+    pub value_end: &'static str,
     /// What must hold for it to install.
     pub condition: &'static str,
 }
@@ -291,14 +293,15 @@ impl Package {
 
     fn fill_actions(&self, database: &Handle) {
         let key = Text(r"SOFTWARE\DSW Probe");
+        // From the library, and from the script or who installs the package.
+        let text = format!("[FOUND]{}", self.value_end);
         let value = |id, root, key| {
             [
                 Text(id),
                 Number(root),
                 key,
                 Text("Installed"),
-                // From the library, and from the script.
-                Text("[FOUND][SCRIPTED]"),
+                Text(&text),
                 Text("Probe"),
             ]
         };

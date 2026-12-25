@@ -166,7 +166,7 @@ impl Installation {
         let line = format!(
             "\"{}\" call \"{}\" \"{}\" \"{}\" \"{}\"",
             program.display(),
-            self.package,
+            self.opened,
             library.display(),
             own.target,
             file.display()
@@ -203,7 +203,7 @@ impl Installation {
         let answer = self.temporary.path(".txt");
         let run_by = self.temporary.path(".wsf");
         let product = script::Product {
-            package: &self.package,
+            package: &self.opened,
             costed: self.costed.get(),
             level: &self.session.property("INSTALLLEVEL"),
             chosen: &self.session.chosen()?,

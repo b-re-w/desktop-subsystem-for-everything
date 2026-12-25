@@ -2,8 +2,9 @@
 //! one that tries things and writes down how they went.
 //!
 //! Its name says what it installs: `Probe Setup.exe` a program, `Disk Setup.exe` one that is in a
-//! file beside it, `Lasting Setup.exe` one that
-//! goes on, `Driver Setup.exe` a driver. With arguments it does what they say, and writes the answer to [`ANSWER`].
+//! file beside it, `Lasting Setup.exe` one that goes on, `Command Setup.exe` and `Library Setup.exe`
+//! the package beside them, and `Driver Setup.exe` a driver. With arguments it does what they say,
+//! and writes the answer to [`ANSWER`].
 
 #[cfg(not(windows))]
 fn main() {}
@@ -24,6 +25,7 @@ mod inside {
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows_sys::core::w;
+    use windows_sys::Win32::System::ApplicationInstallationAndServicing::MsiInstallProductW;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ,
@@ -67,6 +69,25 @@ mod inside {
                 program if program.is_file() => install(&program),
                 program => Err(format!("{} is missing", program.display())),
             },
+            // Those that hand a package beside them to the system's installer: by its command, and
+            // by its library.
+            ("Command Setup", []) => {
+                let package = own.with_file_name("Probe Package.msi");
+                let mut installer = std::process::Command::new("msiexec.exe");
+                let ended = installer.arg("/i").arg(package).args(["/qn", "GIVEN=be"]);
+                match ended.status() {
+                    Ok(ended) if ended.success() => Ok(()),
+                    ended => Err(format!("the system's installer: {ended:?}")),
+                }
+            }
+            ("Library Setup", []) => {
+                let package = HSTRING::from(own.with_file_name("Probe Package.msi").as_path());
+                // SAFETY: both texts end with a zero.
+                match unsafe { MsiInstallProductW(package.as_ptr(), w!("GIVEN=\"be\"")) } {
+                    0 => Ok(()),
+                    code => Err(format!("the library of the system's installer: {code}")),
+                }
+            }
             (_, words) => return answer(words),
         };
         match done {

@@ -9,6 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::asked::Asked;
 use crate::msi::{Database, Result, Session};
 
 /// What a package installs together, or not at all.
@@ -39,7 +40,10 @@ pub enum Next {
 }
 
 pub struct Installation {
+    /// The package that was asked for, which files may be beside.
     pub package: String,
+    /// The one that is read: a copy, when transforms change it.
+    pub opened: String,
     pub database: Database,
     pub session: Session,
     pub temporary: Temporary,
@@ -131,11 +135,25 @@ const NOTHING_TO_DO: [&str; 46] = [
     "InstallAdminPackage",
 ];
 
-pub fn install(package: &str) -> Result<()> {
-    let session = Session::open(package)?;
+pub fn install(asked: &Asked) -> Result<()> {
+    let package = std::path::absolute(&asked.package)
+        .map_err(|why| format!("finding {}: {why}", asked.package))?;
+    let package = package.to_string_lossy().into_owned();
+    let temporary = Temporary::new()?;
+    let transforms = (asked.properties.iter())
+        .find(|(name, value)| name == "TRANSFORMS" && !value.is_empty())
+        .map(|(_, value)| value.as_str());
+    let opened = match transforms {
+        Some(names) => transformed(&package, names, &temporary)?,
+        None => package.clone(),
+    };
+    let session = Session::open(&opened)?;
     // The container is the app's alone, and its installer may do everything there.
     for name in ["Privileged", "AdminUser"] {
         session.set(name, "1");
+    }
+    for (name, value) in &asked.properties {
+        session.set(name, value);
     }
     // The package leaves open for whom it installs: for everyone where that may be, as here.
     if session.property("ALLUSERS") == "2" {
@@ -143,10 +161,11 @@ pub fn install(package: &str) -> Result<()> {
         session.set("ALLUSERS", if user_alone { "" } else { "1" });
     }
     Installation {
-        package: package.to_owned(),
+        package,
+        opened,
         database: session.database(),
         session,
-        temporary: Temporary::new()?,
+        temporary,
         costed: Cell::new(false),
         components: OnceCell::new(),
         at_the_end: RefCell::new(Vec::new()),
@@ -154,7 +173,40 @@ pub fn install(package: &str) -> Result<()> {
     .run()
 }
 
+/// A copy of `package` with the changes of `names`: files beside the package, or `:` and the name of
+/// one it has in itself.
+fn transformed(package: &str, names: &str, temporary: &Temporary) -> Result<String> {
+    let copy = temporary.path(".msi");
+    std::fs::copy(package, &copy).map_err(|why| format!("copying {package}: {why}"))?;
+    let copy = copy.to_string_lossy().into_owned();
+    let beside = std::path::Path::new(package);
+    let database = Database::change(&copy)?;
+    for name in names.trim_start_matches(['@', '|']).split(';') {
+        let name = match name.trim() {
+            "" => continue,
+            inside if inside.starts_with(':') => inside.to_owned(),
+            file => beside.with_file_name(file).to_string_lossy().into_owned(),
+        };
+        database.transform(&name)?;
+    }
+    database.commit()?;
+    Ok(copy)
+}
+
 impl Installation {
+    /// Where the files of the folder `directory` are that lie beside the package.
+    pub fn source(&self, directory: &str) -> Result<PathBuf> {
+        let folder = PathBuf::from(self.session.source(directory)?);
+        // The library knows the folder of the copy.
+        let folders = [&self.opened, &self.package].map(|path| std::path::Path::new(path).parent());
+        if let [Some(copy), Some(package)] = folders {
+            if let Ok(rest) = folder.strip_prefix(copy) {
+                return Ok(package.join(rest));
+            }
+        }
+        Ok(folder)
+    }
+
     fn run(&self) -> Result<()> {
         let sequence = self.database.select(
             "SELECT `Action`,`Condition` FROM `InstallExecuteSequence` \

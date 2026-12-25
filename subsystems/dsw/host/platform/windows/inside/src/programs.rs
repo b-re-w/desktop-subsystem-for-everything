@@ -3,10 +3,12 @@
 
 use std::ffi::{c_char, c_void};
 use std::fs::File;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 
 use dsw_view::files::Place;
 use dsw_view::image::has_windows;
-use dsw_view::paths::same;
+use dsw_view::paths::{below, join, same};
 use dsw_view::told::Told;
 use windows_sys::core::{BOOL, PCSTR, PCWSTR, PSTR, PWSTR};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, SetLastError, HANDLE};
@@ -16,9 +18,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::{
-    ResumeThread, TerminateProcess, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT,
-    PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_TITLEISLINKNAME, STARTUPINFOA, STARTUPINFOEXA,
-    STARTUPINFOEXW, STARTUPINFOW,
+    ResumeThread, TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_TITLEISLINKNAME,
+    STARTUPINFOA, STARTUPINFOEXA, STARTUPINFOEXW, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW;
 
@@ -120,18 +122,61 @@ fn actual(told: &Told, path: &str, offered: fn(&Told, &str) -> Option<String>) -
     }
 }
 
+/// The program that installs packages here.
+const PACKAGES: &str = "dsw-package.exe";
+
+/// The part of the command line `line` after the program.
+fn after_program(line: &str) -> &str {
+    let line = line.trim_start();
+    let end = match line.strip_prefix('"') {
+        Some(rest) => rest.find('"').map(|at| at + 2),
+        None => line.find([' ', '\t']),
+    };
+    end.map_or("", |at| line[at..].trim_start())
+}
+
+/// The program and the command line to start in place of the system's installer, when that is what
+/// is at `path`: it has a service install the package, which works outside of the container.
+fn instead_of_installer(told: &Told, path: &str, line: &str) -> Option<(String, Vec<u16>)> {
+    let (folder, name) = path.rsplit_once('\\')?;
+    if !same(name, "msiexec.exe") || below(folder, &told.system).is_none() {
+        return None;
+    }
+    let program = join(&told.programs, PACKAGES);
+    let line = format!("\"{program}\" msiexec {}", after_program(line));
+    Some((program, wide(&line)))
+}
+
+/// Has the package `package` installed with `properties`, and gives what the system's installer
+/// would have answered.
+fn install(package: &str, properties: &str) -> u32 {
+    let Some(told) = told() else {
+        return INSTALL_FAILURE;
+    };
+    let ended = Command::new(join(&told.programs, PACKAGES))
+        .arg("install")
+        .arg(package)
+        .raw_arg(properties)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let code = ended.ok().and_then(|ended| ended.code());
+    code.map_or(INSTALL_FAILURE, |code| code as u32)
+}
+
+const INSTALL_FAILURE: u32 = 1603;
+
 /// Starts a program with `start`, which is given where the program and its folder really are,
 /// and what the taskbar is to know its windows by, and gives it this library.
 unsafe fn start(
     program: PCWSTR,
-    line: PCWSTR,
+    line: PWSTR,
     flags: u32,
     folder: PCWSTR,
     made: *mut PROCESS_INFORMATION,
-    start: impl Fn(PCWSTR, u32, PCWSTR, Option<&mut [u16]>, *mut PROCESS_INFORMATION) -> BOOL,
+    start: impl Fn(PCWSTR, PWSTR, u32, PCWSTR, Option<&mut [u16]>, *mut PROCESS_INFORMATION) -> BOOL,
 ) -> BOOL {
     let Some(told) = told() else {
-        return start(program, flags, folder, None, made);
+        return start(program, line, flags, folder, None, made);
     };
     // SAFETY: the caller's own arguments, and texts that outlive the calls.
     unsafe {
@@ -144,6 +189,17 @@ unsafe fn start(
                 refuse(Refused::Driver, "pnputil.exe");
             }
         }
+        let mut packages = (named.as_deref())
+            .and_then(|path| instead_of_installer(told, path, &text(line).unwrap_or_default()));
+        let (named, line, flags) = match &mut packages {
+            // The system's shows no terminal.
+            Some((path, line)) => (
+                Some(path.clone()),
+                line.as_mut_ptr(),
+                flags | CREATE_NO_WINDOW,
+            ),
+            None => (named, line, flags),
+        };
         // A program that is not found is left to the host, which says so in its own way.
         let there = named
             .as_deref()
@@ -170,6 +226,7 @@ unsafe fn start(
         let made = if unwanted { &mut own } else { &mut *made };
         if start(
             program,
+            line,
             flags | CREATE_SUSPENDED,
             folder,
             window_id.as_deref_mut(),
@@ -271,7 +328,32 @@ pub static HOOKS: [&Hook; 3] = [
 
 pub static SHELL: [&Hook; 1] = [&ShellExecuteExW::HOOK];
 
+pub static INSTALLER: [&Hook; 2] = [&MsiInstallProductW::HOOK, &MsiInstallProductA::HOOK];
+
 in_front! {
+    fn MsiInstallProductW(package: PCWSTR, properties: PCWSTR) -> u32 {
+        // SAFETY: the caller's own arguments.
+        unsafe {
+            match text(package) {
+                Some(package) => install(&package, &text(properties).unwrap_or_default()),
+                None => real(package, properties),
+            }
+        }
+    }
+
+    fn MsiInstallProductA(package: PCSTR, properties: PCSTR) -> u32 {
+        // SAFETY: the caller's own arguments, and texts that end with a zero.
+        unsafe {
+            let [wide_package, properties_there] =
+                [package, properties].map(|letters| widened(letters.cast()));
+            let properties_there = properties_there.and_then(|letters| text(letters.as_ptr()));
+            match wide_package.and_then(|letters| text(letters.as_ptr())) {
+                Some(package) => install(&package, &properties_there.unwrap_or_default()),
+                None => real(package, properties),
+            }
+        }
+    }
+
     fn CreateProcessW(
         program: PCWSTR,
         line: PWSTR,
@@ -286,7 +368,7 @@ in_front! {
     ) -> BOOL {
         // SAFETY: the caller's own arguments.
         unsafe {
-            start(program, line, flags, folder, made, |program, flags, folder, id, made| {
+            start(program, line, flags, folder, made, |program, line, flags, folder, id, made| {
                 let own = with_window_id(information, flags, id);
                 let information = own.as_ref().map_or(information, |own| &own.StartupInfo);
                 real(
@@ -342,7 +424,7 @@ in_front! {
                 flags,
                 pointer(&folder),
                 made,
-                |program, flags, folder, id, made| {
+                |program, line, flags, folder, id, made| {
                     let own = with_window_id(&wider.StartupInfo, flags, id);
                     let information = own.as_ref().unwrap_or(&wider);
                     CreateProcessW::real(
@@ -377,7 +459,7 @@ in_front! {
     ) -> BOOL {
         // SAFETY: the caller's own arguments.
         unsafe {
-            start(program, line, flags, folder, made, |program, flags, folder, id, made| {
+            start(program, line, flags, folder, made, |program, line, flags, folder, id, made| {
                 let own = with_window_id(information, flags, id);
                 let information = own.as_ref().map_or(information, |own| &own.StartupInfo);
                 real(
@@ -404,5 +486,34 @@ in_front! {
             (*asked).lpVerb = verb;
             done
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr11_the_systems_installer_is_replaced_by_the_sandboxs() {
+        let told = Told {
+            system: r"C:\Windows".into(),
+            programs: r"C:\Program Files\DSW".into(),
+            ..Told::default()
+        };
+        let instead = |path, line| {
+            let (program, line) = instead_of_installer(&told, path, line)?;
+            assert_eq!(program, r"C:\Program Files\DSW\dsw-package.exe");
+            String::from_utf16(&line[..line.len() - 1]).ok()
+        };
+        let path = r"C:\Windows\SysWOW64\MsiExec.exe";
+        let expected = r#""C:\Program Files\DSW\dsw-package.exe" msiexec /i "C:\a b.msi" /qn"#;
+        for line in [
+            r#"msiexec /i "C:\a b.msi" /qn"#,
+            r#" "C:\Windows\SysWOW64\MsiExec.exe"  /i "C:\a b.msi" /qn"#,
+        ] {
+            assert_eq!(instead(path, line).as_deref(), Some(expected));
+        }
+        assert_eq!(instead(r"C:\App\msiexec.exe", "msiexec /i a"), None);
+        assert_eq!(instead(r"C:\Windows\notepad.exe", "notepad"), None);
     }
 }

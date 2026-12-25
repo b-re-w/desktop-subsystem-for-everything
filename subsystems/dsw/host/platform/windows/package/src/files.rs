@@ -70,13 +70,13 @@ impl Installation {
             self.session.act("ResolveSource")?;
         }
         for file in &loose {
-            let folder = self.session.source(&file.directory)?;
+            let folder = self.source(&file.directory)?;
             let name = if kind & SHORT_NAMES != 0 {
                 short_name(&file.name)
             } else {
                 long_name(&file.name)
             };
-            self.place(file, &Path::new(&folder).join(name), false)?;
+            self.place(file, &folder.join(name), false)?;
         }
         Ok(())
     }

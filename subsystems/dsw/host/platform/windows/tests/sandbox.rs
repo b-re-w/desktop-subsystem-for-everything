@@ -394,6 +394,7 @@ fn package(test: &Test, change: impl FnOnce(&mut package::Package)) -> PathBuf {
         program: built("dsw-probe.exe"),
         library: built("dsw_probe_action.dll"),
         beside: false,
+        value_end: "[SCRIPTED]",
         condition: "1",
     };
     change(&mut package);
@@ -423,6 +424,19 @@ fn w_fr11_a_package_finds_the_files_beside_it() {
     let file = package(&test, |package| package.beside = true);
     let app = test.install_with(&file, With::ItsFolder);
     assert_eq!(test.ask(&app, "installed"), "missing: []");
+}
+
+#[test]
+fn w_fr11_a_package_an_installer_hands_to_the_systems_installer_is_the_sandboxs() {
+    for name in ["Command Setup.exe", "Library Setup.exe"] {
+        let test = Test::new();
+        // Its keys are only right with what the installer says to it.
+        let file = package(&test, |package| package.value_end = "[GIVEN]");
+        let installer = file.with_file_name(name);
+        fs::copy(built("dsw-probe.exe"), &installer).unwrap();
+        let app = test.install_with(&installer, With::ItsFolder);
+        assert_eq!(test.ask(&app, "installed"), "missing: []", "{name}");
+    }
 }
 
 #[test]

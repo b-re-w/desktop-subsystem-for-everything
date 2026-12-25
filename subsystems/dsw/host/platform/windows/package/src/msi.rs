@@ -117,6 +117,34 @@ impl Record {
 pub struct Database(Handle);
 
 impl Database {
+    /// Opens the file `path`, to change it.
+    pub fn change(path: &str) -> Result<Database> {
+        /// `MSIDBOPEN_TRANSACT`: a number in place of a name.
+        const TRANSACT: PCWSTR = 1 as PCWSTR;
+        let letters = wide(path);
+        let mut database = 0;
+        // SAFETY: the path ends with a zero.
+        let code = unsafe { MsiOpenDatabaseW(letters.as_ptr(), TRANSACT, &mut database) };
+        check(code, || format!("opening the package {path}"))?;
+        Ok(Database(Handle(database)))
+    }
+
+    /// Makes the changes of the transform `name`. One that is for another package of the same
+    /// product may add what is there and change what is not, which the service lets pass as well.
+    pub fn transform(&self, name: &str) -> Result<()> {
+        const LET_PASS: i32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20;
+        let letters = wide(name);
+        // SAFETY: the name ends with a zero.
+        let code = unsafe { MsiDatabaseApplyTransformW(self.0 .0, letters.as_ptr(), LET_PASS) };
+        check(code, || format!("changing the package by {name}"))
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        // SAFETY: the database is open.
+        let code = unsafe { MsiDatabaseCommit(self.0 .0) };
+        check(code, || "writing the changed package".into())
+    }
+
     /// The records `query` gives for `parameters`, which stand for its question marks.
     pub fn select(&self, query: &str, parameters: &[&str]) -> Result<Vec<Record>> {
         let failed = || format!("asking the package {query:?}");

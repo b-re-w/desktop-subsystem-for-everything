@@ -107,7 +107,8 @@ unsafe impl Sync for Hook {}
 pub type Hooks = &'static [&'static Hook];
 
 /// The functions taken of a library when the program loads it.
-static LATER: [(&str, Hooks); 6] = [
+static LATER: [(&str, Hooks); 7] = [
+    ("msi.dll", &crate::programs::INSTALLER),
     ("sechost.dll", &crate::refused::SERVICES),
     ("setupapi.dll", &crate::refused::DEVICES),
     ("newdev.dll", &crate::refused::NEW_DEVICES),
