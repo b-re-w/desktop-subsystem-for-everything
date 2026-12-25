@@ -356,23 +356,25 @@ jobs:
           check_home "$HOME" "$first"
           check_home /home/dsl-second "$DISTRIBUTION"
 
-      # The same programs from the .rpm. A container has no service manager and no right to make
-      # another one inside it, so no distribution starts here.
+      # The same programs from the .rpm, installed as a user installs a file they downloaded: dnf
+      # takes one without a signature, and `rpm` alone does not. What the package recommends is
+      # there before, as it is on a desktop. A container has no service manager and no right to
+      # make another one inside it, so no distribution starts here.
       - name: x_fr11_the_rpm_installs_updates_and_leaves_nothing
         run: |
           cp image/image next/image
           docker run --rm -v "$PWD:/test:ro" fedora:latest bash -euxc '
-            dnf install -y -q diffutils findutils libcap util-linux
+            dnf install -y -q diffutils findutils libcap util-linux $(rpm -qp --recommends /test/now/*.rpm)
             find /usr /etc /opt -xdev -not -path "*/__pycache__*" | sort > /tmp/before
             rpm -qpi /test/now/*.rpm
-            rpm -i /test/now/*.rpm
+            dnf install -y /test/now/*.rpm
             getcap /usr/lib/dsl/bin/dsx-process-guard | grep cap_net_admin
             dsl list
             dsl install --image /test/next/image '"$DISTRIBUTION"'
-            rpm -U /test/next/*.rpm
+            dnf install -y /test/next/*.rpm
             test ! -e /var/run/dsl-updating
             dsl list | grep "^\* '"$DISTRIBUTION"'"
-            rpm -e desktop-subsystem-for-linux
+            dnf remove -y desktop-subsystem-for-linux
             find /usr /etc /opt -xdev -not -path "*/__pycache__*" | sort > /tmp/after
             diff /tmp/before /tmp/after
             test "$(ls -A /root/.local/share/dsl | sort | tr "\n" " ")" = "distros installed "'
