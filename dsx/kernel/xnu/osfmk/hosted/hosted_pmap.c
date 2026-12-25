@@ -30,6 +30,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
 
 /* What the host may do with a page it shows: HOSTED_ACCESS_* of the host's table. */
@@ -372,6 +373,7 @@ hosted_report_memory(void)
 	pmap_paddr_t before = 0;
 	unsigned int before_access = 0;
 	vm_map_offset_t va = host->vmalloc_start;
+	struct hosted_pages_counts pieces_now;
 
 	while (va < host->vmalloc_end) {
 		pt_entry_t *ptep = window_entry(va);
@@ -411,6 +413,7 @@ hosted_report_memory(void)
 			ready++;
 		}
 	}
+	hosted_pages_count(&pieces_now);
 	printf("dsx: views now %lu, of them %lu go on in memory where the one before ends, %lu whole "
 	    "pieces of 64 KiB\n", pages, follow, pieces);
 	printf("dsx: views made %llu in %llu calls, %llu calls took views away\n",
@@ -418,4 +421,7 @@ hosted_report_memory(void)
 	printf("dsx: physical memory %lu KiB, ready in the host %lu KiB, wired %u pages, free %u pages, "
 	    "page tables %u\n", memory_size / 1024, ready * PIECE / 1024, vm_page_wire_count,
 	    vm_page_free_count, inuse_ptepages_count);
+	printf("dsx: pieces of 64 KiB: %u away, %u free and not given back, %llu came, %llu went, %llu of "
+	    "records went, %u pages on the free queue\n", pieces_now.away, pieces_now.whole,
+	    pieces_now.brought, pieces_now.gone, pieces_now.records_gone, vm_page_queue_free.vmpfq_count);
 }

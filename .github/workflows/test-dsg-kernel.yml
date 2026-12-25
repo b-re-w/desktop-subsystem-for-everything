@@ -175,6 +175,7 @@ jobs:
           says "its heap does not keep them apart" output.txt
           says "dsx: views now" output.txt
           says "dsx: physical memory" output.txt
+          says "dsx: pieces of 64 KiB" output.txt
           says "dsx: not written yet: the interrupt controller, the timer and the processors" output.txt
           says "memory: the host holds for the kernel's process" errors.txt
           [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }

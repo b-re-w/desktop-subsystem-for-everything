@@ -31,7 +31,8 @@ giving free memory back to the host, and ARM64.
   Public Source License 2.0. What they change is inside `#if CONFIG_HOSTED`, except what
   building outside macOS needs.
 - `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console,
-  the interrupt flag, what the host shows of the kernel's memory, and the cryptography's table.
+  the interrupt flag, what the host shows of the kernel's memory, what it has back of it, and the
+  cryptography's table.
 - `crypto/`: the cryptography the kernel calls (see "Cryptography").
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`) and small stand-ins for macOS's tools.
