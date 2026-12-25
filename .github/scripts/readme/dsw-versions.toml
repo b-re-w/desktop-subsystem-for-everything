@@ -1,6 +1,6 @@
 # The Windows version DSW runs.
 #
-# DSW chooses the one Windows build it runs and fits its kernel patches to that build, so
+# DSW chooses the one Windows build it runs, so
 # this file lists one version. Update it when DSW moves to a newer version, then run:
 #
 #   uv run .github/scripts/readme/version-timeline.py dsw
