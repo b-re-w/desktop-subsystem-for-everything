@@ -4,21 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use dsl_integration_protocol::{Distribution, DistributionState, Distributions};
+use dsx_api::status::{state_from_wire, state_to_wire};
 use dsx_process::orders::code;
 use dsx_process::session::SessionState;
 use dsx_protocol::host_api::types::{self, envelope::Body, Envelope};
 use dsx_transport::{FrameSender, TransportError};
-
-/// Each state of the guest and the local API's word for it.
-const STATES: [(SessionState, types::SessionState); 7] = [
-    (SessionState::Stopped, types::SessionState::Stopped),
-    (SessionState::Starting, types::SessionState::Starting),
-    (SessionState::Active, types::SessionState::Active),
-    (SessionState::Dozing, types::SessionState::Dozing),
-    (SessionState::Frozen, types::SessionState::Frozen),
-    (SessionState::Stopping, types::SessionState::Stopping),
-    (SessionState::Stalled, types::SessionState::Stalled),
-];
 
 /// The guest as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,24 +23,16 @@ pub struct Status {
 impl Status {
     /// The status the local API's fields carry; `None` for a state this program does not know.
     pub fn from_wire(state: i32, reason: String, problem: String) -> Option<Status> {
-        let (state, _) = STATES.into_iter().find(|(_, wire)| *wire as i32 == state)?;
         Some(Status {
-            state,
+            state: state_from_wire(state)?,
             reason,
             problem,
         })
     }
 
-    fn state_to_wire(&self) -> i32 {
-        STATES
-            .iter()
-            .find(|(state, _)| *state == self.state)
-            .map_or(0, |(_, wire)| *wire as i32)
-    }
-
     pub fn to_wire(&self) -> types::Status {
         types::Status {
-            state: self.state_to_wire(),
+            state: state_to_wire(self.state) as i32,
             last_reason: self.reason.clone(),
             problem: self.problem.clone(),
             ..Default::default()
@@ -60,7 +42,7 @@ impl Status {
     fn change(&self) -> Vec<u8> {
         dsx_protocol::host_api::encode(&Envelope {
             body: Some(Body::StatusChange(types::StatusChange {
-                state: self.state_to_wire(),
+                state: state_to_wire(self.state) as i32,
                 last_reason: self.reason.clone(),
                 problem: self.problem.clone(),
                 ..Default::default()
@@ -445,6 +427,10 @@ mod tests {
             Status::from_wire(wire.state, wire.last_reason, wire.problem),
             Some(session.status())
         );
-        assert_eq!(Status::from_wire(0, String::new(), String::new()), None);
+        // One that names no state, and one of a service that is newer than this program.
+        for unknown in [0, 1000] {
+            let status = Status::from_wire(unknown, String::new(), String::new());
+            assert_eq!(status, None);
+        }
     }
 }
