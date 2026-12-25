@@ -7,16 +7,17 @@
 use std::path::Path;
 use std::time::Duration;
 
+use dsx_api::client::{Client, ClientError, UNTIL_CLOSED};
+use dsx_api::status::StatusNews;
 use dsx_process::link_listener::{connect, Carries};
 use dsx_process::session::SessionState;
 use dsx_process::shell_client;
 use dsx_process::terminal::ShellSpec;
 use dsx_protocol::host_api::types::{
-    envelope::Body, request, response, GetStatus, GuestPort, Request, Role, SetGuestPort,
-    StopSession, WatchGuestPorts, WatchStatus,
+    envelope::Body, request, response, GuestPort, SetGuestPort, WatchGuestPorts,
 };
-use dsx_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
-use dsx_transport::{Connection, Listener, TransportError};
+use dsx_protocol::host_api::{decode, HandshakeError};
+use dsx_transport::{Connection, Connector, Listener, TransportError};
 
 use crate::channels::Caller;
 use crate::integration::shell_folder::Folder;
@@ -34,18 +35,19 @@ mod launch;
 #[path = "launch.mingw.rs"]
 mod launch;
 
-/// How long the service that runs may take for the first exchange.
+/// How long the service that runs may take for an exchange that waits for nothing.
 const HANDSHAKE: Duration = Duration::from_secs(5);
 
 /// How long a new process may take until it says that it is there. How long the guest then takes
 /// is not counted: the service answers, or ends.
 const PROCESS_START: Duration = Duration::from_secs(30);
 
-/// A connection to the service, which runs.
-pub struct Service {
-    connection: Box<dyn Connection>,
-    last: u64,
-}
+/// Whose service the core's client reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dsl;
+
+/// A connection to the service, which runs: the core's client, with DSL's words.
+pub struct Service(Client<Dsl>);
 
 /// What ended an exchange with the service.
 enum Over {
@@ -54,77 +56,52 @@ enum Over {
     Failed(String),
 }
 
-impl From<TransportError> for Over {
-    fn from(why: TransportError) -> Over {
-        match why {
-            TransportError::Closed => Over::Ended,
-            why => Over::Failed(format!("DSL's service: {why}")),
-        }
+impl From<ClientError<Dsl>> for Over {
+    fn from(why: ClientError<Dsl>) -> Over {
+        Over::Failed(match why {
+            ClientError::Transport(TransportError::Closed)
+            | ClientError::Connect(HandshakeError::Transport(TransportError::Closed)) => {
+                return Over::Ended;
+            }
+            ClientError::Connect(HandshakeError::Rejected { detail, .. }) => {
+                format!("the DSL that runs is of another version: {detail}")
+            }
+            ClientError::Transport(why) | ClientError::Connect(HandshakeError::Transport(why)) => {
+                format!("DSL's service: {why}")
+            }
+            ClientError::Malformed(why) | ClientError::Connect(HandshakeError::Malformed(why)) => {
+                format!("DSL's service answered something else: {why}")
+            }
+            ClientError::Service { detail, .. } => detail,
+            ClientError::Unnamed(never, _) => match never {},
+        })
+    }
+}
+
+/// The place where the service of a state answers DSL's programs.
+struct Place(String);
+
+impl Connector for Place {
+    fn connect(&mut self, _: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        // Where nobody answers, no service runs.
+        connect(&self.0).map_err(|_| TransportError::Closed)
     }
 }
 
 impl Service {
     /// The service that keeps its state in `state`, or `None` when it does not run.
     pub fn connect(state: &Path) -> Result<Option<Service>, String> {
-        let Ok(mut connection) = connect(&channels::place(state, channels::SERVICE)) else {
-            return Ok(None);
-        };
-        let hello = local_hello(Role::Client, concat!("dsl ", env!("CARGO_PKG_VERSION")));
-        match client_connect(&mut *connection, &hello, HANDSHAKE) {
-            Ok(_) => Ok(Some(Service {
-                connection,
-                last: 0,
-            })),
-            // It ended meanwhile.
-            Err(HandshakeError::Transport(TransportError::Closed)) => Ok(None),
-            Err(HandshakeError::Rejected { detail, .. }) => {
-                Err(format!("the DSL that runs is of another version: {detail}"))
-            }
-            Err(HandshakeError::Transport(why)) => Err(format!("DSL's service: {why}")),
-            Err(HandshakeError::Malformed(why)) => Err(format!("DSL's service: {why}")),
-        }
+        Service::at(&mut Place(channels::place(state, channels::SERVICE)))
     }
 
-    fn ask(&mut self, what: request::Body) -> Result<response::Body, Over> {
-        self.last += 1;
-        let request = Request {
-            id: self.last,
-            body: Some(what),
-        };
-        send(&mut *self.connection, Body::Request(request))?;
-        loop {
-            match self.next()? {
-                Body::Response(answer) if answer.id == self.last => match answer.body {
-                    Some(response::Body::Error(why)) => return Err(Over::Failed(why.detail)),
-                    Some(body) => return Ok(body),
-                    None => return Err(Over::Failed("DSL's service gave no answer".into())),
-                },
-                _ => {}
-            }
-        }
-    }
-
-    fn next(&mut self) -> Result<Body, Over> {
-        let frame = self.connection.recv(None)?;
-        decode(&frame)
-            .map_err(|why| Over::Failed(format!("DSL's service: {why}")))?
-            .body
-            .ok_or_else(|| Over::Failed("DSL's service said nothing".into()))
-    }
-
-    fn state(&mut self, what: request::Body) -> Result<Status, Over> {
-        match self.ask(what)? {
-            response::Body::Status(now) => {
-                Status::from_wire(now.state, now.last_reason, now.problem)
-                    .ok_or_else(|| Over::Failed("DSL is in a state this program knows not".into()))
-            }
-            _ => Err(Over::Failed("DSL's service answered something else".into())),
-        }
+    fn at(place: &mut dyn Connector) -> Result<Option<Service>, String> {
+        let build = concat!("dsl ", env!("CARGO_PKG_VERSION"));
+        ended(Client::connect(place, build, HANDSHAKE)).map(|client| client.map(Service))
     }
 
     /// How the guest is; `None` when the service ended.
     pub fn status(&mut self) -> Result<Option<Status>, String> {
-        ended(self.state(request::Body::GetStatus(GetStatus {})))
+        ended(self.0.status().map(Status::from))
     }
 
     /// Opens a shell once its distribution is up. The connection carries the shell alone from here
@@ -139,8 +116,9 @@ impl Service {
             open.folder = folder.at.clone();
             open.folder_or_home = folder.or_home;
         }
-        match self.ask(open) {
-            Ok(response::Body::Done(_)) => Ok(self.connection),
+        // A distribution takes as long to start as it takes.
+        match self.0.exchange(open, UNTIL_CLOSED).map_err(Over::from) {
+            Ok(response::Body::Done(_)) => Ok(self.0.into_connection()),
             Ok(_) => Err("DSL's service answered something else".to_owned()),
             Err(Over::Ended) => Err("DSL ended before the shell was open".to_owned()),
             Err(Over::Failed(why)) => Err(why),
@@ -149,38 +127,35 @@ impl Service {
 
     /// Opens or closes a port of a distribution at the host's localhost, at once and from then on.
     pub fn set_port(&mut self, set: SetGuestPort) -> Result<(), String> {
-        match self.ask(request::Body::SetGuestPort(set)) {
-            Ok(response::Body::Done(_)) => Ok(()),
-            Ok(_) => Err("DSL's service answered something else".to_owned()),
-            Err(Over::Ended) => Err("DSL ended before the port was changed".to_owned()),
-            Err(Over::Failed(why)) => Err(why),
-        }
+        ended(self.0.done(request::Body::SetGuestPort(set)))?
+            .ok_or_else(|| "DSL ended before the port was changed".to_owned())
     }
 
     /// Gives the distributions' ports from now on. The connection is for them alone, so this is
     /// used up.
     pub fn watch_ports(mut self) -> Result<PortsWatch, String> {
-        ended(self.ask(request::Body::WatchGuestPorts(WatchGuestPorts {})))?;
-        Ok(PortsWatch(self))
+        ended((self.0).done(request::Body::WatchGuestPorts(WatchGuestPorts {})))?;
+        Ok(PortsWatch(self.0.into_connection()))
     }
 
     /// Shuts the guest down. [`Service::watch`] says when it is.
     pub fn stop(&mut self) -> Result<(), String> {
-        ended(self.state(request::Body::StopSession(StopSession {}))).map(drop)
+        ended(self.0.stop()).map(drop)
     }
 
     /// Sleeps until `enough` says so of the guest's status, which it is told now and at every
-    /// change, and gives that status; `None` when the service ended before.
-    pub fn watch(&mut self, enough: impl Fn(&Status) -> bool) -> Result<Option<Status>, String> {
+    /// change, and gives that status; `None` when the service ended before. The connection is for
+    /// this alone, so this is used up.
+    pub fn watch(self, enough: impl Fn(&Status) -> bool) -> Result<Option<Status>, String> {
         ended(self.watched(enough))
     }
 
-    fn watched(&mut self, enough: impl Fn(&Status) -> bool) -> Result<Status, Over> {
-        self.ask(request::Body::WatchStatus(WatchStatus {}))?;
+    fn watched(self, enough: impl Fn(&Status) -> bool) -> Result<Status, ClientError<Dsl>> {
+        let mut news = self.0.watch_status()?;
         loop {
-            if let Body::StatusChange(now) = self.next()? {
-                let status = Status::from_wire(now.state, now.last_reason, now.problem);
-                if let Some(status) = status.filter(&enough) {
+            if let Some(StatusNews::Status(now)) = news.next(UNTIL_CLOSED)? {
+                let status = Status::from(now.status());
+                if enough(&status) {
                     return Ok(status);
                 }
             }
@@ -190,14 +165,15 @@ impl Service {
 
 /// Every port of the distributions: the first one now, and another each time one changed, until
 /// the service ends.
-pub struct PortsWatch(Service);
+pub struct PortsWatch(Box<dyn Connection>);
 
 impl Iterator for PortsWatch {
     type Item = Vec<GuestPort>;
 
     fn next(&mut self) -> Option<Vec<GuestPort>> {
         loop {
-            if let Body::GuestPorts(told) = self.0.next().ok()? {
+            let told = decode(&self.0.recv(None).ok()?).ok()?;
+            if let Body::GuestPorts(told) = told.body? {
                 return Some(told.ports);
             }
         }
@@ -205,8 +181,8 @@ impl Iterator for PortsWatch {
 }
 
 /// `None` for a service that ended.
-fn ended<T>(result: Result<T, Over>) -> Result<Option<T>, String> {
-    match result {
+fn ended<T>(result: Result<T, ClientError<Dsl>>) -> Result<Option<T>, String> {
+    match result.map_err(Over::from) {
         Ok(done) => Ok(Some(done)),
         Err(Over::Ended) => Ok(None),
         Err(Over::Failed(why)) => Err(why),
@@ -325,4 +301,106 @@ impl Starter {
 /// The service's last act: the host forgets the job it was.
 pub fn over() {
     launch::over();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsx_protocol::host_api::types::{
+        Done, Envelope, Error, ErrorCode, Request, Response, Role,
+    };
+    use dsx_protocol::host_api::{encode, local_hello, send, service_accept};
+    use dsx_transport::memory::{connection_pair, MemoryConnection};
+
+    /// The one connection to a service of the test's.
+    struct One(Option<MemoryConnection>);
+
+    impl Connector for One {
+        fn connect(&mut self, _: Duration) -> Result<Box<dyn Connection>, TransportError> {
+            Ok(Box::new(self.0.take().ok_or(TransportError::Closed)?))
+        }
+    }
+
+    /// Connects to a service that gives each request what `answer` says, then ends.
+    fn service(
+        answer: impl Fn(&request::Body) -> response::Body + Send + 'static,
+        requests: usize,
+        then: Vec<Body>,
+    ) -> Service {
+        let (ours, mut theirs) = connection_pair();
+        std::thread::spawn(move || {
+            service_accept(&mut theirs, &local_hello(Role::Service, "test"), HANDSHAKE).unwrap();
+            for _ in 0..requests {
+                let Ok(Envelope {
+                    body:
+                        Some(Body::Request(Request {
+                            id,
+                            body: Some(asked),
+                        })),
+                }) = decode(&theirs.recv(Some(HANDSHAKE)).unwrap())
+                else {
+                    panic!("something else than a request came");
+                };
+                let body = Some(answer(&asked));
+                send(&mut theirs, Body::Response(Response { id, body })).unwrap();
+            }
+            for body in then {
+                theirs
+                    .send(&encode(&Envelope { body: Some(body) }))
+                    .unwrap();
+            }
+        });
+        Service::at(&mut One(Some(ours))).unwrap().unwrap()
+    }
+
+    fn done(_: &request::Body) -> response::Body {
+        response::Body::Done(Done {})
+    }
+
+    fn status(state: SessionState, reason: &str) -> Status {
+        Status {
+            state,
+            reason: reason.to_owned(),
+            problem: String::new(),
+        }
+    }
+
+    fn change(status: &Status) -> Body {
+        decode(&status.change()).unwrap().body.unwrap()
+    }
+
+    #[test]
+    fn x_fr30_the_status_is_heard_until_it_is_enough_or_the_service_ends() {
+        let starting = status(SessionState::Starting, "");
+        let up = status(SessionState::Active, "");
+        let told = || vec![change(&starting), change(&up)];
+        let now = service(done, 1, told()).watch(|now| now.state != SessionState::Starting);
+        assert_eq!(now, Ok(Some(up.clone())));
+        assert_eq!(service(done, 1, told()).watch(|_| false), Ok(None));
+
+        let stopped = status(SessionState::Stopped, "DSL was stopped");
+        let wire = stopped.to_wire();
+        let answer = move |_: &request::Body| response::Body::Status(wire.clone());
+        let mut asked = service(answer, 1, Vec::new());
+        assert_eq!(asked.status(), Ok(Some(stopped)));
+        assert_eq!(asked.status(), Ok(None), "the service ended meanwhile");
+    }
+
+    #[test]
+    fn x_fr30_a_service_that_refuses_is_told_in_its_words_and_one_that_is_gone_is_none() {
+        let refuse = |_: &request::Body| {
+            response::Body::Error(Error {
+                code: ErrorCode::InvalidSetting as i32,
+                detail: "port 80 is no port of ubuntu".into(),
+            })
+        };
+        let refused = service(refuse, 1, Vec::new()).set_port(SetGuestPort::default());
+        assert_eq!(refused, Err("port 80 is no port of ubuntu".to_owned()));
+        let gone = service(done, 0, Vec::new()).set_port(SetGuestPort::default());
+        assert_eq!(
+            gone,
+            Err("DSL ended before the port was changed".to_owned())
+        );
+        assert!(matches!(Service::at(&mut One(None)), Ok(None)));
+    }
 }

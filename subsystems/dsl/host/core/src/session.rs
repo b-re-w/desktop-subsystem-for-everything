@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use dsl_integration_protocol::{Distribution, DistributionState, Distributions};
-use dsx_api::status::{state_from_wire, state_to_wire};
+use dsx_api::status::state_to_wire;
 use dsx_process::orders::code;
 use dsx_process::session::SessionState;
 use dsx_protocol::host_api::types::{self, envelope::Body, Envelope};
@@ -20,16 +20,18 @@ pub struct Status {
     pub problem: String,
 }
 
-impl Status {
-    /// The status the local API's fields carry; `None` for a state this program does not know.
-    pub fn from_wire(state: i32, reason: String, problem: String) -> Option<Status> {
-        Some(Status {
-            state: state_from_wire(state)?,
-            reason,
-            problem,
-        })
+/// What the core's client was told of the service.
+impl<S> From<dsx_api::status::Status<S>> for Status {
+    fn from(told: dsx_api::status::Status<S>) -> Status {
+        Status {
+            state: told.state,
+            reason: told.last_reason.unwrap_or_default(),
+            problem: told.problem.unwrap_or_default(),
+        }
     }
+}
 
+impl Status {
     pub fn to_wire(&self) -> types::Status {
         types::Status {
             state: state_to_wire(self.state) as i32,
@@ -39,7 +41,7 @@ impl Status {
         }
     }
 
-    fn change(&self) -> Vec<u8> {
+    pub(crate) fn change(&self) -> Vec<u8> {
         dsx_protocol::host_api::encode(&Envelope {
             body: Some(Body::StatusChange(types::StatusChange {
                 state: state_to_wire(self.state) as i32,
@@ -422,15 +424,18 @@ mod tests {
     fn l_fr1_a_status_crosses_to_the_client_as_it_is() {
         let session = Session::new(&["a".into()]);
         session.stopped("why");
-        let wire = session.status().to_wire();
-        assert_eq!(
-            Status::from_wire(wire.state, wire.last_reason, wire.problem),
-            Some(session.status())
-        );
-        // One that names no state, and one of a service that is newer than this program.
-        for unknown in [0, 1000] {
-            let status = Status::from_wire(unknown, String::new(), String::new());
-            assert_eq!(status, None);
-        }
+        let told = |change: types::StatusChange| {
+            let now = dsx_api::status::StatusNow::<()>::from_wire(change);
+            now.ok().map(|now| Status::from(now.status()))
+        };
+        let Ok(Envelope {
+            body: Some(Body::StatusChange(change)),
+        }) = dsx_protocol::host_api::decode(&session.status().change())
+        else {
+            panic!("something else was told");
+        };
+        assert_eq!(told(change), Some(session.status()));
+        // One that names no state.
+        assert_eq!(told(types::StatusChange::default()), None);
     }
 }
