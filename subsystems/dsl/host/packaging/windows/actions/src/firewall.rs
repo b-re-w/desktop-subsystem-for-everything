@@ -1,7 +1,7 @@
 //! The rules of Windows' firewall for the program that distributions' processes run as.
 //!
 //! A server in a distribution listens with a socket of its own host process, so the firewall
-//! knows it by that program (`dsx-process-host.exe`). Where no rule covers the program, Windows
+//! knows it by that program (`dsl-process.exe`). Where no rule covers the program, Windows
 //! asks the user the first time one listens for other computers, and names the program rather
 //! than the server. Setup decides instead: connections from private networks are allowed, and
 //! those from public and domain networks are blocked. No other program of DSL's listens where
@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Registry::REG_OPTION_NON_VOLATILE;
 use crate::registry::{Key, COMPUTER};
 
 /// The program each process of a distribution runs as.
-pub const PROGRAM: &str = "dsx-process-host.exe";
+pub const PROGRAM: &str = "dsl-process.exe";
 
 /// The value of DSL's registry key that says the rules were made.
 pub const MADE: &str = "FirewallRules";

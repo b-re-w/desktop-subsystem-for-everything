@@ -493,6 +493,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-exe-resources"
+version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
+
+[[package]]
 name = "dsl-first-files"
 version = "0.1.0"
 
@@ -518,6 +525,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "dsl-base-protocol",
+ "dsl-exe-resources",
  "dsl-host-cuda",
  "dsl-integration-protocol",
  "dsl-windows-protocol",
@@ -549,11 +557,20 @@ version = "0.1.0"
 dependencies = [
  "dsl-cuda-calls",
  "dsl-cuda-link",
+ "dsl-exe-resources",
  "dsl-guest-cuda",
  "dsl-guest-nvml",
  "dsx-base",
  "dsx-memory",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsl-host-kernel"
+version = "0.1.0"
+dependencies = [
+ "dsl-exe-resources",
+ "dsx-process",
 ]
 
 [[package]]
@@ -628,6 +645,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"

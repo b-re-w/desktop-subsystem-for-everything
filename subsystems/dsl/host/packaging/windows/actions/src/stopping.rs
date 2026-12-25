@@ -37,7 +37,7 @@ pub const SHUTDOWN: Duration = Duration::from_secs(100);
 const GONE: Duration = Duration::from_secs(10);
 
 /// The programs that end only once the distributions have.
-const GUEST: [&str; 2] = ["dsl-hostd.exe", "dsx-process-kernel.exe"];
+const GUEST: [&str; 2] = ["dsl-hostd.exe", "dsl-kernel.exe"];
 
 /// What the setup screens know the question by; they ask it in the user's language.
 pub const QUESTION: &str =

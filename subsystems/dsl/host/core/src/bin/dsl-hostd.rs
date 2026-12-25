@@ -2,7 +2,7 @@
 //! distribution and DSL's parts, answers DSL's other programs, and ends with the guest: nothing
 //! of DSL is in the computer's memory while no distribution runs. Nothing here waits on a timer.
 //!
-//! `dsl-hostd [--state <folder>] [--report] [--tell <place>]`. `dsx-process-kernel`, DSL's kernel
+//! `dsl-hostd [--state <folder>] [--report] [--tell <place>]`. `dsl-kernel`, DSL's kernel
 //! and the guest's first files are beside this program.
 //!
 //! The host starts it with `--tell` for the program that needs DSL
@@ -184,7 +184,7 @@ fn run_guest(
     let state = arguments.state.as_path();
     let own = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
     let programs = own.parent().ok_or("this program is in no folder")?;
-    let program = programs.join(format!("dsx-process-kernel{}", std::env::consts::EXE_SUFFIX));
+    let program = programs.join(format!("dsl-kernel{}", std::env::consts::EXE_SUFFIX));
     // The guest may use all the memory the computer has, as the computer's other programs may.
     let memory_mb = Facts
         .physical_memory_kb()

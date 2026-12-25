@@ -19,7 +19,7 @@
 //! What DSL ships is one copy for every user of the computer, beside its programs:
 //!
 //! ```text
-//! dsl-kernel                         DSL's kernel image
+//! vmlinux                            DSL's kernel image
 //! dsl-first-files.cpio               the guest's first files, dsl-init as /init
 //! ```
 
@@ -99,7 +99,7 @@ pub fn data_disk(state: &Path, id: &str) -> PathBuf {
 }
 
 pub fn kernel_image(programs: &Path) -> PathBuf {
-    programs.join("dsl-kernel")
+    programs.join("vmlinux")
 }
 
 pub fn first_files(programs: &Path) -> PathBuf {

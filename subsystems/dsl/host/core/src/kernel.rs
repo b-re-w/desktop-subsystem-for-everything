@@ -1,4 +1,4 @@
-//! How DSL's one kernel process starts: the core's `dsx-process-kernel` with DSL's kernel and
+//! How DSL's one kernel process starts: `dsl-kernel` with DSL's kernel and
 //! every installed distribution given to it as a disk in a folder of the host.
 //!
 //! However many distributions are installed, there is one kernel process. DSL's first program
@@ -48,7 +48,7 @@ pub struct Distribution {
 /// What the kernel process is started with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// `dsx-process-kernel`.
+    /// `dsl-kernel`.
     pub program: PathBuf,
     pub arguments: Vec<String>,
 }
@@ -81,7 +81,7 @@ const COMMAND_LINE: usize = 4096;
 /// What starts DSL's kernel process.
 #[derive(Debug, Clone)]
 pub struct Start<'a> {
-    /// `dsx-process-kernel`.
+    /// `dsl-kernel`.
     pub program: &'a Path,
     /// DSL's kernel image.
     pub image: &'a Path,
@@ -206,8 +206,8 @@ mod tests {
             ],
         };
         let start = Start {
-            program: Path::new("dsx-process-kernel.exe"),
-            image: Path::new("dsl-kernel"),
+            program: Path::new("dsl-kernel.exe"),
+            image: Path::new("vmlinux"),
             first_files: Path::new("dsl-first-files.cpio"),
             container: "dsl",
             memory_mb: 65536,
