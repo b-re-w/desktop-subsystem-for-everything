@@ -23,6 +23,7 @@
 //! dsl-first-files.cpio               the guest's first files, dsl-init as /init
 //! ```
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::kernel::{DATA_FILE, SYSTEM_FILE};
@@ -30,6 +31,16 @@ use crate::kernel::{DATA_FILE, SYSTEM_FILE};
 /// The folders of a distribution's two disks in its own.
 pub const SYSTEM: &str = "system";
 pub const DATA: &str = "data";
+
+/// Makes `folder` and those it is in, unless they are there. One that is there and that this
+/// user may not look into is told as that.
+pub fn make_folder(folder: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(folder).map_err(|why| match why.kind() {
+        // What keeps this user from seeing that it is a folder, if it is one.
+        io::ErrorKind::AlreadyExists => std::fs::metadata(folder).err().unwrap_or(why),
+        _ => why,
+    })
+}
 
 pub fn installed(state: &Path) -> PathBuf {
     state.join("installed")
@@ -119,4 +130,52 @@ pub fn settings(state: &Path, id: &str) -> PathBuf {
 /// The apps' icons, and which entries of the host's start menu are DSL's.
 pub fn apps(state: &Path) -> PathBuf {
     state.join("apps")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new empty folder for a test.
+    fn scratch(name: &str) -> PathBuf {
+        let name = format!("dsl-layout-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn x_nfr5_a_folder_is_made_once_and_a_file_in_its_place_is_told() {
+        let scratch = scratch("file");
+        let folder = scratch.join("one").join("two");
+        make_folder(&folder).unwrap();
+        make_folder(&folder).unwrap();
+        assert!(folder.is_dir());
+        let file = scratch.join("file");
+        std::fs::write(&file, "").unwrap();
+        let why = make_folder(&file).unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn x_nfr5_a_folder_that_this_user_may_not_look_into_is_told_as_that() {
+        fn icacls(folder: &Path, change: &[&str]) {
+            let mut run = std::process::Command::new("icacls");
+            let done = run.arg(folder).args(change).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        }
+        let scratch = scratch("closed");
+        let folder = scratch.join("DSL");
+        std::fs::create_dir(&folder).unwrap();
+        icacls(&folder, &["/inheritance:r"]);
+        // Listing the folder it is in would tell what it is.
+        icacls(&scratch, &["/deny", "*S-1-1-0:(RD)"]);
+        let made = make_folder(&folder);
+        icacls(&scratch, &["/remove:d", "*S-1-1-0"]);
+        icacls(&folder, &["/reset"]);
+        assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
 }

@@ -150,7 +150,7 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 
 fn run(arguments: &Arguments, waiting: &Arc<Waiting>) -> Result<ExitCode, String> {
     let state = arguments.state.as_path();
-    std::fs::create_dir_all(state)
+    layout::make_folder(state)
         .and_then(|()| channels::make_folders(state))
         .map_err(at(state))?;
     let is_service = arguments.tell.is_some();

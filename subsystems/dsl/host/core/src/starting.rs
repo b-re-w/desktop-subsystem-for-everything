@@ -198,7 +198,7 @@ pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> 
     let state = std::path::absolute(state).map_err(|why| why.to_string())?;
     let at = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
     channels::make_folders(&state)
-        .and_then(|()| std::fs::create_dir_all(&state))
+        .and_then(|()| layout::make_folder(&state))
         .map_err(|why| at(&state, why))?;
     let one_starts = layout::starting(&state);
     loop {

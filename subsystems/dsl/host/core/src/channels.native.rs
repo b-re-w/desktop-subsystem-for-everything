@@ -22,6 +22,6 @@ pub fn link(state: &Path, name: &str) -> String {
 }
 
 pub fn make_folders(state: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(links(state))?;
+    crate::layout::make_folder(&links(state))?;
     std::fs::set_permissions(folder(state), Permissions::from_mode(0o700))
 }
