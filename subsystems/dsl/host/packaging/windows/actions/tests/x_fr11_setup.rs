@@ -7,10 +7,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use dsl_setup_actions::pinned::Pinned;
-use dsl_setup_actions::registry::Key;
+use dsl_setup_actions::registry::{Key, USER};
 use dsl_setup_actions::stopping::{self, Answer, Asks, Over, QUESTION};
 use dsl_setup_actions::{firewall, profiles, virtualization};
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_OPTION_VOLATILE};
+use windows_sys::Win32::System::Registry::REG_OPTION_VOLATILE;
 
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("dsl-setup-{name}-{}", std::process::id()));
@@ -216,14 +216,8 @@ fn x_fr11_a_folder_that_files_are_removed_from_cannot_be_replaced_meanwhile() {
 #[test]
 fn x_fr11_the_registry_keeps_nothing_of_dsl_and_all_of_others() {
     let root = format!(r"Software\dsl-setup-test-{}", std::process::id());
-    let make = |path: &str| {
-        Key::make(
-            HKEY_CURRENT_USER,
-            &format!(r"{root}\{path}"),
-            REG_OPTION_VOLATILE,
-        )
-        .unwrap()
-    };
+    let make =
+        |path: &str| Key::make(&USER, &format!(r"{root}\{path}"), REG_OPTION_VOLATILE).unwrap();
     // Volatile keys take no lasting ones below them, so each step is made here.
     for path in ["", "own", r"own\Software", "classes", r"classes\.txt"] {
         make(path);
@@ -255,7 +249,7 @@ fn x_fr11_the_registry_keeps_nothing_of_dsl_and_all_of_others() {
         classes.keys(),
         make(r"own\Software").keys(),
     );
-    Key::open(HKEY_CURRENT_USER, "Software")
+    Key::open(&USER, "Software")
         .unwrap()
         .unwrap()
         .remove_tree(root.trim_start_matches(r"Software\"))

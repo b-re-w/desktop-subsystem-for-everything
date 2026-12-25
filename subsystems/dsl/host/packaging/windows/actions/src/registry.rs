@@ -5,8 +5,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteKeyValueW, RegDeleteTreeW,
-    RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, KEY_READ,
-    KEY_WOW64_64KEY, KEY_WRITE, REG_SZ, RRF_RT_REG_SZ,
+    RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE,
+    REG_SZ, RRF_RT_REG_SZ,
 };
 
 pub fn wide(text: &str) -> Vec<u16> {
@@ -26,6 +27,14 @@ fn done(status: u32, what: &str) -> Result<(), String> {
 /// An open key.
 pub struct Key(HKEY);
 
+// The keys Windows opens by itself: closing one is nothing to it.
+/// The computer's.
+pub const COMPUTER: Key = Key(HKEY_LOCAL_MACHINE);
+/// Each user's that is loaded, by the user's SID.
+pub const USERS: Key = Key(HKEY_USERS);
+/// This user's own.
+pub const USER: Key = Key(HKEY_CURRENT_USER);
+
 impl Drop for Key {
     fn drop(&mut self) {
         // SAFETY: open, and closed once; Windows refuses the handle of no key.
@@ -40,19 +49,19 @@ impl Key {
     }
 
     /// The key `path` below `root`, to read and to change; `None` when it is not there.
-    pub fn open(root: HKEY, path: &str) -> Result<Option<Key>, String> {
+    pub fn open(root: &Key, path: &str) -> Result<Option<Key>, String> {
         Self::opened(root, path, KEY_READ | KEY_WRITE)
     }
 
-    pub fn open_to_read(root: HKEY, path: &str) -> Result<Option<Key>, String> {
+    pub fn open_to_read(root: &Key, path: &str) -> Result<Option<Key>, String> {
         Self::opened(root, path, KEY_READ)
     }
 
-    fn opened(root: HKEY, path: &str, rights: u32) -> Result<Option<Key>, String> {
+    fn opened(root: &Key, path: &str, rights: u32) -> Result<Option<Key>, String> {
         let mut key = null_mut();
         let rights = rights | KEY_WOW64_64KEY;
         // SAFETY: NUL-terminated text and an out pointer.
-        let status = unsafe { RegOpenKeyExW(root, wide(path).as_ptr(), 0, rights, &mut key) };
+        let status = unsafe { RegOpenKeyExW(root.0, wide(path).as_ptr(), 0, rights, &mut key) };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -61,12 +70,12 @@ impl Key {
     }
 
     /// Makes the key `path` below `root`. `kind` says whether it lasts.
-    pub fn make(root: HKEY, path: &str, kind: u32) -> Result<Key, String> {
+    pub fn make(root: &Key, path: &str, kind: u32) -> Result<Key, String> {
         let mut key = null_mut();
         // SAFETY: NUL-terminated text and an out pointer; the other places are optional.
         let status = unsafe {
             RegCreateKeyExW(
-                root,
+                root.0,
                 wide(path).as_ptr(),
                 0,
                 null(),
@@ -79,10 +88,6 @@ impl Key {
         };
         done(status, path)?;
         Ok(Key(key))
-    }
-
-    pub fn handle(&self) -> HKEY {
-        self.0
     }
 
     pub fn text(&self, name: &str) -> Option<String> {
@@ -160,7 +165,7 @@ impl Key {
 
     /// Removes the key `path` below this one if it is empty.
     pub fn remove_empty(&self, path: &str) {
-        let is_empty = match Key::open_to_read(self.0, path) {
+        let is_empty = match Key::open_to_read(self, path) {
             Ok(Some(key)) => key.keys().is_empty() && key.values().is_empty(),
             _ => false,
         };

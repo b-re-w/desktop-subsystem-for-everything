@@ -6,11 +6,10 @@ use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS_REBOOT_REQUIRED, MAX_PATH};
-use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::registry::Key;
+use crate::registry::{Key, COMPUTER};
 
 /// The optional feature that lets a program use the hypervisor.
 const FEATURE: &str = "HypervisorPlatform";
@@ -74,7 +73,7 @@ pub fn is_launch_off(entry: &str) -> bool {
 
 /// Whether Windows was started with the hypervisor off.
 fn started_without_hypervisor() -> bool {
-    let options = Key::open_to_read(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control")
+    let options = Key::open_to_read(&COMPUTER, r"SYSTEM\CurrentControlSet\Control")
         .ok()
         .flatten()
         .and_then(|control| control.text("SystemStartOptions"))

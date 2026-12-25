@@ -22,16 +22,14 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows_sys::Win32::System::Registry::{
-    RegLoadKeyW, RegUnLoadKeyW, HKEY_LOCAL_MACHINE, HKEY_USERS,
-};
+use windows_sys::Win32::System::Registry::{RegLoadKeyW, RegUnLoadKeyW, HKEY_USERS};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath,
 };
 
 use crate::pinned::Pinned;
-use crate::registry::{wide, Key};
+use crate::registry::{wide, Key, COMPUTER, USERS};
 
 /// The user's distributions and the list of them, in the folder of DSL's state.
 const KEPT: [&str; 2] = ["distros", "installed"];
@@ -60,7 +58,7 @@ pub fn remove_every_users_data() -> Vec<String> {
 /// Every person with a profile on the computer, and where it is.
 fn profiles() -> Vec<(String, PathBuf)> {
     const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
-    let Ok(Some(list)) = Key::open_to_read(HKEY_LOCAL_MACHINE, LIST) else {
+    let Ok(Some(list)) = Key::open_to_read(&COMPUTER, LIST) else {
         return Vec::new();
     };
     list.keys()
@@ -69,7 +67,7 @@ fn profiles() -> Vec<(String, PathBuf)> {
         // the system's services.
         .filter(|sid| sid.starts_with("S-1-5-21-") || sid.starts_with("S-1-12-1-"))
         .filter_map(|sid| {
-            let key = Key::open_to_read(list.handle(), &sid).ok().flatten()?;
+            let key = Key::open_to_read(&list, &sid).ok().flatten()?;
             let path = expanded(&key.text("ProfileImagePath")?);
             Some((sid, PathBuf::from(path)))
         })
@@ -102,8 +100,8 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
     }
     let mut problems = remove_files(&local, Path::new(STATE), &programs, Path::new(""));
     match (
-        Key::open(HKEY_USERS, sid),
-        Key::open(HKEY_USERS, &format!("{sid}_Classes")),
+        Key::open(&USERS, sid),
+        Key::open(&USERS, &format!("{sid}_Classes")),
     ) {
         (Ok(Some(own)), Ok(Some(classes))) => problems.extend(remove_keys(&own, &classes)),
         (Err(why), _) | (_, Err(why)) => problems.push(why),
@@ -235,12 +233,12 @@ pub fn remove_keys(own: &Key, classes: &Key) -> Vec<String> {
     };
     const APPS: &str = r"Software\DSL\Apps";
     let is_own = |id: &String| id.starts_with(DESKTOP_PREFIX);
-    let apps = Key::open_to_read(own.handle(), APPS).ok().flatten();
+    let apps = Key::open_to_read(&own, APPS).ok().flatten();
     for id in apps.iter().flat_map(Key::keys).filter(is_own) {
         let types = format!(r"{id}\Capabilities\FileAssociations");
         let types = apps
             .as_ref()
-            .and_then(|apps| Key::open_to_read(apps.handle(), &types).ok().flatten());
+            .and_then(|apps| Key::open_to_read(&apps, &types).ok().flatten());
         for ending in types.iter().flat_map(Key::values) {
             if ending.starts_with('.') && !ending.contains('\\') {
                 said(classes.remove_value(&format!(r"{ending}\OpenWithProgids"), &id));
@@ -282,7 +280,7 @@ impl Hive {
             let why = std::io::Error::from_raw_os_error(status as i32);
             return Err(format!("loading {}: {why}", file.display()));
         }
-        match Key::open(HKEY_USERS, name) {
+        match Key::open(&USERS, name) {
             Ok(Some(key)) => Ok(Hive {
                 name: name_wide,
                 key,

@@ -3,11 +3,9 @@
 //! nobody from using DSL.
 
 use dsl_host_core::updating::{HELD, KEY};
-use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE,
-};
+use windows_sys::Win32::System::Registry::{REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE};
 
-use crate::registry::Key;
+use crate::registry::{Key, COMPUTER};
 
 /// The computer has to start again before DSL runs.
 const RESTART: &str = "RestartNeeded";
@@ -27,12 +25,12 @@ pub fn needs_restart() -> Result<(), String> {
 
 pub fn is_restart_needed() -> bool {
     let path = format!(r"{KEY}\{RESTART}");
-    matches!(Key::open_to_read(HKEY_LOCAL_MACHINE, &path), Ok(Some(_)))
+    matches!(Key::open_to_read(&COMPUTER, &path), Ok(Some(_)))
 }
 
 /// Removes all that DSL has in the computer's registry, once a removal is done.
 pub fn forget_all() -> Result<(), String> {
-    let all = Key::open(HKEY_LOCAL_MACHINE, "SOFTWARE")?.ok_or("the registry has no SOFTWARE")?;
+    let all = Key::open(&COMPUTER, "SOFTWARE")?.ok_or("the registry has no SOFTWARE")?;
     let own = KEY.trim_start_matches(r"SOFTWARE\");
     all.remove_tree(own)?;
     // The publisher's key, which its other programs may have theirs in.
@@ -43,12 +41,12 @@ pub fn forget_all() -> Result<(), String> {
 }
 
 fn note(name: &str) -> Result<(), String> {
-    let own = Key::make(HKEY_LOCAL_MACHINE, KEY, REG_OPTION_NON_VOLATILE)?;
-    Key::make(own.handle(), name, REG_OPTION_VOLATILE).map(drop)
+    let own = Key::make(&COMPUTER, KEY, REG_OPTION_NON_VOLATILE)?;
+    Key::make(&own, name, REG_OPTION_VOLATILE).map(drop)
 }
 
 fn forget(name: &str) -> Result<(), String> {
-    match Key::open(HKEY_LOCAL_MACHINE, KEY)? {
+    match Key::open(&COMPUTER, KEY)? {
         Some(own) => own.remove_tree(name),
         None => Ok(()),
     }

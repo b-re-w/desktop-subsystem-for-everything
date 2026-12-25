@@ -29,9 +29,9 @@ use windows::Win32::System::Ole::IEnumVARIANT;
 use windows::Win32::System::Variant::VARIANT;
 
 use dsl_host_core::updating::KEY;
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, REG_OPTION_NON_VOLATILE};
+use windows_sys::Win32::System::Registry::REG_OPTION_NON_VOLATILE;
 
-use crate::registry::Key;
+use crate::registry::{Key, COMPUTER};
 
 /// The program each process of a distribution runs as.
 pub const PROGRAM: &str = "dsx-process-host.exe";
@@ -40,16 +40,16 @@ pub const PROGRAM: &str = "dsx-process-host.exe";
 pub const MADE: &str = "FirewallRules";
 
 fn was_made() -> bool {
-    let key = Key::open_to_read(HKEY_LOCAL_MACHINE, KEY).ok().flatten();
+    let key = Key::open_to_read(&COMPUTER, KEY).ok().flatten();
     key.is_some_and(|key| key.text(MADE).is_some())
 }
 
 fn say_made() -> Result<(), String> {
-    Key::make(HKEY_LOCAL_MACHINE, KEY, REG_OPTION_NON_VOLATILE)?.set_text(MADE, "1")
+    Key::make(&COMPUTER, KEY, REG_OPTION_NON_VOLATILE)?.set_text(MADE, "1")
 }
 
 fn forget_made() -> Result<(), String> {
-    match Key::open(HKEY_LOCAL_MACHINE, KEY)? {
+    match Key::open(&COMPUTER, KEY)? {
         Some(key) => key.remove_own_value(MADE),
         None => Ok(()),
     }
