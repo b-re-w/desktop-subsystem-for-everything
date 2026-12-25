@@ -87,6 +87,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
+          # As they are shipped: this computer may have no C runtime for programs of another kind.
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
           foreach ($target in '${{ matrix.others }}'.Split(',')) {
             cargo build --locked -p dsw-inside -p dsw-package -p dsw-probe --target $target --manifest-path $env:MANIFEST
           }
