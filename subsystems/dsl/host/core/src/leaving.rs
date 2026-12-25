@@ -11,7 +11,7 @@ use crate::layout;
 use crate::running::Running;
 
 /// Takes away the apps' entries in the host's menu and what DSL keeps in `state`, except the
-/// distributions and the list of them, which a DSL installed later has again. DSL is stopped
+/// distributions, the list of them and which one is the default, which a DSL installed later has again. DSL is stopped
 /// before.
 pub fn leave(state: &Path) -> Result<(), String> {
     if !state.is_dir() {
@@ -22,6 +22,7 @@ pub fn leave(state: &Path) -> Result<(), String> {
     menu::clear(state, &[])?;
     let kept = [
         layout::installed(state),
+        layout::default_distribution(state),
         layout::distributions(state),
         layout::running(state),
     ];
@@ -53,6 +54,7 @@ mod tests {
         std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
         std::fs::write(&disk, "a disk").unwrap();
         std::fs::write(layout::installed(&state), "ubuntu-24.04\n").unwrap();
+        std::fs::write(layout::default_distribution(&state), "ubuntu-24.04").unwrap();
         std::fs::write(layout::log(&state), "said").unwrap();
         std::fs::create_dir_all(layout::apps(&state).join("icons")).unwrap();
         leave(&state).unwrap();
@@ -61,7 +63,7 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["distros", "installed"]);
+        assert_eq!(left, ["default", "distros", "installed"]);
         assert_eq!(std::fs::read(&disk).unwrap(), b"a disk");
         std::fs::remove_dir_all(&state).unwrap();
     }

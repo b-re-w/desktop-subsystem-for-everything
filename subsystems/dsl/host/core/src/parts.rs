@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ports::Ports;
+use crate::power::Power;
 use crate::session::Session;
 
 /// What a part is told before the guest starts, and when it runs.
@@ -30,6 +31,8 @@ pub struct Running<'a> {
     pub stop: Arc<dyn Fn() + Send + Sync>,
     /// How the guest and each distribution are.
     pub session: Arc<Session>,
+    /// Starts and ends each of them.
+    pub power: Arc<Power>,
     /// The distributions' ports at the host's localhost.
     pub ports: Arc<Ports>,
 }

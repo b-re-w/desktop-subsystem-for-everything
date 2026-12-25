@@ -1,8 +1,9 @@
 //! `dsl-init`: DSL's first program in the guest, the kernel's `/init`.
 //!
-//! It puts each installed distribution's file systems together and starts it in namespaces of its
-//! own (mounts, process numbers, host name, System V objects, cgroups), with that
-//! distribution's systemd as the first process there. The publisher's files are never written:
+//! It puts an installed distribution's file systems together and starts it once the host asks for
+//! it, in namespaces of its own (mounts, process numbers, host name, System V objects, cgroups),
+//! with that distribution's systemd as the first process there, and ends it when the host says so.
+//! Others go on. The publisher's files are never written:
 //! what changes goes to a disk of the user's, and the units and files DSL adds
 //! (`host/core/src/units.rs`, and those of DSL's parts in [`parts`]) are in memory.
 //!
@@ -31,6 +32,9 @@ mod init;
 #[cfg(target_os = "linux")]
 #[path = "services.linux.rs"]
 mod services;
+#[cfg(target_os = "linux")]
+#[path = "settings.linux.rs"]
+mod settings;
 #[cfg(target_os = "linux")]
 #[path = "shell.linux.rs"]
 mod shell;

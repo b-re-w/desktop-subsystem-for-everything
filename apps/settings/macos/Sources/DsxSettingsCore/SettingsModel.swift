@@ -106,6 +106,20 @@ public final class SettingsModel: ObservableObject {
 
     public func item(_ id: Item.ID?) -> Item? { items.first { $0.id == id } }
 
+    public func makeDefault(_ item: Item) async {
+        await change(item, item.instance.makeDefault())
+    }
+
+    public func turn(_ setting: Setting, of item: Item, _ on: Bool) async {
+        await change(item, item.instance.turn(setting, on))
+    }
+
+    public func set(_ setting: Setting, of item: Item, to typed: String) async {
+        if let words = item.instance.set(setting, to: typed) {
+            await change(item, words)
+        }
+    }
+
     public func open(_ port: GuestPort, of item: Item, _ on: Bool) async {
         await change(item, item.instance.open(port, on))
     }

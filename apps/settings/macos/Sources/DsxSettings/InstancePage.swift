@@ -2,7 +2,7 @@ import AppKit
 import DsxSettingsCore
 import SwiftUI
 
-/// The page of one system: its ports at the host's localhost, and its shared folders.
+/// The page of one system: its settings, its ports at the host's localhost, and its shared folders.
 struct InstancePage: View {
     @EnvironmentObject private var model: SettingsModel
     let item: Item
@@ -17,6 +17,32 @@ struct InstancePage: View {
                 if !instance.problem.isEmpty {
                     Words(texts.fill("Notice", texts["Problem_Title"], instance.problem))
                 }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(texts["Default_Title"])
+                        Words(texts["Default_Text"]).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    // Another one is made the default there, so this one is never turned off.
+                    Switch(texts["Default_Title"], on: instance.default) { _ in
+                        await model.makeDefault(item)
+                    }
+                    .labelsHidden()
+                    .disabled(instance.default)
+                }
+            }
+            Section {
+                ForEach(instance.options, id: \.name) { setting in
+                    if setting.switch {
+                        Switch(setting.title(texts), on: setting.value == "on") {
+                            await model.turn(setting, of: item, $0)
+                        }
+                    } else {
+                        TextRow(item: item, setting: setting)
+                    }
+                }
+            } header: {
+                Heading(title: texts["Options_Title"], text: texts["Options_Text"])
             }
             Section {
                 if instance.ports.isEmpty {
@@ -95,6 +121,36 @@ private struct Switch: View {
         .toggleStyle(.switch)
         .onChange(of: on) { shown = $0 }
         .onChange(of: model.refusals) { _ in shown = on }
+    }
+}
+
+/// A setting that is typed.
+private struct TextRow: View {
+    @EnvironmentObject private var model: SettingsModel
+    let item: Item
+    let setting: Setting
+    @State private var typed: String
+    @FocusState private var typing: Bool
+
+    init(item: Item, setting: Setting) {
+        self.item = item
+        self.setting = setting
+        _typed = State(initialValue: setting.value)
+    }
+
+    var body: some View {
+        TextField(setting.title(model.texts), text: $typed)
+            .focused($typing)
+            // The text counts once the user is done with it: at Return, or on leaving it.
+            .onSubmit { set() }
+            .onChange(of: typing) { if !$0 { set() } }
+            .onChange(of: setting.value) { typed = $0 }
+            .onChange(of: model.refusals) { _ in typed = setting.value }
+    }
+
+    private func set() {
+        let typed = self.typed
+        Task { await model.set(setting, of: item, to: typed) }
     }
 }
 

@@ -50,8 +50,15 @@ public class SettingsModelTests
         id,
         name = id.ToUpperInvariant(),
         sandbox,
+        @default = id == "ubuntu",
         state,
         problem = "",
+        options = new[]
+        {
+            new { name = "default-user", @switch = false, value = "ana", chosen = true },
+            new { name = "boot-command", @switch = false, value = "date", chosen = true },
+            new { name = "hosts-file", @switch = true, value = "on", chosen = false },
+        },
         shares = new[] { new { name = "drives", on = false }, new { name = "Documents", on = true } },
         folders = new[] { @"D:\work" },
         ports,
@@ -122,6 +129,42 @@ public class SettingsModelTests
         {
             "share zorin Documents off", @"share zorin D:\my files on", @"share zorin D:\work off",
         }, program.Asked);
+    }
+
+    [Fact]
+    public async Task l_fr19_a_setting_is_asked_of_its_distribution_alone()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("ubuntu"), Instance("zorin"));
+        var options = model.Instances[1].Options;
+
+        Assert.Equal(new[] { "Default user", "Command to run at start", "DSL writes /etc/hosts" }, options.Select(one => one.Title));
+        Assert.Equal(new[] { true, true, false }, options.Select(one => one.IsText));
+        Assert.True(options[2].IsOn);
+        await options[0].SetTextAsync(" bo ");
+        // What it already has is not asked for again.
+        await options[0].SetTextAsync("ana");
+        await options[0].SetTextAsync("");
+        await options[1].SetTextAsync("");
+        await options[2].SetOnAsync(false);
+
+        Assert.Equal(new[]
+        {
+            "option zorin default-user bo", "option zorin default-user --reset", "option zorin boot-command ",
+            "option zorin hosts-file off",
+        }, program.Asked);
+    }
+
+    [Fact]
+    public async Task l_fr10_another_distribution_is_made_the_default()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("ubuntu"), Instance("zorin"));
+
+        Assert.Equal(new[] { true, false }, model.Instances.Select(one => one.IsDefault));
+        await model.Instances[1].MakeDefaultAsync();
+
+        Assert.Equal(new[] { "set-default zorin" }, program.Asked);
     }
 
     [Fact]

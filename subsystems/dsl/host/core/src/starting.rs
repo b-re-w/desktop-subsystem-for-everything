@@ -9,8 +9,6 @@ use std::time::Duration;
 
 use dsx_process::link_listener::{connect, Carries};
 use dsx_process::session::SessionState;
-use dsx_process::shell_client;
-use dsx_process::terminal::ShellSpec;
 use dsx_protocol::host_api::types::{
     envelope::Body, request, response, GetStatus, GuestPort, Request, Role, SetGuestPort,
     StopSession, WatchGuestPorts, WatchStatus,
@@ -19,7 +17,6 @@ use dsx_protocol::host_api::{client_connect, decode, local_hello, send, Handshak
 use dsx_transport::{Connection, Listener, TransportError};
 
 use crate::channels::Caller;
-use crate::integration::shell_folder::Folder;
 use crate::lock::Lock;
 use crate::session::Status;
 use crate::{channels, layout, updating};
@@ -127,26 +124,6 @@ impl Service {
         ended(self.state(request::Body::GetStatus(GetStatus {})))
     }
 
-    /// Opens a shell once its distribution is up. The connection carries the shell alone from here
-    /// on, so this is used up.
-    pub fn shell(
-        mut self,
-        spec: &ShellSpec,
-        folder: &Folder,
-    ) -> Result<Box<dyn Connection>, String> {
-        let mut open = shell_client::open(spec);
-        if let request::Body::OpenShell(open) = &mut open {
-            open.folder = folder.at.clone();
-            open.folder_or_home = folder.or_home;
-        }
-        match self.ask(open) {
-            Ok(response::Body::Done(_)) => Ok(self.connection),
-            Ok(_) => Err("DSL's service answered something else".to_owned()),
-            Err(Over::Ended) => Err("DSL ended before the shell was open".to_owned()),
-            Err(Over::Failed(why)) => Err(why),
-        }
-    }
-
     /// Opens or closes a port of a distribution at the host's localhost, at once and from then on.
     pub fn set_port(&mut self, set: SetGuestPort) -> Result<(), String> {
         match self.ask(request::Body::SetGuestPort(set)) {
@@ -217,7 +194,7 @@ fn ended<T>(result: Result<T, Over>) -> Result<Option<T>, String> {
 /// when whoever asked for it ends.
 struct Launch<'a> {
     program: &'a Path,
-    arguments: [String; 4],
+    arguments: Vec<String>,
     /// The folder of the user's state, for what the host reads the service's settings from.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     state: &'a Path,
@@ -227,8 +204,10 @@ struct Launch<'a> {
 /// or says why DSL did not start. `programs` is the folder with `dsl-hostd`, or `None` for the
 /// one this program is in.
 ///
-/// The distributions may still be starting: [`Service::watch`] says when they are up.
-pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> {
+/// A service that is started for this has the distribution `first` start with it, which may still
+/// be starting then. One that ran already is asked for a distribution by itself
+/// ([`crate::integration::opener::start`]).
+pub fn ensure(state: &Path, programs: Option<&Path>, first: &str) -> Result<Service, String> {
     let state = std::path::absolute(state).map_err(|why| why.to_string())?;
     let at = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
     channels::make_folders(&state)
@@ -252,7 +231,7 @@ pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> 
             drop((alone, service));
             continue;
         }
-        start(&state, programs)?;
+        start(&state, programs, first)?;
         return Service::connect(&state)?.ok_or_else(|| last_end(&state));
     }
 }
@@ -266,7 +245,7 @@ pub fn last_end(state: &Path) -> String {
 }
 
 /// Starts the service, and waits until it takes requests or says why not.
-fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
+fn start(state: &Path, programs: Option<&Path>, first: &str) -> Result<(), String> {
     updating::check()?;
     let own;
     let programs = match programs {
@@ -285,7 +264,9 @@ fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
         .ok_or("DSL's state is in a folder whose name is not text")?;
     launch::launch(&Launch {
         program: &program,
-        arguments: ["--state", text, "--tell", &told].map(str::to_owned),
+        arguments: ["--state", text, "--tell", &told, "--start", first]
+            .map(str::to_owned)
+            .into(),
         state,
     })
     .map_err(|why| format!("{} did not start: {why}", program.display()))?;

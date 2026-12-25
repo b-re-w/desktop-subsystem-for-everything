@@ -8,7 +8,8 @@
 #     systemd comes up as the first process, only what an app needs runs, and it powers off by
 #     itself, twice; then
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
-#     services the user turned on start again with it
+#     services the user turned on start again with it; and a second Ubuntu runs beside it, which
+#     starts, ends and is set up by itself
 #
 # On Windows and macOS a distribution's processes run in compartments, which need the computer's
 # hypervisor. GitHub's ARM64 computers of both have none, so ARM64 is started on Linux alone,
@@ -47,6 +48,8 @@ permissions:
 
 env:
   DISTRIBUTION: ubuntu-24.04
+  # Another one beside it.
+  SECOND: ubuntu-26.04
 
 jobs:
   kernel:
@@ -298,7 +301,7 @@ jobs:
           - { os: ubuntu-latest, arch: x86_64 }
           - { os: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 65
     defaults:
       run:
         shell: bash
@@ -403,6 +406,7 @@ jobs:
             echo "DSL_TEST_PROGRAMS=$root/.scratch/dsl-boot/programs"
             echo "DSL_TEST_IMAGE=$root/.scratch/dsl-boot/image/image"
             echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
+            echo "DSL_TEST_SECOND=$SECOND"
             echo "DSL_TEST_STATE=$state"
           } >> "$GITHUB_ENV"
           cat > .scratch/dsl-boot/told.sh <<'END'
@@ -418,8 +422,8 @@ jobs:
           exit "$code"
           END
           cat > .scratch/dsl-boot/test.sh <<'END'
-          timed=(timeout 600)
-          if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
+          timed=(timeout "${2:-600}")
+          if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh "${2:-600}"); fi
           bash "${0%/*}/told.sh" "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture "$1"
           END
 
@@ -461,6 +465,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them
+
+      # It downloads the second one from its publisher, as for a user.
+      - name: Run two distributions side by side
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh two::l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way 1200
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.

@@ -6,7 +6,8 @@
 //! shell, and one that writes faster than its terminal takes holds up nothing else.
 //!
 //! What the shell is like is as `wsl.exe` has it: the user's login shell when no command is given,
-//! and otherwise the same shell run for that command, in the folder the host names.
+//! and otherwise the same shell run for that command, in the folder the host names. The user is the
+//! one the host names, with the groups the distribution has them in.
 
 use std::fs;
 use std::io;
@@ -16,6 +17,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
+use dsl_base_protocol::settings::ROOT;
 use dsl_base_protocol::types::{OpenShell, ShellOpened};
 use dsl_base_protocol::{Body, SHELL_LINK};
 use dsl_integration::open::here;
@@ -24,9 +26,6 @@ use dsx_shell::{Said, NOT_STARTED};
 use dsx_transport::{host_link, Connection, TransportError};
 
 use crate::sys::{self, fail};
-
-/// Whose shell it is, as `/etc/passwd` of the distribution names them.
-const USER: &str = "root";
 
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:\
                     /usr/local/games";
@@ -111,8 +110,13 @@ fn run(
     use std::os::fd::AsFd;
 
     let users = fs::read_to_string("/etc/passwd")?;
-    let account = Account::find(&users, USER)
-        .ok_or_else(|| io::Error::other(format!("the distribution has no user {USER}")))?;
+    let (account, not_them) = Account::asked(&users, asked)?;
+    let groups = fs::read_to_string("/etc/group").unwrap_or_default();
+    let ids = Ids {
+        uid: account.uid,
+        gid: account.gid,
+        groups: groups_of(&groups, account.name, account.gid),
+    };
     let sender = host
         .try_clone_sender()
         .ok_or_else(|| io::Error::other("the connection cannot send while it receives"))?;
@@ -129,15 +133,17 @@ fn run(
     };
     // The distribution's mounts, where the folders of the host have their places.
     let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    let (folder, why) = account.folder(asked, &mounts)?;
-    if let Some(why) = why {
+    let (folder, not_there) = account.folder(asked, &mounts)?;
+    for why in [not_them, not_there].into_iter().flatten() {
         let end = if asked.pty { "\r\n" } else { "\n" };
         let data = format!("dsl: {why}{end}").into_bytes();
         say(Said::Output { data, stderr: true })?;
     }
     let cells = |count: u32| u16::try_from(count).unwrap_or(u16::MAX);
     let terminal = (asked.pty).then(|| (cells(asked.rows), cells(asked.cols)));
-    let command = account.command(asked, language(), &folder);
+    let mut command = account.command(asked, language(), &folder);
+    // SAFETY: it makes system calls alone, and takes no memory.
+    unsafe { command.pre_exec(move || ids.take()) };
     let mut shell = dsx_shell::start(command, terminal, say)?;
     loop {
         let frame = match host.recv(None) {
@@ -186,6 +192,8 @@ fn send(
 #[derive(Debug, PartialEq, Eq)]
 struct Account<'a> {
     name: &'a str,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
     home: &'a str,
     shell: &'a str,
 }
@@ -194,16 +202,33 @@ impl<'a> Account<'a> {
     fn find(users: &'a str, name: &str) -> Option<Account<'a>> {
         users.lines().find_map(|line| {
             let fields: Vec<&str> = line.split(':').collect();
-            let [found, _, _, _, _, home, shell] = fields[..] else {
+            let [found, _, uid, gid, _, home, shell] = fields[..] else {
                 return None;
             };
             let or = |given: &'a str, otherwise| if given.is_empty() { otherwise } else { given };
-            (found == name).then_some(Account {
+            if found != name {
+                return None;
+            }
+            Some(Account {
                 name: found,
+                uid: uid.parse().ok()?,
+                gid: gid.parse().ok()?,
                 home: or(home, "/"),
                 shell: or(shell, "/bin/sh"),
             })
         })
+    }
+
+    /// The user the host asked for, or root with why it is not them, when that will do.
+    fn asked(users: &'a str, asked: &OpenShell) -> io::Result<(Account<'a>, Option<String>)> {
+        if let Some(account) = Account::find(users, &asked.user) {
+            return Ok((account, None));
+        }
+        let why = format!("the distribution has no user {}", asked.user);
+        match Account::find(users, ROOT).filter(|_| asked.user_or_root) {
+            Some(root) => Ok((root, Some(format!("the shell is root's: {why}")))),
+            None => Err(io::Error::other(why)),
+        }
     }
 
     /// The folder the shell starts in, and why it is the home instead of the one asked for. An
@@ -263,6 +288,51 @@ impl<'a> Account<'a> {
     }
 }
 
+/// The groups that `groups`, the distribution's `/etc/group`, has the user `name` in, with the
+/// user's own first.
+fn groups_of(groups: &str, name: &str, own: libc::gid_t) -> Vec<libc::gid_t> {
+    let others = groups.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        let [_, _, gid, members] = fields[..] else {
+            return None;
+        };
+        let gid: libc::gid_t = gid.parse().ok()?;
+        let has = members.split(',').any(|member| member.trim() == name);
+        (has && gid != own).then_some(gid)
+    });
+    [own].into_iter().chain(others).collect()
+}
+
+/// Whom the kernel takes the shell for.
+struct Ids {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    groups: Vec<libc::gid_t>,
+}
+
+impl Ids {
+    /// Makes the calling process, a child before it runs the shell, the user's. The kernel is
+    /// asked itself: a C library does this for every thread of a process, and this one has none.
+    fn take(&self) -> io::Result<()> {
+        // SAFETY: plain values, and a list of this length that outlives the call.
+        unsafe {
+            for fd in 0..3 {
+                // The user's own terminal or pipes, which their programs may open by name. Where
+                // the kernel has no owner for one, that is all that is missing.
+                libc::fchown(fd, self.uid, self.gid);
+            }
+            let list = (self.groups.len(), self.groups.as_ptr());
+            if libc::syscall(libc::SYS_setgroups, list.0, list.1) != 0
+                || libc::syscall(libc::SYS_setgid, self.gid) != 0
+                || libc::syscall(libc::SYS_setuid, self.uid) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The language the distribution is set to.
 fn language() -> Option<String> {
     ["/etc/default/locale", "/etc/locale.conf"]
@@ -291,13 +361,36 @@ mod tests {
         assert_eq!((root.home, root.shell), ("/root", "/bin/bash"));
         let bare = Account::find(users, "bare").unwrap();
         assert_eq!((bare.home, bare.shell), ("/", "/bin/sh"));
+        assert_eq!((bare.uid, bare.gid), (7, 7));
         assert_eq!(Account::find(users, "nobody"), None);
+    }
+
+    #[test]
+    fn l_fr11_a_user_has_their_groups_and_one_who_is_gone_is_said() {
+        let users = "root:x:0:0:root:/root:/bin/bash\nana:x:1000:1000::/home/ana:/bin/zsh\n";
+        let groups = "root:x:0:\nsudo:x:27:bo,ana\nana:x:1000:ana\nvideo:x:44:anna\nodd:x:y:ana\n";
+        assert_eq!(groups_of(groups, "ana", 1000), [1000, 27]);
+        assert_eq!(groups_of("", "root", 0), [0]);
+        let mut asked = OpenShell {
+            user: "ana".into(),
+            ..OpenShell::default()
+        };
+        let (ana, why) = Account::asked(users, &asked).unwrap();
+        assert_eq!((ana.name, ana.shell, why), ("ana", "/bin/zsh", None));
+        asked.user = "gone".into();
+        assert!(Account::asked(users, &asked).is_err());
+        asked.user_or_root = true;
+        let (root, why) = Account::asked(users, &asked).unwrap();
+        assert_eq!(root.uid, 0);
+        assert!(why.unwrap().contains("no user gone"));
     }
 
     #[test]
     fn l_fr6_a_shell_with_no_command_is_the_users_login_shell() {
         let root = Account {
             name: "root",
+            uid: 0,
+            gid: 0,
             home: "/",
             shell: "/bin/sh",
         };
@@ -314,6 +407,8 @@ mod tests {
     fn lfr12_the_shell_starts_in_the_folder_it_is_told() {
         let root = Account {
             name: "root",
+            uid: 0,
+            gid: 0,
             home: "/",
             shell: "/bin/sh",
         };

@@ -72,9 +72,13 @@ struct Now {
     status: Status,
     /// Every distribution of the guest.
     all: Vec<String>,
-    /// The distributions that are not up yet, and those that are.
+    /// The distributions that are asked for and not up yet, those of them whose file systems are
+    /// there, and the ones that are up.
     awaited: Vec<String>,
+    there: Vec<String>,
     up: Vec<String>,
+    /// The ones that were asked to end, up or not.
+    ending: Vec<String>,
     /// Why each one that ended by itself did.
     failures: BTreeMap<String, String>,
     watches: Vec<Box<dyn FrameSender>>,
@@ -87,8 +91,8 @@ struct Now {
 pub struct Session(Mutex<Now>, Condvar);
 
 impl Session {
-    /// A guest that starts, with these distributions.
-    pub fn new(distributions: &[String]) -> Session {
+    /// A guest that starts, with these distributions, of which `first` start with it.
+    pub fn new(distributions: &[String], first: &[String]) -> Session {
         let now = Now {
             status: Status {
                 state: SessionState::Starting,
@@ -96,8 +100,10 @@ impl Session {
                 problem: String::new(),
             },
             all: distributions.to_vec(),
-            awaited: distributions.to_vec(),
+            awaited: first.to_vec(),
+            there: Vec::new(),
             up: Vec::new(),
+            ending: Vec::new(),
             failures: BTreeMap::new(),
             watches: Vec::new(),
             distribution_watches: BTreeMap::new(),
@@ -167,36 +173,112 @@ impl Session {
         });
     }
 
-    /// The distribution `id` ended, with `failure` when it was not asked to.
-    pub fn ended(&self, id: &str, failure: &str) {
+    /// Whether the distribution `id` is up, or was asked for.
+    pub fn is_on(&self, id: &str) -> bool {
+        self.now().is_on(id)
+    }
+
+    /// The distributions that are up, or were asked for.
+    pub fn on(&self) -> Vec<String> {
+        let now = self.now();
+        let on = now.all.iter().filter(|id| now.is_on(id));
+        on.cloned().collect()
+    }
+
+    /// The distribution `id` is asked for. False when it is on already; an error says why it
+    /// cannot start. One that is ending is waited for first.
+    pub fn begin(&self, id: &str) -> Result<bool, String> {
+        let ends = |now: &mut Now| !now.is_over() && now.ending.iter().any(|one| one == id);
+        drop(self.1.wait_while(self.now(), ends));
+        let mut done = Ok(true);
+        self.change(|now| {
+            // It may have been asked to end again since the wait.
+            if now.is_over() || now.ending.iter().any(|one| one == id) {
+                done = Err(now.why_off(id));
+            } else if !now.all.iter().any(|one| one == id) {
+                done = Err(format!(
+                    "{id} was installed while DSL runs; it can start after `dsl stop --all`"
+                ));
+            } else if now.is_on(id) {
+                done = Ok(false);
+            } else {
+                now.failures.remove(id);
+                now.status.problem = now.problem();
+                now.awaited.push(id.to_owned());
+            }
+        });
+        done
+    }
+
+    /// The distribution `id` is to end. False when it is off or ending already. One that starts is
+    /// waited for first, unless it is to end by force: its systemd hears nobody before it is up.
+    pub fn begin_end(&self, id: &str, force: bool) -> bool {
+        let starts = |now: &mut Now| !force && now.starts(id);
+        drop(self.1.wait_while(self.now(), starts));
+        let mut begins = false;
+        self.change(|now| {
+            let ends = now.ending.iter().any(|one| one == id);
+            begins = !now.is_over() && now.is_on(id) && (force || !ends);
+            if begins && !ends {
+                now.ending.push(id.to_owned());
+            }
+        });
+        begins
+    }
+
+    /// Sleeps until the distribution `id` is off.
+    pub fn wait_until_off(&self, id: &str) {
+        let on = |now: &mut Now| now.status.state != SessionState::Stopped && now.is_on(id);
+        drop(self.1.wait_while(self.now(), on));
+    }
+
+    /// The file systems of the distribution `id` are there, and it starts.
+    pub fn there(&self, id: &str) {
+        self.change(|now| now.there.push(id.to_owned()));
+    }
+
+    /// Sleeps while the file systems of the distribution `id` are put together; an error says why
+    /// they are not there.
+    pub fn wait_until_there(&self, id: &str) -> Result<(), String> {
+        let starts = |now: &mut Now| now.starts(id) && !now.there.iter().any(|one| one == id);
+        let now = (self.1.wait_while(self.now(), starts)).unwrap_or_else(PoisonError::into_inner);
+        if now.is_on(id) && !now.is_over() {
+            Ok(())
+        } else {
+            Err(now.why_off(id))
+        }
+    }
+
+    /// The distribution `id` ended, with `failure` when it was not asked to. True when none is
+    /// left: from then on none can start, and the guest is to power off.
+    pub fn ended(&self, id: &str, failure: &str) -> bool {
+        let mut last = false;
         self.change(|now| {
             if !failure.is_empty() {
                 now.status.problem = format!("{id}: {failure}");
                 now.failures.insert(id.to_owned(), failure.to_owned());
             }
             now.arrived(id);
-            now.up.retain(|up| up != id);
-            // The guest powers off with its last distribution.
+            for gone in [&mut now.up, &mut now.there, &mut now.ending] {
+                gone.retain(|one| one != id);
+            }
             if now.awaited.is_empty() && now.up.is_empty() {
+                last = !now.is_over();
                 now.stop();
             }
         });
+        last
     }
 
     /// Sleeps while the distribution `id` starts; an error says why it is not up.
     pub fn wait_until_up(&self, id: &str) -> Result<(), String> {
-        let starts = |now: &mut Now| {
-            now.status.state == SessionState::Starting && now.awaited.iter().any(|one| one == id)
-        };
+        let starts = |now: &mut Now| now.starts(id);
         let now = (self.1.wait_while(self.now(), starts)).unwrap_or_else(PoisonError::into_inner);
         if now.up.iter().any(|up| up == id) {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(now.why_off(id))
         }
-        Err(match (&now.status.problem, &now.status.reason) {
-            (why, _) if !why.is_empty() => why.clone(),
-            (_, why) if !why.is_empty() => why.clone(),
-            _ => format!("{id} is shut down"),
-        })
     }
 
     /// The guest was asked to shut down.
@@ -230,6 +312,38 @@ fn told(distributions: Vec<Distribution>) -> Vec<u8> {
 }
 
 impl Now {
+    /// Whether the guest stops, or did.
+    fn is_over(&self) -> bool {
+        use SessionState::{Stopped, Stopping};
+        matches!(self.status.state, Stopping | Stopped)
+    }
+
+    fn is_on(&self, id: &str) -> bool {
+        self.awaited.iter().chain(&self.up).any(|one| one == id)
+    }
+
+    /// Whether `id` is asked for and may still come up.
+    fn starts(&self, id: &str) -> bool {
+        !self.is_over() && self.awaited.iter().any(|one| one == id)
+    }
+
+    /// Why `id` is not up.
+    fn why_off(&self, id: &str) -> String {
+        match self.failures.get(id) {
+            Some(why) => format!("{id}: {why}"),
+            None if !self.status.reason.is_empty() => self.status.reason.clone(),
+            None => format!("{id} is shut down"),
+        }
+    }
+
+    /// What is wrong, of the distributions that ended by themselves and were not started again.
+    fn problem(&self) -> String {
+        let first = self.failures.iter().next();
+        first
+            .map(|(id, why)| format!("{id}: {why}"))
+            .unwrap_or_default()
+    }
+
     /// How each distribution is.
     fn distributions(&self) -> Vec<Distribution> {
         let state = |id: &String| {
@@ -237,6 +351,7 @@ impl Now {
             match self.status.state {
                 SessionState::Stopped => DistributionState::Stopped,
                 SessionState::Stopping if up || awaited => DistributionState::Stopping,
+                _ if self.ending.contains(id) => DistributionState::Stopping,
                 _ if up => DistributionState::Running,
                 _ if awaited => DistributionState::Starting,
                 _ => DistributionState::Stopped,
@@ -287,7 +402,7 @@ mod tests {
 
     #[test]
     fn l_fr1_the_guest_is_up_once_every_distribution_is() {
-        let session = Session::new(&["a".into(), "b".into()]);
+        let session = Session::new(&["a".into(), "b".into()], &["a".into(), "b".into()]);
         session.up("a");
         assert_eq!(session.status().state, SessionState::Starting);
         // One that cannot start keeps the others from nothing, and is told of.
@@ -306,7 +421,10 @@ mod tests {
 
     #[test]
     fn l_fr6_a_shell_waits_for_its_distribution_and_hears_why_it_is_not_up() {
-        let session = std::sync::Arc::new(Session::new(&["a".into(), "b".into()]));
+        let session = std::sync::Arc::new(Session::new(
+            &["a".into(), "b".into()],
+            &["a".into(), "b".into()],
+        ));
         let waiting = {
             let session = std::sync::Arc::clone(&session);
             std::thread::spawn(move || session.wait_until_up("a"))
@@ -319,6 +437,52 @@ mod tests {
         session.ended("a", "");
         assert_eq!(session.status().state, SessionState::Stopping);
         assert!(session.wait_until_up("a").is_err());
+    }
+
+    #[test]
+    fn l_fr13_one_distribution_ends_and_starts_while_the_other_goes_on() {
+        let session = std::sync::Arc::new(Session::new(
+            &["a".into(), "b".into(), "c".into()],
+            &["a".into()],
+        ));
+        session.up("a");
+        assert_eq!(session.status().state, SessionState::Active);
+        assert_eq!(session.begin("a"), Ok(false));
+        assert_eq!(session.begin("b"), Ok(true));
+        assert_eq!(session.begin("b"), Ok(false));
+        assert!(session.begin("later").unwrap_err().contains("stop --all"));
+        // One that is off, or ends already, is not asked again.
+        assert!(!session.begin_end("c", false));
+        let ending = {
+            let session = std::sync::Arc::clone(&session);
+            // It waits for `b` to be up, which can be told only then.
+            std::thread::spawn(move || session.begin_end("b", false))
+        };
+        session.there("b");
+        assert_eq!(session.wait_until_there("b"), Ok(()));
+        session.up("b");
+        assert!(ending.join().unwrap());
+        assert!(!session.begin_end("b", false));
+        assert!(session.begin_end("b", true), "force needs no answer");
+        assert_eq!(session.on(), ["a", "b"]);
+        assert!(!session.ended("b", ""));
+        session.wait_until_off("b");
+        assert_eq!(session.on(), ["a"]);
+        assert_eq!(session.wait_until_up("a"), Ok(()));
+        assert_eq!(session.status().state, SessionState::Active);
+        // It starts again, and what was wrong with the last start is over.
+        assert_eq!(session.begin("b"), Ok(true));
+        assert!(!session.ended("b", "no disk"));
+        assert_eq!(session.wait_until_there("b"), Err("b: no disk".to_owned()));
+        assert_eq!(session.status().problem, "b: no disk");
+        assert_eq!(session.begin("b"), Ok(true));
+        assert_eq!(session.status().problem, "");
+        session.up("b");
+        // With the last one the guest goes, and nothing starts in one that does.
+        assert!(!session.ended("a", ""));
+        assert!(session.ended("b", ""));
+        assert!(session.begin("a").is_err());
+        assert!(!session.ended("a", ""), "it is told to power off once");
     }
 
     #[test]
@@ -343,7 +507,7 @@ mod tests {
     #[test]
     fn x_fr20_each_distribution_is_told_as_it_is() {
         use dsx_transport::Connection;
-        let session = Session::new(&["a".into(), "b".into()]);
+        let session = Session::new(&["a".into(), "b".into()], &["a".into(), "b".into()]);
         let (mut ours, theirs) = dsx_transport::memory::connection_pair();
         let sender = theirs.try_clone_sender().unwrap();
         let number = session.watch_distributions(sender).unwrap();
@@ -373,7 +537,7 @@ mod tests {
 
     #[test]
     fn l_fr1_a_status_crosses_to_the_client_as_it_is() {
-        let session = Session::new(&["a".into()]);
+        let session = Session::new(&["a".into()], &["a".into()]);
         session.stopped("why");
         let wire = session.status().to_wire();
         assert_eq!(

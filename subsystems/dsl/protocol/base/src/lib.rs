@@ -5,6 +5,8 @@
 //! start together, so a peer built from another definition is a broken installation: the service
 //! says so ([`check`]) and does not go on.
 
+pub mod settings;
+
 use dsx_protocol::DecodeError;
 use dsx_transport::{Connection, TransportError};
 use prost::Message;

@@ -18,11 +18,19 @@ public sealed record Instance(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("sandbox")] bool Sandbox,
+    [property: JsonPropertyName("default")] bool Default,
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("problem")] string Problem,
+    [property: JsonPropertyName("options")] IReadOnlyList<Option> Options,
     [property: JsonPropertyName("shares")] IReadOnlyList<Share> Shares,
     [property: JsonPropertyName("folders")] IReadOnlyList<string> Folders,
     [property: JsonPropertyName("ports")] IReadOnlyList<Port> Ports);
+
+/// <summary>A setting of a system: a switch, which is "on" or "off", or a text.</summary>
+public sealed record Option(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("switch")] bool IsSwitch,
+    [property: JsonPropertyName("value")] string Value);
 
 /// <summary>The host's drives or one of its standard folders, and whether the system sees it.</summary>
 public sealed record Share(

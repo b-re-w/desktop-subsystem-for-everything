@@ -6,7 +6,8 @@
 // distribution's apps, now and whenever they change, and the host asks it to open them. The
 // other is between an entry of the host's start menu and DSL's service, on the host: the entry
 // says Hello and sends one OpenApp, whose files are the host's own paths, and is told how it went.
-// The `dsl` command asks the service there too, with a ShareFolder or a WatchDistributions.
+// The `dsl` command asks the service there too: with a ShareFolder, a WatchDistributions, or one of
+// the messages from StartDistribution on.
 //
 // Envelope fields 1 to 3 and every field of Hello and HelloAnswer keep their numbers and types.
 syntax = "proto3";
@@ -40,6 +41,13 @@ message Envelope {
     WatchDistributions watch_distributions = 25;
     // The service to the `dsl` command.
     Distributions distributions = 26;
+    // The `dsl` command to the service.
+    StartDistribution start_distribution = 27;
+    StopDistribution stop_distribution = 28;
+    OpenShell open_shell = 29;
+    AskMemory ask_memory = 30;
+    // The service to the `dsl` command.
+    MemoryUse memory_use = 31;
   }
 }
 
@@ -150,8 +158,8 @@ message ShareFolder {
   bool on = 4;
 }
 
-// What a distribution that runs sees of the host's is not as it was. Each text is a word as the
-// kernel's command line has it (shares.rs).
+// What a distribution that runs sees of the host's is not as it was. Each text is a word as in
+// shares.rs.
 message ChangeShares {
   // Chosen by the sender; Opened has it again.
   uint64 request = 1;
@@ -183,4 +191,60 @@ enum DistributionState {
   DISTRIBUTION_STATE_RUNNING = 2;
   DISTRIBUTION_STATE_STOPPING = 3;
   DISTRIBUTION_STATE_STOPPED = 4;
+}
+
+// Has a distribution run, whichever others do. Opened says that it is up, or why not.
+message StartDistribution {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+}
+
+// Ends one distribution. Opened says that it is off.
+message StopDistribution {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Without asking its systemd to shut it down.
+  bool force = 3;
+}
+
+// Opens a shell in a distribution, which starts when it does not run. After an Opened without an
+// error the connection carries the shell alone, in the messages of the core's local API.
+message OpenShell {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Whose shell it is; empty for the distribution's default user.
+  string user = 3;
+  // One line for the user's shell; empty for a login shell.
+  string command = 4;
+  uint32 rows = 5;
+  uint32 cols = 6;
+  // Whether it has a terminal of its own.
+  bool pty = 7;
+  // Where it starts, as in the core's OpenShell.
+  string folder = 8;
+  bool folder_or_home = 9;
+}
+
+// How much memory each distribution that runs uses: one MemoryUse is the answer.
+message AskMemory {
+  uint64 request = 1;
+}
+
+message MemoryUse {
+  uint64 request = 1;
+  repeated DistributionMemory distributions = 2;
+}
+
+// The memory of a distribution's programs, in KiB. What several processes share is counted once,
+// a part of it for each of them; private_kb and shared_kb together are all of it, and so are
+// anonymous_kb and file_kb.
+message DistributionMemory {
+  string id = 1;
+  uint64 private_kb = 2;
+  uint64 shared_kb = 3;
+  uint64 anonymous_kb = 4;
+  uint64 file_kb = 5;
 }

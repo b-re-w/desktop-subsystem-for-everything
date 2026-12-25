@@ -1,0 +1,379 @@
+//! Two distributions at once: which one opens, whose shell it is, one that starts and ends while
+//! the other goes on, and settings of its own for each.
+//!
+//! Beside what the other tests need, `DSL_TEST_SECOND` is the id of a second distribution, whose
+//! image is downloaded from its publisher as for a user.
+
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+
+use serde_json::Value;
+
+use super::*;
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// DSL with two distributions.
+struct Two {
+    /// The first one, which was installed first.
+    shell: Shell,
+    second: String,
+}
+
+impl Two {
+    fn new() -> Two {
+        let shell = super::shell("two");
+        let second = std::env::var("DSL_TEST_SECOND").expect("DSL_TEST_SECOND is not set");
+        let two = Two { shell, second };
+        two.must(&["install", &two.second]);
+        two
+    }
+
+    fn first(&self) -> &str {
+        &self.shell.id
+    }
+
+    fn dsl(&self, words: &[&str]) -> Output {
+        let done = program(&self.shell.programs, "dsl")
+            .arg("--state")
+            .arg(&self.shell.state)
+            .args(words)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        Shell::show(&format!("dsl {words:?}"), &done);
+        done
+    }
+
+    /// What `dsl <words>` says, which has to succeed.
+    fn must(&self, words: &[&str]) -> String {
+        let done = self.dsl(words);
+        assert!(
+            done.status.success(),
+            "{words:?} ended with {}",
+            done.status
+        );
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    }
+
+    /// What `dsl <words>` complains of, which has to fail.
+    fn fails(&self, words: &[&str]) -> String {
+        let done = self.dsl(words);
+        assert!(!done.status.success(), "{words:?} succeeded");
+        String::from_utf8_lossy(&done.stderr).into_owned()
+    }
+
+    /// What `line` says in a shell of `id`'s default user.
+    fn say(&self, id: &str, line: &str) -> String {
+        let words = ["shell", "-d", id, "--cd", "~", "--"];
+        let line: Vec<&str> = line.split(' ').collect();
+        self.must(&[&words[..], &line].concat())
+    }
+
+    fn status(&self) -> Value {
+        serde_json::from_str(&self.must(&["status", "--json"])).unwrap()
+    }
+
+    /// How `id` is, as `dsl status` says it.
+    fn how(&self, id: &str) -> Value {
+        let status = self.status();
+        let all = status["distributions"].as_array().unwrap();
+        all.iter().find(|one| one["id"] == id).unwrap().clone()
+    }
+
+    /// The programs of the guest's that run on the host: its kernel's, and one for each process.
+    fn guests(&self) -> usize {
+        #[cfg(windows)]
+        {
+            let said = Command::new("tasklist")
+                .args(["/FO", "CSV", "/NH"])
+                .output();
+            let said = String::from_utf8_lossy(&said.unwrap().stdout).into_owned();
+            let is =
+                |line: &&str| line.contains("dsl-kernel.exe") || line.contains("dsl-process.exe");
+            said.lines().filter(is).count()
+        }
+        #[cfg(not(windows))]
+        {
+            let is = |process: PathBuf| {
+                let image = std::fs::read_link(process.join("exe")).unwrap_or_default();
+                let name = image.file_name().unwrap_or_default().to_string_lossy();
+                image.starts_with(&self.shell.programs)
+                    && (name.starts_with("dsl-kernel") || name.starts_with("dsl-process"))
+            };
+            let all = std::fs::read_dir("/proc").unwrap().flatten();
+            all.filter(|process| is(process.path())).count()
+        }
+    }
+
+    /// Has a service of `id`'s answer at `port` until that one is off.
+    fn serve(&self, id: &str, port: u16) {
+        let server = format!(
+            "import os, socket; place = socket.create_server(('127.0.0.1', {port})); \
+             os.fork() and os._exit(0); \
+             [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]"
+        );
+        let words = ["shell", "-d", id, "-u", "root", "--cd", "~", "--"];
+        let run = ["systemd-run", "--service-type=forking", "python3", "-"];
+        let mut dsl = program(&self.shell.programs, "dsl")
+            .arg("--state")
+            .arg(&self.shell.state)
+            .args(words)
+            .args(&run[..2])
+            .args(["--pipe", "--quiet"])
+            .args(&run[2..])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = dsl.stdin.take().unwrap();
+        input.write_all(server.as_bytes()).unwrap();
+        drop(input);
+        assert!(dsl.wait().unwrap().success());
+    }
+}
+
+/// Whether somebody answers at `port` of the host's localhost.
+fn answers(port: u16) -> bool {
+    use std::io::Read;
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let Ok(mut reached) = TcpStream::connect_timeout(&at, LIMIT) else {
+        return false;
+    };
+    reached.set_read_timeout(Some(LIMIT)).unwrap();
+    let mut said = String::new();
+    reached.read_to_string(&mut said).is_ok() && said == "inside"
+}
+
+/// Returns once `is` holds, which nothing tells the host's programs of.
+fn until(what: &str, is: impl Fn() -> bool) {
+    let end = Instant::now() + LIMIT;
+    while !is() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "needs DSL's kernel and the images of two distributions"]
+fn l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way() {
+    let two = Two::new();
+    let (first, second) = (two.first().to_owned(), two.second.clone());
+    let (first, second) = (first.as_str(), second.as_str());
+    l_fr10_the_named_one_opens_and_else_the_default(&two, first, second);
+    l_fr11_each_has_a_default_user_of_its_own(&two, first, second);
+    l_fr13_one_ends_and_the_other_goes_on(&two, first, second);
+    l_fr19_each_has_settings_of_its_own(&two, first, second);
+    l_fr13_all_end_and_a_question_starts_nothing(&two);
+}
+
+fn l_fr10_the_named_one_opens_and_else_the_default(two: &Two, first: &str, second: &str) {
+    let is = |id: &str, release: &str| {
+        let version = id.rsplit('-').next().unwrap();
+        assert!(
+            release.contains(&format!("VERSION_ID=\"{version}\"")),
+            "{id}: {release}"
+        );
+    };
+    let release = ["--", "cat", "/etc/os-release"];
+    // The first that was installed, until another is chosen.
+    is(first, &two.must(&[&["shell"], &release[..]].concat()));
+    assert_eq!(two.how(second)["state"], "stopped");
+    two.must(&["set-default", second]);
+    is(second, &two.must(&[&["shell"], &release[..]].concat()));
+    is(
+        first,
+        &two.must(&[&["shell", "-d", first], &release[..]].concat()),
+    );
+    assert_eq!(two.how(first)["default"], false);
+    assert_eq!(two.how(second)["default"], true);
+    let why = two.fails(&[&["shell", "-d", "no-such-1"], &release[..]].concat());
+    assert!(why.contains(first) && why.contains(second), "{why}");
+}
+
+fn l_fr11_each_has_a_default_user_of_its_own(two: &Two, first: &str, second: &str) {
+    assert_eq!(two.say(second, "id -u"), "0");
+    let state = two.shell.state.to_str().unwrap();
+    let dsl = format!("dsl{}", std::env::consts::EXE_SUFFIX);
+    // The password is typed in the distribution's own `passwd`, twice.
+    let mut window = terminal::Terminal::start(
+        &two.shell.programs.join(dsl),
+        &["--state", state, "add-user", second, "ana"],
+        (30, 100),
+    );
+    for _ in 0..2 {
+        window.until("password:", LIMIT);
+        window.type_in("only-for-this-test-1\r");
+    }
+    assert_eq!(window.end(), 0);
+    // A user alone changes nothing of whose shell opens.
+    assert_eq!(two.say(second, "id -un"), "root");
+    two.must(&["set-default-user", second, "ana"]);
+    assert_eq!(two.say(second, "id -un"), "ana");
+    let groups = two.say(second, "id -Gn");
+    assert!(groups.split(' ').any(|group| group == "sudo"), "{groups}");
+    assert_eq!(two.say(second, "pwd"), "/home/ana");
+    // Their own terminal is theirs, as `sudo` and `ssh` need it.
+    let mut window = terminal::Terminal::start(
+        &two.shell
+            .programs
+            .join(format!("dsl{}", std::env::consts::EXE_SUFFIX)),
+        &["--state", state, "shell", "-d", second, "--cd", "~"],
+        (30, 100),
+    );
+    window.type_in("test -w $(tty) && test -O $(tty) && echo it-is-$((40 + 2)); exit\r");
+    window.until("it-is-42", LIMIT);
+    window.end();
+    let root = ["shell", "-d", second, "-u", "root", "--", "id", "-un"];
+    assert_eq!(two.must(&root), "root");
+    assert_eq!(two.say(first, "id -un"), "root");
+    assert_eq!(two.how(first)["default_user"], "root");
+    assert_eq!(two.how(second)["default_user"], "ana");
+    // Nobody is made the default who is not there, or opens a shell.
+    two.fails(&["set-default-user", second, "nobody-here"]);
+    let why = two.fails(&["shell", "-d", second, "-u", "nobody-here", "--", "true"]);
+    assert!(why.contains("nobody-here"), "{why}");
+}
+
+fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
+    const FIRST: u16 = 3051;
+    const SECOND: u16 = 3052;
+    // What the first one has alone, which is all that may be left once the second is off.
+    two.must(&["start", first]);
+    two.serve(first, FIRST);
+    until("a server is not reached", || answers(FIRST));
+    two.must(&["stop", second]);
+    let alone = two.guests();
+    for id in [first, second] {
+        two.must(&["start", id]);
+        let how = two.how(id);
+        assert_eq!(how["state"], "running", "{how}");
+        let memory = |what: &str| how["memory"][what].as_u64().unwrap();
+        let kinds = memory("anonymous_kb") + memory("file_kb");
+        assert!(memory("private_kb") > 0 && kinds > 0, "{how}");
+        assert!(how["disk_bytes"].as_u64().unwrap() > 100 << 20, "{how}");
+    }
+    two.serve(second, SECOND);
+    until("a server is not reached", || answers(SECOND));
+    assert!(two.guests() > alone, "the second one has no process");
+
+    let keep = "kept=$(date +%s) && echo $kept > /home/ana/kept && sync /home/ana/kept";
+    let words = ["shell", "-d", second, "-u", "root", "--", "sh"];
+    let mut dsl = program(&two.shell.programs, "dsl")
+        .arg("--state")
+        .arg(&two.shell.state)
+        .args(words)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = dsl.stdin.take().unwrap();
+    input.write_all(format!("{keep}\n").as_bytes()).unwrap();
+    drop(input);
+    assert!(dsl.wait().unwrap().success());
+    two.must(&["stop", second]);
+    let how = two.how(second);
+    assert_eq!(
+        (&how["state"], &how["memory"]),
+        (&"stopped".into(), &Value::Null)
+    );
+    assert_eq!(how["problem"], "");
+    until("a server goes on in one that is off", || !answers(SECOND));
+    until("the processes of one that is off go on", || {
+        two.guests() <= alone
+    });
+    assert_eq!(two.how(first)["state"], "running");
+    assert!(answers(FIRST), "the other one's server ended too");
+    assert_eq!(two.say(first, "echo on"), "on");
+    // It was written right before, and is whole.
+    let kept = two.say(second, "cat kept");
+    assert!(kept.parse::<u64>().is_ok(), "{kept:?}");
+
+    // Without being asked, too, and again afterwards.
+    two.must(&["stop", second, "--force"]);
+    assert_eq!(two.how(second)["state"], "stopped");
+    assert_eq!(two.say(second, "cat kept"), kept);
+    assert!(answers(FIRST), "the other one's server ended too");
+}
+
+fn l_fr19_each_has_settings_of_its_own(two: &Two, first: &str, second: &str) {
+    // As a file for WSL has them, with some that are wrong. It turns on what the user turned off.
+    let file = "[user]\ndefault=a b\n[network]\nhostname=of-the-file\ngenerateHosts=false\n\
+                [wsl2]\nmemory=4GB\n[automount]\nenabled=true\n\
+                [boot]\ncommand=id -u > /root/did\n";
+    let words = [
+        "shell",
+        "-d",
+        second,
+        "-u",
+        "root",
+        "--",
+        "tee",
+        "/etc/wsl.conf",
+    ];
+    let mut dsl = program(&two.shell.programs, "dsl")
+        .arg("--state")
+        .arg(&two.shell.state)
+        .args(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    dsl.stdin
+        .take()
+        .unwrap()
+        .write_all(file.as_bytes())
+        .unwrap();
+    assert!(dsl.wait().unwrap().success());
+    two.must(&["share", second, "drives", "off"]);
+    two.must(&["option", first, "host-name", "chosen"]);
+    let own = two.say(second, "hostname");
+    assert_eq!(own, second.replace('.', "-"));
+
+    two.must(&["stop", second]);
+    two.must(&["stop", first]);
+    assert_eq!(two.say(first, "hostname"), "chosen");
+    assert!(two.say(first, "getent hosts chosen").contains("127.0.1.1"));
+    assert_eq!(two.say(second, "hostname"), "of-the-file");
+    // What was chosen here comes before the file, and holds for that one alone.
+    assert_eq!(two.say(second, "id -un"), "ana");
+    assert_eq!(two.say(first, "id -un"), "root");
+    let root = |line: &str| {
+        let words = ["shell", "-d", second, "-u", "root", "--"];
+        let line: Vec<&str> = line.split(' ').collect();
+        two.dsl(&[&words[..], &line].concat())
+    };
+    assert!(
+        !root("findmnt /mnt").status.success(),
+        "the file turned the drives on"
+    );
+    assert!(!root("grep DSL /etc/hosts").status.success(), "it is DSL's");
+    until("the command did not run", || {
+        root("cat /root/did").stdout.ends_with(b"0\n")
+    });
+    let after = root("cat /etc/wsl.conf");
+    assert_eq!(String::from_utf8_lossy(&after.stdout), file);
+    let log = std::fs::read(layout::log(&two.shell.state)).unwrap();
+    let log = String::from_utf8_lossy(&log);
+    for wrong in ["user.default", "wsl2.memory"] {
+        assert!(log.contains(wrong), "the log has no {wrong}");
+    }
+}
+
+fn l_fr13_all_end_and_a_question_starts_nothing(two: &Two) {
+    assert_eq!(two.status()["state"], "running");
+    two.must(&["stop", "--all"]);
+    until("a process of the guest's is left", || two.guests() == 0);
+    for _ in 0..2 {
+        let status = two.status();
+        assert_eq!(status["state"], "stopped");
+        for one in status["distributions"].as_array().unwrap() {
+            assert_eq!(
+                (&one["state"], &one["memory"]),
+                (&"stopped".into(), &Value::Null)
+            );
+        }
+        two.must(&["list"]);
+        two.must(&["settings", "--json"]);
+        assert_eq!(two.guests(), 0);
+        let service = starting::Service::connect(&two.shell.state);
+        assert!(matches!(service, Ok(None)), "a question started DSL");
+    }
+}
