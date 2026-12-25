@@ -120,6 +120,13 @@ class Image(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<Q", memory, data + 24)[0], 0x10004000)
         self.assertEqual(struct.unpack_from("<Q", memory, data + 72 + 80 + 32)[0], 0x10006000)
 
+    def test_the_header_in_memory_says_how_many_pages_the_image_takes(self):
+        image, moved = self.convert(kernel(REBASE))
+        memory, _, _ = load(image, 0x10000000)
+        # Eight pages of segments, and one of a table of `moved` relocations.
+        self.assertLess(64 + 24 * moved, 0x1000)
+        self.assertEqual(struct.unpack_from("<I", memory, 28)[0], 9)
+
     def test_a_kernel_that_needs_another_image_is_refused(self):
         with self.assertRaises(macho_to_elf.NotAKernel):
             self.convert(kernel(REBASE, bind=8))

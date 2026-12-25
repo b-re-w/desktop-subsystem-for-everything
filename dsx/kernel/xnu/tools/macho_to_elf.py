@@ -8,7 +8,9 @@ its image (segments and sections by name). The host's loader reads position inde
 files whose only relocation is "the image's address plus a constant" (dsx/kernel/image.rs).
 The image that comes out has every segment at the address it was linked at, the Mach-O header
 included, and a relocation for each address in it: those the linker lists for dyld, and those
-the header itself holds, which a boot loader would have moved.
+the header itself holds, which a boot loader would have moved. The header's word that Mach-O keeps
+free says how many pages of memory the image takes, its relocations included: the kernel's
+free memory begins after them.
 """
 
 import argparse
@@ -193,9 +195,15 @@ def write_image(segments, places, entry):
     dynamic = struct.pack(
         "<8Q", 7, end + dynamic_size, 8, len(table), 9, 24, 0, 0
     )
-    segments = segments + [
-        Segment("relocations", end, dynamic_size + len(table), READ, bytearray(dynamic + table))
-    ]
+    relocations = Segment(
+        "relocations", end, dynamic_size + len(table), READ, bytearray(dynamic + table)
+    )
+    pages = up(end + relocations.size, PAGE) // PAGE
+    first = next((segment for segment in segments if segment.address == 0), None)
+    if first is None or struct.unpack_from("<I", first.contents)[0] != MH_MAGIC_64:
+        raise NotAKernel("its header is not the image's first byte")
+    struct.pack_into("<I", first.contents, 28, pages)
+    segments = segments + [relocations]
 
     note = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", BLOCK)
     count = len(segments) + 2
