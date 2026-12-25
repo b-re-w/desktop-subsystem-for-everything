@@ -1,0 +1,18 @@
+#!/bin/sh
+# Removes DSL from this Mac, for every user. Their distributions stay, in
+# ~/Library/Application Support/DSL; `dsl remove <name>` deletes one before.
+#
+#   sudo /usr/local/lib/dsl/packaging/uninstall.sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "run it as the administrator: sudo $0" >&2
+    exit 1
+fi
+/usr/local/lib/dsl/packaging/every-user.sh stop
+/usr/local/lib/dsl/packaging/every-user.sh leave
+pkgutil --forget org.thisisthepy.dsl >/dev/null || true
+rm -f /usr/local/bin/dsl
+rm -rf /usr/local/share/doc/dsl /usr/local/lib/dsl
+rm -f /var/run/dsl-updating
+echo "DSL is removed"

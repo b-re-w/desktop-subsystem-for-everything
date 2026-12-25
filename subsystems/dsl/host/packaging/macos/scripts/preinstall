@@ -1,0 +1,5 @@
+#!/bin/sh
+# Before DSL's files are replaced: the programs of before end every user's DSL.
+before=/usr/local/lib/dsl/packaging/every-user.sh
+[ ! -x "$before" ] || "$before" stop
+exit 0
