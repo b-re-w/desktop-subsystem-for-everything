@@ -193,11 +193,6 @@ fn says_at(at: SocketAddr) -> Result<String, String> {
     asks().map_err(|why| format!("{at}: {why}"))
 }
 
-/// What a web server of a container says to a program of the host at `localhost`.
-fn at_localhost(port: u16) -> Result<String, String> {
-    says_at((Ipv4Addr::LOCALHOST, port).into())
-}
-
 /// The same from a server that has just been started: its port is Docker's from the beginning, and
 /// what is behind it may not listen yet.
 fn soon_at_localhost(port: u16, wanted: &str) -> Result<(), String> {
