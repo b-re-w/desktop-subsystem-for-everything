@@ -226,7 +226,7 @@ jobs:
           if ("$said" -notmatch [regex]::Escape($next)) { throw "dsl update --check says $said, not $next" }
           $said = $null | & dsl update 2>&1
           if ($LASTEXITCODE -eq 0 -or "$said" -notmatch 'dsl update --stop') { throw "with a distribution running, dsl update says $said" }
-          Invoke-Dsl shell '--' true
+          $packages = Invoke-Dsl shell '--' dpkg-query -W
 
           Invoke-Dsl update --stop
           Get-Process "setup-$next-*" -ErrorAction SilentlyContinue | Wait-Process -Timeout 600
@@ -237,6 +237,7 @@ jobs:
           Assert-OneDslEntry
           Assert-ShutDown $env:USERPROFILE
           if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the update lost a file' }
+          if (Compare-Object $packages (Invoke-Dsl shell '--' dpkg-query -W)) { throw 'the update changed the packages of the distribution' }
           if (Test-Path "$env:LOCALAPPDATA\DSL\update") { throw 'the setup file is still there' }
           Assert-TerminalProfiles $env:USERPROFILE 1
           Invoke-Setup $env:NEXT '/uninstall', '/quiet', '/norestart' remove-again
@@ -380,7 +381,8 @@ jobs:
           check_offered next
           if dsl update < /dev/null 2> why; then fail "an update shut distributions down unasked"; fi
           grep -F 'dsl update --stop' why || fail "with distributions running, dsl update says $(cat why)"
-          dsl shell -- true
+          dsl shell -- dpkg-query -W > packages.txt
+          [ -s packages.txt ] || fail "the distribution lists no packages"
 
       - name: x_fr11_an_update_shuts_linux_down_and_keeps_the_distributions
         run: |
@@ -394,6 +396,7 @@ jobs:
           check_shut_down "$HOME"
           check_shut_down /home/dsl-second
           dsl shell --cd '~' -- cat note | grep -q kept || fail "the first user lost a file"
+          dsl shell -- dpkg-query -W | diff packages.txt - || fail "the update changed the packages of the distribution"
           as_second dsl shell --cd '~' -- cat note | grep -q kept || fail "the second user lost a file"
 
       - name: x_fr11_a_removal_leaves_the_distributions_alone_and_nothing_else
