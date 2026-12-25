@@ -69,6 +69,8 @@ pub trait Platform {
     fn make(&self, id: &Id) -> Result<(), String>;
     /// Copies the host's file `file` to the app's own files, and says what program it is there.
     fn bring(&self, id: &Id, file: &Path) -> Result<Program, String>;
+    /// What installs `file`: the program itself, or for a package the program that reads it.
+    fn installer(&self, file: Program) -> Program;
     /// Shows the app in the host's start menu and in its list of installed apps, as it is now.
     fn show_app(&self, app: &App) -> Result<(), String>;
     /// The programs the app put into the start menu and on the desktop of its own.
@@ -173,7 +175,7 @@ impl<P: Platform> Sandbox<P> {
     ) -> Result<Outcome<()>, String> {
         self.0.make(&app.id)?;
         let mut permissions = app.permissions.clone();
-        let installer = match with {
+        let brought = match with {
             With::Nothing => self.0.bring(&app.id, file)?,
             With::ItsFolder => {
                 let (folder, installer) = in_its_folder(file)?;
@@ -181,6 +183,7 @@ impl<P: Platform> Sandbox<P> {
                 installer
             }
         };
+        let installer = self.0.installer(brought.clone());
         let id = app.id.clone();
         let mut is_there = false;
         let run = Run {
@@ -217,10 +220,13 @@ impl<P: Platform> Sandbox<P> {
                     ended.code
                 ));
             }
-            // A program that needs no installation.
-            app.take(vec![installer]);
-            // It goes on needing what is beside it.
-            app.permissions = permissions;
+            // What a package installs is there, and is started by its path. Only a program can be
+            // one that needs no installation.
+            if installer == brought {
+                app.take(vec![brought]);
+                // It goes on needing what is beside it.
+                app.permissions = permissions;
+            }
         }
         self.keep(app)?;
         Ok(Outcome::Done(()))
@@ -343,6 +349,11 @@ fn in_its_folder(file: &Path) -> Result<(String, Program), String> {
 }
 
 fn several(id: &str, programs: &[Program]) -> String {
+    if programs.is_empty() {
+        return format!(
+            "{id} has no program in its start menu: say the path of one, as the app sees it"
+        );
+    }
     let names: Vec<&str> = programs.iter().map(|program| &*program.name).collect();
     format!(
         "say which program of {id}, by its name or its path as the app sees it: {}",
@@ -410,6 +421,15 @@ mod tests {
         }
         fn bring(&self, _: &Id, file: &Path) -> Result<Program, String> {
             Ok(program(&file.file_stem().unwrap().to_string_lossy()))
+        }
+        fn installer(&self, file: Program) -> Program {
+            if !file.name.starts_with("Package") {
+                return file;
+            }
+            Program {
+                arguments: file.path,
+                ..program("reader")
+            }
         }
         fn programs(&self, _: &Id) -> Result<Vec<Program>, String> {
             let now = self.now.borrow().clone();
@@ -577,6 +597,27 @@ mod tests {
         };
         assert_eq!(app.programs, [program("App Setup")]);
         assert_eq!(sandbox.run("app-setup", None), Ok(Outcome::Done(0)));
+    }
+
+    #[test]
+    fn w_fr11_a_package_is_installed_by_what_reads_it_and_is_no_program() {
+        for installs in [vec![program("App")], vec![]] {
+            let sandbox = Sandbox(Host {
+                installs: installs.clone(),
+                ..Host::default()
+            });
+            let file = Path::new("Package.msi");
+            let installed = sandbox.install(file, With::Nothing, Permissions::default(), |_| {});
+            let Ok(Outcome::Done(app)) = installed else {
+                panic!("{installed:?}");
+            };
+            assert_eq!(sandbox.0.ran.borrow()[0].0, program("reader").path);
+            assert_eq!(app.programs, installs);
+            // One that shows no program has them all the same.
+            assert_eq!(sandbox.run("package", None).is_ok(), !installs.is_empty());
+            let by_path = sandbox.run("package", Some(r"C:\Tools\tool.exe"));
+            assert_eq!(by_path, Ok(Outcome::Done(0)));
+        }
     }
 
     #[test]

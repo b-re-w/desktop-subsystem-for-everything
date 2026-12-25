@@ -24,14 +24,18 @@ use crate::store::{self, Folders, Records};
 /// programs are beside it.
 pub const LIBRARY: &str = "dsw-inside64.dll";
 
+/// The program that installs a package of the system's installer, inside the app's container. Those
+/// that call the libraries a package brings for other kinds of programs are beside it.
+pub const PACKAGES: &str = "dsw-package.exe";
+
 pub struct Windows {
     /// Where the apps are written down.
     pub records: Records,
     /// What the names of the apps' containers begin with, and the name of the key all theirs are
     /// under.
     pub name: String,
-    /// The folder of the libraries the apps' programs are given, and of the program that starts them
-    /// from the start menu.
+    /// The folder of the libraries the apps' programs are given, of the program that starts them from
+    /// the start menu, and of the one that installs packages.
     pub programs: PathBuf,
     /// The folder of the user's start menu.
     pub menu: PathBuf,
@@ -135,6 +139,17 @@ impl Platform for Windows {
     fn bring(&self, id: &Id, file: &Path) -> Result<Program, String> {
         let (folders, told) = self.known(id)?;
         store::bring(&told, &folders, file)
+    }
+
+    fn installer(&self, file: Program) -> Program {
+        if !store::has_ending(Path::new(&file.path), "msi") {
+            return file;
+        }
+        Program {
+            path: self.programs.join(PACKAGES).to_string_lossy().into_owned(),
+            arguments: format!("install \"{}\"", file.path),
+            ..file
+        }
     }
 
     fn show_app(&self, app: &App) -> Result<(), String> {

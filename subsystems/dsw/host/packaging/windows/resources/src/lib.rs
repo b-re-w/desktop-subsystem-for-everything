@@ -44,6 +44,23 @@ pub mod names {
         "Pembuka aplikasi untuk DSW",
         "Uygulama başlatıcı (DSW için)",
     ];
+    /// `dsw-package.exe` and its other kinds: what installs a package inside the sandbox.
+    pub const PACKAGES: Name = [
+        "Package installer for DSW",
+        "DSW용 패키지 설치 프로그램",
+        "パッケージ インストーラー (DSW 用)",
+        "适用于 DSW 的软件包安装程序",
+        "適用於 DSW 的套件安裝程式",
+        "Instalador de paquetes para DSW",
+        "Programme d'installation de paquets pour DSW",
+        "Paketinstallation für DSW",
+        "Instalador de pacotes para DSW",
+        "Установщик пакетов для DSW",
+        "Programma di installazione pacchetti per DSW",
+        "Trình cài đặt gói cho DSW",
+        "Penginstal paket untuk DSW",
+        "Paket yükleyici (DSW için)",
+    ];
 }
 
 /// For a build script: gives the program `bin` its name, DSW's version and DSW's logo.
@@ -63,7 +80,8 @@ mod tests {
 
     #[test]
     fn x_fr13_every_program_says_it_is_dsws_and_has_no_other_companys_mark() {
-        for text in names::COMMAND.iter().chain(&names::OPENER) {
+        let all = [names::COMMAND, names::OPENER, names::PACKAGES];
+        for text in all.iter().flatten() {
             assert!(text.contains("DSW"), "{text} does not say whose it is");
             for mark in ["Windows", "Microsoft", "Win32"] {
                 assert!(!text.contains(mark), "{text} has the mark {mark}");

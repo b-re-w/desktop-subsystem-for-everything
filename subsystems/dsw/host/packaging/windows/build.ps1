@@ -6,6 +6,9 @@
 #   dsw-inside32.dll    programs of 32 bits
 #   dsw-insidex64.dll   programs of x64, on an ARM64 computer alone
 #
+# So is `dsw-package.exe`, which installs packages of the system's installer (`.msi`) inside an app's
+# container: a package may bring libraries for each kind of program.
+#
 #   pwsh subsystems/dsw/host/packaging/windows/build.ps1 -Out <folder>
 #
 # It needs the compiler for the 32-bit library once: rustup target add i686-pc-windows-msvc
@@ -34,11 +37,11 @@ $before = $env:RUSTFLAGS
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 try {
     $builds = @(
-        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-host'; End = '64' }
-        @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside'; End = '32' }
+        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-package', '-p', 'dsw-host'; End = '64' }
+        @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside', '-p', 'dsw-package'; End = '32' }
     )
     if ($processor -eq 'Arm64') {
-        $builds += @{ Target = 'x86_64-pc-windows-msvc'; Crates = '-p', 'dsw-inside'; End = 'x64' }
+        $builds += @{ Target = 'x86_64-pc-windows-msvc'; Crates = '-p', 'dsw-inside', '-p', 'dsw-package'; End = 'x64' }
     }
     foreach ($build in $builds) {
         $target = $build.Target
@@ -46,6 +49,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "building for $target failed" }
         $built = Join-Path $dsw "target/$target/release"
         Copy-Item (Join-Path $built 'dsw_inside.dll') (Join-Path $Out "dsw-inside$($build.End).dll")
+        # The one for the computer's own processor has no end.
+        $end = $build.End -eq '64' ? '' : $build.End
+        Copy-Item (Join-Path $built 'dsw-package.exe') (Join-Path $Out "dsw-package$end.exe")
     }
     foreach ($program in 'dsw.exe', 'dsw-open.exe') {
         Copy-Item (Join-Path $dsw "target/$wide/release/$program") $Out

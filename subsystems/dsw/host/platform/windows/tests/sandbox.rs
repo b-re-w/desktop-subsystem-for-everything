@@ -5,13 +5,15 @@
 //! file behind.
 #![cfg(windows)]
 
+mod package;
+
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use dsw_host::container::Container;
-use dsw_host::host::{Windows, LIBRARY};
+use dsw_host::host::{Windows, LIBRARY, PACKAGES};
 use dsw_host::keys::Rules;
 use dsw_host::store::{drives, Records};
 use dsw_host_core::app::{App, Id, Permissions, Program};
@@ -65,6 +67,7 @@ impl Test {
         let made = unsafe { CreateDirectoryW(letters.as_ptr(), &rules.attributes()) };
         assert_ne!(made, 0, "{}", std::io::Error::last_os_error());
         fs::copy(built("dsw_inside.dll"), programs.join(LIBRARY)).unwrap();
+        fs::copy(built(PACKAGES), programs.join(PACKAGES)).unwrap();
         Test {
             sandbox: Sandbox(Windows {
                 records: Records(folder.join("DSW").join("apps")),
@@ -383,6 +386,56 @@ fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
     }
 }
 
+/// A package that installs the probe, in a folder of its own.
+fn package(test: &Test, change: impl FnOnce(&mut package::Package)) -> PathBuf {
+    let folder = test.folder.join("package");
+    fs::create_dir(&folder).unwrap();
+    let mut package = package::Package {
+        program: built("dsw-probe.exe"),
+        library: built("dsw_probe_action.dll"),
+        beside: false,
+        condition: "1",
+    };
+    change(&mut package);
+    package.write(&folder)
+}
+
+#[test]
+fn w_fr11_a_package_is_installed_without_the_service_of_the_system() {
+    let test = Test::new();
+    let app = test.install_from(&package(&test, |_| {}));
+    let names: Vec<&str> = app.programs.iter().map(|one| &*one.name).collect();
+    assert_eq!(names, ["DSW Probe"]);
+    let program = &app.programs[0];
+    assert_eq!(program.path, r"C:\Program Files\DSW Probe\probe.exe");
+    assert_eq!(program.arguments, "installed");
+    // Its file, what its library did, and what that and its script found out, in both keys.
+    assert_eq!(test.ask(&app, "installed"), "missing: []");
+    assert!(!Path::new(r"C:\Program Files\DSW Probe").exists());
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        assert!(!has_key(root, r"SOFTWARE\DSW Probe"));
+    }
+}
+
+#[test]
+fn w_fr11_a_package_finds_the_files_beside_it() {
+    let test = Test::new();
+    let file = package(&test, |package| package.beside = true);
+    let app = test.install_with(&file, With::ItsFolder);
+    assert_eq!(test.ask(&app, "installed"), "missing: []");
+}
+
+#[test]
+fn w_fr11_a_package_that_does_not_fit_this_computer_leaves_nothing() {
+    let test = Test::new();
+    let file = package(&test, |package| package.condition = "NEVER");
+    let installed = test
+        .sandbox
+        .install(&file, With::Nothing, Permissions::default(), |_| {});
+    assert!(installed.is_err(), "{installed:?}");
+    assert!(test.sandbox.list().unwrap().is_empty());
+}
+
 /// Installs and runs the probe that lies in `built`, which needs the library with this `end`.
 fn is_shut_in(built: &Path, end: &str) {
     let test = Test::new();
@@ -397,6 +450,13 @@ fn is_shut_in(built: &Path, end: &str) {
     let app = test.install_from(&file);
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     assert_eq!(test.ask(&app, "child"), "missing: []");
+    // A package may bring a library of this kind.
+    let caller = format!("dsw-package{}", end.replace(".dll", ".exe"));
+    fs::copy(built.join(PACKAGES), test.sandbox.0.programs.join(caller)).unwrap();
+    let of_package = test.install_from(&package(&test, |package| {
+        package.library = built.join("dsw_probe_action.dll")
+    }));
+    assert_eq!(test.ask(&of_package, "installed"), "missing: []");
     for key in [r"SOFTWARE\DSW Probe", r"SOFTWARE\WOW6432Node\DSW Probe"] {
         assert!(!has_key(HKEY_LOCAL_MACHINE, key));
     }

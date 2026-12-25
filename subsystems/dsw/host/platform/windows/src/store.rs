@@ -210,14 +210,6 @@ pub fn show_offered(told: &Told) -> Result<(), String> {
 
 /// Copies the installer `file` to where an app finds what the user downloaded.
 pub fn bring(told: &Told, folders: &Folders, file: &Path) -> Result<Program, String> {
-    let kind = file.extension().unwrap_or_default().to_string_lossy();
-    if same(&kind, "msi") {
-        return Err(format!(
-            "{} is a package for the installer service of the system, which works outside of \
-             every sandbox: only programs can be installed",
-            file.display()
-        ));
-    }
     let name =
         |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
     let path = join(&folders.downloads, &name(file.file_name()));
@@ -288,7 +280,7 @@ pub fn programs(told: &Told, folders: &Folders) -> Result<Vec<Program>, String> 
     Ok(found)
 }
 
-fn has_ending(path: &Path, ending: &str) -> bool {
+pub fn has_ending(path: &Path, ending: &str) -> bool {
     path.extension()
         .is_some_and(|found| same(&found.to_string_lossy(), ending))
 }

@@ -354,6 +354,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-package"
+version = "0.1.0"
+dependencies = [
+ "dsw-detours",
+ "dsw-exe-resources",
+ "dsw-view",
+ "dsx-base",
+ "serde_json",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dsw-probe"
 version = "0.1.0"
 dependencies = [
