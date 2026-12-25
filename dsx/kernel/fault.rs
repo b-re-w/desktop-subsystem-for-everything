@@ -535,7 +535,11 @@ fn asked(address: Option<u64>, stack: u64) -> Option<(u64, u64)> {
     }
     let address = address?;
     let maps = MAPS_START.load(Ordering::Acquire)..MAPS_END.load(Ordering::Acquire);
-    (maps.contains(&address) && crate::interrupt::takes(stack)).then_some((entry, address))
+    if !maps.contains(&address) {
+        return None;
+    }
+    let takes = stack_word(crate::interrupt::takes_at(stack)?)?;
+    (takes != 0).then_some((entry, address))
 }
 
 #[cfg(test)]

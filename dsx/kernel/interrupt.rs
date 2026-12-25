@@ -215,11 +215,11 @@ pub(crate) fn enter(state: &mut Frame, entry: u64, address: u64, written: bool) 
         .is_some()
 }
 
-/// Whether the processor whose code has its stack pointer at `sp` takes interrupts now.
-pub(crate) fn takes(sp: u64) -> bool {
-    stack_end(sp)
-        .and_then(|end| word(end - IRQS_ON_AT))
-        .is_some_and(|on| on != 0)
+/// Where the kernel keeps, for its code with its stack pointer at `sp`, whether the processor takes
+/// interrupts: any word but 0 there says that it does. A stack pointer that a fault left may be
+/// anywhere, so whoever reads the word looks first whether it is there.
+pub(crate) fn takes_at(sp: u64) -> Option<u64> {
+    stack_end(sp)?.checked_sub(IRQS_ON_AT)
 }
 
 /// The calling thread is the kernel's processor `processor` until this is dropped.
