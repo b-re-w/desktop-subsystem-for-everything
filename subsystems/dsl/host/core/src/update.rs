@@ -23,7 +23,7 @@ use dsx_api::update::program::{
 use dsx_api::update::program_lists::ProgramLists;
 use ed25519_dalek::VerifyingKey;
 
-use crate::fetch::Web;
+use crate::fetch::web;
 use crate::install::sum_of;
 use crate::lock::Lock;
 use crate::starting::Service;
@@ -212,7 +212,7 @@ pub fn clean(state: &Path) {
 pub fn run(state: &Path, words: &[&str]) -> Result<(), String> {
     let running = versions::DSL;
     let newer = || {
-        let newer = Source::own()?.newer(running, &Web);
+        let newer = Source::own()?.newer(running, &web());
         newer.map_err(|why| why.text(PRODUCT))
     };
     match words {
@@ -262,7 +262,7 @@ fn install(state: &Path, list: &ProgramManifest, may_stop: bool) -> Result<(), S
     consent.stop()?;
     eprintln!("dsl: downloading DSL {}", list.version);
     let folder = layout::update(state);
-    let setup = download(&folder, list, &Web).map_err(|why| why.text(PRODUCT))?;
+    let setup = download(&folder, list, &web()).map_err(|why| why.text(PRODUCT))?;
     // DSL may have been started meanwhile.
     let done = consent
         .stop()
