@@ -191,6 +191,57 @@ impl<W: Write + Seek> Writer<W> {
         Ok(())
     }
 
+    /// What was said of the folder at `path`, or `None` when nothing is there.
+    pub fn folder_at(&self, path: &[u8]) -> io::Result<Option<About>> {
+        let mut at = 0;
+        for name in parts(path)? {
+            match self.inodes[at].entries.get(&name) {
+                Some(&next) => at = next,
+                None => return Ok(None),
+            }
+        }
+        match self.inodes[at].mode & 0o170_000 {
+            FOLDER => Ok(Some(self.inodes[at].about.clone())),
+            _ => Err(wrong(format!("{} is no folder", show(path)))),
+        }
+    }
+
+    /// Adds the file at `path` to `other` at `name`, as a file of its own. `written` reads what this
+    /// disk is written to.
+    pub fn copy_to(
+        &mut self,
+        path: &[u8],
+        written: &mut (impl Read + Seek),
+        other: &mut Self,
+        name: &[u8],
+    ) -> io::Result<()> {
+        self.out.flush()?;
+        let inode = &self.inodes[self.find(path)?];
+        let (size, place) = (inode.size, inode.place);
+        let (major, minor) = (place >> 8 & 0xfff, place & 0xff | place >> 12 & !0xff);
+        written.seek(SeekFrom::Start(u64::from(place) * BLOCK as u64))?;
+        // A hole at its end may not be written yet.
+        let mut data = written.chain(io::repeat(0));
+        let kind = match inode.mode & 0o170_000 {
+            0o100_000 => Kind::File {
+                size,
+                data: &mut data,
+            },
+            0o120_000 => Kind::Link(&inode.target),
+            0o020_000 => Kind::Character(major, minor),
+            0o060_000 => Kind::Block(major, minor),
+            0o010_000 => Kind::Pipe,
+            0o140_000 => Kind::Socket,
+            _ => {
+                return Err(wrong(format!(
+                    "{} is a second name of a folder",
+                    show(name)
+                )))
+            }
+        };
+        other.add(name, inode.about.clone(), kind)
+    }
+
     fn describe(&mut self, inode: usize, bits: u16, about: About) {
         self.inodes[inode].mode = bits | (about.mode & 0o7777);
         self.inodes[inode].about = about;
@@ -539,7 +590,7 @@ fn pack(attributes: &[(Vec<u8>, Vec<u8>)]) -> io::Result<Vec<u8>> {
 }
 
 /// The names of a path, which begins at the root whatever it looks like.
-fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+pub(super) fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     path.split(|byte| *byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
         .map(|name| {

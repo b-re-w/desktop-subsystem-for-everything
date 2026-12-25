@@ -9,7 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
-use super::{shell, Shell};
+use super::{shell, tarballs, Shell};
 
 /// How long a program of the host waits for an answer.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -497,7 +497,7 @@ done
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr21_docker_from_the_distributions_packages_works_as_in_wsl() {
-    let shell = shell("docker");
+    let mut shell = shell("docker");
     shell.say_faults();
     shell.update();
     let (shared, shared_at) = shell.share("docker-shared");
@@ -1175,6 +1175,37 @@ exit 1
 "#,
         )?;
         is_shut(3054)
+    });
+    checks.check("a tarball of the distribution has Docker's too", || {
+        // A layer that lacks a file of the one below, a container that deleted another, and a volume.
+        shell.tries(
+            300,
+            r#"
+printf 'FROM busybox\nRUN rm /etc/shadow && echo built > /built\n' | docker build --tag comes-along -
+docker run --name left --volume kept:/kept comes-along \
+    sh -c 'rm /etc/group && echo own > /own && echo volume > /kept/file'"#,
+        )?;
+        let file = shell.state.join("docker.tar");
+        let file = file.to_str().ok_or("the state's folder has no name")?;
+        for words in [["export", &shell.id, file], ["import", "copied", file]] {
+            if !tarballs::dsl(&shell, &words).status.success() {
+                return Err(format!("dsl {words:?} failed"));
+            }
+        }
+        std::fs::remove_file(file).map_err(|why| why.to_string())?;
+        shell.id = "copied".to_owned();
+        let looks = r#"
+until docker info > /dev/null 2>&1; do sleep 0.2; done
+[ "$(docker info --format '{{.Driver}}')" != vfs ]
+[ "$(docker run --rm comes-along sh -c 'ls /etc/shadow || cat /built' 2> /dev/null)" = built ]
+docker start left
+docker commit left as-it-was
+[ "$(docker run --rm --volume kept:/kept as-it-was \
+    sh -c 'ls /etc/group || cat /own /kept/file' 2> /dev/null | xargs)" = 'own volume' ]"#;
+        shell.tries(300, looks)?;
+        // The start after that has the host delete what they were copied from.
+        shell.power_off();
+        shell.tries(300, looks).map(drop)
     });
 
     if !checks.failed.is_empty() {

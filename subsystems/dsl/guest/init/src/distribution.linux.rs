@@ -20,6 +20,7 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings};
 use dsl_integration::shares::Shares;
@@ -46,17 +47,6 @@ const PARTS: &str = "/dsl";
 /// The file systems of a distribution, by the names of their folders, the one its programs see
 /// first.
 const FILE_SYSTEMS: [&str; 4] = ["root", "added", "data", "system"];
-
-/// Where Docker, containerd and Podman keep the layers of their containers, with the mode their
-/// packages give each folder. They put a container's files together as this program does a
-/// distribution's, out of layers, and the kernel takes no layer that programs write which is in
-/// layers itself. So these folders are shown as they are on the user's disk. No distribution's
-/// image has files there: one that did would keep its folder in layers.
-const STORES: [(&str, u32); 3] = [
-    ("var/lib/containerd", 0o711),
-    ("var/lib/containers", 0o755),
-    ("var/lib/docker", 0o710),
-];
 
 /// The word with which this program is run once more to mount a distribution's disks.
 pub const MOUNT: &str = "mount-disks";
@@ -277,6 +267,15 @@ impl Distribution<'_> {
         let user = data.join(user_files::FILES);
         let layers = format!("lowerdir={}:{}", user.display(), system.display());
         mount("overlay", &root, "overlay", libc::MS_RDONLY, &layers)?;
+        // The layers of containers in them would be taken for this one's: a file that a container
+        // deleted is a device there.
+        for (store, _) in STORES {
+            let kept = user.join(store);
+            if kept.is_dir() && is_on_disk_alone(&root, &system, store) {
+                let from = kept.to_string_lossy();
+                mount(&from, &root.join(store), "", libc::MS_BIND, "")?;
+            }
+        }
         Ok(Alone { root, user })
     }
 
@@ -324,9 +323,7 @@ impl Distribution<'_> {
             ),
         )?;
         for (store, mode) in STORES {
-            // The user may have put a link to somewhere else there.
-            let place = fs::symlink_metadata(root.join(store));
-            if system.join(store).exists() || place.is_ok_and(|it| !it.is_dir()) {
+            if !is_on_disk_alone(&root, &system, store) {
                 continue;
             }
             if let Err(error) = show_from_disk(&root, &user, store, mode) {
@@ -601,6 +598,14 @@ fn has_ended(status: &str) -> bool {
         line.unwrap_or_default().trim()
     };
     said("State:").starts_with('Z') && matches!(said("Threads:"), "" | "0" | "1")
+}
+
+/// Whether the folder `store` of [`STORES`] is shown as it is on the user's disk, and not through the
+/// layers of `root`. No publisher's image has files there: one that did would keep its folder in layers.
+/// And the user may have put a link to somewhere else there.
+fn is_on_disk_alone(root: &Path, system: &Path, store: &str) -> bool {
+    let place = fs::symlink_metadata(root.join(store));
+    !system.join(store).exists() && place.map_or(true, |it| it.is_dir())
 }
 
 /// Shows the folder `store` of `root` as it is on the user's disk, whose files the layers take from

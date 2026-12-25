@@ -21,6 +21,8 @@ use crate::sys::{c_path, fail};
 
 /// How much is read at a time.
 const CHUNK: usize = 1 << 20;
+/// So much of it that is all zeros stays a hole.
+const PIECE: usize = 64 << 10;
 
 /// The marks of `chattr` that a user sets: `s`, `u`, `S`, `i`, `a`, `d`, `A`, `D` and `T`. The
 /// others are the file system's own.
@@ -149,7 +151,12 @@ impl Copy {
                     let why = format!("it ends at {at} and not at {length}");
                     return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why));
                 }
-                to.write_all_at(&self.chunk[..got], at)?;
+                // Not every file system says where its holes are. EROFS gives zeros for them.
+                for (number, piece) in self.chunk[..got].chunks(PIECE).enumerate() {
+                    if piece.iter().any(|byte| *byte != 0) {
+                        to.write_all_at(piece, at + (number * PIECE) as u64)?;
+                    }
+                }
                 forget(from, at, got);
                 at += got as u64;
             }

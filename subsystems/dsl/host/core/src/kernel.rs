@@ -31,7 +31,7 @@ pub const SYSTEM_FILE: &str = "system.erofs";
 pub const NAMES_FILE: &str = "names.img";
 pub const CONTENTS_FOLDER: &str = "contents";
 
-/// Of a distribution that an earlier DSL installed: the disk that held names and contents, in a folder
+/// Of a distribution that an earlier DSL installed, or that was imported with containers: the disk that held names and contents, in a folder
 /// of its own, and the file beside the names by which the guest says that both are in the places above.
 pub const OLD_DISK_FILE: &str = "data.img";
 pub const CARRIED_FILE: &str = "carried";

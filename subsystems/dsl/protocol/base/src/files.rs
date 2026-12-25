@@ -2,6 +2,20 @@
 //! messages: how many bytes they take, and the tarball that a distribution is exported to. Both sides
 //! are of one build.
 
+/// Where Docker, containerd and Podman keep the layers of their containers, below the root of a
+/// distribution, with the mode their packages give each folder. They put a container's files together out
+/// of layers, as DSL does a distribution's, and the kernel takes no layer that programs write which is in
+/// layers itself. So these folders are only ever among the user's files.
+pub const STORES: [(&str, u32); 3] = [
+    ("var/lib/containerd", 0o711),
+    ("var/lib/containers", 0o755),
+    ("var/lib/docker", 0o710),
+];
+
+/// The folder of the user's files on the file system that has them, and on a disk that they are copied
+/// from.
+pub const USER_FILES: &str = "files";
+
 /// The link that the tarball goes over, a connection for each. The guest says the distribution's id in
 /// the first frame. The first byte of each frame after it says what it is.
 pub const EXPORT_LINK: &str = "dsl-export";
