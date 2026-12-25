@@ -80,20 +80,23 @@ def fetch(name, url, revision, folders, into):
 
 
 def kernel_tree(kernel, src):
-    """The kernel's sources without the hosted changes, and without the folders of corecrypto."""
+    """The kernel's sources without the hosted changes, and without any folder called corecrypto,
+    which is the name dsx/kernel/xnu/build.sh knows them by too."""
     target = src / "xnu"
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
     archive = subprocess.Popen(
         ["git", "-C", str(kernel / "src"), "archive", "HEAD"], stdout=subprocess.PIPE)
     subprocess.run(
-        ["tar", "-x", "-C", str(target), "--exclude=osfmk/corecrypto",
-         "--exclude=EXTERNAL_HEADERS/corecrypto"], stdin=archive.stdout, check=True)
+        ["tar", "-x", "-C", str(target), "--exclude=corecrypto"], stdin=archive.stdout, check=True)
     if archive.wait():
         raise RuntimeError("git archive failed")
-    left = [str(path) for path in target.rglob("corecrypto")]
+    # The folder's name is a habit of Apple's. What counts is the licence.
+    left = [str(path.relative_to(target)) for path in target.rglob("*")
+            if path.is_file() and not path.is_symlink()
+            and b"Internal Use License" in path.read_bytes()]
     if left:
-        raise RuntimeError(f"corecrypto was not left out: {left}")
+        raise RuntimeError(f"files under corecrypto's licence were not left out: {left}")
 
 
 def fetch_all(work, kernel, ours, theirs):

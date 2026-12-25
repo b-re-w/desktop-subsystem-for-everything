@@ -21,13 +21,15 @@ and says so in its first lines. This repository's own files are under the Apache
 
 Two things have to be known by whoever changes DSG's user space.
 
-**The headers of corecrypto must not be used.** XNU's repository has 86 files of Apple's library
-corecrypto: 42 in `EXTERNAL_HEADERS/corecrypto` and 44 in `osfmk/corecrypto`. All 86 carry Apple's
+**The headers of corecrypto must not be used.** XNU's repository has 89 files of Apple's library
+corecrypto: 42 in `EXTERNAL_HEADERS/corecrypto`, 44 in `osfmk/corecrypto` and 3 in
+`osfmk/arm64/corecrypto`. All 89 carry Apple's
 "Internal Use License": use inside one organization, only to check that Apple's software is secure
-and works, and no handing on. In 37 of
+and works, and no handing on. In 40 of
 them the Apple Public Source License stands beside it, and 49 have only the internal one. So neither
 their code nor their headers are built with here, and nothing that was built with them is handed out.
-`subsystems/dsg/userland/build.py` takes both folders out of the tree before it reads anything.
+`subsystems/dsg/userland/build.py` takes every folder of that name out of the tree, and stops if a
+file that is left carries that licence.
 
 **Some interfaces were worked out and not published.** Apple's sources call a few of Apple's
 libraries that were never published: libxpc, the log service, the sandbox, AMFI and corecrypto. The
