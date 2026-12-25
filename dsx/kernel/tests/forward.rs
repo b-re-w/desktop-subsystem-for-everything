@@ -222,7 +222,8 @@ fn l_fr21_the_hosts_own_services_stay_closed_to_what_is_forwarded() {
 /// those to where the guest listens itself, which are for the host to decide.
 #[test]
 fn l_fr21_a_connection_to_the_host_itself_is_refused_at_once() {
-    let own = || Ok(vec![Ipv4Addr::new(192, 168, 1, 20).into()]);
+    let own =
+        || -> std::io::Result<Vec<IpAddr>> { Ok(vec![Ipv4Addr::new(192, 168, 1, 20).into()]) };
     let mut guest = Guest::new();
     guest.links = guest
         .links
@@ -252,7 +253,7 @@ fn l_fr21_a_connection_to_the_host_itself_is_refused_at_once() {
 /// refused here, whoever's they are.
 #[test]
 fn l_fr21_no_echo_request_goes_to_the_host_itself() {
-    let own = || {
+    let own = || -> std::io::Result<Vec<IpAddr>> {
         Ok(vec![
             Ipv4Addr::new(192, 168, 1, 20).into(),
             "2001:db8::20".parse().unwrap(),
