@@ -122,6 +122,13 @@ hosted_main(const struct hosted_host *table)
 	    "not keep them apart. It is for bringing the kernel up, and not for running anything.\n");
 #endif
 
+	/*
+	 * The first random number takes in the seed. On a processor the place of the direct map is
+	 * chosen with it, in Idle_PTs_init(), and what follows reads random bytes with read_frandom(),
+	 * which counts on that. Here the host chose the places, so the number itself is not used.
+	 */
+	(void)early_random();
+
 	hosted_vm_init(&hosted_boot_args);
 
 	thread = thread_bootstrap();
