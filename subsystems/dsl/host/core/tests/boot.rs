@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use dsl_host_core::{layout, starting};
 
 mod docker;
+mod name_times;
 mod tarballs;
 mod terminal;
 mod two;
@@ -527,6 +528,7 @@ fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     }
     let names = shell.must(&["getent", "ahosts", "archive.ubuntu.com"]);
     assert!(names.contains("STREAM"), "{names}");
+    name_times::the_guest_waits_no_longer_for_names_than_the_host(&shell);
 
     // A server's certificate holds between two dates, so the distribution's clock is the host's.
     let host = || {
