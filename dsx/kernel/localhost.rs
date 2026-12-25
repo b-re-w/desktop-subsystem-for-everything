@@ -40,6 +40,9 @@ pub use host::Own;
 pub struct Owner {
     /// The guest's number for the user. Each app of Android's has its own.
     pub user: u32,
+    /// The control group right below the guest's root that the program is in, which tells systems that
+    /// share the guest's kernel apart. Empty for the root itself.
+    pub group: String,
 }
 
 /// Says where the host's programs reach a listener of the guest's at localhost.

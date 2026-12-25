@@ -1686,6 +1686,11 @@ impl Links {
         self.listens.of_user(place, user);
     }
 
+    /// That program is called `program`, and is in the control group `group` right below the root.
+    pub fn listens_as(&self, place: u64, group: &str, program: &str) {
+        self.listens.of_program(place, group, program);
+    }
+
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
     /// gets the host's `socket`, which is this function's to close, or one the host makes when it
     /// takes none ([`Links::takes_sockets_for_listens`]).

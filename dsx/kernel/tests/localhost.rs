@@ -5,7 +5,7 @@
 
 use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::links::{Links, BYTES};
-use dsx_kernel::listens::{AtLocalhost, Listening, Told};
+use dsx_kernel::listens::{AtLocalhost, Listening, Program, Told};
 use dsx_kernel::localhost::{Every, Localhost, Nothing, Owner, Rule, Rules};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -89,7 +89,7 @@ struct To(Vec<(u32, u16)>);
 
 impl Rule for To {
     fn port(&self, owner: &Owner, _: SocketAddr) -> Option<u16> {
-        let mine = self.0.iter().find(|it| it.0 == owner.user);
+        let mine = (self.0.iter()).find(|it| (it.0, "ubuntu") == (owner.user, &*owner.group));
         mine.map(|it| it.1)
     }
 }
@@ -132,6 +132,7 @@ impl Guest {
         let bound = self.links.bind_ruled(at, false, make);
         let place = bound.expect("the rule says of it").unwrap();
         self.links.listens_for(place, user);
+        self.links.listens_as(place, "ubuntu", "server");
         self.links.listen(place, None, 8).unwrap();
         place
     }
@@ -205,6 +206,10 @@ fn x_fr7_a_server_that_the_rule_does_not_open_leaves_localhost_to_the_host() {
             user: 1000,
             for_localhost: true,
             localhost: AtLocalhost::Not,
+            program: Program {
+                group: "ubuntu".to_owned(),
+                name: "server".to_owned(),
+            },
         };
         assert_eq!(all, [expected], "{ip}");
         for at in [IPV4, IPV6] {

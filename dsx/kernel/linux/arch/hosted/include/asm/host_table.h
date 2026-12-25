@@ -1127,6 +1127,13 @@ struct hosted_host {
 	 * a socket, it listens for the guest alone.
 	 */
 	unsigned long localhost;
+	/*
+	 * The program that listens at `place` is called `program`, `length` bytes, by the kernel, and is in
+	 * the control group `group`, `group_length` bytes, right below the root: none of them for one in the
+	 * root itself. Where the guest is several systems that share the kernel, each has such a group, and
+	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
+	 */
+	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
 };
 
 #endif

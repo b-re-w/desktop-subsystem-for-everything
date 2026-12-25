@@ -1732,6 +1732,27 @@ fn socket_user(place: u64, user: u64) {
 }
 
 kernel_abi! {
+fn socket_program(
+    place: u64,
+    group: *const u8,
+    group_length: u64,
+    program: *const u8,
+    length: u64,
+) {
+    // SAFETY: the kernel passes two names of these lengths that it keeps until this returns.
+    let [group, program] = [(group, group_length), (program, length)]
+        .map(|(text, length)| unsafe { std::slice::from_raw_parts(text, length as usize) });
+    if let Some(links) = links() {
+        links.listens_as(
+            place,
+            &String::from_utf8_lossy(group),
+            &String::from_utf8_lossy(program),
+        );
+    }
+}
+}
+
+kernel_abi! {
 fn proxy_open(thread: u64) -> i64 {
     let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
     else {

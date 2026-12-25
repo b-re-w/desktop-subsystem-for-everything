@@ -100,7 +100,7 @@ pub enum AtLocalhost {
 }
 
 /// Where a program of the guest listens for connections, on the host as in the guest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listening {
     pub port: u16,
     /// The guest's number for the user the program is one of. Each app of Android's has its own.
@@ -109,6 +109,17 @@ pub struct Listening {
     /// listens at an address of a network alone.
     pub for_localhost: bool,
     pub localhost: AtLocalhost,
+    pub program: Program,
+}
+
+/// Which program of the guest listens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Program {
+    /// The control group right below the root that it is in; empty for the root itself. Each
+    /// distribution of Linux has its own, where the users of all have the same numbers.
+    pub group: String,
+    /// What the kernel calls it. It chooses that itself, so it is for showing alone.
+    pub name: String,
 }
 
 /// What hears where the guest's programs listen.
@@ -144,6 +155,7 @@ struct State {
     asked: bool,
     /// Whose program it is, once the kernel said.
     user: Option<u32>,
+    program: Program,
 }
 
 /// One such place.
@@ -209,6 +221,7 @@ impl Place {
                 listening,
                 asked: false,
                 user: None,
+                program: Program::default(),
             }),
             whose,
         })
@@ -302,6 +315,7 @@ struct Queue {
     missing: bool,
     over: bool,
     user: Option<u32>,
+    program: Program,
 }
 
 impl Queue {
@@ -430,7 +444,11 @@ impl Apart {
         let owner = {
             let queue = locked(&self.queue);
             queue.backlog?;
-            Owner { user: queue.user? }
+            let group = queue.program.group.clone();
+            Owner {
+                user: queue.user?,
+                group,
+            }
         };
         let port = rule.port(&owner, self.asks.at).filter(|&port| port != 0);
         Some((owner, port))
@@ -746,17 +764,19 @@ impl Held {
 
     /// Where a program listens, once it does and the kernel said whose it is.
     fn listening(&self) -> Option<Listening> {
-        let (user, there) = match self {
+        let (user, program, there) = match self {
             Self::One(place) => {
                 let state = place.state();
-                (state.user.filter(|_| state.listening)?, AtLocalhost::Not)
+                let user = state.user.filter(|_| state.listening);
+                (user?, state.program.clone(), AtLocalhost::Not)
             }
             Self::Apart(apart) => {
-                let user = {
+                let (user, program) = {
                     let queue = locked(&apart.queue);
-                    queue.user.filter(|_| queue.backlog.is_some())
+                    let user = queue.user.filter(|_| queue.backlog.is_some());
+                    (user?, queue.program.clone())
                 };
-                (user?, apart.localhost())
+                (user, program, apart.localhost())
             }
         };
         Some(Listening {
@@ -764,6 +784,7 @@ impl Held {
             user,
             for_localhost: !localhost::addresses(self.here().ip(), false).is_empty(),
             localhost: there,
+            program,
         })
     }
 
@@ -869,6 +890,18 @@ impl Listens {
         match self.place(number) {
             Some(Held::One(place)) => place.state().user = Some(user),
             Some(Held::Apart(apart)) => locked(&apart.queue).user = Some(user),
+            None => {}
+        }
+    }
+
+    pub(crate) fn of_program(&self, number: u64, group: &str, name: &str) {
+        let program = Program {
+            group: group.to_owned(),
+            name: name.to_owned(),
+        };
+        match self.place(number) {
+            Some(Held::One(place)) => place.state().program = program,
+            Some(Held::Apart(apart)) => locked(&apart.queue).program = program,
             None => {}
         }
     }

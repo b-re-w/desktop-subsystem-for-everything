@@ -26,6 +26,7 @@
  */
 
 #include <linux/bpf-cgroup.h>
+#include <linux/cgroup.h>
 #include <linux/init.h>
 #include <linux/inetdevice.h>
 #include <linux/net.h>
@@ -669,6 +670,26 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 	return error;
 }
 
+/*
+ * Says which program listens at `place`: the control group right below the root that it is in, which
+ * it cannot leave from within a namespace of control groups, and its name.
+ */
+static void say_program(unsigned long place)
+{
+	char program[TASK_COMM_LEN], group[NAME_MAX + 1] = "";
+#ifdef CONFIG_CGROUPS
+	struct cgroup *below;
+
+	rcu_read_lock();
+	below = cgroup_ancestor(task_dfl_cgroup(current), 1);
+	if (below)
+		cgroup_name(below, group, sizeof(group));
+	rcu_read_unlock();
+#endif
+	get_task_comm(program, current->group_leader);
+	hosted_host->socket_program(place, group, strlen(group), program, strlen(program));
+}
+
 /* The kernel chooses the port when the program has not. Locked. */
 static int place_to_listen(struct sock *sk, int backlog)
 {
@@ -689,6 +710,7 @@ static int place_to_listen(struct sock *sk, int backlog)
 		return 0;
 	while (!error && place_of(sk)) {
 		hosted_host->socket_user(place_of(sk), from_kuid(&init_user_ns, sk_uid(sk)));
+		say_program(place_of(sk));
 		error = hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);
 		if (!hosted_socket_wanted(error)) {
 			if (!error || !is_at_localhost(sk, &at))
