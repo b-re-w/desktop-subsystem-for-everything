@@ -76,7 +76,7 @@ jobs:
           if ((Get-SystemPath).TrimEnd('\') -ne "$($before.Path.TrimEnd(';'));$Programs") { throw "the path is $(Get-SystemPath)" }
           $before.Remove('Path')
           Assert-SameComputer $before
-          if (@(Get-DslEntries).Count -ne 1) { throw "the installed programs have $(@(Get-DslEntries).Count) entries of DSL" }
+          Assert-OneDslEntry
 
       - name: x_fr11_the_programs_are_for_every_user_to_run_and_for_none_to_change
         run: |
@@ -147,7 +147,7 @@ jobs:
           Invoke-Setup $env:NEXT '/quiet', '/norestart' update
           $left = @(Get-DslProcesses | Where-Object { $_.ProcessId -in $old })
           if ($left) { throw "the update left $($left.Name) running" }
-          if (@(Get-DslEntries).Count -ne 1) { throw "the installed programs have $(@(Get-DslEntries).Count) entries of DSL" }
+          Assert-OneDslEntry
           if ((Get-Item $Key).GetValueNames() -contains 'Updating') { throw 'DSL is still held as if it were being updated' }
           # The state says why the service last ended: a guest that was cut off left a reason.
           "the first user's DSL is $(Invoke-Dsl status)"
@@ -183,7 +183,7 @@ jobs:
           $left = @(
             $Programs, $Key, "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DSX Settings.lnk", 'HKCU:\Software\DSL' |
               Where-Object { Test-Path $_ }
-            Get-DslEntries | ForEach-Object PSPath
+            Get-DslKeys | ForEach-Object PSPath
             Get-DslProcesses | ForEach-Object Name
             Get-DslFirewallRules | ForEach-Object DisplayName
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -Force | Where-Object Name -notin distros, installed | ForEach-Object FullName

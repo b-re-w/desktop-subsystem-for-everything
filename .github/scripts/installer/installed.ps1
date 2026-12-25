@@ -14,10 +14,26 @@ function Invoke-Setup([string]$Setup, [string[]]$With, [string]$Log) {
     if ($run.ExitCode -ne 0) { throw "$Setup $With ended with $($run.ExitCode)" }
 }
 
-# The computer's entries of installed programs that are DSL's.
-function Get-DslEntries {
+# DSL's keys among the installed programs: setup's own, and that of the package inside it, which
+# Windows does not list (SystemComponent).
+function Get-DslKeys {
     Get-ChildItem $Uninstall -ErrorAction SilentlyContinue | Get-ItemProperty |
         Where-Object { $_.DisplayName -eq 'Desktop Subsystem for Linux' }
+}
+
+# The entries of DSL that Windows lists among the installed programs.
+function Get-DslEntries {
+    Get-DslKeys | Where-Object { $_.SystemComponent -ne 1 }
+}
+
+# Windows lists DSL once, and no key of another version is left.
+function Assert-OneDslEntry {
+    $keys = @(Get-DslKeys)
+    $listed = @(Get-DslEntries).Count
+    if ($listed -ne 1 -or $keys.Count -ne 2) {
+        $keys | Format-List PSPath, DisplayName, DisplayVersion, SystemComponent, UninstallString, QuietUninstallString | Out-Host
+        throw "Windows lists $listed entries of DSL and has $($keys.Count) keys of it, not 1 and 2"
+    }
 }
 
 function Get-SystemPath {
