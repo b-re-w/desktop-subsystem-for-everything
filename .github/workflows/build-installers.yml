@@ -190,9 +190,46 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The program of a distribution's process has the C library inside it, and needs a newer one
+  # than the computer the packages are made on has (build-guest-process.sh), so it is built apart.
+  process-linux:
+    name: Build the guest process program (Linux, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep the Rust build between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsl -> target
+          key: dsl-process-${{ matrix.arch }}
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - name: Build dsl-process
+        run: |
+          for version in $VERSION $NEXT; do
+            bash .github/scripts/installer/build-guest-process.sh "$version" ".scratch/guest-process/$version/dsl-process"
+          done
+
+      - name: Upload dsl-process
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-process-linux-${{ matrix.arch }}
+          path: .scratch/guest-process
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
   linux:
     name: Build the packages (Linux, ${{ matrix.arch }})
-    needs: [guest, settings-linux]
+    needs: [guest, settings-linux, process-linux]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -244,12 +281,18 @@ jobs:
           name: dsl-settings-linux-${{ matrix.arch }}
           path: .scratch/settings
 
+      - name: Download dsl-process
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-process-linux-${{ matrix.arch }}
+          path: .scratch/guest-process
+
       - name: Build the packages
         run: |
           settings=(); [ ! -e .scratch/settings/dsx-settings ] || settings=(--settings .scratch/settings/dsx-settings)
           for version in $VERSION $NEXT; do
             programs="$PWD/.scratch/programs-$version"
-            bash .github/scripts/installer/build-programs.sh "$version" "$programs"
+            bash .github/scripts/installer/build-programs.sh "$version" "$programs" ".scratch/guest-process/$version/dsl-process"
             bash subsystems/dsl/host/packaging/linux/build-packages.sh --version "$version" --arch ${{ matrix.arch }} \
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
               --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses "${settings[@]}"
@@ -265,6 +308,14 @@ jobs:
             echo "a package without dsl-open was built"; exit 1
           fi
           grep -F 'would be without dsl-open' why
+
+      # This computer's C library is one that dsl-process would not start with.
+      - name: Check that a guest process program that could not start fails the build
+        run: |
+          if bash .github/scripts/installer/build-guest-process.sh 0.0.9 .scratch/old-process/dsl-process 2> why; then
+            echo "a dsl-process with $(ldd --version | head -n 1) was built"; exit 1
+          fi
+          grep -F 'only with glibc 2.36 or newer' why
 
       - name: Upload the packages
         uses: actions/upload-artifact@v4
