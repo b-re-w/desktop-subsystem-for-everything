@@ -37,6 +37,17 @@ const PARTS: &str = "/dsl";
 /// first.
 const FILE_SYSTEMS: [&str; 4] = ["root", "added", "data", "system"];
 
+/// Where Docker, containerd and Podman keep the layers of their containers, with the mode their
+/// packages give each folder. They put a container's files together as this program does a
+/// distribution's, out of layers, and the kernel takes no layer that programs write which is in
+/// layers itself. So these folders are shown as they are on the user's disk. No distribution's
+/// image has files there: one that did would keep its folder in layers.
+const STORES: [(&str, u32); 3] = [
+    ("var/lib/containerd", 0o711),
+    ("var/lib/containers", 0o755),
+    ("var/lib/docker", 0o710),
+];
+
 /// The ends of the names of a distribution's two disks.
 const DATA_DISK: &str = "-data";
 
@@ -170,6 +181,16 @@ impl Distribution<'_> {
                 data.join("work").display()
             ),
         )?;
+        for (store, mode) in STORES {
+            // The user may have put a link to somewhere else there.
+            let place = fs::symlink_metadata(root.join(store));
+            if system.join(store).exists() || place.is_ok_and(|it| !it.is_dir()) {
+                continue;
+            }
+            if let Err(error) = show_from_disk(&root, &user, store, mode) {
+                eprintln!("dsl-init: {} keeps /{store} in layers: {error}", self.id);
+            }
+        }
 
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;
@@ -399,6 +420,23 @@ fn format(disk: &str, system: &Path) -> io::Result<()> {
             "mke2fs made no file system on {disk} ({status:#x})"
         ))),
     }
+}
+
+/// Shows the folder `store` of `root` as it is on the user's disk, whose files the layers take from
+/// `user`. It is made through the layers when it is not there, so that the folders it is in look as
+/// the publisher's do.
+fn show_from_disk(root: &Path, user: &Path, store: &str, mode: u32) -> io::Result<()> {
+    let shown = root.join(store);
+    if !shown.exists() {
+        fs::create_dir_all(&shown)?;
+        fs::set_permissions(&shown, fs::Permissions::from_mode(mode))?;
+    }
+    let kept = user.join(store);
+    mount(&kept.to_string_lossy(), &shown, "", libc::MS_BIND, "")?;
+    // A volume may hold a device, as the rest of the distribution's files may. The disk's own mount
+    // lets nobody open one.
+    let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_NOATIME;
+    mount("none", &shown, "", flags, "")
 }
 
 /// The `/dev` of the distribution `id`: the kernel's character devices, and terminals of its
