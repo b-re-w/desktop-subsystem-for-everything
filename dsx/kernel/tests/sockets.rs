@@ -228,7 +228,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 mod listens {
     use super::{own_address, socket, socket_of, Done, Guest, Make, AF_INET, AF_INET6, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
-    use dsx_kernel::listens::{Listening, Program, Told, AGAIN, WENT};
+    use dsx_kernel::listens::{AtLocalhost, Listening, Program, Told, AGAIN, WENT};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
@@ -310,6 +310,8 @@ mod listens {
         let at = |place, user| Listening {
             port: guest.links.here(place).unwrap().port(),
             user,
+            for_localhost: true,
+            localhost: AtLocalhost::Not,
             program: Program::default(),
         };
         let (first, second) = (bind(), bind());

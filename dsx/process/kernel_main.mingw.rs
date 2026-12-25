@@ -118,12 +118,16 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
-/// rights.
+/// rights, and with `localhost` while listeners for the guest's servers are made here.
 pub fn while_inside(
     container: &Container,
+    localhost: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     let _signing = crate::sign::Signing::start(container)?;
+    let _listeners = localhost
+        .then(|| crate::localhost::Listeners::start(container))
+        .transpose()?;
     run()
 }
 
@@ -135,6 +139,11 @@ pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<
 /// The container has the host itself keep the guest from the host's own services.
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
+}
+
+/// The process outside the container makes the listeners at localhost, or this one in none.
+pub fn opens() -> std::sync::Arc<dyn dsx_kernel::localhost::Opens> {
+    crate::localhost::opens()
 }
 
 /// Calls `tell` whenever the event `dsx-kernel-memory-<process id>` is set. The thread only waits

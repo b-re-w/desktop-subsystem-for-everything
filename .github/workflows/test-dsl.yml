@@ -421,6 +421,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names
 
+      - name: Reach a server in Ubuntu at the host's localhost
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost
+
       - name: Install packages in Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
