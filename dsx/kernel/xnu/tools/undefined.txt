@@ -1,0 +1,2 @@
+# Functions the kernel calls and nothing defines, a name to a line. link.py gives each a body
+# that says its name and ends the kernel, and refuses a name that is not here.
