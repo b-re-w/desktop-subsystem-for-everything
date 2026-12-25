@@ -242,6 +242,7 @@ pub fn connect_passing(place: &str, keeper: Keeper) -> io::Result<Passing> {
 mod tests {
     use super::*;
     use crate::service_pipe::{connect as connect_service, connect_to_users};
+    use windows_sys::Win32::Foundation::ERROR_INVALID_OWNER;
 
     fn place(what: &str) -> String {
         format!(r"\\.\pipe\dsx-keeper-{what}-{}", std::process::id())
@@ -268,10 +269,28 @@ mod tests {
     #[test]
     fn l_fr20_a_pipe_another_user_made_is_not_the_services() {
         let place = place("other");
-        let _listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
-        // The computer's guest account, which is nobody this test runs as.
-        refused(connect_to_users(&place, "S-1-5-21-1-2-3-501"));
-        refused(connect_to_users(&place, "nobody"));
+        let user = current_user_sid().unwrap();
+        // The administrators' pipe, which lets this user in. Windows lets a program with the
+        // administrator's rights alone make them an owner.
+        let who = wide(&format!("O:BAD:P(A;;GA;;;{user})"));
+        let _pipe = match instance(&wide(&place), &who, true) {
+            Err(why) if why.raw_os_error() == Some(ERROR_INVALID_OWNER as i32) => {
+                eprintln!("skipped: this user can make no pipe that another owns");
+                return;
+            }
+            made => made.unwrap(),
+        };
+        refused(connect_to_users(&place, &user));
+    }
+
+    /// Each has a pipe of its own: one instance is there for one that connects.
+    #[test]
+    fn l_fr20_this_users_pipe_is_not_the_service_of_another_user() {
+        for (what, other) in [("guest", "S-1-5-21-1-2-3-501"), ("nobody", "nobody")] {
+            let place = place(what);
+            let _listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+            refused(connect_to_users(&place, other));
+        }
     }
 
     #[test]
