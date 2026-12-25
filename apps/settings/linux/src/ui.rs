@@ -9,7 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::report::{Instance, Port, Report};
+use crate::report::{Instance, Port, Report, Setting};
 use crate::subsystem::{Following, Program, KINDS};
 use crate::texts::{markup, resolve, Texts};
 
@@ -400,11 +400,14 @@ struct Page {
     key: Key,
     page: adw::NavigationPage,
     state: adw::PreferencesGroup,
+    default: Rc<SwitchRow>,
+    options: adw::PreferencesGroup,
+    option_rows: RefCell<BTreeMap<String, OptionRow>>,
     ports: adw::PreferencesGroup,
     no_ports: adw::ActionRow,
     port_rows: RefCell<BTreeMap<u16, Rc<PortRow>>>,
     folders: adw::PreferencesGroup,
-    share_rows: RefCell<BTreeMap<String, Rc<ShareRow>>>,
+    share_rows: RefCell<BTreeMap<String, Rc<SwitchRow>>>,
     folder_rows: RefCell<BTreeMap<String, adw::ActionRow>>,
 }
 
@@ -412,6 +415,15 @@ impl Page {
     fn new(app: &Rc<App>, key: Key, instance: &Instance) -> Page {
         let texts = &app.texts;
         let state = adw::PreferencesGroup::new();
+        let default = SwitchRow::new(app, &key, &texts.get("Default_Title"), |instance, _| {
+            instance.make_default()
+        });
+        (default.row).set_subtitle(&markup(&texts.get("Default_Text")));
+        state.add(&default.row);
+        let options = adw::PreferencesGroup::builder()
+            .title(markup(&texts.get("Options_Title")))
+            .description(markup(&texts.get("Options_Text")))
+            .build();
         let ports = adw::PreferencesGroup::builder()
             .title(markup(&texts.get("Ports_Title")))
             .description(markup(&texts.get("Ports_Text")))
@@ -440,6 +452,7 @@ impl Page {
         }
         let content = adw::PreferencesPage::new();
         content.add(&state);
+        content.add(&options);
         content.add(&ports);
         content.add(&folders);
         let view = adw::ToolbarView::new();
@@ -449,6 +462,9 @@ impl Page {
             key,
             page: adw::NavigationPage::new(&view, &instance.name),
             state,
+            default,
+            options,
+            option_rows: RefCell::default(),
             ports,
             no_ports,
             port_rows: RefCell::default(),
@@ -462,8 +478,24 @@ impl Page {
         self.state
             .set_title(&markup(&instance.state_text(&app.texts)));
         self.state.set_description(Some(&markup(&instance.problem)));
+        self.default.show(instance.default);
+        // Another one is made the default there, so this one is never turned off.
+        self.default.switch.set_sensitive(!instance.default);
+        self.show_options(app, instance);
         self.show_ports(app, instance);
         self.show_folders(app, instance);
+    }
+
+    fn show_options(&self, app: &Rc<App>, instance: &Instance) {
+        let mut rows = self.option_rows.borrow_mut();
+        for setting in &instance.options {
+            if !rows.contains_key(&setting.name) {
+                let row = OptionRow::new(app, &self.key, setting);
+                self.options.add(row.widget());
+                rows.insert(setting.name.clone(), row);
+            }
+            rows[&setting.name].show(setting);
+        }
     }
 
     fn show_ports(&self, app: &Rc<App>, instance: &Instance) {
@@ -490,7 +522,11 @@ impl Page {
         let mut shares = self.share_rows.borrow_mut();
         for share in &instance.shares {
             if !shares.contains_key(&share.name) {
-                let row = ShareRow::new(app, &self.key, &share.name);
+                let title = app.texts.get(&format!("Share_{}", share.name));
+                let name = share.name.clone();
+                let row = SwitchRow::new(app, &self.key, &title, move |instance, on| {
+                    instance.share(&name, on)
+                });
                 self.folders.add(&row.row);
                 shares.insert(share.name.clone(), row);
             }
@@ -515,6 +551,10 @@ impl Page {
 
     /// Shows again what each row has, over what was typed or switched.
     fn reset(&self) {
+        self.default.show(self.default.on.get());
+        for row in self.option_rows.borrow().values() {
+            row.reset();
+        }
         for row in self.port_rows.borrow().values() {
             row.reset();
         }
@@ -536,6 +576,18 @@ fn show_switch(switch: &gtk::Switch, handler: &glib::SignalHandlerId, on: bool) 
     switch.block_signal(handler);
     switch.set_active(on);
     switch.unblock_signal(handler);
+}
+
+/// Calls `done` once the user is done with what they typed: at Enter, or on leaving it.
+fn when_typed(entry: &gtk::Entry, done: impl Fn() + 'static) {
+    let done = Rc::new(done);
+    {
+        let done = done.clone();
+        entry.connect_activate(move |_| done());
+    }
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(move |_| done());
+    entry.add_controller(focus);
 }
 
 /// The system as it is now, for a change that is asked of it.
@@ -591,22 +643,15 @@ impl PortRow {
             turned,
             shown: RefCell::new(port.clone()),
         });
-        // The number typed counts once the user is done with it: at Enter, or on leaving it.
-        let done = {
+        let typed = {
             let (weak, own, key) = (Rc::downgrade(app), Rc::downgrade(&own), key.clone());
-            Rc::new(move || {
+            move || {
                 if let (Some(app), Some(own)) = (weak.upgrade(), own.upgrade()) {
                     own.typed(&app, &key);
                 }
-            })
+            }
         };
-        {
-            let done = done.clone();
-            own.entry.connect_activate(move |_| done());
-        }
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(move |_| done());
-        own.entry.add_controller(focus);
+        when_typed(&own.entry, typed);
         own
     }
 
@@ -649,30 +694,132 @@ impl PortRow {
     }
 }
 
-struct ShareRow {
+/// A setting that is a switch or a text.
+enum OptionRow {
+    Switch(Rc<SwitchRow>),
+    Text(Rc<TextRow>),
+}
+
+impl OptionRow {
+    fn new(app: &Rc<App>, key: &Key, setting: &Setting) -> OptionRow {
+        let title = setting.title(&app.texts);
+        if !setting.switch {
+            return OptionRow::Text(TextRow::new(app, key, &title, setting));
+        }
+        let name = setting.name.clone();
+        let row = SwitchRow::new(app, key, &title, move |instance, on| {
+            instance.turn(&name, on)
+        });
+        OptionRow::Switch(row)
+    }
+
+    fn widget(&self) -> &adw::ActionRow {
+        match self {
+            OptionRow::Switch(row) => &row.row,
+            OptionRow::Text(row) => &row.row,
+        }
+    }
+
+    fn show(&self, setting: &Setting) {
+        match self {
+            OptionRow::Switch(row) => row.show(setting.value == "on"),
+            OptionRow::Text(row) => {
+                let before = row.shown.replace(setting.clone());
+                // What is being typed stays while something else changes.
+                if before.value != setting.value {
+                    row.entry.set_text(&setting.value);
+                }
+            }
+        }
+    }
+
+    fn reset(&self) {
+        match self {
+            OptionRow::Switch(row) => row.show(row.on.get()),
+            OptionRow::Text(row) => row.reset(),
+        }
+    }
+}
+
+struct TextRow {
+    row: adw::ActionRow,
+    entry: gtk::Entry,
+    shown: RefCell<Setting>,
+}
+
+impl TextRow {
+    fn new(app: &Rc<App>, key: &Key, title: &str, setting: &Setting) -> Rc<TextRow> {
+        let entry = gtk::Entry::builder()
+            .valign(gtk::Align::Center)
+            .width_chars(16)
+            .text(&setting.value)
+            .build();
+        name(&entry, title);
+        let row = adw::ActionRow::builder().title(markup(title)).build();
+        row.add_suffix(&entry);
+        let own = Rc::new(TextRow {
+            row,
+            entry,
+            shown: RefCell::new(setting.clone()),
+        });
+        let typed = {
+            let (weak, own, key) = (Rc::downgrade(app), Rc::downgrade(&own), key.clone());
+            move || {
+                if let (Some(app), Some(own)) = (weak.upgrade(), own.upgrade()) {
+                    own.typed(&app, &key);
+                }
+            }
+        };
+        when_typed(&own.entry, typed);
+        own
+    }
+
+    fn typed(&self, app: &Rc<App>, key: &Key) {
+        let Some(instance) = now(app, key) else {
+            return;
+        };
+        let words = instance.set(&self.shown.borrow(), &self.entry.text());
+        match words {
+            Some(words) => app.change(key.0, words),
+            None => self.reset(),
+        }
+    }
+
+    fn reset(&self) {
+        let value = self.shown.borrow().value.clone();
+        self.entry.set_text(&value);
+    }
+}
+
+struct SwitchRow {
     row: adw::ActionRow,
     switch: gtk::Switch,
     turned: glib::SignalHandlerId,
     on: Cell<bool>,
 }
 
-impl ShareRow {
-    fn new(app: &Rc<App>, key: &Key, share: &str) -> Rc<ShareRow> {
-        let title = app.texts.get(&format!("Share_{share}"));
+impl SwitchRow {
+    /// A switch by which the system is asked for the change that `words` says.
+    fn new(
+        app: &Rc<App>,
+        key: &Key,
+        title: &str,
+        words: impl Fn(&Instance, bool) -> Vec<String> + 'static,
+    ) -> Rc<SwitchRow> {
         let (switch, turned) = {
-            let (weak, key, share) = (Rc::downgrade(app), key.clone(), share.to_owned());
-            switch(&title, move |on| {
+            let (weak, key) = (Rc::downgrade(app), key.clone());
+            switch(title, move |on| {
                 if let Some(app) = weak.upgrade() {
                     if let Some(instance) = now(&app, &key) {
-                        app.change(key.0, instance.share(&share, on));
+                        app.change(key.0, words(&instance, on));
                     }
                 }
             })
         };
-        let row = adw::ActionRow::builder().title(markup(&title)).build();
+        let row = adw::ActionRow::builder().title(markup(title)).build();
         row.add_suffix(&switch);
         row.set_activatable_widget(Some(&switch));
-        Rc::new(ShareRow {
+        Rc::new(SwitchRow {
             row,
             switch,
             turned,
