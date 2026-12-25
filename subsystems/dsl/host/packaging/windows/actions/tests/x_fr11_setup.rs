@@ -237,6 +237,8 @@ fn names(path: &Path, sid: &str) -> bool {
             "(Get-Acl -LiteralPath $env:DSL_TEST_PATH).Sddl",
         ])
         .env("DSL_TEST_PATH", path)
+        // A newer PowerShell above this program leaves its own modules in it, which this one cannot load.
+        .env_remove("PSModulePath")
         .output()
         .unwrap();
     assert!(said.status.success(), "{said:?}");
@@ -257,7 +259,8 @@ fn x_fr11_the_distributions_that_stay_let_the_kernels_container_in_no_more() {
     let place = format!("{}\n", chosen.display());
     std::fs::write(distributions.join("other.place"), place).unwrap();
     let name = format!("dsl-setup-test-{}", std::process::id());
-    let sid = Container::identity(&name).unwrap();
+    // Only the kernel's process is let in to write, by the capability of its own.
+    let sid = Container::kernel_of(&Container::identity(&name).unwrap()).unwrap();
     for is_users in [true, false] {
         let container = Container::open(&name).unwrap();
         for folder in [&own, &elsewhere, &users] {
