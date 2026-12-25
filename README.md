@@ -60,8 +60,8 @@ carry ` (Sandbox)` after their names.
 ## What makes it different
 
 - **The real kernel runs as one host process.** For Linux, only the kernel's `arch/` is
-  new; everything above it is the real kernel. DSW patches the real Windows NT kernel's
-  hardware layer at install time. DSG runs the real XNU.
+  new; everything above it is the real kernel. DSG runs the real XNU. How DSW runs Windows is
+  still being decided.
 - **Each guest process is a host process with an isolation compartment.** The CPU's
   virtualization feature catches every system call of unchanged app code and hands it to
   the kernel process. The compartment holds no kernel, so there is no VM to boot.
@@ -91,7 +91,7 @@ Canonical ends its standard support.
 
 ### DSW
 
-DSW chooses the Windows build it runs and fits its kernel patches to that build.
+DSW chooses the Windows build it runs, and changes none of its files.
 
 <p align="center">
   <img src=".github/assets/dsw-support.svg" alt="DSW supports version 26H2" width="860">

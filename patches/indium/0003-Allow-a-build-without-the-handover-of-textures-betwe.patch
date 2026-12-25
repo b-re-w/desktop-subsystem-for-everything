@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BREW <81044362+b-re-w@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:53:00 +0900
+Subject: [PATCH] Allow a build without the handover of textures between
+ devices
+
+INDIUM_WITHOUT_PEER_TEXTURES leaves out external-image-ownership.private.hpp, the one source file under MPL-2.0. waitForExternalTexture() and signalExternalTexture() refuse then, as they do for a texture that is not shared.
+---
+ src/indium/command-buffer.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/indium/command-buffer.cpp b/src/indium/command-buffer.cpp
+index 82ae9d6..ea23223 100644
+--- a/src/indium/command-buffer.cpp
++++ b/src/indium/command-buffer.cpp
+@@ -10,7 +10,9 @@
+ #include <indium/dynamic-vk.hpp>
+ #include <indium/vulkan-failure.private.hpp>
+ #include <indium/event.private.hpp>
+-#include <indium/external-image-ownership.private.hpp>
++#ifndef INDIUM_WITHOUT_PEER_TEXTURES
++	#include <indium/external-image-ownership.private.hpp>
++#endif
+ 
+ #include <cstdio>
+ #include <stdexcept>
+@@ -392,6 +394,10 @@ void Indium::PrivateCommandBuffer::addEventOperation(const std::shared_ptr<Event
+ 
+ std::shared_ptr<Indium::ConcreteTexture> Indium::PrivateCommandBuffer::peerImage(const std::shared_ptr<Texture>& texture) const
+ {
++#ifdef INDIUM_WITHOUT_PEER_TEXTURES
++	// no texture can be handed over: both calls that do it refuse
++	return nullptr;
++#endif
+ 	if (!texture) {
+ 		return nullptr;
+ 	}
+@@ -1019,6 +1025,7 @@ void Indium::PrivateCommandBuffer::appendExternalTransfers(Submission& submissio
+ 		return;
+ 	}
+ 
++#ifndef INDIUM_WITHOUT_PEER_TEXTURES
+ 	constexpr ExternalImageOwnership ownership { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+ 	constexpr auto stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+ 	constexpr auto access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+@@ -1059,6 +1066,7 @@ void Indium::PrivateCommandBuffer::appendExternalTransfers(Submission& submissio
+ 		auto& batch = submission.batches.back();
+ 		batch.commandBuffers.push_back(record(_externalReleases, batch.signals, true));
+ 	}
++#endif
+ }
+ 
+ void Indium::PrivateCommandBuffer::finishSubmission(const std::vector<std::shared_ptr<Texture>>& readWriteTextures, const std::vector<std::shared_ptr<BinarySemaphore>>& presentationSemaphores, const std::vector<std::shared_ptr<Drawable>>& drawablesToPresent) {
