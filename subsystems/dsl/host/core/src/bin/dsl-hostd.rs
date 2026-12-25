@@ -29,6 +29,7 @@ use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{install, layout, log, places, running, service, session_end};
+use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::link_listener::Carries;
 use dsx_transport::{Closer, Listener};
@@ -158,10 +159,12 @@ fn run(arguments: &Arguments, waiting: &Arc<Waiting>) -> Result<ExitCode, String
         log::say_to(file).map_err(at(&path))?;
     }
     let ended = layout::ended(state);
-    std::fs::write(&ended, DIED).map_err(at(&ended))?;
+    // In one piece, so that whoever follows the folder hears that DSL starts or ended.
+    let say_ended = |why: &str| replace_in_new_folder(&ended, why.as_bytes(), "new");
+    say_ended(DIED).map_err(at(&ended))?;
     let done = run_guest(arguments, waiting, &running);
     let (Ok((_, why)) | Err(why)) = &done;
-    std::fs::write(&ended, why).map_err(at(&ended))?;
+    say_ended(why).map_err(at(&ended))?;
     done.map(|(code, _)| code)
 }
 
@@ -214,6 +217,7 @@ fn run_guest(
         distributions: installed.ids(),
         state,
         stop: Arc::clone(&stop),
+        session: Arc::clone(&session),
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;

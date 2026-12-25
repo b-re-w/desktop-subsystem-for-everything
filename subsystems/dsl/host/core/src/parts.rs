@@ -15,6 +15,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::session::Session;
+
 /// What a part is told before the guest starts, and when it runs.
 #[derive(Clone)]
 pub struct Running<'a> {
@@ -24,6 +26,8 @@ pub struct Running<'a> {
     pub state: &'a Path,
     /// Shuts every distribution down, as the end of the service's input does.
     pub stop: Arc<dyn Fn() + Send + Sync>,
+    /// How the guest and each distribution are.
+    pub session: Arc<Session>,
 }
 
 /// What a part gives the kernel process to start with, beside its links.
