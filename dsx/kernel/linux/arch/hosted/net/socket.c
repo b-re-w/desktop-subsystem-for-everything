@@ -321,11 +321,7 @@ bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
 	return address_of(sk, at) && !hosted_is_loopback(at);
 }
 
-/*
- * Whether the socket is for the guest alone at an address where the host's programs may reach it all
- * the same. The others of 127.0.0.0/8 stay the guest's: systemd-resolved listens at some of them.
- */
-static bool is_at_localhost(struct sock *sk, struct hosted_address *at)
+bool hosted_is_at_localhost(struct sock *sk, struct hosted_address *at)
 {
 	__be32 address;
 
@@ -348,7 +344,7 @@ static int take_place(struct sock *sk, bool listens)
 	for (;;) {
 		if (place_of(sk) || link_of(sk))
 			return 0;
-		if (!hosted_is_for_others(sk, &at) && !(listens && is_at_localhost(sk, &at)))
+		if (!hosted_is_for_others(sk, &at) && !(listens && hosted_is_at_localhost(sk, &at)))
 			return 0;
 		place = hosted_host->socket_bind(current->thread.guest, &at, ipv6_only_sock(sk));
 		if (!hosted_socket_wanted(place))
@@ -689,10 +685,10 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 }
 
 /*
- * Says which program listens at `place`: the control group right below the root that it is in, which
- * it cannot leave from within a namespace of control groups, and its name.
+ * A program is known by the control group right below the root that it is in, which it cannot leave from
+ * within a namespace of control groups, and by its name.
  */
-static void say_program(unsigned long place)
+void hosted_say_program(struct sock *sk, unsigned long place)
 {
 	char program[TASK_COMM_LEN], group[NAME_MAX + 1] = "";
 #ifdef CONFIG_CGROUPS
@@ -705,6 +701,7 @@ static void say_program(unsigned long place)
 	rcu_read_unlock();
 #endif
 	get_task_comm(program, current->group_leader);
+	hosted_host->socket_user(place, from_kuid(&init_user_ns, sk_uid(sk)));
 	hosted_host->socket_program(place, group, strlen(group), program, strlen(program));
 }
 
@@ -724,14 +721,13 @@ static int place_to_listen(struct sock *sk, int backlog)
 			unbind(sk);
 	} while (error == -EADDRINUSE && chosen && --tries);
 	/* That the host's programs do not reach it is no news to one that is for the guest alone. */
-	if (error && is_at_localhost(sk, &at))
+	if (error && hosted_is_at_localhost(sk, &at))
 		return 0;
 	while (!error && place_of(sk)) {
-		hosted_host->socket_user(place_of(sk), from_kuid(&init_user_ns, sk_uid(sk)));
-		say_program(place_of(sk));
+		hosted_say_program(sk, place_of(sk));
 		error = hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);
 		if (!hosted_socket_wanted(error)) {
-			if (!error || !is_at_localhost(sk, &at))
+			if (!error || !hosted_is_at_localhost(sk, &at))
 				return error;
 			leave_place(sk);
 			return 0;
@@ -760,7 +756,7 @@ static int outside_listen(struct socket *sock, int backlog)
 	if (error) {
 		lock_sock(sk);
 		/* Nobody of the host is to come to one that nobody of the guest comes to. */
-		if (sk->sk_state == TCP_CLOSE && is_at_localhost(sk, &at))
+		if (sk->sk_state == TCP_CLOSE && hosted_is_at_localhost(sk, &at))
 			leave_place(sk);
 		release_sock(sk);
 	}

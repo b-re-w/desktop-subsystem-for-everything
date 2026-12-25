@@ -20,6 +20,7 @@ use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
 use crate::localhost::Localhost;
+use crate::ruled::Says;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -1433,9 +1434,7 @@ impl Links {
     /// With `guard` asked before each connection, each datagram and each echo request: what is to
     /// go to the host's own services is refused, and nothing of it reaches the host.
     pub fn with_guard(mut self, guard: Guard) -> Self {
-        if let Some(datagrams) = Arc::get_mut(&mut self.datagrams) {
-            datagrams.guard = Some(guard.clone());
-        }
+        let _ = self.datagrams.guard.set(guard.clone());
         self.guard = Some(guard.clone());
         self.with_echo_guard(guard)
     }
@@ -1460,19 +1459,22 @@ impl Links {
         self
     }
 
-    /// With `told` hearing where the guest's programs listen for connections, each time that
-    /// changes: every place at once, on the thread that changed it, so `told` returns at once.
+    /// With `told` hearing where the guest's programs listen and serve, each time that changes: every place at once, on the thread that changed it, so `told` returns at once.
     /// Only places whose user the kernel said ([`Links::listens_for`]) are among them.
     pub fn with_listening(self, told: crate::listens::Told) -> Self {
-        self.listens.tell(told);
+        let says = Arc::new(Says::new(told));
+        self.listens.tell(says.clone());
+        self.datagrams.tell(says);
         self
     }
 
     /// With the host's programs reaching what listens in the guest at localhost as `localhost` says
-    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then.
+    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then, and a
+    /// socket for datagrams by [`Links::datagrams_ruled`].
     pub fn with_localhost(self, localhost: Option<Localhost>) -> Self {
         if let Some(localhost) = localhost {
-            self.listens.at_localhost(localhost);
+            self.listens.at_localhost(localhost.clone());
+            self.datagrams.at_localhost(localhost);
         }
         self
     }
@@ -1806,14 +1808,24 @@ impl Links {
         Listens::given()
     }
 
-    /// The program that listens at `place` is one of the guest's user `user`.
+    /// The program that listens at `place`, or whose socket for datagrams that is, is one of the guest's
+    /// user `user`.
     pub fn listens_for(&self, place: u64, user: u32) {
         self.listens.of_user(place, user);
+        self.datagrams.of_user(place, user);
     }
 
     /// That program is called `program`, and is in the control group `group` right below the root.
     pub fn listens_as(&self, place: u64, group: &str, program: &str) {
         self.listens.of_program(place, group, program);
+        self.datagrams.of_program(place, group, program);
+    }
+
+    /// Others may reach the socket for datagrams `link` from now on, also at localhost where the rule
+    /// says so of whose it is ([`Links::listens_for`], [`Links::listens_as`]). False when it is none
+    /// for datagrams.
+    pub fn serve(&self, link: u64) -> bool {
+        self.datagrams.serve(link)
     }
 
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
@@ -1913,6 +1925,23 @@ impl Links {
         // Any port will do, so the host chooses.
         let socket = apart::next_of(&*now, at.is_ipv6())?.give();
         self.datagrams(socket, SocketAddr::new(at.ip(), 0), wanted)
+    }
+
+    /// As [`Links::datagrams_with`] where a rule says who reaches a socket at `at` at localhost
+    /// ([`Wanted::serves`]): the guest has the port at each address by itself. `None` where
+    /// [`Links::datagrams_with`] is to be asked.
+    pub fn datagrams_ruled<'a>(
+        &self,
+        at: SocketAddr,
+        wanted: Wanted,
+        make: impl FnOnce() -> Option<Make<'a>>,
+    ) -> Option<Result<u64, i32>> {
+        if !self.datagrams.is_ruled(at, wanted) {
+            return None;
+        }
+        let open =
+            |it: Make| (self.datagrams).open_apart(&self.shared, at, wanted, &*it.now, it.later);
+        Some(make().ok_or(apart::NO_SOCKET).and_then(open))
     }
 
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from

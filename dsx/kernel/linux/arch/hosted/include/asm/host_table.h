@@ -364,6 +364,9 @@ struct hosted_host {
 	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
 	 * at the address `at`, and returns a number as for a connection, or a negative error
 	 * number. The host chooses the port when `at` has none. `wanted` is of HOSTED_DATAGRAM_*.
+	 * With HOSTED_DATAGRAM_SERVES a rule may say who reaches it at localhost (localhost): then
+	 * socket_user, socket_program and socket_listen are called for it once, in that order, and `at`
+	 * may be an address of localhost.
 	 * socket_here says its address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
 	 * link_close are as for a connection, and the same interrupt tells of news.
 	 *
@@ -1124,7 +1127,8 @@ struct hosted_host {
 	 * Whether a rule of the host's says which of the guest's servers its programs reach at localhost: 1
 	 * or 0. With 1 the kernel calls socket_bind, socket_user and socket_listen also for a socket that
 	 * listens at 127.0.0.1 or ::1 alone, one after the other. When one of them returns an error for such
-	 * a socket, it listens for the guest alone.
+	 * a socket, it listens for the guest alone. The same goes for a socket for datagrams whose program
+	 * chose the port, with datagram_open and HOSTED_DATAGRAM_SERVES in place of socket_bind.
 	 */
 	unsigned long localhost;
 	/*

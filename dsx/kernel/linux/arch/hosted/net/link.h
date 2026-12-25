@@ -69,6 +69,16 @@ bool hosted_rules_leave6(struct net *net, struct flowi6 *flow);
  */
 bool hosted_is_for_others(struct sock *sk, struct hosted_address *at);
 
+/*
+ * Whether the socket is for the guest alone at an address where the host's programs may reach it all
+ * the same (hosted_host->localhost). The others of 127.0.0.0/8 stay the guest's: systemd-resolved
+ * listens at some of them.
+ */
+bool hosted_is_at_localhost(struct sock *sk, struct hosted_address *at);
+
+/* Says whose the program is that listens at `place` with the socket, and which program that is. */
+void hosted_say_program(struct sock *sk, unsigned long place);
+
 /* How many ports the kernel chooses before it is said that none is free with the host too. */
 #define HOSTED_PORTS_TRIED	32
 

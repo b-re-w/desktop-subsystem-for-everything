@@ -242,6 +242,7 @@ struct hosted_network {
 #define HOSTED_DATAGRAM_EXACT	1	/* with that port, or not at all */
 #define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
 #define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
+#define HOSTED_DATAGRAM_SERVES	8	/* the program chose the port, for others to know it */
 
 /*
  * A call that takes a socket of the program's process says -(HOSTED_SOCKET_WANTED + its kind) while

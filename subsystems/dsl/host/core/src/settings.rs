@@ -73,6 +73,7 @@ fn all(state: &Path, now: &Now) -> Value {
             .map(|port| {
                 json!({
                     "port": port.port,
+                    "udp": port.udp,
                     "program": port.name,
                     "listening": port.listening,
                     "open": port.open,
@@ -363,6 +364,7 @@ mod tests {
             port: 8000,
             open: false,
             host_port: 0,
+            udp: false,
         };
         ports::keep(&state, &set(UBUNTU)).unwrap();
         ports::keep(&state, &set(ZORIN)).unwrap();
@@ -453,12 +455,14 @@ mod tests {
             port: 8000,
             open: true,
             host_port: 9000,
+            udp: true,
         };
         ports::keep(&state, &set).unwrap();
         while instance(&heard, UBUNTU)["ports"] == json!([]) {
             heard = told.recv().unwrap();
         }
         assert_eq!(instance(&heard, UBUNTU)["ports"][0]["host_port"], 9000);
+        assert_eq!(instance(&heard, UBUNTU)["ports"][0]["udp"], true);
         assert_eq!(instance(&heard, ZORIN)["ports"], json!([]));
 
         install::remove(&state, UBUNTU).unwrap();

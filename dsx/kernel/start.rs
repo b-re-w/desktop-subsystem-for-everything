@@ -1639,16 +1639,20 @@ fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
         return NO_SOCKET;
     };
     let takes = Takes::new(thread, true);
-    let socket = match takes.first(at.is_ipv6()) {
-        Ok(socket) => socket,
-        Err(said) => return said,
-    };
     let wanted = Wanted {
         exact: wanted & 1 != 0,
         shared: wanted & 2 != 0,
         ipv6_alone: wanted & 4 != 0,
+        serves: wanted & 8 != 0,
     };
-    match links.datagrams_with(socket, at, wanted, || takes.make()) {
+    let opened = match links.datagrams_ruled(at, wanted, || takes.make()) {
+        Some(opened) => opened,
+        None => match takes.first(at.is_ipv6()) {
+            Ok(socket) => links.datagrams_with(socket, at, wanted, || takes.make()),
+            Err(said) => return said,
+        },
+    };
+    match opened {
         Ok(link) => link as i64,
         Err(error) => takes.says(error),
     }
@@ -1758,6 +1762,9 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
     let Some(links) = links() else {
         return NO_SOCKET;
     };
+    if links.serve(place) {
+        return 0;
+    }
     let takes = Takes::new(thread, false);
     let socket = match socket_for(links, &takes, place) {
         Ok(socket) => socket,

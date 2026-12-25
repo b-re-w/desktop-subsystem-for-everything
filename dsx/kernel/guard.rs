@@ -148,13 +148,13 @@ pub struct Peers {
 }
 
 impl Peers {
-    fn has(&self, peer: (IpAddr, u16)) -> bool {
+    pub fn has(&self, peer: (IpAddr, u16)) -> bool {
         // The newest first: who is answered was mostly heard just now.
         let (newer, older) = self.places.split_at(self.oldest);
         (newer.iter().rev().chain(older.iter().rev())).any(|it| *it == peer)
     }
 
-    fn keep(&mut self, peer: (IpAddr, u16)) {
+    pub fn keep(&mut self, peer: (IpAddr, u16)) {
         // A port of zero is nobody's.
         if peer.1 == 0 || self.has(peer) {
             return;

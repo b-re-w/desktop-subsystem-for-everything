@@ -15,6 +15,10 @@
  *
  * The host interrupts when something came. It is taken after the interrupt, until there is no
  * more or other sockets had to wait long enough.
+ *
+ * Where a rule of the host's says which servers its programs reach at localhost (hosted_host->localhost),
+ * the host is told of each socket whose program chose the port, as of one that listens for connections
+ * (socket.c), also when it is at 127.0.0.1 or ::1 alone.
  */
 
 #include <linux/bpf-cgroup.h>
@@ -473,6 +477,15 @@ static int take_port(struct sock *sk, unsigned long link)
 }
 
 /*
+ * Whether others are to know the port, by which the host's programs may reach the socket at localhost: its
+ * program chose it. One that the kernel chose is for what is answered to that program.
+ */
+static bool serves(struct sock *sk)
+{
+	return hosted_host->localhost && (READ_ONCE(sk->sk_userlocks) & SOCK_BINDPORT_LOCK);
+}
+
+/*
  * Has a socket of the host's beside this one, and this one a port. Socket locked, but not all the
  * time (hosted_socket_get): another thread may have done this first. Others are told
  * the port a socket is bound to, so the host is to have that very one. Only one that is bound
@@ -497,8 +510,10 @@ static int reach_out(struct sock *sk)
 	}
 again:
 	wanted = 0;
-	if (hosted_is_for_others(sk, &at)) {
+	if (hosted_is_for_others(sk, &at) || (serves(sk) && hosted_is_at_localhost(sk, &at))) {
 		wanted = HOSTED_DATAGRAM_EXACT;
+		if (serves(sk))
+			wanted |= HOSTED_DATAGRAM_SERVES;
 		/* At the address of a group, it hears what comes to the group at any of the host's. */
 		if (at.ipv6 ? ipv6_addr_is_multicast(&sk->sk_v6_rcv_saddr) :
 			      ipv4_is_multicast(inet_sk(sk)->inet_rcv_saddr))
@@ -529,6 +544,10 @@ again:
 	}
 	WRITE_ONCE(beside(sk)->link, link);
 	hosted_groups_join(sk, &beside(sk)->groups, link);
+	if (wanted & HOSTED_DATAGRAM_SERVES) {
+		hosted_say_program(sk, link);
+		hosted_host->socket_listen(current->thread.guest, link, 0);
+	}
 	/* The host tells of what comes once it was asked in vain. */
 	list_again(sk);
 	return 0;
@@ -772,6 +791,9 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 				sk->sk_prot->unhash(sk);
 				hosted_unbind(sk);
 			}
+		} else if (!link_of(sk) && serves(sk) && hosted_is_at_localhost(sk, &at)) {
+			/* That no program of the host's reaches it is no news to this one. */
+			reach_out(sk);
 		}
 		release_sock(sk);
 	} while (error == -EADDRINUSE &&
