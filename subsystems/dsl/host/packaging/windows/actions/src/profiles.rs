@@ -156,15 +156,22 @@ fn remove_signed_out(sid: &str, profile: &Path) -> Vec<String> {
 /// `below` in `root` or where the user chose. With the user's own rights (`is_users`) a folder is found as
 /// DSL finds it. The system follows no link in the place of one, which may lead to what is not the user's.
 pub fn let_out(name: &str, root: &Path, below: &Path, is_users: bool) -> Vec<String> {
-    let distributions = match Pinned::open(root, &below.join(KEPT[0])) {
-        Ok(Some(distributions)) => distributions,
+    let below = below.join(KEPT[0]);
+    let distributions = root.join(&below);
+    // Held for the system until this is done.
+    let held = match is_users {
+        true => Ok(distributions.is_dir().then_some(None)),
+        false => Pinned::open(root, &below).map(|held| held.map(Some)),
+    };
+    let _held = match held {
+        Ok(Some(held)) => held,
         Ok(None) => return Vec::new(),
         Err(why) => return vec![why.to_string()],
     };
-    let names = match distributions.names() {
+    let names = match names_in(&distributions) {
         Ok(names) if names.is_empty() => return Vec::new(),
         Ok(names) => names,
-        Err(why) => return vec![why.to_string()],
+        Err(why) => return vec![format!("{}: {why}", distributions.display())],
     };
     let container = match Container::open(name) {
         Ok(container) => container,
@@ -172,9 +179,10 @@ pub fn let_out(name: &str, root: &Path, below: &Path, is_users: bool) -> Vec<Str
     };
     let mut problems = Vec::new();
     for name in names {
-        let entry = distributions.path().join(&name);
+        let entry = distributions.join(&name);
         let is_file = std::fs::symlink_metadata(&entry).is_ok_and(|known| known.is_file());
         let folder = match name.strip_suffix(layout::PLACE) {
+            None if is_file => continue,
             None => entry,
             Some(_) if !is_file => continue,
             Some(_) => match std::fs::read_to_string(&entry) {
@@ -203,6 +211,12 @@ pub fn let_out(name: &str, root: &Path, below: &Path, is_users: bool) -> Vec<Str
         }
     }
     problems
+}
+
+fn names_in(folder: &Path) -> std::io::Result<Vec<String>> {
+    std::fs::read_dir(folder)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// The folder `path` of a drive of this computer's, held with every folder it is in; `None` when it is

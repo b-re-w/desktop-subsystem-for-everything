@@ -260,8 +260,18 @@ fn x_fr11_the_distributions_that_stay_let_the_kernels_container_in_no_more() {
         std::fs::remove_dir(link.join("files")).unwrap();
         assert_eq!(std::fs::read(own.join("file")).unwrap(), b"the user's");
     }
+    // The user may have put the whole folder on another drive.
+    let container = Container::open(&name).unwrap();
+    container.admit_writing(&own).unwrap();
+    let elsewhere = folder("let-out-linked");
+    junction(&elsewhere.join("distros"), &distributions);
+    assert!(!profiles::let_out(&name, &elsewhere, Path::new(""), false).is_empty());
+    assert!(names(&own, &sid));
+    let problems = profiles::let_out(&name, &elsewhere, Path::new(""), true);
+    assert!(problems.is_empty() && !names(&own, &sid), "{problems:?}");
+    std::fs::remove_dir(elsewhere.join("distros")).unwrap();
     Container::remove(&name).unwrap();
-    for folder in [profile, chosen] {
+    for folder in [profile, chosen, elsewhere] {
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
