@@ -194,7 +194,7 @@ impl Platform for Windows {
         let counter = if told.folders.is_empty() {
             None
         } else {
-            store::show_offered(&told)?;
+            told.short_names = store::show_offered(&told)?;
             // SAFETY: the job is dropped after the counter.
             let counter = unsafe {
                 Counter::open(

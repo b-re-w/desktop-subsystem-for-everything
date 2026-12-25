@@ -254,6 +254,8 @@ fn w_fr11_a_host_folder_is_closed_until_the_user_opens_it() {
     };
     open(false);
     assert_eq!(test.ask(&app, &read), "secret");
+    let short = format!("read-short \"{folder}\\note.txt\"");
+    assert_eq!(test.ask(&app, &short), "secret");
     assert_eq!(test.ask(&app, &format!("list \"{folder}\"")), "note.txt");
     assert_eq!(test.ask(&app, &write), "Err(PermissionDenied)");
     assert_eq!(test.ask(&app, &past), "PermissionDenied");

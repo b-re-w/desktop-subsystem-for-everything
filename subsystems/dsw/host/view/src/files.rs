@@ -73,9 +73,33 @@ impl Told {
     }
 
     /// The path a program inside sees the file at `path` under: a file in the app's folder is on
-    /// the app's drive, and the copy of a program is where it was copied from. Any other path stays
-    /// as it is.
+    /// the app's drive, and the copy of a program is where it was copied from. One in an offered
+    /// folder has that folder's own path, however the program spelled it. Any other stays as it is.
     pub fn seen(&self, path: &str) -> String {
+        let path = self.on_its_drive(path);
+        self.in_long(&path).unwrap_or(path)
+    }
+
+    /// `path` with the offered folder it is in as the user named it, when some of the folder's names
+    /// are the short ones.
+    fn in_long(&self, path: &str) -> Option<String> {
+        let rest_in = |(short, folder): &(String, String)| {
+            let mut names = path.split('\\');
+            let is_in = (folder.split('\\').zip(short.split('\\'))).all(|(long, short)| {
+                (names.next()).is_some_and(|name| same(name, long) || same(name, short))
+            });
+            is_in.then(|| names.collect::<Vec<_>>().join(r"\"))
+        };
+        // One offered folder may be in another, with other rights.
+        let (folder, rest) = (self.short_names.iter())
+            .filter_map(|both| Some((&both.1, rest_in(both)?)))
+            .max_by_key(|(folder, _)| folder.len())?;
+        below(path, folder)
+            .is_none()
+            .then(|| join(folder, rest.trim_matches('\\')))
+    }
+
+    fn on_its_drive(&self, path: &str) -> String {
         let of_copy = || {
             let rest = (!self.copies.is_empty()).then(|| below(path, &self.copies))??;
             Some(rest.split_once('\\')?.1)
@@ -165,6 +189,28 @@ mod tests {
         assert!(!told.may_write(r"E:\Photos\a.jpg"));
         assert!(told.may_write(r"E:\Work\a.txt"));
         assert_eq!(told.file(r"E:\Photos\..\Taxes\a.pdf", false), Place::Host);
+    }
+
+    #[test]
+    fn w_fr11_an_open_folder_is_known_by_its_short_names_too() {
+        let mut told = told();
+        let photo = r"E:\My Photos of 2026\a.jpg";
+        assert_eq!(told.seen(r"e:\myphot~1\a.jpg"), photo);
+        assert_eq!(told.seen(r"E:\MYPHOT~1\"), r"E:\My Photos of 2026");
+        assert_eq!(told.seen(&own(r"E\MYPHOT~1\a.jpg")), photo);
+        assert_eq!(told.seen(photo), photo);
+        assert_eq!(told.seen(r"E:\MYPHOT~2\a.jpg"), r"E:\MYPHOT~2\a.jpg");
+        assert_eq!(told.seen(r"E:\"), r"E:\");
+        // Of two that hold a file, the nearer one says who may write to it.
+        let nearer = (
+            r"E:\MYPHOT~1\NEWALB~1".to_owned(),
+            r"E:\My Photos of 2026\New album".to_owned(),
+        );
+        told.short_names.push(nearer);
+        assert_eq!(
+            told.seen(r"E:\My Photos of 2026\NEWALB~1\a.jpg"),
+            r"E:\My Photos of 2026\New album\a.jpg"
+        );
     }
 
     #[test]

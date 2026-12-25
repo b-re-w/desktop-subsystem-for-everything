@@ -25,7 +25,7 @@ mod inside {
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows_sys::core::w;
-    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    use windows_sys::Win32::Storage::FileSystem::{GetShortPathNameW, GetVolumeInformationW};
     use windows_sys::Win32::System::ApplicationInstallationAndServicing::MsiInstallProductW;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
@@ -239,6 +239,11 @@ mod inside {
                 Ok(text) => text,
                 Err(why) => format!("{:?}", why.kind()),
             },
+            // By the path older programs ask for and go on with.
+            ["read-short", path] => match short(path).and_then(fs::read_to_string) {
+                Ok(text) => text,
+                Err(why) => why.to_string(),
+            },
             ["write", path] => {
                 format!("{:?}", fs::write(path, "written").map_err(|why| why.kind()))
             }
@@ -310,6 +315,23 @@ mod inside {
             .map(|(name, _)| *name)
             .collect();
         format!("missing: {missing:?}")
+    }
+
+    /// The path `path` with the short name of each folder that has one.
+    fn short(path: &str) -> std::io::Result<String> {
+        let mut room = [0u16; 1024];
+        // SAFETY: the path ends with a zero, and the room is as long as said.
+        let length = unsafe {
+            GetShortPathNameW(
+                HSTRING::from(path).as_ptr(),
+                room.as_mut_ptr(),
+                room.len() as u32,
+            )
+        };
+        match length as usize {
+            0 => Err(std::io::Error::last_os_error()),
+            length => Ok(String::from_utf16_lossy(&room[..length.min(room.len())])),
+        }
     }
 
     /// What the drive `root` can do: its system of files, and the longest name in it.

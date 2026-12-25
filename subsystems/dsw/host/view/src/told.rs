@@ -32,6 +32,10 @@ pub struct Told {
     pub window_id: String,
     /// The folders the user opened to the app, and whether it may write there.
     pub folders: Vec<(String, bool)>,
+    /// Those of them that have another path inside, of short names (`E:\PHOTOS~1`), before it: the
+    /// host gives each folder on the app's own drives such a name, those above an offered one too,
+    /// and older programs ask for a path of these names and go on with that.
+    pub short_names: Vec<(String, String)>,
     /// Each drive's letter, and the kernel's name for its device.
     pub drives: Vec<(char, String)>,
     /// Whether the app is being installed: its installer is told that it is an administrator,
@@ -64,6 +68,10 @@ impl Told {
         for (folder, writes) in &self.folders {
             line(if *writes { "writes" } else { "reads" }, folder);
         }
+        for (short, folder) in &self.short_names {
+            // No name of a file has this letter.
+            line("short", &format!("{short}|{folder}"));
+        }
         for (drive, device) in &self.drives {
             line("drive", &format!("{drive}{device}"));
         }
@@ -94,6 +102,10 @@ impl Told {
                 "window" => told.window_id = value,
                 "writes" => told.folders.push((value, true)),
                 "reads" => told.folders.push((value, false)),
+                "short" => {
+                    let (short, folder) = value.split_once('|')?;
+                    told.short_names.push((short.to_owned(), folder.to_owned()));
+                }
                 "drive" => {
                     let mut letters = value.chars();
                     told.drives
@@ -137,7 +149,12 @@ pub(crate) mod tests {
             copies: r"C:\Users\me\AppData\Local\Packages\dsw.app\AC\R\1-0".into(),
             app: "DSW.app".into(),
             window_id: "DSW.app.Notepad".into(),
-            folders: vec![(r"E:\Photos".into(), false), (r"E:\Work".into(), true)],
+            folders: vec![
+                (r"E:\Photos".into(), false),
+                (r"E:\Work".into(), true),
+                (r"E:\My Photos of 2026".into(), false),
+            ],
+            short_names: vec![(r"E:\MYPHOT~1".into(), r"E:\My Photos of 2026".into())],
             drives: vec![
                 ('C', r"\Device\HarddiskVolume3".into()),
                 ('E', r"\Device\HarddiskVolume5".into()),

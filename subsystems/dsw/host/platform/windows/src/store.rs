@@ -16,7 +16,9 @@ use dsx_base::com_apartment::ComApartment;
 use dsx_base::user_folders::{own_folder, UserFolder};
 use dsx_window::shell_link;
 use windows_sys::core::GUID;
-use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW, ReplaceFileW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetLogicalDrives, GetShortPathNameW, QueryDosDeviceW, ReplaceFileW,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_PublicDesktop,
@@ -24,7 +26,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 use crate::offered::Folder;
-use crate::wide;
+use crate::{failed, wide};
 
 /// A folder of the host's.
 fn known(folder: &GUID) -> Result<String, String> {
@@ -188,13 +190,14 @@ pub fn container_folder(told: &Told) -> Result<(Folder, &str), String> {
 
 /// Makes the folders above those the user opened, so that the app finds its way to them. The app may
 /// have run before and put a link in the way: this program follows none, since it may write where
-/// the app may not.
-pub fn show_offered(told: &Told) -> Result<(), String> {
+/// the app may not. Gives the paths of short names these folders have ([`Told::short_names`]).
+pub fn show_offered(told: &Told) -> Result<Vec<(String, String)>, String> {
     let hidden = Told {
         folders: Vec::new(),
         ..told.clone()
     };
     let (all, own_folder) = container_folder(told)?;
+    let mut short_names = Vec::new();
     for (folder, _) in &told.folders {
         let Some(own) = own_path(&hidden, folder) else {
             continue;
@@ -204,8 +207,37 @@ pub fn show_offered(told: &Told) -> Result<(), String> {
             continue;
         };
         all.make_all(&join(own_folder, rest))?;
+        // The drive and the names below it are the last ones of the path.
+        let count = folder.trim_end_matches('\\').matches('\\').count();
+        let short = short_path(&own)?;
+        let names: Vec<&str> = short.rsplitn(count + 1, '\\').take(count).collect();
+        let drive = folder.split('\\').take(1);
+        let path: Vec<&str> = drive.chain(names.into_iter().rev()).collect();
+        let path = path.join(r"\");
+        if !same(&path, folder.trim_end_matches('\\')) {
+            short_names.push((path, folder.trim_end_matches('\\').to_owned()));
+        }
     }
-    Ok(())
+    Ok(short_names)
+}
+
+/// The path `path` with the short name of each folder that has one.
+fn short_path(path: &str) -> Result<String, String> {
+    // So that it may be of any length.
+    let letters = wide(&format!(r"\\?\{path}"));
+    let mut room = vec![0u16; 300];
+    loop {
+        // SAFETY: the path ends with a zero, and the room is as long as said.
+        let length =
+            unsafe { GetShortPathNameW(letters.as_ptr(), room.as_mut_ptr(), room.len() as u32) };
+        match length as usize {
+            0 => return Err(failed(&format!("asking for the short names of {path}"))),
+            length if length < room.len() => {
+                return Ok(String::from_utf16_lossy(&room[..length]));
+            }
+            length => room = vec![0; length],
+        }
+    }
 }
 
 /// Copies the installer `file` to where an app finds what the user downloaded.
