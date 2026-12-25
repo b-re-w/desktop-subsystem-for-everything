@@ -38,6 +38,12 @@ pub fn say_to(path: &Path) -> io::Result<UntilWritten> {
     Ok(UntilWritten(Some((thread, end))))
 }
 
+/// Has this process's output and errors go to the end of the log at `path`, which another program
+/// began with [`say_to`]. For one that says little there: nothing keeps the log bounded for it.
+pub fn say_beside(path: &Path) -> io::Result<()> {
+    host::say_to(File::options().append(true).create(true).open(path)?)
+}
+
 /// Has the log hold all that was said, when it is dropped: for the end of the program. What is
 /// said after that goes nowhere. It has the log's thread, and an end of the pipe that one reads.
 #[must_use]

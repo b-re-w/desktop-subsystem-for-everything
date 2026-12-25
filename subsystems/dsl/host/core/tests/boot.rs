@@ -4,7 +4,8 @@
 //!
 //! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsl-kernel`,
 //!   `dsl-process`, `vmlinux` and `dsl-first-files.cpio`, and on Linux
-//!   `dsx-process-guard` with the privileges an installation gives it;
+//!   `dsx-process-guard` with the privileges an installation gives it, on Windows `dsl-open`,
+//!   `dsl-wm` and `dsl-app-window`;
 //! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
 //! - `DSL_TEST_DISTRIBUTION`: its id;
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
@@ -18,10 +19,14 @@ use std::time::{Duration, Instant};
 use dsl_host_core::{layout, starting};
 
 mod docker;
+mod name_times;
 mod tarballs;
 mod terminal;
 mod two;
 mod user_files;
+#[cfg(windows)]
+#[path = "boot/windows.mingw.rs"]
+mod windows;
 #[cfg(windows)]
 mod windows_programs;
 
@@ -431,6 +436,31 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert!(cat.stdout == bytes, "{} bytes came back", cat.stdout.len());
     assert_eq!(cat.status.code(), Some(0));
 
+    // A `dsl shell` that is killed ends its command, also one that reads nothing while more input
+    // waits than anything on the way holds. (`tail` leaves once the process it is told of has.)
+    let mut stuck = program(&shell.programs, "dsl")
+        .arg("--state")
+        .arg(&shell.state)
+        .args(["shell", "--", "sh", "-c", "echo $$; exec sleep 1000"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut number = String::new();
+    let mut output = std::io::BufReader::new(stuck.stdout.take().unwrap());
+    std::io::BufRead::read_line(&mut output, &mut number).unwrap();
+    let mut input = stuck.stdin.take().unwrap();
+    let writing =
+        std::thread::spawn(move || std::io::Write::write_all(&mut input, &vec![b'a'; 4 << 20]));
+    // It waits: what is written has nowhere to go.
+    shell.must(&["sleep", "1"]);
+    assert!(!writing.is_finished());
+    stuck.kill().unwrap();
+    stuck.wait().unwrap();
+    assert!(writing.join().unwrap().is_err());
+    let gone = format!("--pid={}", number.trim());
+    shell.must(&["timeout", "30", "tail", "-f", &gone, "/dev/null"]);
+
     shell.is_roots();
     let soon = Duration::from_secs(60);
     let state = shell.state.to_str().unwrap();
@@ -502,6 +532,7 @@ fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     }
     let names = shell.must(&["getent", "ahosts", "archive.ubuntu.com"]);
     assert!(names.contains("STREAM"), "{names}");
+    name_times::the_guest_waits_no_longer_for_names_than_the_host(&shell);
 
     // A server's certificate holds between two dates, so the distribution's clock is the host's.
     let host = || {

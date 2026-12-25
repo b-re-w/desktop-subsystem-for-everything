@@ -318,6 +318,7 @@ impl Distribution<'_> {
                 _ => {}
             }
         }
+        keep_times(&added, &system)?;
         mount(
             "overlay",
             &root,
@@ -793,6 +794,24 @@ fn place_of(added: &Path, system: &Path, path: &str) -> io::Result<PathBuf> {
     Ok(added.join(&real))
 }
 
+/// Gives the folders of what DSL adds, once all of it is there, the times of the publisher's. A start
+/// changes nothing of the system for the distribution's programs: systemd takes a newer `/usr` for a
+/// system that was updated, and does again what follows an update.
+fn keep_times(added: &Path, system: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(added)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            keep_times(&entry.path(), &system.join(entry.file_name()))?;
+        }
+    }
+    // A folder that the publisher does not have is as old as this start.
+    let Ok(about) = fs::symlink_metadata(system) else {
+        return Ok(());
+    };
+    let times = fs::FileTimes::new().set_modified(about.modified()?);
+    fs::File::open(added)?.set_times(times)
+}
+
 /// Where `path` is in `system` once the links in it are followed, as a program with `system`
 /// as its root finds it, without the first `/`: `/lib/x` is `usr/lib/x` where `/lib` is a link.
 fn follow(system: &Path, path: &Path) -> io::Result<PathBuf> {
@@ -947,6 +966,18 @@ mod tests {
         assert!(!added.join("lib").exists());
         let mode = fs::metadata(added.join("usr/lib")).unwrap().mode();
         assert_eq!(mode & 0o777, 0o711);
+        // As old as the publisher's once everything is there; DSL's own folder is not.
+        let old = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 5);
+        let times = fs::FileTimes::new().set_modified(old);
+        for folder in ["usr/lib", "usr"] {
+            let folder = fs::File::open(system.join(folder)).unwrap();
+            folder.set_times(times).unwrap();
+        }
+        add(&added, &system, "/usr/own/a", b"added", 0o644).unwrap();
+        keep_times(&added, &system).unwrap();
+        let of = |path: &str| fs::metadata(added.join(path)).unwrap().modified().unwrap();
+        assert_eq!((of("usr"), of("usr/lib")), (old, old));
+        assert!(of("usr/own") > old);
         assert!(fs::read_dir(system.join("usr/lib/x"))
             .unwrap()
             .next()
