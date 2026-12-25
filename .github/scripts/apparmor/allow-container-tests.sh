@@ -6,7 +6,8 @@
 #
 #   allow-container-tests.sh <folder>
 #
-# The programs are the kernel's process (dsx-process-kernel) and the tests of the container
+# The programs are the kernel's process (dsl-kernel, and dsx-process-kernel, which the core tests
+# itself with) and the tests of the container
 # (contain_linux and those it begins the name of, crash, and dsx_process, the package's own) in that
 # folder and below it.
 set -euo pipefail
@@ -22,9 +23,9 @@ if [[ ! -d /sys/kernel/security/apparmor ]]; then
 fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 folder="$(mkdir -p "$1" && cd "$1" && pwd)"
-installed='/usr/lib/dsl/bin/dsx-process-kernel'
+installed='/usr/lib/dsl/bin/dsl-kernel'
 name="dsl-container-tests"
-programs="$folder/{,**/}{dsx-process-kernel,contain_linux*-*,crash-*,dsx_process-*}"
+programs="$folder/{,**/}{dsl-kernel,dsx-process-kernel,contain_linux*-*,crash-*,dsx_process-*}"
 profile="$(sed -e "s|^profile dsl-container $installed |profile $name $programs |" \
     -e "s|<local/dsl-container>|<local/$name>|" \
     "$root/subsystems/dsl/host/packaging/apparmor/dsl-container")"

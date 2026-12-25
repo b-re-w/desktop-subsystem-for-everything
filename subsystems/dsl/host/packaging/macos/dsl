@@ -1,0 +1,3 @@
+#!/bin/sh
+# The command. The program looks for its parts beside itself, so it is started where they are.
+exec /usr/local/lib/dsl/bin/dsl "$@"

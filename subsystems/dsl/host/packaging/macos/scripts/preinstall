@@ -1,0 +1,17 @@
+#!/bin/sh
+# Before DSL's files are replaced: the programs of before end every user's DSL.
+before=/usr/local/lib/dsl/packaging/every-user.sh
+if [ -x "$before" ]; then
+    "$before" stop
+    exit 0
+fi
+# The folders for programs of the computer's own that are not there yet, which the package makes
+# and uninstall.sh removes again.
+made=
+for folder in /usr/local/share/doc /usr/local/share /usr/local/lib /usr/local/bin; do
+    [ -d "$folder" ] || made="$made$folder
+"
+done
+mkdir -p /usr/local/lib/dsl/packaging
+printf %s "$made" > /usr/local/lib/dsl/packaging/made-folders
+exit 0

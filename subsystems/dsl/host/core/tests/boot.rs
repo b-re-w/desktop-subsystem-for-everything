@@ -2,8 +2,8 @@
 //!
 //! It needs what a runner builds, so it is ignored unless asked for:
 //!
-//! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsx-process-kernel`,
-//!   `dsx-process-host`, `dsl-kernel` and `dsl-first-files.cpio`, and on Linux
+//! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsl-kernel`,
+//!   `dsl-process`, `vmlinux` and `dsl-first-files.cpio`, and on Linux
 //!   `dsx-process-guard` with the privileges an installation gives it;
 //! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
 //! - `DSL_TEST_DISTRIBUTION`: its id;

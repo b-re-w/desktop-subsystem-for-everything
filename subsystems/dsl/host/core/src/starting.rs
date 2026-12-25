@@ -22,7 +22,7 @@ use crate::channels::Caller;
 use crate::integration::shell_folder::Folder;
 use crate::lock::Lock;
 use crate::session::Status;
-use crate::{channels, layout};
+use crate::{channels, layout, updating};
 
 #[cfg(target_os = "linux")]
 #[path = "launch.linux.rs"]
@@ -232,7 +232,7 @@ pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> 
     let state = std::path::absolute(state).map_err(|why| why.to_string())?;
     let at = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
     channels::make_folders(&state)
-        .and_then(|()| std::fs::create_dir_all(&state))
+        .and_then(|()| layout::make_folder(&state))
         .map_err(|why| at(&state, why))?;
     let one_starts = layout::starting(&state);
     loop {
@@ -267,6 +267,7 @@ pub fn last_end(state: &Path) -> String {
 
 /// Starts the service, and waits until it takes requests or says why not.
 fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
+    updating::check()?;
     let own;
     let programs = match programs {
         Some(programs) => programs,

@@ -1,0 +1,64 @@
+# What the installer test asks of a Linux or macOS computer with DSL, before, with and without it.
+# Source it:
+#
+#   . .github/scripts/installer/installed.sh
+
+if [ "$(uname)" = Darwin ]; then
+    programs=/usr/local/lib/dsl/bin
+    state="Library/Application Support/DSL"
+else
+    programs=/usr/lib/dsl/bin
+    state=.local/share/dsl
+fi
+
+fail() { echo "::error::$*"; exit 1; }
+
+# Every file of the computer where a package may put one, for a comparison.
+files() {
+    local places=(/usr /etc /opt /root)
+    [ "$(uname)" = Linux ] || places=(/usr/local /private/etc /opt /Applications /Library/LaunchAgents /Library/LaunchDaemons)
+    sudo find "${places[@]}" -xdev | LC_ALL=C sort
+}
+
+# The processes that run DSL's programs, as "<process> <program>".
+processes() {
+    if [ "$(uname)" = Darwin ]; then
+        ps -axo pid=,comm= | grep " $programs/" || true
+    else
+        sudo find /proc -maxdepth 2 -name exe -path '/proc/[0-9]*' -printf '%h %l\n' 2>/dev/null \
+            | sed -n "s|^/proc/\([0-9]*\) \($programs/.*\)|\1 \2|p"
+    fi
+}
+
+# as_second <command>...: runs a command as the second user, in a session of that user's.
+as_second() {
+    if [ "$(uname)" = Darwin ]; then
+        sudo -H -u dsl-second "$@"
+    else
+        local id; id="$(id -u dsl-second)"
+        sudo -H -u dsl-second env "XDG_RUNTIME_DIR=/run/user/$id" \
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$id/bus" "$@"
+    fi
+}
+
+# No file of the package can be changed by a user, and only the guard has a privilege.
+check_rights() {
+    local open; open="$(sudo find "$programs" "$(dirname "$programs")/packaging" \( ! -user root -o -perm -0002 -o -perm -4000 -o -perm -2000 \))"
+    [ -z "$open" ] || fail "a user could change $open"
+}
+
+# check_shut_down <home>: its Linux was shut down, and not cut off, when it last ran. The guest's
+# first process says so once the distribution's systemd has powered itself off, and the log is
+# kept until the next start.
+check_shut_down() {
+    sudo grep 'dsl-init: .* powered off' "$1/$state/dsl.log" && return
+    sudo cat "$1/$state/dsl.log" || true
+    fail "Linux of $1 was not shut down"
+}
+
+# What is left of DSL in a home: the distributions, and the list of them.
+check_home() {
+    local left; left="$(sudo ls -A "$1/$state" | grep -vx -e distros -e installed || true)"
+    [ -z "$left" ] || fail "the removal left $left in $1"
+    sudo test -d "$1/$state/distros/$2" || fail "$1 lost $2"
+}

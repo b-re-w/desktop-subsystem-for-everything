@@ -71,7 +71,7 @@ fn change(state: &Path) -> Result<Lock, String> {
     if !wsl::may_write(state) {
         return Err(format!("{} is a place of WSL's", state.display()));
     }
-    std::fs::create_dir_all(state).map_err(|why| format!("{}: {why}", state.display()))?;
+    layout::make_folder(state).map_err(|why| format!("{}: {why}", state.display()))?;
     let path = layout::changing(state);
     Lock::take(&path)
         .map_err(|why| format!("{}: {why}", path.display()))?
@@ -90,7 +90,7 @@ pub fn install(
     installed.add_pinned(pin).map_err(|why| why.to_string())?;
     let work = layout::installing(state, &pin.id);
     let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
-    std::fs::create_dir_all(&work).map_err(|why| at(&work, why))?;
+    layout::make_folder(&work).map_err(|why| at(&work, why))?;
 
     let downloaded = work.join("image");
     let had = match image {
@@ -139,7 +139,7 @@ pub fn install(
     // It is not installed, so what is there was being removed, or was not installed to the end.
     clear(&place)?;
     let parent = place.parent().expect("a distribution is in a folder");
-    std::fs::create_dir_all(parent).map_err(|why| at(parent, why))?;
+    layout::make_folder(parent).map_err(|why| at(parent, why))?;
     std::fs::rename(&new, &place).map_err(|why| at(&place, why))?;
     write_installed(state, &installed)?;
     let _ = std::fs::remove_dir_all(&work);
