@@ -37,7 +37,7 @@ def build(work, into):
     library = into / "crypto.so"
     listed = (XNU / "crypto" / "bearssl.files").read_text().split()
     subprocess.run(
-        ["cc", "-shared", "-fPIC", "-O2", "-std=gnu17", "-fno-strict-aliasing", "-Wall"]
+        ["cc", "-shared", "-fPIC", "-Wl,-z,defs", "-O2", "-std=gnu17", "-fno-strict-aliasing", "-Wall"]
         + ["-DBR_AES_X86NI=0", "-DBR_SSE2=0", "-DBR_RDRAND=0"]
         + ["-DBR_USE_URANDOM=0", "-DBR_USE_GETENTROPY=0", "-DBR_USE_UNIX_TIME=0"]
         + [f"-I{XNU / 'crypto' / name}" for name in ("library", "include")]

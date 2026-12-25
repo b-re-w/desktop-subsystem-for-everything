@@ -1,4 +1,5 @@
 aead/gcm.c
+codec/ccopy.c
 codec/dec32be.c
 codec/dec32le.c
 codec/dec64be.c
@@ -23,6 +24,7 @@ int/i31_muladd.c
 int/i31_ninv31.c
 int/i31_sub.c
 int/i31_tmont.c
+int/i32_div32.c
 int/i62_modpow2.c
 mac/hmac.c
 rand/hmac_drbg.c
