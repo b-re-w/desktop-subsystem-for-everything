@@ -10,7 +10,8 @@
 //! [`OLD_DISK_FILE`] in a folder of its own. A distribution with that file still opens. The guest
 //! copies what is in it to the new places at its next start, changes nothing in it, and says by the
 //! file [`CARRIED_FILE`] once all of it is there and on the disk. Only a start after that deletes
-//! the old one.
+//! the old one. An import leaves what container engines kept in the same place
+//! ([`crate::image::stores`]), and it goes the same way.
 
 use std::io;
 use std::path::{Path, PathBuf};

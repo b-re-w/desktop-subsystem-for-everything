@@ -20,6 +20,7 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings};
 use dsl_integration::shares::Shares;
@@ -266,6 +267,15 @@ impl Distribution<'_> {
         let user = data.join(user_files::FILES);
         let layers = format!("lowerdir={}:{}", user.display(), system.display());
         mount("overlay", &root, "overlay", libc::MS_RDONLY, &layers)?;
+        // The layers of containers in them would be taken for this one's: a file that a container
+        // deleted is a device there.
+        for (store, _) in STORES {
+            let kept = user.join(store);
+            if kept.is_dir() && is_on_disk_alone(&root, &system, store) {
+                let from = kept.to_string_lossy();
+                mount(&from, &root.join(store), "", libc::MS_BIND, "")?;
+            }
+        }
         Ok(Alone { root, user })
     }
 
@@ -312,6 +322,14 @@ impl Distribution<'_> {
                 data.join(WORK).display()
             ),
         )?;
+        for (store, mode) in STORES {
+            if !is_on_disk_alone(&root, &system, store) {
+                continue;
+            }
+            if let Err(error) = show_from_disk(&root, &user, store, mode) {
+                eprintln!("dsl-init: {} keeps /{store} in layers: {error}", self.id);
+            }
+        }
 
         settings::write_files(self.id, &root, &settings);
 
@@ -374,7 +392,16 @@ impl Distribution<'_> {
             unmount_all(other);
         }
         shares.place();
-        sys::enter(root)
+        sys::enter(root)?;
+        // A mount made in the distribution shows in its services and containers that ask for that,
+        // as on a computer. systemd leaves this to whoever starts it in a container.
+        mount(
+            "none",
+            Path::new("/"),
+            "",
+            libc::MS_REC | libc::MS_SHARED,
+            "",
+        )
     }
 
     /// Where its jobs are asked for, and when each last started.
@@ -571,6 +598,31 @@ fn has_ended(status: &str) -> bool {
         line.unwrap_or_default().trim()
     };
     said("State:").starts_with('Z') && matches!(said("Threads:"), "" | "0" | "1")
+}
+
+/// Whether the folder `store` of [`STORES`] is shown as it is on the user's disk, and not through the
+/// layers of `root`. No publisher's image has files there: one that did would keep its folder in layers.
+/// And the user may have put a link to somewhere else there.
+fn is_on_disk_alone(root: &Path, system: &Path, store: &str) -> bool {
+    let place = fs::symlink_metadata(root.join(store));
+    !system.join(store).exists() && place.map_or(true, |it| it.is_dir())
+}
+
+/// Shows the folder `store` of `root` as it is on the user's disk, whose files the layers take from
+/// `user`. It is made through the layers when it is not there, so that the folders it is in look as
+/// the publisher's do.
+fn show_from_disk(root: &Path, user: &Path, store: &str, mode: u32) -> io::Result<()> {
+    let shown = root.join(store);
+    if !shown.exists() {
+        fs::create_dir_all(&shown)?;
+        fs::set_permissions(&shown, fs::Permissions::from_mode(mode))?;
+    }
+    let kept = user.join(store);
+    mount(&kept.to_string_lossy(), &shown, "", libc::MS_BIND, "")?;
+    // A volume may hold a device, as the rest of the distribution's files may. The disk's own mount
+    // lets nobody open one.
+    let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_NOATIME;
+    mount("none", &shown, "", flags, "")
 }
 
 /// The `/dev` of a distribution: the kernel's character devices, and terminals of its own. The

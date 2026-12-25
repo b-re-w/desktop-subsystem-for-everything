@@ -8,11 +8,18 @@
 //! copy or the old disk as it was: the copy counts from when its folder gets its name, and a copy that
 //! did not get so far is thrown away before the old disk is written again. The host deletes the old
 //! disk at a later start, once a file in its folder says that the copy is there.
+//!
+//! What an imported distribution's container engines kept comes in the same way ([`STORES`]), on a disk
+//! that the host's import made, an EROFS. It has nothing else, so there is no going on without the copy.
+//!
+//! [`STORES`]: dsl_base_protocol::files::STORES
 
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+/// The folder of what the distribution's programs wrote. Others beside it are DSL's own.
+pub use dsl_base_protocol::files::USER_FILES as FILES;
 use dsl_base_protocol::files::{LIMIT_IS, LIMIT_LINK, LIMIT_NONE};
 use dsx_transport::host_link;
 
@@ -29,8 +36,6 @@ const CARRIED: &str = "carried";
 /// What an imported distribution's user had turned on, which only the host's import writes there.
 const TURNED_ON: &str = "turned-on";
 
-/// The folder of what the distribution's programs wrote. Others beside it are DSL's own.
-pub const FILES: &str = "files";
 /// When each job last started ([`crate::jobs`]).
 const JOBS: &str = "jobs";
 /// Where the copy is made.
@@ -59,6 +64,7 @@ pub fn mount_at(data: &Path, id: &str, place: &Path, system: &Path) -> io::Resul
     let old = disks::OLD.path(id).to_string_lossy().into_owned();
     match user.mount_carried(&old)? {
         Ok(()) => Ok(()),
+        Err(why) if holds(&old)? == Some(EROFS) => Err(why),
         Err(why) => {
             eprintln!("dsl-init: {id} keeps its files on their old disk: {why}");
             mount(&old, data, "ext4", FLAGS, EXT4)
@@ -128,14 +134,14 @@ impl User<'_> {
     fn carry(&self, old: &str) -> io::Result<()> {
         let carrying = self.data.join(CARRYING);
         fs::create_dir(&carrying)?;
-        if is_blank(old)? {
-            fs::create_dir(carrying.join(FILES))?;
-        } else {
+        if let Some(kind) = holds(old)? {
             let from = self.place.join("old");
-            mount(old, &from, "ext4", FLAGS | libc::MS_RDONLY, "")?;
-            let copied = self.copy(&from, &carrying);
+            mount(old, &from, kind, FLAGS | libc::MS_RDONLY, "")?;
+            let copied = self.copy(&from, &carrying, kind);
             sys::unmount(&from);
             copied?;
+        } else {
+            fs::create_dir(carrying.join(FILES))?;
         }
         // All of it is on the host's disk before it has its name, which is what makes it count.
         sync(self.data)?;
@@ -153,11 +159,11 @@ impl User<'_> {
         Ok(())
     }
 
-    fn copy(&self, from: &Path, carrying: &Path) -> io::Result<()> {
+    fn copy(&self, from: &Path, carrying: &Path, kind: &str) -> io::Result<()> {
         let ((all, left), (_, room)) = (space(from)?, space(self.data)?);
         let needed = all.saturating_sub(left);
-        // The names take room too.
-        if room < needed + needed / 20 {
+        // The names take room too. An EROFS counts the holes of its files, which take none.
+        if kind != EROFS && room < needed + needed / 20 {
             let why = format!(
                 "a copy of its files takes {} MiB, and {} MiB are free",
                 needed >> 20,
@@ -302,19 +308,31 @@ fn sync(at: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether nothing was ever written on the disk. One that holds something else than ext4 is
-/// refused, so nothing of the user's is ever written over.
+/// The file system on a disk that the host's import made.
+const EROFS: &str = "erofs";
+/// How much of a disk says what it holds.
+const START: u64 = 64 << 10;
+
+/// Whether nothing was ever written on the disk.
 fn is_blank(disk: &str) -> io::Result<bool> {
-    let mut start = [0; 64 << 10];
-    fs::File::open(disk)?.read_exact(&mut start)?;
-    if start[1024 + 56..1024 + 58] == [0x53, 0xef] {
-        return Ok(false);
+    Ok(holds(disk)?.is_none())
+}
+
+/// The file system on the disk, or `None` when nothing was ever written on it. One that holds something
+/// else is refused, so nothing of the user's is ever written over.
+fn holds(disk: &str) -> io::Result<Option<&'static str>> {
+    let mut start = Vec::new();
+    // A disk may be shorter than that.
+    fs::File::open(disk)?.take(START).read_to_end(&mut start)?;
+    match start.get(1024..1024 + 58) {
+        Some([0xe2, 0xe1, 0xf5, 0xe0, ..]) => Ok(Some(EROFS)),
+        Some([.., 0x53, 0xef]) => Ok(Some("ext4")),
+        Some(_) if start.iter().all(|byte| *byte == 0) => Ok(None),
+        _ => {
+            let why = format!("{disk} holds something that is not DSL's");
+            Err(io::Error::new(io::ErrorKind::InvalidData, why))
+        }
     }
-    if start.iter().all(|byte| *byte == 0) {
-        return Ok(true);
-    }
-    let why = format!("{disk} holds something that is not DSL's");
-    Err(io::Error::new(io::ErrorKind::InvalidData, why))
 }
 
 /// Makes the ext4 on `disk` with the distribution's own `mke2fs`.
@@ -366,5 +384,29 @@ fn format(disk: &str, system: &Path) -> io::Result<()> {
         status => Err(io::Error::other(format!(
             "mke2fs made no file system on {disk} ({status:#x})"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr15_a_disk_is_known_by_what_it_begins_with() {
+        let name = format!("dsl-init-disk-{}", std::process::id());
+        let disk = std::env::temp_dir().join(name);
+        let held = |magic: &[u8], at: usize, length: usize| {
+            let mut bytes = vec![0; length];
+            bytes[at..at + magic.len()].copy_from_slice(magic);
+            fs::write(&disk, bytes).unwrap();
+            holds(&disk.to_string_lossy()).map_err(|why| why.to_string())
+        };
+        assert_eq!(held(b"", 0, 1 << 20), Ok(None));
+        assert_eq!(held(&[0x53, 0xef], 1080, 1 << 20), Ok(Some("ext4")));
+        // The smallest that an import makes.
+        let magic = 0xE0F5_E1E2_u32.to_le_bytes();
+        assert_eq!(held(&magic, 1024, 3 * 4096), Ok(Some(EROFS)));
+        assert!(held(b"mine", 5000, 1 << 20).unwrap_err().contains("DSL's"));
+        fs::remove_file(&disk).unwrap();
     }
 }

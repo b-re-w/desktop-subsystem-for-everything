@@ -25,8 +25,16 @@ pub struct Found {
     pub turned_on: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
+/// Takes one file of a tarball: its path, and what it is.
+pub type Add<'a> = dyn FnMut(&[u8], About, Kind<'_>) -> io::Result<()> + 'a;
+
 /// Adds every file of the tarball `from` to `image`.
 pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::Result<Found> {
+    read_to(from, &mut |path, about, kind| image.add(path, about, kind))
+}
+
+/// Gives every file of the tarball `from` to `add`, in their order.
+pub fn read_to(from: &mut dyn Read, add: &mut Add<'_>) -> io::Result<Found> {
     let mut found = Found::default();
     let mut everywhere = Extra::new();
     let mut extra = Extra::new();
@@ -111,7 +119,7 @@ pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::
                 parts: &parts,
                 data: &mut data,
             };
-            image.add(&path, about, kind)?;
+            add(&path, about, kind)?;
             io::copy(&mut data, &mut io::sink())?;
             skip(from, size)?;
             continue;
@@ -135,7 +143,7 @@ pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::
                 )))
             }
         };
-        image.add(&path, about, kind)?;
+        add(&path, about, kind)?;
         // What of the data nobody read, and what fills up its last block.
         io::copy(&mut data, &mut io::sink())?;
         skip(from, size)?;
