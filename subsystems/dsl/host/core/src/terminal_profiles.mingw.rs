@@ -77,13 +77,13 @@ mod tests {
         let named = |id| format!("{} (DSL)", display_name(id));
         let (ubuntu, zorin) = (named("ubuntu-24.04"), named("zorin-18-core"));
         assert!(ubuntu.starts_with("Ubuntu"), "{ubuntu}");
-        assert_eq!(names(&["ubuntu-24.04"]), [ubuntu.clone()]);
+        assert_eq!(names(&["ubuntu-24.04"]), [&*ubuntu]);
         assert!(folder.join(ICON).is_file());
         assert_eq!(
             names(&["ubuntu-24.04", "zorin-18-core"]),
-            [ubuntu, zorin.clone()]
+            [&*ubuntu, &*zorin]
         );
-        assert_eq!(names(&["zorin-18-core"]), [zorin]);
+        assert_eq!(names(&["zorin-18-core"]), [&*zorin]);
         assert!(names(&[]).is_empty());
         assert!(!folder.exists());
     }
