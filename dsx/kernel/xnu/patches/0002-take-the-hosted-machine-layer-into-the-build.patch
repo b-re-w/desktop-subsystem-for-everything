@@ -22,10 +22,10 @@ index e27d6d0199bd..26a064ca788e 100644
  options	    CONFIG_MCA			    # Machine Check Architecture	# <config_mca>
  options	    CONFIG_VMX			    # Virtual Machine Extensions	# <config_vmx>
 diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
-index c95fc525711d..dc6bef49eb56 100644
+index c95fc525711d..1ba8add4be0a 100644
 --- a/osfmk/conf/files.x86_64
 +++ b/osfmk/conf/files.x86_64
-@@ -22,7 +22,10 @@ osfmk/i386/machdep_call.c	optional mach_bsd
+@@ -22,7 +22,11 @@ osfmk/i386/machdep_call.c	optional mach_bsd
  osfmk/x86_64/boot_pt.c		standard
  osfmk/i386/mp_desc.c		standard
  osfmk/i386/gdt.c		standard
@@ -34,6 +34,7 @@ index c95fc525711d..dc6bef49eb56 100644
 +osfmk/hosted/hosted_start.c	optional config_hosted
 +osfmk/hosted/hosted_console.c	optional config_hosted
 +osfmk/hosted/hosted_interrupts.c	optional config_hosted
++osfmk/hosted/hosted_trustcache.c	optional config_hosted
  
  osfmk/x86_64/bcopy.s		standard
  osfmk/x86_64/bzero.s		standard
