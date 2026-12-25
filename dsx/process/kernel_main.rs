@@ -63,6 +63,8 @@
 //! those that listen at 127.0.0.1 or ::1 alone (`dsx_kernel::localhost`). Nothing more is open to
 //! the network by it, and the guest's programs reach no server of the host's. Without it such a
 //! server is the guest's alone, and on Windows no server of the guest is reached there.
+//! With `--kernel-memory` the host's service says which servers those are ([`crate::localhost_ports`]):
+//! until it does, all are with `--localhost` and none is without it.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
 //! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
@@ -349,8 +351,8 @@ struct Reaches<'a> {
     system: &'a [(String, PathBuf)],
     /// Nodes of the host's drivers.
     nodes: &'a [PathBuf],
-    /// Where the host's service answers that says which app each output plays, and that is told
-    /// where the guest's programs listen.
+    /// Where the host's service answers that says which app each output plays, that is told where
+    /// the guest's programs listen, and that says which of their ports are at localhost.
     services: [Option<&'a str>; 3],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
@@ -487,7 +489,10 @@ fn inside(
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
-            host::while_inside(&container, localhost, || {
+            // Whether this process is asked for listeners: for every server, or for those that the
+            // service names.
+            let [.., rule] = services;
+            host::while_inside(&container, localhost || rule.is_some(), || {
                 container.start(&own, &arguments)?.wait()
             })
         });
@@ -560,20 +565,29 @@ fn kernel_memory(
 
 /// Answers the service at `place`, each time it asks, with what `memory` says then. The thread
 /// waits in a read until a question comes, and ends with the connection: nothing is counted or
-/// kept between questions.
+/// kept between questions. In between the service says which of the guest's ports are at the
+/// host's localhost, which `localhost` follows. The last word holds when the connection ends.
 fn answer_kernel_memory(
     place: String,
     connect: devices::ConnectService,
     build: String,
     memory: impl Fn() -> dsx_protocol::host_api::types::KernelMemory + Send + 'static,
+    localhost: Option<dsx_kernel::localhost::Rules>,
 ) {
+    let ports = move |said| {
+        if let Some(rules) = &localhost {
+            rules.set(std::sync::Arc::new(crate::localhost_ports::Given::new(
+                said,
+            )));
+        }
+    };
     let log = |line: &str| eprintln!("{line}");
     let spawned = std::thread::Builder::new()
         .name("kernel memory".into())
         .stack_size(256 << 10)
         .spawn(move || match connect(&place) {
             Ok(connection) => {
-                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &|_| {}, &log)
+                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &ports, &log)
             }
             Err(why) => log(&format!(
                 "kernel memory: the service cannot be reached, so it counts none of the memory \
@@ -595,7 +609,6 @@ fn tell_listening_ports(
     connect: devices::ConnectService,
     build: String,
 ) -> Option<dsx_kernel::listens::Told> {
-    use dsx_protocol::host_api::types::ListeningPort;
     use dsx_protocol::listening_ports::{tell, Latest};
     let latest = Latest::default();
     let news = latest.clone();
@@ -617,11 +630,7 @@ fn tell_listening_ports(
     Some(dsx_kernel::listens::Told::new(move |listening| {
         latest.set(
             (listening.into_iter())
-                .map(|one| ListeningPort {
-                    port: one.port.into(),
-                    uid: one.user,
-                    ..ListeningPort::default()
-                })
+                .map(crate::localhost_ports::told)
                 .collect(),
         )
     }))
@@ -798,6 +807,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     let connect = host::service_connector(&names);
     let listening = (names.listening_ports.clone())
         .and_then(|place| tell_listening_ports(place, connect.clone(), build.clone()));
+    let rules = crate::localhost_ports::at_first(localhost, names.kernel_memory.is_some());
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -814,10 +824,8 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         links,
         served: devices.served(),
         listening,
-        localhost: localhost.then(|| {
-            use dsx_kernel::localhost::{Every, Localhost, Rules};
-            Localhost::new(Rules::new(std::sync::Arc::new(Every)), host::opens())
-        }),
+        localhost: (rules.clone())
+            .map(|rules| dsx_kernel::localhost::Localhost::new(rules, host::opens())),
         own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
@@ -863,7 +871,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         })
         .ok();
     if let Some(place) = memory_place {
-        answer_kernel_memory(place, connect, build, move || kernel_memory(guests));
+        answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]
