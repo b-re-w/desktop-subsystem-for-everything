@@ -51,7 +51,7 @@ pub struct Window {
     decoration: Option<ZxdgToplevelDecorationV1>,
     buffers: Vec<ShmBuffer>,
     /// Whether the first configure has been acknowledged; nothing is drawn before.
-    configured: bool,
+    pub(crate) configured: bool,
     /// The frame shown last (without the title bar), drawn again when the title bar changes.
     pub(crate) last: Option<Frame>,
     /// A frame that waits for a free buffer.
@@ -99,6 +99,8 @@ pub struct Window {
     /// For the window of a dialog of the system about one task (an app not responding): that
     /// task, whose toplevel is this one's parent ([`State::own_dialog`]).
     pub(crate) dialog_owner: Option<i32>,
+    /// For an overlay's window: what the window rules last said of it.
+    pub(crate) overlay: Option<super::pip::OverlayAt>,
     /// Whether the app draws its own title bar, and whether the icon's cell shows the back
     /// arrow.
     pub title_bar: TitleBar,
@@ -239,6 +241,7 @@ impl State {
                 armed: None,
                 pip: None,
                 dialog_owner: None,
+                overlay: None,
                 title_bar: TitleBar::default(),
                 key_map_caption: None,
                 icon: look.caption_icon(),
@@ -412,11 +415,9 @@ impl State {
                 let small = window.apply_mode(shown, work);
                 window.limits();
                 self.after_mode(*task_id);
-                if shown == WindowMode::Overlay {
-                    // An app overlay window floats above the others where its app has it; it
-                    // asks its app for no size.
-                    self.enter_overlay(*task_id);
-                } else {
+                // An app overlay window asks its app for no size. What it is shown in depends on
+                // what it is, which the change after this one says (`WindowChange::Overlay`).
+                if shown != WindowMode::Overlay {
                     self.picture_in_picture(*task_id, small);
                 }
             }
@@ -426,16 +427,29 @@ impl State {
                 top,
                 display,
                 owner_task_id,
+                system_dialog,
                 ..
             } => {
-                // A dialog of the system about one of the app's tasks goes over that task's
-                // window; any other overlay where its app has it.
-                if *owner_task_id != 0 && self.windows.contains_key(owner_task_id) {
-                    self.own_dialog(*task_id, *owner_task_id);
-                } else {
-                    self.place_overlay(*task_id, *left, *top, *display);
+                if let Some(window) = self.windows.get_mut(task_id) {
+                    let overlay = super::pip::OverlayAt {
+                        at: (*left, *top),
+                        display: *display,
+                        about: *owner_task_id,
+                        system_dialog: *system_dialog,
+                    };
+                    let first = window.overlay.replace(overlay).is_none();
+                    let names = super::desktop_names();
+                    if first
+                        && *system_dialog
+                        && names
+                            .guest_model
+                            .dialog_shows_product(&window.model.package)
+                    {
+                        // About no app: the desktop lists it under the product's own entry.
+                        window.toplevel.set_app_id(names.dialog_app_id.to_string());
+                    }
                 }
-                self.block_owners();
+                self.follow_overlay(*task_id);
             }
             WindowChange::CaptionMode {
                 task_id,
@@ -476,6 +490,10 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
+            // The guests that say these show their windows by a desktop of their own here.
+            WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
+                "task {task_id}'s window does not carry out {word:?} on this host"
+            )),
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
             WindowChange::Keys {
@@ -543,7 +561,10 @@ impl State {
         self.key_map_closed(task_id);
         // A pointer held for a pointer capture is let go with the window.
         self.lock_closed(task_id);
-        if let Some(window) = self.windows.remove(&task_id) {
+        let closed = self.windows.remove(&task_id);
+        // A dialog of the system about the task stands alone before its parent goes.
+        self.follow_dialogs(task_id);
+        if let Some(window) = closed {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
             }
@@ -1041,6 +1062,10 @@ impl Dispatch<XdgSurface, i32> for State {
             }
         }
         state.redraw(task_id);
+        if first {
+            // The window is on the screen, so it can be the parent of a dialog that was first.
+            state.follow_dialogs(task_id);
+        }
     }
 }
 
