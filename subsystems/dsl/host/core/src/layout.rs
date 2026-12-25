@@ -15,6 +15,8 @@
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/data/data.img         all that the user and the distribution changed
 //! distros/<id>/settings              which folders and drives of the host it sees
+//! distros/<id>/options               its other settings that the user chose
+//! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
 //! distros/<id>/ports                 which of its ports the user changed
 //! ```
 //!
@@ -127,6 +129,16 @@ pub fn log(state: &Path) -> PathBuf {
 /// What the user chose for one distribution: gone with it.
 pub fn settings(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("settings")
+}
+
+/// The other settings that the user chose for that distribution.
+pub fn options(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("options")
+}
+
+/// What the distribution's own `/etc/wsl.conf` said when it last started.
+pub fn first_values(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("first-values")
 }
 
 /// What the user chose for that distribution's ports at the host's localhost.

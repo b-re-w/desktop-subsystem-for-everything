@@ -17,6 +17,7 @@
 //! - [`leaving`]: what DSL takes back from a user when it is removed from the computer.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
+//! - [`own_settings`]: the settings of each distribution, as WSL has them in `/etc/wsl.conf`.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`ports`]: the distributions' ports at the host's `localhost`.
@@ -50,6 +51,7 @@ pub mod layout;
 pub mod leaving;
 pub mod lock;
 pub mod log;
+pub mod own_settings;
 pub mod parts;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]

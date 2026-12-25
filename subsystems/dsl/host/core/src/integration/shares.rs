@@ -20,7 +20,7 @@ use dsx_files::file_share::{ShareHost, FOLDERS};
 use dsx_files::folder::{Offered, EVERY_DRIVE};
 
 use super::{lock, say};
-use crate::layout;
+use crate::{layout, own_settings};
 
 /// The word the drives are chosen by.
 pub const ALL_DRIVES: &str = "drives";
@@ -35,6 +35,8 @@ pub struct Chosen {
     pub known: BTreeMap<String, bool>,
     /// The user's own folders of the host.
     pub folders: Vec<PathBuf>,
+    /// Whether the distribution's own file turns the drives off, which counts until they are chosen.
+    drives_first_off: bool,
 }
 
 impl Chosen {
@@ -68,7 +70,9 @@ impl Chosen {
     /// What the user chose for the distribution `id`.
     pub fn read(state: &Path, id: &str) -> Chosen {
         let text = std::fs::read_to_string(layout::settings(state, id)).unwrap_or_default();
-        Chosen::parse(&text)
+        let mut chosen = Chosen::parse(&text);
+        chosen.drives_first_off = own_settings::first(state, id).drives == Some(false);
+        chosen
     }
 
     pub fn write(&self, state: &Path, id: &str) -> io::Result<()> {
@@ -108,7 +112,8 @@ impl Chosen {
 
     /// Whether `name` (the drives or a standard folder) is seen.
     pub fn is_on(&self, name: &str, sandbox: bool) -> bool {
-        self.known.get(name).copied().unwrap_or(!sandbox)
+        let first = !sandbox && !(self.drives_first_off && name == ALL_DRIVES);
+        self.known.get(name).copied().unwrap_or(first)
     }
 }
 
