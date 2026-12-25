@@ -219,11 +219,7 @@ impl LinkListener {
 
 impl Listener for LinkListener {
     fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
-        let stream = ServicePipe::served(self.pipe(timeout)?)?;
-        Ok(match self.carries {
-            Carries::Frames => Box::new(FramedConnection::new(stream)),
-            Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
-        })
+        Ok(handed(self.pipe(timeout)?, self.carries)?)
     }
 
     fn closer(&self) -> Closer {
@@ -233,6 +229,16 @@ impl Listener for LinkListener {
             unsafe { SetEvent(stop.as_raw_handle()) };
         })
     }
+}
+
+/// The connection over `pipe`, which a listener connected ([`LinkListener::accept_pipe`]) in this
+/// process or in the one that handed it over.
+pub fn handed(pipe: OwnedHandle, carries: Carries) -> io::Result<Box<dyn Connection>> {
+    let stream = ServicePipe::served(pipe)?;
+    Ok(match carries {
+        Carries::Frames => Box::new(FramedConnection::new(stream)),
+        Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
+    })
 }
 
 /// Connects a program of the user to the place, which must be one of the user's own.
@@ -282,7 +288,7 @@ mod tests {
         let (pipe, client) = listener.accept_pipe().unwrap();
         assert_eq!(client, std::process::id());
         ours.send(b"window").unwrap();
-        let mut theirs = FramedConnection::new(ServicePipe::served(pipe).unwrap());
+        let mut theirs = handed(pipe, Carries::Frames).unwrap();
         assert_eq!(theirs.recv(None).unwrap(), b"window");
     }
 
