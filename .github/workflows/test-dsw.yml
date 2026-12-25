@@ -73,7 +73,7 @@ jobs:
         run: |
           ./subsystems/dsw/host/packaging/windows/build.ps1 -Out .scratch/dsw *>&1 |
             Tee-Object .scratch/logs/build.txt
-          foreach ($file in 'dsw.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
             if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
           }
 

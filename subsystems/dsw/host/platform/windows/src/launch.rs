@@ -32,7 +32,7 @@ use windows_sys::Win32::System::Threading::{
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    WT_EXECUTEINWAITTHREAD,
+    WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
@@ -47,9 +47,13 @@ use crate::{failed, wide};
 const JOB_TERMINATE_AND_QUERY: u32 = 0x8 | 0x4;
 /// The message of a job whose last process is gone (`JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO`).
 const NONE_LEFT: u32 = 4;
+/// Those of one whose process ended, by itself or broken (`JOB_OBJECT_MSG_EXIT_PROCESS`,
+/// `JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS`).
+const ONE_LESS: [u32; 2] = [7, 8];
 /// Who a message at the port is from.
 const OF_JOB: usize = 1;
 const OF_NOTES: usize = 2;
+const OF_FIRST: usize = 3;
 
 /// The processes of an app, or of one run of it. They end with the last handle, so with this program.
 pub struct Job(OwnedHandle);
@@ -305,35 +309,31 @@ fn stream(which: u32) -> Option<OwnedHandle> {
     }
 }
 
-/// Has a note of a program wake whoever waits at `port`.
-struct Waking(HANDLE);
+/// Has an event, or the end of a process, wake whoever waits at a port, as one `FROM` it.
+struct Waking<const FROM: usize>(HANDLE);
 
-impl Waking {
-    fn new(notes: &Notes, port: &OwnedHandle) -> Result<Waking, String> {
-        unsafe extern "system" fn wake(port: *mut c_void, _: bool) {
+impl<const FROM: usize> Waking<FROM> {
+    /// # Safety
+    ///
+    /// `event` and `port` stay open for as long as this.
+    unsafe fn new(event: HANDLE, port: &OwnedHandle, how: u32) -> Result<Self, String> {
+        unsafe extern "system" fn wake<const FROM: usize>(port: *mut c_void, _: bool) {
             // SAFETY: the port outlives the wait.
-            unsafe { PostQueuedCompletionStatus(port, 0, OF_NOTES, null()) };
+            unsafe { PostQueuedCompletionStatus(port, 0, FROM, null()) };
         }
         let mut wait = null_mut();
-        // SAFETY: the event and the port outlive the wait, which ends when this is dropped.
+        // SAFETY: the caller's promise; the wait ends when this is dropped.
         let waits = unsafe {
-            RegisterWaitForSingleObject(
-                &mut wait,
-                notes.event(),
-                Some(wake),
-                port.0,
-                INFINITE,
-                WT_EXECUTEINWAITTHREAD,
-            )
+            RegisterWaitForSingleObject(&mut wait, event, Some(wake::<FROM>), port.0, INFINITE, how)
         };
         if waits == 0 {
-            return Err(failed("listening to what the app is refused"));
+            return Err(failed("listening to the app"));
         }
         Ok(Waking(wait))
     }
 }
 
-impl Drop for Waking {
+impl<const FROM: usize> Drop for Waking<FROM> {
     fn drop(&mut self) {
         // SAFETY: the wait is this value's own. The call returns once nothing of it runs.
         unsafe { UnregisterWaitEx(self.0, INVALID_HANDLE_VALUE) };
@@ -342,8 +342,8 @@ impl Drop for Waking {
 
 impl Launch<'_> {
     /// Runs the program until it and all it started are gone. One that tries to install a driver is
-    /// ended at once.
-    pub fn run(&self) -> Result<Ended, String> {
+    /// ended at once. `goes_on` is asked as the sandbox's platform is to ask it.
+    pub fn run(&self, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String> {
         let job = Job::new(None)?;
         // SAFETY: a port of this process alone.
         let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) };
@@ -358,9 +358,33 @@ impl Launch<'_> {
                 CompletionPort: port.0,
             },
         )?;
-        let _waking = Waking::new(self.notes, &port)?;
+        // SAFETY: the notes and the port outlive the wait.
+        let _notes =
+            unsafe { Waking::<OF_NOTES>::new(self.notes.event(), &port, WT_EXECUTEINWAITTHREAD) }?;
         self.notes.listen()?;
         let process = self.start(&job)?;
+        // SAFETY: the process and the port outlive the wait.
+        let _first = unsafe {
+            Waking::<OF_FIRST>::new(
+                process.0,
+                &port,
+                WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE,
+            )
+        }?;
+        let ended = || {
+            let mut code = 0;
+            // SAFETY: the process's handle is open.
+            if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+                return Err(failed("reading what the app ended with"));
+            }
+            Ok(Ended {
+                code,
+                driver: self.notes.has("driver"),
+                service: self.notes.has("service"),
+            })
+        };
+        // Whether the first program ended, and whether anybody still wants to know of the others.
+        let (mut has_ended, mut asks) = (false, true);
         loop {
             let (mut message, mut from, mut about) = (0, 0, null_mut());
             // SAFETY: out pointers that outlive the call.
@@ -380,17 +404,13 @@ impl Launch<'_> {
                     unsafe { TerminateJobObject(job.handle(), 1) };
                 }
             }
+            has_ended |= from == OF_FIRST;
+            let is_news = from == OF_FIRST || from == OF_JOB && ONE_LESS.contains(&message);
+            if has_ended && asks && is_news {
+                asks = !goes_on(&ended()?);
+            }
         }
-        let mut code = 0;
-        // SAFETY: the process's handle is open, and the process is gone.
-        if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
-            return Err(failed("reading what the app ended with"));
-        }
-        Ok(Ended {
-            code,
-            driver: self.notes.has("driver"),
-            service: self.notes.has("service"),
-        })
+        ended()
     }
 
     fn start(&self, job: &Job) -> Result<OwnedHandle, String> {

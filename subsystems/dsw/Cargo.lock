@@ -322,6 +322,7 @@ dependencies = [
  "dsw-view",
  "dsx-base",
  "dsx-window",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

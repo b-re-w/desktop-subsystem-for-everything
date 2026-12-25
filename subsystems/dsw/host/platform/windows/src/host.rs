@@ -126,7 +126,7 @@ impl Platform for Windows {
         store::programs(&told, &folders)
     }
 
-    fn run(&self, run: Run) -> Result<Ended, String> {
+    fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String> {
         static RUNS: AtomicU32 = AtomicU32::new(0);
         let Run {
             id,
@@ -180,7 +180,7 @@ impl Platform for Windows {
             notes: &notes,
             copies: copies.as_ref(),
         }
-        .run();
+        .run(goes_on);
         drop(counter);
         ended
     }

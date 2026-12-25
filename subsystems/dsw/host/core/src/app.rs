@@ -142,6 +142,14 @@ pub struct App {
 }
 
 impl App {
+    /// Takes `programs` for those the user starts. An app with one of them is called as it is.
+    pub fn take(&mut self, programs: Vec<Program>) {
+        if let [only] = programs.as_slice() {
+            self.name = only.name.clone();
+        }
+        self.programs = programs;
+    }
+
     pub fn json(&self) -> Value {
         let programs: Vec<Value> = self
             .programs

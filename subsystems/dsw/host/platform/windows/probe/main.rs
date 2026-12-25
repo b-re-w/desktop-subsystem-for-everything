@@ -2,7 +2,8 @@
 //! one that tries things and writes down how they went.
 //!
 //! Its name says what it installs: `Probe Setup.exe` a program, `Disk Setup.exe` one that is in a
-//! file beside it, `Driver Setup.exe` a driver. With arguments it does what they say, and writes the answer to [`ANSWER`].
+//! file beside it, `Lasting Setup.exe` one that
+//! goes on, `Driver Setup.exe` a driver. With arguments it does what they say, and writes the answer to [`ANSWER`].
 
 #[cfg(not(windows))]
 fn main() {}
@@ -51,6 +52,14 @@ mod inside {
         let done = match (name.as_str(), words.as_slice()) {
             ("Probe Setup", []) => install(&own),
             ("Driver Setup", []) => driver(),
+            // One that starts what it installed, and ends.
+            ("Lasting Setup", []) => install(&own).and_then(|()| {
+                let mut app = std::process::Command::new(Path::new(FOLDER).join("probe.exe"));
+                let started = app.arg("wait").spawn();
+                started
+                    .map(drop)
+                    .map_err(|why| format!("starting the app: {why}"))
+            }),
             // One of several files: the program is beside it.
             ("Disk Setup", []) => match own.with_file_name("probe.bin") {
                 program if program.is_file() => install(&program),
@@ -208,6 +217,11 @@ mod inside {
                 }
                 Err(why) => format!("{:?}", why.kind()),
             },
+            ["wait"] => {
+                // SAFETY: the call takes a number. The test ends this.
+                unsafe { Sleep(INFINITE) };
+                String::new()
+            }
             ["programs"] => subkeys(w!("SOFTWARE")),
             ["window"] => window(),
             words => format!("nothing the probe does: {words:?}"),

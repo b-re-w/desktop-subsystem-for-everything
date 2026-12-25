@@ -11,6 +11,11 @@ publish.workspace = true
 name = "dsw"
 path = "src/bin/dsw.rs"
 
+# Without a console: what goes on after `dsw` ended.
+[[bin]]
+name = "dsw-open"
+path = "src/bin/dsw-open.rs"
+
 # What the tests run inside a container. No part of what is shipped.
 [[bin]]
 name = "dsw-probe"
@@ -21,6 +26,7 @@ test = false
 dsw-host-core = { path = "../../core" }
 dsw-view = { path = "../../view" }
 dsx-base = { path = "../../../../../dsx/base" }
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 dsw-detours = { path = "detours" }

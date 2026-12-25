@@ -6,7 +6,8 @@
 //!                          runs an installer, or a program that needs no installation, in a
 //!                          sandbox of its own, and says what the app is called from then on;
 //!                          with-folder lets it read the folder it is in, for one that needs
-//!                          the files beside it
+//!                          the files beside it; it ends when the app is installed, and the
+//!                          app may go on
 //! dsw run <id> [<program>] runs a program of an app, and ends with what it ended with; without
 //!                          a name the only one the app has
 //! dsw permit <id> network|camera|microphone|usb on|off
@@ -19,8 +20,6 @@
 //! An app that cannot run in the sandbox, since it installs a driver or cannot do without a
 //! service, ends the command with [`CANNOT_RUN`] after its notice.
 
-#[cfg(windows)]
-use std::path::Path;
 use std::process::ExitCode;
 
 /// What the command ends with for an app that cannot run in the sandbox.
@@ -49,8 +48,8 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn command(words: &[&str]) -> Result<ExitCode, String> {
     use dsw_host::host::Windows;
-    use dsw_host_core::app::Permissions;
-    use dsw_host_core::sandbox::{Outcome, Sandbox, With};
+    use dsw_host::installing::{self, Answer};
+    use dsw_host_core::sandbox::{Outcome, Sandbox};
 
     let sandbox = Sandbox(Windows::of_this_user()?);
     match words {
@@ -75,18 +74,10 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
             }
         }
         ["install", file, allowed @ ..] => {
-            let mut permissions = Permissions::default();
-            let mut with = With::Nothing;
-            for name in allowed {
-                if *name == "with-folder" {
-                    with = With::ItsFolder;
-                } else if !permissions.set(name, true) {
-                    return Err(format!("{name} is nothing an app can be allowed; {USAGE}"));
-                }
-            }
-            match sandbox.install(Path::new(file), with, permissions)? {
-                Outcome::Done(app) => println!("installed {}", app.id),
-                Outcome::CannotRun { open_in_dsw, .. } => return cannot_run(open_in_dsw),
+            match installing::ask(&sandbox.0.programs, file, allowed)? {
+                Answer::Installed(id) => println!("installed {id}"),
+                Answer::CannotRun { open_in_dsw } => return cannot_run(open_in_dsw),
+                Answer::Failed(why) => return Err(why),
             }
         }
         ["run", id, rest @ ..] if rest.len() < 2 => {

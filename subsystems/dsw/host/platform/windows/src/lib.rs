@@ -12,13 +12,15 @@
 //! - [`copies`]: starting a program of a folder the user opened to the app.
 //! - [`launch`]: running a program inside, and hearing when it and all it started are gone.
 //! - [`offered`]: opening files of the folders the user opened to the app.
-//! - [`notice`]: the dialog for an app that cannot run here.
+//! - [`notice`]: the dialogs for an app that cannot run here, and for what failed.
+//! - [`installing`]: installing in a program of its own, which stays while the app goes on.
 //! - [`host`]: all of it for `dsw-host-core`.
 #![cfg(windows)]
 
 pub mod container;
 pub mod copies;
 pub mod host;
+pub mod installing;
 pub mod keys;
 pub mod launch;
 pub mod notice;

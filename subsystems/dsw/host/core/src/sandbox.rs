@@ -71,8 +71,10 @@ pub trait Platform {
     fn bring(&self, id: &Id, file: &Path) -> Result<Program, String>;
     /// The programs the app put into the start menu and on the desktop of its own.
     fn programs(&self, id: &Id) -> Result<Vec<Program>, String>;
-    /// Runs a program, until it and all it started are gone.
-    fn run(&self, run: Run) -> Result<Ended, String>;
+    /// Runs a program, until it and all it started are gone. When it ended and programs it started
+    /// go on, `goes_on` is asked with how it ended, and again each time one more of them is gone,
+    /// until it says that nothing more is waited for.
+    fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String>;
     /// Ends the app's programs, and removes its files, its keys, its container, and last what was
     /// written down of it.
     fn remove(&self, id: &Id) -> Result<(), String>;
@@ -123,11 +125,15 @@ impl<P: Platform> Sandbox<P> {
 
     /// Runs the installer `file` with files and settings of its own. When the app cannot be
     /// installed, nothing of it stays.
+    ///
+    /// Installers like to start what they installed. `installed` is told of the app as soon as it is
+    /// there, and this returns when the last program is gone.
     pub fn install(
         &self,
         file: &Path,
         with: With,
         permissions: Permissions,
+        mut installed: impl FnMut(&App),
     ) -> Result<Outcome<App>, String> {
         let name = file
             .file_stem()
@@ -143,7 +149,7 @@ impl<P: Platform> Sandbox<P> {
         if !self.0.claim(&app.id, &app.json().to_string())? {
             return Err(format!("{} is being installed already", app.id));
         }
-        match self.fill(&mut app, file, with) {
+        match self.fill(&mut app, file, with, &mut installed) {
             Ok(Outcome::Done(())) => Ok(Outcome::Done(app)),
             Ok(Outcome::CannotRun { need, open_in_dsw }) => {
                 self.0.remove(&app.id)?;
@@ -156,7 +162,13 @@ impl<P: Platform> Sandbox<P> {
         }
     }
 
-    fn fill(&self, app: &mut App, file: &Path, with: With) -> Result<Outcome<()>, String> {
+    fn fill(
+        &self,
+        app: &mut App,
+        file: &Path,
+        with: With,
+        installed: &mut dyn FnMut(&App),
+    ) -> Result<Outcome<()>, String> {
         self.0.make(&app.id)?;
         let mut permissions = app.permissions.clone();
         let installer = match with {
@@ -167,16 +179,34 @@ impl<P: Platform> Sandbox<P> {
                 installer
             }
         };
-        let ended = self.0.run(Run {
-            id: &app.id,
+        let id = app.id.clone();
+        let mut is_there = false;
+        let run = Run {
+            id: &id,
             program: &installer,
             permissions: &permissions,
             installs: true,
+        };
+        // One that only starts the real installer has put nothing into the start menu yet.
+        let ended = self.0.run(run, &mut |ended| {
+            let programs = match self.0.programs(&id) {
+                Ok(programs) if ended.code == 0 && !programs.is_empty() => programs,
+                _ => return false,
+            };
+            app.take(programs);
+            is_there = self.0.keep(&id, &app.json().to_string()).is_ok();
+            if is_there {
+                installed(app);
+            }
+            is_there
         })?;
+        if is_there {
+            return self.after_install(app, &ended);
+        }
         if let Some(need) = ended.need() {
             return self.refuse(&app.name, need);
         }
-        app.programs = self.0.programs(&app.id)?;
+        app.take(self.0.programs(&app.id)?);
         if app.programs.is_empty() {
             if ended.code != 0 {
                 return Err(format!(
@@ -186,14 +216,30 @@ impl<P: Platform> Sandbox<P> {
                 ));
             }
             // A program that needs no installation.
-            app.programs = vec![installer];
+            app.take(vec![installer]);
             // It goes on needing what is beside it.
             app.permissions = permissions;
         }
-        if let [only] = app.programs.as_slice() {
-            app.name = only.name.clone();
-        }
         self.0.keep(&app.id, &app.json().to_string())?;
+        Ok(Outcome::Done(()))
+    }
+
+    /// What is left to do for an app that was installed while programs of it went on.
+    fn after_install(&self, app: &mut App, ended: &Ended) -> Result<Outcome<()>, String> {
+        if ended.driver {
+            // The app itself tried, on its first run.
+            self.refuse::<()>(&app.name, Need::Driver)?;
+        }
+        // It may have been removed since, or allowed more.
+        let Ok(mut now) = self.find(app.id.as_str()) else {
+            return Ok(Outcome::Done(()));
+        };
+        let programs = self.0.programs(&app.id)?;
+        if !programs.is_empty() && programs != now.programs {
+            now.take(programs);
+            self.0.keep(&now.id, &now.json().to_string())?;
+        }
+        *app = now;
         Ok(Outcome::Done(()))
     }
 
@@ -224,12 +270,13 @@ impl<P: Platform> Sandbox<P> {
                 }
             }
         };
-        let ended = self.0.run(Run {
+        let run = Run {
             id: &app.id,
             program,
             permissions: &app.permissions,
             installs: false,
-        })?;
+        };
+        let ended = self.0.run(run, &mut |_| true)?;
         match ended.need() {
             Some(need) => self.refuse(&program.name, need),
             None => Ok(Outcome::Done(ended.code)),
@@ -303,6 +350,9 @@ mod tests {
         /// How each run ends, and what the installer leaves in the start menu.
         ends: Ended,
         installs: Vec<Program>,
+        /// The start menu each time a program of the run is gone while others go on.
+        goes_on: Vec<Vec<Program>>,
+        now: RefCell<Option<Vec<Program>>>,
         ran: RefCell<Vec<(String, bool, Permissions)>>,
         shown: RefCell<Vec<Notice>>,
         opens_in_dsw: Cell<bool>,
@@ -338,15 +388,23 @@ mod tests {
             Ok(program(&file.file_stem().unwrap().to_string_lossy()))
         }
         fn programs(&self, _: &Id) -> Result<Vec<Program>, String> {
-            Ok(self.installs.clone())
+            let now = self.now.borrow().clone();
+            Ok(now.unwrap_or(self.installs.clone()))
         }
-        fn run(&self, run: Run) -> Result<Ended, String> {
+        fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String> {
             assert!(self.made.borrow().contains(run.id));
             self.ran.borrow_mut().push((
                 run.program.path.clone(),
                 run.installs,
                 run.permissions.clone(),
             ));
+            for menu in &self.goes_on {
+                self.now.replace(Some(menu.clone()));
+                if goes_on(&self.ends) {
+                    break;
+                }
+            }
+            self.now.replace(None);
             Ok(self.ends.clone())
         }
         fn remove(&self, id: &Id) -> Result<(), String> {
@@ -377,6 +435,7 @@ mod tests {
             Path::new("App Setup.exe"),
             With::Nothing,
             Permissions::default(),
+            |_| {},
         );
         (sandbox, installed)
     }
@@ -414,6 +473,44 @@ mod tests {
     }
 
     #[test]
+    fn w_fr11_an_app_is_installed_when_its_installer_ended_though_it_goes_on() {
+        // A program that starts the real installer and ends, the installer, and then the app.
+        let sandbox = Sandbox(Host {
+            goes_on: vec![vec![], vec![program("App")]],
+            installs: vec![program("App"), program("Tool")],
+            ..Host::default()
+        });
+        let mut told = Vec::new();
+        let file = Path::new("App Setup.exe");
+        let installed = sandbox.install(file, With::Nothing, Permissions::default(), |app| {
+            assert_eq!(sandbox.list().unwrap(), std::slice::from_ref(app));
+            told.push(app.programs.len());
+        });
+        assert_eq!(told, [1]);
+        // What came later is there as well.
+        let Ok(Outcome::Done(app)) = installed else {
+            panic!("{installed:?}");
+        };
+        assert_eq!(app.programs.len(), 2);
+        assert_eq!(sandbox.list().unwrap(), [app]);
+    }
+
+    #[test]
+    fn w_fr11_an_app_removed_while_it_goes_on_stays_removed() {
+        let sandbox = Sandbox(Host {
+            goes_on: vec![vec![program("App")]],
+            ..Host::default()
+        });
+        let file = Path::new("App Setup.exe");
+        sandbox
+            .install(file, With::Nothing, Permissions::default(), |app| {
+                sandbox.remove(app.id.as_str()).unwrap()
+            })
+            .unwrap();
+        assert!(is_empty(&sandbox));
+    }
+
+    #[test]
     fn w_fr11_an_installer_that_fails_leaves_nothing() {
         let (sandbox, installed) = install(Host {
             ends: Ended {
@@ -448,7 +545,7 @@ mod tests {
                 installs,
                 ..Host::default()
             });
-            let installed = sandbox.install(&file, With::ItsFolder, Permissions::default());
+            let installed = sandbox.install(&file, With::ItsFolder, Permissions::default(), |_| {});
             if !cfg!(windows) {
                 // The folder has no drive there.
                 assert!(installed.is_err());

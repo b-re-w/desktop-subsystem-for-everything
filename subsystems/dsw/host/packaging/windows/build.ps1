@@ -39,7 +39,9 @@ try {
         $built = Join-Path $dsw "target/$target/release"
         Copy-Item (Join-Path $built 'dsw_inside.dll') (Join-Path $Out "dsw-inside$($build.Bits).dll")
     }
-    Copy-Item (Join-Path $dsw "target/$wide/release/dsw.exe") $Out
+    foreach ($program in 'dsw.exe', 'dsw-open.exe') {
+        Copy-Item (Join-Path $dsw "target/$wide/release/$program") $Out
+    }
 } finally {
     $env:RUSTFLAGS = $before
 }

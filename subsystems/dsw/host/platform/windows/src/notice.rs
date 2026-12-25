@@ -1,4 +1,5 @@
-//! The dialog for an app that cannot run in the sandbox.
+//! The dialog for an app that cannot run in the sandbox, and the one for what failed where no
+//! terminal shows it.
 
 use std::ptr::null_mut;
 
@@ -8,12 +9,20 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TD_WARNING_ICON,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 use crate::wide;
 
 /// What the dialog answers for the button that opens the app in DSW, and for the other.
 const OPEN: i32 = 100;
 const CLOSE: i32 = 101;
+
+/// Says `why` something failed.
+pub fn tell(why: &str) {
+    let why = wide(why);
+    // SAFETY: both texts end with a zero.
+    unsafe { MessageBoxW(null_mut(), why.as_ptr(), w!("DSW"), MB_OK | MB_ICONERROR) };
+}
 
 /// Shows `notice` and waits for the user. `true` when they chose to open the app in DSW.
 pub fn show(notice: &Notice) -> Result<bool, String> {

@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 use dsw_host_core::app::{Id, Program};
 use dsw_view::files::Place;
@@ -16,7 +16,7 @@ use dsx_base::com_apartment::ComApartment;
 use dsx_base::user_folders::{own_folder, UserFolder};
 use dsx_window::shell_link;
 use windows_sys::core::GUID;
-use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW};
+use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW, ReplaceFileW};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_PublicDesktop,
@@ -359,13 +359,27 @@ impl Records {
         Ok(true)
     }
 
-    /// Written beside it first, so that no half of it is ever read.
+    /// Written beside it first, so that no half of it is ever read. An app that was removed in the
+    /// meantime stays so.
     pub fn keep(&self, id: &Id, text: &str) -> Result<(), String> {
         let path = self.path(id);
         let fresh = path.with_extension("new");
         fs::write(&fresh, text)
-            .and_then(|()| fs::rename(&fresh, &path))
-            .map_err(|why| format!("writing {}: {why}", path.display()))
+            .and_then(|()| {
+                let [path, fresh] = [&path, &fresh].map(|path| wide(&path.to_string_lossy()));
+                // SAFETY: both paths end with a zero.
+                let done = unsafe {
+                    ReplaceFileW(path.as_ptr(), fresh.as_ptr(), null(), 0, null(), null())
+                };
+                if done == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })
+            .map_err(|why| {
+                let _ = fs::remove_file(&fresh);
+                format!("writing {}: {why}", path.display())
+            })
     }
 
     /// Forgets the app, and removes the folder when it was the last.

@@ -83,7 +83,10 @@ impl Test {
     }
 
     fn install_with(&self, file: &Path, with: With) -> App {
-        match self.sandbox.install(file, with, Permissions::default()) {
+        match self
+            .sandbox
+            .install(file, with, Permissions::default(), |_| {})
+        {
             Ok(Outcome::Done(app)) => app,
             other => panic!("{other:?}"),
         }
@@ -109,15 +112,18 @@ impl Test {
         let ended = self
             .sandbox
             .0
-            .run(Run {
-                id: &app.id,
-                program: &Program {
-                    arguments: arguments.into(),
-                    ..program.clone()
+            .run(
+                Run {
+                    id: &app.id,
+                    program: &Program {
+                        arguments: arguments.into(),
+                        ..program.clone()
+                    },
+                    permissions: &app.permissions,
+                    installs: false,
                 },
-                permissions: &app.permissions,
-                installs: false,
-            })
+                &mut |_| true,
+            )
             .unwrap();
         let answer = fs::read_to_string(&file);
         assert_eq!(ended.code, 0, "{answer:?}");
@@ -275,13 +281,33 @@ fn w_fr11_an_installer_of_several_files_installs_from_its_folder() {
     fs::copy(&file, disk.join("probe.bin")).unwrap();
     let alone = test
         .sandbox
-        .install(&file, With::Nothing, Permissions::default());
+        .install(&file, With::Nothing, Permissions::default(), |_| {});
     assert!(alone.is_err(), "{alone:?}");
     let app = test.install_with(&file, With::ItsFolder);
     assert!(app.permissions.folders.is_empty());
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     let read = format!("read \"{}\"", disk.join("probe.bin").display());
     assert_eq!(test.ask(&app, &read), "NotFound");
+}
+
+#[test]
+fn w_fr11_an_app_its_installer_started_is_installed_while_it_goes_on() {
+    let test = Test::new();
+    let file = test.installer("Lasting Setup.exe");
+    let mut told = false;
+    let installed = test
+        .sandbox
+        .install(&file, With::Nothing, Permissions::default(), |app| {
+            told = true;
+            assert_eq!(app.programs.len(), 1);
+            // The app waits for ever: removing it ends it, and so the installation.
+            test.sandbox.remove(app.id.as_str()).unwrap();
+        });
+    assert!(
+        told && matches!(installed, Ok(Outcome::Done(_))),
+        "{installed:?}"
+    );
+    assert!(test.sandbox.list().unwrap().is_empty());
 }
 
 #[test]
@@ -362,7 +388,7 @@ fn w_fr12_an_app_that_installs_a_driver_cannot_run_and_leaves_nothing() {
     };
     let installed = test
         .sandbox
-        .install(&file, With::Nothing, Permissions::default());
+        .install(&file, With::Nothing, Permissions::default(), |_| {});
     assert_eq!(installed, Ok(expected));
     assert!(test.sandbox.list().unwrap().is_empty());
     let id = Id::new("driver-setup").unwrap();
