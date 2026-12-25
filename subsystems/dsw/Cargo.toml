@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
     "host/core",
+    "host/platform/windows",
     "host/platform/windows/detours",
     "host/platform/windows/inside",
     "host/view",

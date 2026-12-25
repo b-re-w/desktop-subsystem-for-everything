@@ -1,0 +1,277 @@
+//! The sandbox on this computer, with programs of our own and folders that go with the test.
+//!
+//! The library the programs are given is built with the workspace: `cargo build --workspace` comes
+//! before these tests. They need no administrator, show no window, and leave no container, key or
+//! file behind.
+#![cfg(windows)]
+
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use dsw_host::container::Container;
+use dsw_host::host::{Windows, LIBRARY};
+use dsw_host::keys::Rules;
+use dsw_host::store::{drives, Records};
+use dsw_host_core::app::{App, Id, Permissions, Program};
+use dsw_host_core::notice::{Need, Notice};
+use dsw_host_core::sandbox::{Outcome, Platform, Run, Sandbox};
+use dsx_base::user::current_user_sid;
+use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+};
+
+/// A sandbox of its own for one test.
+struct Test {
+    folder: PathBuf,
+    sandbox: Sandbox<Windows>,
+}
+
+impl Test {
+    fn new() -> Test {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("DSW-Test-{}-{count}", std::process::id());
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
+        fs::create_dir_all(&folder).unwrap();
+        // Installed programs are where the host lets every container read.
+        let programs = folder.join("programs");
+        let user = current_user_sid().unwrap();
+        let rules = Rules::new(&format!("D:P(A;OICI;FA;;;{user})(A;OICI;GRGX;;;AC)")).unwrap();
+        let letters: Vec<u16> = programs.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the path ends with a zero, and the rules outlive the call.
+        let made = unsafe { CreateDirectoryW(letters.as_ptr(), &rules.attributes()) };
+        assert_ne!(made, 0, "{}", std::io::Error::last_os_error());
+        let built = Path::new(env!("CARGO_BIN_EXE_dsw")).with_file_name("dsw_inside.dll");
+        fs::copy(&built, programs.join(LIBRARY))
+            .unwrap_or_else(|why| panic!("{}: {why}; build the workspace", built.display()));
+        Test {
+            sandbox: Sandbox(Windows {
+                records: Records(folder.join("DSW").join("apps")),
+                name,
+                programs,
+                show,
+            }),
+            folder,
+        }
+    }
+
+    /// The probe under a name that says what it installs.
+    fn installer(&self, name: &str) -> PathBuf {
+        let path = self.folder.join(name);
+        fs::copy(env!("CARGO_BIN_EXE_dsw-probe"), &path).unwrap();
+        path
+    }
+
+    fn install(&self) -> App {
+        let file = self.installer("Probe Setup.exe");
+        match self.sandbox.install(&file, Permissions::default()) {
+            Ok(Outcome::Done(app)) => app,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn container(&self, id: &Id) -> Container {
+        Container::of(&format!("{}.{id}", self.sandbox.0.name.to_lowercase())).unwrap()
+    }
+
+    /// Has the installed probe do `arguments`, and gives its answer.
+    fn ask(&self, app: &App, arguments: &str) -> String {
+        let file = self
+            .container(&app.id)
+            .folder()
+            .unwrap()
+            .join(r"S\C\answer.txt");
+        let _ = fs::remove_file(&file);
+        let app = self.sandbox.find(app.id.as_str()).unwrap();
+        let ended = self
+            .sandbox
+            .0
+            .run(Run {
+                id: &app.id,
+                program: &Program {
+                    arguments: arguments.into(),
+                    ..app.programs[0].clone()
+                },
+                permissions: &app.permissions,
+                installs: false,
+            })
+            .unwrap();
+        let answer = fs::read_to_string(&file);
+        assert_eq!(ended.code, 0, "{answer:?}");
+        answer.unwrap()
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        for app in self.sandbox.list().unwrap_or_default() {
+            let _ = self.sandbox.remove(app.id.as_str());
+        }
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// In place of the dialog: the user closes it.
+fn show(notice: &Notice) -> Result<bool, String> {
+    assert!(notice.open_in_dsw.contains("DSW"));
+    Ok(false)
+}
+
+fn has_key(root: HKEY, path: &str) -> bool {
+    let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut key = std::ptr::null_mut();
+    // SAFETY: the path ends with a zero.
+    unsafe {
+        let is_there = RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ, &mut key) == 0;
+        if is_there {
+            RegCloseKey(key);
+        }
+        is_there
+    }
+}
+
+#[test]
+fn w_fr11_an_installed_app_runs_and_removing_it_leaves_no_trace() {
+    let test = Test::new();
+    let app = test.install();
+    assert_eq!(app.name, "DSW Probe");
+    assert_eq!(
+        app.programs[0].path,
+        r"C:\Program Files\DSW Probe\probe.exe"
+    );
+    // Nothing of it is on the host, where the installer named its places.
+    let on_host = || {
+        Path::new(r"C:\Program Files\DSW Probe").exists()
+            || Path::new(r"C:\Windows\dsw-probe.ini").exists()
+            || has_key(HKEY_LOCAL_MACHINE, r"SOFTWARE\DSW Probe")
+            || has_key(HKEY_CURRENT_USER, r"SOFTWARE\DSW Probe")
+    };
+    assert!(!on_host());
+    assert_eq!(test.ask(&app, "installed"), "missing: []");
+    assert_eq!(test.ask(&app, "child"), "missing: []");
+
+    let folder = test.container(&app.id).folder().unwrap();
+    let profile = folder.parent().unwrap().to_owned();
+    let key = format!(r"Software\{}", test.sandbox.0.name);
+    assert!(profile.exists() && has_key(HKEY_CURRENT_USER, &key));
+    test.sandbox.remove(app.id.as_str()).unwrap();
+    assert!(!profile.exists() && !has_key(HKEY_CURRENT_USER, &key));
+    assert!(!test.folder.join("DSW").exists());
+    assert!(!on_host());
+}
+
+#[test]
+fn w_fr11_a_host_folder_is_closed_until_the_user_opens_it() {
+    let test = Test::new();
+    let app = test.install();
+    let id = app.id.as_str();
+    let folder = test.folder.join("mine");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("note.txt"), "secret").unwrap();
+    let folder = folder.to_string_lossy().into_owned();
+    let read = format!("read \"{folder}\\note.txt\"");
+    let write = format!("write \"{folder}\\new.txt\"");
+    assert_eq!(test.ask(&app, &read), "NotFound");
+    // By the kernel's own name for the file the library lets the program through, and the
+    // container does not.
+    let (drive, device) = drives()
+        .into_iter()
+        .find(|(drive, _)| folder.starts_with(*drive))
+        .unwrap();
+    let rest = folder.strip_prefix(&format!("{drive}:")).unwrap();
+    let past = format!(r#"read "\\?\GLOBALROOT{device}{rest}\note.txt""#);
+    assert_eq!(test.ask(&app, &past), "PermissionDenied");
+
+    let open = |writes| {
+        test.sandbox
+            .permit(id, |may, kept| may.open(&folder, writes, kept))
+            .unwrap()
+    };
+    open(false);
+    assert_eq!(test.ask(&app, &read), "secret");
+    assert_eq!(test.ask(&app, &format!("list \"{folder}\"")), "note.txt");
+    assert_eq!(test.ask(&app, &write), "Err(PermissionDenied)");
+    assert_eq!(test.ask(&app, &past), "PermissionDenied");
+
+    open(true);
+    assert_eq!(test.ask(&app, &write), "Ok(())");
+    let rename = format!("rename \"{folder}\\new.txt\" \"{folder}\\newer.txt\"");
+    assert_eq!(test.ask(&app, &rename), "Ok(())");
+    let newer = Path::new(&folder).join("newer.txt");
+    assert_eq!(fs::read_to_string(newer).unwrap(), "written");
+
+    test.sandbox
+        .permit(id, |may, _| {
+            assert!(may.close(&folder));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(test.ask(&app, &read), "NotFound");
+}
+
+#[test]
+fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
+    let test = Test::new();
+    let app = test.install();
+    let system = test.ask(&app, r"list C:\Windows");
+    let names: Vec<String> = system.lines().map(str::to_lowercase).collect();
+    for name in ["dsw-probe.ini", "system32", "fonts"] {
+        let count = names.iter().filter(|found| *found == name).count();
+        assert_eq!(count, 1, "{name}");
+    }
+    let programs = test.ask(&app, r#"list "C:\Program Files""#);
+    assert_eq!(programs, "Common Files\nDSW Probe");
+    let keys = test.ask(&app, "programs");
+    let keys: Vec<&str> = keys.lines().collect();
+    assert!(
+        keys.contains(&"DSW Probe") && keys.contains(&"Microsoft"),
+        "{keys:?}"
+    );
+    let system = [
+        "classes",
+        "microsoft",
+        "policies",
+        "odbc",
+        "khronos",
+        "wow6432node",
+        "dsw probe",
+        "nvidia corporation",
+        "amd",
+        "ati technologies",
+        "intel",
+    ];
+    for key in keys {
+        assert!(system.contains(&&*key.to_lowercase()), "{key}");
+    }
+}
+
+#[test]
+fn x_fr12_a_window_of_the_sandbox_says_so_in_its_title() {
+    let test = Test::new();
+    let app = test.install();
+    assert_eq!(
+        test.ask(&app, "window"),
+        "Notepad (Sandbox)\nnotes.txt - Notepad (Sandbox)"
+    );
+}
+
+#[test]
+fn w_fr12_an_app_that_installs_a_driver_cannot_run_and_leaves_nothing() {
+    let test = Test::new();
+    let file = test.installer("Driver Setup.exe");
+    let expected = Outcome::CannotRun {
+        need: Need::Driver,
+        open_in_dsw: false,
+    };
+    let installed = test.sandbox.install(&file, Permissions::default());
+    assert_eq!(installed, Ok(expected));
+    assert!(test.sandbox.list().unwrap().is_empty());
+    let id = Id::new("driver-setup").unwrap();
+    assert!(!test
+        .container(&id)
+        .folder()
+        .is_ok_and(|folder| folder.exists()));
+}
