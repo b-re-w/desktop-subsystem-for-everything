@@ -15,6 +15,7 @@ members = [
     "guest/integration",
     "host/core",
     "host/cuda",
+    "host/packaging/windows/actions",
     "protocol/base",
     "protocol/integration",
     "protocol/windows",

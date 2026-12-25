@@ -596,6 +596,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-setup-actions"
+version = "0.1.0"
+dependencies = [
+ "dsl-host-core",
+ "dsl-integration-protocol",
+ "dsx-base",
+ "dsx-process",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dsl-windows-protocol"
 version = "0.1.0"
 dependencies = [
