@@ -19,6 +19,15 @@ pub struct Run<'a> {
     pub installs: bool,
 }
 
+/// What an installer reads beside itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum With {
+    /// Nothing: it is one file, and the app gets a copy of it.
+    Nothing,
+    /// Files of the folder it is in, which is open to it while it installs, to read.
+    ItsFolder,
+}
+
 /// How a run ended: with the last program of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ended {
@@ -114,7 +123,12 @@ impl<P: Platform> Sandbox<P> {
 
     /// Runs the installer `file` with files and settings of its own. When the app cannot be
     /// installed, nothing of it stays.
-    pub fn install(&self, file: &Path, permissions: Permissions) -> Result<Outcome<App>, String> {
+    pub fn install(
+        &self,
+        file: &Path,
+        with: With,
+        permissions: Permissions,
+    ) -> Result<Outcome<App>, String> {
         let name = file
             .file_stem()
             .map(|name| name.to_string_lossy().into_owned())
@@ -129,7 +143,7 @@ impl<P: Platform> Sandbox<P> {
         if !self.0.claim(&app.id, &app.json().to_string())? {
             return Err(format!("{} is being installed already", app.id));
         }
-        match self.fill(&mut app, file) {
+        match self.fill(&mut app, file, with) {
             Ok(Outcome::Done(())) => Ok(Outcome::Done(app)),
             Ok(Outcome::CannotRun { need, open_in_dsw }) => {
                 self.0.remove(&app.id)?;
@@ -142,13 +156,21 @@ impl<P: Platform> Sandbox<P> {
         }
     }
 
-    fn fill(&self, app: &mut App, file: &Path) -> Result<Outcome<()>, String> {
+    fn fill(&self, app: &mut App, file: &Path, with: With) -> Result<Outcome<()>, String> {
         self.0.make(&app.id)?;
-        let installer = self.0.bring(&app.id, file)?;
+        let mut permissions = app.permissions.clone();
+        let installer = match with {
+            With::Nothing => self.0.bring(&app.id, file)?,
+            With::ItsFolder => {
+                let (folder, installer) = in_its_folder(file)?;
+                permissions.open(&folder, false, &self.0.system_folders()?)?;
+                installer
+            }
+        };
         let ended = self.0.run(Run {
             id: &app.id,
             program: &installer,
-            permissions: &app.permissions,
+            permissions: &permissions,
             installs: true,
         })?;
         if let Some(need) = ended.need() {
@@ -165,6 +187,8 @@ impl<P: Platform> Sandbox<P> {
             }
             // A program that needs no installation.
             app.programs = vec![installer];
+            // It goes on needing what is beside it.
+            app.permissions = permissions;
         }
         if let [only] = app.programs.as_slice() {
             app.name = only.name.clone();
@@ -235,6 +259,24 @@ impl<P: Platform> Sandbox<P> {
         change(&mut app.permissions, &self.0.system_folders()?)?;
         self.0.keep(&app.id, &app.json().to_string())
     }
+}
+
+/// The folder of the installer `file`, and the installer where it is.
+fn in_its_folder(file: &Path) -> Result<(String, Program), String> {
+    let file = std::path::absolute(file)
+        .map_err(|why| format!("finding the folder of {}: {why}", file.display()))?;
+    let text = |part: Option<&std::ffi::OsStr>| {
+        let part = part.and_then(|part| part.to_str());
+        part.map(str::to_owned)
+            .ok_or_else(|| format!("{} has a name that is no text", file.display()))
+    };
+    let folder = text(file.parent().map(Path::as_os_str))?;
+    let installer = Program {
+        name: text(file.file_stem())?,
+        path: text(Some(file.as_os_str()))?,
+        ..Program::default()
+    };
+    Ok((folder, installer))
 }
 
 fn several(id: &str, programs: &[Program]) -> String {
@@ -331,7 +373,11 @@ mod tests {
 
     fn install(host: Host) -> (Sandbox<Host>, Result<Outcome<App>, String>) {
         let sandbox = Sandbox(host);
-        let installed = sandbox.install(Path::new("App Setup.exe"), Permissions::default());
+        let installed = sandbox.install(
+            Path::new("App Setup.exe"),
+            With::Nothing,
+            Permissions::default(),
+        );
         (sandbox, installed)
     }
 
@@ -389,6 +435,35 @@ mod tests {
         };
         assert_eq!(app.programs, [program("App Setup")]);
         assert_eq!(sandbox.run("app-setup", None), Ok(Outcome::Done(0)));
+    }
+
+    #[test]
+    fn w_fr11_an_installer_of_several_files_reads_its_folder_while_it_installs() {
+        let folder = std::path::absolute("disk").unwrap();
+        let file = folder.join("App Setup.exe");
+        let folder = folder.to_string_lossy().into_owned();
+        // What installs nothing is a program that needs the files beside it from then on.
+        for (installs, stays_open) in [(vec![program("App")], false), (vec![], true)] {
+            let sandbox = Sandbox(Host {
+                installs,
+                ..Host::default()
+            });
+            let installed = sandbox.install(&file, With::ItsFolder, Permissions::default());
+            if !cfg!(windows) {
+                // The folder has no drive there.
+                assert!(installed.is_err());
+                continue;
+            }
+            let Ok(Outcome::Done(app)) = installed else {
+                panic!("{installed:?}");
+            };
+            let open = [(folder.clone(), false)];
+            let ran = sandbox.0.ran.take();
+            assert_eq!(ran[0].0, file.to_string_lossy());
+            assert_eq!(ran[0].2.folders, open);
+            assert_eq!(app.permissions.folders == open, stays_open);
+            assert_eq!(app.permissions.folders.is_empty(), !stays_open);
+        }
     }
 
     #[test]

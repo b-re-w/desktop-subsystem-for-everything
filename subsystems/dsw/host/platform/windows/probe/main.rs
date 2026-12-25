@@ -1,8 +1,8 @@
 //! What the tests run inside a container: a program that installs itself as an installer does, and
 //! one that tries things and writes down how they went.
 //!
-//! Its name says what it installs: `Probe Setup.exe` a program, `Driver Setup.exe` a driver. With
-//! arguments it does what they say, and writes the answer to [`ANSWER`].
+//! Its name says what it installs: `Probe Setup.exe` a program, `Disk Setup.exe` one that is in a
+//! file beside it, `Driver Setup.exe` a driver. With arguments it does what they say, and writes the answer to [`ANSWER`].
 
 #[cfg(not(windows))]
 fn main() {}
@@ -51,6 +51,11 @@ mod inside {
         let done = match (name.as_str(), words.as_slice()) {
             ("Probe Setup", []) => install(&own),
             ("Driver Setup", []) => driver(),
+            // One of several files: the program is beside it.
+            ("Disk Setup", []) => match own.with_file_name("probe.bin") {
+                program if program.is_file() => install(&program),
+                program => Err(format!("{} is missing", program.display())),
+            },
             (_, words) => return answer(words),
         };
         match done {

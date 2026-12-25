@@ -2,9 +2,11 @@
 //!
 //! ```text
 //! dsw list [--json]        the installed apps, their programs and what they may use
-//! dsw install <installer> [network] [camera] [microphone] [usb]
+//! dsw install <installer> [with-folder] [network] [camera] [microphone] [usb]
 //!                          runs an installer, or a program that needs no installation, in a
-//!                          sandbox of its own, and says what the app is called from then on
+//!                          sandbox of its own, and says what the app is called from then on;
+//!                          with-folder lets it read the folder it is in, for one that needs
+//!                          the files beside it
 //! dsw run <id> [<program>] runs a program of an app, and ends with what it ended with; without
 //!                          a name the only one the app has
 //! dsw permit <id> network|camera|microphone|usb on|off
@@ -48,7 +50,7 @@ fn main() -> ExitCode {
 fn command(words: &[&str]) -> Result<ExitCode, String> {
     use dsw_host::host::Windows;
     use dsw_host_core::app::Permissions;
-    use dsw_host_core::sandbox::{Outcome, Sandbox};
+    use dsw_host_core::sandbox::{Outcome, Sandbox, With};
 
     let sandbox = Sandbox(Windows::of_this_user()?);
     match words {
@@ -74,12 +76,15 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
         }
         ["install", file, allowed @ ..] => {
             let mut permissions = Permissions::default();
+            let mut with = With::Nothing;
             for name in allowed {
-                if !permissions.set(name, true) {
+                if *name == "with-folder" {
+                    with = With::ItsFolder;
+                } else if !permissions.set(name, true) {
                     return Err(format!("{name} is nothing an app can be allowed; {USAGE}"));
                 }
             }
-            match sandbox.install(Path::new(file), permissions)? {
+            match sandbox.install(Path::new(file), with, permissions)? {
                 Outcome::Done(app) => println!("installed {}", app.id),
                 Outcome::CannotRun { open_in_dsw, .. } => return cannot_run(open_in_dsw),
             }
@@ -116,7 +121,7 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
 
 #[cfg(windows)]
 const USAGE: &str = "usage: dsw list [--json] | \
-    dsw install <installer> [network] [camera] [microphone] [usb] | dsw run <id> [<program>] | \
+    dsw install <installer> [with-folder] [network] [camera] [microphone] [usb] | dsw run <id> [<program>] | \
     dsw permit <id> network|camera|microphone|usb on|off | \
     dsw permit <id> <folder> read|write|off | dsw remove <id>";
 

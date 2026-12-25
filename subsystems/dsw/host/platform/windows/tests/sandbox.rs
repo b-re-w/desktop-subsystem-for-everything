@@ -16,7 +16,7 @@ use dsw_host::keys::Rules;
 use dsw_host::store::{drives, Records};
 use dsw_host_core::app::{App, Id, Permissions, Program};
 use dsw_host_core::notice::{Need, Notice};
-use dsw_host_core::sandbox::{Outcome, Platform, Run, Sandbox};
+use dsw_host_core::sandbox::{Outcome, Platform, Run, Sandbox, With};
 use dsx_base::user::current_user_sid;
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Registry::{
@@ -79,7 +79,11 @@ impl Test {
     }
 
     fn install_from(&self, file: &Path) -> App {
-        match self.sandbox.install(file, Permissions::default()) {
+        self.install_with(file, With::Nothing)
+    }
+
+    fn install_with(&self, file: &Path, with: With) -> App {
+        match self.sandbox.install(file, with, Permissions::default()) {
             Ok(Outcome::Done(app)) => app,
             other => panic!("{other:?}"),
         }
@@ -262,6 +266,25 @@ fn w_fr11_a_program_of_an_opened_folder_runs_in_the_sandbox() {
 }
 
 #[test]
+fn w_fr11_an_installer_of_several_files_installs_from_its_folder() {
+    let test = Test::new();
+    let disk = test.folder.join("disk");
+    fs::create_dir(&disk).unwrap();
+    let file = disk.join("Disk Setup.exe");
+    fs::copy(env!("CARGO_BIN_EXE_dsw-probe"), &file).unwrap();
+    fs::copy(&file, disk.join("probe.bin")).unwrap();
+    let alone = test
+        .sandbox
+        .install(&file, With::Nothing, Permissions::default());
+    assert!(alone.is_err(), "{alone:?}");
+    let app = test.install_with(&file, With::ItsFolder);
+    assert!(app.permissions.folders.is_empty());
+    assert_eq!(test.ask(&app, "installed"), "missing: []");
+    let read = format!("read \"{}\"", disk.join("probe.bin").display());
+    assert_eq!(test.ask(&app, &read), "NotFound");
+}
+
+#[test]
 fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
     let test = Test::new();
     let app = test.install();
@@ -337,7 +360,9 @@ fn w_fr12_an_app_that_installs_a_driver_cannot_run_and_leaves_nothing() {
         need: Need::Driver,
         open_in_dsw: false,
     };
-    let installed = test.sandbox.install(&file, Permissions::default());
+    let installed = test
+        .sandbox
+        .install(&file, With::Nothing, Permissions::default());
     assert_eq!(installed, Ok(expected));
     assert!(test.sandbox.list().unwrap().is_empty());
     let id = Id::new("driver-setup").unwrap();
