@@ -58,6 +58,8 @@ EfiMemoryRange hosted_memory_map;
 /* The physical address of the first byte of the memory, which is at memory_base, and its size. */
 static pmap_paddr_t memory_first;
 static vm_size_t memory_size;
+/* The part from its beginning on that the kernel may use. Behind that are the guest's first files. */
+static vm_size_t memory_own;
 /* How much of it the image has, in whole pieces. */
 static vm_size_t image_size;
 
@@ -89,6 +91,15 @@ hosted_vm_init(boot_args *args)
 		    &_mh_execute_header, image, base);
 	}
 	memory_size = host->memory_size;
+	memory_own = memory_size;
+	if (host->first_files_size != 0) {
+		if (host->first_files >= memory_size || host->first_files % PAGE_SIZE != 0 ||
+		    memory_size - host->first_files < round_page(host->first_files_size)) {
+			panic("the first files are at %#lx, %#lx bytes, of %#lx", host->first_files,
+			    host->first_files_size, memory_size);
+		}
+		memory_own = host->first_files & ~(PIECE - 1);
+	}
 	image = (image + PIECE - 1) & ~(PIECE - 1);
 	image_size = image;
 	/*
@@ -103,8 +114,8 @@ hosted_vm_init(boot_args *args)
 		image = MAX(image, pending - base + host->processors * sizeof(host->pending[0]));
 		image = (image + PIECE - 1) & ~(PIECE - 1);
 	}
-	if (image >= memory_size) {
-		panic("the image takes %#lx bytes of %#lx", image, memory_size);
+	if (image >= memory_own) {
+		panic("the image takes %#lx bytes of %#lx", image, memory_own);
 	}
 
 	low = MIN(base, host->vmalloc_start);
@@ -132,13 +143,13 @@ hosted_vm_init(boot_args *args)
 
 	hosted_memory_map.Type = kEfiConventionalMemory;
 	hosted_memory_map.PhysicalStart = memory_first;
-	hosted_memory_map.NumberOfPages = atop(memory_size);
+	hosted_memory_map.NumberOfPages = atop(memory_own);
 	args->MemoryMapSize = sizeof(hosted_memory_map);
 	args->MemoryMapDescriptorSize = sizeof(hosted_memory_map);
 	args->MemoryMapDescriptorVersion = 1;
 	args->kaddr = (uint32_t)memory_first;
 	args->ksize = (uint32_t)image;
-	args->PhysicalMemorySize = memory_size;
+	args->PhysicalMemorySize = memory_own;
 	first_avail = memory_first + image;
 
 	i386_vm_init(0, TRUE, args);
@@ -177,6 +188,13 @@ hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
 	if (!hosted_memory_take(from, length)) {
 		panic("the host has no memory for the kernel's");
 	}
+}
+
+pmap_paddr_t
+hosted_first_files(vm_size_t *size)
+{
+	*size = round_page(hosted_table->first_files_size);
+	return *size == 0 ? 0 : memory_first + hosted_table->first_files;
 }
 
 unsigned long

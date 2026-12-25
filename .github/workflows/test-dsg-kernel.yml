@@ -81,6 +81,11 @@ jobs:
       - name: Compile and link the kernel
         run: bash dsx/kernel/xnu/build.sh kernel
 
+      - name: Make a first program for the kernel
+        run: |
+          uv run --no-project python dsx/kernel/xnu/tests/first_program.py \
+            .scratch/xnu/work/out/first-program
+
       # Most files are found in the cache when little changed: a count near zero says that ccache
       # keeps nothing of the kernel's again.
       - name: Say what the compiler's cache did
@@ -113,6 +118,7 @@ jobs:
           name: dsg-kernel-x86_64
           path: |
             .scratch/xnu/work/out/kernel
+            .scratch/xnu/work/out/first-program
             .scratch/xnu/work/out/licences
           include-hidden-files: true
           if-no-files-found: error
@@ -167,7 +173,7 @@ jobs:
         run: |
           code=0
           ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" \
-            --memory 1024 --map-range 524288 kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
           cat output.txt errors.txt
           echo "it ended with $code"
           version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
@@ -178,7 +184,12 @@ jobs:
           says "dsx: views now" output.txt
           says "dsx: physical memory" output.txt
           says "dsx: pieces of 64 KiB" output.txt
-          says "dsx: not written yet: the BSD side of the kernel" output.txt
+          # The kernel writes to a program's memory and reads it through the program's page tables.
+          says "dsx: a program's memory was written and read, 8 of 8 steps right" output.txt
+          # The BSD side starts, the first program's file is the root, and the kernel goes to load it.
+          says "BSD root: md0" output.txt
+          says "load_init_program: attempting to load" output.txt
+          says "dsx: not written yet: a fault of the kernel's own code" output.txt
           says "dsx: a wait of 10 ms took" output.txt
           # Every processor the kernel has ran its first thread and answered a call, and there are two.
           processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"

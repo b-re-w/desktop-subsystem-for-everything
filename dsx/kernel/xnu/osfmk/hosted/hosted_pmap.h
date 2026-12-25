@@ -30,6 +30,12 @@ extern bool hosted_memory_take(pmap_paddr_t from, vm_size_t length);
 /* Where a byte of physical memory is from the beginning of it, as the host counts. */
 extern unsigned long hosted_memory_at(pmap_paddr_t pa);
 
+/*
+ * The physical address of the guest's first files, and how large they are in whole pages. They are
+ * at the end of the memory, and no memory of the kernel's to give out. 0 when there are none.
+ */
+extern pmap_paddr_t hosted_first_files(vm_size_t *size);
+
 /* Has the host show from `start` to `end` what the kernel's page tables say. */
 extern void hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end);
 

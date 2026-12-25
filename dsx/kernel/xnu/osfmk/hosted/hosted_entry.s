@@ -8,6 +8,7 @@
 #include <i386/proc_reg.h>
 #include <hosted/hosted_asm.h>
 #include <assym.s>
+#include <config_dtrace.h>
 
 /*
  * The stack the kernel starts on, which is processor 0's interrupt stack until
@@ -185,6 +186,26 @@ EXT(hosted_try_copy_from):
 EXT(hosted_try_copy_to):
 	movq	%rcx, %rax
 	ret
+
+/*
+ * A thread goes to its program, for the first time and after a call or a fault. What the kernel did
+ * for it is over, so its stack begins again.
+ */
+	.globl	EXT(thread_bootstrap_return)
+	.globl	EXT(thread_exception_return)
+	.align	4, 0x90
+EXT(thread_bootstrap_return):
+#if CONFIG_DTRACE
+	andq	$-16, %rsp
+	call	EXT(dtrace_thread_bootstrap)
+#endif
+EXT(thread_exception_return):
+	LOAD_STACK(%rax)
+	movq	$0, STACK_FIELD(KSS_INTERRUPTS_ON, %rax)
+	leaq	STACK_FIELD(0, %rax), %rsp
+	xorl	%ebp, %ebp
+	call	EXT(hosted_to_program)
+	ud2
 
 /*
  * Entries from a mode of the processor, or from a sleep of the machine, that a host program

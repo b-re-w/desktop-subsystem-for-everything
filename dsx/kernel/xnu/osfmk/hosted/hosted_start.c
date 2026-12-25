@@ -60,7 +60,9 @@ static SECURITY_READ_ONLY_LATE(const volatile unsigned long *) outside;
  * The device tree a boot loader hands over, with nothing in it but what is no device: a hosted
  * kernel has none of a machine. An entry is how many properties and children it has, and then
  * they are; a property is a name of 32 bytes, its length and its value. The kernel takes its first
- * random numbers from `random-seed`, and leaves zeros there.
+ * random numbers from `random-seed`, and leaves zeros there. `RAMDisk` is the physical address and
+ * the size of the guest's first files, of which the kernel makes the memory device md0. Without any
+ * nothing asks for it.
  */
 extern uint32_t hosted_device_tree[];
 extern const uint32_t hosted_device_tree_size;
@@ -69,20 +71,32 @@ extern const uint32_t hosted_device_tree_size;
 	((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 #define SEED_WORDS      16      /* 64 bytes, what the kernel asks for */
+/* Where in the tree the values are that are filled in at the start. */
+#define SEED_AT         36
+#define RAM_DISK_AT     75
 
 uint32_t hosted_device_tree[] __attribute__((aligned(8))) = {
 	1, 1,
 	FOUR('n', 'a', 'm', 'e'), 0, 0, 0, 0, 0, 0, 0,
 	12,
 	FOUR('d', 'e', 'v', 'i'), FOUR('c', 'e', '-', 't'), FOUR('r', 'e', 'e', 0),
-	2, 0,
+	2, 1,
 	FOUR('n', 'a', 'm', 'e'), 0, 0, 0, 0, 0, 0, 0,
 	8,
 	FOUR('c', 'h', 'o', 's'), FOUR('e', 'n', 0, 0),
 	FOUR('r', 'a', 'n', 'd'), FOUR('o', 'm', '-', 's'), FOUR('e', 'e', 'd', 0), 0, 0, 0, 0, 0,
 	SEED_WORDS * sizeof(uint32_t),
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	2, 0,
+	FOUR('n', 'a', 'm', 'e'), 0, 0, 0, 0, 0, 0, 0,
+	12,
+	FOUR('m', 'e', 'm', 'o'), FOUR('r', 'y', '-', 'm'), FOUR('a', 'p', 0, 0),
+	FOUR('R', 'A', 'M', 'D'), FOUR('i', 's', 'k', 0), 0, 0, 0, 0, 0, 0,
+	2 * sizeof(uintptr_t),
+	0, 0, 0, 0,
 };
+_Static_assert(sizeof(hosted_device_tree) ==
+    RAM_DISK_AT * sizeof(uint32_t) + 2 * sizeof(uintptr_t), "the RAM disk is the tree's end");
 const uint32_t hosted_device_tree_size = sizeof(hosted_device_tree);
 
 void
@@ -117,6 +131,7 @@ hosted_main(const struct hosted_host *table)
 {
 	unsigned long guard;
 	unsigned long seed[SEED_WORDS * sizeof(uint32_t) / sizeof(unsigned long)];
+	uintptr_t files[2];
 	thread_t thread;
 
 	hosted_table_copy = *table;
@@ -131,14 +146,17 @@ hosted_main(const struct hosted_host *table)
 	}
 	/* A zero byte in it stops a string that runs over, as on a real machine. */
 	__stack_chk_guard = guard & ~0xff00UL;
-	memcpy(&hosted_device_tree[sizeof(hosted_device_tree) / sizeof(uint32_t) - SEED_WORDS], seed,
-	    sizeof(seed));
+	memcpy(&hosted_device_tree[SEED_AT], seed, sizeof(seed));
 	memset_s(seed, sizeof(seed), 0, sizeof(seed));
 
 	hosted_boot_args.Version = 2;
 	hosted_boot_args.Revision = 0;
 	strlcpy(hosted_boot_args.CommandLine, table->command_line,
 	    sizeof(hosted_boot_args.CommandLine));
+	if (table->first_files_size != 0) {
+		/* The first files are the root. */
+		strlcat(hosted_boot_args.CommandLine, " rd=md0", sizeof(hosted_boot_args.CommandLine));
+	}
 
 	PE_init_platform(FALSE, &hosted_boot_args);
 	/* A panic before the console is there spins without a word when this is not set. */
@@ -186,6 +204,8 @@ hosted_main(const struct hosted_host *table)
 	/* The memory of each processor's data is taken as the memory manager starts. */
 	hosted_processors_count();
 	hosted_vm_init(&hosted_boot_args);
+	files[0] = hosted_first_files(&files[1]);
+	memcpy(&hosted_device_tree[RAM_DISK_AT], files, sizeof(files));
 	PE_init_platform(TRUE, &hosted_boot_args);
 	PE_create_console();
 

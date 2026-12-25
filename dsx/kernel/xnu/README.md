@@ -15,14 +15,18 @@ public yet.
 The kernel compiles and links for x86-64, starts on its own path and prints its version line, on
 Windows and on Linux. What follows is written and has not run yet: the physical map of the kernel's
 own memory, its time and timers, its interrupts, every processor the host has, and free memory going
-back to the host. The kernel is to start its scheduler and IOKit, stop before the BSD side
-(`bsd_init`), say so and end with code 64. Before that it prints what it has of the host's memory,
+back to the host, the memory of programs and copies from and to it, and the start of the BSD side
+with a first program as the root. The kernel is to start its scheduler, IOKit and the BSD side, go to
+load that program (`--first-files`), stop there, say so and end with code 64. It stops because it
+writes to pageable memory of its own then, and the host does not hand it the faults of its own code
+yet. Without a first program it panics where it would start the BSD side. Before that it prints what it has of the host's memory,
 that its first thread ran on each processor, how long a wait of 10 ms took, and that a
 loop that calls nothing was left for another thread. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
 (`subsystems/dsg/host/kernel`).
 
-Not written: the memory of guest processes and their system calls, the BSD side's needs, and ARM64.
+Not written: a program's own code and its system calls, a program's memory in its own process, the
+faults of the kernel's own code, and ARM64.
 
 ## Contents
 
@@ -41,7 +45,8 @@ Not written: the memory of guest processes and their system calls, the BSD side'
   brings it as an extension.
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`) and small stand-ins for macOS's tools.
-- `tests/`: a test of `macho_to_elf.py`, and one of `crypto/` against other implementations.
+- `tests/`: a test of `macho_to_elf.py`, one of `crypto/` against other implementations, and a first
+  program for the kernel (`first_program.py`).
 
 ## How the machine layer differs from a PC's
 
