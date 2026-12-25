@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 use dsl_host_core::{layout, starting};
 
 mod terminal;
+#[cfg(windows)]
+#[path = "boot/windows_programs.rs"]
+mod windows_programs;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
 const ALWAYS: [&str; 3] = ["systemd", "systemd-journal", "dbus-daemon"];
@@ -201,10 +204,19 @@ impl Shell {
         );
     }
 
-    /// Has a shell of the distribution run `script`, which must succeed. It comes over the
-    /// shell's input: what is after `dsl shell --` is read by the user's shell first, which puts
-    /// its own values in place of each `$` in it. On Windows nobody quotes that against it.
+    /// Has a shell of the distribution run `script`, which must succeed.
     fn script(&self, script: &str) {
+        let done = self.run_script(script);
+        if !done.status.success() {
+            self.look_around();
+            panic!("the script ended with {}", done.status);
+        }
+    }
+
+    /// Has a shell of the distribution run `script`. It comes over the shell's input: what is
+    /// after `dsl shell --` is read by the user's shell first, which puts its own values in place
+    /// of each `$` in it. On Windows nobody quotes that against it.
+    fn run_script(&self, script: &str) -> Output {
         let mut dsl = program(&self.programs, "dsl")
             .arg("--state")
             .arg(&self.state)
@@ -223,10 +235,7 @@ impl Shell {
             .unwrap();
         let done = dsl.wait_with_output().unwrap();
         Self::show(script, &done);
-        if !done.status.success() {
-            self.look_around();
-            panic!("the script ended with {}", done.status);
-        }
+        done
     }
 
     /// Runs a command that must succeed. When it does not, everything that may say why is shown:
