@@ -1,0 +1,27 @@
+# Everything this folder builds from, and the one place that names it. To take another indium,
+# change indium_* here and make patches/indium/ again. Sourced by fetch.sh and windows/tools.sh.
+
+# Metal on Vulkan, with the translator of AIR to SPIR-V, Iridium, inside it (0BSD).
+indium_url=https://github.com/darlinghq/indium
+indium_revision=8b64e39a6ca76d39193b8acb3aed361179ba6673
+
+# The headers indium is compiled against (Apache-2.0 or MIT).
+vulkan_headers_url=https://github.com/KhronosGroup/Vulkan-Headers
+vulkan_headers_revision=ca4ece43971296ea761ab4d80425b2bdc142db71
+
+# LLVM on Windows (Apache-2.0 with the LLVM exception). On Linux it is the distribution's package
+# of the same major version.
+llvm_version=20.1.8
+llvm_url=https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8
+llvm_x64=clang+llvm-20.1.8-x86_64-pc-windows-msvc
+llvm_x64_sha256=f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f
+llvm_arm64=clang+llvm-20.1.8-aarch64-pc-windows-msvc
+llvm_arm64_sha256=0df3e81e8fe26370dd2b60b9e009d81cd130d3fdc41b257434aa663c5d9f0c13
+
+# A software Vulkan for the tests on Windows, Mesa's lavapipe (MIT). On Linux it is the
+# distribution's package.
+lavapipe_url=https://github.com/mmozeiko/build-mesa/releases/download/26.2.5
+lavapipe_x64=mesa-lavapipe-x64-26.2.5.7z
+lavapipe_x64_sha256=57ebaa70c16edf11edc9dbba1c5db40169dd86cb50cdd700eb2f4442bb410682
+lavapipe_arm64=mesa-lavapipe-arm64-26.2.5.7z
+lavapipe_arm64_sha256=3d99545d4114450f581d0969875eb4f7dd8705eb86fe09d3594a985f860d3d64
