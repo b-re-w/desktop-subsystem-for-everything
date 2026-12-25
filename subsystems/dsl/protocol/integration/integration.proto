@@ -48,6 +48,8 @@ message Envelope {
     AskMemory ask_memory = 30;
     // The service to the `dsl` command.
     MemoryUse memory_use = 31;
+    // The `dsl` command to the service, and the service to the guest.
+    UseDefaultUser use_default_user = 32;
   }
 }
 
@@ -251,4 +253,14 @@ message DistributionMemory {
   uint64 shared_kb = 3;
   uint64 anonymous_kb = 4;
   uint64 file_kb = 5;
+}
+
+// A distribution that runs got its first default user: the host's folders and the list of apps are
+// that user's from now on. Opened says that they are.
+message UseDefaultUser {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Towards the guest: the user, whom the service names.
+  string user = 3;
 }

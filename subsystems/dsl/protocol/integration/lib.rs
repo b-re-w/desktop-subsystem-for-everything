@@ -13,6 +13,7 @@ mod generated {
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 
 pub mod shares;
+pub mod terminals;
 
 pub use envelope::Body;
 pub use generated::*;

@@ -5,14 +5,14 @@
 //! be shared or not, for one distribution to start or end and for a shell, and hears there how each
 //! distribution is.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use dsl_integration_protocol::{
     answer, decode, encode, send, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
-    OpenShell, Opened, ServeFiles, ShareFolder,
+    OpenShell, Opened, ServeFiles, ShareFolder, UseDefaultUser,
 };
 use dsx_transport::{Connection, FrameSender};
 
@@ -41,7 +41,11 @@ pub struct Opening {
     power: Arc<Power>,
     guest: Mutex<Guest>,
     came: Condvar,
+    /// What lets go of a distribution's file server, which serves as one user.
+    file_servers: Mutex<BTreeMap<String, LetGo>>,
 }
+
+pub type LetGo = Box<dyn Fn() + Send + Sync>;
 
 impl Opening {
     pub fn new(
@@ -57,7 +61,14 @@ impl Opening {
             power,
             guest: Mutex::default(),
             came: Condvar::new(),
+            file_servers: Mutex::default(),
         }
+    }
+
+    /// `let_go` is called when the distribution gets another user while it runs: what is opened of
+    /// its files from then on is that user's.
+    pub fn on_new_user(&self, distribution: &str, let_go: LetGo) {
+        lock(&self.file_servers).insert(distribution.to_owned(), let_go);
     }
 
     /// The guest's first program, until it goes away.
@@ -114,6 +125,9 @@ impl Opening {
             Ok(Some(Body::StartDistribution(asked))) => {
                 let done = self.power.start_and_wait(&asked.distribution);
                 (asked.request, done)
+            }
+            Ok(Some(Body::UseDefaultUser(asked))) => {
+                (asked.request, self.use_default_user(asked.distribution))
             }
             Ok(Some(Body::StopDistribution(asked))) => {
                 self.power.stop(&asked.distribution, asked.force);
@@ -251,17 +265,42 @@ impl Opening {
         removed: Vec<String>,
         added: Vec<String>,
     ) -> Result<(), String> {
-        if self.session.wait_until_there(distribution).is_err() {
-            return Ok(());
-        }
-        let done = self.ask_and_wait(|request| {
+        self.tell_running(distribution, |request| {
             Body::ChangeShares(ChangeShares {
                 request,
                 distribution: distribution.to_owned(),
                 removed,
                 added,
             })
-        });
+        })
+    }
+
+    /// The first default user of a distribution was set up. One that is off has it as it starts.
+    fn use_default_user(&self, distribution: String) -> Result<(), String> {
+        let user = self.power.default_user(&distribution);
+        if let Some(let_go) = lock(&self.file_servers).get(&distribution) {
+            let_go();
+        }
+        self.tell_running(&distribution.clone(), |request| {
+            Body::UseDefaultUser(UseDefaultUser {
+                request,
+                distribution,
+                user,
+            })
+        })
+    }
+
+    /// Asks the guest for something in a distribution, and waits until it is done, unless that one
+    /// is off: it starts with things as they are then.
+    fn tell_running(
+        &self,
+        distribution: &str,
+        body: impl FnOnce(u64) -> Body,
+    ) -> Result<(), String> {
+        if self.session.wait_until_there(distribution).is_err() {
+            return Ok(());
+        }
+        let done = self.ask_and_wait(body);
         // It may have been shut down meanwhile, with all it saw.
         done.or_else(|why| match self.session.is_on(distribution) {
             true => Err(why),
@@ -447,6 +486,31 @@ mod tests {
             send(&mut guest, Body::Opened(opened)).unwrap();
             assert_eq!(waits.join().unwrap(), "");
         }
+        // The first user has the shared folders and the list of apps too, while it runs.
+        let body = Body::UseDefaultUser(UseDefaultUser {
+            request: 7,
+            distribution: "ubuntu".into(),
+            user: "bo".into(),
+        });
+        let (tells, let_go) = mpsc::channel();
+        opening.on_new_user("ubuntu", Box::new(move || tells.send(()).unwrap()));
+        let waits = entry(&opening, body);
+        let Some(Body::UseDefaultUser(told)) = decode(&guest.recv(None).unwrap()).unwrap() else {
+            panic!("the guest was not told");
+        };
+        assert_eq!(
+            (told.distribution.as_str(), told.user.as_str()),
+            ("ubuntu", "ana")
+        );
+        let_go
+            .try_recv()
+            .expect("the files are still the user's of before");
+        let opened = Opened {
+            request: told.request,
+            error: String::new(),
+        };
+        send(&mut guest, Body::Opened(opened)).unwrap();
+        assert_eq!(waits.join().unwrap(), "");
         drop(guest);
         serving.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();

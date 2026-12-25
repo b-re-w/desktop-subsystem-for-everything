@@ -28,12 +28,13 @@ impl Shown {
         let user = dsx_base::user::current_user_sid().map_err(|why| why.to_string())?;
         let listener = channels::bind(place, Carries::Bytes, Caller::Guest)?;
         let (own, distribution) = (user.clone(), id.to_owned());
+        let asks = Arc::clone(&opening);
         let guests = Guests::on_demand(
             Box::new(move |asked| {
                 if asked != own {
                     return false;
                 }
-                let asked = opening.serve_files(distribution.clone());
+                let asked = asks.serve_files(distribution.clone());
                 if let Err(why) = &asked {
                     say(&format!("the guest's files are not there: {why}"));
                 }
@@ -44,6 +45,19 @@ impl Shown {
         guests
             .take_from(&user, Box::new(listener))
             .map_err(|why| why.to_string())?;
+        // What is open stays with the server it was opened at, which ends with the last of that.
+        let (of, seen) = (Arc::downgrade(&guests), user);
+        opening.on_new_user(
+            id,
+            Box::new(move || {
+                let guests = of.upgrade();
+                if let Some((guests, server)) =
+                    guests.and_then(|all| Some((all.clone(), all.latest()?)))
+                {
+                    guests.gone(&seen, &server);
+                }
+            }),
+        );
         let drive = ShownDrive::start_as(ShownAs::new(id)?, guests, Arc::new(say));
         Ok(Shown { _drive: drive })
     }

@@ -25,7 +25,7 @@ use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::lock::Lock;
 use crate::starting::Service;
-use crate::{install, layout, own_settings, ports};
+use crate::{first_user, install, layout, own_settings, ports};
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -88,7 +88,7 @@ fn all(state: &Path, now: &Now) -> Value {
             .collect();
         let (picked, values) = (
             own_settings::chosen(state, id),
-            own_settings::now(state, id),
+            first_user::shown_settings(state, id),
         );
         let options: Vec<Value> = own_settings::shown()
             .map(|setting| {
@@ -385,7 +385,8 @@ mod tests {
             (one["value"].clone(), one["chosen"].clone())
         };
         let user = "default-user";
-        assert_eq!(shown(UBUNTU, user), (json!("root"), json!(false)));
+        // Nobody yet: the app offers to set them up.
+        assert_eq!(shown(UBUNTU, user), (json!(""), json!(false)));
         let read = own_settings::Settings {
             default_user: Some("ana".into()),
             ..Default::default()
@@ -394,7 +395,7 @@ mod tests {
         assert_eq!(shown(UBUNTU, user), (json!("ana"), json!(false)));
         crate::commands::set_default_user(&state, UBUNTU, "bo").unwrap();
         assert_eq!(shown(UBUNTU, user), (json!("bo"), json!(true)));
-        assert_eq!(shown(ZORIN, user), (json!("root"), json!(false)));
+        assert_eq!(shown(ZORIN, user), (json!(""), json!(false)));
         std::fs::remove_dir_all(state).unwrap();
     }
 

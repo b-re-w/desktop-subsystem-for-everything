@@ -246,6 +246,17 @@ impl Shell {
         self.must(&["sysctl", "--write", "kernel.print-fatal-signals=1"]);
     }
 
+    /// Makes root the default user, so that a shell in a terminal opens without asking for one.
+    fn is_roots(&self) {
+        let chosen = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .args(["set-default-user", &self.id, "root"])
+            .status()
+            .unwrap();
+        assert!(chosen.success());
+    }
+
     fn look_around(&self) {
         for look in [
             "tail -n 100 /var/log/apt/term.log /var/log/dpkg.log",
@@ -389,6 +400,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert!(cat.stdout == bytes, "{} bytes came back", cat.stdout.len());
     assert_eq!(cat.status.code(), Some(0));
 
+    shell.is_roots();
     let soon = Duration::from_secs(60);
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(
@@ -762,6 +774,7 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     let did = shell.must(&["timeout", "60", "cat", "/tmp/done"]);
     assert_eq!(did.trim(), "did-it");
 
+    shell.is_roots();
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(
         &shell

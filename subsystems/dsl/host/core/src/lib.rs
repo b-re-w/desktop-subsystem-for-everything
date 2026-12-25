@@ -11,6 +11,7 @@
 //! - [`disk_use`]: how much of the host's disk a distribution takes.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`fetch`]: downloads a publisher's image.
+//! - [`first_user`]: asks for a distribution's default user as it is first opened.
 //! - [`idle`]: when nobody uses the host, as the host says it.
 //! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
 //! - [`install`]: installs and removes distributions, whole or not at all.
@@ -32,6 +33,7 @@
 //! - [`settings`]: what the settings app shows of DSL.
 //! - [`shells`]: the shells of the host's terminals in the guest.
 //! - [`starting`]: reaching the service, and starting it when it does not run.
+//! - [`terminal_window`]: a new window of the host's terminal, for the settings app.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
 //! - [`updating`]: whether setup is replacing or removing DSL.
 //! - [`windows`]: the distributions' app windows as windows of the host.
@@ -49,6 +51,7 @@ pub mod cuda;
 pub mod disk_use;
 pub mod distros;
 pub mod fetch;
+pub mod first_user;
 pub mod idle;
 pub mod image;
 pub mod install;
@@ -73,6 +76,7 @@ pub mod session_end;
 pub mod settings;
 pub mod shells;
 pub mod starting;
+pub mod terminal_window;
 pub mod units;
 pub mod updating;
 pub mod windows;

@@ -15,14 +15,17 @@
 //!                          its user, the memory and the disk it takes. It starts nothing
 //! dsl set-default <id>     makes that one the default: the one that is opened when none is named
 //! dsl set-default-user <id> <user>
-//!                          whose shells open in that distribution; root until this is set
+//!                          whose shells and apps open in that distribution
 //! dsl add-user <id> <user> makes a user in a distribution and asks for their password there
+//! dsl set-up-user <id>     opens a terminal window that asks for the distribution's default user
 //! dsl option <id> [<name> [<value>|--reset]]
 //!                          the settings of a distribution, or changes one. They hold from its
 //!                          next start on, and count before those of its `/etc/wsl.conf`
 //! dsl shell                opens a shell in the default distribution, starting it when it is off.
 //!                          It starts in the current folder as the distribution has it, and in
-//!                          the home folder, saying why, when the distribution does not see it
+//!                          the home folder, saying why, when the distribution does not see it.
+//!                          The first one in a distribution asks for its default user's name and
+//!                          password, and the shell is that user's. A command before that is root's
 //! dsl shell -d <id> -u <user> ...
 //!                          in that distribution, or as that user of it, with the words below
 //! dsl shell -- <command> [<argument>...]
@@ -109,6 +112,7 @@ fn main() -> ExitCode {
         (Some(state), ["add-user", id, user]) => {
             return ended(commands::add_user(&state, id, user));
         }
+        (Some(state), ["set-up-user", id]) => commands::set_up_user(&state, id),
         (Some(state), ["option", id]) => say(commands::options(&state, id)),
         (Some(state), ["option", id, name, "--reset"]) => {
             commands::set_option(&state, id, name, None)
@@ -141,6 +145,7 @@ fn main() -> ExitCode {
              dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [--json] | \
              dsl shell [-d <id>] [-u <user>] [--cd <folder>] [-- <command>] | \
              dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | \
+             dsl set-up-user <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port> on|off [<host port>]] | \
              dsl settings"

@@ -17,6 +17,8 @@
 //! distros/<id>/settings              which folders and drives of the host it sees
 //! distros/<id>/options               its other settings that the user chose
 //! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
+//! distros/<id>/imported              there when it came with users of its own
+//! distros/<id>/asking                held by the window that asks for its default user
 //! distros/<id>/ports                 which of its ports the user changed
 //! ```
 //!
@@ -144,6 +146,16 @@ pub fn options(state: &Path, id: &str) -> PathBuf {
 /// What the distribution's own `/etc/wsl.conf` said when it last started.
 pub fn first_values(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("first-values")
+}
+
+/// There for a distribution that was imported with the users it has.
+pub fn imported(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("imported")
+}
+
+/// Held by the window that asks for that distribution's default user.
+pub fn asking(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("asking")
 }
 
 /// What the user chose for that distribution's ports at the host's localhost.
