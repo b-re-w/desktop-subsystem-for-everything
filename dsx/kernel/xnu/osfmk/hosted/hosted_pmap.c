@@ -41,9 +41,8 @@
 /* The host makes memory ready, and places what it shows of a file, in pieces of this size. */
 #define PIECE                   (64 * 1024UL)
 
-/* What a pointer of a zone, a map entry or a page is packed into reaches so far (31 bits of 64
- * bytes). */
-#define REACH                   (128 * GB)
+/* How far the kernel's addresses may be apart: a note of an event knows its queue by 42 bits. */
+#define REACH                   (1UL << 42)
 /* The bits of an address that a pointer with a lock in it keeps. */
 #define LOCKED_POINTER_BITS     46
 
@@ -51,6 +50,8 @@ extern pmap_paddr_t first_avail;
 
 vm_offset_t vm_min_kernel_address;
 vm_offset_t vm_max_kernel_address;
+vm_offset_t vm_pack_image;
+vm_offset_t vm_pack_window;
 
 EfiMemoryRange hosted_memory_map;
 
@@ -116,6 +117,13 @@ hosted_vm_init(boot_args *args)
 		panic("the host put the kernel's memory at %#lx and its window at %#lx to %#lx: they are too "
 		    "far apart for the kernel's packed pointers", base, host->vmalloc_start,
 		    host->vmalloc_end);
+	}
+
+	/* No packed pointer is 0, and no other scheme's base is the second of these. */
+	vm_pack_image = base - PAGE_SIZE;
+	vm_pack_window = host->vmalloc_start - VM_PACK_IMAGE_REACH - PAGE_SIZE;
+	if (image + PAGE_SIZE > VM_PACK_IMAGE_REACH) {
+		panic("the image takes %#lx bytes: more than packed pointers have for globals", image);
 	}
 
 	memory_first = I386_LPGBYTES + (base & I386_LPGMASK);
@@ -268,6 +276,18 @@ entry_access(pt_entry_t entry)
 	       (entry & INTEL_PTE_NX ? 0 : ACCESS_EXECUTE);
 }
 
+/*
+ * The first address after `va` that may have an entry, where `va` has none for want of a table: the
+ * window is much larger than what is in it.
+ */
+static vm_map_offset_t
+next_table(vm_map_offset_t va)
+{
+	vm_map_offset_t covers = pmap_pde(kernel_pmap, va) == NULL ? GB : I386_LPGBYTES;
+
+	return (va + covers) & ~(covers - 1);
+}
+
 /* The entry of an address in the window, or NULL when no table is there. */
 static pt_entry_t *
 window_entry(vm_map_offset_t va)
@@ -334,7 +354,7 @@ hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end)
 			/* A table of the kernel's stays once it is there: nothing was ever shown here. */
 			show(&run);
 			run.pages = 0;
-			va = (va + I386_LPGBYTES) & ~(vm_map_offset_t)I386_LPGMASK;
+			va = next_table(va);
 			continue;
 		}
 		entry = __c11_atomic_load((_Atomic pt_entry_t *)ptep, memory_order_acquire);
@@ -381,7 +401,7 @@ hosted_report_memory(void)
 		pmap_paddr_t pa;
 
 		if (ptep == NULL) {
-			va = (va + I386_LPGBYTES) & ~(vm_map_offset_t)I386_LPGMASK;
+			va = next_table(va);
 			before_access = 0;
 			streak = 0;
 			continue;
@@ -414,6 +434,8 @@ hosted_report_memory(void)
 		}
 	}
 	hosted_pages_count(&pieces_now);
+	printf("dsx: addresses %lu MiB for what the kernel maps, none of them memory by itself\n",
+	    (host->vmalloc_end - host->vmalloc_start) >> 20);
 	printf("dsx: views now %lu, of them %lu go on in memory where the one before ends, %lu whole "
 	    "pieces of 64 KiB\n", pages, follow, pieces);
 	printf("dsx: views made %llu in %llu calls, %llu calls took views away\n",
