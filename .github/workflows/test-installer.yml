@@ -409,9 +409,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # A guest needs the processor's own support or, on Linux on ARM64, guest processes the core has
-  # not yet, and GitHub's ARM64 computers give neither. So here DSL is installed, a distribution is
-  # added as a user adds one, and both versions and the removal go over it.
+  # On macOS a guest needs the computer's hypervisor, which GitHub's Macs do not give, and on Linux on
+  # ARM64 the DSL test is what starts one. So here DSL is installed, a distribution is added as a
+  # user adds one, and both versions and the removal go over it.
   unstarted:
     name: Install, update and remove DSL (${{ matrix.name }})
     needs: build
