@@ -45,3 +45,7 @@ library. They show that the translator and Vulkan agree with what the functions 
 
 They do not show that a library of Apple's compiler is read well: no such library may be in this
 repository, and the hand-written ones have only what the reader looks for.
+
+One thing they cannot show on Windows is Vulkan's pipeline cache on the disk: lavapipe gives less than a
+cache's header there, and indium keeps no such file. The translations are kept, on Windows as on Linux.
+On Windows neither is kept unless `INDIUM_PIPELINE_CACHE_DIR` names a folder.
