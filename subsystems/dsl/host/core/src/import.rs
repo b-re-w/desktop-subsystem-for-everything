@@ -4,15 +4,18 @@
 //! The tarball is not trusted. It is only read into the disk that the guest later mounts, by
 //! [`crate::image`], and no name in it ever becomes a file of the host's.
 
+use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
+use dsx_base::own_folder;
 use dsx_files::file_write::replace_on_disk;
 use dsx_files::safe_paths::is_device_name;
 
+use crate::image::stores::{Side, Split};
 use crate::image::{erofs, tar, wrong};
 use crate::install::{self, size, Host};
-use crate::kernel::{SYSTEM_FILE, TURNED_ON_FILE};
+use crate::kernel::{OLD_DISK_FILE, SYSTEM_FILE, TURNED_ON_FILE};
 use crate::{blank_disk, data_files, first_user, layout, place};
 
 /// The longest name: a disk's name in the guest is at most 31 characters, and begins with what the disk
@@ -108,12 +111,26 @@ pub fn import(
 fn make(from: &mut dyn Read, new: &Path) -> io::Result<Vec<String>> {
     let system = new.join(layout::SYSTEM);
     std::fs::create_dir(&system)?;
-    let disk = blank_disk::begin(&system.join(SYSTEM_FILE))?;
-    let mut writer = erofs::Writer::new(BufWriter::with_capacity(1 << 20, &disk))?;
+    // What container engines kept in it goes to the user's files at the first start, as an old disk does.
+    let old = new.join(layout::OLD_DATA);
+    own_folder::make(&old)?;
+    let places = [system.join(SYSTEM_FILE), old.join(OLD_DISK_FILE)];
+    let disk = blank_disk::begin(&places[0])?;
+    let old_disk = blank_disk::begin(&places[1])?;
+    let side = |disk, place| -> io::Result<_> {
+        Ok(Side {
+            disk: erofs::Writer::new(BufWriter::with_capacity(1 << 20, disk))?,
+            written: File::open(place)?,
+        })
+    };
+    let mut split = Split::new(side(&disk, &places[0])?, side(&old_disk, &places[1])?);
     let mut unpacked = unpacked(BufReader::with_capacity(1 << 20, from))?;
-    let found = tar::read(&mut unpacked, &mut writer)?;
+    let found = tar::read_to(&mut unpacked, &mut |path, about, kind| {
+        split.add(path, about, kind)
+    })?;
     // To the end: what is after the files is checked with them.
     io::copy(&mut unpacked, &mut io::sink())?;
+    let (writer, stores) = split.end()?;
     for (path, what) in NEEDS {
         if !writer.has(path) {
             return Err(wrong(format!("the distribution has no {what}")));
@@ -122,6 +139,12 @@ fn make(from: &mut dyn Read, new: &Path) -> io::Result<Vec<String>> {
     let services = writer.names(b"/etc/systemd/system/multi-user.target.wants");
     writer.finish()?;
     disk.sync_all()?;
+    if stores.map(erofs::Writer::finish).transpose()?.is_some() {
+        old_disk.sync_all()?;
+    } else {
+        drop(old_disk);
+        std::fs::remove_dir_all(&old)?;
+    }
     let files = new.join(layout::FILES);
     data_files::make(&files)?;
     if !found.is_exported {
@@ -286,6 +309,75 @@ mod tests {
         let text = std::fs::read_to_string(layout::data(&state, "mine").join(TURNED_ON_FILE));
         let wanted = format!("{SERVICE}\t/usr/lib/systemd/system/db.service\n");
         assert_eq!(text.unwrap(), wanted);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// The kernel makes no container of layers that are in the publisher's disk, and what Docker says by
+    /// a device or an attribute of a layer is no word to DSL's own layers.
+    #[test]
+    fn l_fr14_l_fr21_what_docker_keeps_is_not_in_the_publishers_disk() {
+        let state = state("stores");
+        let text = |path: &[u8], text: &[u8]| {
+            let parts = [(0, text.len() as u64)];
+            let (mut bytes, rest) = header(&Entry {
+                path,
+                mode: 0o640,
+                uid: 7,
+                gid: 0,
+                seconds: 1,
+                nanoseconds: 0,
+                attributes: &[(b"trusted.overlay.origin".to_vec(), b"o".to_vec())],
+                turned_on: false,
+                kind: Kind::File {
+                    size: text.len() as u64,
+                    parts: &parts,
+                },
+            });
+            bytes.extend(text);
+            bytes.resize(bytes.len() + rest, 0);
+            bytes
+        };
+        let bytes = [
+            tarball(&[
+                entry("var/lib", Kind::Folder),
+                text(b"var/lib/kept", b"apart"),
+                entry("./var/lib/docker", Kind::Folder),
+                text(b"var/lib/docker/one", b"a layer"),
+                entry("var/lib/docker/two", Kind::Same(b"var/lib/docker/one")),
+                entry("var/lib/docker/gone", Kind::Character(0, 0)),
+                entry("var/lib/docker/kept", Kind::Same(b"var/lib/kept")),
+                entry("srv", Kind::Same(b"var/lib/docker/one")),
+                entry("var/lib/dockers", Kind::Folder),
+            ]),
+            end(true),
+        ]
+        .concat();
+        try_import(&state, "mine", &bytes).unwrap();
+        let read = |path: PathBuf| erofs::read::all(&std::fs::read(path).unwrap());
+        let system = read(layout::system_disk(&state, "mine"));
+        assert!(!system.contains_key("/var/lib/docker"));
+        assert!(system.contains_key("/var/lib/dockers"));
+        assert_eq!(system["/srv"].data, b"a layer");
+        assert_eq!((system["/srv"].names, system["/srv"].uid), (1, 7));
+        let old = layout::old_data(&state, "mine");
+        let stores = read(old.join(OLD_DISK_FILE));
+        let docker = |name: &str| &stores[&format!("/files/var/lib/docker/{name}")];
+        assert_eq!(docker("one"), docker("two"));
+        assert_eq!(
+            (docker("one").names, &docker("one").data[..]),
+            (2, &b"a layer"[..])
+        );
+        assert!(docker("one").attributes.ends_with(b"overlay.origino\0"));
+        assert_eq!((docker("gone").mode, docker("gone").device), (0o020_755, 0));
+        assert_eq!(
+            (docker("kept").names, &docker("kept").data[..]),
+            (1, &b"apart"[..])
+        );
+        assert_eq!(stores["/files/var/lib"].mode, system["/var/lib"].mode);
+        assert_eq!(stores["/files"].mode, system[""].mode);
+        assert!(!stores.contains_key("/files/var/lib/kept"));
+        // The first start copies them.
+        assert_eq!(data_files::ready(&state, "mine").unwrap(), Some(old));
         std::fs::remove_dir_all(&state).unwrap();
     }
 

@@ -32,7 +32,7 @@ for folder, folders, files in os.walk("/"):
 "#;
 
 /// Runs `dsl` with the test's state, and gives how it went and what it said.
-fn dsl(shell: &Shell, words: &[&str]) -> std::process::Output {
+pub fn dsl(shell: &Shell, words: &[&str]) -> std::process::Output {
     let done = program(&shell.programs, "dsl")
         .arg("--state")
         .arg(&shell.state)
@@ -44,7 +44,7 @@ fn dsl(shell: &Shell, words: &[&str]) -> std::process::Output {
     done
 }
 
-fn must(shell: &Shell, words: &[&str]) {
+pub fn must(shell: &Shell, words: &[&str]) {
     assert!(dsl(shell, words).status.success(), "dsl {words:?}");
 }
 

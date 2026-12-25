@@ -54,9 +54,9 @@
 //!                          the whole path of a folder; at once when DSL runs. What a program has
 //!                          open in a folder that is turned off gives it an error from then on
 //! dsl port <id>            the ports of a distribution the host's programs reach at `localhost`
-//! dsl port <id> <port> on|off [<host port>]
+//! dsl port <id> <port>[/tcp|/udp] on|off [<host port>]
 //!                          opens or closes one at once, and keeps it so; with another number,
-//!                          that is the one it has on the host
+//!                          that is the one it has on the host. A number alone is a port of TCP
 //! dsl update               installs the newest DSL. Distributions that run are shut down only once
 //!                          you said so, here or with `--stop`
 //! dsl update --check       only says whether there is a newer one; with `--json`, as JSON
@@ -82,6 +82,7 @@ use dsl_host_core::starting::Service;
 use dsl_host_core::{
     choosing, file_commands, install, layout, places, ports, settings, update, versions,
 };
+use dsx_api::guest_ports::Port;
 use dsx_files::file_share::FOLDERS;
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api::types::SetGuestPort;
@@ -163,7 +164,7 @@ fn main() -> ExitCode {
              dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | \
              dsl set-up-user <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
-             dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port> on|off [<host port>]] | \
+             dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
              dsl update [--check [--json] | --stop] | dsl --version | dsl settings",
                 file_commands::USAGE
             ))
@@ -272,13 +273,13 @@ fn port_words(
     port: &str,
     on: &str,
     host_port: Option<&str>,
-) -> Result<(u32, bool, Option<u32>), String> {
+) -> Result<(Port, bool, Option<u32>), String> {
     let number = |word: &str| {
         let number = word.parse().ok().filter(|port| (1..=65535).contains(port));
         number.ok_or_else(|| format!("a port is a number from 1 to 65535, not {word}"))
     };
     let open = ports::on_or_off(on).ok_or_else(|| format!("a port is on or off, not {on}"))?;
-    Ok((number(port)?, open, host_port.map(number).transpose()?))
+    Ok((port.parse()?, open, host_port.map(number).transpose()?))
 }
 
 fn list_ports(state: &Path, id: &str) -> Result<(), String> {
@@ -295,7 +296,9 @@ fn list_ports(state: &Path, id: &str) -> Result<(), String> {
         } else {
             ""
         };
-        println!("{on} {:<5}{at}{taken} {}", port.port, port.name);
+        let udp = if port.udp { "/udp" } else { "" };
+        let own = format!("{}{udp}", port.port);
+        println!("{on} {own:<9}{at}{taken} {}", port.name);
     }
     Ok(())
 }
@@ -303,19 +306,20 @@ fn list_ports(state: &Path, id: &str) -> Result<(), String> {
 fn set_port(
     state: &Path,
     id: &str,
-    port: u32,
+    port: Port,
     open: bool,
     host_port: Option<u32>,
 ) -> Result<(), String> {
     check_installed(state, id)?;
     let kept = || {
         let chosen = ports::read(state, &[id.to_owned()]);
-        let host_port = chosen.get(id, port as u16)?.host_port?;
+        let host_port = chosen.get(id, port)?.host_port?;
         Some(u32::from(host_port))
     };
     let set = SetGuestPort {
         owner: id.to_owned(),
-        port,
+        port: port.number.into(),
+        udp: port.udp,
         open,
         host_port: host_port.or_else(kept).unwrap_or(0),
     };
@@ -355,7 +359,7 @@ mod tests {
     use dsl_host_core::lock::Lock;
     use dsl_host_core::running::Running;
 
-    use super::{port_words, stop};
+    use super::{port_words, stop, Port};
 
     #[test]
     fn lfr1_stop_also_ends_a_service_that_is_just_starting() {
@@ -393,16 +397,23 @@ mod tests {
 
     #[test]
     fn l_fr20_the_command_opens_closes_and_moves_a_port() {
-        assert_eq!(port_words("80", "off", None), Ok((80, false, None)));
+        assert_eq!(port_words("80", "off", None), Ok((80.into(), false, None)));
+        let udp = Port {
+            number: 53,
+            udp: true,
+        };
+        assert_eq!(port_words("53/udp", "off", None), Ok((udp, false, None)));
         assert_eq!(
             port_words("80", "on", Some("8080")),
-            Ok((80, true, Some(8080)))
+            Ok((80.into(), true, Some(8080)))
         );
         for (port, on, host_port) in [
             ("0", "on", None),
             ("65536", "on", None),
             ("80", "open", None),
+            ("80/x", "on", None),
             ("80", "on", Some("0")),
+            ("80", "on", Some("81/udp")),
         ] {
             assert!(port_words(port, on, host_port).is_err());
         }

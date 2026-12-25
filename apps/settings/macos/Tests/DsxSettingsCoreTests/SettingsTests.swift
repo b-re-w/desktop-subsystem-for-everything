@@ -46,7 +46,7 @@ final class SettingsTests: XCTestCase {
         "shares":[{"name":"Documents","on":true}],"folders":["/Users/me/work"],\
         "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
         "taken":false,"changeable":true},\
-        {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,\
+        {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,\
         "taken":true,"changeable":true}]},\
         {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,\
         "state":"stopped","problem":"","options":[],"shares":[],"folders":[],"ports":[]}]}
@@ -123,7 +123,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(subsystem.asked, [
             ["port", "ubuntu-24.04", "3000", "off"],
             ["port", "ubuntu-24.04", "3000", "on", "3001"],
-            ["port", "ubuntu-24.04", "8000", "off", "9001"],
+            ["port", "ubuntu-24.04", "8000/udp", "off", "9001"],
         ])
         XCTAssertEqual(model.refusals, 0)
         for typed in ["", "0", "65536", "80a", "+80", "-1"] {
@@ -135,7 +135,8 @@ final class SettingsTests: XCTestCase {
 
     func test_l_fr20_a_row_says_who_listens_and_that_the_hosts_port_is_taken() throws {
         let ports = try XCTUnwrap(Report.parse(Self.two)).instances[0].ports
-        XCTAssertEqual(ports[0].title(texts), "Port 3000")
+        XCTAssertEqual(ports[0].title(texts), "Port 3000 (TCP)")
+        XCTAssertEqual(ports[1].title(texts), "Port 8000 (UDP)")
         XCTAssertEqual(ports[0].text(texts), "Used by node")
         XCTAssertNil(ports[0].warning(texts))
         XCTAssertEqual(ports[1].text(texts), "No server is using it now")

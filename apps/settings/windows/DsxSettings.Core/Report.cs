@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -37,7 +38,8 @@ public sealed record Share(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("on")] bool On);
 
-/// <summary>A port of a system, and where the host's programs reach it.</summary>
+/// <summary>A port of a system, and where the host's programs reach it. It is of TCP where nothing says
+/// that it is of UDP.</summary>
 public sealed record Port(
     [property: JsonPropertyName("port")] int Number,
     [property: JsonPropertyName("program")] string Program,
@@ -45,4 +47,11 @@ public sealed record Port(
     [property: JsonPropertyName("open")] bool Open,
     [property: JsonPropertyName("host_port")] int HostPort,
     [property: JsonPropertyName("taken")] bool Taken,
-    [property: JsonPropertyName("changeable")] bool Changeable);
+    [property: JsonPropertyName("changeable")] bool Changeable,
+    [property: JsonPropertyName("udp")] bool Udp = false)
+{
+    /// <summary>What tells it from the others of its system, and the word a subsystem's program knows it
+    /// by.</summary>
+    [JsonIgnore]
+    public string Word => Number.ToString(CultureInfo.InvariantCulture) + (Udp ? "/udp" : "");
+}

@@ -49,6 +49,8 @@ public struct Share: Decodable, Equatable, Sendable {
 /// A port of a system, and where the host's programs reach it. Foundation has a `Port` of its own.
 public struct GuestPort: Decodable, Equatable, Sendable {
     public var port: UInt16
+    /// Whether it is of UDP; of TCP otherwise, and where nothing is said of it.
+    public var udp: Bool?
     public var program: String
     public var listening: Bool
     public var open: Bool
@@ -57,11 +59,16 @@ public struct GuestPort: Decodable, Equatable, Sendable {
     public var changeable: Bool
 
     enum CodingKeys: String, CodingKey {
-        case port, program, listening, open, taken, changeable
+        case port, udp, program, listening, open, taken, changeable
         case hostPort = "host_port"
     }
 
-    public func title(_ texts: Texts) -> String { texts.fill("Port_Name", String(port)) }
+    /// What tells it from the others of its system, and the word a subsystem's program knows it by.
+    public var word: String { udp == true ? "\(port)/udp" : String(port) }
+
+    public func title(_ texts: Texts) -> String {
+        texts.fill("Port_Name", "\(port) (\(udp == true ? "UDP" : "TCP"))")
+    }
 
     /// Who listens.
     public func text(_ texts: Texts) -> String {
@@ -106,7 +113,7 @@ extension Instance {
 
     /// The words that open or close a port. The host's port stays the one chosen.
     public func open(_ port: GuestPort, _ on: Bool) -> [String] {
-        ["port", id, String(port.port), on ? "on" : "off"]
+        ["port", id, port.word, on ? "on" : "off"]
     }
 
     /// The port that was typed, or nil for what is none.

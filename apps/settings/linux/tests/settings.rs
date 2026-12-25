@@ -12,7 +12,7 @@ const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
              {"name":"hosts-file","switch":true,"value":"on","chosen":false}],
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
-           {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}]},
+           {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}]},
  {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,"state":"stopped","problem":"","options":[],
   "shares":[],"folders":[],"ports":[]}]}"#;
 
@@ -94,7 +94,7 @@ fn l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() {
     assert_eq!(moved, ["port", "ubuntu-24.04", "3000", "on", "3001"]);
     // A closed port stays closed when its number changes.
     let moved = ubuntu.move_port(idle, "9001", &texts).unwrap().unwrap();
-    assert_eq!(moved, ["port", "ubuntu-24.04", "8000", "off", "9001"]);
+    assert_eq!(moved, ["port", "ubuntu-24.04", "8000/udp", "off", "9001"]);
     assert_eq!(ubuntu.move_port(idle, "9000", &texts), Ok(None));
     for typed in ["", "0", "65536", "80a", "+80", "-1"] {
         assert_eq!(
@@ -108,7 +108,8 @@ fn l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() {
 #[test]
 fn l_fr20_a_row_says_who_listens_and_that_the_hosts_port_is_taken() {
     let (ubuntu, _, texts) = two();
-    assert_eq!(ubuntu.ports[0].title(&texts), "Port 3000");
+    assert_eq!(ubuntu.ports[0].title(&texts), "Port 3000 (TCP)");
+    assert_eq!(ubuntu.ports[1].title(&texts), "Port 8000 (UDP)");
     assert_eq!(ubuntu.ports[0].text(&texts), "Used by node");
     let idle = ubuntu.ports[1].text(&texts);
     assert!(idle.starts_with("No server is using it now\n"), "{idle}");

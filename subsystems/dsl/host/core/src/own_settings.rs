@@ -176,6 +176,7 @@ mod tests {
             port: 8080,
             open: false,
             host_port: 0,
+            udp: false,
         };
         let all = || {
             [
