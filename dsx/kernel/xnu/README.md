@@ -19,9 +19,11 @@ back to the host, the memory of programs and copies from and to it, and the star
 with a first program as the root. The kernel is to start its scheduler, IOKit and the BSD side, go to
 load that program (`--first-files`), stop there, say so and end with code 64. It stops because it
 writes to pageable memory of its own then, and the host does not hand it the faults of its own code
-yet. Without a first program it panics where it would start the BSD side. Before that it prints what it has of the host's memory,
-that its first thread ran on each processor, how long a wait of 10 ms took, and that a
-loop that calls nothing was left for another thread. "DSG kernel test" in
+yet. Without a first program it panics where it would start the BSD side.
+
+Before the BSD side it prints what it has of the host's memory, that its first thread ran on each
+processor, how long a wait of 10 ms took, that a loop that calls nothing was left for another thread,
+and that a program's memory was written and read. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
 (`subsystems/dsg/host/kernel`).
 
