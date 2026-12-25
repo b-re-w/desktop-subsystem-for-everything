@@ -1,0 +1,179 @@
+# DSG's Metal: indium and its translator with this repository's patches, on software Vulkan.
+# Started by hand; nothing starts it on a push.
+#
+#   test (Linux and Windows, x86_64 and arm64) fetches the pinned sources, builds them with no file
+#     of Apple's, packs hand-written shaders into a Metal library, and runs a compute, a vertex and
+#     a fragment function of it on lavapipe, comparing every number and pixel. Then it damages the
+#     library in every number and at every length, and lets each Vulkan call fail once.
+#   sanitize (Linux, x86_64) does the same with AddressSanitizer and UndefinedBehaviorSanitizer, and
+#     with Vulkan's validation layer watching the scene
+#
+# No Mac and no graphics processor is used, and no library of Apple's compiler: that such a library
+# is drawn is not shown here.
+name: DSG Metal test
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: dsg-metal-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CTEST_OUTPUT_ON_FAILURE: "1"
+
+jobs:
+  test:
+    name: Draw with a Metal library (${{ matrix.os }}, ${{ matrix.processor }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: Linux, processor: x86_64, runner: ubuntu-24.04 }
+          - { os: Linux, processor: arm64, runner: ubuntu-24.04-arm }
+          - { os: Windows, processor: x86_64, runner: windows-latest, tools: x64 }
+          - { os: Windows, processor: arm64, runner: windows-11-arm, tools: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      WORK: .scratch/metal
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Install the tools
+        if: runner.os == 'Linux'
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang-20 llvm-20 llvm-20-dev ninja-build libvulkan1 mesa-vulkan-drivers
+          {
+            echo "CXX=clang++-20"
+            echo "LLVM_INCLUDE=$(llvm-config-20 --includedir)"
+            echo "LLVM_AS=$(llvm-config-20 --bindir)/llvm-as"
+            echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json)"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore LLVM and lavapipe
+        if: runner.os == 'Windows'
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: .scratch/metal-tools
+          key: dsg-metal-tools-${{ matrix.tools }}-${{ hashFiles('subsystems/dsg/metal/revision', 'subsystems/dsg/metal/windows/tools.sh') }}
+
+      - name: Fetch the tools
+        if: runner.os == 'Windows'
+        run: |
+          bash subsystems/dsg/metal/windows/tools.sh ${{ matrix.tools }} .scratch/metal-tools
+          tools="$(cygpath -m "$PWD/.scratch/metal-tools")"
+          ls "$SYSTEMROOT/System32/vulkan-1.dll"
+          {
+            echo "CXX=clang++"
+            echo "LLVM_INCLUDE=$tools/llvm/include"
+            echo "LLVM_AS=$tools/llvm/bin/llvm-as.exe"
+          } >> "$GITHUB_ENV"
+          clang++ --version
+
+      # The runner's programs are elevated, and Vulkan's loader then takes drivers from the registry
+      # and not from the environment.
+      - name: Register lavapipe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $folder = (Resolve-Path .scratch/metal-tools/lavapipe).Path
+          $manifest = "$folder\dsg_lvp_icd.json"
+          @{ file_format_version = '1.0.1'; ICD = @{ api_version = '1.4.354'; library_path = "$folder\vulkan_lvp.dll" } } |
+            ConvertTo-Json | Set-Content -Path $manifest -Encoding utf8
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name $manifest -Value 0 -PropertyType DWord -Force | Out-Null
+
+      - name: Fetch the sources
+        run: bash subsystems/dsg/metal/fetch.sh
+
+      - name: Build
+        run: |
+          cmake -S subsystems/dsg/metal -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DDSG_METAL_LLVM_INCLUDE="$LLVM_INCLUDE" -DDSG_METAL_LLVM_AS="$LLVM_AS"
+          cmake --build "$WORK/build" -- -k 0
+
+      - name: Put LLVM's library beside the programs
+        if: runner.os == 'Windows'
+        run: cp .scratch/metal-tools/llvm/bin/LLVM-C.dll "$WORK/build/"
+
+      - name: Run the tests
+        run: ctest --test-dir "$WORK/build" --output-junit junit.xml -V
+
+      # A second run finds what the first one kept on disk.
+      - name: Translate once, and take it from the disk the second time
+        run: |
+          export INDIUM_CACHE_STATS=1 INDIUM_PIPELINE_CACHE_DIR="$PWD/$WORK/cache"
+          [ "$RUNNER_OS" = Linux ] || export INDIUM_PIPELINE_CACHE_DIR="$(cygpath -m "$INDIUM_PIPELINE_CACHE_DIR")"
+          "$WORK/build/scene" "$WORK/build/scene.metallib"
+          find "$WORK/cache" -type f
+          "$WORK/build/scene" "$WORK/build/scene.metallib"
+
+  sanitize:
+    name: Draw with a Metal library under the sanitizers (Linux, x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      WORK: .scratch/metal
+      # Mesa and LLVM keep memory until the process ends.
+      ASAN_OPTIONS: detect_leaks=0
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Install the tools
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang-20 llvm-20 llvm-20-dev ninja-build libvulkan1 mesa-vulkan-drivers vulkan-validationlayers spirv-tools
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json)" >> "$GITHUB_ENV"
+
+      - name: Fetch the sources
+        run: bash subsystems/dsg/metal/fetch.sh
+
+      - name: Build
+        run: |
+          cmake -S subsystems/dsg/metal -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER=clang++-20 -DDSG_METAL_SANITIZE=ON \
+            -DDSG_METAL_LLVM_INCLUDE="$(llvm-config-20 --includedir)" -DDSG_METAL_LLVM_AS="$(llvm-config-20 --bindir)/llvm-as"
+          cmake --build "$WORK/build" -- -k 0
+
+      - name: Run the tests
+        run: ctest --test-dir "$WORK/build" -V
+
+      - name: Draw with Vulkan's validation
+        run: |
+          DSG_METAL_VALIDATION=1 "$WORK/build/scene" "$WORK/build/scene.metallib" 2>&1 | tee validation.txt
+          ! grep "Validation message" validation.txt
+
+      # Says how LLVM's reader takes damaged bitcode. It is not made for input nobody checked, so
+      # this counts and does not fail.
+      - name: Count what damaged bitcode does
+        run: |
+          declare -A ends
+          for n in $(seq 1 2000); do
+            code=0
+            timeout 60 "$WORK/build/damaged" "$WORK/build/scene.metallib" bits "$n" > /dev/null 2> last.txt || code=$?
+            ends[$code]=$(( ${ends[$code]:-0} + 1 ))
+            if [ "$code" -gt 1 ] && [ "${ends[$code]}" -le 3 ]; then echo "--- bit $n ends with $code"; grep -m 12 -E "ERROR|#[0-9] |rror:" last.txt || true; fi
+          done
+          for code in "${!ends[@]}"; do echo "exit code $code: ${ends[$code]} of 2000"; done
