@@ -1,0 +1,87 @@
+import Foundation
+
+/// One line of `settings --json`: what a subsystem's program says of its installed systems.
+public struct Report: Decodable, Equatable, Sendable {
+    /// The subsystem runs, and did not answer its own program.
+    public var unreachable: Bool
+    public var instances: [Instance]
+
+    public static func parse(_ line: String) -> Report? {
+        try? JSONDecoder().decode(Report.self, from: Data(line.utf8))
+    }
+}
+
+/// One installed system.
+public struct Instance: Decodable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var sandbox: Bool
+    public var state: String
+    public var problem: String
+    public var shares: [Share]
+    public var folders: [String]
+    public var ports: [Port]
+}
+
+/// The host's drives or one of its standard folders, and whether the system sees it.
+public struct Share: Decodable, Equatable, Sendable {
+    public var name: String
+    public var on: Bool
+}
+
+/// A port of a system, and where the host's programs reach it.
+public struct Port: Decodable, Equatable, Sendable {
+    public var port: UInt16
+    public var program: String
+    public var listening: Bool
+    public var open: Bool
+    public var hostPort: UInt16
+    public var taken: Bool
+    public var changeable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case port, program, listening, open, taken, changeable
+        case hostPort = "host_port"
+    }
+
+    public func title(_ texts: Texts) -> String { texts.fill("Port_Name", String(port)) }
+
+    /// Who listens.
+    public func text(_ texts: Texts) -> String {
+        listening ? texts.fill("Port_Listening", program) : texts["Port_Idle"]
+    }
+
+    /// That another program of the host has the port, or nil.
+    public func warning(_ texts: Texts) -> String? {
+        taken ? texts.fill("Port_Taken", String(hostPort)) : nil
+    }
+}
+
+extension Instance {
+    /// How it is, and that it is a sandbox when it is one.
+    public func stateText(_ texts: Texts) -> String {
+        let own = texts["State_\(state)"]
+        return sandbox ? texts.fill("Item_Name", texts["Sandbox"], own) : own
+    }
+
+    /// The words that share a folder of the host's, by its name or its path, or end that.
+    public func share(_ what: String, _ on: Bool) -> [String] { ["share", id, what, on ? "on" : "off"] }
+
+    /// The words that open or close a port. The host's port stays the one chosen.
+    public func open(_ port: Port, _ on: Bool) -> [String] {
+        ["port", id, String(port.port), on ? "on" : "off"]
+    }
+
+    /// The port that was typed, or nil for what is none.
+    public static func number(_ typed: String) -> UInt16? {
+        let typed = typed.trimmingCharacters(in: .whitespaces)
+        guard typed.allSatisfy({ $0.isASCII && $0.isNumber }), let number = UInt16(typed), number != 0
+        else { return nil }
+        return number
+    }
+
+    /// The words that give a port another number on the host. A closed port stays closed.
+    public func move(_ port: Port, to number: UInt16) -> [String] {
+        open(port, port.open) + [String(number)]
+    }
+}

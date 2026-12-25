@@ -1,0 +1,158 @@
+import Combine
+import XCTest
+
+@testable import DsxSettingsCore
+
+/// A subsystem that says what a test has it say, and keeps what it was asked.
+private final class FakeSubsystem: Subsystem, @unchecked Sendable {
+    let lines: [String]
+    var refusal: String?
+    private(set) var asked: [[String]] = []
+    private(set) var followed = 0
+
+    init(_ lines: [String]) { self.lines = lines }
+
+    func run(_ words: [String]) async throws {
+        asked.append(words)
+        if let refusal { throw Failure(refusal) }
+    }
+
+    /// It says its lines and ends.
+    func follow() -> AsyncThrowingStream<String, Error> {
+        followed += 1
+        return AsyncThrowingStream { stream in
+            lines.forEach { stream.yield($0) }
+            stream.finish()
+        }
+    }
+}
+
+@MainActor
+final class SettingsTests: XCTestCase {
+    private nonisolated static let folder = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("texts")
+
+    private let texts = Texts(folder: SettingsTests.folder, language: "en")
+
+    private static let two = """
+        {"unreachable":false,"instances":[\
+        {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",\
+        "shares":[{"name":"Documents","on":true}],"folders":["/Users/me/work"],\
+        "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
+        "taken":false,"changeable":true},\
+        {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,\
+        "taken":true,"changeable":true}]},\
+        {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"state":"stopped",\
+        "problem":"","shares":[],"folders":[],"ports":[]}]}
+        """
+
+    private func model(_ subsystem: FakeSubsystem) async -> SettingsModel {
+        let model = SettingsModel(texts: texts, subsystems: [(Kind.all[0], subsystem)])
+        let known = expectation(description: "the subsystem said what it has")
+        let watch = model.$known.filter { $0 }.first().sink { _ in known.fulfill() }
+        model.follow()
+        await fulfillment(of: [known], timeout: 10)
+        watch.cancel()
+        return model
+    }
+
+    func test_x_fr20_two_distributions_are_two_entries_with_values_of_their_own() async {
+        let model = await self.model(FakeSubsystem([Self.two]))
+        XCTAssertEqual(model.items.map(\.instance.id), ["ubuntu-24.04", "zorin-18-core"])
+        XCTAssertEqual(model.items[0].instance.stateText(texts), "Running")
+        XCTAssertEqual(model.items[1].instance.stateText(texts), "Sandbox, Stopped")
+        XCTAssertEqual(model.items[0].instance.ports.count, 2)
+        XCTAssertTrue(model.items[1].instance.ports.isEmpty)
+        XCTAssertNil(model.notice)
+    }
+
+    func test_l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let ubuntu = model.items[0]
+        let (node, idle) = (ubuntu.instance.ports[0], ubuntu.instance.ports[1])
+        await model.open(node, of: ubuntu, false)
+        await model.move(node, of: ubuntu, to: " 3001 ")
+        // A closed port stays closed, and the number it has already asks nothing.
+        await model.move(idle, of: ubuntu, to: "9001")
+        await model.move(idle, of: ubuntu, to: "9000")
+        XCTAssertEqual(subsystem.asked, [
+            ["port", "ubuntu-24.04", "3000", "off"],
+            ["port", "ubuntu-24.04", "3000", "on", "3001"],
+            ["port", "ubuntu-24.04", "8000", "off", "9001"],
+        ])
+        XCTAssertEqual(model.refusals, 0)
+        for typed in ["", "0", "65536", "80a", "+80", "-1"] {
+            await model.move(node, of: ubuntu, to: typed)
+        }
+        XCTAssertEqual(subsystem.asked.count, 3)
+        XCTAssertEqual(model.refusals, 6)
+    }
+
+    func test_l_fr20_a_row_says_who_listens_and_that_the_hosts_port_is_taken() throws {
+        let ports = try XCTUnwrap(Report.parse(Self.two)).instances[0].ports
+        XCTAssertEqual(ports[0].title(texts), "Port 3000")
+        XCTAssertEqual(ports[0].text(texts), "Used by node")
+        XCTAssertNil(ports[0].warning(texts))
+        XCTAssertEqual(ports[1].text(texts), "No server is using it now")
+        XCTAssertTrue(try XCTUnwrap(ports[1].warning(texts)).contains("port 9000"))
+    }
+
+    func test_x_fr20_a_refused_change_is_said_with_its_reason() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        subsystem.refusal = "there is no such folder"
+        await model.share("/Users/me/my files", with: model.items[1], true)
+        XCTAssertEqual(subsystem.asked, [["share", "zorin-18-core", "/Users/me/my files", "on"]])
+        XCTAssertEqual(model.refused, "The change was not made: there is no such folder")
+        XCTAssertEqual(model.refusals, 1)
+        subsystem.refusal = nil
+        await model.share("Documents", with: model.items[0], false)
+        XCTAssertNil(model.refused)
+    }
+
+    func test_x_fr20_every_language_has_every_text_with_its_places() {
+        let places = { (text: String) in ["{0}", "{1}"].map { text.components(separatedBy: $0).count } }
+        let english = Texts.table(folder: Self.folder, language: "en")
+        XCTAssertFalse(english.isEmpty)
+        XCTAssertEqual(Texts.languages.count, 14)
+        for language in Texts.languages {
+            let own = Texts.table(folder: Self.folder, language: language)
+            XCTAssertEqual(Set(own.keys), Set(english.keys), language)
+            for (key, text) in own {
+                XCTAssertFalse(text.isEmpty, "\(language) \(key)")
+                XCTAssertEqual(places(text), places(english[key] ?? ""), "\(language) \(key)")
+            }
+        }
+    }
+
+    func test_x_fr20_the_users_languages_pick_the_language() {
+        XCTAssertEqual(Texts.resolve(["ko-KR"]), "ko")
+        XCTAssertEqual(Texts.resolve(["zh-Hant-HK"]), "zh-TW")
+        XCTAssertEqual(Texts.resolve(["zh-Hans-HK"]), "zh-CN")
+        XCTAssertEqual(Texts.resolve(["nl-NL", "pt-PT"]), "pt-BR")
+        XCTAssertEqual(Texts.resolve(["nl"]), "en")
+        XCTAssertEqual(Texts.keepWords("포트 80"), "포\u{2060}트 80")
+    }
+
+    /// The program ends with its input, and what it printed until then is told.
+    func test_x_fr20_a_program_is_followed_and_its_refusal_is_told() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent(Kind.all[0].program)
+        try "#!/bin/sh\necho \"$@\"\necho no >&2\nexit 3\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let program = SubsystemProgram(folder: folder, kind: Kind.all[0], state: "/a state")
+        var lines: [String] = []
+        for try await line in program.follow() { lines.append(line) }
+        XCTAssertEqual(lines, ["--state /a state settings --json --watch"])
+        do {
+            try await program.run(["port"])
+            XCTFail("a program that failed is told")
+        } catch {
+            XCTAssertEqual(error as? Failure, Failure("no"))
+        }
+    }
+}
