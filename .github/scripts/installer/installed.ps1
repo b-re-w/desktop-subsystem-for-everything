@@ -49,24 +49,28 @@ function Get-DslProcesses {
     Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Programs\*" }
 }
 
-# What of the computer setup could change and has to give back.
+# What of the computer setup could change and has to give back. WinFsp's service and driver come
+# with setup and stay. A service of each user's has the number of their session at its end.
 function Get-Computer {
     [ordered]@{
         Path = Get-SystemPath
-        Services = @(Get-CimInstance Win32_Service | ForEach-Object Name | Sort-Object) -join ' '
-        Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object Name -NotLike 'WinFsp*' | ForEach-Object Name | Sort-Object) -join ' '
+        Services = @(Get-CimInstance Win32_Service | Where-Object Name -NotLike 'WinFsp*' | ForEach-Object { $_.Name -replace '_[0-9a-f]{4,}$' } | Sort-Object -Unique)
+        Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object Name -NotLike 'WinFsp*' | ForEach-Object Name | Sort-Object -Unique)
         ProgramFiles = (Get-Acl $env:ProgramFiles).Sddl
         WslConfig = (Get-FileHash "$env:USERPROFILE\.wslconfig").Hash
         WslDistributions = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
-            ForEach-Object { $_.GetValue('DistributionName') }) -join ' '
+            ForEach-Object { $_.GetValue('DistributionName') })
     }
 }
 
 function Assert-SameComputer($Before) {
     $now = Get-Computer
-    foreach ($what in $Before.Keys) {
-        if ($now[$what] -ne $Before[$what]) { throw "$what was '$($Before[$what])' and is '$($now[$what])'" }
+    $changes = foreach ($what in $Before.Keys) {
+        Compare-Object @($Before[$what]) @($now[$what]) | ForEach-Object {
+            "$what $(if ($_.SideIndicator -eq '=>') { 'has now' } else { 'has no more' }): $($_.InputObject)"
+        }
     }
+    if ($changes) { throw "the computer is not as it was: $($changes -join '; ')" }
 }
 
 # Runs a program as another user of the computer, and gives what it said. It waits for the
