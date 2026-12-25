@@ -632,10 +632,12 @@ name = "dsl-init"
 version = "0.1.0"
 dependencies = [
  "dsl-base-protocol",
+ "dsl-host-core",
  "dsl-integration",
  "dsl-integration-protocol",
  "dsl-run",
  "dsl-run-protocol",
+ "dsx-process",
  "dsx-protocol",
  "dsx-shell",
  "dsx-transport",
