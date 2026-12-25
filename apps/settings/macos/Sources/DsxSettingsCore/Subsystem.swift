@@ -25,6 +25,24 @@ public protocol Subsystem: Sendable {
     func follow() -> AsyncThrowingStream<String, Error>
 }
 
+/// Reads a pipe to its end on a thread of its own.
+private final class Reading: @unchecked Sendable {
+    let pipe = Pipe()
+    private var data = Data()
+    private let reading = DispatchGroup()
+
+    func start() {
+        DispatchQueue.global(qos: .userInitiated).async(group: reading) { [self] in
+            data = pipe.fileHandleForReading.readDataToEndOfFile()
+        }
+    }
+
+    func end() -> Data {
+        reading.wait()
+        return data
+    }
+}
+
 /// A subsystem's own program, installed beside this app.
 public struct SubsystemProgram: Subsystem {
     private let path: URL
@@ -50,10 +68,10 @@ public struct SubsystemProgram: Subsystem {
     @discardableResult
     public func run(_ words: [String]) async throws -> String {
         let process = self.process(words)
-        let printed = Pipe()
+        let printed = Reading()
         let said = Pipe()
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = printed
+        process.standardOutput = printed.pipe
         process.standardError = said
         return try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -64,13 +82,9 @@ public struct SubsystemProgram: Subsystem {
                     return
                 }
                 // Both are read at once: a full pipe that nobody reads would stop the program.
-                var output = Data()
-                let read = DispatchGroup()
-                DispatchQueue.global(qos: .userInitiated).async(group: read) {
-                    output = printed.fileHandleForReading.readDataToEndOfFile()
-                }
+                printed.start()
                 let error = said.fileHandleForReading.readDataToEndOfFile()
-                read.wait()
+                let output = printed.end()
                 process.waitUntilExit()
                 if process.terminationStatus == 0 {
                     done.resume(returning: String(decoding: output, as: UTF8.self))

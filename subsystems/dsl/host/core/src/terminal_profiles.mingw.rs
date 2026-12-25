@@ -45,7 +45,7 @@ fn of(dsl: &Path, id: &str) -> TerminalProfile {
     profile(
         NameBegins::Label,
         PRODUCT,
-        display_name(id),
+        &display_name(id),
         command.map(str::to_owned).into(),
         ICON,
         "%USERPROFILE%",
