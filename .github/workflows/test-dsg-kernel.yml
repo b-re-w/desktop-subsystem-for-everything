@@ -159,13 +159,15 @@ jobs:
           name: dsg-kernel-x86_64
           path: kernel
 
-      # The kernel has 1 GiB of memory, which the host gives as it is touched, and 48 GiB of
-      # addresses, as XNU sets some aside for each kind of its objects.
+      # The kernel has 1 GiB of memory, which the host gives as it is touched, and 512 GiB of
+      # addresses, as on a Mac: XNU sets some aside for each kind of its objects. Addresses are not
+      # memory, so what the host holds for the process has to stay far below them. A table for each
+      # of their pages alone would be 1 GiB.
       - name: Start the kernel and read what it says
         run: |
           code=0
           ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" \
-            --memory 1024 --map-range 49152 kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
+            --memory 1024 --map-range 524288 kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
           cat output.txt errors.txt
           echo "it ended with $code"
           version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
@@ -177,6 +179,15 @@ jobs:
           says "dsx: physical memory" output.txt
           says "dsx: pieces of 64 KiB" output.txt
           says "dsx: not written yet: the interrupt controller, the timer and the processors" output.txt
+          says "dsx: addresses 524288 MiB" output.txt
           says "memory: the host holds for the kernel's process" errors.txt
+          held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" errors.txt)"
+          [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
           [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }
           [ "$failed" = 0 ]
+
+      - name: Test that the kernel's addresses cost the host nothing
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --manifest-path dsx/Cargo.toml -p dsx-memory \
+            --test window --test window_addresses --test window_given_back
