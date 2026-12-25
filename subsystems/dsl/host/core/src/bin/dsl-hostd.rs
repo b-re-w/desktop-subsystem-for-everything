@@ -36,7 +36,7 @@ use dsl_host_core::{install, layout, leaving, log, places, running, service, ses
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::link_listener::Carries;
-use dsx_transport::{Closer, Listener};
+use dsx_transport::Stop;
 
 #[cfg(windows)]
 use dsx_memory::host_facts::host::ComputerFacts as Facts;
@@ -341,7 +341,7 @@ fn pass_on(errors: ChildStderr) -> JoinHandle<String> {
 
 /// The thread that answers DSL's other programs.
 #[derive(Default)]
-struct Answering(Mutex<Option<(Closer, JoinHandle<()>)>>);
+struct Answering(Mutex<Option<(Stop, JoinHandle<()>)>>);
 
 impl Answering {
     fn start(
@@ -353,21 +353,22 @@ impl Answering {
         stop: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let listener = channels::bind(place, Carries::Frames, Caller::User)?;
-        let closer = listener.closer();
+        let over = Stop::new();
+        let ends = over.clone();
         let (session, shells) = (Arc::clone(session), Arc::clone(shells));
         let (ports, stop) = (Arc::clone(ports), Arc::clone(stop));
         let thread = std::thread::Builder::new()
             .name("dsl-service".into())
-            .spawn(move || service::serve(listener, &session, &shells, &ports, &stop))
+            .spawn(move || service::serve(listener, &ends, &session, &shells, &ports, &stop))
             .map_err(|why| why.to_string())?;
-        *lock(&self.0) = Some((closer, thread));
+        *lock(&self.0) = Some((over, thread));
         Ok(())
     }
 
     /// Takes no more connections, and leaves the place to the next service.
     fn end(&self) {
-        if let Some((closer, thread)) = lock(&self.0).take() {
-            closer.close();
+        if let Some((over, thread)) = lock(&self.0).take() {
+            over.stop();
             let _ = thread.join();
         }
     }
