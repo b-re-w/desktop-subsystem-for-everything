@@ -124,7 +124,8 @@ jobs:
           export INDIUM_CACHE_STATS=1 INDIUM_PIPELINE_CACHE_DIR="$PWD/$WORK/cache"
           [ "$RUNNER_OS" = Linux ] || export INDIUM_PIPELINE_CACHE_DIR="$(cygpath -m "$INDIUM_PIPELINE_CACHE_DIR")"
           "$WORK/build/scene" "$WORK/build/scene.metallib"
-          find "$WORK/cache" -type f
+          "$WORK/build/scene" "$WORK/build/scene.metallib" cache
+          find "$WORK/cache" -type f -exec ls -l {} +
           "$WORK/build/scene" "$WORK/build/scene.metallib"
 
   sanitize:

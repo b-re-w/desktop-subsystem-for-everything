@@ -400,6 +400,20 @@ int main(int argc, char** argv) {
         return 2;
     }
     printf("device: %s\n", device->name().c_str());
+    if (mode == "cache") {
+        // what the driver itself gives for an empty cache
+        auto vk = std::dynamic_pointer_cast<Indium::PrivateDevice>(device)->device();
+        VkPipelineCacheCreateInfo info {};
+        info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        VkPipelineCache cache = VK_NULL_HANDLE;
+        size_t size = 0;
+        const int made = Indium::DynamicVK::vkCreatePipelineCache(vk, &info, nullptr, &cache);
+        const int asked = Indium::DynamicVK::vkGetPipelineCacheData(vk, cache, &size, nullptr);
+        std::vector<char> data(size + 1);
+        size_t got = size;
+        const int given = Indium::DynamicVK::vkGetPipelineCacheData(vk, cache, &got, data.data());
+        printf("pipeline cache: made %d, asked %d for %zu bytes, given %d with %zu bytes\n", made, asked, size, given, got);
+    }
     if (mode == "calls" || mode == "fail") {
         hookVulkan();
         if (mode == "fail" && argc > 4) {
