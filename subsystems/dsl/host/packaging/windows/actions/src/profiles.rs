@@ -12,21 +12,17 @@ use std::ptr::null_mut;
 use dsl_host_core::kernel::CONTAINER;
 use dsl_integration_protocol::DESKTOP_PREFIX;
 use dsx_base::user::{user_token, OwnedHandle};
+use dsx_base::user_folders::{folder_by, UserFolder};
 use dsx_process::contain::Container;
-use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LUID};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, ImpersonateLoggedOnUser, LookupPrivilegeValueW, RevertToSelf,
     LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
     TOKEN_QUERY,
 };
-use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Registry::{RegLoadKeyW, RegUnLoadKeyW, HKEY_USERS};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath,
-};
 
 use crate::pinned::Pinned;
 use crate::registry::{wide, Key, COMPUTER, USERS};
@@ -37,6 +33,8 @@ const KEPT: [&str; 2] = ["distros", "installed"];
 /// The folder of DSL's state, in the one for the user's local data.
 const STATE: &str = "DSL";
 const LOCAL: &str = r"AppData\Local";
+/// The user's start menu, in the folder for their roaming data.
+const MENU: &str = r"Microsoft\Windows\Start Menu\Programs";
 const PROGRAMS: &str = r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs";
 
 /// What a user's registry is loaded as while its keys are removed.
@@ -85,9 +83,10 @@ fn expanded(text: &str) -> String {
 }
 
 fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
-    let folders = known_folder(user, &FOLDERID_LocalAppData)
-        .and_then(|local| Ok((local, known_folder(user, &FOLDERID_Programs)?)));
-    let (local, programs) = match folders {
+    // Where DSL itself finds them for that user.
+    let folders = folder_by(user, UserFolder::LocalAppData)
+        .and_then(|local| Ok((local, folder_by(user, UserFolder::RoamingAppData)?)));
+    let (local, roaming) = match folders {
         Ok(folders) => folders,
         Err(why) => return vec![why],
     };
@@ -98,7 +97,7 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
             std::io::Error::last_os_error()
         )];
     }
-    let mut problems = remove_files(&local, Path::new(STATE), &programs, Path::new(""));
+    let mut problems = remove_files(&local, Path::new(STATE), &roaming, Path::new(MENU));
     match (
         Key::open(&USERS, sid),
         Key::open(&USERS, &format!("{sid}_Classes")),
@@ -115,22 +114,6 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
         std::process::abort();
     }
     problems
-}
-
-fn known_folder(user: &OwnedHandle, which: &GUID) -> Result<PathBuf, String> {
-    let mut path = null_mut();
-    // SAFETY: an open token, and an out pointer whose text is copied and freed once.
-    unsafe {
-        let status = SHGetKnownFolderPath(which, 0, user.0, &mut path);
-        let folder = (status >= 0).then(|| {
-            let length = (0..).take_while(|&at| *path.add(at) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(path, length))
-        });
-        CoTaskMemFree(path.cast());
-        folder
-            .map(PathBuf::from)
-            .ok_or_else(|| format!("where the user's folders are is not told (0x{status:08x})"))
-    }
 }
 
 fn remove_signed_out(profile: &Path) -> Vec<String> {
