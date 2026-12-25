@@ -13,6 +13,9 @@
 //!
 //! `--state` names another folder than the user's own for DSL's state, and with `--report` the
 //! guest says on its console what runs in each distribution once it is up: both are for tests.
+//!
+//! `dsl-hostd [--state <folder>] --leave` starts nothing: a package that removes DSL runs it as
+//! each user, for what DSL made outside the distributions to go (`dsl_host_core::leaving`).
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -28,7 +31,7 @@ use dsl_host_core::parts::{self, Running};
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
-use dsl_host_core::{install, layout, log, places, running, service, session_end};
+use dsl_host_core::{install, layout, leaving, log, places, running, service, session_end};
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::link_listener::Carries;
 use dsx_transport::{Closer, Listener};
@@ -40,7 +43,8 @@ use dsx_memory::host_facts::host::MacFacts as Facts;
 #[cfg(target_os = "linux")]
 use dsx_memory::host_facts::host::ProcFacts as Facts;
 
-const USAGE: &str = "usage: dsl-hostd [--state <folder>] [--report] [--tell <place>]";
+const USAGE: &str =
+    "usage: dsl-hostd [--state <folder>] [--report] [--tell <place>] | [--state <folder>] --leave";
 
 /// What is found as the reason of an end that this program could not write one for.
 const DIED: &str = "DSL's service crashed; it starts again when it is asked for";
@@ -86,17 +90,19 @@ impl Waiting {
 struct Arguments {
     state: PathBuf,
     report: bool,
+    leave: bool,
     tell: Option<String>,
 }
 
 impl Arguments {
     fn read() -> Result<Arguments, String> {
-        let (mut state, mut report, mut tell) = (None, false, None);
+        let (mut state, mut report, mut leave, mut tell) = (None, false, false, None);
         let mut arguments = std::env::args_os().skip(1);
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
                 Some("--state") => state = Some(PathBuf::from(arguments.next().ok_or(USAGE)?)),
                 Some("--report") => report = true,
+                Some("--leave") => leave = true,
                 Some("--tell") => {
                     let place = arguments.next().and_then(|place| place.into_string().ok());
                     tell = Some(place.ok_or(USAGE)?);
@@ -110,6 +116,7 @@ impl Arguments {
         Ok(Arguments {
             state: std::path::absolute(state).map_err(|why| why.to_string())?,
             report,
+            leave,
             tell,
         })
     }
@@ -118,6 +125,9 @@ impl Arguments {
 fn main() -> ExitCode {
     let waiting = Arc::new(Waiting::default());
     let done = Arguments::read().and_then(|arguments| {
+        if arguments.leave {
+            return leaving::leave(&arguments.state).map(|()| ExitCode::SUCCESS);
+        }
         if let Some(place) = &arguments.tell {
             *lock(&waiting.0) = Some(Starter::at(place)?);
         }
@@ -174,10 +184,7 @@ fn run_guest(
     let state = arguments.state.as_path();
     let own = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
     let programs = own.parent().ok_or("this program is in no folder")?;
-    let program = programs.join(format!(
-        "dsx-process-kernel{}",
-        std::env::consts::EXE_SUFFIX
-    ));
+    let program = programs.join(format!("dsx-process-kernel{}", std::env::consts::EXE_SUFFIX));
     // The guest may use all the memory the computer has, as the computer's other programs may.
     let memory_mb = Facts
         .physical_memory_kb()

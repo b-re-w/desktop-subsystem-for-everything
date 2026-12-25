@@ -70,9 +70,14 @@ pub fn installing(state: &Path, id: &str) -> PathBuf {
     state.join("installing").join(id)
 }
 
+/// The folder of every distribution.
+pub fn distributions(state: &Path) -> PathBuf {
+    state.join("distros")
+}
+
 /// The folder of all that is a distribution's.
 pub fn distribution(state: &Path, id: &str) -> PathBuf {
-    state.join("distros").join(id)
+    distributions(state).join(id)
 }
 
 /// The folder the kernel reads a distribution's user space from.

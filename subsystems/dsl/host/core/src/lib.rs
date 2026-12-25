@@ -13,6 +13,7 @@
 //! - [`integration`]: the guest's apps, sound and files on the host, and the host's in the guest.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
+//! - [`leaving`]: what DSL takes back from a user when it is removed from the computer.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
@@ -42,6 +43,7 @@ pub mod install;
 pub mod integration;
 pub mod kernel;
 pub mod layout;
+pub mod leaving;
 pub mod lock;
 pub mod log;
 pub mod parts;

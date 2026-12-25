@@ -1,8 +1,9 @@
 //! Whether DSL's own programs are being replaced or removed, when none of them is to start.
 //!
-//! On Windows a program that runs keeps its file, so setup ends every user's DSL first and says
-//! so in the computer's registry until the new files are there. The packages of the other hosts
-//! replace a file while its program runs.
+//! The programs, the kernel and the guest's first files only work with the ones they were built
+//! with, so setup ends every user's DSL first and says so until the new files are there: in the
+//! registry on Windows, and with a file in `/var/run` on Linux and macOS, both of which a restart
+//! of the computer clears.
 
 #[cfg(windows)]
 #[path = "updating.mingw.rs"]
