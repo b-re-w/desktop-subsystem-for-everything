@@ -183,6 +183,9 @@ jobs:
           # Every processor the kernel has ran its first thread and answered a call, and there are two.
           processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"
           [ "${processors:-0}" -ge 2 ] || { echo "::error::not every processor runs, or there is only one"; failed=1; }
+          # With every page taken and none to be had, it goes on when the host says that it has some.
+          says "dsx: refused memory, the kernel had" output.txt
+          says "and pages came again" output.txt
           # The wait ends when it is due, and not long after.
           waited="$(sed -nE 's/^dsx: a wait of 10 ms took ([0-9]+) us.*/\1/p' output.txt)"
           { [ "${waited:-0}" -ge 10000 ] && [ "$waited" -lt 1000000 ]; } ||

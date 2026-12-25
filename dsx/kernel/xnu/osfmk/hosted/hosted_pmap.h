@@ -6,6 +6,7 @@
 #ifndef _HOSTED_HOSTED_PMAP_H_
 #define _HOSTED_HOSTED_PMAP_H_
 
+#include <stdbool.h>
 #include <mach/vm_types.h>
 #include <pexpert/i386/boot.h>
 #include <i386/pmap.h>
@@ -23,6 +24,8 @@ extern pml4_entry_t *hosted_pmap_tables(unsigned int *tables);
 
 /* Has the host make a part of physical memory ready before the kernel touches it. */
 extern void hosted_memory_ready(pmap_paddr_t from, vm_size_t length);
+/* The same, and false when the host has no memory for some of it. */
+extern bool hosted_memory_take(pmap_paddr_t from, vm_size_t length);
 
 /* Has the host show from `start` to `end` what the kernel's page tables say. */
 extern void hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end);

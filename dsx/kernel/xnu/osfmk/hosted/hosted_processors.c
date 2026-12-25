@@ -27,10 +27,12 @@
 #include <i386/misc_protos.h>
 #include <i386/mp.h>
 #include <i386/pmap.h>
-#include <vm/vm_page.h>
+#include <vm/vm_page_internal.h>
+#include <vm/vm_pageout_xnu.h>
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
 
 /* mp.c and others have these prototypes in their own text. */
@@ -174,6 +176,33 @@ answer(void *answers)
 	__atomic_fetch_add((uint32_t *)answers, 1, __ATOMIC_ACQ_REL);
 }
 
+/* Takes every page there is while the host has none to give, and waits until it says that it has. */
+static void
+report_refusal(void)
+{
+	vm_page_t taken = VM_PAGE_NULL, page;
+	uint32_t count = 0, left;
+
+	hosted_pages_refuse(true);
+	while ((page = vm_page_grab_options(VM_PAGE_GRAB_NOPAGEWAIT)) != VM_PAGE_NULL) {
+		NEXT_PAGE(page) = taken;
+		taken = page;
+		count++;
+	}
+	left = vm_page_free_count;
+	hosted_pages_refuse(false);
+	hosted_table->interrupt_send((unsigned long)cpu_number(), HOSTED_IRQ_ROOM);
+	vm_page_wait(THREAD_UNINT);
+	page = vm_page_grab_options(VM_PAGE_GRAB_NOPAGEWAIT);
+	if (page != VM_PAGE_NULL) {
+		NEXT_PAGE(page) = taken;
+		taken = page;
+	}
+	printf("dsx: refused memory, the kernel had %u pages more and %u kept back, and %s\n", count,
+	    left, page != VM_PAGE_NULL ? "pages came again" : "no page came again");
+	vm_page_free_list(taken, FALSE);
+}
+
 void
 hosted_report(void)
 {
@@ -204,6 +233,8 @@ hosted_report(void)
 	thread_block(THREAD_CONTINUE_NULL);
 	took = mach_absolute_time() - since;
 	printf("dsx: a wait of %u ms took %llu us\n", wait, took / NSEC_PER_USEC);
+
+	report_refusal();
 }
 
 /*

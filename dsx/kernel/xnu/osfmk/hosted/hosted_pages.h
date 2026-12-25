@@ -24,6 +24,7 @@ struct hosted_pages_counts {
 	uint64_t brought;               /* pieces taken into use, ever */
 	uint64_t gone;                  /* pieces the host got back, ever */
 	uint64_t records_gone;          /* pieces of records the host got back, ever */
+	uint64_t refused;               /* how often the host had no memory for a piece */
 };
 
 /*
@@ -74,10 +75,31 @@ extern bool hosted_piece_give(ppnum_t first);
 
 /* The first page of the lowest piece that is away, or false. With the lock of the pieces. */
 extern bool hosted_piece_to_bring(ppnum_t *first);
-/* Its memory and records are there after this. The records are zeros, or what they were. */
-extern void hosted_piece_bring(ppnum_t first);
+/*
+ * Its memory and records are there after this. The records are zeros, or what they were. False when
+ * the host has no memory for it: the piece is away as before.
+ */
+extern bool hosted_piece_bring(ppnum_t first);
 /* Everybody may look at its records. With both locks. */
 extern void hosted_piece_came(ppnum_t first);
+
+/*
+ * When the host has no memory for a piece it has none for the others that are away, and they do not
+ * count as free. hosted_pages_rooms() is how often the host said that it may have some again. The
+ * second says that it refused after `rooms` was read, and returns how many pages count no more, 0 when
+ * the host said so meanwhile. The third returns how many count again, 0 when all did. The last two
+ * with both locks, and the look with the lock of the pieces.
+ */
+extern uint32_t hosted_pages_rooms(void);
+extern uint32_t hosted_pages_refused(uint32_t rooms);
+extern uint32_t hosted_pages_counted_again(void);
+extern bool hosted_pages_are_refused(void);
+
+/* The host said that it may have memory again. In an interrupt. */
+extern void hosted_room_came(void);
+
+/* Has pieces be refused as if the host had no memory, to see what the kernel does. */
+extern void hosted_pages_refuse(bool refuse);
 
 /*
  * The first of `count` free pages that follow each other, in pieces that are free as a whole, there

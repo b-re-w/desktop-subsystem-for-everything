@@ -23,6 +23,10 @@
  * first, and everybody else has the page. So they are arrays of addresses too. Their memory comes with
  * the piece, and goes when the last piece it has anything of is away. What the host gives is
  * zeros, which is no mapping and no attribute, and the record is written as the piece comes.
+ *
+ * The host may have no memory for a piece. Then none that is away counts as free, so the kernel is
+ * short of pages and does what it does then: it frees some of its own, and who needs one waits. They
+ * count again when the host says that a guest's process is gone, or takes a piece back.
  */
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
@@ -31,6 +35,7 @@
 #include <kern/sched.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <vm/pmap.h>
 #include <vm/vm_page_internal.h>
 #include <i386/pmap_internal.h>
@@ -74,6 +79,14 @@ static uint32_t whole_from;
 static struct hosted_pages_counts counts;
 /* The thread that gives pieces back waits for one. With the free queue's lock. */
 static bool giver_waits;
+/* The host had no memory for the last piece that was asked for. With both locks. */
+static bool refused;
+/* How often the host said that it may have some again, and what then counts the pieces again. */
+static uint32_t rooms_came;
+static thread_call_data_t room_call;
+static bool room_call_there;
+/* A test has pieces refused. */
+static bool test_refuses;
 
 static uint32_t
 piece_of(ppnum_t page)
@@ -158,8 +171,8 @@ hosted_pages_tables(void)
 	hosted_page_attributes = (char *)(tables[ATTRIBUTES].start - hosted_first_page);
 }
 
-/* Has what the kernel keeps of the `count` pages from `page` on be there. */
-static void
+/* Has what the kernel keeps of the `count` pages from `page` on be there, or returns false. */
+static bool
 tables_ready(ppnum_t page, uint32_t count)
 {
 	for (int i = 0; i < TABLES; i++) {
@@ -172,10 +185,11 @@ tables_ready(ppnum_t page, uint32_t count)
 		}
 		from = page <= table->first ? 0 : (page - table->first) * table->each;
 		to = MIN((page + count - table->first) * table->each, table->size);
-		if (from < to) {
-			hosted_memory_ready(physical(table->start + from), to - from);
+		if (from < to && !hosted_memory_take(physical(table->start + from), to - from)) {
+			return false;
 		}
 	}
+	return true;
 }
 
 /* Gives back what the kernel keeps of a piece that went, where that is of no piece that is there. */
@@ -222,9 +236,9 @@ hosted_pages_start(void *records, vm_size_t size, vm_size_t room, ppnum_t first,
 		}
 	}
 	for (piece = 0; piece < pieces; piece++) {
-		if (!has(away, piece)) {
-			tables_ready(first_of(piece),
-			    MIN(HOSTED_PIECE_PAGES, hosted_last_page + 1 - first_of(piece)));
+		if (!has(away, piece) && !tables_ready(first_of(piece),
+		    MIN(HOSTED_PIECE_PAGES, hosted_last_page + 1 - first_of(piece)))) {
+			panic("the host has no memory for the kernel to start with");
 		}
 	}
 	return counts.away * HOSTED_PIECE_PAGES;
@@ -291,11 +305,19 @@ give(__unused void *parameter, __unused wait_result_t result)
 	/*NOTREACHED*/
 }
 
+static void
+count_again(__unused thread_call_param_t parameter, __unused thread_call_param_t other)
+{
+	vm_page_room_came();
+}
+
 void
 hosted_pages_giver_start(void)
 {
 	thread_t thread;
 
+	thread_call_setup(&room_call, count_again, NULL);
+	__atomic_store_n(&room_call_there, true, __ATOMIC_RELEASE);
 	if (kernel_thread_start_priority(give, NULL, DEPRESSPRI, &thread) != KERN_SUCCESS) {
 		panic("no thread to give memory back with");
 	}
@@ -349,6 +371,9 @@ hosted_piece_give(ppnum_t first)
 bool
 hosted_piece_to_bring(ppnum_t *first)
 {
+	if (refused) {
+		return false;
+	}
 	away_from = next(away, away_from, true);
 	if (away_from == pieces) {
 		return false;
@@ -357,12 +382,71 @@ hosted_piece_to_bring(ppnum_t *first)
 	return true;
 }
 
-void
+bool
 hosted_piece_bring(ppnum_t first)
 {
-	hosted_memory_ready(ptoa(first), PIECE);
-	tables_ready(first, HOSTED_PIECE_PAGES);
+	if (test_refuses || !hosted_memory_take(ptoa(first), PIECE)) {
+		return false;
+	}
+	if (!tables_ready(first, HOSTED_PIECE_PAGES)) {
+		/* What came of it goes back. */
+		(void)host_takes(physmap_base + ptoa(first), PIECE);
+		tables_trim(first);
+		return false;
+	}
 	counts.brought++;
+	return true;
+}
+
+uint32_t
+hosted_pages_rooms(void)
+{
+	return __atomic_load_n(&rooms_came, __ATOMIC_ACQUIRE);
+}
+
+uint32_t
+hosted_pages_refused(uint32_t rooms)
+{
+	if (rooms != hosted_pages_rooms()) {
+		return 0;
+	}
+	refused = true;
+	counts.refused++;
+	return counts.away * HOSTED_PIECE_PAGES;
+}
+
+uint32_t
+hosted_pages_counted_again(void)
+{
+	if (!refused) {
+		return 0;
+	}
+	refused = false;
+	return counts.away * HOSTED_PIECE_PAGES;
+}
+
+bool
+hosted_pages_are_refused(void)
+{
+	return refused;
+}
+
+void
+hosted_room_came(void)
+{
+	/* The count first: who was refused just now looks at it before the call can take the lock. */
+	__atomic_fetch_add(&rooms_came, 1, __ATOMIC_ACQ_REL);
+	if (__atomic_load_n(&room_call_there, __ATOMIC_ACQUIRE)) {
+		thread_call_enter(&room_call);
+	}
+}
+
+void
+hosted_pages_refuse(bool refuse)
+{
+	hosted_pages_lock();
+	test_refuses = refuse;
+	hosted_pages_unlock();
 }
 
 void
@@ -370,6 +454,13 @@ hosted_piece_came(ppnum_t first)
 {
 	put(away, piece_of(first), false);
 	counts.away--;
+}
+
+/* All pages of the piece are free, and the memory is there or the host may have it. */
+static bool
+can_be_had(uint32_t piece)
+{
+	return has(whole, piece) || (!refused && has(away, piece));
 }
 
 ppnum_t
@@ -380,12 +471,12 @@ hosted_pieces_run(uint32_t count, ppnum_t last, ppnum_t mask)
 	while (piece < pieces) {
 		ppnum_t from, end;
 
-		if (!has(away, piece) && !has(whole, piece)) {
+		if (!can_be_had(piece)) {
 			piece++;
 			continue;
 		}
 		from = first_of(piece);
-		while (piece < pieces && (has(away, piece) || has(whole, piece))) {
+		while (piece < pieces && can_be_had(piece)) {
 			piece++;
 		}
 		end = first_of(piece);

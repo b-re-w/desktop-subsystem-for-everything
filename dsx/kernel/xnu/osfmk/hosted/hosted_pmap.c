@@ -144,15 +144,15 @@ hosted_vm_init(boot_args *args)
 	i386_vm_init(0, TRUE, args);
 }
 
-/* Has the host make a part of physical memory ready, before it is touched. */
-void
-hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
+/* Has the host make a part of physical memory ready, before it is touched, or returns false. */
+bool
+hosted_memory_take(pmap_paddr_t from, vm_size_t length)
 {
 	const unsigned long *ready = hosted_table->memory_ready;
 	unsigned long at, end;
 
 	if (ready == NULL || length == 0) {
-		return;
+		return true;
 	}
 	if (from < memory_first || from - memory_first + length > memory_size) {
 		panic("physical memory from %#llx, %#lx bytes, is not there", from, length);
@@ -164,8 +164,18 @@ hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
 			continue;
 		}
 		if (hosted_table->memory_commit(at * PIECE, MIN(PIECE, memory_size - at * PIECE)) == 0) {
-			panic("the host has no memory for the kernel's");
+			return false;
 		}
+	}
+	return true;
+}
+
+/* The same for memory the kernel cannot start without. */
+void
+hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
+{
+	if (!hosted_memory_take(from, length)) {
+		panic("the host has no memory for the kernel's");
 	}
 }
 
