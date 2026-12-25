@@ -161,12 +161,18 @@ target=(
 )
 ccache="$(command -v ccache || true)"
 for name in clang clang++; do
-    # The makefiles' own flags come first, and among them ones only Apple's clang knows.
+    # The makefiles' own flags come first, and among them ones only Apple's clang knows. They also
+    # ask for a record of each command (-MJ), with which ccache keeps nothing. Nothing here reads
+    # the records, so each is an empty file.
     script "$bin/$name" <<EOF
 #!/usr/bin/env bash
 arguments=()
-for argument in "\$@"; do
-    [[ "\$argument" == -mno-implicit-sme ]] || arguments+=("\$argument")
+while ((\$#)); do
+    case "\$1" in
+        -mno-implicit-sme) shift ;;
+        -MJ) : > "\$2"; shift 2 ;;
+        *) arguments+=("\$1"); shift ;;
+    esac
 done
 exec $ccache $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything
 EOF
