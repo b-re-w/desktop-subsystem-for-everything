@@ -7,7 +7,9 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Product>Desktop Subsystem for Everything</Product>
-    <Company>Thisisthepy</Company>
+    <Company>ThisIsThePy</Company>
+    <!-- The version a build names is the one the program has, without the commit after it. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Copyright>Copyright ThisIsThePy. Licensed under the Apache License 2.0.</Copyright>
   </PropertyGroup>
 
