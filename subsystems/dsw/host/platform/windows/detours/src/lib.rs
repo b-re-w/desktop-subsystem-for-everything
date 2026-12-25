@@ -78,11 +78,22 @@ pub unsafe fn put_in(
     told: &[u8],
     create: CreateProcess,
 ) -> bool {
+    // Detours writes the helper's word size over that of this program, and looks for it from the end
+    // of the name on.
+    let mut own_size = library.to_vec();
+    if cfg!(target_pointer_width = "32") {
+        if let Some(digits) = (library.len().checked_sub(b"64.dll\0".len()))
+            .and_then(|start| own_size.get_mut(start..start + 2))
+        {
+            digits.copy_from_slice(b"32");
+        }
+    }
     let name = library.as_ptr().cast::<c_char>();
+    let own_size = own_size.as_ptr().cast::<c_char>();
     // SAFETY: the caller keeps the handles open, and all pointers outlive the calls.
     unsafe {
         (PutLibraryIn(made.hProcess, name) != 0
-            || DetourProcessViaHelperW(made.dwProcessId, name, Some(create)) != 0)
+            || DetourProcessViaHelperW(made.dwProcessId, own_size, Some(create)) != 0)
             && DetourCopyPayloadToProcess(
                 made.hProcess,
                 &TOLD,

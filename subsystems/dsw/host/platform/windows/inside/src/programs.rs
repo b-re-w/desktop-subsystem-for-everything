@@ -179,7 +179,6 @@ unsafe fn start(
             return 0;
         }
         let library: Vec<u8> = told.library.bytes().chain([0]).collect();
-        let library = for_this_size(&library);
         // One that cannot be told where its files are does not run: it would look for them on the
         // host, be refused, and break in ways nobody could explain.
         if !dsw_detours::put_in(made, &library, told.text().as_bytes(), CreateProcessW::real) {
@@ -228,21 +227,6 @@ unsafe fn with_window_id(
         own.StartupInfo.lpTitle = window_id.as_mut_ptr();
         Some(own)
     }
-}
-
-/// The library for programs of this one's size. Detours takes the other one for the others by the
-/// two digits before the ending.
-fn for_this_size(library: &[u8]) -> Vec<u8> {
-    let mut library = library.to_vec();
-    let digits = if NARROW { b"32" } else { b"64" };
-    let end = library.len() - 1;
-    if let Some(place) = end
-        .checked_sub(6)
-        .and_then(|start| library.get_mut(start..start + 2))
-    {
-        place.copy_from_slice(digits);
-    }
-    library
 }
 
 fn installs_driver(line: &str) -> bool {

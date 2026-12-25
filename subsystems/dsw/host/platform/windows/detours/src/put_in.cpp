@@ -70,8 +70,7 @@ extern "C" VOID CALLBACK FinishHelper(HWND, HINSTANCE, LPSTR, INT)
     if (asked == nullptr || size < sizeof(*asked)) {
         ExitProcess(1);
     }
-    // Detours has written its own word size into the name, and a name is wanted here that says
-    // nothing of the program yet.
+    // Detours has written its own word size into the name, and PutLibraryIn wants the first.
     char name[MAX_PATH];
     size_t length = 0;
     if (FAILED(StringCchCopyA(name, ARRAYSIZE(name), asked->rDlls))
