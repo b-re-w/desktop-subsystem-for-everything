@@ -1,7 +1,7 @@
 Look for hidden disks only with a driver of disks
 
 diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
-index 6824ed8..0c6134d 100644
+index 6824ed8c349f..0c6134dcfea3 100644
 --- a/iokit/Kernel/IOService.cpp
 +++ b/iokit/Kernel/IOService.cpp
 @@ -5396,7 +5396,11 @@ IOService::publishHiddenMedia(IOService * parent)

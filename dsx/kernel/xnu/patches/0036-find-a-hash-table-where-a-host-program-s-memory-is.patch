@@ -1,7 +1,7 @@
 Find a hash table where a host program's memory is
 
 diff --git a/osfmk/kern/smr_hash.h b/osfmk/kern/smr_hash.h
-index aabac62..b085a66 100644
+index aabac621e98d..b085a6691cca 100644
 --- a/osfmk/kern/smr_hash.h
 +++ b/osfmk/kern/smr_hash.h
 @@ -501,11 +501,11 @@ smr_hash_array_decode(const struct smr_hash *smrh)

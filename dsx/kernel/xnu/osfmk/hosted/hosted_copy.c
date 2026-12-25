@@ -220,6 +220,10 @@ copy(vm_map_t map, vm_map_offset_t other, char *kernel, vm_size_t length, bool w
 			}
 			done = stretch((char *)(vm_offset_t)other, kernel, now);
 		} else {
+			/* The host shows a program nothing here, so bringing a page would change nothing. */
+			if (other < hosted_table->user_start || other >= hosted_table->user_end) {
+				return EFAULT;
+			}
 			const uint32_t rooms = hosted_pages_rooms();
 			pmap_t pmap = map->pmap;
 			pmap_paddr_t pa;
@@ -402,7 +406,8 @@ hosted_copy_report(void)
 		printf("dsx: the host has no room for a program's memory\n");
 		return;
 	}
-	map = vm_map_create_options(pmap, 0, vm_compute_max_offset(TRUE), VM_MAP_CREATE_DEFAULT);
+	map = vm_map_create_options(pmap, vm_compute_min_offset(), vm_compute_max_offset(TRUE),
+	    VM_MAP_CREATE_DEFAULT);
 	if (kmem_alloc(kernel_map, &own, 2 * PAGE_SIZE, KMA_PAGEABLE | KMA_DATA_SHARED,
 	    VM_KERN_MEMORY_OSFMK) == KERN_SUCCESS) {
 		before = vm_map_switch_to(map);
