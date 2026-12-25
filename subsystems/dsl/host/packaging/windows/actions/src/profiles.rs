@@ -233,12 +233,12 @@ pub fn remove_keys(own: &Key, classes: &Key) -> Vec<String> {
     };
     const APPS: &str = r"Software\DSL\Apps";
     let is_own = |id: &String| id.starts_with(DESKTOP_PREFIX);
-    let apps = Key::open_to_read(&own, APPS).ok().flatten();
+    let apps = Key::open_to_read(own, APPS).ok().flatten();
     for id in apps.iter().flat_map(Key::keys).filter(is_own) {
         let types = format!(r"{id}\Capabilities\FileAssociations");
         let types = apps
             .as_ref()
-            .and_then(|apps| Key::open_to_read(&apps, &types).ok().flatten());
+            .and_then(|apps| Key::open_to_read(apps, &types).ok().flatten());
         for ending in types.iter().flat_map(Key::values) {
             if ending.starts_with('.') && !ending.contains('\\') {
                 said(classes.remove_value(&format!(r"{ending}\OpenWithProgids"), &id));
