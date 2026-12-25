@@ -31,9 +31,11 @@ mod windows;
 pub use windows::{in_console, Links};
 
 /// The most characters Windows takes as one command line, with its end.
+#[cfg_attr(not(windows), allow(dead_code))]
 const LONGEST_LINE: usize = 32_767;
 
 /// Where the host shows the distributions' files.
+#[cfg_attr(not(windows), allow(dead_code))]
 const SHOWN_AT: &str = r"\\dsx";
 
 type Key = [u8; 32];
@@ -123,6 +125,7 @@ fn path(places: &Places, hosts: &std::ffi::OsStr) -> String {
 }
 
 /// What Windows is asked to start.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct Line {
     program: String,
@@ -134,6 +137,7 @@ struct Line {
 }
 
 /// Reads what the distribution `id` asks for. `places` is what it sees of the host.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn line(asked: &RunProgram, places: &Places, id: &str) -> Result<Line, String> {
     let shown_at = format!(r"{SHOWN_AT}\{id}");
     let host = |place: &str| places.host(place, &shown_at);

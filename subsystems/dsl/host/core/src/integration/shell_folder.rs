@@ -119,6 +119,7 @@ impl Places {
 
     /// The host's path for a place the guest names: `drives:c/a`, `share-1a2b:a`, or a whole path
     /// of the distribution's own, which the host shows below `shown_at`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn host(&self, place: &str, shown_at: &str) -> Result<String, String> {
         let shared = |folders: &[(String, PathBuf)]| {
             let one = |(name, root): &(String, PathBuf)| SharedFolder {
