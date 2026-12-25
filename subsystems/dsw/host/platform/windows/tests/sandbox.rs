@@ -464,13 +464,6 @@ fn is_shut_in(built: &Path, end: &str) {
     let app = test.install_from(&file);
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     assert_eq!(test.ask(&app, "child"), "missing: []");
-    // A package may bring a library of this kind.
-    let caller = format!("dsw-package{}", end.replace(".dll", ".exe"));
-    fs::copy(built.join(PACKAGES), test.sandbox.0.programs.join(caller)).unwrap();
-    let of_package = test.install_from(&package(&test, |package| {
-        package.library = built.join("dsw_probe_action.dll")
-    }));
-    assert_eq!(test.ask(&of_package, "installed"), "missing: []");
     for key in [r"SOFTWARE\DSW Probe", r"SOFTWARE\WOW6432Node\DSW Probe"] {
         assert!(!has_key(HKEY_LOCAL_MACHINE, key));
     }
@@ -478,6 +471,13 @@ fn is_shut_in(built: &Path, end: &str) {
     fs::write(&secret, "secret").unwrap();
     let read = format!("read \"{}\"", secret.display());
     assert_eq!(test.ask(&app, &read), "NotFound");
+    // A package may bring a library of this kind.
+    let caller = format!("dsw-package{}", end.replace(".dll", ".exe"));
+    fs::copy(built.join(PACKAGES), test.sandbox.0.programs.join(caller)).unwrap();
+    let of_package = test.install_from(&package(&test, |package| {
+        package.library = built.join("dsw_probe_action.dll")
+    }));
+    assert_eq!(test.ask(&of_package, "installed"), "missing: []");
 }
 
 #[test]

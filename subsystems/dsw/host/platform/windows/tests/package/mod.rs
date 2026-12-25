@@ -8,9 +8,9 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     MsiCloseHandle, MsiCreateRecord, MsiDatabaseCommit, MsiDatabaseOpenViewW,
-    MsiGetSummaryInformationW, MsiOpenDatabaseW, MsiRecordSetInteger, MsiRecordSetStreamW,
-    MsiRecordSetStringW, MsiSummaryInfoPersist, MsiSummaryInfoSetPropertyW, MsiViewExecute,
-    MSIHANDLE,
+    MsiGetSummaryInformationW, MsiOpenDatabaseW, MsiOpenPackageExW, MsiRecordSetInteger,
+    MsiRecordSetStreamW, MsiRecordSetStringW, MsiSetInternalUI, MsiSummaryInfoPersist,
+    MsiSummaryInfoSetPropertyW, MsiViewExecute, INSTALLUILEVEL_NONE, MSIHANDLE,
 };
 
 pub struct Package {
@@ -151,6 +151,7 @@ impl Package {
         if !self.beside {
             fs::remove_file(&cabinet).unwrap();
         }
+        opens(&path);
         path
     }
 
@@ -409,6 +410,20 @@ impl Package {
             );
         }
     }
+}
+
+/// The host itself takes the package at `path` for one, so what a test finds is the sandbox's doing.
+fn opens(path: &Path) {
+    let _com = dsx_base::com_apartment::ComApartment::enter();
+    let mut session = 0;
+    // SAFETY: the path ends with a zero, and no window is named. The product is one that changes
+    // nothing of the computer.
+    let code = unsafe {
+        MsiSetInternalUI(INSTALLUILEVEL_NONE, null_mut());
+        MsiOpenPackageExW(wide(path).as_ptr(), 1, &mut session)
+    };
+    assert_eq!(code, 0, "the host opens no such package");
+    drop(Handle(session));
 }
 
 /// What the package says of itself before anything reads its tables.
