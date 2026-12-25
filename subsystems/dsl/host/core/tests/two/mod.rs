@@ -128,22 +128,12 @@ impl Two {
              os.fork() and os._exit(0); \
              [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]"
         );
+        const PLACE: &str = "/run/dsl-test-server.py";
+        self.write(id, PLACE, &server);
+        // Without a pipe to it, for which `systemd-run` would wait until the service ends.
         let words = ["shell", "-d", id, "-u", "root", "--cd", "~", "--"];
-        let run = ["systemd-run", "--service-type=forking", "python3", "-"];
-        let mut dsl = program(&self.shell.programs, "dsl")
-            .arg("--state")
-            .arg(&self.shell.state)
-            .args(words)
-            .args(&run[..2])
-            .args(["--pipe", "--quiet"])
-            .args(&run[2..])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = dsl.stdin.take().unwrap();
-        input.write_all(server.as_bytes()).unwrap();
-        drop(input);
-        assert!(dsl.wait().unwrap().success());
+        let run = ["systemd-run", "--service-type=forking", "python3", PLACE];
+        self.must(&[&words[..], &run].concat());
     }
 }
 
