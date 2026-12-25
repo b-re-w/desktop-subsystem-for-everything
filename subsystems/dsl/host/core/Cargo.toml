@@ -82,6 +82,7 @@ dsx-window = { path = "../../../../dsx/window" }
 # Files that take room only for what is written to them, and files one process at a time holds.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Environment",
