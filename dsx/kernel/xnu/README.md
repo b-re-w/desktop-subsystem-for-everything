@@ -36,6 +36,9 @@ Not written: the memory of guest processes and their system calls, the BSD side'
   interrupts, the time, processors, what the host shows of the kernel's memory, what it has back of
   it, and the cryptography's table.
 - `crypto/`: the cryptography the kernel calls (see "Cryptography").
+- `threads/`: what makes the kernel's side of the threads of programs, two files of Apple's
+  libpthread that are fetched as the kernel is (APSL 2.0), a part of the kernel. A Mac's boot loader
+  brings it as an extension.
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`) and small stand-ins for macOS's tools.
 - `tests/`: a test of `macho_to_elf.py`, and one of `crypto/` against other implementations.

@@ -322,6 +322,10 @@ while IFS= read -r file; do crypto+=("$work/bearssl/src/$file"); done < "$here/c
 for file in "${crypto[@]}"; do
     DSX_XNU_OBJECTS+=" $obj/crypto/$(basename "$file" .c).o"
 done
+threads=("$work"/libpthread/kern/kern_{support,synch}.c "$here/threads/register.c")
+for file in "${threads[@]}"; do
+    DSX_XNU_OBJECTS+=" $obj/pthread/$(basename "$file" .c).o"
+done
 
 mkdir -p "$obj"
 variables=(
@@ -391,6 +395,24 @@ printf '%s\0' "${crypto[@]}" | xargs -0 -P "$jobs" -I{} sh -c '
     -DBR_USE_UNIX_TIME=0 -I "$here/crypto/library" -I "$here/crypto/include" \
     -I "$work/bearssl/inc" -I "$work/bearssl/src" -I "$work/monocypher/src"
 
+# The kernel's side of the threads of programs. On a Mac it is an extension the boot loader brings,
+# which the kernel cannot start its BSD side without. So it is compiled as an extension is, without
+# what the headers show to the kernel alone, and linked in. threads/register.c is in the place of
+# what an extension does when it is loaded.
+mkdir -p "$obj/pthread"
+includes=()
+for folder in "$work"/libpthread/{private,include,} "$obj"/EXPORT_HDRS/{osfmk,bsd,libkern,pexpert,iokit} \
+    "$src/EXTERNAL_HEADERS" "$sdk/usr/local/include/kernel"; do
+    includes+=(-I "$folder")
+done
+for file in "${threads[@]}"; do
+    "$bin/clang" -mkernel -msoft-float -ffreestanding -nostdlibinc -std=gnu17 -O2 \
+        -DKERNEL=1 -DKERNEL_PRIVATE=1 -DPRIVATE=1 -DAPPLE=1 -D__LITTLE_ENDIAN__ \
+        -DABSOLUTETIME_SCALAR_TYPE=1 -D__PTHREAD_EXPOSE_INTERNALS__=1 \
+        -Dport_name_to_thread=dsx_port_name_to_thread "${includes[@]}" \
+        -c "$file" -o "$obj/pthread/$(basename "$file" .c).o"
+done
+
 linked="$obj/RELEASE_X86_64/kernel.unstripped.noctf"
 built=0
 run_make build || built=$?
@@ -404,5 +426,6 @@ done
 mkdir -p "$out/licences"
 cp "$src/APPLE_LICENSE" "$out/licences/xnu.txt"
 cp "$work/bearssl/LICENSE.txt" "$out/licences/bearssl.txt"
+cp "$src/APPLE_LICENSE" "$out/licences/libpthread.txt"
 cp "$work/monocypher/LICENCE.md" "$out/licences/monocypher.md"
 echo "$out/kernel"

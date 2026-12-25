@@ -35,6 +35,7 @@ extern int insn_copyin_count;
 extern int nx_enabled;
 extern bool serial_console_enabled;
 extern void serial_putc(char c);
+extern void dsx_threads_register(void);
 extern void hosted_main(const struct hosted_host *table) __attribute__((noreturn));
 
 /* How much of a program's text is kept when it faults, as i386_init.c says it. */
@@ -193,6 +194,8 @@ hosted_main(const struct hosted_host *table)
 	power_management_init();
 	processor_bootstrap();
 
+	/* The boot loader's extension for the threads of programs is part of this kernel. */
+	dsx_threads_register();
 	machine_startup();
 	hosted_not_yet("what comes after machine_startup()");
 }
