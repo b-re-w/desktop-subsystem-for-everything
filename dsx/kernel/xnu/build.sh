@@ -188,7 +188,8 @@ target=(
 ccache="$(command -v ccache || true)"
 # Warnings of another clang than Apple's say nothing of the kernel, so they are off. These are errors
 # in every clang and stay so: a call of a function that no header declares, and a pointer to a
-# function or a number in the place of one of another type.
+# function or a number in the place of one of another type. A file that is only warned of the last in
+# its own project says so with -Wno-error=int-conversion, which has to come after these.
 always=(
     -Werror=implicit-function-declaration -Werror=int-conversion
     -Werror=incompatible-function-pointer-types
@@ -199,15 +200,16 @@ for name in clang clang++; do
     # the records, so each is an empty file.
     script "$bin/$name" <<EOF
 #!/usr/bin/env bash
-arguments=()
+arguments=() last=()
 while ((\$#)); do
     case "\$1" in
+        -Wno-error=int-conversion) last+=("\$1"); shift ;;
         -mno-implicit-sme) shift ;;
         -MJ) : > "\$2"; shift 2 ;;
         *) arguments+=("\$1"); shift ;;
     esac
 done
-exec ${ccache:+$(printf '%q' "$ccache")} $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything ${always[*]}
+exec ${ccache:+$(printf '%q' "$ccache")} $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything ${always[*]} "\${last[@]}"
 EOF
 done
 
@@ -399,18 +401,26 @@ printf '%s\0' "${crypto[@]}" | xargs -0 -P "$jobs" -I{} sh -c '
 # which the kernel cannot start its BSD side without. So it is compiled as an extension is, without
 # what the headers show to the kernel alone, and linked in. threads/register.c is in the place of
 # what an extension does when it is loaded.
+#
+# libpthread hands pointers to functions that take a user address or a uintptr_t, all of 64 bits here,
+# and its own project (xcodescripts/kext.xcconfig) makes no error of that. So it is a warning for
+# these files, and stays an error in the kernel.
 mkdir -p "$obj/pthread"
 includes=()
 for folder in "$work"/libpthread/{private,include,} "$obj"/EXPORT_HDRS/{osfmk,bsd,libkern,pexpert,iokit} \
     "$src/EXTERNAL_HEADERS" "$sdk/usr/local/include/kernel"; do
     includes+=(-I "$folder")
 done
+failed=()
 for file in "${threads[@]}"; do
     "$bin/clang" -mkernel -msoft-float -ffreestanding -nostdlibinc -std=gnu17 -O2 \
         -DKERNEL=1 -DKERNEL_PRIVATE=1 -DPRIVATE=1 -DAPPLE=1 -D__LITTLE_ENDIAN__ \
-        -DABSOLUTETIME_SCALAR_TYPE=1 -D__PTHREAD_EXPOSE_INTERNALS__=1 \
+        -Wno-error=int-conversion -DABSOLUTETIME_SCALAR_TYPE=1 -D__PTHREAD_EXPOSE_INTERNALS__=1 \
         -Dport_name_to_thread=dsx_port_name_to_thread "${includes[@]}" \
-        -c "$file" -o "$obj/pthread/$(basename "$file" .c).o"
+        -c "$file" -o "$obj/pthread/$(basename "$file" .c).o" || {
+        [[ "${DSX_XNU_KEEP_GOING:-}" == 1 ]] || exit 1
+        failed+=("$file")
+    }
 done
 
 linked="$obj/RELEASE_X86_64/kernel.unstripped.noctf"
@@ -419,6 +429,10 @@ run_make build || built=$?
 for file in undefined.txt map; do
     [[ ! -e "$linked.$file" ]] || cp "$linked.$file" "$out/kernel.$file"
 done
+if ((${#failed[@]})); then
+    echo "these files of libpthread did not compile, and the errors are above: ${failed[*]}" >&2
+    exit 1
+fi
 [[ "$built" == 0 ]] || exit "$built"
 
 "$python" "$here/tools/macho_to_elf.py" "$linked" "$out/kernel"
