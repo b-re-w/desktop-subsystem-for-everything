@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use dsw_host_core::app::{Id, Program};
+use dsw_host_core::app::{App, Id, Program};
 use dsw_host_core::notice::Notice;
 use dsw_host_core::sandbox::{Ended, Platform, Run};
 use dsw_view::told::Told;
@@ -14,6 +14,7 @@ use dsx_base::user_folders::{own_folder, UserFolder};
 
 use crate::container::{Capabilities, Container};
 use crate::copies::Copies;
+use crate::entries::{id_of, name_of, Entries};
 use crate::keys::{self, Notes};
 use crate::launch::{Job, Launch};
 use crate::offered::Counter;
@@ -28,8 +29,11 @@ pub struct Windows {
     /// What the names of the apps' containers begin with, and the name of the key all theirs are
     /// under.
     pub name: String,
-    /// The folder of the libraries the apps' programs are given.
+    /// The folder of the libraries the apps' programs are given, and of the program that starts them
+    /// from the start menu.
     pub programs: PathBuf,
+    /// The folder of the user's start menu.
+    pub menu: PathBuf,
     pub show: fn(&Notice) -> Result<bool, String>,
 }
 
@@ -46,6 +50,8 @@ impl Windows {
             ),
             name: "DSW".to_owned(),
             programs,
+            menu: own_folder(UserFolder::RoamingAppData)?
+                .join(r"Microsoft\Windows\Start Menu\Programs"),
             show: crate::notice::show,
         })
     }
@@ -75,9 +81,18 @@ impl Windows {
             programs: self.programs.to_string_lossy().into_owned(),
             library: library.to_string_lossy().into_owned(),
             drives: store::drives(),
+            app: name_of(&self.name, id),
             profile,
             ..Told::default()
         })
+    }
+
+    fn entries(&self, id: &Id) -> Entries<'_> {
+        Entries {
+            menu: &self.menu,
+            programs: &self.programs,
+            app: name_of(&self.name, id),
+        }
     }
 
     fn known(&self, id: &Id) -> Result<(Folders, Told), String> {
@@ -121,6 +136,11 @@ impl Platform for Windows {
         store::bring(&told, &folders, file)
     }
 
+    fn show_app(&self, app: &App) -> Result<(), String> {
+        let (_, told) = self.known(&app.id)?;
+        self.entries(&app.id).show(app, &told)
+    }
+
     fn programs(&self, id: &Id) -> Result<Vec<Program>, String> {
         let (folders, told) = self.known(id)?;
         store::programs(&told, &folders)
@@ -145,6 +165,7 @@ impl Platform for Windows {
         told.notes = format!(r"{}\{notes}", told.keys);
         let notes = Notes::new(format!(r"{}\{notes}", self.key(id)))?;
         told.installing = installs;
+        told.window_id = id_of(&told.app, program);
         told.folders = permissions.folders.clone();
         let copies = if told.folders.is_empty() {
             None
@@ -187,6 +208,7 @@ impl Platform for Windows {
 
     fn remove(&self, id: &Id) -> Result<(), String> {
         Job::end(&self.job(id))?;
+        self.entries(id).remove()?;
         let container = Container::of(&self.container(id))?;
         // A container that was never made has no folder.
         if let Ok(folder) = container.folder() {

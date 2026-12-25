@@ -14,8 +14,9 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegNotifyChangeKeyValue,
-    RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_NOTIFY_CHANGE_LAST_SET,
-    REG_NOTIFY_THREAD_AGNOSTIC, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD,
+    REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_THREAD_AGNOSTIC, REG_OPTION_NON_VOLATILE,
+    REG_OPTION_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::CreateEventW;
 
@@ -115,14 +116,48 @@ pub fn make(path: &str, user: &str, container: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes the key `path` and all below it, and the one above when that leaves nothing in it.
-pub fn remove(path: &str) -> Result<(), String> {
+/// Writes texts and numbers into the key `path` of the user's, which is made when it is not there.
+pub fn write(path: &str, texts: &[(&str, &str)], numbers: &[(&str, u32)]) -> Result<(), String> {
+    let key = create(path, REG_OPTION_NON_VOLATILE, None)?;
+    let set = |name: &str, kind: u32, bytes: &[u8]| {
+        let letters = wide(name);
+        // SAFETY: the name ends with a zero, and the value is as long as said.
+        let code = unsafe {
+            RegSetValueExW(
+                key.0,
+                letters.as_ptr(),
+                0,
+                kind,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+            )
+        };
+        check(&format!("writing {name} into the key {path}"), code)
+    };
+    for (name, text) in texts {
+        let bytes: Vec<u8> = wide(text).into_iter().flat_map(u16::to_le_bytes).collect();
+        set(name, REG_SZ, &bytes)?;
+    }
+    for (name, number) in numbers {
+        set(name, REG_DWORD, &number.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+/// Removes the key `path` and all below it.
+pub fn remove_one(path: &str) -> Result<(), String> {
     let letters = wide(path);
     // SAFETY: the path ends with a zero.
     let code = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, letters.as_ptr()) };
     if !matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
         check(&format!("removing the key {path}"), code)?;
     }
+    Ok(())
+}
+
+/// Removes the key `path` and all below it, and the one above when that leaves nothing in it.
+pub fn remove(path: &str) -> Result<(), String> {
+    remove_one(path)?;
     if let Some((above, _)) = path.rsplit_once('\\') {
         let above = wide(above);
         // SAFETY: the path ends with a zero. The host removes no key that has others in it, and

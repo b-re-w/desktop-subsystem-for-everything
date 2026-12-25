@@ -61,7 +61,7 @@ pub trait Platform {
     fn record(&self, id: &Id) -> Result<Option<String>, String>;
     /// Writes down a new app; `false` when there is one with this id.
     fn claim(&self, id: &Id, record: &str) -> Result<bool, String>;
-    /// Writes down an app anew.
+    /// Writes down an app anew. Fails for one that is not there any more.
     fn keep(&self, id: &Id, record: &str) -> Result<(), String>;
     /// The host's folders for its system, its programs and what those keep.
     fn system_folders(&self) -> Result<Vec<String>, String>;
@@ -69,13 +69,15 @@ pub trait Platform {
     fn make(&self, id: &Id) -> Result<(), String>;
     /// Copies the host's file `file` to the app's own files, and says what program it is there.
     fn bring(&self, id: &Id, file: &Path) -> Result<Program, String>;
+    /// Shows the app in the host's start menu and in its list of installed apps, as it is now.
+    fn show_app(&self, app: &App) -> Result<(), String>;
     /// The programs the app put into the start menu and on the desktop of its own.
     fn programs(&self, id: &Id) -> Result<Vec<Program>, String>;
     /// Runs a program, until it and all it started are gone. When it ended and programs it started
     /// go on, `goes_on` is asked with how it ended, and again each time one more of them is gone,
     /// until it says that nothing more is waited for.
     fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String>;
-    /// Ends the app's programs, and removes its files, its keys, its container, and last what was
+    /// Ends the app's programs, and removes what the host shows of it, its files, its keys, its container, and last what was
     /// written down of it.
     fn remove(&self, id: &Id) -> Result<(), String>;
     /// The language the user reads.
@@ -194,7 +196,7 @@ impl<P: Platform> Sandbox<P> {
                 _ => return false,
             };
             app.take(programs);
-            is_there = self.0.keep(&id, &app.json().to_string()).is_ok();
+            is_there = self.keep(app).is_ok();
             if is_there {
                 installed(app);
             }
@@ -220,8 +222,14 @@ impl<P: Platform> Sandbox<P> {
             // It goes on needing what is beside it.
             app.permissions = permissions;
         }
-        self.0.keep(&app.id, &app.json().to_string())?;
+        self.keep(app)?;
         Ok(Outcome::Done(()))
+    }
+
+    /// Writes `app` down as it is now, and has the host show it.
+    fn keep(&self, app: &App) -> Result<(), String> {
+        self.0.keep(&app.id, &app.json().to_string())?;
+        self.0.show_app(app)
     }
 
     /// What is left to do for an app that was installed while programs of it went on.
@@ -230,17 +238,24 @@ impl<P: Platform> Sandbox<P> {
             // The app itself tried, on its first run.
             self.refuse::<()>(&app.name, Need::Driver)?;
         }
-        // It may have been removed since, or allowed more.
-        let Ok(mut now) = self.find(app.id.as_str()) else {
-            return Ok(Outcome::Done(()));
-        };
-        let programs = self.0.programs(&app.id)?;
-        if !programs.is_empty() && programs != now.programs {
-            now.take(programs);
-            self.0.keep(&now.id, &now.json().to_string())?;
+        if let Some(now) = self.look_again(&app.id)? {
+            *app = now;
         }
-        *app = now;
         Ok(Outcome::Done(()))
+    }
+
+    /// Has the host show the programs that are in the app's start menu now: it may have brought
+    /// itself up to date. `None` when the app was removed in the meantime.
+    fn look_again(&self, id: &Id) -> Result<Option<App>, String> {
+        let Ok(mut app) = self.find(id.as_str()) else {
+            return Ok(None);
+        };
+        let programs = self.0.programs(id)?;
+        if !programs.is_empty() && programs != app.programs {
+            app.take(programs);
+            self.keep(&app)?;
+        }
+        Ok(Some(app))
     }
 
     /// Runs the program of the app `id` that is called `program`, or is at that path as the app
@@ -277,6 +292,7 @@ impl<P: Platform> Sandbox<P> {
             installs: false,
         };
         let ended = self.0.run(run, &mut |_| true)?;
+        self.look_again(&app.id)?;
         match ended.need() {
             Some(need) => self.refuse(&program.name, need),
             None => Ok(Outcome::Done(ended.code)),
@@ -354,6 +370,8 @@ mod tests {
         goes_on: Vec<Vec<Program>>,
         now: RefCell<Option<Vec<Program>>>,
         ran: RefCell<Vec<(String, bool, Permissions)>>,
+        /// The names in the host's start menu.
+        entries: RefCell<BTreeMap<String, Vec<String>>>,
         shown: RefCell<Vec<Notice>>,
         opens_in_dsw: Cell<bool>,
     }
@@ -375,6 +393,12 @@ mod tests {
         fn keep(&self, id: &Id, record: &str) -> Result<(), String> {
             let mut records = self.records.borrow_mut();
             records.insert(id.to_string(), record.to_owned());
+            Ok(())
+        }
+        fn show_app(&self, app: &App) -> Result<(), String> {
+            let names = app.programs.iter().map(|program| program.name.clone());
+            let mut entries = self.entries.borrow_mut();
+            entries.insert(app.id.to_string(), names.collect());
             Ok(())
         }
         fn system_folders(&self) -> Result<Vec<String>, String> {
@@ -410,6 +434,7 @@ mod tests {
         fn remove(&self, id: &Id) -> Result<(), String> {
             self.made.borrow_mut().retain(|made| made != id);
             self.records.borrow_mut().remove(id.as_str());
+            self.entries.borrow_mut().remove(id.as_str());
             Ok(())
         }
         fn language(&self) -> UiLanguage {
@@ -441,7 +466,9 @@ mod tests {
     }
 
     fn is_empty(sandbox: &Sandbox<Host>) -> bool {
-        sandbox.0.records.borrow().is_empty() && sandbox.0.made.borrow().is_empty()
+        sandbox.0.records.borrow().is_empty()
+            && sandbox.0.made.borrow().is_empty()
+            && sandbox.0.entries.borrow().is_empty()
     }
 
     #[test]
@@ -493,6 +520,24 @@ mod tests {
         };
         assert_eq!(app.programs.len(), 2);
         assert_eq!(sandbox.list().unwrap(), [app]);
+    }
+
+    #[test]
+    fn w_fr11_the_host_shows_the_programs_the_app_has_now() {
+        let (sandbox, _) = install(Host {
+            installs: vec![program("App")],
+            ..Host::default()
+        });
+        let shown = |sandbox: &Sandbox<Host>| sandbox.0.entries.borrow()["app-setup"].clone();
+        assert_eq!(shown(&sandbox), ["App"]);
+        // It brings itself up to date while it runs.
+        let sandbox = Sandbox(Host {
+            installs: vec![program("App"), program("Tool")],
+            ..sandbox.0
+        });
+        sandbox.run("app-setup", None).unwrap();
+        assert_eq!(shown(&sandbox), ["App", "Tool"]);
+        assert_eq!(sandbox.find("app-setup").unwrap().programs.len(), 2);
     }
 
     #[test]

@@ -2,8 +2,10 @@
 //! same job; they are given this library too, and are started from where they really are.
 
 use std::ffi::{c_char, c_void};
+use std::fs::File;
 
 use dsw_view::files::Place;
+use dsw_view::image::has_windows;
 use dsw_view::paths::same;
 use dsw_view::told::Told;
 use windows_sys::core::{BOOL, PCSTR, PCWSTR, PSTR, PWSTR};
@@ -14,8 +16,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::{
-    ResumeThread, TerminateProcess, CREATE_SUSPENDED, PROCESS_INFORMATION, STARTUPINFOA,
-    STARTUPINFOEXA, STARTUPINFOEXW, STARTUPINFOW,
+    ResumeThread, TerminateProcess, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT,
+    PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_TITLEISLINKNAME, STARTUPINFOA, STARTUPINFOEXA,
+    STARTUPINFOEXW, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW;
 
@@ -118,17 +121,17 @@ fn actual(told: &Told, path: &str, offered: fn(&Told, &str) -> Option<String>) -
 }
 
 /// Starts a program with `start`, which is given where the program and its folder really are,
-/// and gives it this library.
+/// and what the taskbar is to know its windows by, and gives it this library.
 unsafe fn start(
     program: PCWSTR,
     line: PCWSTR,
     flags: u32,
     folder: PCWSTR,
     made: *mut PROCESS_INFORMATION,
-    start: impl Fn(PCWSTR, u32, PCWSTR, *mut PROCESS_INFORMATION) -> BOOL,
+    start: impl Fn(PCWSTR, u32, PCWSTR, Option<&mut [u16]>, *mut PROCESS_INFORMATION) -> BOOL,
 ) -> BOOL {
     let Some(told) = told() else {
-        return start(program, flags, folder, made);
+        return start(program, flags, folder, None, made);
     };
     // SAFETY: the caller's own arguments, and texts that outlive the calls.
     unsafe {
@@ -155,10 +158,24 @@ unsafe fn start(
         .map(|path| wide(&path));
         let folder = folder_there.as_ref().map_or(folder, |path| path.as_ptr());
 
+        // A program of a terminal would have it for the title there.
+        let has_windows = named
+            .as_deref()
+            .and_then(|path| File::open(path).ok())
+            .is_some_and(|mut file| has_windows(&mut file).unwrap_or(false));
+        let mut window_id = has_windows.then(|| wide(&told.window_id));
+
         let mut own = PROCESS_INFORMATION::default();
         let unwanted = made.is_null();
         let made = if unwanted { &mut own } else { &mut *made };
-        if start(program, flags | CREATE_SUSPENDED, folder, made) == 0 {
+        if start(
+            program,
+            flags | CREATE_SUSPENDED,
+            folder,
+            window_id.as_deref_mut(),
+            made,
+        ) == 0
+        {
             return 0;
         }
         let library: Vec<u8> = told.library.bytes().chain([0]).collect();
@@ -182,6 +199,34 @@ unsafe fn start(
             CloseHandle(made.hProcess);
         }
         1
+    }
+}
+
+/// What the caller says of the start, with `window_id` for what the taskbar is to know the
+/// program's windows by. `None` when the caller says so itself, or there is nothing to say.
+unsafe fn with_window_id(
+    information: *const STARTUPINFOW,
+    flags: u32,
+    window_id: Option<&mut [u16]>,
+) -> Option<STARTUPINFOEXW> {
+    let window_id = window_id?;
+    // SAFETY: the caller's structure, which is the longer one when the flags say so.
+    unsafe {
+        if information.is_null()
+            || !(*information).lpTitle.is_null()
+            || (*information).dwFlags & (STARTF_TITLEISAPPID | STARTF_TITLEISLINKNAME) != 0
+        {
+            return None;
+        }
+        let mut own = STARTUPINFOEXW::default();
+        if flags & EXTENDED_STARTUPINFO_PRESENT != 0 {
+            own = *information.cast::<STARTUPINFOEXW>();
+        } else {
+            own.StartupInfo = *information;
+        }
+        own.StartupInfo.dwFlags |= STARTF_TITLEISAPPID;
+        own.StartupInfo.lpTitle = window_id.as_mut_ptr();
+        Some(own)
     }
 }
 
@@ -257,7 +302,9 @@ in_front! {
     ) -> BOOL {
         // SAFETY: the caller's own arguments.
         unsafe {
-            start(program, line, flags, folder, made, |program, flags, folder, made| {
+            start(program, line, flags, folder, made, |program, flags, folder, id, made| {
+                let own = with_window_id(information, flags, id);
+                let information = own.as_ref().map_or(information, |own| &own.StartupInfo);
                 real(
                     program, line, process, thread, inherits, flags, variables, folder,
                     information, made,
@@ -311,7 +358,9 @@ in_front! {
                 flags,
                 pointer(&folder),
                 made,
-                |program, flags, folder, made| {
+                |program, flags, folder, id, made| {
+                    let own = with_window_id(&wider.StartupInfo, flags, id);
+                    let information = own.as_ref().unwrap_or(&wider);
                     CreateProcessW::real(
                         program,
                         line,
@@ -321,7 +370,7 @@ in_front! {
                         flags,
                         variables,
                         folder,
-                        &wider.StartupInfo,
+                        &information.StartupInfo,
                         made,
                     )
                 },
@@ -344,7 +393,9 @@ in_front! {
     ) -> BOOL {
         // SAFETY: the caller's own arguments.
         unsafe {
-            start(program, line, flags, folder, made, |program, flags, folder, made| {
+            start(program, line, flags, folder, made, |program, flags, folder, id, made| {
+                let own = with_window_id(information, flags, id);
+                let information = own.as_ref().map_or(information, |own| &own.StartupInfo);
                 real(
                     user, program, line, process, thread, inherits, flags, variables, folder,
                     information, made,

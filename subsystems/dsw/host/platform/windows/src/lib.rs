@@ -10,6 +10,7 @@
 //! - [`keys`]: the app's keys, and what its programs report through them.
 //! - [`store`]: the app's files, and what is written down of each app.
 //! - [`copies`]: starting a program of a folder the user opened to the app.
+//! - [`entries`]: the app in the host's start menu and in its list of installed apps.
 //! - [`launch`]: running a program inside, and hearing when it and all it started are gone.
 //! - [`offered`]: opening files of the folders the user opened to the app.
 //! - [`notice`]: the dialogs for an app that cannot run here, and for what failed.
@@ -19,6 +20,7 @@
 
 pub mod container;
 pub mod copies;
+pub mod entries;
 pub mod host;
 pub mod installing;
 pub mod keys;

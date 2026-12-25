@@ -26,6 +26,10 @@ pub struct Told {
     /// The folder of this run for copies of programs that are in offered folders
     /// ([`crate::copies`]); empty when no folder is offered.
     pub copies: String,
+    /// What the host's taskbar knows the app by, and what the program that was started and its
+    /// windows ([`crate::shown`]).
+    pub app: String,
+    pub window_id: String,
     /// The folders the user opened to the app, and whether it may write there.
     pub folders: Vec<(String, bool)>,
     /// Each drive's letter, and the kernel's name for its device.
@@ -55,6 +59,8 @@ impl Told {
         line("library", &self.library);
         line("pipe", &self.pipe);
         line("copies", &self.copies);
+        line("app", &self.app);
+        line("window", &self.window_id);
         for (folder, writes) in &self.folders {
             line(if *writes { "writes" } else { "reads" }, folder);
         }
@@ -84,6 +90,8 @@ impl Told {
                 "library" => told.library = value,
                 "pipe" => told.pipe = value,
                 "copies" => told.copies = value,
+                "app" => told.app = value,
+                "window" => told.window_id = value,
                 "writes" => told.folders.push((value, true)),
                 "reads" => told.folders.push((value, false)),
                 "drive" => {
@@ -104,6 +112,8 @@ impl Told {
             &told.system,
             &told.programs,
             &told.library,
+            &told.app,
+            &told.window_id,
         ];
         needed.iter().all(|value| !value.is_empty()).then_some(told)
     }
@@ -125,6 +135,8 @@ pub(crate) mod tests {
             library: r"C:\Program Files\DSW\dsw-inside64.dll".into(),
             pipe: r"\\.\pipe\dsw.1".into(),
             copies: r"C:\Users\me\AppData\Local\Packages\dsw.app\AC\R\1-0".into(),
+            app: "DSW.app".into(),
+            window_id: "DSW.app.Notepad".into(),
             folders: vec![(r"E:\Photos".into(), false), (r"E:\Work".into(), true)],
             drives: vec![
                 ('C', r"\Device\HarddiskVolume3".into()),

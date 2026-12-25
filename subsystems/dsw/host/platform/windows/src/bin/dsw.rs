@@ -18,13 +18,9 @@
 //! ```
 //!
 //! An app that cannot run in the sandbox, since it installs a driver or cannot do without a
-//! service, ends the command with [`CANNOT_RUN`] after its notice.
+//! service, ends the command with 3 after its notice.
 
 use std::process::ExitCode;
-
-/// What the command ends with for an app that cannot run in the sandbox.
-#[cfg(windows)]
-const CANNOT_RUN: u8 = 3;
 
 #[cfg(not(windows))]
 fn main() -> ExitCode {
@@ -49,6 +45,7 @@ fn main() -> ExitCode {
 fn command(words: &[&str]) -> Result<ExitCode, String> {
     use dsw_host::host::Windows;
     use dsw_host::installing::{self, Answer};
+    use dsw_host::notice::cannot_run;
     use dsw_host_core::sandbox::{Outcome, Sandbox};
 
     let sandbox = Sandbox(Windows::of_this_user()?);
@@ -76,16 +73,20 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
         ["install", file, allowed @ ..] => {
             match installing::ask(&sandbox.0.programs, file, allowed)? {
                 Answer::Installed(id) => println!("installed {id}"),
-                Answer::CannotRun { open_in_dsw } => return cannot_run(open_in_dsw),
+                Answer::CannotRun { open_in_dsw } => {
+                    std::process::exit(cannot_run(open_in_dsw)? as i32)
+                }
                 Answer::Failed(why) => return Err(why),
             }
         }
         ["run", id, rest @ ..] if rest.len() < 2 => {
-            return match sandbox.run(id, rest.first().copied())? {
+            match sandbox.run(id, rest.first().copied())? {
                 // The whole number, which is more than an `ExitCode` holds.
                 Outcome::Done(code) => std::process::exit(code as i32),
-                Outcome::CannotRun { open_in_dsw, .. } => cannot_run(open_in_dsw),
-            };
+                Outcome::CannotRun { open_in_dsw, .. } => {
+                    std::process::exit(cannot_run(open_in_dsw)? as i32)
+                }
+            }
         }
         ["permit", id, what, "off"] => sandbox.permit(id, |may, _| {
             if may.set(what, false) || may.close(what) {
@@ -115,14 +116,3 @@ const USAGE: &str = "usage: dsw list [--json] | \
     dsw install <installer> [with-folder] [network] [camera] [microphone] [usb] | dsw run <id> [<program>] | \
     dsw permit <id> network|camera|microphone|usb on|off | \
     dsw permit <id> <folder> read|write|off | dsw remove <id>";
-
-#[cfg(windows)]
-fn cannot_run(open_in_dsw: bool) -> Result<ExitCode, String> {
-    if open_in_dsw {
-        return Err(
-            "the part of DSW that runs apps on a kernel of its own is not in this build yet"
-                .to_owned(),
-        );
-    }
-    Ok(ExitCode::from(CANNOT_RUN))
-}

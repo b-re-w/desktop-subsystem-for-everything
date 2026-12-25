@@ -275,6 +275,16 @@ pub fn programs(told: &Told, folders: &Folders) -> Result<Vec<Program>, String> 
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
+    // The user starts each by its name.
+    for at in 1..found.len() {
+        let (before, rest) = found.split_at_mut(at);
+        let is_taken = |name: &str| before.iter().any(|known| same(&known.name, name));
+        let name = rest[0].name.clone();
+        rest[0].name = std::iter::once(name.clone())
+            .chain((2..).map(|number| format!("{name} {number}")))
+            .find(|name| !is_taken(name))
+            .unwrap_or(name);
+    }
     Ok(found)
 }
 
@@ -296,6 +306,11 @@ fn started_by(told: &Told, link: &Path) -> Option<Program> {
         path,
         arguments: shortcut.arguments,
         folder: told.seen(&shortcut.working_dir.to_string_lossy()),
+        icon: (
+            told.seen(&shortcut.icon.0.to_string_lossy()),
+            shortcut.icon.1,
+        ),
+        window_id: shortcut.app_user_model_id,
     })
 }
 

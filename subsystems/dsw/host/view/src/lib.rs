@@ -13,6 +13,7 @@
 //! - [`files`]: which file a path stands for.
 //! - [`image`]: which libraries a program is loaded with.
 //! - [`keys`]: which key of the registry a path stands for.
+//! - [`shown`]: what the host's taskbar knows an app's windows by.
 //! - [`told`]: what a program inside is told at its start.
 //! - [`wire`]: how a program inside asks for a file of a folder that was opened to it.
 //! - [`paths`]: comparing paths as the host's file system does.
@@ -22,5 +23,6 @@ pub mod files;
 pub mod image;
 pub mod keys;
 pub mod paths;
+pub mod shown;
 pub mod told;
 pub mod wire;

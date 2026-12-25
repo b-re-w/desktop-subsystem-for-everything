@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 
+use dsw_view::shown::window_id;
 use dsx_base::sandbox::app_name;
 use windows_sys::core::{s, w, BOOL, PCSTR, PCWSTR};
 use windows_sys::Win32::Foundation::{FARPROC, HANDLE, HWND};
@@ -12,6 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, WS_CAPTION, WS_CHIL
 
 use crate::hook::{in_front, Hook};
 use crate::programs::{text, wide};
+use crate::told;
 
 /// The title of an app's window, or `None` when it stays as it is.
 fn named(title: &str) -> Option<String> {
@@ -60,6 +62,8 @@ unsafe fn named_bytes(title: PCSTR) -> Option<Vec<u8>> {
     Some([bytes, suffix.as_bytes(), &[0]].concat())
 }
 
+pub static SHELL: [&Hook; 1] = [&SetCurrentProcessExplicitAppUserModelID::HOOK];
+
 pub static WINDOWS: [&Hook; 4] = [
     &CreateWindowExW::HOOK,
     &CreateWindowExA::HOOK,
@@ -68,6 +72,17 @@ pub static WINDOWS: [&Hook; 4] = [
 ];
 
 in_front! {
+    /// What the taskbar is to know this program's windows by. The same app on the host says the
+    /// same of its own.
+    fn SetCurrentProcessExplicitAppUserModelID(id: PCWSTR) -> i32 {
+        // SAFETY: the caller's own argument, and a text that outlives the call.
+        unsafe {
+            let own = told()
+                .and_then(|told| Some(wide(&window_id(&told.app, &text(id)?))));
+            real(own.as_ref().map_or(id, |own| own.as_ptr()))
+        }
+    }
+
     fn CreateWindowExW(
         more: u32,
         class: PCWSTR,

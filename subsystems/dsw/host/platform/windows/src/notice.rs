@@ -17,6 +17,20 @@ use crate::wide;
 const OPEN: i32 = 100;
 const CLOSE: i32 = 101;
 
+/// What a program of ours ends with for an app that cannot run in the sandbox.
+const CANNOT_RUN: u32 = 3;
+
+/// What to end with after the notice.
+pub fn cannot_run(open_in_dsw: bool) -> Result<u32, String> {
+    if open_in_dsw {
+        return Err(
+            "the part of DSW that runs apps on a kernel of its own is not in this build yet"
+                .to_owned(),
+        );
+    }
+    Ok(CANNOT_RUN)
+}
+
 /// Says `why` something failed.
 pub fn tell(why: &str) {
     let why = wide(why);

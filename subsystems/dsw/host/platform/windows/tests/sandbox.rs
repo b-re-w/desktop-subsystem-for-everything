@@ -17,7 +17,9 @@ use dsw_host::store::{drives, Records};
 use dsw_host_core::app::{App, Id, Permissions, Program};
 use dsw_host_core::notice::{Need, Notice};
 use dsw_host_core::sandbox::{Outcome, Platform, Run, Sandbox, With};
+use dsx_base::com_apartment::ComApartment;
 use dsx_base::user::current_user_sid;
+use dsx_window::shell_link;
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -61,6 +63,7 @@ impl Test {
                 records: Records(folder.join("DSW").join("apps")),
                 name,
                 programs,
+                menu: folder.join("menu"),
                 show,
             }),
             folder,
@@ -179,12 +182,28 @@ fn w_fr11_an_installed_app_runs_and_removing_it_leaves_no_trace() {
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     assert_eq!(test.ask(&app, "child"), "missing: []");
 
+    // The host shows it as one of the sandbox, and where it is removed.
+    let entry = test.sandbox.0.menu.join("DSW Probe (Sandbox).lnk");
+    let shown = {
+        let _com = ComApartment::enter();
+        shell_link::read(&entry).unwrap()
+    };
+    assert_eq!(shown.arguments, "run probe-setup \"DSW Probe\"");
+    assert_eq!(shown.target, test.sandbox.0.programs.join("dsw-open.exe"));
+    let name = format!("{}.probe-setup", test.sandbox.0.name);
+    assert_eq!(shown.app_user_model_id, format!("{name}.DSW.Probe"));
+    let picture = shown.icon.0;
+    assert!(picture.is_file(), "{}", picture.display());
+    let listed = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{name}");
+    assert!(has_key(HKEY_CURRENT_USER, &listed));
+
     let folder = test.container(&app.id).folder().unwrap();
     let profile = folder.parent().unwrap().to_owned();
     let key = format!(r"Software\{}", test.sandbox.0.name);
     assert!(profile.exists() && has_key(HKEY_CURRENT_USER, &key));
     test.sandbox.remove(app.id.as_str()).unwrap();
     assert!(!profile.exists() && !has_key(HKEY_CURRENT_USER, &key));
+    assert!(!entry.exists() && !has_key(HKEY_CURRENT_USER, &listed));
     assert!(!test.folder.join("DSW").exists());
     assert!(!on_host());
 }

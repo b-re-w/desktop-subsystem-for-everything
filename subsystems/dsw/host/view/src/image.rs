@@ -37,14 +37,28 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-/// The names of the libraries `file` imports, as they are written in it.
-pub fn imports(file: &mut (impl Read + Seek)) -> Result<Vec<String>> {
+/// Where the header of `file` is, and the header.
+fn head(file: &mut (impl Read + Seek)) -> Result<(u64, [u8; 24])> {
     let dos: [u8; 64] = bytes(file, 0)?;
     let start = u64::from(word(&dos, 60));
     let head: [u8; 24] = bytes(file, start)?;
     if &dos[..2] != b"MZ" || &head[..4] != b"PE\0\0" {
         return Err(broken());
     }
+    Ok((start, head))
+}
+
+/// Whether the program in `file` is one of windows, and not of a terminal.
+pub fn has_windows(file: &mut (impl Read + Seek)) -> Result<bool> {
+    const WINDOWS: u16 = 2;
+    let (start, _) = head(file)?;
+    // In the same place for both sizes.
+    Ok(half(&bytes::<2>(file, start + 24 + 68)?, 0) == WINDOWS)
+}
+
+/// The names of the libraries `file` imports, as they are written in it.
+pub fn imports(file: &mut (impl Read + Seek)) -> Result<Vec<String>> {
+    let (start, head) = head(file)?;
     let (count, options) = (half(&head, 6), u64::from(half(&head, 20)));
     if count > MOST_SECTIONS {
         return Err(broken());
@@ -193,6 +207,10 @@ mod tests {
             let file = program(narrow, &["KERNEL32.dll", "own.dll"]);
             let names = imports(&mut Cursor::new(file)).unwrap();
             assert_eq!(names, ["KERNEL32.dll", "own.dll"]);
+            let mut file = program(narrow, &[]);
+            assert!(!has_windows(&mut Cursor::new(&file)).unwrap());
+            file[88 + 68] = 2;
+            assert!(has_windows(&mut Cursor::new(&file)).unwrap());
             assert!(imports(&mut Cursor::new(program(narrow, &[])))
                 .unwrap()
                 .is_empty());

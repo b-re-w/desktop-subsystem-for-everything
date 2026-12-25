@@ -5,6 +5,7 @@ use std::ptr::{null, null_mut};
 
 use dsw_host_core::sandbox::Ended;
 use dsw_view::files::Place;
+use dsw_view::image::has_windows;
 use dsw_view::paths::join;
 use dsw_view::told::Told;
 use dsx_base::user::OwnedHandle;
@@ -31,8 +32,8 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
@@ -194,6 +195,12 @@ fn actual(
         (Place::Offered, Some(copies)) => offered(copies)?,
         _ => path.to_owned(),
     })
+}
+
+/// Whether the program at `path` is one of windows. What a terminal shows of another would be its
+/// identifier.
+fn is_of_windows(path: &str) -> bool {
+    std::fs::File::open(path).is_ok_and(|mut file| has_windows(&mut file).unwrap_or(false))
 }
 
 /// The variables a program of this user starts with, and not those this one has, which its
@@ -415,7 +422,7 @@ impl Launch<'_> {
 
     fn start(&self, job: &Job) -> Result<OwnedHandle, String> {
         let copy = |copies: &Copies| copies.of_program(self.path);
-        let program = wide(&actual(self.told, self.path, copy, self.copies)?);
+        let program = actual(self.told, self.path, copy, self.copies)?;
         let folder = match self.folder {
             "" => self.path.rsplit_once('\\').map_or("", |(folder, _)| folder),
             folder => folder,
@@ -451,10 +458,16 @@ impl Launch<'_> {
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         if !handed.is_empty() {
-            start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            start.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
             start.StartupInfo.hStdInput = handle(0);
             start.StartupInfo.hStdOutput = handle(1);
             start.StartupInfo.hStdError = handle(2);
+        }
+        // The taskbar takes the program's windows for those of its entry in the start menu.
+        let mut window_id = wide(&self.told.window_id);
+        if is_of_windows(&program) {
+            start.StartupInfo.dwFlags |= STARTF_TITLEISAPPID;
+            start.StartupInfo.lpTitle = window_id.as_mut_ptr();
         }
         start.lpAttributeList = attributes.pointer();
         let mut made = PROCESS_INFORMATION::default();
@@ -462,7 +475,7 @@ impl Launch<'_> {
         // is the long one the flag announces, and only the handles of its list are inherited.
         let started = unsafe {
             CreateProcessW(
-                program.as_ptr(),
+                wide(&program).as_ptr(),
                 line.as_mut_ptr(),
                 null(),
                 null(),

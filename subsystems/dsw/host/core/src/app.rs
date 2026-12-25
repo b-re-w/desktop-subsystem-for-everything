@@ -130,6 +130,11 @@ pub struct Program {
     pub arguments: String,
     /// The folder it starts in, as the app sees it. Empty for the program's own.
     pub folder: String,
+    /// The file with its picture, as the app sees it, and the picture's number in it. An empty path
+    /// for the program itself.
+    pub icon: (String, i32),
+    /// What the app itself has the taskbar know its windows by; empty when it says nothing.
+    pub window_id: String,
 }
 
 /// An installed app.
@@ -160,6 +165,9 @@ impl App {
                     "path": program.path,
                     "arguments": program.arguments,
                     "folder": program.folder,
+                    "icon": program.icon.0,
+                    "icon_number": program.icon.1,
+                    "window_id": program.window_id,
                 })
             })
             .collect();
@@ -192,6 +200,11 @@ impl App {
                 path: word(program, "path")?,
                 arguments: word(program, "arguments")?,
                 folder: word(program, "folder")?,
+                icon: (
+                    word(program, "icon")?,
+                    i32::try_from(program.get("icon_number")?.as_i64()?).ok()?,
+                ),
+                window_id: word(program, "window_id")?,
             })
         });
         let folders = value
@@ -228,6 +241,8 @@ mod tests {
                 path: r"C:\Program Files\Notes\notes.exe".into(),
                 arguments: "--new".into(),
                 folder: String::new(),
+                icon: (r"C:\App\app.ico".into(), 2),
+                window_id: "Company.App".into(),
             }],
             permissions: Permissions {
                 network: true,
