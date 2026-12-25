@@ -65,7 +65,7 @@ check_home() {
 
 # at_a_terminal <command>...: runs a command as a terminal does, where sudo can ask.
 at_a_terminal() {
-    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$@"
+    python3 -B -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$@"
 }
 
 # The version of the list of releases in a folder.
