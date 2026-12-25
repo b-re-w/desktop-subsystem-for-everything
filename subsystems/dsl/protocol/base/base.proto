@@ -78,3 +78,69 @@ message ShellNotOpened {
   uint64 shell = 1;
   string failure = 2;
 }
+
+// The settings of one distribution. One that is not here was not set, which is not the same as
+// one that is off (settings.rs says what each is then).
+message Settings {
+  optional string default_user = 1;
+  // Run once as root when the distribution is up.
+  optional string boot_command = 2;
+  optional string host_name = 3;
+  // Whether DSL makes `/etc/hosts` and `/etc/resolv.conf`.
+  optional bool hosts_file = 4;
+  optional bool resolv_conf = 5;
+  // What of the host the distribution reaches: a file of the guest's can only turn these off.
+  optional bool drives = 6;
+  optional bool windows_programs = 7;
+  optional bool windows_path = 8;
+}
+
+// The guest is to start a distribution that does not run. It answers with SettingsRead, and then
+// with DistributionUp or DistributionEnded.
+message StartDistribution {
+  string id = 1;
+  // What the user chose on the host, which wins over the distribution's own file.
+  Settings chosen = 2;
+  // Whether the guest and the host are the same system: nothing of the host is then seen that the
+  // user did not turn on.
+  bool sandbox = 3;
+  // What it sees of the host's folders, each as a word (shares.rs of the integration).
+  repeated string shares = 4;
+}
+
+// What a distribution's `/etc/wsl.conf` says of these settings, read as it starts.
+message SettingsRead {
+  string id = 1;
+  Settings first = 2;
+}
+
+// The guest is to end one distribution. It answers with DistributionEnded.
+message StopDistribution {
+  string id = 1;
+  // Without asking its systemd to shut it down.
+  bool force = 2;
+}
+
+// The guest answers with one MemoryUse, of the distributions that run.
+message AskMemory {
+  uint64 request = 1;
+}
+
+message MemoryUse {
+  uint64 request = 1;
+  repeated DistributionMemory distributions = 2;
+}
+
+// The memory of a distribution's programs, in KiB. What several processes share is counted once,
+// a part of it for each of them; private_kb and shared_kb together are all of it, and so are
+// anonymous_kb and file_kb.
+message DistributionMemory {
+  string id = 1;
+  uint64 private_kb = 2;
+  uint64 shared_kb = 3;
+  uint64 anonymous_kb = 4;
+  uint64 file_kb = 5;
+}
+
+// No distribution runs and none is to start: the guest powers off.
+message PowerOff {}
