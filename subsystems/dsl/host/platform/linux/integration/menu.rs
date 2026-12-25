@@ -32,6 +32,11 @@ pub fn sound_icons(_state: &Path) -> Option<PathBuf> {
     theme()
 }
 
+/// The mixer finds an app's icon in the theme, by the app's name ([`sound_icons`]).
+pub fn mixer_icon(_state: &Path, _package: &str) -> Option<String> {
+    None
+}
+
 impl Host {
     pub fn new(_state: &Path) -> Result<Host, String> {
         let data = data().ok_or("the user has no home folder")?;
