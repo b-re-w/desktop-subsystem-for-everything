@@ -11,7 +11,6 @@ mod stuck;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use dsw_host::container::Container;
@@ -447,19 +446,6 @@ fn w_fr11_a_package_is_installed_without_the_service_of_the_system() {
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         assert!(!has_key(root, r"SOFTWARE\DSW Probe"));
     }
-}
-
-/// The host's reader of packages works in the container as on the host. What it is refused is said for
-/// both, one after the other.
-#[test]
-fn w_fr11_the_hosts_reader_opens_a_package_in_the_sandbox() {
-    let test = Test::new();
-    let installer = package(&test, |_| {}).with_file_name("Trace Setup.exe");
-    fs::copy(built("dsw-probe.exe"), &installer).unwrap();
-    let on_host = Command::new(&installer).arg("look").status().unwrap();
-    assert!(on_host.success(), "{on_host}");
-    let app = test.install_with(&installer, With::ItsFolder);
-    assert_eq!(test.ask(&app, "installed"), "missing: []");
 }
 
 #[test]

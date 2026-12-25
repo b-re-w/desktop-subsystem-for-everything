@@ -3,8 +3,7 @@
 //!
 //! Its name says what it installs: `Probe Setup.exe` a program, `Disk Setup.exe` one that is in a
 //! file beside it, `Lasting Setup.exe` one that goes on, `Command Setup.exe` and `Library Setup.exe`
-//! the package beside them, and `Driver Setup.exe` a driver. `Trace Setup.exe` first says how opening
-//! the package beside it goes, and with the word `look` does nothing else. With arguments it does what they say,
+//! the package beside them, and `Driver Setup.exe` a driver. With arguments it does what they say,
 //! and writes the answer to [`ANSWER`].
 
 #[cfg(not(windows))]
@@ -14,9 +13,6 @@ fn main() {}
 fn main() {
     std::process::exit(inside::main());
 }
-
-#[cfg(windows)]
-mod trace;
 
 #[cfg(windows)]
 mod inside {
@@ -93,10 +89,6 @@ mod inside {
                     code => Err(format!("the library of the system's installer: {code}")),
                 }
             }
-            ("Trace Setup", words) => match opened(&own) {
-                Ok(()) if words.is_empty() => install(&own),
-                done => done,
-            },
             (_, words) => return answer(words),
         };
         match done {
@@ -107,15 +99,6 @@ mod inside {
                 let _ = fs::write(ANSWER, why);
                 1
             }
-        }
-    }
-
-    /// Opens the package beside this program, step by step.
-    fn opened(own: &Path) -> Result<(), String> {
-        let _com = ComApartment::enter();
-        match crate::trace::open(&own.with_file_name("Probe Package.msi")) {
-            0 => Ok(()),
-            code => Err(format!("the package is not opened: {code}")),
         }
     }
 

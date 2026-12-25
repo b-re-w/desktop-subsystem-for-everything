@@ -380,7 +380,6 @@ dependencies = [
 name = "dsw-probe"
 version = "0.1.0"
 dependencies = [
- "dsw-detours",
  "dsx-base",
  "windows",
  "windows-sys 0.61.2",
