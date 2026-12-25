@@ -3,8 +3,8 @@
 #
 #   kernel (Linux, x86_64) fetches the pinned source, compiles and links the kernel, and keeps the
 #     logs, the linker's map and the list of what nothing defines, also when the build fails
-#
-# Nothing starts the kernel here now: DSG has no program yet that gives it the memory it needs.
+#   boot (Windows and Linux, x86_64) starts the kernel with DSG's own program, as a host process,
+#     and checks its version line and that it stopped where its machine layer ends
 name: DSG kernel test
 
 on:
@@ -107,6 +107,17 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Upload the kernel with its licences
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-kernel-x86_64
+          path: |
+            .scratch/xnu/work/out/kernel
+            .scratch/xnu/work/out/licences
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
       # Saved when the build failed too: what it compiled before the error is not compiled again
       # by the run that fixes it.
       - name: Keep the compiler's cache
@@ -115,3 +126,56 @@ jobs:
         with:
           path: .scratch/xnu/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  boot:
+    name: Start the kernel (${{ matrix.name }})
+    needs: kernel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows, x86_64", os: windows-latest, wait: "bash .github/scripts/kernel/timed.sh 60", suffix: .exe }
+          - { name: "Linux, x86_64", os: ubuntu-24.04, wait: "timeout 60", suffix: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsg -> target
+
+      - name: Build DSG's program for its kernel
+        working-directory: subsystems/dsg
+        run: |
+          cargo fmt --check
+          cargo build --locked -p dsg-host-kernel --bin dsg-kernel --features settle-dump
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsg-kernel-x86_64
+          path: kernel
+
+      # The kernel has 1 GiB of memory, which the host gives as it is touched, and 48 GiB of
+      # addresses, as XNU sets some aside for each kind of its objects.
+      - name: Start the kernel and read what it says
+        run: |
+          code=0
+          ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" \
+            --memory 1024 --map-range 49152 kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
+          cat output.txt errors.txt
+          echo "it ended with $code"
+          version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
+          failed=0
+          says() { grep -qF "$1" "$2" || { echo "::error::it does not say: $1"; failed=1; }; }
+          says "Darwin Kernel Version $version" output.txt
+          says "its heap does not keep them apart" output.txt
+          says "dsx: views now" output.txt
+          says "dsx: physical memory" output.txt
+          says "dsx: not written yet: the interrupt controller, the timer and the processors" output.txt
+          says "memory: the host holds for the kernel's process" errors.txt
+          [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }
+          [ "$failed" = 0 ]

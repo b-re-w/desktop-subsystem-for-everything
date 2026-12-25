@@ -17,7 +17,7 @@ Windows and on Linux. The physical map of the kernel's own memory is written and
 the kernel is to go through the start of its virtual memory, stop where it asks for the machine's
 interrupt controller (`machine_init`), say so and end with code 64. Before that it prints how many
 pages the host shows for it. "DSG kernel test" in `.github/workflows/` builds it on Linux and
-starts it nowhere for now.
+starts it on Windows and on Linux with DSG's own program (`subsystems/dsg/host/kernel`).
 
 Not written: interrupts and the timer, idle, other processors, the memory of guest processes,
 giving free memory back to the host, and ARM64.
