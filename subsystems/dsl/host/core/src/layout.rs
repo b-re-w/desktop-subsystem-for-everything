@@ -9,6 +9,7 @@
 //! kernel                             the kernel's process of that service (Windows)
 //! ended                              why the service last ended
 //! dsl.log                            what the service and the guest said since the last start
+//! dsl.log.1                          and what they said the time before, such as of a crash
 //! run/                               where the service is reached (Linux and macOS)
 //! changing                           held by a command that installs or removes
 //! installing/<id>/                   a distribution that is being installed
