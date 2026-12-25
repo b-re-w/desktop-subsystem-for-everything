@@ -203,6 +203,22 @@ fn x_fr11_a_link_of_the_users_leads_the_removal_nowhere() {
 }
 
 #[test]
+fn x_fr11_distributions_on_a_drive_that_is_not_there_stay_in_the_list() {
+    let (profile, drive) = (folder("away"), folder("drive"));
+    let state = profile.join("DSL");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("installed"), "ubuntu-26.04\n").unwrap();
+    junction(&state.join("distros"), &drive);
+    std::fs::remove_dir_all(&drive).unwrap();
+    let problems = profiles::remove_files(&profile, Path::new("DSL"), &profile, Path::new("Menu"));
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(state.join("installed").is_file());
+    assert!(std::fs::symlink_metadata(state.join("distros")).is_ok());
+    std::fs::remove_dir(state.join("distros")).unwrap();
+    std::fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
 fn x_fr11_a_folder_that_files_are_removed_from_cannot_be_replaced_meanwhile() {
     let profile = folder("pinned");
     std::fs::create_dir_all(profile.join(r"Local\DSL")).unwrap();

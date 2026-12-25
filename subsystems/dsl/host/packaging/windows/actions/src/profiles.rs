@@ -183,9 +183,15 @@ pub fn remove_files(root: &Path, state: &Path, menu: &Path, programs: &Path) -> 
         }
         Err(why) => said(Err(why)),
     }
-    // Nobody has distributions to keep: neither the empty folder for them, nor the list.
+    // Nobody has distributions to keep: neither the empty folder for them, nor the list. One that
+    // cannot be read is not empty, and a link may lead to a drive that is not there now.
     let distributions = state.path().join(KEPT[0]);
-    if std::fs::read_dir(&distributions).map_or(true, |mut all| all.next().is_none()) {
+    let none = match std::fs::symlink_metadata(&distributions) {
+        Ok(known) if known.is_symlink() => false,
+        Ok(_) => std::fs::read_dir(&distributions).is_ok_and(|mut all| all.next().is_none()),
+        Err(why) => why.kind() == std::io::ErrorKind::NotFound,
+    };
+    if none {
         for kept in KEPT {
             said(state.remove(kept));
         }
