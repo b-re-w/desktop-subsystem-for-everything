@@ -1,6 +1,7 @@
 //! The service's part in the windows: the place the guests' compositors reach.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use dsl_windows_protocol::LINK;
@@ -9,6 +10,7 @@ use dsx_transport::Stop;
 
 use super::handed::hand_over;
 use crate::channels::{self, Caller};
+use crate::looking::Looking;
 use crate::parts::{Given, Part, Running};
 
 /// The part of the service that has the guests' windows shown.
@@ -33,14 +35,14 @@ impl Drop for Shown {
     }
 }
 
-fn show(state: &Path) -> Result<Shown, String> {
+fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
     let place = channels::link(state, LINK);
     let mut guests = channels::bind(&place, Carries::Bytes, Caller::Guest)?;
     let stop = Stop::new();
-    let (state, until) = (state.to_owned(), stop.clone());
+    let (state, until, looking) = (state.to_owned(), stop.clone(), Arc::clone(looking));
     let hands = std::thread::Builder::new()
         .name("dsl-windows".into())
-        .spawn(move || hand_over(&mut guests, &state, &until))
+        .spawn(move || hand_over(&mut guests, &state, &until, &looking))
         .map_err(|why| why.to_string())?;
     Ok(Shown {
         stop,
@@ -57,7 +59,7 @@ impl Part for Windows {
     fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
         // The place of a guest before has to be free first.
         self.shown = None;
-        match show(running.state) {
+        match show(running.state, &running.looking) {
             Ok(shown) => self.shown = Some(shown),
             // The distributions run all the same.
             Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),

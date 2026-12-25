@@ -3,19 +3,20 @@
 //! The guest's kernel reaches the service's places alone, and the windows are another program's,
 //! so that a graphics driver that crashes takes no distribution with it. The service gives that
 //! program the connected pipe itself, and the kernel's process beside it, and is in the way of
-//! nothing said over it.
+//! nothing said over it. That program says whether a window is open, which keeps the guest from
+//! letting go of what nothing uses.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dsx_base::background_process::{spawn, Background, BackgroundChild};
 use dsx_process::link_listener::{handed, Carries, LinkListener};
 use dsx_protocol::queue::Receiver;
 use dsx_transport::accept_wait::accept_each;
-use dsx_transport::{Closer, Connection, Listener, Stop, TransportError};
+use dsx_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
@@ -25,6 +26,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::names::{FROM_ARGUMENT, MANAGER, STATE_ARGUMENT};
 use crate::channels::{self, Caller};
+use crate::looking::Looking;
 
 /// How long the window manager may take to start, and to be gone once it said nothing more.
 const STARTS: Duration = Duration::from_secs(30);
@@ -74,14 +76,52 @@ fn give(handle: &OwnedHandle, to: RawHandle) -> io::Result<u64> {
     Ok(there as u64)
 }
 
+/// What the window manager says when its first window opens, and when its last one is gone.
+const OPEN: &[u8] = &[1];
+const NONE_OPEN: &[u8] = &[0];
+
+/// `is_open` as the window manager says it to the service.
+pub fn windows_open(is_open: bool) -> &'static [u8] {
+    if is_open {
+        OPEN
+    } else {
+        NONE_OPEN
+    }
+}
+
+/// Counts the windows of the window manager at `link` as one that looks at the guest, while it has
+/// any. One that crashed has none.
+fn follow(mut link: Box<dyn Connection>, looking: &Arc<Looking>) {
+    let mut looks = None;
+    while let Ok(frame) = link.recv(None) {
+        if frame != OPEN {
+            looks = None;
+        } else if looks.is_none() {
+            looks = Some(looking.windows());
+        }
+    }
+}
+
 /// The window manager that runs.
 struct Manager {
     program: BackgroundChild,
-    link: Box<dyn Connection>,
+    link: Box<dyn FrameSender>,
+    closer: Closer,
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.closer.close();
+    }
 }
 
 impl Manager {
-    fn start(program: &Path, state: &Path, stop: &Stop) -> Result<Manager, String> {
+    fn start(
+        program: &Path,
+        state: &Path,
+        stop: &Stop,
+        looking: &Arc<Looking>,
+    ) -> Result<Manager, String> {
         let said = |what: &str, why: &dyn std::fmt::Display| format!("{what}: {why}");
         // Of this start alone, so that no other program of the user's is taken for it.
         let mut name = [0u8; 16];
@@ -98,13 +138,36 @@ impl Manager {
             place,
         ];
         let program = spawn(&start).map_err(|why| said("it does not start", &why))?;
-        match listener.accept(Some(STARTS)) {
-            Ok(link) => Ok(Manager { program, link }),
+        let linked = (listener.accept(Some(STARTS)))
+            .map_err(|why| said("it does not answer", &why))
+            .and_then(|link| Self::followed(link, looking));
+        match linked {
+            Ok((link, closer)) => Ok(Manager {
+                program,
+                link,
+                closer,
+            }),
             Err(why) => {
                 let _ = program.kill();
-                Err(said("it does not answer", &why))
+                Err(why)
             }
         }
+    }
+
+    /// The way to say something at `link` and to close it, while what comes there is heard.
+    fn followed(
+        link: Box<dyn Connection>,
+        looking: &Arc<Looking>,
+    ) -> Result<(Box<dyn FrameSender>, Closer), String> {
+        let both = "its connection cannot be read and written at once";
+        let sender = link.try_clone_sender().ok_or(both)?;
+        let closer = link.closer().map_err(|why| why.to_string())?;
+        let looking = Arc::clone(looking);
+        std::thread::Builder::new()
+            .name("dsl-windows-open".into())
+            .spawn(move || follow(link, &looking))
+            .map_err(|why| why.to_string())?;
+        Ok((sender, closer))
     }
 
     fn hand(&mut self, pipe: &OwnedHandle, kernel: &OwnedHandle) -> Result<(), String> {
@@ -119,8 +182,8 @@ impl Manager {
     }
 
     /// It takes nothing more: it is ending, as nothing was left to show, or it crashed.
-    fn ended(mut self) {
-        self.link.close();
+    fn ended(self) {
+        self.closer.close();
         if !matches!(self.program.wait_for(Some(ENDS)), Ok(Some(_))) {
             let _ = self.program.kill();
         }
@@ -129,7 +192,7 @@ impl Manager {
 
 /// Hands every connection of `guests` to the window manager until `stop`, and starts that when
 /// there is none.
-pub fn hand_over(guests: &mut LinkListener, state: &Path, stop: &Stop) {
+pub fn hand_over(guests: &mut LinkListener, state: &Path, stop: &Stop, looking: &Arc<Looking>) {
     let say = |why: &dyn std::fmt::Display| {
         eprintln!("dsl-hostd: a distribution's apps have no windows: {why}")
     };
@@ -155,7 +218,7 @@ pub fn hand_over(guests: &mut LinkListener, state: &Path, stop: &Stop) {
                 }
                 runs.ended();
             }
-            let started = Manager::start(&program, state, stop).and_then(|mut started| {
+            let started = Manager::start(&program, state, stop, looking).and_then(|mut started| {
                 started.hand(&pipe, &kernel)?;
                 Ok(started)
             });
@@ -231,7 +294,12 @@ impl Listener for Handed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::looking::tests::{counting, removed, updated, Shows};
+    use crate::looking::Counted;
+    use crate::windows::guests::Hears;
+    use dsx_transport::Connector;
     use std::os::windows::io::AsHandle;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn l_fr4_a_connection_goes_on_in_the_program_it_is_handed_to() {
@@ -260,6 +328,51 @@ mod tests {
         assert_eq!(here.recv(None).unwrap(), b"window");
         here.send(b"shown").unwrap();
         assert_eq!(guest.recv(None).unwrap(), b"shown");
+    }
+
+    #[test]
+    fn l_nfr1_the_window_managers_open_windows_keep_the_guest_from_letting_go() {
+        // As the window manager counts its windows, and says it.
+        let (say, said) = std::sync::mpsc::channel();
+        let say = Mutex::new(say);
+        let windows = Counted {
+            looking: Arc::new(Looking::telling(move |open| {
+                say.lock().unwrap().send(open).unwrap();
+            })),
+            shows: Shows(Mutex::default()),
+        };
+        let (looking, asked) = counting();
+        // The service hears it until the window manager ends.
+        let hears = |said: Vec<bool>| {
+            let wait = Duration::from_secs(20);
+            let (mut listener, mut connector) = dsx_transport::memory::pair();
+            let mut manager = connector.connect(wait).unwrap();
+            let service = listener.accept(Some(wait)).unwrap();
+            for open in said {
+                manager.send(windows_open(open)).unwrap();
+            }
+            drop(manager);
+            follow(service, &looking);
+        };
+
+        for event in [updated(1, 1), updated(2, 1), removed(1, 1), removed(2, 1)] {
+            windows.hear(event);
+        }
+        let told: Vec<bool> = said.try_iter().collect();
+        assert_eq!(told, [true, false]);
+        hears(told);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the last window is gone");
+
+        // One that crashed has no window any more.
+        windows.hear(updated(2, 2));
+        hears(said.try_iter().collect());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        let open = looking.windows();
+        drop(looking.shell());
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "a window is open");
+        drop(open);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 
     #[test]

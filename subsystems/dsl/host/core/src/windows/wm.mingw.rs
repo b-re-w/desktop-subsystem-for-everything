@@ -29,7 +29,7 @@ use dsx_process::link_listener::{connect, Carries, LinkListener};
 use dsx_protocol::control::Rect;
 use dsx_protocol::queue::{Bell, Bells};
 use dsx_transport::accept_wait::accept_until_stopped;
-use dsx_transport::Stop;
+use dsx_transport::{FrameSender, Stop};
 use dsx_window::app_windows::AppWindows;
 use dsx_window::compositor::frames::FrameRouter;
 use dsx_window::compositor::hosts::{
@@ -64,13 +64,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::clips::{self, Clips, Gives, HostRead};
 use super::drag::{Drag, Place, Told};
 use super::guests::{self, Guest, GuestEvent, Hears};
-use super::handed::{taken, Handed};
+use super::handed::{taken, windows_open, Handed};
 use super::input_link;
 use super::loans::{Kernels, Loan, Loans};
 use super::memory::{self, Frame, Pictures};
 use super::names::{self, MANAGER_LOG, STATE_ARGUMENT, WINDOW_NAMES};
 use super::tasks::{self, App, Tasks, GUEST};
 use crate::channels::{self, Caller};
+use crate::looking::{Counted, Looking};
 
 /// How long the frames are quiet before the window code calls them so. Nothing here waits for it.
 const QUIET: Duration = Duration::from_secs(5);
@@ -100,6 +101,8 @@ enum Event {
     /// The service handed a connection over, or will hand none over any more.
     Handed,
     ServiceGone,
+    /// The first window opened, or the last one is gone.
+    Open(bool),
     Guest(GuestEvent),
     Lent(u32, Loan),
     /// The window manager's list of windows changed.
@@ -202,6 +205,8 @@ struct Manager {
     /// One was handed over since the start.
     came: bool,
     service_gone: bool,
+    /// The way to the service, which is told whether a window is open.
+    service: Box<dyn FrameSender>,
 }
 
 /// Runs the window manager of the state `state`, whose service hands connections over at `from`,
@@ -220,6 +225,7 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
     // Last of what may fail: from here on the service counts on this program.
     let mut service = connect(from).map_err(|why| format!("the service is not there: {why}"))?;
     let leave = (service.closer()).map_err(|why| format!("the service cannot be left: {why}"))?;
+    let to_service = (service.try_clone_sender()).ok_or("the service cannot be told anything")?;
 
     let (to, events) = mpsc::channel();
     let door = Door(to);
@@ -294,6 +300,7 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
         waiting: 0,
         came: false,
         service_gone: false,
+        service: to_service,
     };
     // There is no guest yet, and no settings of the windows but the window manager's own.
     manager.tell_windows(ManagerEventOf::<App>::Sync(Vec::new()));
@@ -333,7 +340,15 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
     threads.start("dsl-wm-guests", {
         let (door, stop) = (door.clone(), stop.clone());
         move || {
-            let hears: Arc<dyn Hears> = Arc::new(Ear(Mutex::new(door)));
+            let opens = Mutex::new(door.clone());
+            let looking = Looking::telling(move |open| {
+                let door = opens.lock().unwrap_or_else(PoisonError::into_inner);
+                door.tell(Event::Open(open));
+            });
+            let hears: Arc<dyn Hears> = Arc::new(Counted {
+                looking: Arc::new(looking),
+                shows: Ear(Mutex::new(door)),
+            });
             guests::serve(&mut Handed::new(handed), &stop, &hears);
         }
     })?;
@@ -675,6 +690,10 @@ impl Manager {
                 for peer in self.peers.values() {
                     peer.guest.close();
                 }
+            }
+            Event::Open(is_open) => {
+                // A service that is gone has no guest left to keep.
+                let _ = self.service.send(windows_open(is_open));
             }
             Event::Guest(GuestEvent::Refused) => self.waiting = self.waiting.saturating_sub(1),
             Event::Guest(GuestEvent::Up(guest)) => {
