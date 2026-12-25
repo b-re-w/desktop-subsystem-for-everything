@@ -354,7 +354,7 @@ fn x_fr11_a_rule_is_known_by_its_program_however_it_is_written() {
     let folder = std::env::var("ProgramFiles").unwrap();
     let program = Path::new(&folder).join(r"DSL\dsl-process.exe");
     let named = |rule: &str| firewall::names_program(rule, &program);
-    assert!(named(r"%ProgramFiles%\dsl\DSX-process-host.exe"));
+    assert!(named(r"%ProgramFiles%\dsl\DSL-Process.exe"));
     assert!(!named(r"%ProgramFiles%\DSA\dsl-process.exe"));
     assert!(!named(""));
 }
