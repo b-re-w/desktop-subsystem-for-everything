@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
-use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Last};
+use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Goes, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -105,6 +105,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
                 touched(),
                 flags(context),
                 whole,
+                |_, _| None,
             ),
             record,
             context,
@@ -140,6 +141,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             address,
             flags(context),
             whole,
+            |entry, address| ask(record, context, entry, address),
         ),
         record,
         context,
@@ -304,12 +306,34 @@ pub(super) fn name(last: &mut Last, at: u64) -> bool {
     true
 }
 
+/// Has the thread go on at the kernel's `entry` for its touch of `address`, as `note` asks. What the host
+/// could not read from a file is no memory that is missing: the kernel would have the instruction run
+/// again and again.
+fn ask(record: &EXCEPTION_RECORD, context: &mut CONTEXT, entry: u64, address: u64) -> Option<bool> {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
+        return None;
+    }
+    // As in `taken`: a read, a write, or code.
+    let written = match record.ExceptionInformation[0] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let mut state = crate::interrupt::frame(context);
+    let goes = crate::interrupt::enter(&mut state, entry, address, written);
+    if goes {
+        restore(context, &state);
+    }
+    Some(goes)
+}
+
 /// Has the thread go on at `to`, if the fault was the kernel's. Otherwise who had it before gets
 /// it. For a thread that is in the kernel nobody does: the host cannot go through the kernel's
 /// functions to the one that would, nor asks [`unhandled`], and ends the process.
-fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
+fn leave(to: Option<Goes>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
     match to {
-        Some(to) => {
+        Some(Goes::Asked) => CONTINUE_EXECUTION,
+        Some(Goes::To(to)) => {
             // The way out of the kernel returns to where this thread entered it: its second
             // argument. Code that goes on in the kernel has nothing in that register.
             set_second(context, crate::start::entered_from());
@@ -377,7 +401,7 @@ fn set_flags(context: &mut CONTEXT, flags: u64) {
     context.Cpsr = flags as u32;
 }
 
-/// Gives the thread the registers of a record of the kernel's entry for interrupts.
+/// Gives the thread the registers of `frame`.
 #[cfg(target_arch = "x86_64")]
 fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
     use crate::interrupt::*;
@@ -401,7 +425,7 @@ fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
     context.Rsp = frame[SP];
 }
 
-/// Gives the thread the registers of a record of the kernel's entry for interrupts: x0 to x30,
+/// Gives the thread the registers of `frame`: x0 to x30,
 /// the stack pointer, the address and the condition flags.
 #[cfg(target_arch = "aarch64")]
 fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
