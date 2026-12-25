@@ -10,7 +10,7 @@
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
 //!   name of a socket is at most 107 bytes. Without it, a folder of the build's.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -188,13 +188,45 @@ impl Shell {
             .stdin(Stdio::null())
             .output()
             .unwrap();
+        Self::show(&format!("{command:?}"), &done);
+        done
+    }
+
+    fn show(command: &str, done: &Output) {
         println!(
-            "{command:?}: {}\n{}{}",
+            "{command}: {}\n{}{}",
             done.status,
             String::from_utf8_lossy(&done.stdout),
             String::from_utf8_lossy(&done.stderr)
         );
-        done
+    }
+
+    /// Has a shell of the distribution run `script`, which must succeed. It comes over the
+    /// shell's input: what is after `dsl shell --` is read by the user's shell first, which puts
+    /// its own values in place of each `$` in it. On Windows nobody quotes that against it.
+    fn script(&self, script: &str) {
+        let mut dsl = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .args(["shell", "--cd", "~", "--", "sh"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The shell has read all of it before it runs any, and its programs read none of it.
+        let input = format!("{{\n{script}\n}} < /dev/null\n");
+        dsl.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let done = dsl.wait_with_output().unwrap();
+        Self::show(script, &done);
+        if !done.status.success() {
+            self.look_around();
+            panic!("the script ended with {}", done.status);
+        }
     }
 
     /// Runs a command that must succeed. When it does not, everything that may say why is shown:
@@ -261,13 +293,35 @@ impl Shell {
     }
 }
 
-impl Drop for Shell {
-    /// Shuts the distribution down, which ends DSL, and says what DSL said meanwhile.
-    fn drop(&mut self) {
+impl Shell {
+    /// Shuts the distribution down, which ends DSL. The next command starts both.
+    fn power_off(&self) {
         self.run(&["systemctl", "poweroff"]);
         if let Ok(Some(mut service)) = starting::Service::connect(&self.state) {
             let _ = service.watch(|_| false);
         }
+    }
+
+    /// Returns once `unit` is in the state `state`, which it reaches by itself.
+    fn wait_for_unit(&self, unit: &str, state: &str) {
+        self.script(&format!(
+            "timeout 60 sh -c 'until [ \"$(systemctl is-active {unit})\" = {state} ]; do sleep 0.1; done'"
+        ));
+    }
+
+    /// The states of `units`, in their order.
+    fn states(&self, units: &[&str]) -> Vec<String> {
+        // It ends with an error when one of them does not run.
+        let done = self.run(&[&["systemctl", "is-active"], units].concat());
+        let said = String::from_utf8_lossy(&done.stdout);
+        said.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for Shell {
+    /// Shuts the distribution down, and says what DSL said meanwhile.
+    fn drop(&mut self) {
+        self.power_off();
         let log = std::fs::read(layout::log(&self.state)).unwrap_or_default();
         println!("== dsl.log\n{}", String::from_utf8_lossy(&log));
         println!("== {}", starting::last_end(&self.state));
@@ -462,9 +516,131 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     window.type_in("exit\r");
     assert_eq!(window.end(), 0);
 
+    // The user installed it, so it runs again after the distribution was off.
+    shell.power_off();
+    shell.wait_for_unit("atd.service", "active");
+
     // It goes away as it came, and no package is left half done.
     shell.must(&["apt-get", "purge", "--yes", "at", "hello"]);
     assert_eq!(shell.must(&["dpkg", "--audit"]), "");
+}
+
+/// Of what a distribution could run, only what its user turned on starts with it, and nobody waits
+/// for that.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them() {
+    // On in Ubuntu's image, and never touched here.
+    const IMAGES: [&str; 5] = [
+        "rsyslog.service",
+        "unattended-upgrades.service",
+        "finalrd.service",
+        "man-db.timer",
+        "multi-user.target",
+    ];
+    // On there too, and turned on here. Some would start with what an app needs, or as soon as a
+    // program looks for them on D-Bus.
+    const TURNED_ON: [&str; 5] = [
+        "ssh.service",
+        "cron.service",
+        "systemd-resolved.service",
+        "systemd-networkd.service",
+        "udisks2.service",
+    ];
+    let shell = shell("services");
+    // How long a shell takes that has to start the distribution first.
+    let opens = || {
+        let begin = Instant::now();
+        shell.must(&["true"]);
+        begin.elapsed()
+    };
+    opens();
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
+    assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
+    // The image has them on, and they are off in DSL, which the distribution says too.
+    for unit in TURNED_ON {
+        let enabled = shell.run(&["systemctl", "is-enabled", unit]);
+        let enabled = String::from_utf8_lossy(&enabled.stdout).into_owned();
+        assert_eq!(enabled.trim(), "disabled", "{unit}");
+    }
+    // A program that looks for the keeper of disks does not start it, and the user can.
+    let disks = "org.freedesktop.UDisks2";
+    let look = ["busctl", "introspect", disks, "/org/freedesktop/UDisks2"];
+    assert!(!shell.run(&look).status.success());
+    assert_eq!(shell.states(&["udisks2.service"]), ["inactive"]);
+    shell.must(&["systemctl", "start", "udisks2.service"]);
+    shell.must(&look);
+    // The timer of a job that waits for the host is the job's switch, and never ends itself.
+    let next = ["show", "--value", "--property=NextElapseUSecRealtime"];
+    let next = [&["systemctl"], &next[..], &["man-db.timer"]].concat();
+    shell.must(&["systemctl", "start", "man-db.timer"]);
+    let next = shell.must(&next);
+    assert!(matches!(next.trim(), "" | "n/a" | "0"), "{next}");
+    let is_enabled = ["systemctl", "is-enabled", "man-db.timer"];
+    assert_eq!(shell.must(&is_enabled).trim(), "enabled");
+    shell.must(&["systemctl", "disable", "--now", "man-db.timer"]);
+    assert!(!shell.run(&is_enabled).status.success());
+    shell.power_off();
+    let without = opens();
+
+    let units = r#"
+set -e
+cd /etc/systemd/system
+unit() { printf '%b' "$2" > "$1.service"; }
+on='[Install]\nWantedBy=multi-user.target'
+unit needed '[Service]\nExecStart=/bin/sleep infinity\n'
+unit mine "[Unit]\nRequires=needed.service\nAfter=needed.service\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
+unit fails "[Service]\nExecStart=/bin/false\n$on\n"
+unit hangs "[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n$on\n"
+# One that a computer would wait for before anything else.
+unit early "[Unit]\nDefaultDependencies=no\nBefore=sysinit.target\n[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=sysinit.target\n"
+# The runner may have a server of its own at the usual port, which is the host's here too.
+echo 'Port 22022' > /etc/ssh/sshd_config.d/test.conf
+# It waits for a network that no card of the guest's brings.
+unit online "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
+systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd-networkd udisks2
+"#;
+    shell.script(units);
+    shell.power_off();
+    let with = opens();
+    println!("a shell opened in {without:?} without services, and in {with:?} with them");
+    shell.wait_for_unit("hangs.service", "activating");
+    shell.wait_for_unit("early.service", "activating");
+    shell.wait_for_unit("fails.service", "failed");
+    let own = ["mine.service", "needed.service", "online.service"];
+    for unit in own.into_iter().chain(TURNED_ON) {
+        shell.wait_for_unit(unit, "active");
+    }
+    shell.must(&look);
+    // Names are still found, now by the distribution's own resolver, which asks the host.
+    shell.must(&["resolvectl", "query", "archive.ubuntu.com"]);
+    shell.must(&["getent", "ahosts", "archive.ubuntu.com"]);
+    // Two that will never be up did not keep the shell from opening, nor do they now.
+    assert_eq!(
+        shell.states(&["hangs.service", "early.service"]),
+        ["activating"; 2]
+    );
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
+    // What the user turned off stays off.
+    assert!(!shell.run(&is_enabled).status.success());
+
+    let off = "systemctl disable mine hangs early online ssh systemd-resolved systemd-networkd \
+               udisks2 && systemctl mask cron";
+    shell.must(&["sh", "-c", off]);
+    shell.power_off();
+    // One is still on, and by its end the others would have begun.
+    shell.wait_for_unit("fails.service", "failed");
+    let off = [
+        "mine.service",
+        "needed.service",
+        "hangs.service",
+        "early.service",
+        "online.service",
+        "ssh.socket",
+    ];
+    assert_eq!(shell.states(&off), ["inactive"; 6]);
+    assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
 }
 
 /// Where the distribution has the host's folder `folder`, which `share` of the test made, while it
