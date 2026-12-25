@@ -321,6 +321,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-helper"
+version = "0.1.0"
+dependencies = [
+ "dsw-detours",
+ "dsw-exe-resources",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dsw-host"
 version = "0.1.0"
 dependencies = [

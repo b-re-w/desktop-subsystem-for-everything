@@ -62,9 +62,6 @@ pub unsafe extern "system" fn DllMain(_: HMODULE, reason: u32, _: *mut c_void) -
     }
     // SAFETY: the process has one thread now, and these are made for this moment.
     unsafe {
-        if dsw_detours::DetourIsHelperProcess() != 0 {
-            return 1;
-        }
         dsw_detours::DetourRestoreAfterWith();
         let mut size = 0;
         let text = dsw_detours::DetourFindPayloadEx(&dsw_detours::TOLD, &mut size);

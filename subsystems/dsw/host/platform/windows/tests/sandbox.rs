@@ -36,7 +36,8 @@ fn built(name: &str) -> PathBuf {
 }
 
 /// Where the library and the probe were built for programs of another kind than the computer's own:
-/// what `cargo build -p dsw-inside -p dsw-probe --target <target>` made.
+/// what `cargo build -p dsw-inside -p dsw-package -p dsw-helper -p dsw-probe --target <target>`
+/// made.
 fn built_for(target: &str, variable: &str) -> PathBuf {
     let folder = std::env::var_os(variable);
     folder.map(PathBuf::from).unwrap_or_else(|| {
@@ -72,6 +73,7 @@ impl Test {
         assert_ne!(made, 0, "{}", std::io::Error::last_os_error());
         fs::copy(built("dsw_inside.dll"), programs.join(LIBRARY)).unwrap();
         fs::copy(built(PACKAGES), programs.join(PACKAGES)).unwrap();
+        fs::copy(built("dsw-helper.exe"), programs.join("dsw-helper64.exe")).unwrap();
         Test {
             sandbox: Sandbox(Windows {
                 records: Records(folder.join("DSW").join("apps")),
@@ -463,20 +465,40 @@ fn w_fr11_a_package_that_does_not_fit_this_computer_leaves_nothing() {
     assert!(test.sandbox.list().unwrap().is_empty());
 }
 
-/// Installs and runs the probe that lies in `built`, which needs the library with this `end`.
-fn is_shut_in(built: &Path, end: &str) {
+/// Installs and runs the probe that lies in `other`, which needs the library with this `end`.
+fn is_shut_in(other: &Path, end: &str) {
     let test = Test::new();
     let library = LIBRARY.replace("64.dll", end);
     fs::copy(
-        built.join("dsw_inside.dll"),
+        other.join("dsw_inside.dll"),
         test.sandbox.0.programs.join(library),
     )
     .unwrap();
     let file = test.folder.join("Probe Setup.exe");
-    fs::copy(built.join("dsw-probe.exe"), &file).unwrap();
+    fs::copy(other.join("dsw-probe.exe"), &file).unwrap();
+    if end == "32.dll" {
+        // Without what changes it the program does not run, and the reason is said at once.
+        let refused = test
+            .sandbox
+            .install(&file, With::Nothing, Permissions::default(), |_| {});
+        let why = refused.unwrap_err();
+        assert!(why.contains("(os error 2)"), "{why}");
+        let helper = test.sandbox.0.programs.join("dsw-helper32.exe");
+        fs::copy(other.join("dsw-helper.exe"), helper).unwrap();
+    }
     let app = test.install_from(&file);
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     assert_eq!(test.ask(&app, "child"), "missing: []");
+    // From here to a program of the computer's own size, and back.
+    let own = Path::new("C:\\").join("own.exe");
+    let there = test
+        .container(&app.id)
+        .folder()
+        .unwrap()
+        .join(r"S\C\own.exe");
+    fs::copy(built("dsw-probe.exe"), there).unwrap();
+    let back = format!("start {} child", own.display());
+    assert_eq!(test.ask(&app, &back), "missing: []");
     for key in [r"SOFTWARE\DSW Probe", r"SOFTWARE\WOW6432Node\DSW Probe"] {
         assert!(!has_key(HKEY_LOCAL_MACHINE, key));
     }
@@ -486,9 +508,9 @@ fn is_shut_in(built: &Path, end: &str) {
     assert_eq!(test.ask(&app, &read), "NotFound");
     // A package may bring a library of this kind.
     let caller = format!("dsw-package{}", end.replace(".dll", ".exe"));
-    fs::copy(built.join(PACKAGES), test.sandbox.0.programs.join(caller)).unwrap();
+    fs::copy(other.join(PACKAGES), test.sandbox.0.programs.join(caller)).unwrap();
     let of_package = test.install_from(&package(&test, |package| {
-        package.library = built.join("dsw_probe_action.dll")
+        package.library = other.join("dsw_probe_action.dll")
     }));
     assert_eq!(test.ask(&of_package, "installed"), "missing: []");
 }

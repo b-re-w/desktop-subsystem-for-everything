@@ -7,8 +7,7 @@
 //   ...32.dll   programs of x86
 //
 // Whoever starts a program names the first, and here the one that fits the program is taken. A
-// program of the other word size can only be changed by a program of that size: Detours starts one
-// with our library in it, which calls FinishHelper.
+// program of the other word size can only be changed by a program of that size: dsw-helper.
 
 #include <windows.h>
 #include <strsafe.h>
@@ -61,27 +60,8 @@ extern "C" BOOL WINAPI PutLibraryIn(HANDLE process, LPCSTR library)
     return DetourUpdateProcessWithDll(process, names, 1);
 }
 
-// What Detours has the program of the other word size do. It never returns.
-extern "C" VOID CALLBACK FinishHelper(HWND, HINSTANCE, LPSTR, INT)
+// What the import table of each program of the sandbox names, by its number: Detours puts the
+// library there, and an entry must name something. Nothing calls it.
+extern "C" VOID WINAPI InEveryProgram()
 {
-    DWORD size = 0;
-    const DETOUR_EXE_HELPER* asked = static_cast<const DETOUR_EXE_HELPER*>(
-        DetourFindPayloadEx(DETOUR_EXE_HELPER_GUID, &size));
-    if (asked == nullptr || size < sizeof(*asked)) {
-        ExitProcess(1);
-    }
-    // Detours has written its own word size into the name, and PutLibraryIn wants the first.
-    char name[MAX_PATH];
-    size_t length = 0;
-    if (FAILED(StringCchCopyA(name, ARRAYSIZE(name), asked->rDlls))
-        || FAILED(StringCchLengthA(name, ARRAYSIZE(name), &length))
-        || length < sizeof(OWN)) {
-        ExitProcess(2);
-    }
-    memcpy(name + length - (sizeof(OWN) - 1), OWN, sizeof(OWN) - 1);
-    HANDLE process = OpenProcess(PROCESS_ALL_ACCESS, FALSE, asked->pid);
-    if (process == nullptr) {
-        ExitProcess(3);
-    }
-    ExitProcess(PutLibraryIn(process, name) ? 0 : 4);
 }

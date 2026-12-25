@@ -8,6 +8,7 @@ members = [
     "host/packaging/windows/resources",
     "host/platform/windows",
     "host/platform/windows/detours",
+    "host/platform/windows/helper",
     "host/platform/windows/inside",
     "host/platform/windows/package",
     "host/platform/windows/probe",

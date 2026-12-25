@@ -61,6 +61,23 @@ pub mod names {
         "Penginstal paket untuk DSW",
         "Paket yükleyici (DSW için)",
     ];
+    /// `dsw-helper64.exe` and `dsw-helper32.exe`: what makes a program ready to run in the sandbox.
+    pub const HELPER: Name = [
+        "App start helper for DSW",
+        "DSW용 앱 시작 도우미",
+        "アプリ起動ヘルパー (DSW 用)",
+        "适用于 DSW 的应用启动助手",
+        "適用於 DSW 的應用程式啟動協助程式",
+        "Asistente de inicio de aplicaciones para DSW",
+        "Assistant de démarrage d'applications pour DSW",
+        "App-Starthilfe für DSW",
+        "Auxiliar de início de apps para DSW",
+        "Помощник запуска приложений для DSW",
+        "Assistente di avvio app per DSW",
+        "Trình trợ giúp khởi động ứng dụng cho DSW",
+        "Pembantu mulai aplikasi untuk DSW",
+        "Uygulama başlatma yardımcısı (DSW için)",
+    ];
 }
 
 /// For a build script: gives the program `bin` its name, DSW's version and DSW's logo.
@@ -80,7 +97,12 @@ mod tests {
 
     #[test]
     fn x_fr13_every_program_says_it_is_dsws_and_has_no_other_companys_mark() {
-        let all = [names::COMMAND, names::OPENER, names::PACKAGES];
+        let all = [
+            names::COMMAND,
+            names::OPENER,
+            names::PACKAGES,
+            names::HELPER,
+        ];
         for text in all.iter().flatten() {
             assert!(text.contains("DSW"), "{text} does not say whose it is");
             for mark in ["Windows", "Microsoft", "Win32"] {

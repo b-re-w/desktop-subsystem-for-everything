@@ -9,6 +9,9 @@
 # So is `dsw-package.exe`, which installs packages of the system's installer (`.msi`) inside an app's
 # container: a package may bring libraries for each kind of program.
 #
+# And so are `dsw-helper64.exe`, for the computer's own processor, and `dsw-helper32.exe`: a program
+# of one word size has the other's helper give the programs it starts their library.
+#
 #   pwsh subsystems/dsw/host/packaging/windows/build.ps1 -Out <folder>
 #
 # It needs the compiler for the 32-bit library once: rustup target add i686-pc-windows-msvc
@@ -37,8 +40,8 @@ $before = $env:RUSTFLAGS
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 try {
     $builds = @(
-        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-package', '-p', 'dsw-host'; End = '64' }
-        @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside', '-p', 'dsw-package'; End = '32' }
+        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-package', '-p', 'dsw-helper', '-p', 'dsw-host'; End = '64' }
+        @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside', '-p', 'dsw-package', '-p', 'dsw-helper'; End = '32' }
     )
     if ($processor -eq 'Arm64') {
         $builds += @{ Target = 'x86_64-pc-windows-msvc'; Crates = '-p', 'dsw-inside', '-p', 'dsw-package'; End = 'x64' }
@@ -52,6 +55,9 @@ try {
         # The one for the computer's own processor has no end.
         $end = $build.End -eq '64' ? '' : $build.End
         Copy-Item (Join-Path $built 'dsw-package.exe') (Join-Path $Out "dsw-package$end.exe")
+        if ($build.End -ne 'x64') {
+            Copy-Item (Join-Path $built 'dsw-helper.exe') (Join-Path $Out "dsw-helper$($build.End).exe")
+        }
     }
     foreach ($program in 'dsw.exe', 'dsw-open.exe') {
         Copy-Item (Join-Path $dsw "target/$wide/release/$program") $Out

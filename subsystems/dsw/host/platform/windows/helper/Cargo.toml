@@ -1,0 +1,19 @@
+[package]
+name = "dsw-helper"
+version = "0.1.0"
+description = "Gives a program of the sandbox its library where who starts it has another word size"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+dsw-exe-resources = { path = "../../../packaging/windows/resources" }
+
+[target.'cfg(windows)'.dependencies]
+dsw-detours = { path = "../detours" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }

@@ -73,10 +73,10 @@ jobs:
         run: |
           ./subsystems/dsw/host/packaging/windows/build.ps1 -Out .scratch/dsw *>&1 |
             Tee-Object .scratch/logs/build.txt
-          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-package32.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-package32.exe', 'dsw-helper64.exe', 'dsw-helper32.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
             if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
           }
-          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe') {
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-helper64.exe') {
             $says = (Get-Item ".scratch/dsw/$file").VersionInfo
             "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"
             if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
@@ -90,7 +90,7 @@ jobs:
           # As they are shipped: this computer may have no C runtime for programs of another kind.
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           foreach ($target in '${{ matrix.others }}'.Split(',')) {
-            cargo build --locked -p dsw-inside -p dsw-package -p dsw-probe --target $target --manifest-path $env:MANIFEST
+            cargo build --locked -p dsw-inside -p dsw-package -p dsw-helper -p dsw-probe --target $target --manifest-path $env:MANIFEST
           }
 
       - name: Run the tests
