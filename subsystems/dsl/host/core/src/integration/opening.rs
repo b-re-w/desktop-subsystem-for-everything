@@ -204,6 +204,7 @@ impl Opening {
             })?;
         }
         self.start(&asked.distribution)?;
+        asked.user = self.power.default_user(&asked.distribution);
         self.ask_and_wait(|request| {
             asked.request = request;
             Body::OpenApp(asked)
@@ -220,7 +221,9 @@ impl Opening {
     /// Something on the host opens a file of a distribution, whose file server is to connect.
     pub fn serve_files(&self, distribution: String) -> Result<(), String> {
         self.start(&distribution)?;
-        self.ask(|_| (Body::ServeFiles(ServeFiles { distribution }), None))
+        let user = self.power.default_user(&distribution);
+        let asked = ServeFiles { distribution, user };
+        self.ask(|_| (Body::ServeFiles(asked), None))
     }
 
     /// Turns something of the host's on or off for a distribution, which has it so when this
@@ -374,6 +377,7 @@ mod tests {
             app: "org.x.desktop".into(),
             action: String::new(),
             files: files.iter().map(|file| (*file).to_owned()).collect(),
+            user: String::new(),
         })
     }
 
@@ -392,6 +396,7 @@ mod tests {
             panic!("the guest was not asked");
         };
         assert_eq!(open.files, ["https://example.org/a b"]);
+        assert_eq!(open.user, "root");
         let opened = Opened {
             request: open.request,
             error: "no".into(),
@@ -404,6 +409,45 @@ mod tests {
         guest.recv(None).unwrap();
         drop(guest);
         assert!(!waits.join().unwrap().is_empty());
+        serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr11_apps_and_files_are_the_default_users_from_the_next_one_on() {
+        let (opening, state) = opening("users");
+        let (mut guest, theirs) = connection_pair();
+        let serving = {
+            let opening = Arc::clone(&opening);
+            std::thread::spawn(move || opening.serve_guest(Box::new(theirs)))
+        };
+        greet(&mut guest, "guest").unwrap();
+        for (chosen, wanted) in [(None, "root"), (Some("ana"), "ana")] {
+            let setting = crate::own_settings::Setting::DefaultUser;
+            crate::own_settings::choose(&state, "ubuntu", setting, chosen).unwrap();
+            opening.serve_files("ubuntu".into()).unwrap();
+            match decode(&guest.recv(None).unwrap()).unwrap() {
+                Some(Body::ServeFiles(asked)) => assert_eq!(asked.user, wanted),
+                other => panic!("{other:?}"),
+            }
+            // Whoever an entry names: it is the service that says who the user is.
+            let Body::OpenApp(mut open) = asked(&[]) else {
+                unreachable!()
+            };
+            open.user = "bo".into();
+            let waits = entry(&opening, Body::OpenApp(open));
+            let Some(Body::OpenApp(open)) = decode(&guest.recv(None).unwrap()).unwrap() else {
+                panic!("the guest was not asked");
+            };
+            assert_eq!(open.user, wanted);
+            let opened = Opened {
+                request: open.request,
+                error: String::new(),
+            };
+            send(&mut guest, Body::Opened(opened)).unwrap();
+            assert_eq!(waits.join().unwrap(), "");
+        }
+        drop(guest);
         serving.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
     }

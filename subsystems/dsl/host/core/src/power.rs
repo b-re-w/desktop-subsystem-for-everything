@@ -128,11 +128,17 @@ impl Power {
     pub fn shell(&self, mut asked: OpenShell) -> Result<Box<dyn Connection>, String> {
         self.start_and_wait(&asked.distribution)?;
         if asked.user.is_empty() {
-            asked.user = own_settings::default_user(&self.state, &asked.distribution);
+            asked.user = self.default_user(&asked.distribution);
             // A user that is gone locks nobody out of the distribution.
             asked.user_or_root = true;
         }
         self.shells.open(asked)
+    }
+
+    /// Whose the shells, the apps and the files of the distribution `id` are that the host opens
+    /// without naming anybody.
+    pub fn default_user(&self, id: &str) -> String {
+        own_settings::default_user(&self.state, id)
     }
 
     /// How much memory the programs of each distribution that runs use, as the guest counts it

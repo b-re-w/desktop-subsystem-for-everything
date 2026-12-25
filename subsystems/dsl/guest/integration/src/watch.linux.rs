@@ -37,6 +37,8 @@ pub struct Distribution {
     pub root: PathBuf,
     /// Its systemd, by the number the first program knows it by.
     pub systemd: i32,
+    /// Its default user as it started, whose own apps the host's start menu has too.
+    pub user: String,
     /// What it sees of the host's.
     pub shares: Arc<Shares>,
 }
@@ -197,7 +199,7 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
                 if told.iter().any(|told| is(one, told)) {
                     continue;
                 }
-                let mut files = match Watched::new(&one.root) {
+                let mut files = match Watched::new(&one.root, &one.user) {
                     Ok(files) => files,
                     Err(why) => {
                         eprintln!("dsl-init: the apps of {} are not seen: {why}", one.id);
@@ -317,6 +319,7 @@ fn messages(distribution: &str, apps: Vec<App>, removed: Vec<String>, whole: boo
 /// A distribution's files, each folder of which is watched once something in it was looked at.
 struct Watched {
     root: Root,
+    user: String,
     events: OwnedFd,
     looked: RefCell<Looked>,
 }
@@ -341,7 +344,7 @@ fn parent(path: &str) -> &str {
 }
 
 impl Watched {
-    fn new(folder: &Path) -> io::Result<Watched> {
+    fn new(folder: &Path, user: &str) -> io::Result<Watched> {
         // SAFETY: no pointers; the descriptor is this caller's alone.
         let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         if events < 0 {
@@ -349,6 +352,7 @@ impl Watched {
         }
         Ok(Watched {
             root: Root::open(folder)?,
+            user: user.to_owned(),
             // SAFETY: just made, and nobody else's.
             events: unsafe { OwnedFd::from_raw_fd(events) },
             looked: RefCell::default(),
@@ -358,7 +362,7 @@ impl Watched {
     /// Looks for the distribution's apps, and watches everything that was looked at.
     fn apps(&mut self) -> BTreeMap<String, App> {
         let before = std::mem::take(&mut *self.looked.borrow_mut());
-        let home = user::find(self).home;
+        let home = user::find(self, &self.user).home;
         let found = apps::apps(self, &home);
         // Watches that were not asked for again are of folders nothing depends on now.
         let looked = self.looked.borrow();
@@ -649,7 +653,7 @@ mod tests {
     #[test]
     fn lfr5_a_package_wakes_the_watch_by_the_files_it_changes() {
         let folder = distribution("package");
-        let mut watched = Watched::new(&folder).unwrap();
+        let mut watched = Watched::new(&folder, "ana").unwrap();
         assert!(watched.apps().is_empty());
         assert!(!watched.changed().unwrap());
 
@@ -688,7 +692,8 @@ mod tests {
             id: ["a", "b"][at].to_owned(),
             root: folders[at].clone(),
             systemd,
-            shares: Arc::new(Shares::make(&folders[at], "none", &[])),
+            user: "ana".into(),
+            shares: Arc::new(Shares::make(&folders[at], "none", "ana", &[])),
         };
         let list = Arc::new(List::new().unwrap());
         let watch = Watch(Arc::clone(&list));

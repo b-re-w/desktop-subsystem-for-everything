@@ -20,7 +20,7 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use dsl_base_protocol::settings::{effective, host_name_of};
+use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings};
 use dsl_integration::shares::Shares;
 use dsl_integration_protocol::shares::Seen;
@@ -75,6 +75,8 @@ pub struct Started {
     pub shares: Shares,
     /// What its own file says of its settings.
     pub first: Settings,
+    /// Its default user as it starts.
+    pub user: String,
 }
 
 /// A process that mounts the disks of a distribution, which is not started before it ended.
@@ -207,7 +209,8 @@ impl Distribution<'_> {
         let hidden = Seen::Drives { distribution: id }.word();
         let words = self.shares.iter().map(String::as_str);
         let words: Vec<&str> = words.filter(|word| drives || *word != hidden).collect();
-        let shares = Shares::make(root, self.id, &words);
+        let user = settings.default_user.as_deref().unwrap_or(ROOT);
+        let shares = Shares::make(root, self.id, user, &words);
         // The child's end closes when it runs systemd.
         let (entered, entering) = UnixStream::pair()?;
         let pid = sys::fork_in(flags)?;
@@ -218,6 +221,7 @@ impl Distribution<'_> {
                 notify,
                 shares,
                 first,
+                user: user.to_owned(),
             });
         }
         drop(entered);

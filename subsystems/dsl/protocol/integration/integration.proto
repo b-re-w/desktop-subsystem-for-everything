@@ -135,6 +135,8 @@ message OpenApp {
   // Paths and URLs to open. Towards the service a path is the host's; towards the guest it is
   // `<name the kernel mounts the folder by>:<path below it>`, and the guest knows where that is.
   repeated string files = 5;
+  // Towards the guest: whose session it opens in, the distribution's default user.
+  string user = 6;
 }
 
 message Opened {
@@ -146,6 +148,8 @@ message Opened {
 // Something on the host opens a distribution's files: its file server is to connect.
 message ServeFiles {
   string distribution = 1;
+  // As whom it serves them: the distribution's default user.
+  string user = 2;
 }
 
 // The user turns something of the host's on or off for a distribution, at once and from then on.

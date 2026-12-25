@@ -444,6 +444,7 @@ impl Guest {
                 id: id.clone(),
                 root: Distribution::root(id),
                 systemd: started.systemd,
+                user: started.user,
                 shares: Arc::new(started.shares),
             });
         }
