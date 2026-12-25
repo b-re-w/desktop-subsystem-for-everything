@@ -70,7 +70,7 @@ int ccgcm_init_with_iv(const struct ccmode_gcm *mode, ccgcm_ctx *ctx, size_t key
     const void *key, const void *iv);
 int ccgcm_inc_iv(const struct ccmode_gcm *mode, ccgcm_ctx *ctx, void *iv);
 
-/* Declared for the code that would encrypt swap files. Nothing implements it. */
+/* For the code that would encrypt swap files. Nothing implements it: its functions panic. */
 struct ccmode_xts {
 	size_t size;
 	size_t tweak_size;
@@ -80,7 +80,13 @@ struct ccmode_xts {
 	void *(*xts)(const ccxts_ctx *ctx, ccxts_tweak *tweak, size_t blocks, const void *in, void *out);
 };
 
-struct ccmode_ctr;
+/* As above: only the table's entry is here, which says its name when somebody calls it. */
+struct ccmode_ctr {
+	size_t size;
+	size_t block_size;
+	int (*init)(const struct ccmode_ctr *mode, void *ctx, size_t key_size, const void *key,
+	    const void *iv);
+};
 
 #if defined(__cplusplus)
 }

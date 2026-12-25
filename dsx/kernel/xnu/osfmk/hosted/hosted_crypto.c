@@ -249,10 +249,81 @@ static const struct ccchacha20poly1305_fns chacha20poly1305 = {
 };
 
 /*
- * Every entry that a file of the kernel calls. The others are for kernel extensions, of which
- * there are none here, and stay empty: AES in ECB, CTR and XTS, DES in CBC, ciphertext stealing,
- * a DES key's parity, and the digests and HMACs that are chosen by a number.
+ * What no file of the kernel calls has an entry too, which says its name and stops the kernel:
+ * a mode does when a key is given to it, and a function when it is called.
  */
+#define MISSING_FUNCTION(result, name, ...) \
+	static result \
+	missing_ ## name(__VA_ARGS__) \
+	{ \
+	        panic("dsx: %s is not implemented, and the kernel called it", #name); \
+	}
+
+#define MISSING_MODE(kind, context, name) \
+	static int \
+	missing_ ## name ## _init(const struct ccmode_ ## kind *mode, context *ctx, size_t key_size, \
+	    const void *key) \
+	{ \
+	        panic("dsx: %s is not implemented, and the kernel gave it a key", #name); \
+	} \
+	static const struct ccmode_ ## kind missing_ ## name = { \
+	        .block_size = 16, \
+	        .init = missing_ ## name ## _init, \
+	}
+
+MISSING_MODE(ecb, ccecb_ctx, ccaes_ecb_encrypt);
+MISSING_MODE(ecb, ccecb_ctx, ccaes_ecb_decrypt);
+MISSING_MODE(cbc, cccbc_ctx, ccdes_cbc_encrypt);
+MISSING_MODE(cbc, cccbc_ctx, ccdes_cbc_decrypt);
+MISSING_MODE(cbc, cccbc_ctx, cctdes_cbc_encrypt);
+MISSING_MODE(cbc, cccbc_ctx, cctdes_cbc_decrypt);
+
+MISSING_FUNCTION(int, ccaes_ctr_crypt_init, const struct ccmode_ctr *mode, void *ctx,
+    size_t key_size, const void *key, const void *iv)
+static const struct ccmode_ctr missing_ccaes_ctr_crypt = { .init = missing_ccaes_ctr_crypt_init };
+
+MISSING_FUNCTION(int, ccaes_xts_init, const struct ccmode_xts *mode, ccxts_ctx *ctx,
+    size_t key_size, const void *key, const void *tweak_key)
+MISSING_FUNCTION(int, ccaes_xts_set_tweak, const ccxts_ctx *ctx, ccxts_tweak *tweak,
+    const void *iv)
+MISSING_FUNCTION(void *, ccaes_xts, const ccxts_ctx *ctx, ccxts_tweak *tweak, size_t blocks,
+    const void *in, void *out)
+/* The kernel makes room for a tweak before it calls, so it has a size. */
+static const struct ccmode_xts missing_ccaes_xts_mode = {
+	.size = 16,
+	.tweak_size = 16,
+	.init = missing_ccaes_xts_init,
+	.set_tweak = missing_ccaes_xts_set_tweak,
+	.xts = missing_ccaes_xts,
+};
+
+MISSING_FUNCTION(void, ccdes_key_set_odd_parity, void *key, unsigned long size)
+MISSING_FUNCTION(size_t, ccpad_cts3_encrypt, const struct ccmode_cbc *cbc, cccbc_ctx *key,
+    cccbc_iv *iv, size_t size, const void *in, void *out)
+MISSING_FUNCTION(size_t, ccpad_cts3_decrypt, const struct ccmode_cbc *cbc, cccbc_ctx *key,
+    cccbc_iv *iv, size_t size, const void *in, void *out)
+MISSING_FUNCTION(size_t, digest_ctx_size, crypto_digest_alg_t alg)
+MISSING_FUNCTION(void, digest_init, crypto_digest_alg_t alg, void *ctx, size_t ctx_size)
+MISSING_FUNCTION(void, digest_update, crypto_digest_alg_t alg, void *ctx, size_t ctx_size,
+    const void *data, size_t data_size)
+MISSING_FUNCTION(void, digest_final, crypto_digest_alg_t alg, void *ctx, size_t ctx_size,
+    void *digest, size_t digest_size)
+MISSING_FUNCTION(void, digest, crypto_digest_alg_t alg, const void *data, size_t data_size,
+    void *digest, size_t digest_size)
+MISSING_FUNCTION(size_t, hmac_ctx_size, crypto_digest_alg_t alg)
+MISSING_FUNCTION(void, hmac_init, crypto_digest_alg_t alg, void *ctx, size_t ctx_size,
+    const void *key, size_t key_size)
+MISSING_FUNCTION(void, hmac_update, crypto_digest_alg_t alg, void *ctx, size_t ctx_size,
+    const void *data, size_t data_size)
+MISSING_FUNCTION(void, hmac_final_generate, crypto_digest_alg_t alg, void *ctx, size_t ctx_size,
+    void *tag, size_t tag_size)
+MISSING_FUNCTION(bool, hmac_final_verify, crypto_digest_alg_t alg, void *ctx, size_t ctx_size,
+    const void *tag, size_t tag_size)
+MISSING_FUNCTION(void, hmac_generate, crypto_digest_alg_t alg, const void *key, size_t key_size,
+    const void *data, size_t data_size, void *tag, size_t tag_size)
+MISSING_FUNCTION(bool, hmac_verify, crypto_digest_alg_t alg, const void *key, size_t key_size,
+    const void *data, size_t data_size, const void *tag, size_t tag_size)
+
 static SECURITY_READ_ONLY_LATE(struct crypto_functions) hosted_crypto = {
 	.ccdigest_init_fn = ccdigest_init,
 	.ccdigest_update_fn = ccdigest_update,
@@ -291,6 +362,31 @@ static SECURITY_READ_ONLY_LATE(struct crypto_functions) hosted_crypto = {
 	.random_uniform_fn = stream_uniform,
 	.random_kmem_ctx_size_fn = stream_size,
 	.random_kmem_init_fn = stream_init,
+
+	.ccaes_ecb_encrypt = &missing_ccaes_ecb_encrypt,
+	.ccaes_ecb_decrypt = &missing_ccaes_ecb_decrypt,
+	.ccaes_ctr_crypt = &missing_ccaes_ctr_crypt,
+	.ccdes_cbc_encrypt = &missing_ccdes_cbc_encrypt,
+	.ccdes_cbc_decrypt = &missing_ccdes_cbc_decrypt,
+	.cctdes_cbc_encrypt = &missing_cctdes_cbc_encrypt,
+	.cctdes_cbc_decrypt = &missing_cctdes_cbc_decrypt,
+	.ccaes_xts_encrypt = &missing_ccaes_xts_mode,
+	.ccaes_xts_decrypt = &missing_ccaes_xts_mode,
+	.ccdes_key_set_odd_parity_fn = missing_ccdes_key_set_odd_parity,
+	.ccpad_cts3_encrypt_fn = missing_ccpad_cts3_encrypt,
+	.ccpad_cts3_decrypt_fn = missing_ccpad_cts3_decrypt,
+	.digest_ctx_size_fn = missing_digest_ctx_size,
+	.digest_init_fn = missing_digest_init,
+	.digest_update_fn = missing_digest_update,
+	.digest_final_fn = missing_digest_final,
+	.digest_fn = missing_digest,
+	.hmac_ctx_size_fn = missing_hmac_ctx_size,
+	.hmac_init_fn = missing_hmac_init,
+	.hmac_update_fn = missing_hmac_update,
+	.hmac_final_generate_fn = missing_hmac_final_generate,
+	.hmac_final_verify_fn = missing_hmac_final_verify,
+	.hmac_generate_fn = missing_hmac_generate,
+	.hmac_verify_fn = missing_hmac_verify,
 };
 
 /* Before the kernel's map asks for random numbers through the table, later in the same phase. */

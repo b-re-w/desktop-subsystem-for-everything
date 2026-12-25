@@ -55,10 +55,11 @@ giving free memory back to the host, and ARM64.
 
 ## Cryptography
 
-XNU calls Apple's corecrypto. Its repository carries a part of it (`EXTERNAL_HEADERS/corecrypto`,
-`osfmk/corecrypto`), and the rest is a kernel extension that Apple does not publish. Every file of
-that part is under Apple's Internal Use License, which does not allow it to be handed on. So
-`build.sh` deletes those folders from the fetched source, and stops when a file of them is found.
+XNU calls Apple's corecrypto. Its repository carries a part of it, 89 files in three folders
+(`EXTERNAL_HEADERS/corecrypto`, `osfmk/corecrypto` and `osfmk/arm64/corecrypto`), and the rest is
+a kernel extension that Apple does not publish. Every file of that part is under Apple's Internal
+Use License, which does not allow it to be handed on. So `build.sh` deletes those folders from the
+fetched source, and stops when a file of them is found.
 
 `crypto/` is in its place:
 
@@ -70,9 +71,10 @@ that part is under Apple's Internal Use License, which does not allow it to be h
 - `osfmk/hosted/hosted_crypto.c`: the table that the kernel extension would register, and the
   random generator, whose seed is the host's random numbers.
 
-An entry of the table that no file of XNU calls is empty. NFS with Kerberos needs ciphertext
-stealing, which neither library has, so the NFS server is left out. The licences of the kernel and
-of both libraries are put beside the kernel (`out/licences`), and go wherever it goes.
+An entry of the table that no file of XNU calls is not implemented: it stops the kernel and says
+its name. NFS with Kerberos needs ciphertext stealing, which neither library has, so the NFS
+server is left out. The licences of the kernel and of both libraries are put beside the kernel
+(`out/licences`), and go wherever it goes.
 
 ## A compiler that knows types
 
