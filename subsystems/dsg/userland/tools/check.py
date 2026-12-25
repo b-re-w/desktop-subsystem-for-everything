@@ -14,10 +14,11 @@ import macho
 from libraries import NOT_MADE, SYSTEM
 
 LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+ABOVE = ["/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib", "/usr/lib/libobjc.A.dylib"]
 # Only these run something of their own when they are loaded. libSystem's members are started by
-# libSystem, in its order.
-MAY_START = {LIBSYSTEM, "/usr/lib/libobjc.A.dylib", "/usr/lib/libc++.1.dylib",
-             "/usr/lib/libc++abi.dylib"}
+# libSystem, in its order. libobjc is started by libdispatch, and ends the program when it finds
+# that a compiler gave it a static initializer.
+MAY_START = {LIBSYSTEM, "/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib"}
 # What each start or program of this layer stands on.
 NEEDED = {
     f"{SYSTEM}/libsystem_kernel.dylib": 
@@ -178,7 +179,7 @@ class Check:
         """Checks everything, and writes what each file has and needs to out/lists."""
         lists = self.b.out / "lists"
         lists.mkdir(parents=True, exist_ok=True)
-        wanted = [f"{SYSTEM}/lib{name}.dylib" for name in self.members] + sorted(MAY_START)
+        wanted = [f"{SYSTEM}/lib{name}.dylib" for name in self.members] + [LIBSYSTEM, *ABOVE]
         contents = {}
         for install in wanted:
             path = self.root / install[1:]
