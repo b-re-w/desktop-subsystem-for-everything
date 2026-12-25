@@ -29,6 +29,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_space.h>
 #include <hosted/hosted_pages.h>
 
 extern void kernel_preempt_check(void);
@@ -127,6 +128,9 @@ take_on_interrupt_stack(struct taking *taking)
 		}
 		if (bits & HOSTED_IRQ_ROOM) {
 			hosted_room_came();
+		}
+		if (bits & HOSTED_IRQ_QUEUE) {
+			hosted_queues_came();
 		}
 		/* The others tell of what this kernel does not ask the host for. */
 		bits = 0;

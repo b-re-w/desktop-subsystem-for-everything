@@ -35,6 +35,7 @@
 #include <hosted/hosted.h>
 #include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
+#include <hosted/hosted_space.h>
 
 /* mp.c and others have these prototypes in their own text. */
 extern boolean_t i386_smp_init(int nmi_vector, i386_intr_func_t nmi_handler, int ipi_vector,
@@ -274,6 +275,7 @@ hosted_report(void)
 
 	report_loop();
 	report_refusal();
+	hosted_space_report();
 }
 
 /*

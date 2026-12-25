@@ -179,6 +179,15 @@ hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
 	}
 }
 
+unsigned long
+hosted_memory_at(pmap_paddr_t pa)
+{
+	if (pa < memory_first || pa - memory_first >= memory_size) {
+		panic("physical memory %#llx is mapped, which is not there", pa);
+	}
+	return pa - memory_first;
+}
+
 /* A page of the kernel's tables with nothing in it, as an entry that leads to it. */
 static pt_entry_t
 take_table(void)
@@ -245,9 +254,9 @@ direct_entry(vm_offset_t va)
 }
 
 /*
- * The top of the kernel's tables, with an entry for every part of its range, since those are
- * shared with the tables of programs and must not change later; and the direct map. Called
- * before there is a thread, so no lock is taken.
+ * The top of the kernel's tables, with an entry for every part of its range, and the direct map. A
+ * program's tables have none of it: no processor walks them, and the host does not show a program
+ * the kernel. Called before there is a thread, so no lock is taken.
  */
 pml4_entry_t *
 hosted_pmap_tables(unsigned int *tables)
@@ -370,12 +379,7 @@ hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end)
 		entry = __c11_atomic_load((_Atomic pt_entry_t *)ptep, memory_order_acquire);
 		access = entry_access(entry);
 		if (access != 0) {
-			pmap_paddr_t pa = pte_to_pa(entry);
-
-			if (pa < memory_first || pa - memory_first >= memory_size) {
-				panic("the page at %#llx is physical memory %#llx, which is not there", va, pa);
-			}
-			at = pa - memory_first;
+			at = hosted_memory_at(pte_to_pa(entry));
 		}
 		if (run.pages != 0 && run.access == access &&
 		    (access == 0 || run.at + ptoa(run.pages) == at)) {
