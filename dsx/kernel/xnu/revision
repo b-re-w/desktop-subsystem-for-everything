@@ -1,8 +1,7 @@
 # Everything this folder builds from, and the one place that names it. To take another XNU,
 # change xnu_* here and make patches/ again. Sourced by build.sh.
 #
-# <name>_url, <name>_tag and <name>_revision: a repository, the tag to fetch when a bare commit
-# cannot be, and the commit it must be.
+# <name>_url and <name>_revision: a repository, and the commit that is fetched from it.
 
 # The kernel (APSL 2.0). macOS 26.5's; the source of macOS 27's kernel is not public yet.
 xnu_url=https://github.com/apple-oss-distributions/xnu
