@@ -35,19 +35,6 @@ fn check(code: u32, doing: impl FnOnce() -> String) -> Result<()> {
     }
 }
 
-/// What the library keeps of its last call that failed, in its own numbers; empty when nothing.
-fn last_error() -> String {
-    // SAFETY: the call takes nothing, and gives none when there is nothing.
-    let record = Record(Handle(unsafe { MsiGetLastErrorRecord() }));
-    if record.0 .0 == 0 {
-        return String::new();
-    }
-    // SAFETY: the record is open.
-    let fields = unsafe { MsiRecordGetFieldCount(record.0 .0) };
-    let fields: Vec<String> = (1..=fields).map(|field| record.text(field)).collect();
-    format!(" ({})", fields.join(", "))
-}
-
 /// A text the library writes into a room that may be too small at first.
 fn read_text(read: impl Fn(*mut u16, *mut u32) -> u32) -> std::result::Result<String, u32> {
     let mut room = vec![0u16; 256];
@@ -130,31 +117,16 @@ impl Record {
 pub struct Database(Handle);
 
 impl Database {
-    /// Opens the file `path`, to read it.
-    pub fn open(path: &str) -> Result<Database> {
-        // `MSIDBOPEN_READONLY`: no name at all.
-        Database::of(path, null())
-    }
-
     /// Opens the file `path`, to change it.
     pub fn change(path: &str) -> Result<Database> {
-        // `MSIDBOPEN_TRANSACT`: a number in place of a name.
-        Database::of(path, 1 as PCWSTR)
-    }
-
-    fn of(path: &str, how: PCWSTR) -> Result<Database> {
+        /// `MSIDBOPEN_TRANSACT`: a number in place of a name.
+        const TRANSACT: PCWSTR = 1 as PCWSTR;
         let letters = wide(path);
         let mut database = 0;
         // SAFETY: the path ends with a zero.
-        let code = unsafe { MsiOpenDatabaseW(letters.as_ptr(), how, &mut database) };
-        match code {
-            0 => Ok(Database(Handle(database))),
-            code => Err(format!(
-                "reading the tables of {path}: {}{}",
-                said(code),
-                last_error()
-            )),
-        }
+        let code = unsafe { MsiOpenDatabaseW(letters.as_ptr(), TRANSACT, &mut database) };
+        check(code, || format!("opening the package {path}"))?;
+        Ok(Database(Handle(database)))
     }
 
     /// Makes the changes of the transform `name`. One that is for another package of the same
@@ -230,40 +202,18 @@ pub struct Session(Handle);
 
 impl Session {
     /// COM must be ready on this thread.
-    ///
-    /// The library is given the package's tables, opened here, where it cannot open the file as a
-    /// product's by itself. What each way failed with is said.
     pub fn open(package: &str) -> Result<Session> {
-        // SAFETY: no window is named.
-        unsafe { MsiSetInternalUI(INSTALLUILEVEL_NONE, null_mut()) };
-        let by_itself = match Session::of(package) {
-            Ok(session) => return Ok(session),
-            Err(why) => why,
-        };
-        eprintln!("opening the package {package}: {by_itself}");
-        let file = match std::fs::File::open(package) {
-            Ok(_) => "its file can be read".to_owned(),
-            Err(why) => format!("its file cannot be read: {why}"),
-        };
-        let database = Database::open(package).map_err(|why| format!("{why}; {file}"))?;
-        let session = Session::of(&format!("#{}", database.0 .0))
-            .map_err(|why| format!("opening the tables of {package} as a product: {why}"))?;
-        // The library knows no file, so no folder that its files are beside.
-        let folder = std::path::Path::new(package).parent();
-        let folder = folder.map(|folder| folder.join("").to_string_lossy().into_owned());
-        session.set("SourceDir", &folder.unwrap_or_default());
-        Ok(session)
-    }
-
-    fn of(named: &str) -> Result<Session> {
-        let named = wide(named);
+        let path = wide(package);
         let mut session = 0;
-        // SAFETY: the text ends with a zero.
-        let code = unsafe { MsiOpenPackageExW(named.as_ptr(), IGNORE_MACHINE_STATE, &mut session) };
-        match code {
-            0 => Ok(Session(Handle(session))),
-            code => Err(format!("{}{}", said(code), last_error())),
+        // SAFETY: the path ends with a zero.
+        unsafe {
+            MsiSetInternalUI(INSTALLUILEVEL_NONE, null_mut());
+            check(
+                MsiOpenPackageExW(path.as_ptr(), IGNORE_MACHINE_STATE, &mut session),
+                || format!("opening the package {package}"),
+            )?;
         }
+        Ok(Session(Handle(session)))
     }
 
     pub fn handle(&self) -> MSIHANDLE {
