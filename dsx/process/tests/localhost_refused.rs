@@ -57,6 +57,9 @@ fn fr28_an_app_does_not_reach_the_hosts_localhost() {
         .start_into(&program, &["--exact", TEST], &input, &output)
         .unwrap();
     let ended = run.wait().unwrap();
+    // Windows keeps a container's right to a folder at the folder until it is taken back. On macOS
+    // it is the program's own, and has ended with it.
+    #[cfg(windows)]
     container.dismiss(programs).unwrap();
     Container::remove(&name).unwrap();
     assert_eq!(ended, 0, "the run inside reached the host, or did not run");
