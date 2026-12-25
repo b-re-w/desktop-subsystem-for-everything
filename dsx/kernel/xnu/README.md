@@ -17,7 +17,7 @@ Windows and on Linux. The physical map of the kernel's own memory is written and
 the kernel is to go through the start of its virtual memory, stop where it asks for the machine's
 interrupt controller (`machine_init`), say so and end with code 64. Before that it prints how many
 pages the host shows for it. "DSG kernel test" in `.github/workflows/` builds it on Linux and
-starts it nowhere for now (see "Corecrypto").
+starts it nowhere for now.
 
 Not written: interrupts and the timer, idle, other processors, the memory of guest processes,
 giving free memory back to the host, and ARM64.
@@ -31,10 +31,11 @@ giving free memory back to the host, and ARM64.
   Public Source License 2.0. What they change is inside `#if CONFIG_HOSTED`, except what
   building outside macOS needs.
 - `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console,
-  the interrupt flag, and what the host shows of the kernel's memory.
+  the interrupt flag, what the host shows of the kernel's memory, and the cryptography's table.
+- `crypto/`: the cryptography the kernel calls (see "Cryptography").
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`) and small stand-ins for macOS's tools.
-- `tests/`: a test of `macho_to_elf.py`.
+- `tests/`: a test of `macho_to_elf.py`, and one of `crypto/` against other implementations.
 
 ## How the machine layer differs from a PC's
 
@@ -52,14 +53,26 @@ giving free memory back to the host, and ARM64.
 - **The processor is the host's.** The kernel describes it from `CPUID` alone and reads no model
   specific register.
 
-## Corecrypto
+## Cryptography
 
-XNU's source carries a part of Apple's corecrypto (`EXTERNAL_HEADERS/corecrypto`,
-`osfmk/corecrypto`). Every file of it is under Apple's Internal Use License, which does not allow
-it to be handed on, and only some name the Apple Public Source License beside it. A kernel built
-with it is therefore for the computer that built it: the workflow uploads no image, and the
-compiler's cache keeps nothing made of these files. Headers and an implementation of the project's
-own are to replace both folders before any kernel is handed out.
+XNU calls Apple's corecrypto. Its repository carries a part of it (`EXTERNAL_HEADERS/corecrypto`,
+`osfmk/corecrypto`), and the rest is a kernel extension that Apple does not publish. Every file of
+that part is under Apple's Internal Use License, which does not allow it to be handed on. So
+`build.sh` deletes those folders from the fetched source, and stops when a file of them is found.
+
+`crypto/` is in its place:
+
+- `include/corecrypto/`: headers with the names XNU includes. They were written from the code of XNU
+  that calls them and declare what it calls.
+- `*.c`: a thin layer that offers that interface with two libraries, fetched at pinned commits:
+  BearSSL (MIT) for AES, DES, digests, HMAC, HMAC_DRBG and RSA, and Monocypher (BSD-2-Clause or
+  CC0) for ChaCha20-Poly1305. Only their code for general registers is used.
+- `osfmk/hosted/hosted_crypto.c`: the table that the kernel extension would register, and the
+  random generator, whose seed is the host's random numbers.
+
+An entry of the table that no file of XNU calls is empty. NFS with Kerberos needs ciphertext
+stealing, which neither library has, so the NFS server is left out. The licences of the kernel and
+of both libraries are put beside the kernel (`out/licences`), and go wherever it goes.
 
 ## A compiler that knows types
 

@@ -4,9 +4,7 @@
 #   kernel (Linux, x86_64) fetches the pinned source, compiles and links the kernel, and keeps the
 #     logs, the linker's map and the list of what nothing defines, also when the build fails
 #
-# Nothing starts the kernel here now. The image is not uploaded, so Windows cannot have it: Apple's
-# corecrypto is in it, whose licence does not allow it to be handed on. It is again when the
-# project has its own implementation of what the kernel calls of it.
+# Nothing starts the kernel here now: DSG has no program yet that gives it the memory it needs.
 name: DSG kernel test
 
 on:
@@ -60,6 +58,12 @@ jobs:
 
       - name: Check the tool that makes the image
         run: uv run --no-project python dsx/kernel/xnu/tests/macho_to_elf_test.py
+
+      - name: Check the kernel's cryptography
+        run: |
+          bash dsx/kernel/xnu/build.sh crypto
+          uv run --no-project --with cryptography==44.0.0 \
+            python dsx/kernel/xnu/tests/crypto_test.py "$DSX_XNU_WORK"
 
       - name: Restore the compiler's cache
         id: ccache

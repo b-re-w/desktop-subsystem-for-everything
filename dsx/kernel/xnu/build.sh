@@ -3,6 +3,7 @@
 # layer into it, and builds as far as the stage asked for:
 #
 #   build.sh fetch     the sources, with the patches and the machine layer in place
+#   build.sh crypto    only the two libraries of cryptography (tests/crypto_test.py)
 #   build.sh headers   also the build's own tools and the headers every file is compiled against
 #   build.sh kernel    also the kernel, linked, and the image the host loads (out/kernel)
 #
@@ -24,9 +25,9 @@ set -euo pipefail
 
 stage="${1:-kernel}"
 case "$stage" in
-    fetch | headers | kernel) ;;
+    fetch | crypto | headers | kernel) ;;
     *)
-        echo "usage: build.sh [fetch|headers|kernel]" >&2
+        echo "usage: build.sh [fetch|crypto|headers|kernel]" >&2
         exit 2
         ;;
 esac
@@ -61,6 +62,10 @@ fetch() {
     echo "$name $revision"
 }
 
+fetch bearssl "$work/bearssl"
+fetch monocypher "$work/monocypher"
+[[ "$stage" != crypto ]] || exit 0
+
 # The kernel is fetched again only when it or a patch changed, so that a build goes on where the
 # last one stopped.
 patched="$(cat "$here/revision" "$here"/patches/*.patch | sha256sum | cut -d' ' -f1)"
@@ -72,12 +77,20 @@ if [[ "$(cat "$work/patched" 2>/dev/null || true)" != "$patched" ]]; then
         echo "applying $(basename "$patch")"
         git -C "$src" apply "$patch"
     done
+    # Apple's corecrypto is in the kernel's repository under a licence that does not let what is
+    # made with it be handed on. None of it stays: crypto/ is in its place.
+    rm -rf "$src/EXTERNAL_HEADERS/corecrypto" "$src/osfmk/corecrypto" "$src/osfmk/arm64/corecrypto"
     echo "$patched" > "$work/patched"
 fi
-mkdir -p "$src/osfmk/hosted"
+mkdir -p "$src/osfmk/hosted" "$src/EXTERNAL_HEADERS/corecrypto"
 # Only what differs is written, so make does not compile what is the same again.
-for file in "$here"/osfmk/hosted/* "$here/../linux/arch/hosted/include/asm/host_table.h"; do
+for file in "$here"/osfmk/hosted/* "$here/../linux/arch/hosted/include/asm/host_table.h" \
+    "$here/crypto/dsx_crypto.h"; do
     into="$src/osfmk/hosted/$(basename "$file")"
+    cmp -s "$file" "$into" || cp "$file" "$into"
+done
+for file in "$here"/crypto/include/corecrypto/*; do
+    into="$src/EXTERNAL_HEADERS/corecrypto/$(basename "$file")"
     cmp -s "$file" "$into" || cp "$file" "$into"
 done
 fetch availability "$work/availability"
@@ -167,17 +180,14 @@ for name in clang clang++; do
     script "$bin/$name" <<EOF
 #!/usr/bin/env bash
 arguments=()
-cache=$(printf '%q' "$ccache")
 while ((\$#)); do
     case "\$1" in
-        # Apple's corecrypto is not to be handed on, so nothing made of its files is kept.
-        */corecrypto/*.c) cache=""; arguments+=("\$1"); shift ;;
         -mno-implicit-sme) shift ;;
         -MJ) : > "\$2"; shift 2 ;;
         *) arguments+=("\$1"); shift ;;
     esac
 done
-exec \$cache $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything
+exec ${ccache:+$(printf '%q' "$ccache")} $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything
 EOF
 done
 
@@ -268,6 +278,15 @@ if [[ "$(cat "$sdk/made" 2>/dev/null || true)" != "$patched" ]]; then
     echo "$patched" > "$sdk/made"
 fi
 
+# A file of Apple's corecrypto that came back, by a new revision or another repository, stops the
+# build before anything is made with it.
+while IFS= read -r file; do
+    if ! cmp -s "$file" "$here/crypto/include/corecrypto/$(basename "$file")"; then
+        echo "this is not a file of dsx/kernel/xnu/crypto: $file" >&2
+        exit 1
+    fi
+done < <(find "$src" "$sdk" -name .git -prune -o -path '*/corecrypto/*' -type f -print)
+
 ### The kernel ##############################################################################
 
 export PATH="$bin:$PATH"
@@ -278,6 +297,11 @@ export KERNEL_BUILD_DATE
 export KERNEL_BUILD_OBJROOT="xnu-$xnu_version/RELEASE_X86_64"
 export DSX_XNU_LLVM="$llvm" DSX_XNU_MACOS="$macos_version"
 export DSX_XNU_OBJECTS="$obj/firehose_buffer.o"
+crypto=("$here"/crypto/*.c "$work/monocypher/src/monocypher.c")
+while IFS= read -r file; do crypto+=("$work/bearssl/src/$file"); done < "$here/crypto/bearssl.files"
+for file in "${crypto[@]}"; do
+    DSX_XNU_OBJECTS+=" $obj/crypto/$(basename "$file" .c).o"
+done
 
 mkdir -p "$obj"
 variables=(
@@ -330,11 +354,22 @@ for folder in "$src"/{osfmk,bsd,libkern,pexpert,libkern/firehose} "$obj/EXPORT_H
     "$sdk/usr/local/include/kernel" "$obj"/EXPORT_HDRS/{osfmk,bsd,libkern,pexpert}; do
     includes+=(-I "$folder")
 done
-"$bin/clang" -mkernel -fno-builtin -nostdinc -std=gnu17 -O2 \
+"$bin/clang" -mkernel -ffreestanding -nostdlibinc -std=gnu17 -O2 \
     -DKERNEL=1 -DKERNEL_PRIVATE=1 -DXNU_KERNEL_PRIVATE=1 -D__LITTLE_ENDIAN__ \
     -DDISPATCH_USE_DTRACE=0 -DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1 \
     -DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0 "${includes[@]}" \
     -c "$work/libdispatch/src/firehose/firehose_buffer.c" -o "$obj/firehose_buffer.o"
+
+# The cryptography, which sees nothing of the kernel. Only general registers are used, as in all of
+# the kernel: the others hold what a program left in them.
+mkdir -p "$obj/crypto"
+printf '%s\0' "${crypto[@]}" | xargs -0 -P "$jobs" -I{} sh -c '
+    file="$1" into="$2"; shift 2
+    exec "$@" -c "$file" -o "$into/$(basename "$file" .c).o"' sh {} "$obj/crypto" \
+    "$bin/clang" -mkernel -msoft-float -ffreestanding -nostdlibinc -std=gnu17 -O2 \
+    -fno-strict-aliasing -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 \
+    -DBR_USE_UNIX_TIME=0 -I "$here/crypto/library" -I "$here/crypto/include" \
+    -I "$work/bearssl/inc" -I "$work/bearssl/src" -I "$work/monocypher/src"
 
 linked="$obj/RELEASE_X86_64/kernel.unstripped.noctf"
 built=0
@@ -345,4 +380,9 @@ done
 [[ "$built" == 0 ]] || exit "$built"
 
 "$python" "$here/tools/macho_to_elf.py" "$linked" "$out/kernel"
+# Whoever is given the kernel is given these.
+mkdir -p "$out/licences"
+cp "$src/APPLE_LICENSE" "$out/licences/xnu.txt"
+cp "$work/bearssl/LICENSE.txt" "$out/licences/bearssl.txt"
+cp "$work/monocypher/LICENCE.md" "$out/licences/monocypher.md"
 echo "$out/kernel"
