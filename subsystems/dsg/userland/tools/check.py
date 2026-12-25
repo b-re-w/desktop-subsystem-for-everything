@@ -20,12 +20,14 @@ MAY_START = {LIBSYSTEM, "/usr/lib/libobjc.A.dylib", "/usr/lib/libc++.1.dylib",
              "/usr/lib/libc++abi.dylib"}
 # What each start or program of this layer stands on.
 NEEDED = {
-    f"{SYSTEM}/libsystem_kernel.dylib": "_write _mmap _mach_msg2_trap _task_self_trap ___error",
+    f"{SYSTEM}/libsystem_kernel.dylib": 
+        "_write _mmap _mach_msg2_trap _task_self_trap ___error _open$NOCANCEL _task_info "
+        "__kernelrpc_mach_vm_map",
     f"{SYSTEM}/libsystem_platform.dylib": "_memmove _strlen __simple_vdprintf _setjmp",
     f"{SYSTEM}/libsystem_pthread.dylib": "_pthread_create _pthread_mutex_lock ___pthread_init",
     f"{SYSTEM}/libsystem_malloc.dylib": "_malloc _free _malloc_zone_malloc ___malloc_init",
     f"{SYSTEM}/libsystem_c.dylib":
-        "_printf _fopen _open$NOCANCEL _nanosleep$NOCANCEL _opendir$INODE64 _regcomp "
+        "_printf _fopen _nanosleep$NOCANCEL _opendir$INODE64 _regcomp "
         "__libc_initializer _realpath$DARWIN_EXTSN",
     f"{SYSTEM}/libdyld.dylib": "_dlopen _dlsym _dladdr __dyld_initializer __tlv_bootstrap",
     f"{SYSTEM}/libdispatch.dylib": "_dispatch_async _dispatch_main _libdispatch_init",
@@ -56,7 +58,8 @@ class Check:
         if done.returncode:
             self.say(path.name, done.stdout.strip()[:300])
             return []
-        return [line.split()[-1] for line in done.stdout.splitlines() if line.strip()]
+        return [line.split()[-1] for line in done.stdout.splitlines()
+                if line.strip() and not line.endswith(": no symbols") and line != "no symbols"]
 
     def exports(self, install):
         """Every name a program gets from a library, with those it passes on of others."""
