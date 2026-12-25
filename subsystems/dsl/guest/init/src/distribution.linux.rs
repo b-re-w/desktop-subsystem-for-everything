@@ -137,14 +137,15 @@ impl Distribution<'_> {
         mount("tmpfs", &added, "tmpfs", libc::MS_NODEV, "mode=0755")?;
         let mut additions = crate::parts::additions();
         let user = data.join("files");
-        let turned_on = services::turned_on(Layers {
+        let layers = Layers {
             user: &user,
             image: &system,
-        });
+        };
+        let turned_on = services::turned_on(layers);
         additions.extend(units::services(turned_on.iter().map(String::as_str)));
         // The host says which DNS servers it has once the guest runs.
         let mut entries = units::entries(&[], &additions);
-        entries.extend(services::kept_down(&system));
+        entries.extend(services::kept_down(layers));
         entries.extend(services::moved(&user));
         for entry in &entries {
             match entry {

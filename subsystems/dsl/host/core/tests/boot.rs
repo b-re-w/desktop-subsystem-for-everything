@@ -499,13 +499,21 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them() {
     // On in Ubuntu's image, and never touched here.
-    const IMAGES: [&str; 6] = [
+    const IMAGES: [&str; 5] = [
         "rsyslog.service",
         "unattended-upgrades.service",
-        "ssh.service",
-        "ssh.socket",
+        "finalrd.service",
         "man-db.timer",
         "multi-user.target",
+    ];
+    // On there too, and turned on here. Some would start with what an app needs, or as soon as a
+    // program looks for them on D-Bus.
+    const TURNED_ON: [&str; 5] = [
+        "ssh.service",
+        "cron.service",
+        "systemd-resolved.service",
+        "systemd-networkd.service",
+        "udisks2.service",
     ];
     let shell = shell("services");
     // How long a shell takes that has to start the distribution first.
@@ -515,10 +523,31 @@ fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them()
         begin.elapsed()
     };
     opens();
-    assert_eq!(shell.states(&IMAGES), ["inactive"; 6]);
-    // The image has it on, and it is off in DSL, which the distribution says too.
-    let cron = shell.run(&["systemctl", "is-enabled", "cron.service"]);
-    assert_eq!(String::from_utf8_lossy(&cron.stdout).trim(), "disabled");
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
+    assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
+    // The image has them on, and they are off in DSL, which the distribution says too.
+    for unit in TURNED_ON {
+        let enabled = shell.run(&["systemctl", "is-enabled", unit]);
+        let enabled = String::from_utf8_lossy(&enabled.stdout).into_owned();
+        assert_eq!(enabled.trim(), "disabled", "{unit}");
+    }
+    // A program that looks for the keeper of disks does not start it, and the user can.
+    let disks = "org.freedesktop.UDisks2";
+    let look = ["busctl", "introspect", disks, "/org/freedesktop/UDisks2"];
+    assert!(!shell.run(&look).status.success());
+    assert_eq!(shell.states(&["udisks2.service"]), ["inactive"]);
+    shell.must(&["systemctl", "start", "udisks2.service"]);
+    shell.must(&look);
+    // The timer of a job that waits for the host is the job's switch, and never ends itself.
+    let next = ["show", "--value", "--property=NextElapseUSecRealtime"];
+    let next = [&["systemctl"], &next[..], &["man-db.timer"]].concat();
+    shell.must(&["systemctl", "start", "man-db.timer"]);
+    let next = shell.must(&next);
+    assert!(matches!(next.trim(), "" | "n/a" | "0"), "{next}");
+    let is_enabled = ["systemctl", "is-enabled", "man-db.timer"];
+    assert_eq!(shell.must(&is_enabled).trim(), "enabled");
+    shell.must(&["systemctl", "disable", "--now", "man-db.timer"]);
+    assert!(!shell.run(&is_enabled).status.success());
     shell.power_off();
     let without = opens();
 
@@ -535,7 +564,9 @@ unit hangs "[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n$on\n"
 unit early "[Unit]\nDefaultDependencies=no\nBefore=sysinit.target\n[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=sysinit.target\n"
 # The runner may have a server of its own at the usual port, which is the host's here too.
 echo 'Port 22022' > /etc/ssh/sshd_config.d/test.conf
-systemctl enable mine fails hangs early cron ssh
+# It waits for a network that no card of the guest's brings.
+unit online "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
+systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd-networkd udisks2
 "#;
     shell.must(&["sh", "-c", units]);
     shell.power_off();
@@ -544,23 +575,25 @@ systemctl enable mine fails hangs early cron ssh
     shell.wait_for_unit("hangs.service", "activating");
     shell.wait_for_unit("early.service", "activating");
     shell.wait_for_unit("fails.service", "failed");
-    for unit in [
-        "mine.service",
-        "needed.service",
-        "cron.service",
-        "ssh.service",
-    ] {
+    let own = ["mine.service", "needed.service", "online.service"];
+    for unit in own.into_iter().chain(TURNED_ON) {
         shell.wait_for_unit(unit, "active");
     }
+    shell.must(&look);
+    // Names are still found, now by the distribution's own resolver, which asks the host.
+    shell.must(&["resolvectl", "query", "archive.ubuntu.com"]);
+    shell.must(&["getent", "ahosts", "archive.ubuntu.com"]);
     // Two that will never be up did not keep the shell from opening, nor do they now.
     assert_eq!(
         shell.states(&["hangs.service", "early.service"]),
         ["activating"; 2]
     );
-    let others = [IMAGES[0], IMAGES[1], IMAGES[4], IMAGES[5]];
-    assert_eq!(shell.states(&others), ["inactive"; 4]);
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
+    // What the user turned off stays off.
+    assert!(!shell.run(&is_enabled).status.success());
 
-    let off = "systemctl disable mine hangs early ssh && systemctl mask cron";
+    let off = "systemctl disable mine hangs early online ssh systemd-resolved systemd-networkd \
+               udisks2 && systemctl mask cron";
     shell.must(&["sh", "-c", off]);
     shell.power_off();
     // One is still on, and by its end the others would have begun.
@@ -570,11 +603,12 @@ systemctl enable mine fails hangs early cron ssh
         "needed.service",
         "hangs.service",
         "early.service",
-        "cron.service",
-        "ssh.service",
+        "online.service",
+        "ssh.socket",
     ];
     assert_eq!(shell.states(&off), ["inactive"; 6]);
-    assert_eq!(shell.states(&IMAGES), ["inactive"; 6]);
+    assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
 }
 
 /// Where the distribution has the host's folder `folder`, which `share` of the test made, while it

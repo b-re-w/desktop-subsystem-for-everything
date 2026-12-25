@@ -2,9 +2,9 @@
 //! brings up only what an app needs and the distribution's own files stay as its publisher made
 //! them.
 //!
-//! systemd reads `/run/systemd/system` before `/lib/systemd/system`, and a unit linked to
-//! `/dev/null` there is masked. `/run` is a fresh tmpfs at every start, so nothing of this is
-//! ever written into the distribution. A user's own choice in `/etc` still wins over it.
+//! systemd reads `/run/systemd/system` before `/lib/systemd/system`. `/run` is a fresh tmpfs at
+//! every start, so nothing of this is ever written into the distribution. A user's own choice in
+//! `/etc` still wins over it.
 //!
 //! There is no kernel boot to wait for. systemd starts `dsl-apps.target` instead of the
 //! distribution's default target: D-Bus and the journal, and nothing else until something asks
@@ -17,9 +17,10 @@
 //!
 //! What the user turned on, by hand or by installing its package, starts as soon as all of that is
 //! up, and nothing waits for it ([`services`]). What the distribution's image has turned on is off
-//! until the user turns it on: the guest's first program tells the two apart and hides the
-//! image's (`guest/init/src/services.linux.rs`). A mask below is for what may not run even then, or
-//! what something else than its being turned on would start.
+//! until the user turns it on: the guest's first program tells the two apart, hides the image's,
+//! and stops what else would start it (`guest/init/src/services.linux.rs`). No unit is masked,
+//! since `systemctl` would refuse a masked one to the user. Where one would do harm as its
+//! publisher made it, it is told what is different here instead ([`HERE`]).
 //!
 //! The other parts of DSL (its windows, its joins with the host, CUDA) add their own units and
 //! files the same way, as [`Addition`]s: a unit goes under `/run` and is started with the
@@ -35,7 +36,8 @@
 pub enum Entry {
     /// A file under `/run` with this text.
     File { path: String, text: String },
-    /// A unit masked: a link to `/dev/null`.
+    /// A link to `/dev/null`, by which systemd passes over what has the same name in a folder it
+    /// reads later.
     Mask { path: String },
     /// A symbolic link to `target`.
     Link { path: String, target: String },
@@ -169,97 +171,38 @@ const FSTAB: &str = "\
 # Add other file systems below, as on any computer.
 ";
 
-/// System units that are masked: what the host already does, what has nothing to do in DSL (a
-/// virtual network card, disks to discover, consoles), and what runs a cloud image's first
-/// start.
-pub const MASKED_SYSTEM: &[&str] = &[
-    // A cloud image's first start and its agents.
-    "cloud-init-local.service",
-    "cloud-init-main.service",
-    "cloud-init-network.service",
-    "cloud-init.service",
-    "cloud-config.service",
-    "cloud-final.service",
-    "cloud-init.target",
-    "snapd.seeded.service",
-    // It asks on the console, where nobody answers.
-    "systemd-firstboot.service",
-    // The network is the host's sockets: no card to configure, no resolver of its own, and the
-    // clock is the host's.
-    "systemd-networkd.service",
-    "systemd-networkd.socket",
-    "systemd-networkd-wait-online.service",
-    "systemd-resolved.service",
-    "systemd-timesyncd.service",
-    "NetworkManager.service",
-    "NetworkManager-wait-online.service",
-    "ModemManager.service",
-    "wpa_supplicant.service",
-    // Disks, multipath and storage daemons: the host keeps the disks.
-    "multipathd.service",
-    "multipathd.socket",
-    "udisks2.service",
-    "lvm2-monitor.service",
-    "iscsid.service",
-    "iscsid.socket",
-    "open-iscsi.service",
-    "smartmontools.service",
-    // It builds the files a computer shuts down from. systemd uses them only outside a container.
-    "finalrd.service",
-    // Consoles nobody types on: `dsl shell` opens its own terminal.
-    "getty@tty1.service",
-    "serial-getty@ttyS0.service",
-    "console-setup.service",
-    "keyboard-setup.service",
-    "setvtrgb.service",
-    // A desktop's own session and screen: the host is the desktop.
-    "gdm.service",
-    "gdm3.service",
-    "lightdm.service",
-    "display-manager.service",
-    "plymouth-start.service",
-    "plymouth-quit.service",
-    "plymouth-quit-wait.service",
-    "accounts-daemon.service",
-    "colord.service",
-    "power-profiles-daemon.service",
-    "upower.service",
-    "thermald.service",
-    "bluetooth.service",
-    "apport.service",
+/// What units have to know of DSL to run in it, once the user turns them on. The network is the
+/// host's: it is there from the start, with no card that a program of the guest could set up.
+const HERE: [(&str, &str); 3] = [
+    // They would wait two minutes for a card, and hold up whatever comes after the network.
+    (
+        "systemd/system/systemd-networkd-wait-online.service.d/dsl.conf",
+        "[Service]\nExecStart=\nExecStart=/bin/true\n",
+    ),
+    (
+        "systemd/system/NetworkManager-wait-online.service.d/dsl.conf",
+        "[Service]\nExecStart=\nExecStart=/bin/true\n",
+    ),
+    // It would take the servers' names out of `/etc/resolv.conf`, having found none itself.
+    ("NetworkManager/conf.d/dsl.conf", "[main]\ndns=none\n"),
 ];
 
-/// User units that are masked: the desktop shell, indexers, calendar and contacts, and the
-/// display settings daemons.
-pub const MASKED_USER: &[&str] = &[
-    "tracker-miner-fs-3.service",
-    "tracker-extract-3.service",
-    "tracker-miner-rss-3.service",
-    "localsearch-3.service",
-    "localsearch-control-3.service",
-    "evolution-source-registry.service",
-    "evolution-calendar-factory.service",
-    "evolution-addressbook-factory.service",
-    "org.gnome.Shell@wayland.service",
-    "org.gnome.Shell@x11.service",
-    "gnome-shell-wayland.target",
-    "org.gnome.SettingsDaemon.Color.service",
-    "org.gnome.SettingsDaemon.Power.service",
-    "org.gnome.SettingsDaemon.Housekeeping.service",
-    "org.gnome.SettingsDaemon.ScreensaverProxy.service",
-    "org.gnome.SettingsDaemon.Wacom.service",
-    "org.gnome.SettingsDaemon.Smartcard.service",
-    "org.gnome.SettingsDaemon.PrintNotifications.service",
-    "org.gnome.SettingsDaemon.Rfkill.service",
-    "org.gnome.SettingsDaemon.Sharing.service",
-    "org.gnome.SettingsDaemon.UsbProtection.service",
-    "org.gnome.Evolution-alarm-notify.service",
-    "gnome-software-service.service",
-    "zorin-connect.service",
-];
+/// Which servers systemd-resolved asks, which reads them from no `resolv.conf` that it writes
+/// itself. Where the host named none, a program asks at the guest's own address, where the host
+/// answers, and so does this.
+fn resolved(nameservers: &[String]) -> String {
+    let servers = match nameservers {
+        [] => "127.0.0.1".to_owned(),
+        servers => servers.join(" "),
+    };
+    format!("[Resolve]\nDNS={servers}\n")
+}
 
 /// A job a distribution runs on a timer of its own, which runs while the host is idle instead, so
 /// the guest does not wake the computer for it.
+///
+/// The timer is the job's switch, as it is on any computer: `systemctl disable apt-daily.timer`
+/// or `systemctl mask apt-daily.timer` turns the job off at once, and `enable` or `unmask` on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Job {
     /// The name its timer and its service share.
@@ -286,6 +229,15 @@ pub const HOST_IDLE_JOBS: &[Job] = &[
     every(7, "fstrim"),
     every(7, "e2scrub_all"),
 ];
+
+/// Has a job's timer never end, whoever starts it, so the job does not run twice. A package that is
+/// updated starts its timers.
+const NEVER: &str = "\
+[Timer]
+OnCalendar=
+OnCalendar=1970-01-01
+Persistent=no
+";
 
 /// The folder of the jobs that are to start now, each an empty file with its service's name.
 pub const JOBS: &str = "/run/dsl/jobs";
@@ -401,19 +353,19 @@ pub fn entries(nameservers: &[String], additions: &[Addition]) -> Vec<Entry> {
             text: SSH_NEEDS_KEYS.to_owned(),
         },
     ];
-    for unit in MASKED_SYSTEM {
-        entries.push(Entry::Mask {
-            path: format!("/run/systemd/system/{unit}"),
-        });
-    }
-    for job in HOST_IDLE_JOBS {
-        entries.push(Entry::Mask {
-            path: format!("/run/systemd/system/{}.timer", job.name),
-        });
-    }
-    for unit in MASKED_USER {
-        entries.push(Entry::Mask {
-            path: format!("/run/systemd/user/{unit}"),
+    let here = HERE.map(|(path, text)| (path.to_owned(), text.to_owned()));
+    let timers = HOST_IDLE_JOBS.iter().map(|job| {
+        let path = format!("systemd/system/{}.timer.d/dsl.conf", job.name);
+        (path, NEVER.to_owned())
+    });
+    let resolved = (
+        "systemd/resolved.conf.d/dsl.conf".to_owned(),
+        resolved(nameservers),
+    );
+    for (path, text) in here.into_iter().chain(timers).chain([resolved]) {
+        entries.push(Entry::File {
+            path: format!("/run/{path}"),
+            text,
         });
     }
     let resolv: String = nameservers
@@ -456,14 +408,13 @@ pub fn systemd_arguments(shown: bool) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn masked(entries: &[Entry]) -> Vec<&str> {
-        entries
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Mask { path } => Some(path.as_str()),
-                _ => None,
-            })
-            .collect()
+    /// The text of the file at `path`.
+    fn text<'a>(entries: &'a [Entry], wanted: &str) -> &'a str {
+        let text = entries.iter().find_map(|entry| match entry {
+            Entry::File { path, text } if path == wanted => Some(text.as_str()),
+            _ => None,
+        });
+        text.unwrap_or_else(|| panic!("{wanted} is not there"))
     }
 
     #[test]
@@ -513,23 +464,13 @@ mod tests {
     }
 
     #[test]
-    fn l_nfr1_desktop_shell_indexers_and_timers_do_not_start() {
+    fn l_nfr1_the_timer_of_a_job_never_ends() {
         let entries = entries(&[], &[]);
-        let masked = masked(&entries);
-        for name in [
-            "tracker-miner-fs-3.service",
-            "evolution-calendar-factory.service",
-            "org.gnome.Shell@wayland.service",
-            "apt-daily.timer",
-            "man-db.timer",
-            "fstrim.timer",
-        ] {
-            assert!(masked.iter().any(|path| path.ends_with(name)), "{name}");
+        for job in HOST_IDLE_JOBS {
+            let timer = format!("/run/systemd/system/{}.timer.d/dsl.conf", job.name);
+            // The first line that sets nothing takes away what the timer has of its own.
+            assert!(text(&entries, &timer).starts_with("[Timer]\nOnCalendar=\nOnCalendar=1970"));
         }
-        // D-Bus and the journal are never masked.
-        assert!(!masked
-            .iter()
-            .any(|path| path.contains("dbus") || path.contains("journald")));
     }
 
     #[test]
@@ -546,12 +487,23 @@ mod tests {
     }
 
     #[test]
-    fn l_fr3_the_user_can_turn_on_the_images_servers() {
+    fn l_fr3_systemctl_refuses_the_user_no_unit() {
         let entries = entries(&[], &[]);
-        let masked = masked(&entries);
-        // `systemctl enable` refuses a unit that is masked.
-        for name in ["ssh.service", "ssh.socket", "unattended-upgrades.service"] {
-            assert!(!masked.iter().any(|path| path.ends_with(name)), "{name}");
+        let masked = |entry: &&Entry| matches!(entry, Entry::Mask { .. });
+        assert_eq!(entries.iter().find(masked), None);
+    }
+
+    #[test]
+    fn l_fr3_a_network_service_the_user_turns_on_leaves_the_hosts_network_as_it_is() {
+        let resolved = "/run/systemd/resolved.conf.d/dsl.conf";
+        assert!(text(&entries(&[], &[]), resolved).ends_with("DNS=127.0.0.1\n"));
+        let servers = ["192.0.2.1".to_owned(), "2001:db8::1".to_owned()];
+        let entries = entries(&servers, &[]);
+        assert!(text(&entries, resolved).ends_with("DNS=192.0.2.1 2001:db8::1\n"));
+        assert!(text(&entries, "/run/NetworkManager/conf.d/dsl.conf").contains("dns=none"));
+        for name in ["systemd-networkd", "NetworkManager"] {
+            let unit = format!("/run/systemd/system/{name}-wait-online.service.d/dsl.conf");
+            assert!(text(&entries, &unit).ends_with("ExecStart=\nExecStart=/bin/true\n"));
         }
     }
 
