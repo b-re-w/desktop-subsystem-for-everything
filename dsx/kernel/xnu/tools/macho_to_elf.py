@@ -38,6 +38,8 @@ LC_MAIN = 0x80000028
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_LOAD_DYLIB = 0xC
 ZERO_FILLED = (0x1, 0xC, 0x12)
+# A section that is code, or has any.
+INSTRUCTIONS = 0x80000400
 
 READ, WRITE, EXECUTE = 1, 2, 4
 
@@ -127,6 +129,7 @@ def read_kernel(data):
     header_size = 32 + commands_size
 
     segments, header_addresses, entry, moved = [], [], None, b""
+    linkedit_at = None
     at = 32
     for _ in range(commands):
         command, size = struct.unpack_from("<2I", data, at)
@@ -134,6 +137,10 @@ def read_kernel(data):
             address, memory, offset, in_file = struct.unpack_from("<4Q", data, at + 24)
             _, protection, sections = struct.unpack_from("<3I", data, at + 56)
             segment = Segment(name_at(data, at + 8), address, memory, protection, bytearray(memory))
+            if segment.name == "__LINKEDIT":
+                # Behind the data, and the linker lets nobody choose. The kernel goes by its header.
+                segment.protection = READ | WRITE
+                linkedit_at = at
             header_addresses.append(at + 24)
             if sections == 0:
                 segment.contents[:in_file] = data[offset : offset + in_file]
@@ -144,6 +151,10 @@ def read_kernel(data):
                 section_address, length = struct.unpack_from("<2Q", data, section + 32)
                 section_offset, _, _, _, flags = struct.unpack_from("<5I", data, section + 48)
                 header_addresses.append(section + 32)
+                if flags & INSTRUCTIONS and not protection & EXECUTE:
+                    raise NotAKernel(
+                        f"{segment.name},{name_at(data, section)} is code, and its segment cannot be run"
+                    )
                 if flags & 0xFF in ZERO_FILLED or not length:
                     continue
                 start = section_address - address
@@ -172,6 +183,8 @@ def read_kernel(data):
     text = next((segment for segment in segments if segment.name == "__TEXT"), None)
     if text is None or entry is None:
         raise NotAKernel("it has no __TEXT or no entry")
+    if linkedit_at is not None:
+        struct.pack_into("<2I", text.contents, linkedit_at + 56, READ | WRITE, READ | WRITE)
     places = rebases(moved, segments)
     places += [text.address + offset for offset in header_addresses]
     return segments, places, text.address + entry

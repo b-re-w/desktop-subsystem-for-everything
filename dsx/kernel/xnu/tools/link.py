@@ -42,7 +42,6 @@ PAGE_ALIGNED = [
     ("__HIB", "__bootPT"),
     ("__HIB", "__desc"),
     ("__HIB", "__data"),
-    ("__HIB", "__text"),
     ("__HIB", "__const"),
     ("__HIB", "__bss"),
     ("__HIB", "__common"),
@@ -52,21 +51,22 @@ RENAMED_SECTIONS = [
     ("__DATA", "__const", "__DATA_CONST", "__const"),
     ("__KLD", "__const", "__KLDDATA", "__const"),
     ("__KLD", "__cstring", "__KLDDATA", "__cstring"),
-    # The host has one range of the image that is run. This was a segment behind the data, which the
-    # kernel gives up once it started; its two pages stay now.
+    # The host has one range of the image that is run, and both of these were behind the data. The
+    # first is what the kernel gives up once it started: its two pages stay now. The second has the
+    # functions that copy and clear memory, in a segment that is data to the linker.
     ("__KLD", "__text", "__TEXT", "__kld_text"),
+    ("__HIB", "__text", "__TEXT", "__hib_text"),
 ]
 
 # The host has one range that is only read as well: __DATA_CONST, right behind the code. The two
 # segments for whoever links extensions to the kernel lie behind the data. Nothing here links any, and
-# the kernel gives both their memory back or never reads them.
+# the kernel gives both their memory back or never reads them. The linker takes no word for the other,
+# __LINKEDIT, which macho_to_elf.py changes.
 PROTECTIONS = [
     ("__PRELINK_TEXT", "r-x"),
     ("__DATA_CONST", "r--"),
     ("__KLDDATA", "rw-"),
-    ("__KLD", "r-x"),
     ("__LINKINFO", "rw-"),
-    ("__LINKEDIT", "rw-"),
 ]
 
 

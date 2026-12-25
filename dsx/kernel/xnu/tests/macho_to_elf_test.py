@@ -37,7 +37,7 @@ def segment(name, address, size, offset, in_file, protection, sections=()):
     return out
 
 
-def kernel(rebase, bind=0, linkedit=3, more=()):
+def kernel(rebase, bind=0, more=()):
     """__TEXT with code at 0x1000, __DATA with two pointers and a zero filled part."""
     commands = [
         segment(b"__TEXT", 0, 0x2000, 0, 0x2000, 5, [(b"__text", 0x1000, 4, 0x1000, 0x80000400)]),
@@ -51,10 +51,13 @@ def kernel(rebase, bind=0, linkedit=3, more=()):
             3,
             [(b"__data", 0x5000, 24, 0x2000, 0), (b"__bss", 0x6000, 0x800, 0, 1)],
         ),
-        segment(b"__LINKEDIT", 0x7000, 0x1000, 0x3000, len(rebase), linkedit),
+        segment(b"__LINKEDIT", 0x7000, 0x1000, 0x3000, len(rebase), 1),
         struct.pack("<12I", 0x80000022, 48, 0x3000, len(rebase), 0, bind, 0, 0, 0, 0, 0, 0),
         struct.pack("<2I2Q", 0x80000028, 24, 0x1000, 0),
-        *(segment(name, address, 0x1000, 0, 0, protection) for name, address, protection in more),
+        *(
+            segment(name, address, 0x1000, 0, 0, protection, sections)
+            for name, address, protection, *sections in more
+        ),
     ]
     body = b"".join(commands)
     out = bytearray(0x3000 + len(rebase))
@@ -133,7 +136,25 @@ class Image(unittest.TestCase):
     def test_code_and_read_only_data_in_one_piece_each_are_taken(self):
         self.convert(kernel(REBASE, more=[(b"__MORE_TEXT", 0x2000, 5), (b"__DATA_CONST", 0x3000, 1)]))
         # Read-only data behind the data is one piece too, when there is no other.
-        self.convert(kernel(REBASE, linkedit=1))
+        self.convert(kernel(REBASE, more=[(b"__LINKINFO", 0x8000, 1)]))
+
+    def test_what_the_linker_adds_behind_the_data_can_be_written(self):
+        image, _ = self.convert(kernel(REBASE))
+        memory, _, _ = load(image, 0x10000000)
+        flags = {
+            struct.unpack_from("<Q", image, at + 16)[0]: struct.unpack_from("<I", image, at + 4)[0]
+            for at in range(64, 64 + 56 * struct.unpack_from("<H", image, 56)[0], 56)
+        }
+        self.assertEqual(flags[0x7000], 6)
+        # The kernel reads its own header: the third segment, behind one section and two.
+        linkedit = 32 + (72 + 80) + (72 + 2 * 80)
+        self.assertEqual(memory[linkedit + 8 : linkedit + 18], b"__LINKEDIT")
+        self.assertEqual(struct.unpack_from("<2I", memory, linkedit + 56), (3, 3))
+
+    def test_code_in_a_segment_that_cannot_be_run_is_refused(self):
+        code = (b"__text", 0x8000, 4, 0x1000, 0x80000400)
+        with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__HIB,__text is code"):
+            self.convert(kernel(REBASE, more=[(b"__HIB", 0x8000, 3, code)]))
 
     def test_code_behind_the_data_is_refused(self):
         with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__DATA is between __TEXT and __KLD"):
@@ -141,9 +162,11 @@ class Image(unittest.TestCase):
 
     def test_read_only_data_on_both_sides_of_the_data_is_refused(self):
         with self.assertRaisesRegex(
-            macho_to_elf.NotAKernel, "__DATA is between __DATA_CONST and __LINKEDIT"
+            macho_to_elf.NotAKernel, "__DATA is between __DATA_CONST and __LINKINFO"
         ):
-            self.convert(kernel(REBASE, linkedit=1, more=[(b"__DATA_CONST", 0x3000, 1)]))
+            self.convert(
+                kernel(REBASE, more=[(b"__DATA_CONST", 0x3000, 1), (b"__LINKINFO", 0x8000, 1)])
+            )
 
     def test_data_between_parts_of_the_code_is_refused(self):
         with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__DATA_CONST is between"):
