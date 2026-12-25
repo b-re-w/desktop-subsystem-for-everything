@@ -4,20 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use dsl_integration_protocol::{Distribution, DistributionState, Distributions};
+use dsx_api::status::state_to_wire;
+use dsx_process::orders::code;
 use dsx_process::session::SessionState;
 use dsx_protocol::host_api::types::{self, envelope::Body, Envelope};
 use dsx_transport::{FrameSender, TransportError};
-
-/// Each state of the guest and the local API's word for it.
-const STATES: [(SessionState, types::SessionState); 7] = [
-    (SessionState::Stopped, types::SessionState::Stopped),
-    (SessionState::Starting, types::SessionState::Starting),
-    (SessionState::Active, types::SessionState::Active),
-    (SessionState::Dozing, types::SessionState::Dozing),
-    (SessionState::Frozen, types::SessionState::Frozen),
-    (SessionState::Stopping, types::SessionState::Stopping),
-    (SessionState::Stalled, types::SessionState::Stalled),
-];
 
 /// The guest as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,27 +20,21 @@ pub struct Status {
     pub problem: String,
 }
 
+/// What the core's client was told of the service.
+impl<S> From<dsx_api::status::Status<S>> for Status {
+    fn from(told: dsx_api::status::Status<S>) -> Status {
+        Status {
+            state: told.state,
+            reason: told.last_reason.unwrap_or_default(),
+            problem: told.problem.unwrap_or_default(),
+        }
+    }
+}
+
 impl Status {
-    /// The status the local API's fields carry; `None` for a state this program does not know.
-    pub fn from_wire(state: i32, reason: String, problem: String) -> Option<Status> {
-        let (state, _) = STATES.into_iter().find(|(_, wire)| *wire as i32 == state)?;
-        Some(Status {
-            state,
-            reason,
-            problem,
-        })
-    }
-
-    fn state_to_wire(&self) -> i32 {
-        STATES
-            .iter()
-            .find(|(state, _)| *state == self.state)
-            .map_or(0, |(_, wire)| *wire as i32)
-    }
-
     pub fn to_wire(&self) -> types::Status {
         types::Status {
-            state: self.state_to_wire(),
+            state: state_to_wire(self.state) as i32,
             last_reason: self.reason.clone(),
             problem: self.problem.clone(),
             ..Default::default()
@@ -61,10 +46,10 @@ impl Status {
         matches!(self.state, SessionState::Stopping | SessionState::Stopped)
     }
 
-    fn change(&self) -> Vec<u8> {
+    pub(crate) fn change(&self) -> Vec<u8> {
         dsx_protocol::host_api::encode(&Envelope {
             body: Some(Body::StatusChange(types::StatusChange {
-                state: self.state_to_wire(),
+                state: state_to_wire(self.state) as i32,
                 last_reason: self.reason.clone(),
                 problem: self.problem.clone(),
                 ..Default::default()
@@ -460,15 +445,31 @@ impl Now {
     }
 }
 
-/// Why the guest ended, in words for the user: `code` is the kernel process's, `how` what the host
-/// says of its end ([`crate::running::how_ended`]), `asked` whether it was asked to stop, and `said`
-/// the last it said of an error. A kernel that crashed stays down until somebody asks for DSL again.
-pub fn why_ended(code: Option<i32>, how: &str, asked: bool, said: &str) -> String {
-    match (code, asked) {
-        (Some(0), true) => "DSL was stopped".to_owned(),
-        (Some(0), false) => "every distribution shut down".to_owned(),
-        // The kernel's program did not get as far as the kernel.
-        (Some(2), _) => format!("DSL could not start: {said}"),
+/// Why the guest ended, in words for the user: `status` is the kernel process's code
+/// ([`dsx_process::orders::code`]), `how` what the host says of its end
+/// ([`crate::running::how_ended`]), `asked` whether it was asked to stop, and `said` the last it
+/// said of an error. A kernel that ended by itself stays down until somebody asks for DSL again.
+pub fn why_ended(status: Option<i32>, how: &str, asked: bool, said: &str) -> String {
+    let because = if said.is_empty() {
+        String::new()
+    } else {
+        format!(": {said}")
+    };
+    match status.and_then(|status| u8::try_from(status).ok()) {
+        Some(code::HALTED | code::RESTARTED) if asked => "DSL was stopped".to_owned(),
+        Some(code::HALTED) => "every distribution shut down".to_owned(),
+        Some(code::RESTARTED) => {
+            "DSL shut down for a restart from inside; it starts again when it is asked for"
+                .to_owned()
+        }
+        Some(code::NOT_RUN) => format!("DSL could not start{because}"),
+        Some(code::UNUSABLE) => {
+            format!("DSL could not start, as its kernel's file is not whole; install DSL again{because}")
+        }
+        Some(code::HOST_REFUSED) => format!(
+            "DSL stopped, as the computer had no memory left for it; it starts again when it is \
+             asked for{because}"
+        ),
         _ if said.is_empty() => {
             format!("DSL crashed ({how}); it starts again when it is asked for")
         }
@@ -517,6 +518,16 @@ mod tests {
         session.ended("a", "");
         assert_eq!(session.status().state, SessionState::Stopping);
         assert!(session.wait_until_up("a").is_err());
+    }
+
+    /// What the user is told of a kernel that ended with `code` by itself.
+    fn told(code: u8, said: &str) -> String {
+        why_ended(
+            Some(code.into()),
+            &format!("exit status: {code}"),
+            false,
+            said,
+        )
     }
 
     #[test]
@@ -599,17 +610,55 @@ mod tests {
             why_ended(Some(0), "exit status: 0", true, ""),
             "DSL was stopped"
         );
-        assert!(
-            why_ended(Some(3), "exit status: 3", false, "a fault at 0x10")
-                .contains("crashed (exit status: 3; a fault at 0x10)")
-        );
+        assert_eq!(told(code::HALTED, ""), "every distribution shut down");
+        let fault = "a fault at 0x10";
+        assert!(told(code::FAULTED, fault).contains("crashed (exit status: 3; a fault at 0x10)"));
         assert!(why_ended(None, "signal: 9 (SIGKILL)", true, "")
             .contains("crashed (signal: 9 (SIGKILL))"));
+        // What Windows says of a program that touched memory it does not have.
+        let ended = Some(0xC000_0005_u32 as i32);
+        assert!(why_ended(ended, "exit code: 0xc0000005", false, "")
+            .contains("crashed (exit code: 0xc0000005)"));
+    }
+
+    #[test]
+    fn x_nfr7_a_panic_is_a_crash_and_not_a_start_that_failed() {
+        let panic = "Kernel panic - not syncing: Attempted to kill init!";
+        assert_eq!(
+            told(code::PANICKED, panic),
+            format!("DSL crashed (exit status: 2; {panic}); it starts again when it is asked for")
+        );
+    }
+
+    #[test]
+    fn x_nfr7_a_computer_that_cannot_run_the_kernel_is_told_as_no_crash() {
         let refused = "the kernel could not be run in the container: denied";
         assert_eq!(
-            why_ended(Some(2), "exit status: 2", false, refused),
+            told(code::NOT_RUN, refused),
             format!("DSL could not start: {refused}")
         );
+        assert_eq!(told(code::NOT_RUN, ""), "DSL could not start");
+        let broken = told(code::UNUSABLE, "vmlinux: no kernel");
+        assert!(broken.starts_with("DSL could not start") && broken.contains("install DSL again"));
+        assert!(broken.ends_with(": vmlinux: no kernel"));
+    }
+
+    #[test]
+    fn x_nfr7_a_restart_from_inside_is_no_crash() {
+        assert_eq!(
+            told(code::RESTARTED, "reboot: Restarting system"),
+            "DSL shut down for a restart from inside; it starts again when it is asked for"
+        );
+        // The user's stop came first.
+        let status = Some(code::RESTARTED.into());
+        assert_eq!(why_ended(status, "", true, ""), "DSL was stopped");
+    }
+
+    #[test]
+    fn x_nfr7_memory_the_computer_refused_is_told_as_that() {
+        let why = told(code::HOST_REFUSED, "1455");
+        assert!(why.contains("no memory left") && why.ends_with(": 1455"));
+        assert!(!why.contains("crashed"));
     }
 
     #[test]
@@ -647,11 +696,18 @@ mod tests {
     fn l_fr1_a_status_crosses_to_the_client_as_it_is() {
         let session = Session::new(&["a".into()], &["a".into()]);
         session.stopped("why");
-        let wire = session.status().to_wire();
-        assert_eq!(
-            Status::from_wire(wire.state, wire.last_reason, wire.problem),
-            Some(session.status())
-        );
-        assert_eq!(Status::from_wire(0, String::new(), String::new()), None);
+        let told = |change: types::StatusChange| {
+            let now = dsx_api::status::StatusNow::<()>::from_wire(change);
+            now.ok().map(|now| Status::from(now.status()))
+        };
+        let Ok(Envelope {
+            body: Some(Body::StatusChange(change)),
+        }) = dsx_protocol::host_api::decode(&session.status().change())
+        else {
+            panic!("something else was told");
+        };
+        assert_eq!(told(change), Some(session.status()));
+        // One that names no state.
+        assert_eq!(told(types::StatusChange::default()), None);
     }
 }

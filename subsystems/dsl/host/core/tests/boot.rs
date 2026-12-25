@@ -306,7 +306,7 @@ impl Shell {
     /// Shuts the distribution down, which ends DSL. The next command starts both.
     fn power_off(&self) {
         self.run(&["systemctl", "poweroff"]);
-        if let Ok(Some(mut service)) = starting::Service::connect(&self.state) {
+        if let Ok(Some(service)) = starting::Service::connect(&self.state) {
             let _ = service.watch(|_| false);
         }
     }

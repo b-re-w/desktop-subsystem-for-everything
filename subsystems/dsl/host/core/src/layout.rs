@@ -9,6 +9,7 @@
 //! kernel                             the kernel's process of that service (Windows)
 //! ended                              why the service last ended
 //! dsl.log                            what the service and the guest said since the last start
+//! dsl.log.1                          and what they said the time before, such as of a crash
 //! run/                               where the service is reached (Linux and macOS)
 //! changing                           held by a command that installs, moves or removes
 //! installing/<id>/                   a distribution that is being installed
@@ -242,57 +243,45 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
-    /// Does `what` without the right to open every file whatever its access list says. An
-    /// administrator has it, and in some sessions, such as a CI runner's, it is on.
+    /// Does `what` with this thread's use of an administrator's right to read and write every
+    /// file, whatever its rules say, switched off. A user without that right loses nothing.
     #[cfg(windows)]
-    fn as_an_ordinary_user<T>(what: impl FnOnce() -> T) -> T {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::Foundation::LUID;
+    fn held_to_the_rules<T>(what: impl FnOnce() -> T) -> T {
+        use windows_sys::Win32::Foundation::{CloseHandle, LUID};
         use windows_sys::Win32::Security::{
             AdjustTokenPrivileges, ImpersonateSelf, LookupPrivilegeValueW, RevertToSelf,
-            SecurityImpersonation, LUID_AND_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
-            TOKEN_QUERY,
+            SecurityImpersonation, LUID_AND_ATTRIBUTES, SE_BACKUP_NAME, SE_RESTORE_NAME,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
         };
         use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
-        // SAFETY: a token of this thread's own, closed below, and nothing else of the process.
-        let token = unsafe {
+        // SAFETY: plain calls on this thread's own token, which is closed once. The thread is the
+        // process's user again after `what`.
+        unsafe {
             assert_ne!(ImpersonateSelf(SecurityImpersonation), 0);
             let mut token = std::ptr::null_mut();
-            let rights = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
-            assert_ne!(
-                OpenThreadToken(GetCurrentThread(), rights, 1, &mut token),
-                0
-            );
-            OwnedHandle::from_raw_handle(token)
-        };
-        for name in ["SeBackupPrivilege", "SeRestorePrivilege"] {
-            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-            let mut privilege = LUID::default();
-            // SAFETY: NUL-terminated text, an open token and one privilege, which is turned off.
-            // A user who does not have it has nothing to turn off.
-            unsafe {
-                assert_ne!(
-                    LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut privilege),
-                    0
-                );
+            let opened =
+                OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, 1, &mut token);
+            assert_ne!(opened, 0);
+            for name in [SE_BACKUP_NAME, SE_RESTORE_NAME] {
+                let mut right = LUID::default();
+                assert_ne!(LookupPrivilegeValueW(std::ptr::null(), name, &mut right), 0);
                 let off = TOKEN_PRIVILEGES {
                     PrivilegeCount: 1,
                     Privileges: [LUID_AND_ATTRIBUTES {
-                        Luid: privilege,
+                        Luid: right,
                         Attributes: 0,
                     }],
                 };
-                let (none, no_length) = (std::ptr::null_mut(), std::ptr::null_mut());
-                let turned =
-                    AdjustTokenPrivileges(token.as_raw_handle(), 0, &off, 0, none, no_length);
-                assert_ne!(turned, 0);
+                let none = std::ptr::null_mut();
+                let done = AdjustTokenPrivileges(token, 0, &off, 0, none, std::ptr::null_mut());
+                assert_ne!(done, 0);
             }
+            CloseHandle(token);
+            let done = what();
+            assert_ne!(RevertToSelf(), 0);
+            done
         }
-        let done = what();
-        // SAFETY: ends what ImpersonateSelf began on this thread.
-        assert_ne!(unsafe { RevertToSelf() }, 0);
-        done
     }
 
     #[cfg(windows)]
@@ -306,21 +295,16 @@ mod tests {
         let scratch = scratch("closed");
         let folder = scratch.join("DSL");
         std::fs::create_dir(&folder).unwrap();
-        icacls(&folder, &["/inheritance:r"]);
-        // Also where it got rights of its own as it was made, which stay without the inherited.
-        icacls(&folder, &["/deny", "*S-1-1-0:(RA)"]);
+        icacls(&folder, &["/inheritance:r", "/deny", "*S-1-1-0:(RA)"]);
         // Listing the folder it is in would tell what it is.
         icacls(&scratch, &["/deny", "*S-1-1-0:(RD)"]);
-        let made = as_an_ordinary_user(|| make_folder(&folder));
-        if made.is_ok() {
-            // Who has a right to it after all.
-            for of in [&scratch, &folder] {
-                let rights = std::process::Command::new("icacls").arg(of).output();
-                println!("{rights:?}");
-            }
-        }
+        let (seen, made) =
+            held_to_the_rules(|| (std::fs::metadata(&folder).err(), make_folder(&folder)));
         icacls(&scratch, &["/remove:d", "*S-1-1-0"]);
         icacls(&folder, &["/reset"]);
+        // An administrator too, once held to the rules.
+        let seen = seen.expect("the folder's rules let this user look into it all the same");
+        assert_eq!(seen.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         std::fs::remove_dir_all(&scratch).unwrap();
     }

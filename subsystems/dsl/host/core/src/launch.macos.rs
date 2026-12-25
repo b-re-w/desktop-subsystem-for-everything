@@ -3,6 +3,8 @@
 
 use std::process::{Command, Stdio};
 
+use dsx_base::app_bundle::xml_escape;
+
 use super::Launch;
 use crate::layout;
 
@@ -11,8 +13,7 @@ use crate::layout;
 const JOBS: &str = "org.thisisthepy.dsl.hostd.";
 
 fn text(value: &str) -> String {
-    let value = value.replace('&', "&amp;").replace('<', "&lt;");
-    format!("<string>{value}</string>")
+    format!("<string>{}</string>", xml_escape(value))
 }
 
 /// The job as launchd reads it.
@@ -86,14 +87,15 @@ mod tests {
     #[test]
     fn l_fr1_the_job_names_the_program_as_it_is() {
         let launch = Launch {
-            program: std::path::Path::new("/Apps/A & B/dsl-hostd"),
+            program: std::path::Path::new("/Apps/A & \"B\"/dsl-hostd"),
             arguments: ["--state", "/s", "--tell", "/t", "--start", "a"]
                 .map(str::to_owned)
                 .into(),
             state: std::path::Path::new("/s"),
         };
         let job = job("a", &launch);
-        assert!(job
-            .contains("<array><string>/Apps/A &amp; B/dsl-hostd</string><string>--state</string>"));
+        assert!(job.contains(
+            "<array><string>/Apps/A &amp; &quot;B&quot;/dsl-hostd</string><string>--state</string>"
+        ));
     }
 }

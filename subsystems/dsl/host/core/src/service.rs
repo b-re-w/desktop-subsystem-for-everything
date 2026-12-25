@@ -15,8 +15,8 @@ use dsx_protocol::host_api::types::{
     Role,
 };
 use dsx_protocol::host_api::{decode, local_hello, send, service_accept};
-use dsx_transport::accept_wait::{Held, Release};
-use dsx_transport::{Connection, Listener, TransportError};
+use dsx_transport::accept_wait::accept_until_stopped;
+use dsx_transport::{Connection, Listener, Stop, TransportError};
 
 use crate::ports::Ports;
 use crate::power::Power;
@@ -32,43 +32,42 @@ pub fn build() -> String {
 }
 
 /// Answers every program that connects to `listener`, each on a thread that sleeps until it says
-/// something. `stop` shuts the guest down.
+/// something, until `over` is set. `stop` shuts the guest down.
 pub fn serve(
     mut listener: impl Listener,
+    over: &Stop,
     session: &Arc<Session>,
     power: &Arc<Power>,
     state: &Path,
     ports: &Arc<Ports>,
     stop: &Arc<dyn Fn() + Send + Sync>,
 ) {
-    let held = Held::new();
-    loop {
-        let mark = held.mark();
-        match listener.accept(None) {
-            Ok(connection) => {
-                let (session, power) = (Arc::clone(session), Arc::clone(power));
-                let (ports, stop, hold) = (Arc::clone(ports), Arc::clone(stop), held.hold());
-                let state = state.to_owned();
-                let answering = std::thread::Builder::new()
-                    .name("dsl-host-api".into())
-                    .spawn(move || {
-                        let _hold = hold;
-                        // A program that leaves is no failure of the service's.
-                        let _ = answer(connection, &session, &power, &state, &ports, &*stop);
-                    });
-                if let Err(why) = answering {
-                    eprintln!("dsl-hostd: a program could not be answered: {why}");
-                }
-            }
-            Err(TransportError::Closed) => return,
-            Err(why) => {
+    let ended = accept_until_stopped(
+        &mut listener,
+        over,
+        |why| {
+            if *why != TransportError::Closed {
                 eprintln!("dsl-hostd: a program could not connect: {why}");
-                // The host has no room for more connections until one of them ends.
-                if !matches!(held.wait_for_release(mark), Release::Released) {
-                    return;
-                }
             }
-        }
+        },
+        |connection, hold| {
+            let (session, power) = (Arc::clone(session), Arc::clone(power));
+            let (ports, stop) = (Arc::clone(ports), Arc::clone(stop));
+            let state = state.to_owned();
+            let answering = std::thread::Builder::new()
+                .name("dsl-host-api".into())
+                .spawn(move || {
+                    let _hold = hold;
+                    // A program that leaves is no failure of the service's.
+                    let _ = answer(connection, &session, &power, &state, &ports, &*stop);
+                });
+            if let Err(why) = answering {
+                eprintln!("dsl-hostd: a program could not be answered: {why}");
+            }
+        },
+    );
+    if let Err(why) = ended {
+        eprintln!("dsl-hostd: no more programs are answered: {why}");
     }
 }
 

@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use dsx_base::sandbox::System;
 use dsx_files::folder::Offered;
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_transport::{Closer, Connection, Listener, TransportError};
+use dsx_transport::accept_wait::accept_each;
+use dsx_transport::{Closer, Connection, Listener, Stop, TransportError};
 
 use crate::channels::{self, Caller};
 use crate::distros::display_name;
@@ -75,26 +76,35 @@ fn serve_each<C: Send + 'static>(
     accept: impl Fn(&mut LinkListener) -> Result<C, TransportError> + Send + 'static,
     serve: impl Fn(C) + Send + Sync + 'static,
 ) -> Result<Closer, String> {
-    let closer = listener.closer();
+    let stop = Stop::new();
+    let over = stop.clone();
     let serve = Arc::new(serve);
-    let run = move || loop {
-        match accept(&mut listener) {
-            Ok(connection) => {
-                let serve = Arc::clone(&serve);
-                let one = std::thread::Builder::new().name(name.into());
-                if let Err(why) = one.spawn(move || serve(connection)) {
-                    say(&format!("a connection for {name} is lost: {why}"));
-                }
+    let run = move || {
+        let lost = |why: &TransportError| {
+            if *why != TransportError::Closed {
+                say(&format!("a connection for {name} is lost: {why}"));
             }
-            Err(TransportError::Closed) => return,
-            Err(why) => say(&format!("a connection for {name} is lost: {why}")),
+        };
+        let ended = accept_each(&mut listener, accept, &over, lost, |connection, hold| {
+            let serve = Arc::clone(&serve);
+            let one = std::thread::Builder::new().name(name.into());
+            let run = move || {
+                let _hold = hold;
+                serve(connection);
+            };
+            if let Err(why) = one.spawn(run) {
+                say(&format!("a connection for {name} is lost: {why}"));
+            }
+        });
+        if let Err(why) = ended {
+            say(&format!("no more connections for {name} are taken: {why}"));
         }
     };
     std::thread::Builder::new()
         .name(name.into())
         .spawn(run)
         .map_err(|why| why.to_string())?;
-    Ok(closer)
+    Ok(Closer::new(move || stop.stop()))
 }
 
 /// The name of each distribution in the entries of its apps, which have it when there are several.
@@ -268,5 +278,59 @@ impl Part for Integration {
         if let Some(sound) = self.sound.take() {
             sound.over();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// The computer has room for one connection. The loop once asked for another at once, and
+    /// again, for as long as there was none.
+    #[test]
+    fn x_nfr7_a_place_that_can_take_no_connection_waits_until_one_ends() {
+        let state = std::env::temp_dir().join(format!("dsl-full-{}", std::process::id()));
+        channels::make_folders(&state).unwrap();
+        let place = channels::place(&state, "full");
+        let listener = channels::bind(&place, Carries::Frames, Caller::User).unwrap();
+        let (asks, asked) = mpsc::channel();
+        let count = AtomicUsize::new(0);
+        let accept = move |_: &mut LinkListener| {
+            asks.send(()).unwrap();
+            // The first comes, and the third, once the first left.
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 | 2 => Ok(()),
+                _ => Err(TransportError::Io {
+                    kind: std::io::ErrorKind::Other,
+                    message: "no room".into(),
+                }),
+            }
+        };
+        let (leave, leaves) = mpsc::channel::<()>();
+        let leaves = Mutex::new(leaves);
+        let serve = move |()| {
+            let _ = lock(&leaves).recv();
+        };
+        let closer = serve_each(listener, "test", accept, serve).unwrap();
+        for _ in 0..2 {
+            asked.recv_timeout(WAIT).unwrap();
+        }
+        let quiet = asked.recv_timeout(Duration::from_millis(200));
+        assert_eq!(quiet, Err(mpsc::RecvTimeoutError::Timeout));
+        leave.send(()).unwrap();
+        for _ in 0..2 {
+            asked.recv_timeout(WAIT).unwrap();
+        }
+        // The one that is there still does not keep the place from being closed.
+        closer.close();
+        let over = asked.recv_timeout(WAIT);
+        assert_eq!(over, Err(mpsc::RecvTimeoutError::Disconnected));
+        drop(leave);
+        let _ = std::fs::remove_dir_all(&state);
     }
 }
