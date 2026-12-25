@@ -184,6 +184,9 @@ jobs:
           says "dsx: views now" output.txt
           says "dsx: physical memory" output.txt
           says "dsx: pieces of 64 KiB" output.txt
+          # A thread switch writes to the commpages with interrupts off, so they can be written by then.
+          [ "$(grep -cE "^dsx: the kernel can write to the commpage (32|64)-bit before" output.txt)" = 2 ] ||
+            { echo "::error::a thread switch may find a commpage that the kernel cannot write to"; failed=1; }
           # Pageable memory of the kernel's comes when its own code touches it.
           says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right" output.txt
           # The kernel writes to a program's memory and reads it through the program's page tables.

@@ -412,6 +412,19 @@ hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end)
 	simple_unlock(&hosted_views_lock);
 }
 
+bool
+hosted_views_write(vm_map_offset_t start, vm_size_t length)
+{
+	for (vm_map_offset_t va = trunc_page_64(start); va < start + length; va += PAGE_SIZE) {
+		pt_entry_t *ptep = window_entry(va);
+
+		if (ptep == NULL || !(entry_access(*ptep) & ACCESS_WRITE)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /*
  * What the kernel's mappings and memory cost, counted from the tables: how many pages the host
  * shows, how many of them go on where the one before ends in physical memory too, and how many

@@ -39,6 +39,9 @@ extern pmap_paddr_t hosted_first_files(vm_size_t *size);
 /* Has the host show from `start` to `end` what the kernel's page tables say. */
 extern void hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end);
 
+/* Whether the kernel can write to all of these pages now, without a fault. */
+extern bool hosted_views_write(vm_map_offset_t start, vm_size_t length);
+
 /* Prints how much the host shows and holds for the kernel. */
 extern void hosted_report_memory(void);
 
