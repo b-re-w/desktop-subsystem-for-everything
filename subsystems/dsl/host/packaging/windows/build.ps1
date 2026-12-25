@@ -31,6 +31,54 @@ function Assert-Success([string]$what) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed with exit code $LASTEXITCODE" }
 }
 
+# Runs WiX. What it warns of is a package that is not what this script asked for, so a warning
+# fails the build as an error does.
+function Invoke-Wix([string]$what, [string[]]$with) {
+    wix @with 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable said | Out-Host
+    Assert-Success $what
+    $warnings = @($said | Where-Object { $_ -match 'warning\s+WIX\d+' })
+    if ($warnings) { throw "$what gave $($warnings.Count) warning(s): $($warnings -join '; ')" }
+}
+
+# The files the package $msi installs, by their paths in its folder INSTALLFOLDER, with their sizes.
+function Get-PackagedFiles([string]$msi) {
+    $call = { param($of, $name, $how, $with) $of.GetType().InvokeMember($name, $how, $null, $of, $with) }
+    # The package's file is held until the last of these is let go.
+    $free = { param($of) $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($of) }
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = & $call $installer OpenDatabase InvokeMethod @($msi, 0)
+    $read = {
+        param($query, $columns)
+        $view = & $call $database OpenView InvokeMethod @($query)
+        $null = & $call $view Execute InvokeMethod $null
+        while ($row = & $call $view Fetch InvokeMethod $null) {
+            , @(foreach ($column in 1..$columns) { & $call $row StringData GetProperty @([int]$column) })
+            & $free $row
+        }
+        $null = & $call $view Close InvokeMethod $null
+        & $free $view
+    }
+    try {
+        $above = @{}; $named = @{}
+        foreach ($row in & $read 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' 3) {
+            $above[$row[0]] = $row[1]
+            # "<short>|<long>", and after a colon the name in the source.
+            $named[$row[0]] = (($row[2] -split ':')[0] -split '\|')[-1]
+        }
+        foreach ($row in & $read 'SELECT `File`.`FileName`, `File`.`FileSize`, `Component`.`Directory_` FROM `File`, `Component` WHERE `File`.`Component_` = `Component`.`Component`' 3) {
+            $path = ($row[0] -split '\|')[-1]
+            for ($at = $row[2]; $at -ne 'INSTALLFOLDER'; $at = $above[$at]) {
+                if (-not $at) { throw "$msi installs $path outside DSL's folder" }
+                $path = "$($named[$at])\$path"
+            }
+            "$path $($row[1])"
+        }
+    } finally {
+        & $free $database
+        & $free $installer
+    }
+}
+
 # A development build is newer than the release before the one it leads to, and older than that
 # one: its number is the fourth of the version, after the release before.
 if ($Version -match '^(\d+)\.(\d+)\.(\d+)-dev\.(\d+)$') {
@@ -188,21 +236,26 @@ $common = @("-arch", $Arch, "-d", "Arch=$Arch", "-d", "Version=$packageVersion",
 Push-Location $PSScriptRoot
 try {
     $app = if ($Settings) { @("-d", "Settings=1") } else { @() }
-    wix build @common -ext $util -d "SourceDir=$stage" -d "Actions=$actions" @app dsl.wxs -o $msi
-    Assert-Success "building the package"
+    Invoke-Wix "building the package" (@("build") + $common + @("-ext", $util, "-d", "SourceDir=$stage", "-d", "Actions=$actions") +
+        $app + @("dsl.wxs", "-o", $msi))
+    # What is in the package itself, not in the folder it was made from.
+    $wanted = @(Get-ChildItem $stage -Recurse -File | ForEach-Object { "$([IO.Path]::GetRelativePath($stage, $_.FullName)) $($_.Length)" })
+    $packaged = @(Get-PackagedFiles $msi)
+    $differ = @(Compare-Object $wanted $packaged | ForEach-Object {
+        "$($_.InputObject) $(if ($_.SideIndicator -eq '=>') { 'only in the package' } else { 'missing from it' })"
+    })
+    if ($differ) { throw "the package's files are not those of the stage: $($differ -join ', ')" }
+    Write-Host "the package has $($packaged.Count) files, all of the stage's"
     Set-Signature $msi
-    wix build @common -ext $bal -ext $util -d "MsiPath=$msi" -d "SetupUiDir=$screens" -d "WinFspMsi=$winfsp" `
-        -d "WinFspVersion=$($pin.version)" bundle.wxs -o $setup
-    Assert-Success "building setup.exe"
+    Invoke-Wix "building setup.exe" (@("build") + $common + @("-ext", $bal, "-ext", $util, "-d", "MsiPath=$msi", "-d", "SetupUiDir=$screens",
+        "-d", "WinFspMsi=$winfsp", "-d", "WinFspVersion=$($pin.version)", "bundle.wxs", "-o", $setup))
     if ($Certificate) {
         # The engine inside setup.exe runs by itself too, as the installed entry that repairs and
         # removes, so it has a signature of its own.
         $engine = Join-Path $out "engine.exe"
-        wix burn detach $setup -engine $engine
-        Assert-Success "taking the engine out"
+        Invoke-Wix "taking the engine out" @("burn", "detach", $setup, "-engine", $engine)
         Set-Signature $engine
-        wix burn reattach $setup -engine $engine -o $setup
-        Assert-Success "putting the engine back"
+        Invoke-Wix "putting the engine back" @("burn", "reattach", $setup, "-engine", $engine, "-o", $setup)
         Set-Signature $setup
     }
 } finally { Pop-Location }
