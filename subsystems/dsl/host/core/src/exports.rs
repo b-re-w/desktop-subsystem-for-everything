@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dsl_base_protocol::files::{EXPORT_BYTES, EXPORT_DONE, EXPORT_FAILED, EXPORT_LINK};
 use dsx_process::link_listener::Carries;
-use dsx_transport::{Closer, Connection, Listener, TransportError};
+use dsx_transport::{Closer, Connection};
 
 use crate::channels::{self, Caller};
+use crate::integration::listen;
 
 /// Who waits for the tarball of each distribution that is exported.
 #[derive(Default)]
@@ -45,26 +46,14 @@ impl Exports {
     /// Takes the guest's connections until the closer is used. Gives the link for the kernel's program.
     pub fn serve(self: &Arc<Self>, state: &Path) -> Result<((String, String), Closer), String> {
         let place = channels::link(state, EXPORT_LINK);
-        let mut listener = channels::bind(&place, Carries::Frames, Caller::Guest)?;
-        let closer = listener.closer();
         let exports = Arc::clone(self);
-        let run = move || loop {
-            match listener.accept(None) {
-                Ok(guest) => {
-                    let exports = Arc::clone(&exports);
-                    let one = std::thread::Builder::new().name("dsl-export".into());
-                    if let Err(why) = one.spawn(move || exports.pass(guest)) {
-                        eprintln!("dsl-hostd: a tarball is lost: {why}");
-                    }
-                }
-                Err(TransportError::Closed) => return,
-                Err(why) => eprintln!("dsl-hostd: a tarball is lost: {why}"),
-            }
-        };
-        std::thread::Builder::new()
-            .name("dsl-exports".into())
-            .spawn(run)
-            .map_err(|why| why.to_string())?;
+        let closer = listen(
+            &place,
+            Carries::Frames,
+            Caller::Guest,
+            "exports",
+            move |guest| exports.pass(guest),
+        )?;
         Ok(((EXPORT_LINK.to_owned(), place), closer))
     }
 
