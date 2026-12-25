@@ -14,12 +14,12 @@ on:
         description: "Go on past a file that does not compile, to list every error of the kernel"
         type: boolean
         required: false
-        default: true
+        default: false
       list_undefined:
         description: "Link although a symbol that nothing defines is not in tools/undefined.txt, to list them all"
         type: boolean
         required: false
-        default: true
+        default: false
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -68,10 +68,18 @@ jobs:
           restore-keys: dsg-kernel-ccache-
 
       - name: Fetch the sources and make the headers
-        run: bash dsx/kernel/xnu/build.sh headers
+        run: |
+          ccache --zero-stats
+          bash dsx/kernel/xnu/build.sh headers
 
       - name: Compile and link the kernel
         run: bash dsx/kernel/xnu/build.sh kernel
+
+      # Most files are found in the cache when little changed: a count near zero says that ccache
+      # keeps nothing of the kernel's again.
+      - name: Say what the compiler's cache did
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats --verbose
 
       - name: Upload the kernel, its map and the logs
         if: ${{ !cancelled() }}

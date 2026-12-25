@@ -12,10 +12,10 @@ public yet.
 
 ## Status
 
-The first step is written and not yet built or run. It is to compile and link the kernel for
-x86-64, start it on the kernel's own path and print its version line. It then stops at the first
-question to the physical map (`pmap_free_pages`), says so and ends with code 64. "DSG kernel
-test" in `.github/workflows/` builds it on Linux and requires that line on Windows and Linux.
+The kernel compiles and links for x86-64, starts on its own path and prints its version line, on
+Windows and on Linux. It then stops at the first question to the physical map
+(`pmap_free_pages`), says so and ends with code 64. "DSG kernel test" in `.github/workflows/`
+builds it on Linux and requires that line on both.
 
 Not written: the physical map, interrupts and the timer, idle, other processors, guest
 processes, and ARM64.
