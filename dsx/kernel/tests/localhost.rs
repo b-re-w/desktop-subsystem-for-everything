@@ -10,6 +10,7 @@ use dsx_kernel::listens::{AtLocalhost, Listening, Program, Told};
 use dsx_kernel::localhost::{Every, Localhost, Nothing, Owner, Protocol, Rule, Rules};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -95,16 +96,18 @@ fn own_address() -> IpAddr {
     from.local_addr().unwrap().ip()
 }
 
-/// A port that nobody has.
+/// A port that nobody has, for connections or for datagrams, and that no other test of this program
+/// is given: they run beside each other. The host gives the ones it chooses itself, for sockets that
+/// ask for any, from 32768 on, so none of those gets this one meanwhile.
 fn free() -> u16 {
-    let listener = TcpListener::bind((EVERY_IPV4, 0)).unwrap();
-    listener.local_addr().unwrap().port()
-}
-
-/// A port for datagrams that nobody has.
-fn free_for_datagrams() -> u16 {
-    let socket = UdpSocket::bind((EVERY_IPV4, 0)).unwrap();
-    socket.local_addr().unwrap().port()
+    static PORTS: Mutex<Range<u16>> = Mutex::new(20011..32768);
+    let nobody_has = |port: &u16| {
+        [EVERY_IPV4, IPV4, EVERY, IPV6].into_iter().all(|ip| {
+            TcpListener::bind((ip, *port)).is_ok() && UdpSocket::bind((ip, *port)).is_ok()
+        })
+    };
+    let port = PORTS.lock().unwrap().find(nobody_has);
+    port.expect("nobody has one of the ports")
 }
 
 /// As a program that chose its port wants it.
@@ -396,7 +399,7 @@ fn x_fr7_each_kind_of_server_for_datagrams_is_at_localhost_until_it_closes() {
         (IPV4, &[IPV4]),
         (IPV6, &[IPV6]),
     ] {
-        let port = free_for_datagrams();
+        let port = free();
         for _ in 0..2 {
             let link = guest.serves(1000, ip, port);
             assert_eq!(guest.told(), [(port, AtLocalhost::At(port))], "{ip}");
@@ -419,7 +422,7 @@ fn x_fr7_each_kind_of_server_for_datagrams_is_at_localhost_until_it_closes() {
 fn x_fr7_a_server_for_datagrams_that_the_rule_does_not_open_leaves_localhost_to_the_host() {
     let guest = Guest::new(Nothing);
     for ip in [EVERY_IPV4, EVERY, IPV4, IPV6] {
-        let port = free_for_datagrams();
+        let port = free();
         let link = guest.serves(1000, ip, port);
         let all = guest.told.try_iter().last().unwrap();
         let expected = Listening {
@@ -449,7 +452,7 @@ fn x_fr7_a_server_for_datagrams_that_the_rule_does_not_open_leaves_localhost_to_
 fn x_fr7_a_change_of_the_rule_holds_at_once_for_datagrams() {
     for ip in [EVERY_IPV4, IPV4] {
         let guest = Guest::new(Nothing);
-        let (port, other_port) = (free_for_datagrams(), free_for_datagrams());
+        let (port, other_port) = (free(), free());
         let link = guest.serves(1000, ip, port);
         guest.rules.set(Arc::new(Every));
         assert_eq!(guest.told(), [(port, AtLocalhost::At(port))]);
@@ -492,7 +495,7 @@ fn x_fr7_a_port_for_datagrams_of_a_program_of_the_hosts_stays_that_programs() {
 fn x_fr7_a_port_for_connections_is_none_for_datagrams() {
     let wanted = free();
     let guest = Guest::new(To(vec![(1, wanted), (2, wanted)]));
-    let (one, two) = (free(), free_for_datagrams());
+    let (one, two) = (free(), free());
     let place = guest.listens(1, IPV4, one);
     let link = guest.serves(2, IPV4, two);
     let at = AtLocalhost::At(wanted);
@@ -507,7 +510,7 @@ fn x_fr7_a_port_for_connections_is_none_for_datagrams() {
 #[test]
 fn x_fr7_a_socket_for_one_other_side_is_no_server() {
     let guest = Guest::new(Every);
-    let port = free_for_datagrams();
+    let port = free();
     let link = guest.serves(1000, EVERY_IPV4, port);
     let whose = guest.takes(link, (IPV4, port));
     guest.links.peer(link, Some(whose)).unwrap();
@@ -534,7 +537,7 @@ fn x_fr7_without_a_rule_nothing_is_asked_of_a_place() {
         ..SERVES
     };
     for ip in [EVERY_IPV4, EVERY, IPV4, IPV6] {
-        let at = (ip, free_for_datagrams()).into();
+        let at = (ip, free()).into();
         let asked = [
             links.datagrams_ruled(at, SERVES, || panic!("{ip}")),
             (guest.links).datagrams_ruled(at, wanted, || panic!("{ip}")),

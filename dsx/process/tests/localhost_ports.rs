@@ -14,6 +14,7 @@ use dsx_protocol::kernel_memory::{accept, answer, tell_localhost_ports};
 use dsx_transport::{memory, Connection, Connector, FrameSender, Listener};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -81,10 +82,20 @@ fn makes(datagrams: bool) -> Option<Make<'static>> {
     })
 }
 
-/// A port that nobody has.
+/// A port that nobody has, for connections or for datagrams, and that no other test of this program
+/// is given: they run beside each other. The host gives the ones it chooses itself, for sockets that
+/// ask for any, from 32768 on, so none of those gets this one meanwhile.
 fn free() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static PORTS: Mutex<Range<u16>> = Mutex::new(20011..32768);
+    let nobody_has = |port: &u16| {
+        [IpAddr::V4(Ipv4Addr::UNSPECIFIED), LOCALHOST]
+            .into_iter()
+            .all(|ip| {
+                TcpListener::bind((ip, *port)).is_ok() && UdpSocket::bind((ip, *port)).is_ok()
+            })
+    };
+    let port = PORTS.lock().unwrap().find(nobody_has);
+    port.expect("nobody has one of the ports")
 }
 
 /// The guest's network, with the service at the other end of its kernel's connection.
@@ -217,7 +228,7 @@ impl Guest {
             while self.links.news(&mut [0; 4]) > 0 {}
         }
         let (link, whose): (u64, SocketAddr) = self.links.accept(place, None).unwrap();
-        assert_eq!(whose, other.local_addr().unwrap());
+        assert_eq!(whose, other.local_addr().unwrap(), "who came to {port}");
         (link, other)
     }
 }
@@ -232,7 +243,7 @@ fn fr28_an_apps_port_opens_at_the_hosts_localhost_when_the_user_says_so() {
     let port = free();
     let place = guest.listens(NOTES, port);
     guest.is(0, false);
-    assert!(is_refused(port), "it is open before the user said so");
+    assert!(is_refused(port), "{port} is open before the user said so");
 
     guest.opens(&[(NOTES, port, port)]);
     guest.is(port, false);
@@ -335,10 +346,7 @@ fn l_fr20_a_port_of_udp_is_turned_off_and_moved_by_itself() {
     say(&mut guest.service, false, port);
     are(port, 0);
     assert!(is_free());
-    let another = {
-        let socket = UdpSocket::bind((LOCALHOST, 0)).unwrap();
-        socket.local_addr().unwrap().port()
-    };
+    let another = free();
     say(&mut guest.service, true, another);
     are(port, another);
     let asks = UdpSocket::bind((LOCALHOST, 0)).unwrap();
