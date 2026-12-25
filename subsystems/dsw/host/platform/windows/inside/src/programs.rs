@@ -201,9 +201,13 @@ unsafe fn start(
             None => (named, line, flags),
         };
         // A program that is not found is left to the host, which says so in its own way.
+        // The one in place of the system's installer is where it says, and not what the caller named.
         let there = named
             .as_deref()
-            .and_then(|path| actual(told, path, copies::of_program))
+            .and_then(|path| match packages.is_some() {
+                true => Some(path.to_owned()),
+                false => actual(told, path, copies::of_program),
+            })
             .map(|path| wide(&path));
         let program = there.as_ref().map_or(program, |path| path.as_ptr());
         let folder_there = match text(folder) {
