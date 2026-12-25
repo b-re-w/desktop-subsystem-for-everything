@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BREW <81044362+b-re-w@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:54:47 +0900
+Subject: [PATCH] Load the Vulkan loader by its name on Windows
+
+The loader is vulkan-1.dll there.
+---
+ src/indium/dynamic-vk.cpp | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/indium/dynamic-vk.cpp b/src/indium/dynamic-vk.cpp
+index e3f3737..3a9612c 100644
+--- a/src/indium/dynamic-vk.cpp
++++ b/src/indium/dynamic-vk.cpp
+@@ -9,6 +9,12 @@
+ 	__attribute__((used, section("__TEXT,__elfoptional"))) static const char hostLibrarySoname[] = "libvulkan.so.1";
+ #endif
+ 
++#ifdef _WIN32
++	#define VULKAN_LIBRARY "vulkan-1.dll"
++#else
++	#define VULKAN_LIBRARY "libvulkan.so.1"
++#endif
++
+ static void* libraryHandle = NULL;
+ PFN_vkGetInstanceProcAddr Indium::DynamicVK::vkGetInstanceProcAddr = NULL;
+ PFN_vkCreateInstance Indium::DynamicVK::vkCreateInstance = NULL;
+@@ -50,19 +56,19 @@ bool Indium::DynamicVK::init() {
+ #ifdef DARLING
+ 	libraryHandle = _elfcalls->dlopen("libvulkan.so.1");
+ #else
+-	libraryHandle = dlopen("libvulkan.so.1", RTLD_LAZY);
++	libraryHandle = dlopen(VULKAN_LIBRARY, RTLD_LAZY);
+ #endif
+ 
+ 	if (!libraryHandle) {
+ 		const char* err = DLERROR();
+ 		bool hasErr = err && err[0] != '\0';
+-		fprintf(stderr, "Indium: failed to load libvulkan.so.1%s%s; Metal devices will be unavailable\n",
++		fprintf(stderr, "Indium: failed to load " VULKAN_LIBRARY "%s%s; Metal devices will be unavailable\n",
+ 			hasErr ? ": " : "", hasErr ? err : "");
+ 		return false;
+ 	}
+ 
+ 	auto failMissing = [](const char* sym) {
+-		fprintf(stderr, "Indium: libvulkan.so.1 is missing %s; Metal devices will be unavailable\n", sym);
++		fprintf(stderr, "Indium: " VULKAN_LIBRARY " is missing %s; Metal devices will be unavailable\n", sym);
+ 		finit();
+ 		return false;
+ 	};
