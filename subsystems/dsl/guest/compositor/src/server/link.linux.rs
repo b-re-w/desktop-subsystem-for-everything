@@ -2,12 +2,14 @@
 //!
 //! The window link is read on a thread of its own, which hands every message to the program's
 //! loop. When the host's window manager goes away the thread dials the next one; the apps stay,
-//! and their windows are told to the new one from the start.
+//! and their windows are told to the new one from the start. There is a link only while there are
+//! apps, so that the host runs nothing for the windows of a distribution that has none.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dsl_windows_protocol::types::envelope::Body;
@@ -90,6 +92,28 @@ pub fn give(link: &File, buffer: RawFd, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// The key the host's window manager takes lent memory with.
+pub type Key = [u64; 2];
+
+/// How the host is lent pages of this program's: `_IOW('H', 0xd1, struct hosted_link_loan)` on
+/// the connected socket.
+const LEND: libc::c_ulong = 1 << 30
+    | (std::mem::size_of::<Loan>() as libc::c_ulong) << 16
+    | (b'H' as libc::c_ulong) << 8
+    | 0xd1;
+
+/// The host only reads them (`HOSTED_LINK_LEND_READ`).
+const LEND_READ: u64 = 1;
+
+/// The kernel's `struct hosted_link_loan`.
+#[repr(C)]
+struct Loan {
+    address: u64,
+    length: u64,
+    key: Key,
+    flags: u64,
+}
+
 /// The window link's socket.
 struct Socket(UnixStream);
 
@@ -127,47 +151,138 @@ pub enum LinkEvent {
     Message(Box<Body>),
     /// The window manager is gone.
     Down,
+    /// None answers, which is said after each try.
+    Nobody,
+}
+
+#[derive(Default)]
+struct Wish {
+    wanted: bool,
+    /// The connection that is up, or on its way.
+    socket: Option<Arc<UnixStream>>,
+}
+
+/// Whether there has to be a link, which the program's loop says.
+#[derive(Clone, Default)]
+pub struct Link(Arc<(Mutex<Wish>, Condvar)>);
+
+impl Link {
+    fn wish(&self) -> MutexGuard<'_, Wish> {
+        self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the thread keep a link up from now on, or end the one there is.
+    pub fn want(&self, wanted: bool) {
+        let mut wish = self.wish();
+        wish.wanted = wanted;
+        if let Some(socket) = wish.socket.take_if(|_| !wanted) {
+            // Its reader sees the end, as when the window manager goes away.
+            shut_down_both_ways(|how| socket.shutdown(how));
+        }
+        self.0 .1.notify_all();
+    }
+
+    /// Waits until a link is wanted. False when one was already.
+    fn wait(&self) -> bool {
+        let wish = self.wish();
+        let waits = !wish.wanted;
+        drop((self.0 .1).wait_while(wish, |wish| !wish.wanted));
+        waits
+    }
+
+    /// Waits for `time`, or until no link is wanted.
+    fn pause(&self, time: Duration) {
+        let wish = self.wish();
+        drop((self.0 .1).wait_timeout_while(wish, time, |wish| wish.wanted));
+    }
+
+    /// Has `socket` be the one that ends when no link is wanted. False when none is already.
+    fn is_up(&self, socket: &Arc<UnixStream>) -> bool {
+        let mut wish = self.wish();
+        wish.socket = wish.wanted.then(|| Arc::clone(socket));
+        wish.wanted
+    }
 }
 
 /// The sending side of the link.
-pub struct Host(Box<dyn FrameSender>);
+#[derive(Clone)]
+pub struct Host {
+    sender: Arc<Mutex<Box<dyn FrameSender>>>,
+    socket: Arc<UnixStream>,
+}
 
 impl Host {
     /// Sends `body`. A failure is not told here: the link's thread sees the end of the same
     /// connection.
-    pub fn send(&mut self, body: Body) {
-        let _ = send_on(&mut *self.0, body);
+    pub fn send(&self, body: Body) {
+        let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = send_on(&mut **sender, body);
+    }
+
+    /// Has the host read these pages of this program's where they are.
+    pub fn lend(&self, address: u64, length: u64, key: Key) -> io::Result<()> {
+        let loan = Loan {
+            address,
+            length,
+            key,
+            flags: LEND_READ,
+        };
+        loop {
+            // SAFETY: the request reads the structure it is given, which is as long as it says.
+            let done = unsafe { libc::ioctl(self.socket.as_raw_fd(), LEND as _, &loan) };
+            if done >= 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
     }
 }
 
-fn connect(distribution: &str) -> Result<(FramedConnection<Socket>, Host), String> {
-    let socket = Socket(UnixStream::from(dial(LINK).map_err(|e| e.to_string())?));
-    let mut connection = FramedConnection::new(socket);
+fn connect(link: &Link, distribution: &str) -> Result<(FramedConnection<Socket>, Host), String> {
+    let stream = UnixStream::from(dial(LINK).map_err(|e| e.to_string())?);
+    let socket = Arc::new(stream.try_clone().map_err(|e| e.to_string())?);
+    if !link.is_up(&socket) {
+        return Err("the last app is gone".to_owned());
+    }
+    let mut connection = FramedConnection::new(Socket(stream));
     let build = concat!("dsl-compositor ", env!("CARGO_PKG_VERSION"));
     guest_connect(&mut connection, &local_hello(build, distribution), ANSWER)
         .map_err(|e| e.to_string())?;
     let sender = connection
         .try_clone_sender()
         .ok_or("the window connection cannot be shared")?;
-    Ok((connection, Host(sender)))
+    let sender = Arc::new(Mutex::new(sender));
+    Ok((connection, Host { sender, socket }))
 }
 
-/// Keeps the link up until the program's loop is gone.
-pub fn start(distribution: String, events: Sender<LinkEvent>) -> io::Result<()> {
+/// Keeps the link up while one is wanted, until the program's loop is gone.
+pub fn start(distribution: String, events: Sender<LinkEvent>) -> io::Result<Link> {
+    let link = Link::default();
+    let own = link.clone();
     std::thread::Builder::new()
         .name("host-link".to_owned())
         .spawn(move || {
             let mut wait = FIRST_RETRY;
             let mut said = String::new();
             loop {
-                let (mut connection, host) = match connect(&distribution) {
+                if link.wait() {
+                    wait = FIRST_RETRY;
+                }
+                let (mut connection, host) = match connect(&link, &distribution) {
                     Ok(connected) => connected,
+                    Err(_) if !link.wish().wanted => continue,
                     Err(why) => {
                         if why != said {
                             eprintln!("dsl-compositor: no window manager on the host yet: {why}");
                             said = why;
                         }
-                        std::thread::sleep(wait);
+                        if events.send(LinkEvent::Nobody).is_err() {
+                            return;
+                        }
+                        link.pause(wait);
                         wait = (wait * 2).min(LAST_RETRY);
                         continue;
                     }
@@ -194,7 +309,7 @@ pub fn start(distribution: String, events: Sender<LinkEvent>) -> io::Result<()> 
                 }
             }
         })
-        .map(drop)
+        .map(|_| own)
 }
 
 /// The renderer's streams. The first stays open for as long as the renderer is used: its end
@@ -213,5 +328,39 @@ impl Graphics {
             renderer,
             _process: process,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr4_a_link_ends_with_the_last_app() {
+        let link = Link::default();
+        let (ours, mut hosts) = UnixStream::pair().unwrap();
+        let ours = Arc::new(ours);
+        assert!(!link.is_up(&ours), "no app is there yet");
+
+        link.want(true);
+        assert!(!link.wait());
+        assert!(link.is_up(&ours));
+        link.want(true);
+        ours.as_ref().write_all(b"w").unwrap();
+        hosts.read_exact(&mut [0]).unwrap();
+
+        link.want(false);
+        assert_eq!(hosts.read(&mut [0]).unwrap(), 0);
+        // Nobody waits out a retry for an app that is gone.
+        link.pause(Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn l_fr4_a_link_waits_for_an_app() {
+        let link = Link::default();
+        let waits = link.clone();
+        let thread = std::thread::spawn(move || waits.wait());
+        link.want(true);
+        thread.join().unwrap();
     }
 }

@@ -375,6 +375,9 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then cp dsx/target/release/dsx-process-guard "$programs"; fi
           cp "subsystems/dsl/target/release/dsl$end" "subsystems/dsl/target/release/dsl-hostd$end" "$programs"
           cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp subsystems/dsl/target/release/{dsl-open,dsl-wm,dsl-app-window}.exe "$programs"
+          fi
           ls -l "$programs"
 
       - name: Let the container make its user namespace
@@ -511,6 +514,11 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run
+
+      - name: Open a Wayland app and an X11 app of Ubuntu
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
 
       - name: Start the services the user turned on in Ubuntu
         if: ${{ !cancelled() }}

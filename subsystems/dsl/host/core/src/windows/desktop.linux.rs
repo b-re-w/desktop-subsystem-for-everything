@@ -356,6 +356,7 @@ impl Desktop {
 impl State {
     fn event(&mut self, event: Event) {
         match event {
+            Event::Guest(GuestEvent::Refused) => {}
             Event::Guest(GuestEvent::Up(guest)) => self.guest_up(guest),
             Event::Guest(GuestEvent::Said(guest, body)) => self.said(guest, body),
             Event::Guest(GuestEvent::Gone(guest)) => self.guest_gone(guest),

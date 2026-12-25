@@ -4,7 +4,8 @@
 //!
 //! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsl-kernel`,
 //!   `dsl-process`, `vmlinux` and `dsl-first-files.cpio`, and on Linux
-//!   `dsx-process-guard` with the privileges an installation gives it;
+//!   `dsx-process-guard` with the privileges an installation gives it, on Windows `dsl-open`,
+//!   `dsl-wm` and `dsl-app-window`;
 //! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
 //! - `DSL_TEST_DISTRIBUTION`: its id;
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
@@ -23,6 +24,9 @@ mod tarballs;
 mod terminal;
 mod two;
 mod user_files;
+#[cfg(windows)]
+#[path = "boot/windows.mingw.rs"]
+mod windows;
 #[cfg(windows)]
 mod windows_programs;
 
