@@ -69,6 +69,10 @@ LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
 # over the host, and who asks for the way gets that then (net/forward.c).
 LDFLAGS_vmlinux += --wrap=ip_route_input_noref --wrap=ip6_route_input
 
+# Rules about packets ask the kernel whether an address is this computer's own. The host's are, and
+# the kernel has them on no device (net/network.c).
+LDFLAGS_vmlinux += --wrap=inet_dev_addr_type --wrap=inet_addr_type_dev_table --wrap=__nf_ip6_route
+
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm

@@ -9,6 +9,7 @@
 #include <linux/net.h>
 #include <linux/netdevice.h>
 #include <linux/netlink.h>
+#include <net/flow.h>
 
 /*
  * The guest's number for the host's network `index`, and back. The guest's own devices are
@@ -61,6 +62,16 @@ int hosted_network_ioctl(struct socket *sock, unsigned int cmd, unsigned long ar
 /* The kernel's own dev_ifconf(), and what is called instead of it. */
 int __real_dev_ifconf(struct net *net, struct ifconf __user *user);
 int __wrap_dev_ifconf(struct net *net, struct ifconf __user *user);
+
+/* What rules about packets ask of an address: whether it is this computer's own. */
+unsigned int __real_inet_dev_addr_type(struct net *net, const struct net_device *dev, __be32 addr);
+unsigned int __wrap_inet_dev_addr_type(struct net *net, const struct net_device *dev, __be32 addr);
+unsigned int __real_inet_addr_type_dev_table(struct net *net, const struct net_device *dev,
+					     __be32 addr);
+unsigned int __wrap_inet_addr_type_dev_table(struct net *net, const struct net_device *dev,
+					     __be32 addr);
+int __real___nf_ip6_route(struct net *net, struct dst_entry **dst, struct flowi *fl, bool strict);
+int __wrap___nf_ip6_route(struct net *net, struct dst_entry **dst, struct flowi *fl, bool strict);
 
 /* Where rtnetlink begins an answer in parts, and where it goes through what it was sent. */
 int __real___netlink_dump_start(struct sock *ssk, struct sk_buff *skb, const struct nlmsghdr *nlh,
