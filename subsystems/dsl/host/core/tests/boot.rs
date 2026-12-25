@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use dsl_host_core::{layout, starting};
 
+mod tarballs;
 mod terminal;
 mod two;
 mod user_files;

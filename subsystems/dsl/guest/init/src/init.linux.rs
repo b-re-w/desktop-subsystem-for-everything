@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use dsl_base_protocol::files::EXPORT_WORD;
 use dsl_base_protocol::types::{
     DistributionEnded, DistributionUp, MemoryUse, SettingsRead, ShellNotOpened, StartDistribution,
 };
@@ -20,6 +21,7 @@ use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
 
 use crate::distribution::{self, Distribution, Mounting};
+use crate::export;
 use crate::jobs;
 use crate::shell;
 use crate::sys::{self, fail};
@@ -34,6 +36,8 @@ const SYSTEMD_POWER_OFF: libc::c_int = 34 + 4;
 #[derive(Default)]
 struct CommandLine {
     distributions: Vec<String>,
+    /// The distribution to write to a tarball, instead of starting any.
+    export: Option<String>,
     /// Whether to say what runs in a distribution once it is up (`dsl.report`), for tests.
     report: bool,
 }
@@ -49,10 +53,14 @@ impl CommandLine {
                     .filter(|id| !id.is_empty() && !id.contains('/') && *id != "." && *id != "..")
                     .map(str::to_owned)
                     .collect();
+            } else if let Some(id) = word.strip_prefix(EXPORT_WORD) {
+                line.export = Some(id.to_owned());
             } else if word == "dsl.report" {
                 line.report = true;
             }
         }
+        let distributions = &line.distributions;
+        line.export = line.export.filter(|id| distributions.contains(id));
         line
     }
 }
@@ -210,9 +218,13 @@ fn run() -> io::Result<()> {
     sys::mount("cgroup2", cgroups, "cgroup2", quiet, "nsdelegate")?;
     distribution::share_controllers(cgroups)?;
 
+    let line = CommandLine::read();
+    if let Some(id) = &line.export {
+        return export::run(id);
+    }
     let mut guest = Guest {
         host: Host::reach(),
-        line: CommandLine::read(),
+        line,
         // Blocked before the first child, so none of its ends is missed.
         signals: sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?,
         // Tells the host the apps, and has the host's folders come and go.
@@ -565,6 +577,7 @@ mod tests {
         let guest = Guest {
             host: Host(Some((Box::new(theirs), waits.into()))),
             line: CommandLine {
+                export: None,
                 distributions: vec!["a".into(), "b".into()],
                 report: false,
             },

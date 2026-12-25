@@ -11,10 +11,12 @@
 //! - [`data_files`]: where all that a distribution writes is.
 //! - [`disk_use`]: how much of the host's disk a distribution takes.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
+//! - [`export`]: writes a distribution to a tarball.
 //! - [`fetch`]: downloads a publisher's image.
 //! - [`file_commands`]: the words of the `dsl` command for these files.
 //! - [`idle`]: when nobody uses the host, as the host says it.
 //! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
+//! - [`import`]: makes a distribution of a tarball.
 //! - [`install`]: installs and removes distributions, whole or not at all.
 //! - [`integration`]: the guest's apps, sound and files on the host, and the host's in the guest.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
@@ -53,10 +55,12 @@ pub mod cuda;
 pub mod data_files;
 pub mod disk_use;
 pub mod distros;
+pub mod export;
 pub mod fetch;
 pub mod file_commands;
 pub mod idle;
 pub mod image;
+pub mod import;
 pub mod install;
 pub mod integration;
 pub mod kernel;

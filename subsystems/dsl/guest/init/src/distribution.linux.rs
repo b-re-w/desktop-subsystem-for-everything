@@ -145,7 +145,7 @@ fn mount_disks(id: &str, place: &Path) -> io::Result<()> {
     let [_, _, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
     mount_system(id, &system)?;
     user_files::mount_at(&data, id, place, &system)?;
-    fs::create_dir_all(data.join(user_files::FILES))?;
+    make_user_folder(id, place, &data, &system)?;
     fs::create_dir_all(data.join(WORK))
 }
 
@@ -245,6 +245,17 @@ impl Distribution<'_> {
         if let Err(why) = remove_groups(&group) {
             eprintln!("dsl-init: {} is left: {why}", group.display());
         }
+    }
+
+    /// Mounts the layers of the distribution `id`, for a program that reads its files and starts nothing.
+    pub fn layers_alone(id: &str) -> io::Result<Alone> {
+        let place = Path::new(DISTRIBUTIONS).join(id);
+        let [root, _, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
+        mount_disks(id, &place)?;
+        let user = data.join(user_files::FILES);
+        let layers = format!("lowerdir={}:{}", user.display(), system.display());
+        mount("overlay", &root, "overlay", libc::MS_RDONLY, &layers)?;
+        Ok(Alone { root, user })
     }
 
     /// Puts the layers together, and what every start makes anew over them.
@@ -369,6 +380,25 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// The files of a distribution that does not run.
+pub struct Alone {
+    /// As its programs see them.
+    pub root: PathBuf,
+    /// Those that its programs and its user wrote.
+    pub user: PathBuf,
+}
+
+/// Makes the folder of what the distribution's programs write, with what an import says of it before the
+/// first start.
+fn make_user_folder(id: &str, place: &Path, data: &Path, system: &Path) -> io::Result<PathBuf> {
+    let user = data.join(user_files::FILES);
+    fs::create_dir_all(&user)?;
+    if !data.join(WORK).exists() {
+        user_files::turn_on(id, place, |path| place_of(&user, system, path))?;
+    }
+    Ok(user)
 }
 
 /// Mounts the publisher's files of the distribution `id`.

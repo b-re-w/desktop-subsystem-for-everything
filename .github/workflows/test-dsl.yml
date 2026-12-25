@@ -451,6 +451,16 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_a_distribution_with_the_old_disk_opens_with_all_its_files
 
+      - name: Export Ubuntu and import it under another name
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_an_exported_distribution_is_the_same_under_another_name
+
+      - name: Make a distribution of a file that the user has
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_a_distribution_is_made_of_a_file_that_the_user_has
+
       - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl

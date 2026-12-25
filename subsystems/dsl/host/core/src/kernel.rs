@@ -34,6 +34,10 @@ pub const CONTENTS_FOLDER: &str = "contents";
 pub const OLD_DISK_FILE: &str = "data.img";
 pub const CARRIED_FILE: &str = "carried";
 
+/// Beside the names too, of a distribution that was imported: the services that its user had turned on,
+/// which the guest makes the user's again at the first start.
+pub const TURNED_ON_FILE: &str = "turned-on";
+
 /// The word that has the guest say what runs in each distribution once it is up.
 pub const REPORT_WORD: &str = "dsl.report";
 

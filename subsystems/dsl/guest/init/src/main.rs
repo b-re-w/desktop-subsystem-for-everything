@@ -14,6 +14,10 @@
 #[allow(dead_code)]
 mod units;
 
+#[cfg(target_os = "linux")]
+#[path = "../../../host/core/src/image/tar_writer.rs"]
+mod tar_writer;
+
 #[path = "../../cuda/additions.rs"]
 mod cuda;
 #[path = "../../../host/cuda/src/driver.rs"]
@@ -29,6 +33,9 @@ mod carry;
 #[cfg(target_os = "linux")]
 #[path = "distribution.linux.rs"]
 mod distribution;
+#[cfg(target_os = "linux")]
+#[path = "export.linux.rs"]
+mod export;
 #[cfg(target_os = "linux")]
 #[path = "init.linux.rs"]
 mod init;

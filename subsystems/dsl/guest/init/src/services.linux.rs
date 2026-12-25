@@ -187,6 +187,48 @@ pub fn turned_on(layers: Layers) -> BTreeSet<String> {
     units
 }
 
+/// Whether `path`, from the distribution's root, is a link or a file by which something is turned on, and
+/// `user`, the user's files, has it. Its publisher's own are none of the user's doing.
+pub fn is_turned_on(user: &Path, path: &Path) -> bool {
+    turns_on(path)
+        && fs::symlink_metadata(user.join(path))
+            .is_ok_and(|about| about.is_symlink() || about.is_file())
+}
+
+/// Whether a link or a file at `path` is of those that [`turned_on`] and [`Layers::asked_for`] look at.
+pub fn turns_on(path: &Path) -> bool {
+    let names: Option<Vec<&str>> = path.iter().map(|name| name.to_str()).collect();
+    let is_wanted = |name: &str| {
+        let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+        kind.is_some_and(|kind| KINDS.contains(&kind))
+    };
+    match names.as_deref() {
+        Some(["etc", "systemd", "system", DISPLAY_MANAGER]) => true,
+        Some(["var", "lib", "systemd", "linger", _]) => true,
+        Some(["etc", level, script]) => {
+            let number = level
+                .strip_prefix("rc")
+                .and_then(|it| it.strip_suffix(".d"));
+            matches!(number, Some("2" | "3" | "4" | "5")) && script.starts_with('S')
+        }
+        Some([folder @ .., wanted, _]) if is_wanted(wanted) => {
+            let folder = folder.join("/");
+            let is_home = |home: &str| {
+                home == "root"
+                    || home
+                        .strip_prefix("home/")
+                        .is_some_and(|name| !name.contains('/'))
+            };
+            FOLDERS.contains(&folder.as_str())
+                || folder == "etc/systemd/user"
+                || folder
+                    .strip_suffix("/.config/systemd/user")
+                    .is_some_and(is_home)
+        }
+        _ => false,
+    }
+}
+
 /// Keeps down what the image has turned on, and [`KEPT_DOWN`], until the user turns it on.
 pub fn kept_down(layers: Layers) -> Vec<Entry> {
     let image = layers.image;
@@ -391,6 +433,32 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
+
+    #[test]
+    fn l_fr14_only_links_that_turn_something_on_are_made_the_users_again() {
+        for path in [
+            "etc/systemd/system/multi-user.target.wants/db.service",
+            "etc/systemd/system/a.service.requires/b.service",
+            "etc/systemd/user/default.target.wants/x.service",
+            "home/lisa/.config/systemd/user/default.target.wants/x.service",
+            "root/.config/systemd/user/default.target.wants/x.service",
+            "etc/systemd/system/display-manager.service",
+            "etc/rc2.d/S01old",
+            "var/lib/systemd/linger/lisa",
+        ] {
+            assert!(turns_on(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/etc/systemd/system/multi-user.target.wants/db.service",
+            "etc/systemd/system/../../shadow.wants/x",
+            "etc/passwd",
+            "etc/systemd/system/db.service",
+            "etc/rc2.d/K01old",
+            "home/a/b/.config/systemd/user/default.target.wants/x.service",
+        ] {
+            assert!(!turns_on(Path::new(path)), "{path}");
+        }
+    }
 
     /// The two disks of a distribution, by the links on each.
     struct Disks(PathBuf);

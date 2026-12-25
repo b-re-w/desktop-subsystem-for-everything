@@ -8,6 +8,10 @@
 //! dsl install --location <folder> [<id>]
 //!                          keeps it in that folder, a new or an empty one, on any drive
 //! dsl remove <id>          removes a distribution and its disks, the default one too
+//! dsl export <id> <file>|- [--gzip|--xz]
+//!                          writes all of its files to a tarball, or to this program's output
+//! dsl import [--location <folder>] <name> <file>|-
+//!                          makes a distribution of such a tarball, or of one that WSL exported
 //! dsl move <id> <folder>   takes a distribution to another folder or drive
 //! dsl start [<id>]         starts a distribution, or the default one, and ends once it is up
 //! dsl stop [<id>] [--force]
@@ -136,7 +140,7 @@ fn main() -> ExitCode {
         (Some(state), ["settings", "--json", "--watch"]) => {
             settings::watch(&state, std::io::stdin(), &mut std::io::stdout())
         }
-        (Some(state), words) => file_commands::run(&state, words).unwrap_or_else(|| {
+        (Some(state), words) => file_commands::run(&state, words, &stop).unwrap_or_else(|| {
             Err(format!(
                 "usage: {} | dsl list | dsl remove <id> | \
              dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [--json] | \
@@ -190,6 +194,11 @@ fn list(state: &Path) -> Result<(), String> {
             ""
         };
         println!("{mark} {:<16} {}{note}", offered.id, offered.name);
+    }
+    for id in installed.ids() {
+        if !distros::OFFERED.iter().any(|offered| offered.id == id) {
+            println!("* {id:<16} yours");
+        }
     }
     Ok(())
 }

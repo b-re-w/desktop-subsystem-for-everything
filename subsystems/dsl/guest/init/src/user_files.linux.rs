@@ -11,9 +11,10 @@
 
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::carry;
+use crate::services;
 use crate::sys::{self, c_path, fail, mount};
 
 /// The disks of a distribution are these and its id: the ext4 with the names, and the old one.
@@ -25,6 +26,8 @@ const HOST_FOLDER: &str = "data-";
 /// What the files hold, and the file that says that the old disk was copied, in that folder.
 const CONTENTS: &str = "contents";
 const CARRIED: &str = "carried";
+/// What an imported distribution's user had turned on, which only the host's import writes there.
+const TURNED_ON: &str = "turned-on";
 
 /// The folder of what the distribution's programs wrote. Others beside it are DSL's own.
 pub const FILES: &str = "files";
@@ -194,6 +197,41 @@ impl User<'_> {
             fs::File::create(folder.join(CARRIED))?.sync_all()
         })
     }
+}
+
+/// Makes the services that the user of an imported distribution had turned on the user's again, once.
+/// `place` is the folder of the distribution's file systems, and `place_of` gives where a path of the
+/// distribution is among the user's files, with the folders it is in.
+pub fn turn_on(
+    id: &str,
+    place: &Path,
+    place_of: impl Fn(&str) -> io::Result<PathBuf>,
+) -> io::Result<()> {
+    in_host_folder(id, place, |folder| {
+        let list = folder.join(TURNED_ON);
+        let text = match fs::read_to_string(&list) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
+            text => text?,
+        };
+        for line in text.lines() {
+            let Some((path, target)) = line.split_once('\t') else {
+                continue;
+            };
+            // The list is of the tarball, which anybody may have written.
+            if !services::turns_on(Path::new(path)) {
+                continue;
+            }
+            let file = place_of(path)?;
+            if fs::symlink_metadata(&file).is_ok() {
+                continue;
+            }
+            match target {
+                "" => fs::write(&file, "")?,
+                target => std::os::unix::fs::symlink(target, &file)?,
+            }
+        }
+        fs::remove_file(&list)
+    })
 }
 
 /// Does something in the host's folder of the data of the distribution `id`.

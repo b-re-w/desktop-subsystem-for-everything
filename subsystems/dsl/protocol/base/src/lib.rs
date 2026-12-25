@@ -11,6 +11,8 @@ use dsx_protocol::DecodeError;
 use dsx_transport::{Connection, TransportError};
 use prost::Message;
 
+pub mod files;
+
 /// The generated messages.
 #[allow(clippy::all)]
 pub mod types {

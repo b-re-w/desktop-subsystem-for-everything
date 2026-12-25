@@ -118,7 +118,7 @@ pub fn prepare(parts: &mut [Box<dyn Part>], running: &Running<'_>) -> Result<Giv
 /// service's that nobody but LocalSystem could have made, unless it is told the user, and then only
 /// one that this user's own program made. Elsewhere the sockets are in a folder that only the user
 /// may write to ([`crate::channels::make_folders`]).
-fn service_user() -> Result<Vec<String>, String> {
+pub(crate) fn service_user() -> Result<Vec<String>, String> {
     #[cfg(windows)]
     {
         let user = dsx_base::user::current_user_sid().map_err(|why| why.to_string())?;
