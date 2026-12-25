@@ -226,7 +226,7 @@ impl Opening {
             Err(why) => (None, why),
         };
         let told = send(&mut *connection, Body::Opened(Opened { request, error }));
-        if let (Some(shell), Ok(())) = (shell, told) {
+        if let (Some((shell, _looks)), Ok(())) = (shell, told) {
             // Either side may leave at any time.
             let _ = shells::pass(connection, shell);
         }
@@ -427,6 +427,7 @@ pub(super) fn is_url(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::integration::shares::{Chosen, ALL_DRIVES};
+    use crate::looking::Looking;
     use dsl_integration_protocol::greet;
     use dsx_transport::memory::connection_pair;
 
@@ -443,7 +444,9 @@ mod tests {
         let session = Arc::new(Session::new(&installed, &installed));
         session.there("ubuntu");
         let shells = Arc::new(shells::Shells::new(Arc::clone(&session)));
-        let power = Arc::new(Power::new(&state, Arc::clone(&session), shells, &installed));
+        let looking = Arc::new(Looking::new(|| ()));
+        let power = Power::new(&state, Arc::clone(&session), shells, looking, &installed);
+        let power = Arc::new(power);
         (
             Arc::new(Opening::new(Menu::nowhere(), shares, session, power)),
             state,

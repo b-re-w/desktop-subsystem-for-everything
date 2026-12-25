@@ -23,6 +23,7 @@ use dsx_transport::{host_link, Connection, TransportError};
 use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
+use crate::programs::{self, Programs};
 use crate::shell;
 use crate::sys::{self, fail};
 use crate::units;
@@ -66,6 +67,8 @@ struct Running {
     /// Where its systemd says that it is up.
     notify: UnixDatagram,
     up: bool,
+    /// Where it asks for programs of the host's.
+    programs: Option<Programs>,
     /// Whether it was asked to end.
     asked: bool,
 }
@@ -231,6 +234,9 @@ fn run() -> io::Result<()> {
         next_job: None,
         is_ending: false,
     };
+    if crate::parts::host_has_programs() {
+        programs::register();
+    }
     if !guest.host.listens() {
         for id in guest.line.distributions.clone() {
             guest.begin(StartDistribution {
@@ -285,6 +291,8 @@ impl Guest {
             wait_for(let_go),
         ];
         waits.extend((self.running.values()).map(|one| wait_for(one.notify.as_raw_fd())));
+        let asks = |one: &Running| one.programs.as_ref().map_or(-1, Programs::fd);
+        waits.extend((self.running.values()).map(|one| wait_for(asks(one))));
         // A job that is further away than a wait can be long is looked at once more on the way. The
         // milliseconds are rounded up, or the last one would be spent awake.
         let wait = self.next_job.map_or(-1, |due| {
@@ -302,6 +310,15 @@ impl Guest {
         for ((pid, one), wait) in self.running.iter_mut().zip(&waits[3..]) {
             if wait.revents != 0 {
                 heard(*pid, one, self.line.report, &mut self.host);
+            }
+        }
+        for (one, wait) in (self.running.values()).zip(&waits[3 + self.running.len()..]) {
+            let Some(programs) = one.programs.as_ref().filter(|_| wait.revents != 0) else {
+                continue;
+            };
+            if let Err(error) = programs.answer() {
+                let id = &one.id;
+                eprintln!("dsl-init: {id} runs no program of the host's: {error}");
             }
         }
         if let Some(watch) = self.watch.as_ref().filter(|_| waits[2].revents != 0) {
@@ -483,6 +500,7 @@ impl Guest {
             chosen: &start.chosen.clone().unwrap_or_default(),
             sandbox: start.sandbox,
             shares: &start.shares,
+            programs: start.windows_programs.as_ref(),
             others: &others,
             shown: self.line.report,
         }
@@ -504,6 +522,7 @@ impl Guest {
             id: id.clone(),
             notify: started.notify,
             up: false,
+            programs: started.programs,
             asked: false,
         };
         // A job that waited too long for the host to be idle starts now.

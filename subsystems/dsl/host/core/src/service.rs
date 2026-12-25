@@ -18,6 +18,7 @@ use dsx_protocol::host_api::{decode, local_hello, send, service_accept};
 use dsx_transport::accept_wait::accept_until_stopped;
 use dsx_transport::{Connection, Listener, Stop, TransportError};
 
+use crate::looking::Looks;
 use crate::ports::Ports;
 use crate::power::Power;
 use crate::session::Session;
@@ -138,7 +139,7 @@ fn answer(
             body: Some(body),
         };
         send(&mut *connection, Body::Response(answer))?;
-        if let Some(shell) = shell {
+        if let Some((shell, _looks)) = shell {
             return shells::pass(connection, shell);
         }
         if let Some(watch) = watch {
@@ -160,7 +161,7 @@ fn open_in_default(
     asked: types::OpenShell,
     power: &Power,
     state: &Path,
-) -> Result<Box<dyn Connection>, String> {
+) -> Result<(Box<dyn Connection>, Looks), String> {
     power.shell(OpenShell {
         distribution: choosing::named(state, None)?,
         // One line already, as the user's shell takes it.

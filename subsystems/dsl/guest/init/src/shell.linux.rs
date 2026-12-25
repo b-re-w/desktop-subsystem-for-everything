@@ -21,6 +21,7 @@ use dsl_base_protocol::types::{OpenShell, ShellOpened};
 use dsl_base_protocol::{Body, SHELL_LINK};
 use dsl_integration::open::here;
 use dsl_integration::user::{self, User};
+use dsl_run_protocol::PATHS;
 use dsx_protocol::host_api::types::{self, envelope};
 use dsx_protocol::SHELL_INPUT_WINDOW;
 use dsx_shell::{Said, NOT_STARTED};
@@ -263,7 +264,7 @@ impl Account {
         };
         command
             .env_clear()
-            .env("PATH", PATH)
+            .env("PATH", path(&fs::read_to_string(PATHS).unwrap_or_default()))
             .env("HOME", &self.0.home)
             .env("USER", &self.0.name)
             .env("LOGNAME", &self.0.name)
@@ -272,6 +273,14 @@ impl Account {
             .envs(language.map(|language| ("LANG", language)));
         command.current_dir(folder);
         command
+    }
+}
+
+/// The distribution's own folders of programs first, and then `hosts`, those of the host's.
+fn path(hosts: &str) -> String {
+    match hosts.trim_end_matches('\n') {
+        "" => PATH.to_owned(),
+        hosts => format!("{PATH}:{hosts}"),
     }
 }
 
@@ -552,6 +561,16 @@ mod tests {
         let (folder, why) = root.folder(&asked, mounts).unwrap();
         assert_eq!(folder, "/");
         assert!(why.unwrap().contains("/no/such/folder"));
+    }
+
+    #[test]
+    fn l_fr18_the_hosts_path_comes_after_the_distributions() {
+        assert_eq!(path("\n"), PATH);
+        assert_eq!(path(""), PATH);
+        assert_eq!(
+            path("/mnt/c/a:/mnt/c/b c\n"),
+            format!("{PATH}:/mnt/c/a:/mnt/c/b c")
+        );
     }
 
     #[test]
