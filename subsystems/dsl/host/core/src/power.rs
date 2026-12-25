@@ -1,29 +1,37 @@
 //! Which distributions run: one starts and ends while the others go on.
 //!
-//! The kernel process has the disks of every installed distribution, and the guest's first program
-//! starts one when this service says so ([`Power::start`]). Whoever needs a distribution has it
-//! started: a shell, an app of the start menu, and a program of the host that opens its files.
-//! Once none runs, the guest powers off, and with it the kernel process and this service.
+//! The kernel process has the folders of every installed distribution ([`crate::held`]), and the
+//! guest's first program starts one when this service says so ([`Power::start`]). Whoever needs a
+//! distribution has it started: a shell, an app of the start menu, and a program of the host that opens
+//! its files. Once none runs, the guest powers off, and with it the kernel process and this service.
+//!
+//! One can be moved, removed or exported while the others go on: it is ended, starts for nobody
+//! meanwhile, and nothing of the guest or its kernel has its files open ([`Power::release`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use dsl_base_protocol::types::{
-    AskMemory, DistributionMemory, MemoryUse, OpenShell, PowerOff, SettingsRead, StartDistribution,
-    StopDistribution,
+    AskMemory, DisksRemoved, DistributionMemory, MemoryUse, OpenShell, PowerOff, RemoveDisks,
+    SettingsRead, StartDistribution, StopDistribution,
 };
 use dsl_base_protocol::Body;
 use dsx_transport::Connection;
 
+use crate::exports::Exports;
+use crate::held::Held;
 use crate::integration::is_sandbox;
-use crate::own_settings;
-use crate::session::Session;
+use crate::session::{KeptOff, Session};
 use crate::shells::Shells;
+use crate::{install, own_settings};
 
 /// Gives what a distribution sees of the host's folders, as words for the guest.
 type SharesOf = dyn Fn(&str) -> Vec<String> + Send + Sync;
+
+/// Takes the installed distributions as they are from now on.
+type Installed = dyn Fn(&[String]) + Send + Sync;
 
 /// What the integration has to do with a distribution's start.
 pub struct Joined {
@@ -31,17 +39,20 @@ pub struct Joined {
     /// Its own file was read, which may turn the host's drives off. Called on a thread that may
     /// wait.
     pub settings_read: Arc<dyn Fn(&str) + Send + Sync>,
+    pub installed: Box<Installed>,
 }
 
 #[derive(Default)]
 struct Now {
     /// The guest's first program takes messages.
     there: bool,
-    /// The distributions to start once it does.
-    wanted: Vec<String>,
+    /// The distributions to start once it does, and those to write a tarball of.
+    wanted: Vec<(String, bool)>,
     /// The number of the last question about memory, and who waits for each answer.
     last: u64,
     asked: BTreeMap<u64, Sender<Vec<DistributionMemory>>>,
+    /// Who waits for the disks of each distribution to be closed.
+    leaving: BTreeMap<String, Sender<String>>,
 }
 
 pub struct Power {
@@ -49,7 +60,11 @@ pub struct Power {
     session: Arc<Session>,
     shells: Arc<Shells>,
     joined: OnceLock<Joined>,
+    held: OnceLock<Held>,
+    exports: Arc<Exports>,
     now: Mutex<Now>,
+    /// The guest came or went.
+    changed: Condvar,
 }
 
 impl Power {
@@ -65,10 +80,13 @@ impl Power {
             session,
             shells,
             joined: OnceLock::new(),
+            held: OnceLock::new(),
+            exports: Arc::default(),
             now: Mutex::new(Now {
-                wanted: first.to_vec(),
+                wanted: first.iter().map(|id| (id.clone(), false)).collect(),
                 ..Now::default()
             }),
+            changed: Condvar::new(),
         }
     }
 
@@ -77,33 +95,66 @@ impl Power {
         let _ = self.joined.set(joined);
     }
 
+    /// Gives the kernel the folders of each distribution that starts from here on. Once, before the
+    /// guest starts.
+    pub fn hold(&self, held: Held) {
+        let _ = self.held.set(held);
+    }
+
+    /// Passes the tarballs on that the guest writes.
+    pub fn exports(&self) -> &Arc<Exports> {
+        &self.exports
+    }
+
+    /// Goes by the list of the installed distributions as it is now.
+    pub fn read_installed(&self) -> Result<(), String> {
+        let installed = install::installed_now(&self.state)?;
+        self.session.set_all(installed.ids());
+        if let Some(joined) = self.joined.get() {
+            (joined.installed)(installed.ids());
+        }
+        Ok(())
+    }
+
     fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Has the distribution `id` run, and does not wait until it does.
     pub fn start(&self, id: &str) -> Result<(), String> {
+        if !self.session.has(id) {
+            // Whoever installed it may have ended before it could say so.
+            self.read_installed()?;
+        }
         if !self.session.begin(id)? {
             return Ok(());
         }
-        {
-            let mut now = self.now();
-            if !now.there {
-                now.wanted.push(id.to_owned());
-                return Ok(());
-            }
-        }
-        self.tell_start(id);
+        self.begin(id, false);
         Ok(())
     }
 
-    fn tell_start(&self, id: &str) {
+    /// Has the guest start the distribution `id`, or write its tarball, once it is there.
+    fn begin(&self, id: &str, export: bool) {
+        {
+            let mut now = self.now();
+            if !now.there {
+                return now.wanted.push((id.to_owned(), export));
+            }
+        }
+        self.tell_start(id, export);
+    }
+
+    fn tell_start(&self, id: &str, export: bool) {
+        if let Some(Err(why)) = self.held.get().map(|held| held.give(id)) {
+            return self.ended(id, &format!("cannot start: {why}"));
+        }
         let shares = self.joined.get().map(|joined| (joined.shares)(id));
         let start = StartDistribution {
             id: id.to_owned(),
             chosen: Some(own_settings::chosen(&self.state, id)),
             sandbox: is_sandbox(),
             shares: shares.unwrap_or_default(),
+            export,
         };
         self.shells.tell_guest(Body::StartDistribution(start));
     }
@@ -121,6 +172,89 @@ impl Power {
             (self.shells).tell_guest(Body::StopDistribution(StopDistribution { id, force }));
         }
         self.session.wait_until_off(id);
+    }
+
+    /// Ends the distribution `id`, and has the guest and its kernel let go of all of its files. It
+    /// starts for nobody before [`Session::let_start`], unless this failed. False when the guest goes
+    /// instead, as it does with its last distribution.
+    pub fn release(&self, id: &str) -> Result<bool, String> {
+        self.session.keep_off(id, KeptOff::Released)?;
+        self.stop(id, false);
+        let done = self.close_disks(id).and_then(|closed| {
+            if let Some(held) = self.held.get().filter(|_| closed) {
+                held.take_back(id)
+                    .map_err(|why| format!("{id} is still in use: {why}"))?;
+            }
+            Ok(closed)
+        });
+        if done.is_err() {
+            self.session.let_start(id);
+        }
+        done
+    }
+
+    /// Has the guest close the disks of `id`, which is off. False when it is gone.
+    fn close_disks(&self, id: &str) -> Result<bool, String> {
+        let answer = {
+            let comes = |now: &mut Now| !now.there && !self.session.is_over();
+            let mut now = (self.changed.wait_while(self.now(), comes))
+                .unwrap_or_else(PoisonError::into_inner);
+            if !now.there || self.session.is_over() {
+                return Ok(false);
+            }
+            let (answers, answer) = channel();
+            now.leaving.insert(id.to_owned(), answers);
+            let id = id.to_owned();
+            self.shells
+                .tell_guest(Body::RemoveDisks(RemoveDisks { id }));
+            answer
+        };
+        match answer.recv() {
+            Ok(failure) if failure.is_empty() => Ok(true),
+            Ok(failure) => Err(format!("{id} is still in use: {failure}")),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Ends the distribution `id`, and has the guest write its tarball to `to`, which hears when it
+    /// ends too. `ready` is called with `to` first, once the tarball is what comes next, or with why
+    /// none does. When the guest stops before that, `to` is closed once it is gone.
+    pub fn export(
+        &self,
+        id: &str,
+        mut to: Box<dyn Connection>,
+        ready: impl FnOnce(&mut dyn Connection, Result<(), String>),
+    ) {
+        if !self.session.has(id) {
+            // As for a start.
+            let _ = self.read_installed();
+        }
+        let kept = match self.session.has(id) {
+            true => self.session.keep_off(id, KeptOff::ToExport),
+            false => Err(format!("{id} is not installed")),
+        };
+        if let Err(why) = kept {
+            return ready(&mut *to, Err(why));
+        }
+        self.stop(id, false);
+        if !self.session.begin_export(id) {
+            self.session.let_start(id);
+            return self.session.wait_until_stopped();
+        }
+        ready(&mut *to, Ok(()));
+        self.exports.wait(id, to);
+        self.begin(id, true);
+    }
+
+    /// Has the guest go when no distribution runs in it, nor is to.
+    pub fn end_if_unused(&self) {
+        self.ended("", "");
+    }
+
+    /// Whether the guest is asked to close the disks of `id`.
+    #[cfg(test)]
+    pub fn is_let_go_of(&self, id: &str) -> bool {
+        self.now().leaving.contains_key(id)
     }
 
     /// Opens the shell that is asked for, in a distribution that starts for it when it is off. No
@@ -168,8 +302,9 @@ impl Power {
             now.there = true;
             std::mem::take(&mut now.wanted)
         };
-        for id in wanted {
-            self.tell_start(&id);
+        self.changed.notify_all();
+        for (id, export) in wanted {
+            self.tell_start(&id, export);
         }
     }
 
@@ -178,6 +313,17 @@ impl Power {
         let mut now = self.now();
         now.there = false;
         now.asked.clear();
+        now.leaving.clear();
+        drop(now);
+        self.changed.notify_all();
+        self.exports.over();
+    }
+
+    /// The guest closed the disks of a distribution, or says why not.
+    pub fn disks_removed(&self, removed: DisksRemoved) {
+        if let Some(waits) = self.now().leaving.remove(&removed.id) {
+            let _ = waits.send(removed.failure);
+        }
     }
 
     /// The guest counted the memory.
@@ -214,6 +360,7 @@ impl Power {
     /// A distribution ended. With the last one the guest powers off, and nobody has to press its
     /// power button.
     pub fn ended(&self, id: &str, failure: &str) {
+        self.exports.ended(id, failure);
         if self.session.ended(id, failure) {
             self.shells.tell_guest(Body::PowerOff(PowerOff {}));
         }
@@ -296,6 +443,99 @@ mod tests {
         power.ended("a", "");
         assert!(matches!(told(&mut guest), Body::PowerOff(_)));
         assert!(power.start("a").is_err());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr15_a_distribution_is_let_go_of_while_the_other_goes_on() {
+        let (power, mut guest, state) = power("releases");
+        power.guest_is_there();
+        started(&mut guest);
+        power.session.up("a");
+        power.start("b").unwrap();
+        started(&mut guest);
+        power.session.up("b");
+        let releasing = |power: &Arc<Power>, guest: &mut MemoryConnection, failure: &str| {
+            let releasing = {
+                let power = Arc::clone(power);
+                std::thread::spawn(move || power.release("b"))
+            };
+            if power.session.is_on("b") {
+                assert!(matches!(told(guest), Body::StopDistribution(_)));
+                power.ended("b", "");
+            }
+            let Body::RemoveDisks(asked) = told(guest) else {
+                panic!("the guest was told something else");
+            };
+            // Nobody starts it meanwhile.
+            assert!(power.start("b").is_err());
+            power.disks_removed(DisksRemoved {
+                id: asked.id,
+                failure: failure.into(),
+            });
+            releasing.join().unwrap()
+        };
+        let why = releasing(&power, &mut guest, "a program has it").unwrap_err();
+        assert!(why.contains("a program has it"), "{why}");
+        // It was let go of by nobody, so it can start.
+        power.start("b").unwrap();
+        started(&mut guest);
+        power.session.up("b");
+        assert_eq!(releasing(&power, &mut guest, ""), Ok(true));
+        assert!(power.start("b").is_err());
+        assert!(power.session.is_on("a"));
+        power.session.let_start("b");
+        power.start("b").unwrap();
+        started(&mut guest);
+        power.ended("b", "");
+        // With the last one the guest goes, and has nothing open then.
+        let releasing = {
+            let power = Arc::clone(&power);
+            std::thread::spawn(move || power.release("a"))
+        };
+        assert!(matches!(told(&mut guest), Body::StopDistribution(_)));
+        power.ended("a", "");
+        assert_eq!(releasing.join().unwrap(), Ok(false));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr14_the_only_distribution_is_exported_by_the_guest_that_ran_it() {
+        let (power, mut guest, state) = power("exports");
+        power.guest_is_there();
+        started(&mut guest);
+        power.session.up("a");
+        let (mut command, service) = connection_pair();
+        let exporting = {
+            let power = Arc::clone(&power);
+            std::thread::spawn(move || {
+                power.export("a", Box::new(service), |to, how| {
+                    to.send(how.err().unwrap_or_default().as_bytes()).unwrap();
+                })
+            })
+        };
+        assert!(matches!(told(&mut guest), Body::StopDistribution(_)));
+        power.ended("a", "");
+        let start = started(&mut guest);
+        assert!(start.export && start.id == "a");
+        exporting.join().unwrap();
+        assert!(command.recv(None).unwrap().is_empty());
+        // It ended before it wrote anything, and the guest goes with it.
+        power.ended("a", "");
+        let last = command.recv(None).unwrap();
+        assert_eq!(last[0], dsl_base_protocol::files::EXPORT_FAILED);
+        assert!(matches!(told(&mut guest), Body::PowerOff(_)));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_a_distribution_that_is_installed_while_others_run_starts() {
+        let (power, mut guest, state) = power("installed");
+        power.guest_is_there();
+        started(&mut guest);
+        std::fs::write(crate::layout::installed(&state), "a\nb\nc\n").unwrap();
+        power.start("c").unwrap();
+        assert_eq!(started(&mut guest).id, "c");
         std::fs::remove_dir_all(state).unwrap();
     }
 

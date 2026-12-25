@@ -31,6 +31,9 @@ mod parts;
 #[path = "carry.linux.rs"]
 mod carry;
 #[cfg(target_os = "linux")]
+#[path = "disks.linux.rs"]
+mod disks;
+#[cfg(target_os = "linux")]
 #[path = "distribution.linux.rs"]
 mod distribution;
 #[cfg(target_os = "linux")]
@@ -61,6 +64,7 @@ fn main() {
         Some(name) if name.ends_with("/poweroff") => init::power_off(),
         _ => match (std::env::args().nth(1), std::env::args().nth(2)) {
             (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
+            (Some(word), Some(id)) if word == export::EXPORT => export::main(&id),
             _ => init::main(),
         },
     }

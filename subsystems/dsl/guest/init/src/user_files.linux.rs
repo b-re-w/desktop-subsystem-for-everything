@@ -17,12 +17,9 @@ use dsl_base_protocol::files::{LIMIT_IS, LIMIT_LINK, LIMIT_NONE};
 use dsx_transport::host_link;
 
 use crate::carry;
+use crate::disks;
 use crate::services;
 use crate::sys::{self, c_path, fail, mount};
-
-/// The disks of a distribution are these and its id: the ext4 with the names, and the old one.
-const NAMES_DISK: &str = "/dev/data-";
-const OLD_DISK: &str = "/dev/old-";
 
 /// The host's folder that a distribution's data is in is this and the distribution's id.
 const HOST_FOLDER: &str = "data-";
@@ -53,10 +50,13 @@ pub fn mount_at(data: &Path, id: &str, place: &Path, system: &Path) -> io::Resul
         place,
         system,
     };
-    let old = format!("{OLD_DISK}{id}");
-    if !Path::new(&old).exists() {
+    if !disks::NAMES.add(id)? {
+        return Err(io::Error::other("the user's files are not there"));
+    }
+    if !disks::OLD.add(id)? {
         return user.mount_files();
     }
+    let old = disks::OLD.path(id).to_string_lossy().into_owned();
     match user.mount_carried(&old)? {
         Ok(()) => Ok(()),
         Err(why) => {
@@ -75,7 +75,7 @@ struct User<'a> {
 
 impl User<'_> {
     fn disk(&self) -> String {
-        format!("{NAMES_DISK}{}", self.id)
+        disks::NAMES.path(self.id).to_string_lossy().into_owned()
     }
 
     /// Mounts the files at their new places, which may have none yet.
@@ -208,7 +208,6 @@ impl User<'_> {
 /// The most that the files of the distribution `id` may take, when the user set a limit, and what they
 /// take now, as the host counts it. Nothing writes to them until they are mounted.
 fn limit(id: &str) -> io::Result<Option<(u64, u64)>> {
-    // Whoever exports a distribution writes nothing to it, and gives no such link.
     let Some(link) = host_link::link(LIMIT_LINK)? else {
         return Ok(None);
     };

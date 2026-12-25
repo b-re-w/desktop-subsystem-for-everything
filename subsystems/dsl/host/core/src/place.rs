@@ -4,8 +4,9 @@
 //! A chosen place is written down in a file of its own ([`layout::place`]). While a distribution is made
 //! there or goes there, the file also says which other folder has files of it, and which of the two
 //! counts, so that whatever ends the command early leaves one whole distribution, and the next command
-//! that changes anything clears the other folder. Of a folder of the user's only what DSL put into it is
-//! ever deleted.
+//! that changes anything clears the other folder. The file says it too of one that is removed, which is
+//! gone from the moment on that the list of the installed ones has it no more: what is left of its folder
+//! is cleared then. Of a folder of the user's only what DSL put into it is ever deleted.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,10 @@ use std::path::{Path, PathBuf};
 use dsx_base::own_folder;
 use dsx_files::file_write::{replace_on_disk, sync_folder};
 
+use crate::distros::Installed;
 use crate::install::Host;
-use crate::{layout, moving, wsl};
+use crate::lock::Lock;
+use crate::{choosing, layout, moving, wsl};
 
 /// Where a distribution is, and the other folder that has some of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +33,8 @@ enum Other {
     Spare,
     /// The whole folder is about to have this name, or has it already.
     Next,
+    /// All of it goes, unless the distribution is among the installed ones.
+    Gone,
 }
 
 impl Other {
@@ -37,6 +42,7 @@ impl Other {
         match self {
             Other::Spare => "spare",
             Other::Next => "next",
+            Other::Gone => "gone",
         }
     }
 }
@@ -51,7 +57,7 @@ fn read(state: &Path, id: &str) -> io::Result<Option<Place>> {
     let at = at.ok_or_else(|| io::Error::other("it does not say where the distribution is"))?;
     let other = lines.next().and_then(|line| {
         let (word, folder) = line.split_once(' ')?;
-        let word = [Other::Spare, Other::Next]
+        let word = [Other::Spare, Other::Next, Other::Gone]
             .into_iter()
             .find(|other| other.word() == word)?;
         Some((word, folder.into()))
@@ -156,6 +162,32 @@ pub(crate) fn begin(state: &Path, id: &str, folder: &Path) -> io::Result<()> {
     write(state, id, &place)
 }
 
+/// Says that the distribution whose folder is `folder` is there only while it is installed: it is about to
+/// be, or not to be any more.
+pub(crate) fn if_installed(state: &Path, id: &str, folder: &Path) -> io::Result<()> {
+    let place = Place {
+        at: folder.to_owned(),
+        other: Some((Other::Gone, folder.to_owned())),
+    };
+    write(state, id, &place)
+}
+
+/// Says that the distribution `id` is about to go to `folder`.
+pub(crate) fn begin_move(state: &Path, id: &str, folder: &Path) -> io::Result<()> {
+    let place = Place {
+        at: of(state, id),
+        other: Some((Other::Next, folder.to_owned())),
+    };
+    write(state, id, &place)
+}
+
+/// Whether a command moves or removes the distribution `id` now. One that ended early left the same word
+/// in the file, and does not hold the change any more.
+pub fn is_changing(state: &Path, id: &str) -> bool {
+    let changes = read(state, id).is_ok_and(|place| place.is_some_and(|it| it.other.is_some()));
+    changes && matches!(Lock::take(&layout::changing(state)), Ok(None))
+}
+
 /// Says that the distribution is at `folder`, and only there.
 pub(crate) fn settle(state: &Path, id: &str, folder: &Path) -> io::Result<()> {
     let place = Place {
@@ -165,8 +197,9 @@ pub(crate) fn settle(state: &Path, id: &str, folder: &Path) -> io::Result<()> {
     write(state, id, &place)
 }
 
-/// Clears what commands that ended early left behind, of every distribution.
-pub(crate) fn tidy(state: &Path) -> Result<(), String> {
+/// Clears what commands that ended early left behind, of every distribution. `installed` is `None` when
+/// there is no list of them: then nothing says which of them the user still has.
+pub(crate) fn tidy(state: &Path, installed: Option<&Installed>) -> Result<(), String> {
     let folder = layout::distributions(state);
     let entries = match std::fs::read_dir(&folder) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -178,13 +211,13 @@ pub(crate) fn tidy(state: &Path) -> Result<(), String> {
             .to_str()
             .and_then(|name| name.strip_suffix(layout::PLACE));
         if let Some(id) = id {
-            tidy_one(state, id)?;
+            tidy_one(state, id, installed)?;
         }
     }
     Ok(())
 }
 
-fn tidy_one(state: &Path, id: &str) -> Result<(), String> {
+fn tidy_one(state: &Path, id: &str, installed: Option<&Installed>) -> Result<(), String> {
     let path = layout::place(state, id);
     let Some(place) = read(state, id).map_err(at(&path))? else {
         return Ok(());
@@ -194,8 +227,35 @@ fn tidy_one(state: &Path, id: &str) -> Result<(), String> {
         None => return Ok(()),
         Some((Other::Next, _)) => {}
         Some((Other::Spare, spare)) => clear(spare)?,
+        Some((Other::Gone, _)) => match installed {
+            None => return Ok(()),
+            Some(installed) if installed.contains(id) => {}
+            Some(_) => return remove(state, id, &whole),
+        },
     }
     settle(state, id, &whole).map_err(at(&path))
+}
+
+/// Deletes all that is left of the distribution `id`, which is not installed any more, in its folder
+/// `folder`. The word in the file goes last.
+pub(crate) fn remove(state: &Path, id: &str, folder: &Path) -> Result<(), String> {
+    choosing::forget(state, id)?;
+    if folder != layout::own_place(state, id) {
+        clear(folder)?;
+        if folder.exists() {
+            // They are the user's.
+            eprintln!(
+                "dsl: {} has files that are not DSL's, and stays",
+                folder.display()
+            );
+        }
+    } else if let Err(why) = std::fs::remove_dir_all(folder) {
+        if why.kind() != io::ErrorKind::NotFound {
+            return Err(at(folder)(why));
+        }
+    }
+    let path = layout::place(state, id);
+    remove_file(&path).map_err(at(&path))
 }
 
 /// Deletes what is a distribution's in `folder`, and the folder when nothing else is in it.
@@ -353,7 +413,7 @@ mod tests {
         };
         let is_whole_after_the_next_command = |place: &Path, spare: &Path| {
             assert_eq!(holds(&state).as_deref(), Some("whole"));
-            tidy(&state).unwrap();
+            tidy(&state, None).unwrap();
             assert_eq!(of(&state, ID), place);
             assert_eq!(holds(&state).as_deref(), Some("whole"));
             assert!(!spare.exists());
@@ -373,6 +433,40 @@ mod tests {
         put(&own, "wh");
         say(&to, Other::Spare, &own);
         is_whole_after_the_next_command(&to, &own);
+        std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn l_fr15_a_removal_that_ends_early_leaves_the_whole_distribution_or_none_of_it() {
+        let (state, chosen) = scratch("removal");
+        for folder in [layout::own_place(&state, ID), chosen] {
+            put(&folder, "whole");
+            if_installed(&state, ID, &folder).unwrap();
+            // Before it was gone from the list, and where the list cannot be read.
+            tidy(&state, None).unwrap();
+            assert_eq!(holds(&state).as_deref(), Some("whole"));
+            tidy(&state, Some(&Installed::parse(ID))).unwrap();
+            assert_eq!(holds(&state).as_deref(), Some("whole"));
+            assert_eq!(of(&state, ID), folder);
+            // After it.
+            if_installed(&state, ID, &folder).unwrap();
+            tidy(&state, Some(&Installed::parse("another"))).unwrap();
+            assert!(!folder.exists() && !layout::place(&state, ID).exists());
+        }
+        std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn l_fr15_only_the_command_that_changes_a_distribution_keeps_it_from_starting() {
+        let (state, to) = scratch("changing");
+        assert!(!is_changing(&state, ID));
+        begin_move(&state, ID, &to).unwrap();
+        let change = Lock::take(&layout::changing(&state)).unwrap();
+        assert!(change.is_some());
+        assert!(is_changing(&state, ID) && !is_changing(&state, "another"));
+        // It ended early.
+        drop(change);
+        assert!(!is_changing(&state, ID));
         std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
     }
 

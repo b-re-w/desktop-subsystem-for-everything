@@ -7,7 +7,8 @@
 //!                          adds it from its publisher's image, which was downloaded already
 //! dsl install --location <folder> [<id>]
 //!                          keeps it in that folder, a new or an empty one, on any drive
-//! dsl remove <id>          removes a distribution and its disks, the default one too
+//! dsl remove <id>          removes a distribution and its disks, the default one too. As for an
+//!                          export and a move, one that runs is shut down for it, and the others go on
 //! dsl export <id> <file>|- [--gzip|--xz]
 //!                          writes all of its files to a tarball, or to this program's output
 //! dsl import [--location <folder>] <name> <file>|-
@@ -146,7 +147,7 @@ fn main() -> ExitCode {
         (Some(state), ["settings", "--json", "--watch"]) => {
             settings::watch(&state, std::io::stdin(), &mut std::io::stdout())
         }
-        (Some(state), words) => file_commands::run(&state, words, &stop).unwrap_or_else(|| {
+        (Some(state), words) => file_commands::run(&state, words).unwrap_or_else(|| {
             Err(format!(
                 "usage: {} | dsl list | dsl remove <id> | \
              dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [--json] | \

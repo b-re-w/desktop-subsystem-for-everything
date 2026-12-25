@@ -56,6 +56,11 @@ impl Status {
         }
     }
 
+    /// Whether the guest stops, or did.
+    pub fn is_over(&self) -> bool {
+        matches!(self.state, SessionState::Stopping | SessionState::Stopped)
+    }
+
     fn change(&self) -> Vec<u8> {
         dsx_protocol::host_api::encode(&Envelope {
             body: Some(Body::StatusChange(types::StatusChange {
@@ -79,12 +84,36 @@ struct Now {
     up: Vec<String>,
     /// The ones that were asked to end, up or not.
     ending: Vec<String>,
+    /// The ones that nobody starts for now.
+    kept_off: BTreeMap<String, KeptOff>,
     /// Why each one that ended by itself did.
     failures: BTreeMap<String, String>,
     watches: Vec<Box<dyn FrameSender>>,
     /// Who hears how each distribution is, by [`Session::watch_distributions`]'s numbers.
     distribution_watches: BTreeMap<u64, Box<dyn FrameSender>>,
     last_watch: u64,
+}
+
+/// Why a distribution is off, and stays so for as long as that takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptOff {
+    /// It is moved or removed: nothing of DSL has its files.
+    Released,
+    /// Its tarball is about to be written, for which the guest stays also when no other
+    /// distribution runs.
+    ToExport,
+    /// It is written.
+    Exporting,
+}
+
+impl KeptOff {
+    fn why(self, id: &str) -> String {
+        let what = match self {
+            KeptOff::Released => "moved or removed",
+            KeptOff::ToExport | KeptOff::Exporting => "exported",
+        };
+        format!("{id} is being {what}; it can start after that")
+    }
 }
 
 /// The guest of this service, from its start until it stopped. The service lives as long.
@@ -104,6 +133,7 @@ impl Session {
             there: Vec::new(),
             up: Vec::new(),
             ending: Vec::new(),
+            kept_off: BTreeMap::new(),
             failures: BTreeMap::new(),
             watches: Vec::new(),
             distribution_watches: BTreeMap::new(),
@@ -173,6 +203,53 @@ impl Session {
         });
     }
 
+    /// These are the distributions of the guest from now on.
+    pub fn set_all(&self, distributions: &[String]) {
+        self.change(|now| {
+            now.all = distributions.to_vec();
+            now.failures.retain(|id, _| distributions.contains(id));
+            now.status.problem = now.problem();
+        });
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.now().all.iter().any(|one| one == id)
+    }
+
+    /// Whether the guest stops, or did.
+    pub fn is_over(&self) -> bool {
+        self.now().is_over()
+    }
+
+    /// The distribution `id` starts for nobody until [`Session::let_start`]. An error says that it is
+    /// kept off already. It may still run.
+    pub fn keep_off(&self, id: &str, why: KeptOff) -> Result<(), String> {
+        let mut now = self.now();
+        if let Some(kept) = now.kept_off.get(id) {
+            return Err(kept.why(id));
+        }
+        now.kept_off.insert(id.to_owned(), why);
+        Ok(())
+    }
+
+    pub fn let_start(&self, id: &str) {
+        self.now().kept_off.remove(id);
+    }
+
+    /// The tarball of the distribution `id`, which was kept off for that and ended, is written now.
+    /// Until it is, the distribution counts as one that starts. False when the guest stops.
+    pub fn begin_export(&self, id: &str) -> bool {
+        let mut begins = false;
+        self.change(|now| {
+            begins = !now.is_over();
+            if begins {
+                now.kept_off.insert(id.to_owned(), KeptOff::Exporting);
+                now.awaited.push(id.to_owned());
+            }
+        });
+        begins
+    }
+
     /// Whether the distribution `id` is up, or was asked for.
     pub fn is_on(&self, id: &str) -> bool {
         self.now().is_on(id)
@@ -196,9 +273,9 @@ impl Session {
             if now.is_over() || now.ending.iter().any(|one| one == id) {
                 done = Err(now.why_off(id));
             } else if !now.all.iter().any(|one| one == id) {
-                done = Err(format!(
-                    "{id} was installed while DSL runs; it can start after `dsl stop --all`"
-                ));
+                done = Err(format!("{id} is not installed"));
+            } else if let Some(kept) = now.kept_off.get(id) {
+                done = Err(kept.why(id));
             } else if now.is_on(id) {
                 done = Ok(false);
             } else {
@@ -262,7 +339,11 @@ impl Session {
             for gone in [&mut now.up, &mut now.there, &mut now.ending] {
                 gone.retain(|one| one != id);
             }
-            if now.awaited.is_empty() && now.up.is_empty() {
+            if now.kept_off.get(id) == Some(&KeptOff::Exporting) {
+                now.kept_off.remove(id);
+            }
+            let is_needed = now.kept_off.values().any(|why| *why == KeptOff::ToExport);
+            if now.awaited.is_empty() && now.up.is_empty() && !is_needed {
                 last = !now.is_over();
                 now.stop();
             }
@@ -314,8 +395,7 @@ fn told(distributions: Vec<Distribution>) -> Vec<u8> {
 impl Now {
     /// Whether the guest stops, or did.
     fn is_over(&self) -> bool {
-        use SessionState::{Stopped, Stopping};
-        matches!(self.status.state, Stopping | Stopped)
+        self.status.is_over()
     }
 
     fn is_on(&self, id: &str) -> bool {
@@ -450,7 +530,14 @@ mod tests {
         assert_eq!(session.begin("a"), Ok(false));
         assert_eq!(session.begin("b"), Ok(true));
         assert_eq!(session.begin("b"), Ok(false));
-        assert!(session.begin("later").unwrap_err().contains("stop --all"));
+        assert!(session
+            .begin("later")
+            .unwrap_err()
+            .contains("not installed"));
+        // One that is installed meanwhile starts as any other.
+        session.set_all(&["a".into(), "b".into(), "c".into(), "later".into()]);
+        assert_eq!(session.begin("later"), Ok(true));
+        assert!(!session.ended("later", ""));
         // One that is off, or ends already, is not asked again.
         assert!(!session.begin_end("c", false));
         let ending = {
@@ -483,6 +570,27 @@ mod tests {
         assert!(session.ended("b", ""));
         assert!(session.begin("a").is_err());
         assert!(!session.ended("a", ""), "it is told to power off once");
+    }
+
+    #[test]
+    fn l_fr14_l_fr15_a_distribution_whose_files_are_needed_starts_for_nobody() {
+        let session = Session::new(&["a".into(), "b".into()], &["a".into()]);
+        session.up("a");
+        session.keep_off("b", KeptOff::Released).unwrap();
+        assert!(session.begin("b").unwrap_err().contains("moved or removed"));
+        let twice = session.keep_off("b", KeptOff::ToExport).unwrap_err();
+        assert!(twice.contains("moved or removed"));
+        session.let_start("b");
+        assert_eq!(session.begin("b"), Ok(true));
+        assert!(!session.ended("b", ""));
+
+        // The only one that runs is exported: the guest does it, and goes after that.
+        session.keep_off("a", KeptOff::ToExport).unwrap();
+        assert!(!session.ended("a", ""));
+        assert!(session.begin_export("a"));
+        assert!(session.begin("a").unwrap_err().contains("exported"));
+        assert!(session.ended("a", ""));
+        assert!(!session.begin_export("b"));
     }
 
     #[test]

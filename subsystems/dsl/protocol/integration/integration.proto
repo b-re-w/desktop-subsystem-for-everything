@@ -50,6 +50,12 @@ message Envelope {
     MemoryUse memory_use = 31;
     // The `dsl` command to the service, and the service to the guest.
     UseDefaultUser use_default_user = 32;
+    // The `dsl` command to the service.
+    ReleaseDistribution release_distribution = 33;
+    ReadInstalled read_installed = 34;
+    ExportDistribution export_distribution = 35;
+    // Host to guest.
+    TellApps tell_apps = 36;
   }
 }
 
@@ -263,4 +269,33 @@ message UseDefaultUser {
   string distribution = 2;
   // Towards the guest: the user, whom the service names.
   string user = 3;
+}
+
+// Ends one distribution and lets go of all of its files, for the `dsl` command to move or delete them.
+// Opened says that nothing of DSL has them any more, or why something does. The distribution does
+// not start again before the command says ReadInstalled on this connection, or leaves.
+message ReleaseDistribution {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+}
+
+// The list of the installed distributions, or where one of them is, is another than it was. Opened
+// says that the service goes by it.
+message ReadInstalled {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+}
+
+// Ends one distribution and writes its files to a tarball. After an Opened without an error the
+// connection carries the tarball alone, in the frames of the base's files.rs.
+message ExportDistribution {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+}
+
+// The apps of a distribution are shown by other names from now on: all of them are told again.
+message TellApps {
+  string distribution = 1;
 }

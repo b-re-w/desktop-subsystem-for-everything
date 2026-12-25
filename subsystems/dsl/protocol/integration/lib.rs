@@ -21,9 +21,25 @@ pub use generated::*;
 /// The name of the guest's device for its connection (`/dev/host-dsl-integration`).
 pub const LINK: &str = "dsl-integration";
 
-/// What the name of the guest's device for a distribution's file server starts with; the
-/// distribution's id follows.
-pub const FILES_LINK: &str = "dsl-files-";
+/// The name of the guest's device for the file servers of all distributions. The guest's first
+/// program alone opens it, says in the first bytes whose server it is for (a byte with the length of
+/// the id, and the id), and hands the connection to that distribution.
+pub const FILES_LINK: &str = "dsl-files";
+
+/// The first bytes of a connection of [`FILES_LINK`]: the files are those of `distribution`.
+pub fn whose_files(distribution: &str) -> Vec<u8> {
+    let length = u8::try_from(distribution.len()).unwrap_or(0);
+    [&[length], &distribution.as_bytes()[..length.into()]].concat()
+}
+
+/// Reads what [`whose_files`] wrote.
+pub fn read_whose_files(from: &mut dyn std::io::Read) -> std::io::Result<String> {
+    let mut length = [0];
+    from.read_exact(&mut length)?;
+    let mut distribution = vec![0; length[0].into()];
+    from.read_exact(&mut distribution)?;
+    String::from_utf8(distribution).map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
 
 /// The name of the guest's device that tells the host which app each sound is of.
 pub const SOUND_LINK: &str = "dsl-sound";

@@ -8,7 +8,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use dsx_process::link_listener::{connect, Carries};
-use dsx_process::session::SessionState;
 use dsx_protocol::host_api::types::{
     envelope::Body, request, response, GetStatus, GuestPort, Request, Role, SetGuestPort,
     StopSession, WatchGuestPorts, WatchStatus,
@@ -216,10 +215,8 @@ pub fn ensure(state: &Path, programs: Option<&Path>, first: &str) -> Result<Serv
     let one_starts = layout::starting(&state);
     loop {
         if let Some(mut service) = Service::connect(&state)? {
-            let ending =
-                |now: &Status| matches!(now.state, SessionState::Stopping | SessionState::Stopped);
             match service.status()? {
-                Some(now) if !ending(&now) => return Ok(service),
+                Some(now) if !now.is_over() => return Ok(service),
                 // It is about to end, and says so by closing.
                 Some(_) => drop(service.watch(|_| false)?),
                 None => {}
@@ -231,9 +228,27 @@ pub fn ensure(state: &Path, programs: Option<&Path>, first: &str) -> Result<Serv
             drop((alone, service));
             continue;
         }
-        start(&state, programs, first)?;
+        start(&state, programs, ["--start", first])?;
         return Service::connect(&state)?.ok_or_else(|| last_end(&state));
     }
+}
+
+/// Starts the service for nothing but to write the distribution `id` to a tarball, which comes over the
+/// connection that this returns. `None` when it runs already, and can be asked.
+pub fn export(state: &Path, id: &str) -> Result<Option<Box<dyn Connection>>, String> {
+    let state = std::path::absolute(state).map_err(|why| why.to_string())?;
+    let at = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
+    channels::make_folders(&state).map_err(|why| at(&state, why))?;
+    let one_starts = layout::starting(&state);
+    let _alone = Lock::wait(&one_starts).map_err(|why| at(&one_starts, why))?;
+    if let Some(mut service) = Service::connect(&state)? {
+        match service.status()? {
+            Some(now) if !now.is_over() => return Ok(None),
+            // It closes the connection as it ends.
+            _ => drop(service.watch(|_| false)?),
+        }
+    }
+    start(&state, None, ["--export", id]).map(Some)
 }
 
 /// Why the service last ended.
@@ -244,8 +259,13 @@ pub fn last_end(state: &Path) -> String {
     }
 }
 
-/// Starts the service, and waits until it takes requests or says why not.
-fn start(state: &Path, programs: Option<&Path>, first: &str) -> Result<(), String> {
+/// Starts the service for `what`, and waits until it takes requests or says why not. Gives the
+/// connection over which it said so.
+fn start(
+    state: &Path,
+    programs: Option<&Path>,
+    what: [&str; 2],
+) -> Result<Box<dyn Connection>, String> {
     updating::check()?;
     let own;
     let programs = match programs {
@@ -264,7 +284,7 @@ fn start(state: &Path, programs: Option<&Path>, first: &str) -> Result<(), Strin
         .ok_or("DSL's state is in a folder whose name is not text")?;
     launch::launch(&Launch {
         program: &program,
-        arguments: ["--state", text, "--tell", &told, "--start", first]
+        arguments: ["--state", text, "--tell", &told, what[0], what[1]]
             .map(str::to_owned)
             .into(),
         state,
@@ -280,7 +300,7 @@ fn start(state: &Path, programs: Option<&Path>, first: &str) -> Result<(), Strin
     let mut service = listener.accept(Some(PROCESS_START)).map_err(|_| died())?;
     let why = service.recv(None).map_err(|_| died())?;
     if why.is_empty() {
-        Ok(())
+        Ok(service)
     } else {
         Err(String::from_utf8_lossy(&why).into_owned())
     }
@@ -298,8 +318,17 @@ impl Starter {
 
     /// The service takes connections, or ends for this reason.
     pub fn tell(mut self, how: Result<(), &str>) {
+        Starter::say(&mut *self.0, how);
+    }
+
+    /// The same over its connection, which carries more after that.
+    pub fn say(connection: &mut dyn Connection, how: Result<(), &str>) {
         // One that left meanwhile needs no answer.
-        let _ = self.0.send(how.err().unwrap_or_default().as_bytes());
+        let _ = connection.send(how.err().unwrap_or_default().as_bytes());
+    }
+
+    pub fn connection(self) -> Box<dyn Connection> {
+        self.0
     }
 }
 

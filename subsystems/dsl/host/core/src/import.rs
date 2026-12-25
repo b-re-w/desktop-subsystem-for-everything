@@ -69,7 +69,7 @@ pub fn import(
 ) -> Result<(), String> {
     check_name(name)?;
     let _change = install::change(state)?;
-    let mut installed = install::read_installed(state);
+    let mut installed = install::installed_now(state)?;
     installed.add_own(name).map_err(|why| why.to_string())?;
     let location = location.map(|folder| place::chosen(state, folder));
     let location = location.transpose()?;

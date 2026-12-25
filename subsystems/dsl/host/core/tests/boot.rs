@@ -112,15 +112,10 @@ fn share(programs: &Path, state: &Path, id: &str, folder: &Path) {
 /// Only root opens them ([`l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run`]
 /// looks). What the host tells the guest's first program goes over others, which must not be here:
 /// who opened one of those would be taken for that program.
-fn devices_of_the_host(id: &str) -> Vec<String> {
-    // The distribution's own service opens it, for each connection that shows this distribution's
-    // files, and no other's, to the user's programs on the host. Only Windows shows the
-    // guests' files so (at `\\dsx`), and no other host has anything for the service to talk to.
-    let files = cfg!(windows).then(|| format!("host-dsl-files-{id}"));
-    // The distribution's own service says over it which app a sound is of, and hears how loud the
-    // user has it. It has no part in the sound itself.
-    files.into_iter().chain(["host-dsl-sound".into()]).collect()
-}
+///
+/// The distribution's own service says over the one there is which app a sound is of, and hears how loud
+/// the user has it. It has no part in the sound itself.
+const DEVICES_OF_THE_HOST: [&str; 1] = ["host-dsl-sound"];
 
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
@@ -372,7 +367,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
-    let expected: Vec<String> = devices_of_the_host(&shell.id)
+    let expected: Vec<String> = DEVICES_OF_THE_HOST
         .iter()
         .map(|name| format!("/dev/{name} 600 root"))
         .collect();

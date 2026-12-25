@@ -6,8 +6,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use dsl_integration_protocol::{
-    decode, greet, send, AskMemory, Body, Distribution, DistributionMemory, OpenApp, OpenShell,
-    ShareFolder, StartDistribution, StopDistribution, UseDefaultUser, WatchDistributions,
+    decode, greet, send, AskMemory, Body, Distribution, DistributionMemory, ExportDistribution,
+    OpenApp, OpenShell, ReadInstalled, ReleaseDistribution, ShareFolder, StartDistribution,
+    StopDistribution, UseDefaultUser, WatchDistributions,
 };
 use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
@@ -130,6 +131,61 @@ pub fn stop(state: &Path, distribution: &str, force: bool) -> Result<bool, Strin
     }
 }
 
+/// Ends the distribution `id` and has nothing of DSL have its files open, for as long as the connection
+/// is kept or until [`done`] over it. `None` when no service runs, and [`STOPPED`] when it goes with that
+/// distribution.
+pub fn release(state: &Path, id: &str) -> Result<Option<Box<dyn Connection>>, String> {
+    let Some(mut connection) = running(state)? else {
+        return Ok(None);
+    };
+    let body = Body::ReleaseDistribution(ReleaseDistribution {
+        request: 1,
+        distribution: id.to_owned(),
+    });
+    ask(&mut *connection, body).map(|()| Some(connection))
+}
+
+/// The list of the installed distributions, or the place of the one that `released` stands for, is
+/// another now: the service goes by it when this returns, and may start that one again.
+pub fn done(released: &mut dyn Connection) -> Result<(), String> {
+    ask(released, Body::ReadInstalled(ReadInstalled { request: 1 }))
+}
+
+/// Has the service go by the list of the installed distributions as it is now. False when none runs.
+pub fn read_installed(state: &Path) -> Result<bool, String> {
+    let Some(mut connection) = running(state)? else {
+        return Ok(false);
+    };
+    match done(&mut *connection) {
+        Err(why) if why == STOPPED => Ok(false),
+        done => done.map(|()| true),
+    }
+}
+
+/// Ends the distribution `id` and has the guest write its tarball, which the connection carries. A service
+/// that does not run is started for that alone.
+pub fn export(state: &Path, id: &str) -> Result<Box<dyn Connection>, String> {
+    loop {
+        let mut connection = match running(state)? {
+            Some(connection) => connection,
+            None => match starting::export(state, id)? {
+                Some(connection) => return Ok(connection),
+                // Somebody else started it.
+                None => running(state)?.ok_or_else(|| starting::last_end(state))?,
+            },
+        };
+        let body = Body::ExportDistribution(ExportDistribution {
+            request: 1,
+            distribution: id.to_owned(),
+        });
+        match ask(&mut *connection, body) {
+            // It ended before it could, and is gone by now.
+            Err(why) if why == STOPPED => {}
+            asked => return asked.map(|()| connection),
+        }
+    }
+}
+
 /// Opens a shell in its distribution, which starts when it is off. The connection carries the
 /// shell alone from then on.
 pub fn shell(state: &Path, asked: OpenShell) -> Result<Box<dyn Connection>, String> {
@@ -222,7 +278,7 @@ pub fn watch_distributions(state: &Path) -> Result<Option<Distributions>, String
 }
 
 /// What is said of a service that ended before it answered.
-const STOPPED: &str = "DSL stopped before it was done";
+pub(crate) const STOPPED: &str = "DSL stopped before it was done";
 
 /// Asks the service for something, and waits until it is done.
 fn ask(connection: &mut dyn Connection, body: Body) -> Result<(), String> {

@@ -2,15 +2,17 @@
 //! for each request, as root, with the request on its input; it ends when the request is done.
 
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use dsl_integration_protocol::shares::{DRIVES, FOLDER};
 use dsl_integration_protocol::terminals::TERMINALS;
-use dsl_integration_protocol::{decode, send, Body, OpenApp, Opened, FILES_LINK};
+use dsl_integration_protocol::{decode, encode, Body, OpenApp, Opened};
 use dsx_base::desktop_entry::value;
+use dsx_files::folder::Passing;
 use dsx_files::guest_view::{serve, Places};
 use dsx_transport::host_link;
 
@@ -27,17 +29,22 @@ pub fn main() -> Result<(), String> {
         .as_fd()
         .try_clone_to_owned()
         .map_err(|error| error.to_string())?;
-    let mut connection = host_link::framed(input);
-    let frame = connection.recv(None).map_err(|error| error.to_string())?;
+    let mut connection = Passing::new(UnixStream::from(input));
+    let (frame, link) = connection
+        .receive()
+        .map_err(|error| error.to_string())?
+        .ok_or("whoever asked is gone")?;
     match decode(&frame)? {
         Some(Body::OpenApp(asked)) => {
             let request = asked.request;
             let error = open(&asked).err().unwrap_or_default();
-            send(&mut *connection, Body::Opened(Opened { request, error }))
+            let opened = encode(Body::Opened(Opened { request, error }));
+            (connection.send(&opened, None)).map_err(|error| error.to_string())
         }
         Some(Body::ServeFiles(asked)) => {
             drop(connection);
-            files(&asked.distribution, &asked.user)
+            let link = link.ok_or("the connection to the host did not come along")?;
+            files(link.into(), &asked.user)
         }
         _ => Err("the request is not one this program knows".into()),
     }
@@ -218,12 +225,9 @@ fn unquote(value: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Serves the distribution's files to the host as its default user `user`, so its kernel says
-/// what the host's user may do. Ends when nothing of them is open on the host.
-fn files(distribution: &str, user: &str) -> Result<(), String> {
-    let link = host_link::link(&format!("{FILES_LINK}{distribution}"))
-        .map_err(|error| format!("the host cannot be reached: {error}"))?
-        .ok_or("the host shows no files of this distribution")?;
+/// Serves the distribution's files to the host over `link` as its default user `user`, so its
+/// kernel says what the host's user may do. Ends when nothing of them is open on the host.
+fn files(link: OwnedFd, user: &str) -> Result<(), String> {
     let tree = Root::open(Path::new("/")).map_err(|error| error.to_string())?;
     let user = user::find(&tree, user);
     become_user(&user).map_err(|error| format!("becoming {}: {error}", user.name))?;

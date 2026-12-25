@@ -1,4 +1,5 @@
-//! Writes one distribution to a tarball for the host (`dsl export`), instead of starting any.
+//! Writes one distribution to a tarball for the host (`dsl export`), in a process of its own as the one
+//! that mounts a distribution's disks: others start, run and end meanwhile.
 //!
 //! The tarball has the distribution's files as its own programs see them, the user's over its
 //! publisher's, and nothing of DSL's. It goes over a link of the host's in frames, of which the last one
@@ -28,11 +29,25 @@ const CHUNK: usize = 1 << 20;
 /// memory.
 const MOST_PARTS: usize = 1 << 20;
 
+/// The word with which this program is run once more to write a distribution's tarball.
+pub const EXPORT: &str = "export";
+
+/// The whole of that process. The host hears over the link what went wrong.
+pub fn main(id: &str) -> ! {
+    let done = run(id);
+    if let Err(why) = &done {
+        eprintln!("dsl-init: {id} is not exported: {why}");
+    }
+    std::process::exit(i32::from(done.is_err()));
+}
+
 /// Sends the tarball of the distribution `id`.
-pub fn run(id: &str) -> io::Result<()> {
+fn run(id: &str) -> io::Result<()> {
     let link = host_link::link(EXPORT_LINK)?
         .ok_or_else(|| io::Error::other("the host does not take the tarball"))?;
     let mut host = host_link::framed(link);
+    host.send(id.as_bytes())
+        .map_err(|why| io::Error::other(why.to_string()))?;
     let done = write(id, &mut *host);
     let last = match &done {
         Ok(()) => vec![EXPORT_DONE],
@@ -40,6 +55,9 @@ pub fn run(id: &str) -> io::Result<()> {
     };
     host.send(&last)
         .map_err(|why| io::Error::other(why.to_string()))?;
+    // The host closes the connection once it has all of it. This ends after that, so that the
+    // host hears of the end when nothing is on its way any more.
+    let _ = host.recv(None);
     done
 }
 

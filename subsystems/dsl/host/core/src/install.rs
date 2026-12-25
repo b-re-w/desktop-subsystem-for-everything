@@ -12,12 +12,12 @@ use std::path::Path;
 
 use dsx_base::own_folder;
 use dsx_files::file_write::{replace_on_disk, sync_folder};
+use dsx_transport::Connection;
 use sha2::{Digest, Sha256};
 
-use crate::choosing;
 use crate::distros::{Installed, Pin, Refused};
 use crate::image::{erofs, iso, squashfs, tar};
-use crate::integration::menu;
+use crate::integration::{menu, opener};
 use crate::lock::Lock;
 use crate::running::Running;
 use crate::{data_files, layout, place, wsl};
@@ -53,6 +53,21 @@ pub fn read_installed(state: &Path) -> Installed {
     Installed::parse(&std::fs::read_to_string(layout::installed(state)).unwrap_or_default())
 }
 
+/// The list as it is, for whoever goes by what is not in it.
+pub fn installed_now(state: &Path) -> Result<Installed, String> {
+    list(state).map(Option::unwrap_or_default)
+}
+
+/// `None` when there is no list.
+fn list(state: &Path) -> Result<Option<Installed>, String> {
+    let path = layout::installed(state);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(Installed::parse(&text))),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(format!("{}: {why}", path.display())),
+    }
+}
+
 fn write_installed(state: &Path, installed: &Installed) -> Result<(), String> {
     let path = layout::installed(state);
     replace_on_disk(&path, installed.to_text().as_bytes(), "new")
@@ -71,7 +86,7 @@ pub(crate) fn change(state: &Path) -> Result<Lock, String> {
         .ok_or_else(|| {
             "another `dsl` is installing, moving or removing a distribution".to_owned()
         })?;
-    place::tidy(state)?;
+    place::tidy(state, list(state)?.as_ref())?;
     Ok(held)
 }
 
@@ -92,7 +107,7 @@ pub fn install(
     host: &mut dyn Host,
 ) -> Result<(), String> {
     let _change = change(state)?;
-    let mut installed = read_installed(state);
+    let mut installed = installed_now(state)?;
     installed.add_pinned(pin).map_err(|why| why.to_string())?;
     let location = from.location.map(|folder| place::chosen(state, folder));
     let location = location.transpose()?;
@@ -155,7 +170,7 @@ pub(crate) fn there(folder: &Path) -> &Path {
 }
 
 /// Adds the distribution `id`, whose folder `fill` fills, at its place in the state or at `location`. It
-/// is there whole or not at all. `installed` has it already.
+/// is there whole or not at all. `installed` has it already. A DSL that runs can start it then.
 pub(crate) fn add(
     state: &Path,
     installed: &Installed,
@@ -190,7 +205,7 @@ pub(crate) fn add(
             clear(&layout::own_place(state, id))?;
             place::begin(state, id, folder).map_err(|why| at(folder, why))?;
             let made = place::make_empty(folder).and_then(|()| fill(folder));
-            made.and_then(|()| place::settle(state, id, folder))
+            made.and_then(|()| place::if_installed(state, id, folder))
                 .map_err(|why| {
                     let left = place::clear(folder).and_then(|()| place::forget(state, id));
                     let left = left.err().map(|why| format!("; {why}")).unwrap_or_default();
@@ -200,55 +215,88 @@ pub(crate) fn add(
     };
     made?;
     write_installed(state, installed)?;
+    if let Some(folder) = location {
+        place::settle(state, id, folder).map_err(|why| at(folder, why))?;
+    }
     let _ = std::fs::remove_dir_all(&work);
+    if let Err(why) = opener::read_installed(state) {
+        eprintln!("dsl: DSL runs and has not heard of {id} yet: {why}");
+    }
     Ok(())
 }
 
-/// Holds the user's DSL still: a kernel that runs has the files of every distribution open. `what` is
-/// what cannot be done meanwhile.
-pub(crate) fn hold_still(state: &Path, what: &str) -> Result<Running, String> {
-    Running::take(state)
-        .map_err(|why| format!("{}: {why}", layout::running(state).display()))?
-        .ok_or_else(|| {
-            format!("DSL is running, and a distribution is {what} only while it is not: `dsl stop --all`")
-        })
-}
-
-/// Removes a distribution and its disks.
-pub fn remove(state: &Path, id: &str) -> Result<(), String> {
-    let _change = change(state)?;
-    let _still = hold_still(state, "removed")?;
-    let mut installed = read_installed(state);
-    installed.remove(id).map_err(|why| why.to_string())?;
-    let folder = layout::distribution(state, id);
-    // First it is no longer installed, so it never starts from a folder that is half removed.
-    write_installed(state, &installed)?;
-    choosing::forget(state, id)?;
-    if folder == layout::own_place(state, id) {
-        clear(&folder)?;
-    } else {
-        // Other files that the user put there stay.
-        place::clear(&folder)?;
-        if folder.exists() {
-            eprintln!(
-                "dsl: {} has files that are not DSL's, and stays",
-                folder.display()
-            );
+/// Has nothing of DSL have the files of the distribution `id` open, which ends for that. The others go on.
+/// It starts for nobody then until [`again`], also when DSL ends and starts meanwhile: `mark` writes into
+/// the file of its place what is done to it ([`place::is_changing`]).
+fn let_go(
+    state: &Path,
+    id: &str,
+    mark: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<Box<dyn Connection>>, String> {
+    let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
+    let starting = layout::starting(state);
+    let _nobody_starts_dsl = Lock::wait(&starting).map_err(|why| at(&starting, why))?;
+    loop {
+        match opener::release(state, id) {
+            Ok(Some(released)) => return mark().map(|()| Some(released)),
+            Ok(None) => {
+                // The kernel of a service that ended may still have the files.
+                let _nothing_runs = Running::wait(state).map_err(|why| at(state, why))?;
+                return mark().map(|()| None);
+            }
+            // The guest went with its last distribution, and is waited for.
+            Err(why) if why == opener::STOPPED => {}
+            Err(why) => return Err(why),
         }
     }
-    place::forget(state, id)?;
-    menu::clear(state, installed.ids())
 }
 
-/// Takes a distribution to another folder, which may be on another drive.
+/// The list, or the place of a distribution, is another now, which a DSL that runs goes by when this
+/// returns. False when none runs.
+fn again(state: &Path, released: Option<Box<dyn Connection>>) -> Result<bool, String> {
+    if let Some(mut released) = released {
+        match opener::done(&mut *released) {
+            Err(why) if why == opener::STOPPED => {}
+            done => return done.map(|()| true),
+        }
+    }
+    opener::read_installed(state)
+}
+
+/// Removes a distribution and its disks. One that runs ends for it, and the others go on.
+pub fn remove(state: &Path, id: &str) -> Result<(), String> {
+    let _change = change(state)?;
+    let mut installed = installed_now(state)?;
+    installed.remove(id).map_err(|why| why.to_string())?;
+    let folder = layout::distribution(state, id);
+    let released = let_go(state, id, || {
+        place::if_installed(state, id, &folder)
+            .map_err(|why| format!("{}: {why}", folder.display()))
+    })?;
+    // First it is no longer installed, so it never starts from a folder that is half removed.
+    write_installed(state, &installed)?;
+    let told = again(state, released);
+    place::remove(state, id, &folder)?;
+    match told? {
+        true => Ok(()),
+        false => menu::clear(state, installed.ids()),
+    }
+}
+
+/// Takes a distribution to another folder, which may be on another drive. One that runs ends for it, and
+/// the others go on.
 pub fn relocate(state: &Path, id: &str, to: &Path, host: &mut dyn Host) -> Result<(), String> {
     let _change = change(state)?;
-    let _still = hold_still(state, "moved")?;
-    if !read_installed(state).contains(id) {
+    if !installed_now(state)?.contains(id) {
         return Err(Refused::NotInstalled(id.to_owned()).to_string());
     }
     let to = place::chosen(state, to)?;
-    place::take(state, id, &to, host)
+    let released = let_go(state, id, || {
+        place::begin_move(state, id, &to).map_err(|why| format!("{}: {why}", to.display()))
+    })?;
+    let taken = place::take(state, id, &to, host);
+    let told = again(state, released).map(drop);
+    taken.and(told)
 }
 
 fn clear(folder: &Path) -> Result<(), String> {
@@ -486,28 +534,47 @@ mod tests {
     }
 
     #[test]
-    fn a_distribution_is_not_removed_while_dsl_runs() {
+    fn l_fr15_a_removal_waits_until_the_kernel_of_an_ended_service_is_gone() {
         let state = state("running");
         let image = image();
         let pin = pin(&image);
-        install(
-            &state,
-            &pin,
-            Source::default(),
-            &mut Fake {
-                image,
-                room: 1 << 40,
-                fetched: 0,
-            },
-        )
-        .unwrap();
+        let mut host = Fake {
+            image,
+            room: 1 << 40,
+            fetched: 0,
+        };
+        install(&state, &pin, Source::default(), &mut host).unwrap();
         let running = Lock::take(&layout::running(&state)).unwrap();
         assert!(running.is_some());
-        let why = remove(&state, &pin.id).unwrap_err();
-        assert!(why.contains("dsl stop"), "{why}");
-        assert!(layout::system_disk(&state, &pin.id).exists());
-        drop(running);
-        remove(&state, &pin.id).unwrap();
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| remove(&state, &pin.id));
+            // Whoever waits for it is not told that it is over.
+            while matches!(Lock::take(&layout::starting(&state)), Ok(Some(_))) {
+                std::thread::yield_now();
+            }
+            assert!(read_installed(&state).contains(&pin.id));
+            assert!(layout::system_disk(&state, &pin.id).exists());
+            drop(running);
+            removing.join().unwrap().unwrap();
+        });
+        assert!(!layout::distribution(&state, &pin.id).exists());
+        assert!(!layout::place(&state, &pin.id).exists());
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn l_fr15_a_list_that_cannot_be_read_is_not_an_empty_one() {
+        let state = state("unlisted");
+        std::fs::create_dir_all(layout::installed(&state)).unwrap();
+        let image = image();
+        let pin = pin(&image);
+        let mut host = Fake {
+            image,
+            room: 1 << 40,
+            fetched: 0,
+        };
+        assert!(install(&state, &pin, Source::default(), &mut host).is_err());
+        assert_eq!(host.fetched, 0);
         std::fs::remove_dir_all(&state).unwrap();
     }
 }

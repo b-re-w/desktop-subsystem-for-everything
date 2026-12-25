@@ -168,6 +168,7 @@ fn l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way() {
     l_fr11_each_has_a_default_user_of_its_own(&two, first, second);
     l_fr13_one_ends_and_the_other_goes_on(&two, first, second);
     l_fr19_each_has_settings_of_its_own(&two, first, second);
+    l_fr14_l_fr15_one_is_copied_moved_and_removed_while_the_other_goes_on(&two, first, second);
     l_fr13_all_end_and_a_question_starts_nothing(&two);
 }
 
@@ -393,6 +394,50 @@ fn l_fr19_each_has_settings_of_its_own(two: &Two, first: &str, second: &str) {
     for wrong in ["user.default", "wsl2.memory"] {
         assert!(log.contains(wrong), "the log has no {wrong}");
     }
+}
+
+fn l_fr14_l_fr15_one_is_copied_moved_and_removed_while_the_other_goes_on(
+    two: &Two,
+    first: &str,
+    second: &str,
+) {
+    // Only as long as the first one runs.
+    two.write(first, "/run/still-there", "yes");
+    let goes_on = || assert_eq!(two.say(first, "cat /run/still-there"), "yes");
+    let kept = |id: &str| {
+        let words = ["shell", "-d", id, "-u", "root", "--"];
+        two.must(&[&words[..], &["cat", "/home/ana/kept"]].concat())
+    };
+    let wanted = kept(second);
+    let file = two.shell.state.join("second.tar");
+    let file_text = file.to_str().unwrap();
+    two.must(&["export", second, file_text]);
+    goes_on();
+    // It ended for that, and starts again as before.
+    assert_eq!(kept(second), wanted);
+
+    // One that comes while DSL runs starts in it.
+    const THIRD: &str = "third";
+    two.must(&["import", THIRD, file_text]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(two.how(THIRD)["state"], "stopped");
+    assert_eq!(kept(THIRD), wanted);
+    goes_on();
+
+    let place = two.shell.state.with_extension("third");
+    two.must(&["move", THIRD, place.to_str().unwrap()]);
+    assert!(place.join(layout::FILES).is_dir());
+    assert!(!layout::own_place(&two.shell.state, THIRD).exists());
+    two.write(THIRD, "/root/after", "moved");
+    assert_eq!(kept(THIRD), wanted);
+    goes_on();
+
+    two.must(&["remove", THIRD]);
+    assert!(!place.exists());
+    assert!(!two.must(&["list"]).contains(THIRD));
+    two.fails(&["start", THIRD]);
+    assert_eq!(kept(second), wanted);
+    goes_on();
 }
 
 fn l_fr13_all_end_and_a_question_starts_nothing(two: &Two) {

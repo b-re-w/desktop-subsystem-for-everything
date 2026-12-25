@@ -3,7 +3,8 @@
 //! of DSL is in the computer's memory while no distribution runs. Nothing here waits on a timer.
 //!
 //! `dsl-hostd [--state <folder>] [--start <id>] [--report] [--tell <place>]`. `dsl-kernel`, DSL's kernel
-//! and the guest's first files are beside this program.
+//! and the guest's first files are beside this program. `--tell <place> --export <id>` starts no
+//! distribution: that one's tarball goes to `<place>` after the word that the service is there.
 //!
 //! The host starts it with `--tell` for the program that needs DSL
 //! (`dsl_host_core::starting::ensure`). It then has no terminal: what it and the guest say goes
@@ -29,7 +30,8 @@ use std::thread::JoinHandle;
 
 use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
-use dsl_host_core::kernel::{self, Distribution, Start};
+use dsl_host_core::held::{self, Held};
+use dsl_host_core::kernel::{self, Start};
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::ports::Ports;
 use dsl_host_core::power::Power;
@@ -37,13 +39,13 @@ use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
-    choosing, data_files, install, layout, leaving, limit, log, places, running, service,
-    session_end,
+    choosing, install, layout, leaving, limit, log, places, running, service, session_end,
 };
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
+use dsx_process::admissions::Admissions;
 use dsx_process::link_listener::Carries;
-use dsx_transport::{Closer, Listener};
+use dsx_transport::{Closer, Connection, Listener};
 
 #[cfg(windows)]
 use dsx_memory::host_facts::host::ComputerFacts as Facts;
@@ -54,7 +56,7 @@ use dsx_memory::host_facts::host::ProcFacts as Facts;
 
 const USAGE: &str =
     "usage: dsl-hostd [--state <folder>] [--start <id>] [--report] [--tell <place>] | \
-     [--state <folder>] --leave";
+     [--state <folder>] --tell <place> --export <id> | [--state <folder>] --leave";
 
 /// What is found as the reason of an end that this program could not write one for.
 const DIED: &str = "DSL's service crashed; it starts again when it is asked for";
@@ -91,15 +93,20 @@ struct Waiting(Mutex<Option<Starter>>);
 
 impl Waiting {
     fn tell(&self, how: Result<(), &str>) {
-        if let Some(starter) = lock(&self.0).take() {
+        if let Some(starter) = self.take() {
             starter.tell(how);
         }
+    }
+
+    fn take(&self) -> Option<Starter> {
+        lock(&self.0).take()
     }
 }
 
 struct Arguments {
     state: PathBuf,
     start: Option<String>,
+    export: Option<String>,
     report: bool,
     leave: bool,
     tell: Option<String>,
@@ -108,7 +115,7 @@ struct Arguments {
 impl Arguments {
     fn read() -> Result<Arguments, String> {
         let (mut state, mut report, mut leave, mut tell) = (None, false, false, None);
-        let mut start = None;
+        let (mut start, mut export) = (None, None);
         let mut arguments = std::env::args_os().skip(1);
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
@@ -116,6 +123,10 @@ impl Arguments {
                 Some("--start") => {
                     let id = arguments.next().and_then(|id| id.into_string().ok());
                     start = Some(id.ok_or(USAGE)?);
+                }
+                Some("--export") => {
+                    let id = arguments.next().and_then(|id| id.into_string().ok());
+                    export = Some(id.ok_or(USAGE)?);
                 }
                 Some("--report") => report = true,
                 Some("--leave") => leave = true,
@@ -126,12 +137,16 @@ impl Arguments {
                 _ => return Err(USAGE.to_owned()),
             }
         }
+        if export.is_some() && tell.is_none() {
+            return Err(USAGE.to_owned());
+        }
         let state = state
             .or_else(places::state)
             .ok_or("this user has no folder for DSL's state")?;
         Ok(Arguments {
             state: std::path::absolute(state).map_err(|why| why.to_string())?,
             start,
+            export,
             report,
             leave,
             tell,
@@ -209,23 +224,15 @@ fn run_guest(
         .physical_memory_kb()
         .ok_or("the computer does not say how much memory it has")?
         >> 10;
-    let installed = install::read_installed(state);
-    let distributions: Vec<Distribution> = installed
-        .ids()
-        .iter()
-        .map(|id| Distribution {
-            id: id.clone(),
-            system: layout::system(state, id),
-            data: layout::data(state, id),
-            // Without its files the guest says that it cannot start, and the others do.
-            old: data_files::ready(state, id).unwrap_or_else(|why| {
-                eprintln!("dsl-hostd: {id}: {why}");
-                None
-            }),
-        })
-        .collect();
+    let installed = install::installed_now(state)?;
+    let distributions = held::at_start(state, installed.ids());
+    let distributions_in = layout::distributions(state);
+    layout::make_folder(&distributions_in).map_err(at(&distributions_in))?;
 
-    let first = [choosing::named(state, arguments.start.as_deref())?];
+    let first = match &arguments.export {
+        Some(_) => Vec::new(),
+        None => vec![choosing::named(state, arguments.start.as_deref())?],
+    };
     let session = Arc::new(Session::new(installed.ids(), &first));
     let button = Arc::new(PowerButton::default());
     let stop: Arc<dyn Fn() + Send + Sync> = {
@@ -264,10 +271,17 @@ fn run_guest(
         .take(Shells::listen(state)?)
         .map_err(|why| why.to_string())?;
     let given = parts::prepare(&mut parts, &about)?;
+    // The user's folders that a part offers are of the same connection as those that come and go.
+    let offered = parts::offered(&parts).ok_or("no part of DSL offers folders")?;
+    let place = channels::place(state, "admissions");
+    let admissions = Admissions::bind(&place).map_err(|why| format!("{place}: {why}"))?;
+    let admissions_end = admissions.closer();
+    power.hold(Held::new(state, &distributions, offered, admissions));
+    let (exports, exports_end) = power.exports().serve(state)?;
     let (limits, limits_end) = limit::serve(state)?;
     let mut links = vec![Control::link(state), Shells::link(state)];
     links.extend(parts::links(&parts));
-    links.push(limits);
+    links.extend([limits, exports]);
     let container = dsl_host_core::container::name()
         .map_err(|why| format!("this user's container has no name: {why}"))?;
     let plan = kernel::plan(&Start {
@@ -278,6 +292,8 @@ fn run_guest(
         memory_mb,
         report: arguments.report,
         distributions: &distributions,
+        distributions_in: &distributions_in,
+        admissions: &place,
         links: &links,
         given: &given,
     })
@@ -289,11 +305,16 @@ fn run_guest(
         let (answering, waiting) = (Arc::clone(&answering), Arc::clone(waiting));
         let (powers, kept) = (Arc::clone(&power), state.to_owned());
         let place = channels::place(state, channels::SERVICE);
+        let export = arguments.export.clone();
         let started = move |how: Result<(), String>| {
             // From here on the parts, the guest and the service all take connections.
             match how.and_then(|()| answering.start(&place, &asked, &powers, &kept, &ports, &stop))
             {
-                Ok(()) => waiting.tell(Ok(())),
+                Ok(()) => match (export, waiting.take()) {
+                    (Some(id), Some(starter)) => write_tarball(powers, id, starter),
+                    (_, Some(starter)) => starter.tell(Ok(())),
+                    (_, None) => {}
+                },
                 Err(why) => {
                     eprintln!("dsl-hostd: {why}");
                     waiting.tell(Err(&why));
@@ -333,7 +354,9 @@ fn run_guest(
     for part in &mut parts {
         part.stopped();
     }
-    limits_end.close();
+    for end in [limits_end, exports_end, admissions_end] {
+        end.close();
+    }
     let said = errors.and_then(|errors| errors.join().ok());
     let why = why_ended(
         status.code(),
@@ -351,6 +374,19 @@ fn run_guest(
         None => ExitCode::FAILURE,
     };
     Ok((code, why))
+}
+
+/// Has the tarball of the distribution `id` go to whoever started this service, which ends after that
+/// unless somebody needs a distribution by then. On a thread of its own: the guest is heard meanwhile.
+fn write_tarball(power: Arc<Power>, id: String, starter: Starter) {
+    let run = move || {
+        let ready = |to: &mut dyn Connection, how: Result<(), String>| {
+            Starter::say(to, how.as_ref().map(drop).map_err(String::as_str));
+        };
+        power.export(&id, starter.connection(), ready);
+        power.end_if_unused();
+    };
+    std::thread::spawn(run);
 }
 
 /// Says what the kernel's program says of errors, and gives the last of it at its end.

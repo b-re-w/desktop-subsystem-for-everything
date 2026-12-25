@@ -2,11 +2,8 @@
 //! messages: how many bytes they take, and the tarball that a distribution is exported to. Both sides
 //! are of one build.
 
-/// The kernel command line's word that has the first program write the tarball of one distribution
-/// instead of starting any: its id follows.
-pub const EXPORT_WORD: &str = "dsl.export=";
-
-/// The link that the tarball goes over, in frames. The first byte of each says what it is.
+/// The link that the tarball goes over, a connection for each. The guest says the distribution's id in
+/// the first frame. The first byte of each frame after it says what it is.
 pub const EXPORT_LINK: &str = "dsl-export";
 /// The next bytes of the tarball.
 pub const EXPORT_BYTES: u8 = 0;

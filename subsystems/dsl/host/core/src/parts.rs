@@ -16,6 +16,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dsx_files::folder::Offered;
+
 use crate::ports::Ports;
 use crate::power::Power;
 use crate::session::Session;
@@ -79,6 +81,12 @@ pub trait Part: Send {
         Vec::new()
     }
 
+    /// What opens files of the host for the kernel's process, for the one part that has it. Asked after
+    /// [`Part::prepare`].
+    fn offered(&self) -> Option<Arc<Offered>> {
+        None
+    }
+
     /// The guest runs.
     fn started(&mut self, _running: &Running<'_>) {}
 
@@ -97,6 +105,11 @@ pub fn parts() -> Vec<Box<dyn Part>> {
         #[cfg(any(windows, target_os = "linux"))]
         Box::new(crate::cuda::Cuda::default()),
     ]
+}
+
+/// What opens files of the host for the kernel's process.
+pub fn offered(parts: &[Box<dyn Part>]) -> Option<Arc<Offered>> {
+    parts.iter().find_map(|part| part.offered())
 }
 
 /// Prepares every part, and gathers what they give the kernel process.

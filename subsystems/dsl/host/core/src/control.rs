@@ -76,6 +76,7 @@ impl Control {
                     }
                     Ok(Body::SettingsRead(read)) => power.settings_read(read),
                     Ok(Body::MemoryUse(used)) => power.memory_use(used),
+                    Ok(Body::DisksRemoved(removed)) => power.disks_removed(removed),
                     Ok(
                         Body::Hello(_)
                         | Body::ShellOpened(_)
@@ -84,6 +85,7 @@ impl Control {
                         | Body::StartDistribution(_)
                         | Body::StopDistribution(_)
                         | Body::AskMemory(_)
+                        | Body::RemoveDisks(_)
                         | Body::PowerOff(_),
                     ) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),

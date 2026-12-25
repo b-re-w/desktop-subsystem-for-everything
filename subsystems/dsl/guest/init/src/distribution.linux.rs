@@ -26,6 +26,7 @@ use dsl_integration::shares::Shares;
 use dsl_integration_protocol::shares::Seen;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
+use crate::disks;
 use crate::jobs::Place;
 use crate::services::{self, Layers};
 use crate::settings;
@@ -94,10 +95,20 @@ impl Mounting {
     /// a child's end as any other, and nobody waits for it here. It is this program once more and
     /// no copy of this process, whose other threads may hold locks that a copy would wait for.
     pub fn begin(id: &str) -> io::Result<Mounting> {
+        Mounting::run(MOUNT, id)
+    }
+
+    /// Begins to write the distribution `id` to a tarball ([`crate::export`]), for which its disks are
+    /// mounted as for a start.
+    pub fn begin_export(id: &str) -> io::Result<Mounting> {
+        Mounting::run(crate::export::EXPORT, id)
+    }
+
+    fn run(what: &str, id: &str) -> io::Result<Mounting> {
         let (said, says) = UnixStream::pair()?;
         said.set_nonblocking(true)?;
         let child = Command::new(std::env::current_exe()?)
-            .args([MOUNT, id])
+            .args([what, id])
             .stdin(Stdio::from(OwnedFd::from(says)))
             .spawn()?;
         Ok(Mounting {
@@ -307,7 +318,7 @@ impl Distribution<'_> {
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;
         mount("tmpfs", &run, "tmpfs", memory, "mode=0755")?;
-        make_devices(&root.join("dev"), self.id)?;
+        make_devices(&root.join("dev"))?;
         if Path::new(PARTS).is_dir() {
             let parts = run.join("dsl/parts");
             mount(PARTS, &parts, "", libc::MS_BIND | libc::MS_REC, "")?;
@@ -403,9 +414,13 @@ fn make_user_folder(id: &str, place: &Path, data: &Path, system: &Path) -> io::R
 
 /// Mounts the publisher's files of the distribution `id`.
 fn mount_system(id: &str, system: &Path) -> io::Result<()> {
+    if !disks::SYSTEM.add(id)? {
+        return Err(io::Error::other("its publisher's files are not there"));
+    }
     let fixed = libc::MS_RDONLY | libc::MS_NODEV;
+    let disk = disks::SYSTEM.path(id);
     mount(
-        &format!("/dev/system-{id}"),
+        &disk.to_string_lossy(),
         system,
         "erofs",
         fixed,
@@ -558,11 +573,11 @@ fn has_ended(status: &str) -> bool {
     said("State:").starts_with('Z') && matches!(said("Threads:"), "" | "0" | "1")
 }
 
-/// The `/dev` of the distribution `id`: the kernel's character devices, and terminals of its
-/// own. The disks, its own and those of the others, are not in it.
-fn make_devices(dev: &Path, id: &str) -> io::Result<()> {
+/// The `/dev` of a distribution: the kernel's character devices, and terminals of its own. The
+/// disks, its own and those of the others, are not in it.
+fn make_devices(dev: &Path) -> io::Result<()> {
     mount("tmpfs", dev, "tmpfs", libc::MS_NOSUID, "mode=0755")?;
-    copy_devices(Path::new("/dev"), dev, id)?;
+    copy_devices(Path::new("/dev"), dev)?;
     make_own_disks(dev)?;
     let options = "newinstance,ptmxmode=0666,mode=0620,gid=5";
     let flags = libc::MS_NOSUID | libc::MS_NOEXEC;
@@ -617,34 +632,35 @@ fn number_of(kinds: &str, name: &str) -> Option<u32> {
     })
 }
 
-/// Whether a device leads to what the host serves to somebody else than the distribution `id`,
-/// whom its programs could otherwise pass themselves off as: to the guest's first program, or to
-/// another distribution, whose files the host's programs would then find to be this one's.
-fn is_for_others(device: &str, id: &str) -> bool {
+/// Whether a device leads to what the host serves to the guest's first program, whom a
+/// distribution's programs could otherwise pass themselves off as. That one names distributions there,
+/// whose files the host's programs would then find to be another's.
+fn is_for_the_first_program(device: &str) -> bool {
     device.strip_prefix("host-").is_some_and(|name| {
         [
             dsl_base_protocol::LINK,
             dsl_base_protocol::SHELL_LINK,
             dsl_base_protocol::files::LIMIT_LINK,
+            dsl_base_protocol::files::EXPORT_LINK,
             LINK,
+            FILES_LINK,
         ]
         .contains(&name)
-            || name.strip_prefix(FILES_LINK).is_some_and(|of| of != id)
     })
 }
 
-fn copy_devices(from: &Path, to: &Path, id: &str) -> io::Result<()> {
+fn copy_devices(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name.to_str().is_some_and(|name| is_for_others(name, id)) {
+        if name.to_str().is_some_and(is_for_the_first_program) {
             continue;
         }
         let target = to.join(entry.file_name());
         let about = entry.metadata()?;
         if about.is_dir() {
             fs::create_dir_all(&target)?;
-            copy_devices(&entry.path(), &target, id)?;
+            copy_devices(&entry.path(), &target)?;
         } else if about.file_type().is_char_device() {
             // SAFETY: a NUL-terminated path.
             let made = unsafe {
@@ -806,23 +822,18 @@ mod tests {
 
     #[test]
     fn l_fr6_a_distribution_has_no_device_that_is_for_somebody_else() {
-        let id = "ubuntu-24.04";
         for others in [
             "host-dsl-base",
             "host-dsl-shell",
             "host-dsl-integration",
-            "host-dsl-files-ubuntu-24.10",
-            "host-dsl-files-ubuntu-24.04-old",
+            "host-dsl-limit",
+            "host-dsl-export",
+            "host-dsl-files",
         ] {
-            assert!(is_for_others(others, id), "{others}");
+            assert!(is_for_the_first_program(others), "{others}");
         }
-        for own in [
-            "host-dsl-files-ubuntu-24.04",
-            "host-dsl-sound",
-            "null",
-            "dsl-integration",
-        ] {
-            assert!(!is_for_others(own, id), "{own}");
+        for own in ["host-dsl-sound", "null", "dsl-integration"] {
+            assert!(!is_for_the_first_program(own), "{own}");
         }
     }
 

@@ -1,33 +1,20 @@
 //! Writes a distribution to a tarball, as its own programs see its files.
 //!
-//! The guest's kernel reads them, so owners, modes, attributes and links are right on every host: DSL's
-//! kernel starts with this one distribution, and the guest's first program writes the tarball over a
-//! link instead of starting it. The distribution does not run meanwhile.
+//! The guest's kernel reads them, so owners, modes, attributes and links are right on every host. The
+//! distribution ends for it, and the guest's first program mounts its disks alone and writes the tarball
+//! over a link ([`crate::exports`]), while the other distributions go on. A DSL that does not run is
+//! started for that, with no distribution.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use dsl_base_protocol::files::{
-    EXPORT_BYTES, EXPORT_DONE, EXPORT_FAILED, EXPORT_LINK, EXPORT_WORD,
-};
-use dsx_memory::host_facts::HostFacts;
-use dsx_process::link_listener::Carries;
-use dsx_transport::{Connection, Listener};
+use dsl_base_protocol::files::{EXPORT_BYTES, EXPORT_DONE, EXPORT_FAILED};
+use dsx_transport::Connection;
 
-#[cfg(windows)]
-use dsx_memory::host_facts::host::ComputerFacts as Facts;
-#[cfg(target_os = "macos")]
-use dsx_memory::host_facts::host::MacFacts as Facts;
-#[cfg(target_os = "linux")]
-use dsx_memory::host_facts::host::ProcFacts as Facts;
-
-use crate::channels::{self, Caller};
-use crate::kernel::{self, Distribution, Start};
-use crate::parts::{service_user, Given};
-use crate::running;
-use crate::{container, data_files, install, layout, updating};
+use crate::distros::Refused;
+use crate::install;
+use crate::integration::opener;
 
 /// How a tarball is compressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,82 +79,11 @@ fn write(state: &Path, id: &str, to: &mut dyn Write, compress: Compress) -> Resu
 
 /// Has the guest write the tarball of `id` to `to`.
 fn read(state: &Path, id: &str, to: &mut dyn Write) -> Result<(), String> {
-    updating::check()?;
-    let still = install::hold_still(state, "exported")?;
-    let failed = |why: io::Error| format!("{id}: {why}");
-    channels::make_folders(state).map_err(failed)?;
-    let old = data_files::ready(state, id).map_err(failed)?;
-    let distribution = Distribution {
-        id: id.to_owned(),
-        system: layout::system(state, id),
-        data: layout::data(state, id),
-        old,
-    };
-    let own = std::env::current_exe().map_err(failed)?;
-    let programs = own.parent().ok_or("this program is in no folder")?;
-    let memory_mb = Facts
-        .physical_memory_kb()
-        .ok_or("the computer does not say how much memory it has")?
-        >> 10;
-    let link = channels::link(state, EXPORT_LINK);
-    let mut listener = channels::bind(&link, Carries::Frames, Caller::Guest)?;
-    let given = Given {
-        arguments: service_user()?,
-        words: vec![format!("{EXPORT_WORD}{id}")],
-        ..Given::default()
-    };
-    let program = programs.join(format!("dsl-kernel{}", std::env::consts::EXE_SUFFIX));
-    let plan = kernel::plan(&Start {
-        program: &program,
-        image: &layout::kernel_image(programs),
-        first_files: &layout::first_files(programs),
-        container: &container::name().map_err(failed)?,
-        memory_mb,
-        report: false,
-        distributions: &[distribution],
-        links: &[(EXPORT_LINK.to_owned(), link)],
-        given: &given,
-    })
-    .map_err(|why| why.to_string())?;
-    let mut command = Command::new(&plan.program);
-    // What the guest says goes nowhere: this program's output may be the tarball. What goes wrong with
-    // that comes over the link.
-    command
-        .args(&plan.arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null());
-    let mut kernel = still
-        .start(state, &mut command)
-        .map_err(|why| format!("starting {}: {why}", plan.program.display()))?;
-    // Its end is the guest's power button.
-    let input = kernel.stdin.take();
-    let closer = listener.closer();
-    let (taken, status) = std::thread::scope(|scope| {
-        let ended = scope.spawn(move || {
-            let status = kernel.wait();
-            // A guest that ended early may never have connected.
-            closer.close();
-            status
-        });
-        let taken = match listener.accept(None) {
-            Ok(mut guest) => take(&mut *guest, to),
-            Err(_) => Err("the guest ended before it wrote anything".to_owned()),
-        };
-        drop(input);
-        (taken, ended.join())
-    });
-    taken.map_err(|why| format!("{id} could not be exported: {why}"))?;
-    match status {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        // All of the tarball came, and the user's files are the guest's to close well.
-        Ok(Ok(status)) => {
-            let how = running::how_ended(status);
-            eprintln!("dsl: the guest did not end well after the export ({how})");
-            Ok(())
-        }
-        Ok(Err(why)) => Err(why.to_string()),
-        Err(_) => Err("waiting for the guest failed".to_owned()),
+    if !install::installed_now(state)?.contains(id) {
+        return Err(Refused::NotInstalled(id.to_owned()).to_string());
     }
+    let mut guest = opener::export(state, id)?;
+    take(&mut *guest, to).map_err(|why| format!("{id} could not be exported: {why}"))
 }
 
 /// Writes what the guest sends until it says that this is all.

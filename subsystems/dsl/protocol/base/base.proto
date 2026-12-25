@@ -20,6 +20,7 @@ message Envelope {
     ShellOpened shell_opened = 13;
     SettingsRead settings_read = 14;
     MemoryUse memory_use = 15;
+    DisksRemoved disks_removed = 16;
 
     // Host to guest, from 20 on.
     OpenShell open_shell = 20;
@@ -28,6 +29,7 @@ message Envelope {
     StopDistribution stop_distribution = 23;
     AskMemory ask_memory = 24;
     PowerOff power_off = 25;
+    RemoveDisks remove_disks = 26;
   }
 }
 
@@ -116,6 +118,9 @@ message StartDistribution {
   bool sandbox = 3;
   // What it sees of the host's folders, each as a word (shares.rs of the integration).
   repeated string shares = 4;
+  // Nothing of it runs: the guest writes all of its files to a tarball over a link of the host's
+  // (files.rs), and says DistributionEnded once it is done with them.
+  bool export = 5;
 }
 
 // What a distribution's `/etc/wsl.conf` says of these settings, read as it starts.
@@ -154,3 +159,15 @@ message DistributionMemory {
 
 // No distribution runs and none is to start: the guest powers off.
 message PowerOff {}
+
+// The host needs the files of a distribution that does not run: the guest closes its disks, and
+// answers with DisksRemoved. The next start opens them again, wherever they are then.
+message RemoveDisks {
+  string id = 1;
+}
+
+message DisksRemoved {
+  string id = 1;
+  // Why a disk stays. Empty when all of them are closed, or none was open.
+  string failure = 2;
+}

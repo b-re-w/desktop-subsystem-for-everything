@@ -10,7 +10,7 @@
 //! ended                              why the service last ended
 //! dsl.log                            what the service and the guest said since the last start
 //! run/                               where the service is reached (Linux and macOS)
-//! changing                           held by a command that installs or removes
+//! changing                           held by a command that installs, moves or removes
 //! installing/<id>/                   a distribution that is being installed
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/files/names.img       the names, owners and modes of all that changed (ext4)
@@ -23,7 +23,8 @@
 //! distros/<id>/imported              there when it came with users of its own
 //! distros/<id>/asking                held by the window that asks for its default user
 //! distros/<id>/ports                 which of its ports the user changed
-//! distros/<id>.place                 where all of that is instead, when the user chose another folder
+//! distros/<id>.place                 where all of that is instead, when the user chose another folder,
+//!                                    and what is being done to it
 //! ```
 //!
 //! What DSL ships is one copy for every user of the computer, beside its programs:

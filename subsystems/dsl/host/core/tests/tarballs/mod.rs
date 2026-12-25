@@ -110,10 +110,9 @@ fn l_fr14_an_exported_distribution_is_the_same_under_another_name() {
     let before = look(&shell);
     let file = shell.state.join("own.tar.gz");
     let file = file.to_str().unwrap().to_owned();
-    // It runs, and nobody is at a terminal to be asked.
-    let refused = dsl(&shell, &["export", &shell.id, &file]);
-    assert!(!refused.status.success());
-    shell.power_off();
+    // It runs, and ends for this, with DSL. Then DSL runs for the export alone.
+    must(&shell, &["export", &shell.id, &file, "--gzip"]);
+    std::fs::remove_file(&file).unwrap();
     must(&shell, &["export", &shell.id, &file, "--gzip"]);
     must(&shell, &["import", "copied", &file]);
     let taken = dsl(&shell, &["import", "copied", &file]);
@@ -188,9 +187,7 @@ fn l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit() 
     let before = look(&shell);
     let to = elsewhere(&shell);
     let to_text = to.to_str().unwrap();
-    assert!(!dsl(&shell, &["move", &shell.id, to_text]).status.success());
-    assert!(!to.exists());
-    shell.power_off();
+    // It runs, and ends for this.
     must(&shell, &["move", &shell.id, to_text]);
     assert!(!layout::own_place(&shell.state, &shell.id).exists());
     assert!(to.join(layout::FILES).join(kernel::NAMES_FILE).is_file());

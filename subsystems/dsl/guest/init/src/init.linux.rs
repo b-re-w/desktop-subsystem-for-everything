@@ -12,16 +12,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use dsl_base_protocol::files::EXPORT_WORD;
 use dsl_base_protocol::types::{
-    DistributionEnded, DistributionUp, MemoryUse, SettingsRead, ShellNotOpened, StartDistribution,
+    DisksRemoved, DistributionEnded, DistributionUp, MemoryUse, SettingsRead, ShellNotOpened,
+    StartDistribution,
 };
 use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
 use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
 
+use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
-use crate::export;
 use crate::jobs;
 use crate::shell;
 use crate::sys::{self, fail};
@@ -35,9 +35,8 @@ const SYSTEMD_POWER_OFF: libc::c_int = 34 + 4;
 /// The words of the kernel's command line that DSL reads.
 #[derive(Default)]
 struct CommandLine {
+    /// What a guest without a host starts.
     distributions: Vec<String>,
-    /// The distribution to write to a tarball, instead of starting any.
-    export: Option<String>,
     /// Whether to say what runs in a distribution once it is up (`dsl.report`), for tests.
     report: bool,
 }
@@ -53,14 +52,10 @@ impl CommandLine {
                     .filter(|id| !id.is_empty() && !id.contains('/') && *id != "." && *id != "..")
                     .map(str::to_owned)
                     .collect();
-            } else if let Some(id) = word.strip_prefix(EXPORT_WORD) {
-                line.export = Some(id.to_owned());
             } else if word == "dsl.report" {
                 line.report = true;
             }
         }
-        let distributions = &line.distributions;
-        line.export = line.export.filter(|id| distributions.contains(id));
         line
     }
 }
@@ -89,7 +84,7 @@ impl Running {
     }
 }
 
-/// A distribution that starts as soon as its disks are mounted.
+/// A distribution that starts as soon as its disks are mounted, or whose tarball is written.
 struct Beginning {
     start: StartDistribution,
     mounting: Mounting,
@@ -219,9 +214,6 @@ fn run() -> io::Result<()> {
     distribution::share_controllers(cgroups)?;
 
     let line = CommandLine::read();
-    if let Some(id) = &line.export {
-        return export::run(id);
-    }
     let mut guest = Guest {
         host: Host::reach(),
         line,
@@ -234,6 +226,7 @@ fn run() -> io::Result<()> {
         beginning: BTreeMap::new(),
         running: BTreeMap::new(),
         shells: BTreeMap::new(),
+        leaving: Vec::new(),
         is_idle: false,
         next_job: None,
         is_ending: false,
@@ -266,6 +259,8 @@ struct Guest {
     running: BTreeMap<libc::pid_t, Running>,
     /// The processes that open a shell, until each is in its distribution.
     shells: BTreeMap<libc::pid_t, u64>,
+    /// The distributions whose disks the host waits for, which something still had when it asked.
+    leaving: Vec<String>,
     /// Whether nobody uses the host.
     is_idle: bool,
     /// When the next job of a distribution is due, while the host is idle.
@@ -282,7 +277,13 @@ impl Guest {
 
     /// Waits until something happens, and does what is to be done then.
     fn wait(&mut self) -> io::Result<()> {
-        let mut waits = vec![wait_for(self.signals.fd()), wait_for(self.host.fd())];
+        // A place that is no descriptor is not waited for.
+        let let_go = self.watch.as_ref().map_or(-1, watch::Watch::let_go);
+        let mut waits = vec![
+            wait_for(self.signals.fd()),
+            wait_for(self.host.fd()),
+            wait_for(let_go),
+        ];
         waits.extend((self.running.values()).map(|one| wait_for(one.notify.as_raw_fd())));
         // A job that is further away than a wait can be long is looked at once more on the way. The
         // milliseconds are rounded up, or the last one would be spent awake.
@@ -298,11 +299,15 @@ impl Guest {
             }
             return Err(fail("waiting"));
         }
-        for ((pid, one), wait) in self.running.iter_mut().zip(&waits[2..]) {
+        for ((pid, one), wait) in self.running.iter_mut().zip(&waits[3..]) {
             if wait.revents != 0 {
                 heard(*pid, one, self.line.report, &mut self.host);
             }
         }
+        if let Some(watch) = self.watch.as_ref().filter(|_| waits[2].revents != 0) {
+            watch.heard();
+        }
+        self.remove_disks();
         if waits[1].revents != 0 {
             for asked in self.host.asked() {
                 self.asked(asked);
@@ -329,7 +334,34 @@ impl Guest {
         while let Some((pid, status)) = sys::ended_child() {
             self.ended(pid, status);
         }
+        self.remove_disks();
         Ok(())
+    }
+
+    /// Closes the disks that the host waits for. A distribution that starts has what is mounted of the
+    /// others for a moment, until its systemd runs with its own alone, and the thread that told the
+    /// host of the apps closes the files it looked at. So a disk that is in use meanwhile is looked at
+    /// again when either is over, which wakes this program. At any other time a program has it, and
+    /// the host is told so.
+    fn remove_disks(&mut self) {
+        for id in std::mem::take(&mut self.leaving) {
+            let one_starts = !self.beginning.is_empty() || self.running.values().any(|one| !one.up);
+            let watched = (self.watch.as_ref()).is_some_and(|watch| watch.holds(&id));
+            let failure = match disks::remove(&id) {
+                Err(why)
+                    if why.kind() == io::ErrorKind::ResourceBusy && (one_starts || watched) =>
+                {
+                    self.leaving.push(id);
+                    continue;
+                }
+                Err(why) if why.kind() == io::ErrorKind::ResourceBusy => {
+                    format!("a program still uses its files ({why})")
+                }
+                Err(why) => why.to_string(),
+                Ok(()) => String::new(),
+            };
+            (self.host).tell(Body::DisksRemoved(DisksRemoved { id, failure }));
+        }
     }
 
     /// Does what the host asks for.
@@ -379,6 +411,15 @@ impl Guest {
                     distributions,
                 }));
             }
+            // Whoever asks has ended it before.
+            Body::RemoveDisks(asked) if self.ids().any(|one| *one == asked.id) => {
+                let (id, failure) = (asked.id, "it still runs".to_owned());
+                (self.host).tell(Body::DisksRemoved(DisksRemoved { id, failure }));
+            }
+            Body::RemoveDisks(asked) => {
+                self.leaving.push(asked.id);
+                self.remove_disks();
+            }
             // With nothing left that runs, the loop is over.
             Body::PowerOff(_) => self.is_ending = true,
             _ => {}
@@ -397,18 +438,15 @@ impl Guest {
         if self.ids().any(|one| one == id) {
             return;
         }
-        // Its disks are there for one that was installed when the guest started.
-        let refused = if self.is_ending {
-            Some("cannot start: the guest powers off")
-        } else if !self.line.distributions.contains(id) {
-            Some("cannot start: it has no disk here")
-        } else {
-            None
-        };
-        if let Some(why) = refused {
+        if self.is_ending {
+            let why = "cannot start: the guest powers off";
             return self.host.ended(id, why.to_owned());
         }
-        match Mounting::begin(id) {
+        let mounting = match start.export {
+            true => Mounting::begin_export(id),
+            false => Mounting::begin(id),
+        };
+        match mounting {
             Ok(mounting) => {
                 let one = Beginning {
                     start,
@@ -425,6 +463,8 @@ impl Guest {
     fn mounted(&mut self, one: Beginning, status: libc::c_int) {
         let done = one.mounting.end(status);
         let failure = match done {
+            // The host heard over the tarball's link how that went.
+            _ if one.start.export => String::new(),
             Ok(()) if !one.asked => return self.start(one.start),
             Ok(()) => String::new(),
             Err(_) if one.asked => String::new(),
@@ -558,7 +598,7 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsl_base_protocol::types::{AskMemory, StopDistribution};
+    use dsl_base_protocol::types::{AskMemory, RemoveDisks, StopDistribution};
     use dsx_transport::memory::{connection_pair, MemoryConnection};
 
     /// A guest whose distribution `a` has its disks mounted still, by a process that is not there.
@@ -577,7 +617,6 @@ mod tests {
         let guest = Guest {
             host: Host(Some((Box::new(theirs), waits.into()))),
             line: CommandLine {
-                export: None,
                 distributions: vec!["a".into(), "b".into()],
                 report: false,
             },
@@ -586,6 +625,7 @@ mod tests {
             beginning: BTreeMap::from([(1, one)]),
             running: BTreeMap::new(),
             shells: BTreeMap::new(),
+            leaving: Vec::new(),
             is_idle: false,
             next_job: None,
             is_ending: false,
@@ -636,5 +676,31 @@ mod tests {
             ("a", "cannot start: no room")
         );
         assert!(!guest.has_any());
+    }
+
+    #[test]
+    fn l_fr14_an_export_that_failed_is_no_failed_start() {
+        let (mut guest, mut host) = guest();
+        guest.beginning.get_mut(&1).unwrap().start.export = true;
+        guest.ended(1, 1 << 8);
+        assert_eq!(ended(&mut host), ("a".into(), String::new()));
+        assert!(!guest.has_any());
+    }
+
+    #[test]
+    fn l_fr15_the_disks_of_a_distribution_stay_while_it_starts() {
+        let (mut guest, mut host) = guest();
+        let ask = |id: &str| Body::RemoveDisks(RemoveDisks { id: id.into() });
+        let mut asked = |guest: &mut Guest, id: &str| {
+            guest.asked(ask(id));
+            match told(&mut host) {
+                Body::DisksRemoved(said) => (said.id, said.failure.is_empty()),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(asked(&mut guest, "a"), ("a".into(), false));
+        // One that never started here has none.
+        assert_eq!(asked(&mut guest, "b"), ("b".into(), true));
+        assert!(guest.leaving.is_empty());
     }
 }

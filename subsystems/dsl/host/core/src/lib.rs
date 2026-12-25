@@ -12,9 +12,11 @@
 //! - [`disk_use`]: how much of the host's disk a distribution takes.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`export`]: writes a distribution to a tarball.
+//! - [`exports`]: passes a tarball from the guest to whoever exports.
 //! - [`fetch`]: downloads a publisher's image.
 //! - [`file_commands`]: the words of the `dsl` command for these files.
 //! - [`first_user`]: asks for a distribution's default user as it is first opened.
+//! - [`held`]: the distributions' folders, as the kernel's process has them.
 //! - [`idle`]: when nobody uses the host, as the host says it.
 //! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
 //! - [`import`]: makes a distribution of a tarball.
@@ -59,9 +61,11 @@ pub mod data_files;
 pub mod disk_use;
 pub mod distros;
 pub mod export;
+pub mod exports;
 pub mod fetch;
 pub mod file_commands;
 pub mod first_user;
+pub mod held;
 pub mod idle;
 pub mod image;
 pub mod import;

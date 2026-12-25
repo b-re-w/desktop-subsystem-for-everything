@@ -18,9 +18,7 @@ use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
-use crate::{
-    command_line, data_files, disk_use, first_user, install, layout, terminal_window,
-};
+use crate::{command_line, data_files, disk_use, first_user, install, layout, terminal_window};
 
 /// The words after `dsl shell`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

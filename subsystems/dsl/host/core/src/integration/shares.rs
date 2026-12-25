@@ -352,6 +352,29 @@ impl Sharing {
         self.switch_with(distribution, Some((what, on)), &Shares::now, tell)
     }
 
+    /// These are the distributions from now on. One that is new is off, and so is one that is gone.
+    pub fn set_installed(&self, distributions: &[String]) {
+        let _one_at_a_time = lock(&self.switching);
+        let before = lock(&self.seen).clone();
+        let seen = |id: &String| {
+            let shares = before.get(id).cloned();
+            shares.unwrap_or_else(|| Shares::now(&Chosen::read(&self.state, id)))
+        };
+        let after: AllShares = (distributions.iter())
+            .map(|id| (id.clone(), seen(id)))
+            .collect();
+        let (had, has) = (taken(&before), taken(&after));
+        for (name, path) in has.iter().filter(|(name, _)| !had.contains_key(*name)) {
+            if let Err(why) = self.offered.add(name, path) {
+                say(&format!("{} is not shared: {why}", path.display()));
+            }
+        }
+        for name in had.keys().filter(|name| !has.contains_key(*name)) {
+            self.offered.remove(name);
+        }
+        *lock(&self.seen) = after;
+    }
+
     /// Has `distribution` see what its settings say by now. Its own file, which may turn the drives
     /// off, is read as it starts. `tell` is as in [`Sharing::switch`].
     pub fn read_again(
