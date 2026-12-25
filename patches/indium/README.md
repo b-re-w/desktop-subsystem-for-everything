@@ -139,4 +139,5 @@ them. All five commits are of 2026-12-24.
 
 Line numbers are those before DSG's patches. DSG uses none of the five commits' test files. Without
 the first commit a library that calls that function is refused; without the second, functions that call
-through a table or link others are.
+through a table or link others are. DSG uses both commits as they are
+(decided by the project's owner on 2026-12-26).
