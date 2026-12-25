@@ -101,6 +101,12 @@ hosted_time(void)
 }
 
 uint64_t
+hosted_wall_clock(void)
+{
+	return hosted_table->wall_clock();
+}
+
+uint64_t
 ml_get_timebase(void)
 {
 	return hosted_time();

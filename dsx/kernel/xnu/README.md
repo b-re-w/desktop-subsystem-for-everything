@@ -40,7 +40,7 @@ faults of the kernel's own code, and ARM64.
   building outside macOS needs.
 - `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console,
   interrupts, the time, processors, what the host shows of the kernel's memory, what it has back of
-  it, and the cryptography's table.
+  it, the cryptography's table, the platform and the answers about signatures.
 - `crypto/`: the cryptography the kernel calls (see "Cryptography").
 - `threads/`: what makes the kernel's side of the threads of programs, two files of Apple's
   libpthread that are fetched as the kernel is (APSL 2.0), a part of the kernel. A Mac's boot loader
@@ -71,6 +71,14 @@ faults of the kernel's own code, and ARM64.
 - **Processors.** Each is a thread of the host's. The kernel sees them as the cores of one package.
   One with nothing to run, and one that has waited long for a lock, waits in the host.
 - **Text is not written.** A `static_if` asks its key, where a PC's kernel rewrites its code.
+- **The platform.** On a Mac an extension that knows the machine gives IOKit its platform. Here it
+  is `osfmk/hosted/hosted_platform.cpp`: the time of day is the host's clock, and a halt or a restart
+  ends the host process with the code every guest's kernel has. There is no store of settings and no
+  identifier of the machine, and what asks for one is told that there is none.
+- **Signatures.** The kernel asks two of Apple's extensions, which are not published, what is signed
+  and which entitlements a process has. Nothing here checks a signature, so
+  `osfmk/hosted/hosted_signatures.c` answers that no process has an entitlement and that no program
+  is in a trust cache.
 - **The processor is the host's.** The kernel describes it from `CPUID` alone and reads no model
   specific register, and what it writes to one goes nowhere.
 

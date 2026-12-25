@@ -10,7 +10,7 @@
 #include <mach/boolean.h>
 #include <mach/kern_return.h>
 #include <sys/cdefs.h>
-#include <hosted/host_numbers.h>
+#include "host_numbers.h"
 
 struct hosted_host;
 
@@ -20,10 +20,12 @@ __BEGIN_DECLS
 extern const struct hosted_host *hosted_table;
 
 /*
- * What the kernel ends the host process with. A panic's is the one every guest's kernel has
- * (dsx/process/orders.rs).
+ * What the kernel ends the host process with. All but the last are every guest kernel's
+ * (dsx/process/exit_code.rs).
  */
+#define HOSTED_EXIT_HALTED      0
 #define HOSTED_EXIT_PANIC       2
+#define HOSTED_EXIT_RESTARTED   7
 #define HOSTED_EXIT_NOT_YET     64
 
 /* Says that the kernel came to a part of the machine layer that is not written, and ends. */
@@ -38,6 +40,9 @@ extern void hosted_panic(const char *format, va_list *arguments) __attribute__((
  */
 extern void hosted_ending(void) __attribute__((cold));
 extern void hosted_end(int code) __attribute__((noreturn, cold));
+
+/* Ends the kernel from a thread, when nothing of it is needed any more. */
+extern void hosted_power(int code) __attribute__((noreturn, cold));
 
 /*
  * Goes on in the host's program when this code runs in the compartment of a guest's program. That
@@ -83,6 +88,12 @@ extern void hosted_report(void);
 
 /* Nanoseconds since the kernel's start. */
 extern uint64_t hosted_time(void);
+
+/* Nanoseconds since 1970 began in UTC, by the host's clock. It moves when that is set. */
+extern uint64_t hosted_wall_clock(void);
+
+/* Gives the kernel the answers of the extensions that know about signatures. */
+extern void hosted_signatures_register(void);
 
 /* The host said that the processor's counter may or may not be used from now on. */
 extern void hosted_time_changed(void);

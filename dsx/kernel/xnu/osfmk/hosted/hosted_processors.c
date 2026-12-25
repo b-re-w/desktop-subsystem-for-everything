@@ -173,6 +173,15 @@ hosted_end(int code)
 	__builtin_unreachable();
 }
 
+void
+hosted_power(int code)
+{
+	/* This processor is the one that stops the others, so the thread stays on it. */
+	(void)ml_set_interrupts_enabled(FALSE);
+	hosted_ending();
+	hosted_end(code);
+}
+
 static void
 answer(void *answers)
 {

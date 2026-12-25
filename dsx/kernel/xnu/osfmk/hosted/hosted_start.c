@@ -23,6 +23,7 @@
 #include <pexpert/pexpert.h>
 #include <pexpert/protos.h>
 #include <pexpert/boot.h>
+#include <libkern/kernel_mach_header.h>
 #include <string.h>
 
 #include <hosted/host_table.h>
@@ -159,6 +160,8 @@ hosted_main(const struct hosted_host *table)
 	}
 
 	PE_init_platform(FALSE, &hosted_boot_args);
+	/* Where the image is. Its header was moved with it, so nothing is to be added. */
+	PE_set_kc_header(KCKindPrimary, &_mh_execute_header, 0);
 	/* A panic before the console is there spins without a word when this is not set. */
 	PE_kputc = serial_putc;
 
@@ -214,6 +217,7 @@ hosted_main(const struct hosted_host *table)
 	power_management_init();
 	processor_bootstrap();
 
+	hosted_signatures_register();
 	/* The boot loader's extension for the threads of programs is part of this kernel. */
 	dsx_threads_register();
 	machine_startup();
