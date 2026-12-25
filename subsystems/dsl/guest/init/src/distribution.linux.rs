@@ -13,13 +13,14 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 
-use dsl_base_protocol::settings::{effective, host_name_of};
+use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings};
 use dsl_integration::shares::Shares;
 use dsl_integration_protocol::shares::Seen;
@@ -44,6 +45,9 @@ const PARTS: &str = "/dsl";
 /// first.
 const FILE_SYSTEMS: [&str; 4] = ["root", "added", "data", "system"];
 
+/// The word with which this program is run once more to mount a distribution's disks.
+pub const MOUNT: &str = "mount-disks";
+
 /// The ends of the names of a distribution's two disks.
 const DATA_DISK: &str = "-data";
 
@@ -55,7 +59,7 @@ pub struct Distribution<'a> {
     pub sandbox: bool,
     /// What it sees of the host's folders, as words.
     pub shares: &'a [String],
-    /// The distributions that run already.
+    /// The distributions that run already, or whose disks are being mounted.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
     pub shown: bool,
@@ -71,10 +75,100 @@ pub struct Started {
     pub shares: Shares,
     /// What its own file says of its settings.
     pub first: Settings,
+    /// Its default user as it starts.
+    pub user: String,
+}
+
+/// A process that mounts the disks of a distribution, which is not started before it ended.
+pub struct Mounting {
+    pub pid: libc::pid_t,
+    /// Where it says why it could not.
+    said: UnixStream,
+}
+
+impl Mounting {
+    /// Begins to mount the disks of the distribution `id`. The first start makes a file system for
+    /// what the user will write, which takes a while, so a process of its own does it: its end is
+    /// a child's end as any other, and nobody waits for it here. It is this program once more and
+    /// no copy of this process, whose other threads may hold locks that a copy would wait for.
+    pub fn begin(id: &str) -> io::Result<Mounting> {
+        let (said, says) = UnixStream::pair()?;
+        said.set_nonblocking(true)?;
+        let child = Command::new(std::env::current_exe()?)
+            .args([MOUNT, id])
+            .stdin(Stdio::from(OwnedFd::from(says)))
+            .spawn()?;
+        Ok(Mounting {
+            pid: child.id() as libc::pid_t,
+            said,
+        })
+    }
+
+    /// One of a process `pid` that said `why`.
+    #[cfg(test)]
+    pub fn of(pid: libc::pid_t, why: &str) -> Mounting {
+        let (said, mut says) = UnixStream::pair().unwrap();
+        says.write_all(why.as_bytes()).unwrap();
+        Mounting { pid, said }
+    }
+
+    /// How it went, once the process ended with `status`.
+    pub fn end(mut self, status: libc::c_int) -> Result<(), String> {
+        if status == 0 {
+            return Ok(());
+        }
+        let mut why = Vec::new();
+        // All it said is there: it has ended. What is still open says nothing more.
+        let _ = self.said.read_to_end(&mut why);
+        match String::from_utf8_lossy(&why).trim() {
+            "" => Err(format!("its disks were not mounted ({status:#x})")),
+            why => Err(why.to_owned()),
+        }
+    }
+}
+
+/// The whole of the process that [`Mounting::begin`] makes. It is in the namespaces of the guest's
+/// first program, which has what is mounted here.
+pub fn mount_main(id: &str) -> ! {
+    let done = mount_disks(id, &Path::new(DISTRIBUTIONS).join(id));
+    if let Err(why) = &done {
+        let said = io::stdin().as_fd().try_clone_to_owned();
+        let _ = said.and_then(|said| fs::File::from(said).write_all(why.to_string().as_bytes()));
+    }
+    std::process::exit(i32::from(done.is_err()));
+}
+
+/// Mounts the publisher's user space and the user's files, below `place`.
+fn mount_disks(id: &str, place: &Path) -> io::Result<()> {
+    let [_, _, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
+    let fixed = libc::MS_RDONLY | libc::MS_NODEV;
+    mount(&format!("/dev/{id}"), &system, "erofs", fixed, "dax=always")?;
+    let disk = format!("/dev/{id}{DATA_DISK}");
+    if is_blank(&disk)? {
+        format(&disk, &system)?;
+    }
+    // The kernel would fill the tables of every inode the disk may ever have, gigabytes that
+    // nobody reads, so it is told not to. What is deleted goes back to the host.
+    let options = "discard,noinit_itable";
+    mount(
+        &disk,
+        &data,
+        "ext4",
+        libc::MS_NODEV | libc::MS_NOATIME,
+        options,
+    )
+}
+
+/// Takes all that is mounted for the distribution `id` out of this namespace.
+fn unmount_all(id: &str) {
+    let place = Path::new(DISTRIBUTIONS).join(id);
+    for folder in fs::read_dir(place).into_iter().flatten().flatten() {
+        sys::unmount(&folder.path());
+    }
 }
 
 impl Distribution<'_> {
-    /// Starts it.
+    /// Starts it, once its disks are mounted.
     pub fn start(&self, signals: &sys::Signals) -> io::Result<Started> {
         let place = Path::new(DISTRIBUTIONS).join(self.id);
         let (root, first) = match self.make_root(&place) {
@@ -115,7 +209,8 @@ impl Distribution<'_> {
         let hidden = Seen::Drives { distribution: id }.word();
         let words = self.shares.iter().map(String::as_str);
         let words: Vec<&str> = words.filter(|word| drives || *word != hidden).collect();
-        let shares = Shares::make(root, self.id, &words);
+        let user = settings.default_user.as_deref().unwrap_or(ROOT);
+        let shares = Shares::make(root, self.id, user, &words);
         // The child's end closes when it runs systemd.
         let (entered, entering) = UnixStream::pair()?;
         let pid = sys::fork_in(flags)?;
@@ -126,6 +221,7 @@ impl Distribution<'_> {
                 notify,
                 shares,
                 first,
+                user: user.to_owned(),
             });
         }
         drop(entered);
@@ -154,10 +250,7 @@ impl Distribution<'_> {
     /// Takes away what a start of `id` made and its end leaves, once nothing of it runs: another
     /// start makes it anew, and its disk is whole on the host.
     pub fn clear(id: &str) {
-        let place = Path::new(DISTRIBUTIONS).join(id);
-        for folder in FILE_SYSTEMS {
-            sys::unmount(&place.join(folder));
-        }
+        unmount_all(id);
         let group = Path::new(GROUPS).join(id);
         if let Err(why) = remove_groups(&group) {
             eprintln!("dsl-init: {} is left: {why}", group.display());
@@ -167,28 +260,6 @@ impl Distribution<'_> {
     /// Puts the layers together, and what every start makes anew over them.
     fn make_root(&self, place: &Path) -> io::Result<(PathBuf, Settings)> {
         let [root, added, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
-        let fixed = libc::MS_RDONLY | libc::MS_NODEV;
-        mount(
-            &format!("/dev/{}", self.id),
-            &system,
-            "erofs",
-            fixed,
-            "dax=always",
-        )?;
-        let disk = format!("/dev/{}{DATA_DISK}", self.id);
-        if is_blank(&disk)? {
-            format(&disk, &system)?;
-        }
-        // The kernel would fill the tables of every inode the disk may ever have, gigabytes that
-        // nobody reads, so it is told not to. What is deleted goes back to the host.
-        let options = "discard,noinit_itable";
-        mount(
-            &disk,
-            &data,
-            "ext4",
-            libc::MS_NODEV | libc::MS_NOATIME,
-            options,
-        )?;
         for folder in ["files", "work"] {
             fs::create_dir_all(data.join(folder))?;
         }
@@ -232,6 +303,8 @@ impl Distribution<'_> {
                 data.join("work").display()
             ),
         )?;
+
+        settings::write_files(self.id, &root, &settings);
 
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;
@@ -289,9 +362,7 @@ impl Distribution<'_> {
             return Err(fail("naming the distribution"));
         }
         for other in self.others {
-            for folder in FILE_SYSTEMS {
-                sys::unmount(&Path::new(DISTRIBUTIONS).join(other).join(folder));
-            }
+            unmount_all(other);
         }
         shares.place();
         sys::enter(root)

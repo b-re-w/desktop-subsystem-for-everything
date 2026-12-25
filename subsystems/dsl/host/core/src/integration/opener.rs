@@ -95,6 +95,8 @@ pub fn open(asked: &Asked) -> Result<(), String> {
         app: asked.app.clone(),
         action: asked.action.clone(),
         files: asked.files.clone(),
+        // The service says who the user is.
+        user: String::new(),
     });
     ask(&mut *connection, body)
 }

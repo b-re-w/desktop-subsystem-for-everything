@@ -50,6 +50,8 @@ pub struct Shares {
     id: String,
     /// Where its files are for the guest's first program.
     root: PathBuf,
+    /// Whose the host's files are there: its default user as it started.
+    user: String,
     made: Mutex<Vec<Made>>,
     /// Ends once the distribution's first program runs, whose mounts are all there then.
     entered: Mutex<Option<File>>,
@@ -57,15 +59,15 @@ pub struct Shares {
 
 impl Shares {
     /// Makes the mounts that `words`, as the host says them, give the distribution `id`,
-    /// whose files are at `root`. Nobody sees them before [`Shares::place`]. One that cannot be
+    /// whose files are at `root` and whose default user is `user`. Nobody sees them before [`Shares::place`]. One that cannot be
     /// made is said and left out: the distribution starts without it.
-    pub fn make(root: &Path, id: &str, words: &[&str]) -> Shares {
+    pub fn make(root: &Path, id: &str, user: &str, words: &[&str]) -> Shares {
         let mut made = Vec::new();
         for seen in words.iter().filter_map(|word| Seen::parse(word)) {
             if seen.distribution() != id {
                 continue;
             }
-            match Root::open(root).and_then(|tree| make(root, &tree, seen.clone())) {
+            match Root::open(root).and_then(|tree| make(root, &tree, user, seen.clone())) {
                 Ok(one) => made.push(one),
                 Err(error) => eprintln!("dsl-init: {id} does not see {seen:?}: {error}"),
             }
@@ -73,6 +75,7 @@ impl Shares {
         Shares {
             id: id.to_owned(),
             root: root.to_owned(),
+            user: user.to_owned(),
             made: Mutex::new(made),
             entered: Mutex::new(None),
         }
@@ -147,7 +150,7 @@ impl Shares {
             let done = self.wait_until_entered().and_then(|()| {
                 // As the distribution's programs see it, with what they mounted.
                 let tree = Root::open(Path::new(&format!("/proc/{systemd}/root")))?;
-                let mut one = make(&self.root, &tree, seen.clone())?;
+                let mut one = make(&self.root, &tree, &self.user, seen.clone())?;
                 let target = tree.at(&one.at, libc::O_PATH | libc::O_DIRECTORY)?;
                 if let Some(mount) = one.placed.take() {
                     within(systemd, || attach(&mount, &target))?;
@@ -191,10 +194,11 @@ fn prepare(root: &Path) -> io::Result<()> {
 }
 
 /// Makes the mount of `seen`, which is nowhere yet, and the folder it goes over. `root` is where
-/// the distribution's files are, and `tree` the same with what is mounted there.
-fn make(root: &Path, tree: &Root, seen: Seen) -> io::Result<Made> {
+/// the distribution's files are, and `tree` the same with what is mounted there. It is the user
+/// `name`'s.
+fn make(root: &Path, tree: &Root, name: &str, seen: Seen) -> io::Result<Made> {
     prepare(root)?;
-    let user = user::find(tree);
+    let user = user::find(tree, name);
     let (folder, at) = match &seen {
         Seen::Drives { .. } => (DRIVES, "/mnt".to_owned()),
         Seen::Folder { folder, place, .. } => {
@@ -202,7 +206,8 @@ fn make(root: &Path, tree: &Root, seen: Seen) -> io::Result<Made> {
                 Place::Standard(name) => user::standard_folder(tree, &user, name),
                 Place::Named(name) => name.clone(),
             };
-            (folder.as_str(), format!("{}/{name}", user.home))
+            let home = user.home.trim_end_matches('/');
+            (folder.as_str(), format!("{home}/{name}"))
         }
     };
     if tree.at(&at, libc::O_PATH | libc::O_DIRECTORY).is_err() {
@@ -493,6 +498,7 @@ mod tests {
             uid,
             gid,
             home: "/home/ana".into(),
+            shell: "/bin/bash".into(),
         };
         make_folders(&tree, "/home/ana/work/내 폴더", &ana).unwrap();
         assert!(folder.join("home/ana/work/내 폴더").is_dir());

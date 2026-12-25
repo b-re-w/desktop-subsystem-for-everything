@@ -47,7 +47,7 @@ pub fn main() -> Result<(), String> {
         }
         Some(Body::ServeFiles(asked)) => {
             drop(connection);
-            files(&asked.distribution)
+            files(&asked.distribution, &asked.user)
         }
         _ => Err("the request is not one this program knows".into()),
     }
@@ -55,7 +55,7 @@ pub fn main() -> Result<(), String> {
 
 fn open(asked: &OpenApp) -> Result<(), String> {
     let tree = Root::open(Path::new("/")).map_err(|error| error.to_string())?;
-    let user = user::find(&tree);
+    let user = user::find(&tree, &asked.user);
     let language = user::language(&tree);
     let path = entries(&tree, &data_folders(&user.home))
         .remove(&asked.app)
@@ -228,14 +228,14 @@ fn unquote(value: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Serves the distribution's files to the host as the distribution's user, so its kernel says
+/// Serves the distribution's files to the host as its default user `user`, so its kernel says
 /// what the host's user may do. Ends when nothing of them is open on the host.
-fn files(distribution: &str) -> Result<(), String> {
+fn files(distribution: &str, user: &str) -> Result<(), String> {
     let link = host_link::link(&format!("{FILES_LINK}{distribution}"))
         .map_err(|error| format!("the host cannot be reached: {error}"))?
         .ok_or("the host shows no files of this distribution")?;
     let tree = Root::open(Path::new("/")).map_err(|error| error.to_string())?;
-    let user = user::find(&tree);
+    let user = user::find(&tree, user);
     become_user(&user).map_err(|error| format!("becoming {}: {error}", user.name))?;
     let places = Places {
         root: "/".into(),

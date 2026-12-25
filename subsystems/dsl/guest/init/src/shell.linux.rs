@@ -17,10 +17,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-use dsl_base_protocol::settings::ROOT;
 use dsl_base_protocol::types::{OpenShell, ShellOpened};
 use dsl_base_protocol::{Body, SHELL_LINK};
 use dsl_integration::open::here;
+use dsl_integration::user::{self, User};
 use dsx_protocol::host_api::types::{self, envelope};
 use dsx_shell::{Said, NOT_STARTED};
 use dsx_transport::{host_link, Connection, TransportError};
@@ -113,9 +113,9 @@ fn run(
     let (account, not_them) = Account::asked(&users, asked)?;
     let groups = fs::read_to_string("/etc/group").unwrap_or_default();
     let ids = Ids {
-        uid: account.uid,
-        gid: account.gid,
-        groups: groups_of(&groups, account.name, account.gid),
+        uid: account.0.uid,
+        gid: account.0.gid,
+        groups: groups_of(&groups, &account.0.name, account.0.gid),
     };
     let sender = host
         .try_clone_sender()
@@ -188,53 +188,29 @@ fn send(
     to(&dsx_protocol::host_api::encode(&envelope)).map_err(io::Error::other)
 }
 
-/// A user of the distribution.
+/// A user of the distribution, and what a shell of theirs is like.
 #[derive(Debug, PartialEq, Eq)]
-struct Account<'a> {
-    name: &'a str,
-    uid: libc::uid_t,
-    gid: libc::gid_t,
-    home: &'a str,
-    shell: &'a str,
-}
+struct Account(User);
 
-impl<'a> Account<'a> {
-    fn find(users: &'a str, name: &str) -> Option<Account<'a>> {
-        users.lines().find_map(|line| {
-            let fields: Vec<&str> = line.split(':').collect();
-            let [found, _, uid, gid, _, home, shell] = fields[..] else {
-                return None;
-            };
-            let or = |given: &'a str, otherwise| if given.is_empty() { otherwise } else { given };
-            if found != name {
-                return None;
-            }
-            Some(Account {
-                name: found,
-                uid: uid.parse().ok()?,
-                gid: gid.parse().ok()?,
-                home: or(home, "/"),
-                shell: or(shell, "/bin/sh"),
-            })
-        })
-    }
-
+impl Account {
     /// The user the host asked for, or root with why it is not them, when that will do.
-    fn asked(users: &'a str, asked: &OpenShell) -> io::Result<(Account<'a>, Option<String>)> {
-        if let Some(account) = Account::find(users, &asked.user) {
-            return Ok((account, None));
+    fn asked(users: &str, asked: &OpenShell) -> io::Result<(Account, Option<String>)> {
+        if let Some(user) = user::named(users, &asked.user) {
+            return Ok((Account(user), None));
         }
         let why = format!("the distribution has no user {}", asked.user);
-        match Account::find(users, ROOT).filter(|_| asked.user_or_root) {
-            Some(root) => Ok((root, Some(format!("the shell is root's: {why}")))),
-            None => Err(io::Error::other(why)),
+        if !asked.user_or_root {
+            return Err(io::Error::other(why));
         }
+        let user = user::or_root(users, &asked.user);
+        let why = format!("the shell is {}'s: {why}", user.name);
+        Ok((Account(user), Some(why)))
     }
 
     /// The folder the shell starts in, and why it is the home instead of the one asked for. An
     /// error when that one is not there and no other will do.
     fn folder(&self, asked: &OpenShell, mounts: &str) -> io::Result<(String, Option<String>)> {
-        let home = self.home.trim_end_matches('/');
+        let home = self.0.home.trim_end_matches('/');
         let named = match asked.folder.as_str() {
             "" | "~" => return Ok((self.home_or_root().to_owned(), None)),
             folder => match folder.strip_prefix("~/") {
@@ -253,9 +229,9 @@ impl<'a> Account<'a> {
         Ok((self.home_or_root().to_owned(), Some(why)))
     }
 
-    fn home_or_root(&self) -> &'a str {
-        if Path::new(self.home).is_dir() {
-            self.home
+    fn home_or_root(&self) -> &str {
+        if Path::new(&self.0.home).is_dir() {
+            &self.0.home
         } else {
             "/"
         }
@@ -264,23 +240,23 @@ impl<'a> Account<'a> {
     /// The user's login shell, or what was asked for, in `folder`.
     fn command(&self, asked: &OpenShell, language: Option<String>, folder: &str) -> Command {
         let mut command = if asked.command.is_empty() {
-            let mut shell = Command::new(self.shell);
-            let name = self.shell.rsplit('/').next().unwrap_or(self.shell);
+            let mut shell = Command::new(&self.0.shell);
+            let name = self.0.shell.rsplit('/').next().unwrap_or(&self.0.shell);
             // By this name a shell knows that it is a login shell.
             shell.arg0(format!("-{name}"));
             shell
         } else {
-            let mut shell = Command::new(self.shell);
+            let mut shell = Command::new(&self.0.shell);
             shell.args(["-c", &asked.command]);
             shell
         };
         command
             .env_clear()
             .env("PATH", PATH)
-            .env("HOME", self.home)
-            .env("USER", self.name)
-            .env("LOGNAME", self.name)
-            .env("SHELL", self.shell)
+            .env("HOME", &self.0.home)
+            .env("USER", &self.0.name)
+            .env("LOGNAME", &self.0.name)
+            .env("SHELL", &self.0.shell)
             .env("TERM", "xterm-256color")
             .envs(language.map(|language| ("LANG", language)));
         command.current_dir(folder);
@@ -357,12 +333,13 @@ mod tests {
     fn l_fr6_the_user_is_as_the_distribution_has_them() {
         let users = "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n\
                      root:x:0:0:root:/root:/bin/bash\nbare:x:7:7:::\n";
-        let root = Account::find(users, "root").unwrap();
-        assert_eq!((root.home, root.shell), ("/root", "/bin/bash"));
-        let bare = Account::find(users, "bare").unwrap();
-        assert_eq!((bare.home, bare.shell), ("/", "/bin/sh"));
+        let root = user::named(users, "root").unwrap();
+        let has = |user: &User| (user.home.clone(), user.shell.clone());
+        assert_eq!(has(&root), ("/root".into(), "/bin/bash".into()));
+        let bare = user::named(users, "bare").unwrap();
+        assert_eq!(has(&bare), ("/".into(), "/bin/sh".into()));
         assert_eq!((bare.uid, bare.gid), (7, 7));
-        assert_eq!(Account::find(users, "nobody"), None);
+        assert_eq!(user::named(users, "nobody"), None);
     }
 
     #[test]
@@ -376,24 +353,24 @@ mod tests {
             ..OpenShell::default()
         };
         let (ana, why) = Account::asked(users, &asked).unwrap();
-        assert_eq!((ana.name, ana.shell, why), ("ana", "/bin/zsh", None));
+        assert_eq!((ana.0.name.as_str(), why), ("ana", None));
+        assert_eq!(ana.0.shell, "/bin/zsh");
         asked.user = "gone".into();
         assert!(Account::asked(users, &asked).is_err());
         asked.user_or_root = true;
         let (root, why) = Account::asked(users, &asked).unwrap();
-        assert_eq!(root.uid, 0);
+        assert_eq!(root.0.uid, 0);
         assert!(why.unwrap().contains("no user gone"));
+    }
+
+    /// Root, whose home is `/`.
+    fn root() -> Account {
+        Account(user::named("root:x:0:0::/:/bin/sh", "root").unwrap())
     }
 
     #[test]
     fn l_fr6_a_shell_with_no_command_is_the_users_login_shell() {
-        let root = Account {
-            name: "root",
-            uid: 0,
-            gid: 0,
-            home: "/",
-            shell: "/bin/sh",
-        };
+        let root = root();
         let mut asked = OpenShell::default();
         let command = root.command(&asked, Some("C.UTF-8".into()), "/");
         assert_eq!(command.get_program(), "/bin/sh");
@@ -405,13 +382,7 @@ mod tests {
 
     #[test]
     fn lfr12_the_shell_starts_in_the_folder_it_is_told() {
-        let root = Account {
-            name: "root",
-            uid: 0,
-            gid: 0,
-            home: "/",
-            shell: "/bin/sh",
-        };
+        let root = root();
         let mut asked = OpenShell::default();
         let mounts = "36 25 0:31 / /usr rw - hosted share-1 rw\n";
         let at = |asked: &OpenShell| root.folder(asked, mounts).map(|(folder, _)| folder);
