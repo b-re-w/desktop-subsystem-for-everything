@@ -9,15 +9,12 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::types::{
-    clip_read::What, drag_step::Step, ClipData, ClipKind, ClipOffer, ClipRead, DragAction,
-    DragOver, DragStep,
+    clip_read::What, drag_step::Step, ClipKind, ClipOffer, ClipRead, DragAction, DragOver, DragStep,
 };
-use dsl_windows_protocol::CLIP_PIECE;
 use dsx_window::compositor::wayland::{drag_files, dropped_files};
 use wayland_client::globals::GlobalList;
 use wayland_client::protocol::{
@@ -39,8 +36,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
-use super::super::clips::{ClipReader, Clips, Do, HostRead, Offer, FILES};
-use super::super::guests::Guest;
+use super::super::clips::{ClipReader, Clips, Do, Gives, HostRead, Offer, FILES};
 use super::window::{units, Is};
 use super::{Event, State};
 
@@ -127,14 +123,8 @@ pub struct Desk {
     /// What a drop of it would do, as the desktop last said.
     drag_does: DragAction,
     over: Option<Over>,
-    /// The reads of the guests that go on: how much each asked for next.
-    reads: HashMap<(u32, u32), Reading>,
-}
-
-/// A read of a guest's, which a thread serves for as long as it is there.
-struct Reading {
-    asks: Sender<u32>,
-    there: Weak<()>,
+    /// The reads of the guests that go on.
+    gives: Gives,
 }
 
 impl Desk {
@@ -159,7 +149,7 @@ impl Desk {
             drag: None,
             drag_does: DragAction::None,
             over: None,
-            reads: HashMap::new(),
+            gives: Gives::default(),
         }
     }
 
@@ -183,43 +173,6 @@ fn pipe() -> io::Result<(File, File)> {
 
 /// The longest list of files that is read.
 const LONGEST_LIST: u64 = 1 << 20;
-
-/// Gives `from` to a guest, as much at a time as it asks for.
-fn give(guest: &Guest, request: u32, from: io::Result<impl Read>, asked: &Receiver<u32>) {
-    let answer = |data: Vec<u8>, end: bool, error: String| {
-        guest.tell(Body::ClipData(ClipData {
-            request_id: request,
-            data: data.into(),
-            end,
-            error,
-        }));
-    };
-    let mut from = match from {
-        Ok(from) => from,
-        Err(error) => return answer(Vec::new(), true, error.to_string()),
-    };
-    while let Ok(length) = asked.recv() {
-        let length = length.min(CLIP_PIECE);
-        if length == 0 {
-            return;
-        }
-        let mut piece = Vec::new();
-        match from
-            .by_ref()
-            .take(u64::from(length))
-            .read_to_end(&mut piece)
-        {
-            Ok(count) => {
-                let end = count < length as usize;
-                answer(piece, end, String::new());
-                if end {
-                    return;
-                }
-            }
-            Err(error) => return answer(Vec::new(), true, error.to_string()),
-        }
-    }
-}
 
 fn open(path: &Path) -> io::Result<File> {
     let file = File::open(path)?;
@@ -281,7 +234,7 @@ fn wayland_action(action: DragAction) -> DndAction {
 
 impl State {
     pub(super) fn clips_guest_gone(&mut self, guest: u32) {
-        self.clips.reads.retain(|(reader, _), _| *reader != guest);
+        self.clips.gives.guest_gone(guest);
         for kind in self.clips.clips.guest_gone(guest) {
             self.clip_cleared(kind);
         }
@@ -471,12 +424,7 @@ impl State {
     }
 
     pub(super) fn guest_reads(&mut self, guest: u32, read: ClipRead) {
-        let at = (guest, read.request_id);
-        if let Some(reading) = self.clips.reads.get(&at) {
-            // A read that goes on; one that ended is asked for no more.
-            if reading.asks.send(read.length).is_err() || read.length == 0 {
-                self.clips.reads.remove(&at);
-            }
+        if self.clips.gives.goes_on(guest, &read) {
             return;
         }
         let Do::Read { guest, read, what } = self.clips.clips.guest_reads(guest, read) else {
@@ -485,40 +433,18 @@ impl State {
         let Some(reader) = self.peers.get(&guest).map(|peer| peer.guest.clone()) else {
             return;
         };
-        if read.length == 0 {
-            return;
-        }
-        let (asks, asked) = channel();
-        let _ = asks.send(read.length);
-        let there = Arc::new(());
-        (self.clips.reads).retain(|_, reading| reading.there.strong_count() > 0);
-        let reading = Reading {
-            asks,
-            there: Arc::downgrade(&there),
-        };
-        self.clips.reads.insert(at, reading);
-        let request = read.request_id;
         let kind = ClipKind::try_from(read.kind).unwrap_or_default();
-        let from = match what {
-            HostRead::File(path) => Err(path),
-            HostRead::Format(name) => Ok(pipe().and_then(|(from, into)| {
-                let offer = (self.clips.held.get(&kind))
-                    .ok_or_else(|| io::Error::other("it is not held any more"))?;
-                offer.receive(&name, &into);
-                Ok(from)
-            })),
-        };
-        let started = std::thread::Builder::new()
-            .name("dsl-clip-give".into())
-            .spawn(move || {
-                let _there = there;
-                match from {
-                    Ok(from) => give(&reader, request, from, &asked),
-                    Err(path) => give(&reader, request, open(&path), &asked),
-                }
-            });
-        if started.is_err() {
-            self.clips.reads.remove(&at);
+        match what {
+            HostRead::File(path) => (self.clips.gives).start(reader, &read, move || open(&path)),
+            HostRead::Format(name) => {
+                let from = pipe().and_then(|(from, into)| {
+                    let offer = (self.clips.held.get(&kind))
+                        .ok_or_else(|| io::Error::other("it is not held any more"))?;
+                    offer.receive(&name, &into);
+                    Ok(from)
+                });
+                self.clips.gives.start(reader, &read, move || from);
+            }
         }
     }
 

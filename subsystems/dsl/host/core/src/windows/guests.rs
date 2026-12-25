@@ -47,6 +47,8 @@ impl fmt::Debug for Guest {
 /// What the compositors do and say. A guest's own events come in the order it caused them.
 #[derive(Debug)]
 pub enum GuestEvent {
+    /// One connected that is not DSL's compositor of this build, and is gone again.
+    Refused,
     Up(Guest),
     Said(u32, Body),
     Gone(u32),
@@ -90,12 +92,14 @@ fn attend(mut connection: Box<dyn Connection>, hears: &dyn Hears, stop: &Stop) {
         Ok(hello) => hello,
         Err(error) => {
             eprintln!("dsl-hostd: {error}");
+            hears.hear(GuestEvent::Refused);
             return;
         }
     };
     let (Some(mut sender), Ok(closer)) = (connection.try_clone_sender(), connection.closer())
     else {
         eprintln!("dsl-hostd: the window connection cannot be read and written at once");
+        hears.hear(GuestEvent::Refused);
         return;
     };
     let _closing = stop.close_on_stop(closer.clone());
@@ -114,6 +118,7 @@ fn attend(mut connection: Box<dyn Connection>, hears: &dyn Hears, stop: &Stop) {
         });
     if let Err(error) = writer {
         eprintln!("dsl-hostd: a distribution's windows are not served: {error}");
+        hears.hear(GuestEvent::Refused);
         return;
     }
     hears.hear(GuestEvent::Up(Guest {

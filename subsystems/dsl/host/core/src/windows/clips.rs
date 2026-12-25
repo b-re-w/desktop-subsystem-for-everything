@@ -452,6 +452,103 @@ impl Drop for ClipReader {
     }
 }
 
+/// The reads of the guests' that the host answers, each on a thread of its own.
+#[derive(Default)]
+pub struct Gives(HashMap<(u32, u32), Giving>);
+
+struct Giving {
+    /// How much the reader asked for next.
+    asks: mpsc::Sender<u32>,
+    there: Weak<()>,
+}
+
+impl Gives {
+    /// Whether `read` asks for the next piece of a read that is answered already.
+    pub fn goes_on(&mut self, guest: u32, read: &ClipRead) -> bool {
+        let at = (guest, read.request_id);
+        let Some(giving) = self.0.get(&at) else {
+            return false;
+        };
+        // One that ended is asked for no more.
+        if giving.asks.send(read.length).is_err() || read.length == 0 {
+            self.0.remove(&at);
+        }
+        true
+    }
+
+    /// Answers `read` with what `from` gives, which is called on the read's thread.
+    pub fn start<R: Read>(
+        &mut self,
+        guest: Guest,
+        read: &ClipRead,
+        from: impl FnOnce() -> io::Result<R> + Send + 'static,
+    ) {
+        if read.length == 0 {
+            return;
+        }
+        let (asks, asked) = mpsc::channel();
+        let _ = asks.send(read.length);
+        let there = Arc::new(());
+        self.0.retain(|_, giving| giving.there.strong_count() > 0);
+        let request = read.request_id;
+        let giving = Giving {
+            asks,
+            there: Arc::downgrade(&there),
+        };
+        let at = (guest.id, request);
+        let started = std::thread::Builder::new()
+            .name("dsl-clip-give".into())
+            .spawn(move || {
+                let _there = there;
+                give(&guest, request, from(), &asked);
+            });
+        if started.is_ok() {
+            self.0.insert(at, giving);
+        }
+    }
+
+    pub fn guest_gone(&mut self, guest: u32) {
+        self.0.retain(|(reader, _), _| *reader != guest);
+    }
+}
+
+/// Gives `from` to a guest, as much at a time as it asks for.
+fn give(guest: &Guest, request: u32, from: io::Result<impl Read>, asked: &mpsc::Receiver<u32>) {
+    let answer = |data: Vec<u8>, end: bool, error: String| {
+        guest.tell(Body::ClipData(ClipData {
+            request_id: request,
+            data: data.into(),
+            end,
+            error,
+        }));
+    };
+    let mut from = match from {
+        Ok(from) => from,
+        Err(error) => return answer(Vec::new(), true, error.to_string()),
+    };
+    while let Ok(length) = asked.recv() {
+        let length = length.min(CLIP_PIECE);
+        if length == 0 {
+            return;
+        }
+        let mut piece = Vec::new();
+        match from
+            .by_ref()
+            .take(u64::from(length))
+            .read_to_end(&mut piece)
+        {
+            Ok(count) => {
+                let end = count < length as usize;
+                answer(piece, end, String::new());
+                if end {
+                    return;
+                }
+            }
+            Err(error) => return answer(Vec::new(), true, error.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::guests::tests::listening;
@@ -600,5 +697,28 @@ mod tests {
         asks.what = Some(What::File(1));
         assert_eq!(clips.guest_reads(1, asks), Do::Nothing);
         assert!(matches!(to_one.try_recv(), Ok(Body::ClipData(data)) if !data.error.is_empty()));
+    }
+
+    #[test]
+    fn lfr5_a_guest_reads_a_clip_of_the_hosts_as_fast_as_it_asks() {
+        let (one, to_one) = listening(1);
+        let mut gives = Gives::default();
+        let mut ask = |length| {
+            let read = ClipRead {
+                request_id: 4,
+                length,
+                ..Default::default()
+            };
+            if !gives.goes_on(1, &read) {
+                gives.start(one.clone(), &read, || Ok(&b"hello"[..]));
+            }
+        };
+        for (length, piece, last) in [(3, &b"hel"[..], false), (3, &b"lo"[..], true)] {
+            ask(length);
+            let Ok(Body::ClipData(data)) = to_one.recv() else {
+                panic!("nothing came");
+            };
+            assert_eq!((&data.data[..], data.end), (piece, last));
+        }
     }
 }
