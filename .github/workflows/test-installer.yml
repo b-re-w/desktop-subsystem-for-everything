@@ -217,10 +217,12 @@ jobs:
 
           $signature = 'C:\dsl-update\program-prerelease-windows-x64.json.sig'
           $signed = Get-Content -Raw $signature
-          Set-Content -NoNewline $signature ('00' * 64)
+          # By name: without the names, Set-Content took the text for the path.
+          Set-Content -NoNewline -LiteralPath $signature -Value ('00' * 64)
+          if ((Get-Content -Raw $signature) -ne '00' * 64) { throw 'the signature was not replaced' }
           $said = $null | & dsl update --stop 2>&1
           if ($LASTEXITCODE -eq 0 -or "$said" -notmatch 'sign') { throw "a list that nobody signed: $said" }
-          Set-Content -NoNewline $signature $signed
+          Set-Content -NoNewline -LiteralPath $signature -Value $signed
 
           $said = Invoke-Dsl update --check
           if ("$said" -notmatch [regex]::Escape($next)) { throw "dsl update --check says $said, not $next" }
