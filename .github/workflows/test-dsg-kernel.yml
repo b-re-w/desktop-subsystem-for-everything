@@ -1,10 +1,12 @@
-# DSG's kernel: XNU built with this repository's machine layer, and started as a host program.
+# DSG's kernel: XNU built with this repository's machine layer.
 # Started by hand; nothing starts it on a push.
 #
 #   kernel (Linux, x86_64) fetches the pinned source, compiles and links the kernel, and keeps the
 #     logs, the linker's map and the list of what nothing defines, also when the build fails
-#   boot (Windows and Linux, x86_64) starts the image as an ordinary host process, and checks the
-#     kernel's version line and that it stopped where its machine layer ends
+#
+# Nothing starts the kernel here now. The image is not uploaded, so Windows cannot have it: Apple's
+# corecrypto is in it, whose licence does not allow it to be handed on. It is again when the
+# project has its own implementation of what the kernel calls of it.
 name: DSG kernel test
 
 on:
@@ -64,8 +66,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/xnu/ccache
-          key: dsg-kernel-ccache-${{ hashFiles('dsx/kernel/xnu/**') }}
-          restore-keys: dsg-kernel-ccache-
+          key: dsg-kernel-objects-${{ hashFiles('dsx/kernel/xnu/**') }}
+          restore-keys: dsg-kernel-objects-
 
       - name: Fetch the sources and make the headers
         run: |
@@ -81,12 +83,22 @@ jobs:
         if: ${{ !cancelled() }}
         run: ccache --show-stats --verbose
 
-      - name: Upload the kernel, its map and the logs
+      # The map is kept without the kernel's strings, which it quotes.
+      - name: Take the kernel's strings out of its map
+        if: ${{ !cancelled() }}
+        run: |
+          map=.scratch/xnu/work/out/kernel.map
+          [ ! -e "$map" ] || sed -i '/literal string: /d' "$map"
+
+      - name: Upload the logs and the kernel's map
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: dsg-kernel-x86_64
-          path: .scratch/xnu/work/out
+          name: dsg-kernel-logs-x86_64
+          path: |
+            .scratch/xnu/work/out/*.log
+            .scratch/xnu/work/out/kernel.map
+            .scratch/xnu/work/out/kernel.undefined.txt
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
@@ -99,44 +111,3 @@ jobs:
         with:
           path: .scratch/xnu/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
-
-  boot:
-    name: Start the kernel (${{ matrix.name }})
-    needs: kernel
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: "Windows, x86_64", os: windows-latest, wait: "bash .github/scripts/kernel/timed.sh 60", suffix: .exe }
-          - { name: "Linux, x86_64", os: ubuntu-24.04, wait: "timeout 60", suffix: "" }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: dsx
-
-      - name: Build the program that starts a kernel
-        run: cargo build --manifest-path dsx/Cargo.toml -p dsx-kernel --example enter
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: dsg-kernel-x86_64
-          path: kernel
-
-      - name: Start the kernel and read its version line
-        run: |
-          code=0
-          ${{ matrix.wait }} "dsx/target/debug/examples/enter${{ matrix.suffix }}" kernel/kernel > output.txt 2> errors.txt || code=$?
-          cat output.txt errors.txt
-          echo "it ended with $code"
-          version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
-          grep -qF "Darwin Kernel Version $version" output.txt || { echo "::error::no version line"; exit 1; }
-          grep -qF "its heap does not keep them apart" output.txt || { echo "::error::the kernel does not say that types are not kept apart"; exit 1; }
-          grep -qF "dsx: not written yet: the physical map (pmap)" output.txt || { echo "::error::it stopped somewhere else"; exit 1; }
-          [ "$code" = 64 ]
