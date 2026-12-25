@@ -1,0 +1,127 @@
+// The connection of one Windows program that a program of the guest runs: between dsl-run, which
+// the guest's kernel starts in place of the .exe file, and dsl-hostd, DSL's service on the host.
+//
+// dsl-init, the guest's first program, opens the connection for dsl-run, says From on it and
+// hands it over: dsl-run is never told the key. Each frame is one Envelope. dsl-run's first
+// message is RunProgram. The connection carries that one program, and ends with it.
+//
+// A place is a file or folder as the guest knows it. One of the host's is told by the name the
+// kernel mounts its folder by, and the way from there (`drives:c/a.txt`, `share-1a2b:a.txt`).
+// Anything else is the distribution's own, and its whole path (`/etc/passwd`).
+syntax = "proto3";
+
+package dsl.run.v1;
+
+message Envelope {
+  oneof body {
+    // Guest to host.
+    RunProgram run_program = 1;
+    Input input = 2;
+    InputEnd input_end = 3;
+    ConsoleInput console_input = 4;
+    ConsoleSize console_size = 5;
+    Interrupt interrupt = 6;
+    From from = 7;
+
+    // Host to guest, from 20 on.
+    Started started = 20;
+    Refused refused = 21;
+    WantInput want_input = 22;
+    Output output = 23;
+    Exited exited = 24;
+  }
+}
+
+message From {
+  // The hash of the definition the guest's first files were built from.
+  bytes schema_hash = 1;
+  // The key the host gave the distribution, by which the host knows which one asks.
+  bytes key = 2;
+}
+
+message RunProgram {
+  // The place of the program's file.
+  string program = 1;
+  // The program's name as it was typed.
+  string name = 2;
+  repeated Argument arguments = 3;
+  // The place of the current folder.
+  string folder = 4;
+  repeated Variable variables = 5;
+  // Which of the standard streams are a terminal. The others are pipes on the host.
+  bool input_is_console = 6;
+  bool output_is_console = 7;
+  bool error_is_console = 8;
+  // Whether the errors go where the output goes, so that the host keeps the order of both.
+  bool error_with_output = 9;
+  // Whether the terminal is dsl-run's alone, so that it answers what the host's console asks it.
+  bool answers = 10;
+  ConsoleSize size = 11;
+}
+
+message Argument {
+  // As it was typed.
+  string text = 1;
+  // The place it names, when it is a path that means a file of the guest. Empty otherwise.
+  string place = 2;
+}
+
+// A variable of the environment that the user chose to pass.
+message Variable {
+  string name = 1;
+  string value = 2;
+  // The places the value names, one or a list, which the program gets as paths of the host in
+  // place of the value.
+  repeated string places = 3;
+}
+
+message Input {
+  bytes data = 1;
+}
+
+message InputEnd {}
+
+// What was typed.
+message ConsoleInput {
+  bytes data = 1;
+}
+
+message ConsoleSize {
+  uint32 rows = 1;
+  uint32 cols = 2;
+}
+
+// The guest's program was interrupted (SIGINT) by something else than a typed character.
+message Interrupt {}
+
+// The program is about to start. It may still be Refused.
+message Started {
+  // Whether the program uses the terminal. One that has only windows does not.
+  bool uses_console = 1;
+}
+
+message Refused {
+  string why = 1;
+  // The exit code the guest's shell gets.
+  int32 code = 2;
+}
+
+// The program took what it was given on its standard input, and there is room for one more Input.
+message WantInput {}
+
+enum Stream {
+  STREAM_UNSPECIFIED = 0;
+  STREAM_OUTPUT = 1;
+  STREAM_ERROR = 2;
+  STREAM_CONSOLE = 3;
+}
+
+message Output {
+  Stream stream = 1;
+  bytes data = 2;
+}
+
+message Exited {
+  // As Windows has it.
+  uint32 code = 1;
+}

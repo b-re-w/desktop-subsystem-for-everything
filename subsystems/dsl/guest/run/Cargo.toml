@@ -1,0 +1,25 @@
+[package]
+name = "dsl-run"
+version = "0.1.0"
+description = "What the guest's kernel starts in place of a program of Windows: it has DSL's service on the host run the program and carries its streams"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# At `/run/dsl/parts/run/dsl-run` in every distribution.
+[[bin]]
+name = "dsl-run"
+path = "src/main.rs"
+
+[dependencies]
+# The names of the host's folders as the kernel mounts them.
+dsl-integration-protocol = { path = "../../protocol/integration" }
+dsl-run-protocol = { path = "../../protocol/run" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

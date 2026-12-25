@@ -23,6 +23,7 @@ use dsl_integration::shares::Shares;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
 use crate::jobs::Place;
+use crate::programs::Programs;
 use crate::services::{self, Layers};
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
@@ -56,6 +57,8 @@ pub struct Started {
     pub notify: UnixDatagram,
     /// What it sees of the host's.
     pub shares: Shares,
+    /// Where it asks for programs of the host's, on one that has them for it.
+    pub programs: Option<Programs>,
 }
 
 impl Distribution<'_> {
@@ -67,6 +70,7 @@ impl Distribution<'_> {
         fs::create_dir_all(run.join("dsl"))?;
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
         notify.set_nonblocking(true)?;
+        let programs = Programs::make(&root)?;
         let group = Path::new("/sys/fs/cgroup").join(self.id);
         fs::create_dir_all(&group)?;
         let flags =
@@ -83,6 +87,7 @@ impl Distribution<'_> {
                 systemd: pid,
                 notify,
                 shares,
+                programs,
             });
         }
         drop(entered);
@@ -429,7 +434,13 @@ fn make_devices(dev: &Path, id: &str) -> io::Result<()> {
 /// another distribution, whose files the host's programs would then find to be this one's.
 fn is_for_others(device: &str, id: &str) -> bool {
     device.strip_prefix("host-").is_some_and(|name| {
-        [dsl_base_protocol::LINK, dsl_base_protocol::SHELL_LINK, LINK].contains(&name)
+        [
+            dsl_base_protocol::LINK,
+            dsl_base_protocol::SHELL_LINK,
+            dsl_run_protocol::LINK,
+            LINK,
+        ]
+        .contains(&name)
             || name.strip_prefix(FILES_LINK).is_some_and(|of| of != id)
     })
 }
@@ -604,6 +615,7 @@ mod tests {
             "host-dsl-base",
             "host-dsl-shell",
             "host-dsl-integration",
+            "host-dsl-run",
             "host-dsl-files-ubuntu-24.10",
             "host-dsl-files-ubuntu-24.04-old",
         ] {

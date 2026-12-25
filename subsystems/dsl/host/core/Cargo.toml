@@ -30,6 +30,8 @@ dsl-base-protocol = { path = "../../protocol/base" }
 dsx-memory = { path = "../../../../dsx/memory" }
 # The guest's apps in the host's start menu, their sound and the files of both sides.
 dsl-integration-protocol = { path = "../../protocol/integration" }
+# The programs of a Windows host that the guest runs.
+dsl-run-protocol = { path = "../../protocol/run" }
 # The messages of the guests' compositors.
 dsl-windows-protocol = { path = "../../protocol/windows" }
 # What the user chose for the guest's ports, and the list the settings show.
@@ -43,6 +45,8 @@ dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
 # The proxy the host's settings name, for downloads.
 dsx-proxy = { path = "../../../../dsx/hal/proxy" }
+# The keys by which the host knows which distribution asks for a program.
+getrandom = "0.2"
 prost = "0.14"
 # What the settings app reads.
 serde_json = "1"
@@ -82,6 +86,8 @@ dsx-window = { path = "../../../../dsx/window" }
 # Files that take room only for what is written to them, and files one process at a time holds.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Environment",

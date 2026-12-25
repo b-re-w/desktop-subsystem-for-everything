@@ -22,6 +22,7 @@ message Envelope {
     // Host to guest, from 20 on.
     OpenShell open_shell = 20;
     HostIdle host_idle = 21;
+    WindowsPrograms windows_programs = 22;
   }
 }
 
@@ -144,3 +145,14 @@ message DistributionMemory {
 
 // No distribution runs and none is to start: the guest powers off.
 message PowerOff {}
+
+// What a distribution needs to run programs of a Windows host, which says it right after Hello. No
+// other host does.
+message WindowsPrograms {
+  string distribution = 1;
+  // By this the host knows which distribution asks. The guest's first program keeps it in its
+  // memory and gives it to nobody, not to the distribution either.
+  bytes key = 2;
+  // The folders of the host's PATH as the distribution has them, with a colon between them.
+  string path = 3;
+}

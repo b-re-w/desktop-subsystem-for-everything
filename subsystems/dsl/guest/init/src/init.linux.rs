@@ -15,6 +15,7 @@ use dsx_transport::{host_link, Connection, TransportError};
 
 use crate::distribution::{self, Distribution};
 use crate::jobs;
+use crate::programs::{self, Programs};
 use crate::shell;
 use crate::sys::{self, fail};
 use crate::units;
@@ -57,6 +58,8 @@ struct Running {
     /// Where its systemd says that it is up.
     notify: UnixDatagram,
     up: bool,
+    /// Where it asks for programs of the host's.
+    programs: Option<Programs>,
 }
 
 /// DSL's service on the host, as long as it listens.
@@ -180,6 +183,9 @@ fn run() -> io::Result<()> {
     let line = CommandLine::read();
     // Blocked before the first child, so none of its ends is missed.
     let signals = sys::Signals::block(&[libc::SIGCHLD, libc::SIGTERM])?;
+    if crate::parts::host_has_programs() {
+        programs::register();
+    }
     let mut running: BTreeMap<libc::pid_t, Running> = BTreeMap::new();
     let mut integrated = Vec::new();
     for id in &line.distributions {
@@ -204,6 +210,7 @@ fn run() -> io::Result<()> {
                         id: id.clone(),
                         notify: started.notify,
                         up: false,
+                        programs: started.programs,
                     },
                 );
             }
@@ -226,6 +233,8 @@ fn run() -> io::Result<()> {
     while !running.is_empty() {
         let mut waits = vec![wait_for(signals.fd()), wait_for(host.fd())];
         waits.extend(running.values().map(|one| wait_for(one.notify.as_raw_fd())));
+        let asks = |one: &Running| one.programs.as_ref().map_or(-1, Programs::fd);
+        waits.extend(running.values().map(|one| wait_for(asks(one))));
         // A job that is further away than a wait can be long is looked at once more on the way. The
         // milliseconds are rounded up, or the last one would be spent awake.
         let wait = next_job.map_or(-1, |due| {
@@ -245,6 +254,17 @@ fn run() -> io::Result<()> {
                 heard(*pid, one, line.report, &mut host);
             }
         }
+        for (one, wait) in running.values().zip(&waits[2 + running.len()..]) {
+            let Some(programs) = one.programs.as_ref().filter(|_| wait.revents != 0) else {
+                continue;
+            };
+            if let Err(error) = programs.answer() {
+                eprintln!(
+                    "dsl-init: {} runs no program of the host's: {error}",
+                    one.id
+                );
+            }
+        }
         if waits[1].revents != 0 {
             for asked in host.asked() {
                 let asked = match asked {
@@ -255,6 +275,14 @@ fn run() -> io::Result<()> {
                         } else {
                             None
                         };
+                        continue;
+                    }
+                    Body::WindowsPrograms(said) => {
+                        let own = |one: &&mut Running| one.id == said.distribution;
+                        let one = running.values_mut().find(own);
+                        if let Some(programs) = one.and_then(|one| one.programs.as_mut()) {
+                            programs.told(&said);
+                        }
                         continue;
                     }
                     _ => continue,

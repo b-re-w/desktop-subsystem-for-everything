@@ -41,11 +41,13 @@ impl Control {
     }
 
     /// Follows the guest on a thread that sleeps until it says something. `started` is called
-    /// once, when the first program is there, or with what is wrong with it.
+    /// once, when the first program is there, or with what is wrong with it. `told` is what that
+    /// program is told first.
     pub fn follow(
         mut self,
         session: Arc<Session>,
         shells: Arc<Shells>,
+        told: Vec<Body>,
         started: impl FnOnce(Result<(), String>) + Send + 'static,
     ) -> std::io::Result<()> {
         let run = move || {
@@ -60,6 +62,9 @@ impl Control {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
             });
+            for body in told {
+                shells.tell_guest(body);
+            }
             tell_idle(&shells);
             while let Ok(frame) = guest.recv(None) {
                 match decode(&frame) {
@@ -72,7 +77,8 @@ impl Control {
                         Body::Hello(_)
                         | Body::ShellOpened(_)
                         | Body::OpenShell(_)
-                        | Body::HostIdle(_),
+                        | Body::HostIdle(_)
+                        | Body::WindowsPrograms(_),
                     ) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),
                 }

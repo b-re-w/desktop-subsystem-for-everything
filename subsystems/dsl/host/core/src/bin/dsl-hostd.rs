@@ -29,6 +29,7 @@ use dsl_host_core::control::Control;
 use dsl_host_core::kernel::{self, Distribution, Start};
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::ports::Ports;
+use dsl_host_core::programs::Programs;
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
@@ -125,6 +126,10 @@ impl Arguments {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = dsl_host_core::programs::in_console() {
+        return code;
+    }
     let waiting = Arc::new(Waiting::default());
     let done = Arguments::read().and_then(|arguments| {
         if arguments.leave {
@@ -222,12 +227,14 @@ fn run_guest(
         });
     }
     let ports = Arc::new(Ports::new(state, installed.ids()));
+    let programs_of_windows = Arc::new(Programs::new(state, installed.ids())?);
     let about = Running {
         distributions: installed.ids(),
         state,
         stop: Arc::clone(&stop),
         session: Arc::clone(&session),
         ports: Arc::clone(&ports),
+        programs: Arc::clone(&programs_of_windows),
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
@@ -273,7 +280,12 @@ fn run_guest(
             }
         };
         control
-            .follow(Arc::clone(&session), shells, started)
+            .follow(
+                Arc::clone(&session),
+                shells,
+                programs_of_windows.told(),
+                started,
+            )
             .map_err(|why| why.to_string())?;
     }
 

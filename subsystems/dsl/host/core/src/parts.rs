@@ -7,6 +7,7 @@
 //!   and the input method;
 //! - `integration` (`src/integration/`): the start menu, sound and file sharing;
 //! - `ports` (`src/ports.rs`): the distributions' ports at the host's `localhost`;
+//! - `programs` (`src/programs.rs`, Windows): the host's programs that the distributions run;
 //! - `cuda` (`subsystems/dsl/host/cuda/`): the CUDA driver API on the host's GPU.
 //!
 //! A part names the programs of the host the guest reaches ([`Part::links`]), which the kernel
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ports::Ports;
+use crate::programs::Programs;
 use crate::session::Session;
 
 /// What a part is told before the guest starts, and when it runs.
@@ -32,6 +34,8 @@ pub struct Running<'a> {
     pub session: Arc<Session>,
     /// The distributions' ports at the host's localhost.
     pub ports: Arc<Ports>,
+    /// The programs of a Windows host that the distributions run.
+    pub programs: Arc<Programs>,
 }
 
 /// What a part gives the kernel process to start with, beside its links.
@@ -91,6 +95,8 @@ pub fn parts() -> Vec<Box<dyn Part>> {
         Box::new(crate::windows::Windows::default()),
         Box::new(crate::integration::Integration::default()),
         Box::new(crate::ports::Channels::default()),
+        #[cfg(windows)]
+        Box::new(crate::programs::Links::default()),
         #[cfg(any(windows, target_os = "linux"))]
         Box::new(crate::cuda::Cuda::default()),
     ]
