@@ -469,6 +469,21 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl 2400
 
+      # What the same computer needs for it without DSL, beside what the test above measured.
+      - name: Time a container of the runner's own Docker
+        if: >-
+          ${{ !cancelled() && runner.os == 'Linux' && contains(
+          'docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl', inputs.only) }}
+        continue-on-error: true
+        run: |
+          image=mirror.gcr.io/library/busybox
+          docker pull --quiet "$image"
+          for turn in 1 2 3 4 5; do
+            begin=$(date +%s%N)
+            docker run --rm "$image" /bin/true
+            echo "docker run on the runner itself: $(( ($(date +%s%N) - begin) / 1000000 )) ms"
+          done
+
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.
       - name: Run a program in place of another

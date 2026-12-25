@@ -14,9 +14,10 @@ use super::{shell, Shell};
 /// How long a program of the host waits for an answer.
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// `says`: a web server that says `$1` at port `$2` or 80, in place of a container's command.
+/// `says`: a web server that says `$1` at port `$2` or 80, in place of a container's command. A
+/// container that starts again has the files it had.
 const SAYS: &str = r#"
-says() { echo "mkdir /www && echo $1 > /www/index.html && exec httpd -f -p ${2:-80} -h /www"; }
+says() { echo "mkdir -p /www && echo $1 > /www/index.html && exec httpd -f -p ${2:-80} -h /www"; }
 # Asks a server that may not listen yet.
 asks() { echo "for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -T 5 -O - $1 && exit; sleep 1; done; exit 1"; }
 "#;
@@ -224,6 +225,46 @@ done
     println!(
         "== l_fr21 measured: docker run --rm busybox /bin/true, one after another: {times:?} ms"
     );
+    // What the steps of it take, and how much of that is work and how much the kernel's waits for all
+    // its processors (RCU), which it can also hurry.
+    let steps = shell.tries(
+        600,
+        r#"
+now() { date +%s%N; }
+busy() { sed -n 's/^usage_usec //p' /sys/fs/cgroup/cpu.stat; }
+ten() {
+    what=$1 begin=$(now) had=$(busy)
+    shift
+    for turn in 1 2 3 4 5 6 7 8 9 10; do "$@" > /dev/null 2>&1 || true; done
+    echo "$what: $(( ($(now) - begin) / 10000 )) us, of processors $(( ($(busy) - had) / 10 )) us"
+}
+layers() { mount -t overlay overlay -o lowerdir=/etc:/usr /mnt; umount /mnt; }
+pair() { ip link add dsl-a type veth peer name dsl-b; ip link delete dsl-a; }
+group() { mkdir /sys/fs/cgroup/dsl-step; rmdir /sys/fs/cgroup/dsl-step; }
+rules() { iptables -N DSL-STEP; iptables -X DSL-STEP; }
+all() {
+    ten "$1 /bin/true" /bin/true
+    ten "$1 runc --version" runc --version
+    ten "$1 containerd-shim-runc-v2 -v" containerd-shim-runc-v2 -v
+    ten "$1 docker --version" docker --version
+    ten "$1 docker version" docker version
+    ten "$1 iptables --version" iptables --version
+    ten "$1 an iptables chain made and deleted" rules
+    ten "$1 a network namespace" unshare --net /bin/true
+    ten "$1 the namespaces of a container" unshare --net --mount --pid --ipc --uts --fork /bin/true
+    ten "$1 a veth pair" pair
+    ten "$1 an overlay" layers
+    ten "$1 a cgroup" group
+    ten "$1 docker run" docker run --rm busybox /bin/true
+    ten "$1 docker run on the host network" docker run --rm --network host busybox /bin/true
+}
+all 'as it is,'
+echo 1 > /sys/kernel/rcu_expedited
+all 'RCU hurried,'
+echo 0 > /sys/kernel/rcu_expedited
+"#,
+    )?;
+    println!("== l_fr21 measured, ten times each:\n{steps}");
     let trace = shell.tries(
         120,
         r#"
@@ -233,6 +274,7 @@ echo 256 > buffer_size_kb
 echo > trace
 echo 1 > events/task/task_newtask/enable
 echo 1 > events/sched/sched_process_exec/enable
+echo 1 > events/sched/sched_process_exit/enable
 echo 1 > tracing_on
 docker run --rm busybox /bin/true > /dev/null
 echo 0 > tracing_on
