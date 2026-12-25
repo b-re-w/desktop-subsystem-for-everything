@@ -23,9 +23,8 @@ use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use dsl_integration_protocol::shares::{Place, Seen, DRIVES};
+use dsl_integration_protocol::shares::{plain, Place, Seen, DRIVES};
 
-use crate::open::plain;
 use crate::root::{path_of, Root};
 use crate::user;
 

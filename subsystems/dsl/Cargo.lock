@@ -577,6 +577,7 @@ dependencies = [
  "dsl-exe-resources",
  "dsl-host-cuda",
  "dsl-integration-protocol",
+ "dsl-run-protocol",
  "dsl-windows-protocol",
  "dsx-api",
  "dsx-base",
@@ -589,6 +590,7 @@ dependencies = [
  "dsx-window",
  "ed25519-dalek",
  "flate2",
+ "getrandom 0.2.17",
  "libc",
  "lzma-rust2",
  "objc2",
@@ -632,6 +634,8 @@ dependencies = [
  "dsl-base-protocol",
  "dsl-integration",
  "dsl-integration-protocol",
+ "dsl-run",
+ "dsl-run-protocol",
  "dsx-protocol",
  "dsx-shell",
  "dsx-transport",
@@ -657,6 +661,27 @@ name = "dsl-integration-protocol"
 version = "0.1.0"
 dependencies = [
  "dsx-base",
+ "dsx-protocol-schema",
+ "dsx-transport",
+ "prost",
+ "prost-build",
+ "protox",
+]
+
+[[package]]
+name = "dsl-run"
+version = "0.1.0"
+dependencies = [
+ "dsl-integration-protocol",
+ "dsl-run-protocol",
+ "dsx-transport",
+ "libc",
+]
+
+[[package]]
+name = "dsl-run-protocol"
+version = "0.1.0"
+dependencies = [
  "dsx-protocol-schema",
  "dsx-transport",
  "prost",

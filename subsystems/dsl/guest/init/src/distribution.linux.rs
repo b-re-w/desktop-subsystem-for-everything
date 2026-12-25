@@ -22,13 +22,14 @@ use std::process::{Command, Stdio};
 
 use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
-use dsl_base_protocol::types::{DistributionMemory, Settings};
+use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
 use dsl_integration::shares::Shares;
 use dsl_integration_protocol::shares::Seen;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
 use crate::disks;
 use crate::jobs::Place;
+use crate::programs::Programs;
 use crate::services::{self, Layers};
 use crate::settings;
 use crate::sys::{self, c_path, fail, mount};
@@ -63,6 +64,8 @@ pub struct Distribution<'a> {
     pub sandbox: bool,
     /// What it sees of the host's folders, as words.
     pub shares: &'a [String],
+    /// What it needs to run programs of the host's, from one that has them for it.
+    pub programs: Option<&'a WindowsPrograms>,
     /// The distributions that run already, or whose disks are being mounted.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
@@ -77,6 +80,8 @@ pub struct Started {
     pub notify: UnixDatagram,
     /// What it sees of the host's.
     pub shares: Shares,
+    /// Where it asks for programs of the host's, on one that has them for it.
+    pub programs: Option<Programs>,
     /// What its own file says of its settings.
     pub first: Settings,
     /// Its default user as it starts.
@@ -199,6 +204,9 @@ impl Distribution<'_> {
         fs::create_dir_all(run.join("dsl"))?;
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
         notify.set_nonblocking(true)?;
+        let programs = (self.programs)
+            .map(|said| Programs::make(root, said, &settings))
+            .transpose()?;
         let group = Path::new(GROUPS).join(self.id);
         // Whatever the last end left would keep it from being divided again.
         let _ = remove_groups(&group);
@@ -222,6 +230,7 @@ impl Distribution<'_> {
                 systemd: pid,
                 notify,
                 shares,
+                programs,
                 first,
                 user: user.to_owned(),
             });
@@ -694,6 +703,7 @@ fn is_for_the_first_program(device: &str) -> bool {
             dsl_base_protocol::SHELL_LINK,
             dsl_base_protocol::files::LIMIT_LINK,
             dsl_base_protocol::files::EXPORT_LINK,
+            dsl_run_protocol::LINK,
             LINK,
             FILES_LINK,
         ]
@@ -881,6 +891,7 @@ mod tests {
             "host-dsl-limit",
             "host-dsl-export",
             "host-dsl-files",
+            "host-dsl-run",
         ] {
             assert!(is_for_the_first_program(others), "{others}");
         }
