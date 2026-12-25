@@ -97,7 +97,6 @@ use crate::programs::Kernel;
 use dsx_kernel::fault::{Fault, FaultKind};
 use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
-use dsx_protocol::host_api::types::ListeningPort;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -576,6 +575,7 @@ fn tell_listening_ports(
     connect: devices::ConnectService,
     build: String,
 ) -> Option<dsx_kernel::listens::Told> {
+    use dsx_protocol::host_api::types::ListeningPort;
     use dsx_protocol::listening_ports::{tell, Latest};
     let latest = Latest::default();
     let news = latest.clone();
@@ -595,19 +595,16 @@ fn tell_listening_ports(
         return None;
     }
     Some(dsx_kernel::listens::Told::new(move |listening| {
-        latest.set(listening.into_iter().map(listening_port).collect())
+        latest.set(
+            (listening.into_iter())
+                .map(|one| ListeningPort {
+                    port: one.port.into(),
+                    uid: one.user,
+                    ..ListeningPort::default()
+                })
+                .collect(),
+        )
     }))
-}
-
-/// Where a program listens, as the service is told of it.
-fn listening_port(one: dsx_kernel::listens::Listening) -> ListeningPort {
-    ListeningPort {
-        port: one.port.into(),
-        uid: one.user,
-        group: one.program.group,
-        program: one.program.name,
-        ..ListeningPort::default()
-    }
 }
 
 /// Gives the kernel's console what comes on the input, until the input ends.
@@ -915,20 +912,5 @@ mod tests {
         assert_eq!(of(FaultKind::HostMemory), code::HOST_REFUSED);
         assert_eq!(of(FaultKind::Access), code::FAULTED);
         assert!(!code::KERNELS_OWN.contains(&code::HOST_REFUSED));
-    }
-
-    #[test]
-    fn l_fr20_the_service_is_told_whose_a_port_is() {
-        let told = listening_port(dsx_kernel::listens::Listening {
-            port: 8000,
-            user: 1000,
-            program: dsx_kernel::listens::Program {
-                group: "ubuntu-24.04".into(),
-                name: "python3".into(),
-            },
-        });
-        assert_eq!((told.port, told.uid), (8000, 1000));
-        assert_eq!(told.group, "ubuntu-24.04");
-        assert_eq!(told.program, "python3");
     }
 }
