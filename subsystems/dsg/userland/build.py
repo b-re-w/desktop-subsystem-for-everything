@@ -38,7 +38,7 @@ STAGES = ("fetch", "headers", "build", "check")
 # What is not fetched whole: most of these projects is not needed, and some is large.
 FOLDERS = {"Libm": "Source"}
 # Which source a folder of patches/ is for.
-PATCHED = {"dyld": "dyld", "Libinfo": "Libinfo", "xnu-libsyscall": "xnu"}
+PATCHED = {"dyld": "dyld", "Libinfo": "Libinfo", "objc4": "objc4", "xnu-libsyscall": "xnu"}
 
 
 def pins(path):

@@ -9,6 +9,7 @@ pinned revision and applies the patches.
 |---|---|---|
 | `dyld/` | Apple's dyld | `subsystems/dsg/userland/` |
 | `Libinfo/` | Apple's Libinfo | `subsystems/dsg/userland/` |
+| `objc4/` | Apple's Objective-C runtime | `subsystems/dsg/userland/` |
 | `xnu-libsyscall/` | `libsyscall` of Apple's XNU, which is the library `libsystem_kernel` | `subsystems/dsg/userland/` |
 
 The patches to XNU's kernel are not here but in `dsx/kernel/xnu/patches/`: a guest's kernel is a part
