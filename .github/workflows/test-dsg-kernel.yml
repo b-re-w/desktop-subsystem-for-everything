@@ -1,0 +1,142 @@
+# DSG's kernel: XNU built with this repository's machine layer, and started as a host program.
+# Started by hand; nothing starts it on a push.
+#
+#   kernel (Linux, x86_64) fetches the pinned source, compiles and links the kernel, and keeps the
+#     logs, the linker's map and the list of what nothing defines, also when the build fails
+#   boot (Windows and Linux, x86_64) starts the image as an ordinary host process, and checks the
+#     kernel's version line and that it stopped where its machine layer ends
+name: DSG kernel test
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_going:
+        description: "Go on past a file that does not compile, to list every error of the kernel"
+        type: boolean
+        required: false
+        default: false
+      list_undefined:
+        description: "Link although a symbol that nothing defines is not in tools/undefined.txt, to list them all"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: dsg-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: Build the kernel (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      DSX_XNU_WORK: ${{ github.workspace }}/.scratch/xnu/work
+      DSX_XNU_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      DSX_XNU_UNDEFINED: ${{ inputs.list_undefined && 'list' || '' }}
+      # Ubuntu's clang cannot describe types to the kernel. This kernel only starts and stops, and
+      # says at its start that it lacks the protection.
+      DSX_XNU_TYPES_NOT_KEPT_APART: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/xnu/ccache
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Install the tools
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang-20 lld-20 llvm-20 ccache tcsh bison flex m4 unifdef perl gawk
+
+      - name: Check the tool that makes the image
+        run: uv run --no-project python dsx/kernel/xnu/tests/macho_to_elf_test.py
+
+      - name: Restore the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/xnu/ccache
+          key: dsg-kernel-ccache-${{ hashFiles('dsx/kernel/xnu/**') }}
+          restore-keys: dsg-kernel-ccache-
+
+      - name: Fetch the sources and make the headers
+        run: |
+          ccache --zero-stats
+          bash dsx/kernel/xnu/build.sh headers
+
+      - name: Compile and link the kernel
+        run: bash dsx/kernel/xnu/build.sh kernel
+
+      # Most files are found in the cache when little changed: a count near zero says that ccache
+      # keeps nothing of the kernel's again.
+      - name: Say what the compiler's cache did
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats --verbose
+
+      - name: Upload the kernel, its map and the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-kernel-x86_64
+          path: .scratch/xnu/work/out
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+      # Saved when the build failed too: what it compiled before the error is not compiled again
+      # by the run that fixes it.
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/xnu/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  boot:
+    name: Start the kernel (${{ matrix.name }})
+    needs: kernel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows, x86_64", os: windows-latest, wait: "bash .github/scripts/kernel/timed.sh 60", suffix: .exe }
+          - { name: "Linux, x86_64", os: ubuntu-24.04, wait: "timeout 60", suffix: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: dsx
+
+      - name: Build the program that starts a kernel
+        run: cargo build --manifest-path dsx/Cargo.toml -p dsx-kernel --example enter
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsg-kernel-x86_64
+          path: kernel
+
+      - name: Start the kernel and read its version line
+        run: |
+          code=0
+          ${{ matrix.wait }} "dsx/target/debug/examples/enter${{ matrix.suffix }}" kernel/kernel > output.txt 2> errors.txt || code=$?
+          cat output.txt errors.txt
+          echo "it ended with $code"
+          version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
+          grep -qF "Darwin Kernel Version $version" output.txt || { echo "::error::no version line"; exit 1; }
+          grep -qF "its heap does not keep them apart" output.txt || { echo "::error::the kernel does not say that types are not kept apart"; exit 1; }
+          grep -qF "dsx: not written yet: the physical map (pmap)" output.txt || { echo "::error::it stopped somewhere else"; exit 1; }
+          [ "$code" = 64 ]
