@@ -352,17 +352,23 @@ jobs:
 
       # The programs together in one folder, as an installation has them. On Linux the program of
       # a guest process is static, with the C library inside it.
+      # A run of one test on Linux has the kernel's process say what every thread of a host process
+      # that does not answer is in. That counts what it does, so what such a run measures has the
+      # cost of the counting in it.
       - name: Put DSL's programs together
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           programs="$PWD/.scratch/dsl-boot/programs"
           mv .scratch/dsl-boot/kernel/vmlinux "$programs/vmlinux"
-          end=; static=()
+          end=; static=() says=()
           if [ "$RUNNER_OS" = Windows ]; then end=.exe; else static=(-- -C target-feature=+crt-static); fi
           if [ "$RUNNER_OS" = Linux ]; then (cd dsx && cargo build --release -p dsx-process --bin dsx-process-guard); fi
+          if [ "$RUNNER_OS" = Linux ] && [ -n "$ONLY" ]; then says=(--features dsx-process/settle-dump); fi
           (cd subsystems/dsl
            cargo build --release -p dsl-host-core -p dsl-host-cuda --bins
-           cargo build --release -p dsl-host-kernel --bin dsl-kernel
-           cargo rustc --release -p dsl-host-kernel --bin dsl-process "${static[@]}")
+           cargo build --release -p dsl-host-kernel --bin dsl-kernel "${says[@]}"
+           cargo rustc --release -p dsl-host-kernel --bin dsl-process "${says[@]}" "${static[@]}")
           cp "subsystems/dsl/target/release/dsl-kernel$end" "subsystems/dsl/target/release/dsl-process$end" "$programs"
           if [ "$RUNNER_OS" = Linux ]; then cp dsx/target/release/dsx-process-guard "$programs"; fi
           cp "subsystems/dsl/target/release/dsl$end" "subsystems/dsl/target/release/dsl-hostd$end" "$programs"

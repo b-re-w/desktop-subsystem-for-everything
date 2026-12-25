@@ -447,6 +447,58 @@ cat trace
     expect(!programs.is_empty(), "nothing in the kernel's trace")
 }
 
+/// Runs a container so often that one which takes very long among many is seen. What runs in the
+/// distribution is written as soon as one has taken 10 s: its busy threads, where in the kernel they are
+/// and which calls the busiest program makes. What the host says of a processor of the kernel that
+/// stands still is a failure whatever the container took: after 42 s of that a program is ended.
+fn none_takes_long(shell: &Shell) -> Result<(), String> {
+    let said = shell.tries(
+        900,
+        r#"
+looks() {
+    sleep 10
+    echo "== after 10 s:"
+    timeout -s KILL 10 top -b -H -d 2 -n 2 -w 160 | awk '/^top/ { turn++ } turn == 2' | head -n 30
+    for thread in /proc/[0-9]*/task/[0-9]*; do
+        case "$(sed 's/.*) //' "$thread/stat" 2> /dev/null)" in
+            R* | D*) echo "$thread: $(timeout 2 cat "$thread/comm" "$thread/syscall" "$thread/stack")" ;;
+        esac
+    done
+    busiest=$(timeout -s KILL 10 top -b -d 2 -n 2 -w 160 | awk '/^top/ { turn++; row = 0 }
+        turn == 2 && row { print $1; exit } / PID / { row = 1 }')
+    echo "== the calls of $busiest, $(cat "/proc/$busiest/comm"), in 3 s:"
+    timeout -s KILL 10 timeout 3 strace -f -c -p "$busiest" 2>&1 | head -n 30
+    dmesg | tail -n 40
+}
+slow=0
+for turn in $(seq 120); do
+    network=bridge
+    [ $((turn % 2)) = 1 ] || network=host
+    looks > looked 2>&1 &
+    look=$!
+    begin=$(date +%s%N) code=0
+    docker run --rm --network "$network" busybox /bin/true > ran 2>&1 || code=$?
+    took=$(( ($(date +%s%N) - begin) / 1000000 ))
+    kill "$look" 2> /dev/null || true
+    [ "$took" -ge 10000 ] || [ "$code" != 0 ] || continue
+    echo "container $turn, on the network $network, took $took ms and ended with $code:"
+    cat ran looked
+    slow=$((slow + 1))
+    [ "$slow" -lt 2 ] || break
+done
+"#,
+    )?;
+    let log = shell.log();
+    let stood: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("stands still") || line.contains("and is ended"))
+        .collect();
+    if stood.is_empty() && said.is_empty() {
+        return Ok(());
+    }
+    Err(format!("the host says {stood:#?}\n{said}"))
+}
+
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr21_docker_from_the_distributions_packages_works_as_in_wsl() {
@@ -1023,7 +1075,15 @@ docker compose run --rm asks | grep composed
     });
 
     checks.check("how long a container takes", || measure(&shell));
-    checks.check("how long a datagram takes", || measure_datagrams(&shell));
+    // Seen on Linux alone, where a container also takes the least.
+    if cfg!(target_os = "linux") {
+        checks.check("no container of many takes very long", || {
+            none_takes_long(&shell)
+        });
+    }
+    checks.check(&format!("how long a datagram takes{SEEN}"), || {
+        measure_datagrams(&shell)
+    });
 
     checks.check(
         "a container that is to run always is back with the distribution",
@@ -1035,6 +1095,14 @@ docker compose run --rm asks | grep composed
             )?;
             soon_at_localhost(3054, "stays")?;
             shell.power_off();
+            // Of a run that says how each process started there are thousands of lines.
+            let log = shell.log();
+            println!("== dsl.log until here");
+            for line in log.lines() {
+                if !line.starts_with("guest process started in ") {
+                    println!("{line}");
+                }
+            }
             shell.tries(
                 180,
                 "until [ \"$(docker inspect --format '{{.State.Running}}' stays)\" = true ]; \

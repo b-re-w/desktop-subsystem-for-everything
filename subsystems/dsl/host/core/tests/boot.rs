@@ -310,6 +310,12 @@ impl Shell {
         }
     }
 
+    /// What DSL said since it started. It begins anew with the next start.
+    fn log(&self) -> String {
+        let log = std::fs::read(layout::log(&self.state)).unwrap_or_default();
+        String::from_utf8_lossy(&log).into_owned()
+    }
+
     /// Returns once `unit` is in the state `state`, which it reaches by itself.
     fn wait_for_unit(&self, unit: &str, state: &str) {
         self.script(&format!(
@@ -330,8 +336,7 @@ impl Drop for Shell {
     /// Shuts the distribution down, and says what DSL said meanwhile.
     fn drop(&mut self) {
         self.power_off();
-        let log = std::fs::read(layout::log(&self.state)).unwrap_or_default();
-        println!("== dsl.log\n{}", String::from_utf8_lossy(&log));
+        println!("== dsl.log\n{}", self.log());
         println!("== {}", starting::last_end(&self.state));
     }
 }
