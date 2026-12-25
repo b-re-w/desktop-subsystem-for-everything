@@ -99,7 +99,7 @@ pub fn keep(state: &Path, set: &SetGuestPort) -> Result<(), String> {
 
 fn write(state: &Path, id: &str, choices: &Choices) -> Result<(), String> {
     let path = layout::ports(state, id);
-    dsx_files::file_write::replace_in_new_folder(&path, to_text(choices, id).as_bytes(), "new")
+    dsx_files::file_write::replace_on_disk(&path, to_text(choices, id).as_bytes(), "new")
         .map_err(|why: io::Error| format!("{}: {why}", path.display()))
 }
 

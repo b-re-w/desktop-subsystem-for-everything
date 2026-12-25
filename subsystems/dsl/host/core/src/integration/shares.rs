@@ -77,7 +77,7 @@ impl Chosen {
 
     pub fn write(&self, state: &Path, id: &str) -> io::Result<()> {
         let path = layout::settings(state, id);
-        dsx_files::file_write::replace_in_new_folder(&path, self.to_text().as_bytes(), "new")
+        dsx_files::file_write::replace_on_disk(&path, self.to_text().as_bytes(), "new")
     }
 
     fn add(&mut self, path: &Path) {

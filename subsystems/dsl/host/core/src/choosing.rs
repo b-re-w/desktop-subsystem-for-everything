@@ -43,7 +43,7 @@ fn none() -> String {
 pub fn set_default(state: &Path, id: &str) -> Result<(), String> {
     let id = named(state, Some(id))?;
     let path = layout::default_distribution(state);
-    dsx_files::file_write::replace_in_new_folder(&path, id.as_bytes(), "new")
+    dsx_files::file_write::replace_on_disk(&path, id.as_bytes(), "new")
         .map_err(|why| format!("{}: {why}", path.display()))
 }
 

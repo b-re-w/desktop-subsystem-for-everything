@@ -107,7 +107,8 @@ pub fn choose(state: &Path, id: &str, setting: Setting, value: Option<&str>) -> 
         })
         .map(|line| format!("{line}\n"))
         .collect();
-    write(&path, &(others + &line)).map_err(|why| format!("{}: {why}", path.display()))
+    dsx_files::file_write::replace_on_disk(&path, (others + &line).as_bytes(), NEW)
+        .map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// Keeps what the guest read in the distribution's own file, for the settings app and for the next
@@ -121,11 +122,8 @@ pub fn keep_first(state: &Path, id: &str, read: &Settings) -> io::Result<()> {
     if text == text_of(&path) {
         return Ok(());
     }
-    write(&path, &text)
-}
-
-fn write(path: &Path, text: &str) -> io::Result<()> {
-    dsx_files::file_write::replace_in_new_folder(path, text.as_bytes(), NEW)
+    // The guest sends it again at each start, so nothing waits for the disk.
+    dsx_files::file_write::replace_in_new_folder(&path, text.as_bytes(), NEW)
 }
 
 #[cfg(test)]
@@ -158,6 +156,52 @@ mod tests {
         assert!(choose(&state, "a", Setting::HostName, Some("a b")).is_err());
         assert!(choose(&state, "a", Setting::HostsFile, Some("maybe")).is_err());
         assert_eq!(text_of(&path), "host-name=work\nlater=1\n");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    /// The flush of a name opens the folder to read it, and nothing else of a write does: in a
+    /// folder that can be written and not listed, a choice that waits for the disk cannot say it is
+    /// kept.
+    #[cfg(unix)]
+    #[test]
+    fn l_fr19_a_choice_is_kept_only_once_its_name_is_on_the_disk() {
+        use std::fs::{read_dir, set_permissions, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let state = state("on-disk");
+        let folder = layout::distribution(&state, "a");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(layout::installed(&state), "a\n").unwrap();
+        let port = dsx_protocol::host_api::types::SetGuestPort {
+            owner: "a".into(),
+            port: 8080,
+            open: false,
+            host_port: 0,
+        };
+        let all = || {
+            [
+                choose(&state, "a", Setting::HostName, Some("work")).is_ok(),
+                crate::ports::keep(&state, &port).is_ok(),
+                shares::Chosen::default().write(&state, "a").is_ok(),
+                crate::choosing::set_default(&state, "a").is_ok(),
+            ]
+        };
+        for folder in [&folder, &state] {
+            set_permissions(folder, Permissions::from_mode(0o300)).unwrap();
+        }
+        // An administrator lists every folder, so there is nothing to see here as one.
+        if read_dir(&state).is_err() {
+            assert_eq!(all(), [false; 4]);
+            // What the guest says again at each start does not wait.
+            let read = Settings {
+                default_user: Some("ana".into()),
+                ..Settings::default()
+            };
+            keep_first(&state, "a", &read).unwrap();
+        }
+        for folder in [&state, &folder] {
+            set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(all(), [true; 4]);
         std::fs::remove_dir_all(state).unwrap();
     }
 
