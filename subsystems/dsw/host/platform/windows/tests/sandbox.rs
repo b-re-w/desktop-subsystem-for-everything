@@ -23,6 +23,15 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
 };
 
+/// Where the 32-bit library and probe were built, for the test of programs of that size.
+fn narrow() -> PathBuf {
+    let folder = std::env::var_os("DSW_TEST_NARROW");
+    folder.map(PathBuf::from).expect(
+        "DSW_TEST_NARROW must name the folder dsw-inside and dsw-probe were built to for \
+         i686-pc-windows-msvc",
+    )
+}
+
 /// A sandbox of its own for one test.
 struct Test {
     folder: PathBuf,
@@ -66,8 +75,11 @@ impl Test {
     }
 
     fn install(&self) -> App {
-        let file = self.installer("Probe Setup.exe");
-        match self.sandbox.install(&file, Permissions::default()) {
+        self.install_from(&self.installer("Probe Setup.exe"))
+    }
+
+    fn install_from(&self, file: &Path) -> App {
+        match self.sandbox.install(file, Permissions::default()) {
             Ok(Outcome::Done(app)) => app,
             other => panic!("{other:?}"),
         }
@@ -246,6 +258,28 @@ fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
     for key in keys {
         assert!(system.contains(&&*key.to_lowercase()), "{key}");
     }
+}
+
+#[test]
+#[ignore = "needs the 32-bit library and probe, which DSW_TEST_NARROW names"]
+fn w_fr11_programs_of_32_bits_are_shut_in_as_well() {
+    let test = Test::new();
+    let built = narrow();
+    let library = test.sandbox.0.programs.join("dsw-inside32.dll");
+    fs::copy(built.join("dsw_inside.dll"), library).unwrap();
+    let file = test.folder.join("Probe Setup.exe");
+    fs::copy(built.join("dsw-probe.exe"), &file).unwrap();
+    let app = test.install_from(&file);
+    assert_eq!(test.ask(&app, "installed"), "missing: []");
+    assert_eq!(test.ask(&app, "child"), "missing: []");
+    assert!(!has_key(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\WOW6432Node\DSW Probe"
+    ));
+    let secret = test.folder.join("secret.txt");
+    fs::write(&secret, "secret").unwrap();
+    let read = format!("read \"{}\"", secret.display());
+    assert_eq!(test.ask(&app, &read), "NotFound");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 # Builds what the sandbox is made of into one folder: `dsw.exe`, and the library its apps' programs
-# are given, for programs of 64 bits and of 32. Detours finds the one that fits a program by the
+# are given, for programs of this computer's 64 bits and for those of 32. Detours finds the one that fits a program by the
 # two digits in the name, so both are needed: many installers are programs of 32 bits.
 #
 #   pwsh subsystems/dsw/host/packaging/windows/build.ps1 -Out <folder>
@@ -13,6 +13,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+$processor = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+$wide = switch ($processor) {
+    'X64' { 'x86_64-pc-windows-msvc' }
+    'Arm64' { 'aarch64-pc-windows-msvc' }
+    default { throw "the sandbox runs on no computer with a processor of the kind $processor" }
+}
 $dsw = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 & (Join-Path $dsw 'host/platform/windows/detours/fetch.ps1')
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -23,7 +29,7 @@ $before = $env:RUSTFLAGS
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 try {
     $builds = @(
-        @{ Target = 'x86_64-pc-windows-msvc'; Crates = '-p', 'dsw-inside', '-p', 'dsw-host'; Bits = 64 }
+        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-host'; Bits = 64 }
         @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside'; Bits = 32 }
     )
     foreach ($build in $builds) {
@@ -33,7 +39,7 @@ try {
         $built = Join-Path $dsw "target/$target/release"
         Copy-Item (Join-Path $built 'dsw_inside.dll') (Join-Path $Out "dsw-inside$($build.Bits).dll")
     }
-    Copy-Item (Join-Path $dsw 'target/x86_64-pc-windows-msvc/release/dsw.exe') $Out
+    Copy-Item (Join-Path $dsw "target/$wide/release/dsw.exe") $Out
 } finally {
     $env:RUSTFLAGS = $before
 }
