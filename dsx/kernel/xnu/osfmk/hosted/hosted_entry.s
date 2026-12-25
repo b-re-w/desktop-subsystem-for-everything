@@ -6,13 +6,15 @@
  */
 #include <i386/asm.h>
 #include <i386/proc_reg.h>
+#include <hosted/hosted_asm.h>
 #include <assym.s>
 
 /*
  * The stack the kernel starts on, which is processor 0's interrupt stack until
  * cpu_data_realloc() makes another. It is laid out as every kernel stack (CPU_DATA() in
  * cpu_data.h): one page after a multiple of its size, with the processor's pointer in the
- * frame at its top.
+ * frame at its top. It is in the image, where the host does not look for stacks, so no interrupt
+ * comes by itself while it runs.
  */
 	.section __DATA, __data
 	.align	14
@@ -86,6 +88,8 @@ processor_entry:
 	leaq	EXT(cpu_data_ptr)(%rip), %rcx
 	movq	(%rcx,%rax,8), %rax
 	movq	CPU_INT_STACK_TOP(%rax), %rsp	/* it has the processor's pointer already */
+	movq	CPU_ACTIVE_THREAD(%rax), %rcx
+	movq	%rcx, KSS_THREAD(%rsp)
 	xorl	%ebp, %ebp
 	call	EXT(hosted_processor_main)
 	ud2
@@ -106,6 +110,61 @@ EXT(hosted_on_interrupt_stack):
 	call	*%rax
 	movq	%rbp, %rsp
 	popq	%rbp
+	ret
+
+/*
+ * Where a processor that runs the kernel's own code takes an interrupt. The host has stopped its
+ * thread there, turned its interrupts off, and written what it was doing on its stack: the flags and
+ * the address it was at right below where its stack pointer was, as a call would have left them, and
+ * below those, at a multiple of 16, a struct hosted_interrupted (hosted_interrupts.c). The thread
+ * goes on here with its stack pointer at that. A register that is not given back here is one that a
+ * C function keeps.
+ *
+ * The host knows the labels. From hosted_interrupt_on, where the processor takes interrupts again,
+ * the stack pointer is at the record, and another interrupt starts this again with that record.
+ * From hosted_interrupt_out the record is given back, and another makes a new one.
+ */
+	.globl	EXT(hosted_interrupt_entry)
+	.globl	EXT(hosted_interrupt_on)
+	.globl	EXT(hosted_interrupt_out)
+	.globl	EXT(hosted_interrupt_flags)
+	.globl	EXT(hosted_interrupt_return)
+	.align	4, 0x90
+EXT(hosted_interrupt_entry):
+	cld
+	movq	%rsp, %rdi
+	/* A few of the kernel's functions use these registers, and so do the host's. */
+	subq	$512, %rsp
+	fxsave64	(%rsp)
+	call	EXT(hosted_interrupt)
+	fxrstor64	(%rsp)
+	addq	$512, %rsp
+	LOAD_STACK(%rax)
+	movq	$1, STACK_FIELD(KSS_INTERRUPTS_ON, %rax)
+EXT(hosted_interrupt_on):
+	/* One that came since hosted_interrupt() looked found interrupts off, and waits. */
+	movq	STACK_FIELD(KSS_CPU_DATA, %rax), %rcx
+	movq	CPU_HOSTED_PENDING(%rcx), %rcx
+	cmpq	$0, (%rcx)
+	je	1f
+	movq	$0, STACK_FIELD(KSS_INTERRUPTS_ON, %rax)
+	jmp	EXT(hosted_interrupt_entry)
+1:
+	movq	48(%rsp), %r11
+	movq	56(%rsp), %r10
+	movq	64(%rsp), %r9
+	movq	72(%rsp), %r8
+	movq	80(%rsp), %rax
+	movq	88(%rsp), %rcx
+	movq	96(%rsp), %rdx
+	movq	104(%rsp), %rsi
+	movq	112(%rsp), %rdi
+	movq	152(%rsp), %rsp
+EXT(hosted_interrupt_out):
+	leaq	-16(%rsp), %rsp
+EXT(hosted_interrupt_flags):
+	popfq
+EXT(hosted_interrupt_return):
 	ret
 
 /*

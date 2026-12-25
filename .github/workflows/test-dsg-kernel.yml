@@ -190,6 +190,8 @@ jobs:
           waited="$(sed -nE 's/^dsx: a wait of 10 ms took ([0-9]+) us.*/\1/p' output.txt)"
           { [ "${waited:-0}" -ge 10000 ] && [ "$waited" -lt 1000000 ]; } ||
             { echo "::error::a wait of 10 ms took ${waited:-no} us"; failed=1; }
+          # The host interrupts the kernel's own code, which another thread then takes the processor from.
+          says "dsx: a loop that calls nothing was left for another thread" output.txt
           says "dsx: addresses 524288 MiB" output.txt
           says "memory: the host holds for the kernel's process" errors.txt
           held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" errors.txt)"

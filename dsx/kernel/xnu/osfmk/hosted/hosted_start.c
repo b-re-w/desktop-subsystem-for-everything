@@ -122,6 +122,7 @@ hosted_main(const struct hosted_host *table)
 	hosted_table = &hosted_table_copy;
 	outside = (const volatile unsigned long *)table;
 	current_cpu_datap()->cpu_hosted_pending = &hosted_table_copy.pending[0];
+	hosted_interrupts_start();
 	if (table->random(&guard, 1) == 0 ||
 	    table->random(seed, sizeof(seed) / sizeof(seed[0])) == 0) {
 		hosted_print("dsx: the host has no random numbers\n");

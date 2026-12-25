@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Interrupts of a kernel that is a host program. Nothing interrupts it: the host sets a bit
- * in the processor's word of the host table, and the processor looks at its word where the
- * kernel turns interrupts on, where it allows preemption again, where it spins and where it waits.
- * The interrupt flag is a field of the processor's data.
+ * Interrupts of a kernel that is a host program. The host sets a bit in the processor's word of the
+ * host table. A processor that runs the kernel's own code with interrupts on is stopped by the host
+ * where it is and goes on at hosted_interrupt_entry (hosted_entry.s). One that has them off looks at
+ * its word when it turns them on. The interrupt flag is a word of the stack that runs (cpu_data.h),
+ * where the host reads it.
+ *
+ * With interrupts on, a thread may be at another processor after any instruction. So what follows
+ * looks at a processor's data with interrupts off, or looks again.
  *
  * What the kernel then does is what it does on a real machine: interrupt() in i386/trap.c runs on
  * the interrupt stack with the vector that a machine would give.
@@ -21,6 +25,7 @@
 #include <i386/machine_routines.h>
 #include <i386/seg.h>
 #include <i386/trap_internal.h>
+#include <stddef.h>
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
@@ -37,10 +42,42 @@ struct taking {
 extern void hosted_on_interrupt_stack(void (*function)(struct taking *), struct taking *taking,
     vm_offset_t top);
 
+/* The registers as the host writes them down, in the order every guest's kernel has them. */
+struct hosted_interrupted {
+	uint64_t r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8, rax, rcx, rdx, rsi, rdi;
+	uint64_t none;                  /* what a system call would have here */
+	uint64_t rip, cs, rflags, rsp, ss;
+};
+_Static_assert(offsetof(struct hosted_interrupted, r11) == 48 &&
+    offsetof(struct hosted_interrupted, rdi) == 112 &&
+    offsetof(struct hosted_interrupted, rsp) == 152, "hosted_entry.s reads these");
+
+extern void hosted_interrupt_entry(void);
+extern void hosted_interrupt_on(void);
+extern void hosted_interrupt_out(void);
+extern void hosted_interrupt_flags(void);
+extern void hosted_interrupt_return(void);
+extern void hosted_interrupt(const struct hosted_interrupted *was);
+
 static inline bool
-waits(const cpu_data_t *cdp)
+waits(void)
 {
-	return __atomic_load_n(cdp->cpu_hosted_pending, __ATOMIC_ACQUIRE) != 0;
+	return __atomic_load_n(current_cpu_datap()->cpu_hosted_pending, __ATOMIC_ACQUIRE) != 0;
+}
+
+/* Whether the thread is to give way to another one now. */
+static inline bool
+preemption_is_due(void)
+{
+	return get_preemption_level() == 0 && (current_cpu_datap()->cpu_pending_ast & AST_URGENT);
+}
+
+static inline void
+set_interrupts_on(bool on)
+{
+	os_compiler_barrier();
+	hosted_stack_end()->interrupts_on = on;
+	os_compiler_barrier();
 }
 
 static void
@@ -65,7 +102,6 @@ take_on_interrupt_stack(struct taking *taking)
 		cdp->cpu_pending_ast |= AST_BSD;
 		thread_ast_set(thread, AST_BSD);
 	}
-	cdp->cpu_preemption_level++;
 	cdp->cpu_interrupt_level++;
 
 	for (;;) {
@@ -97,64 +133,96 @@ take_on_interrupt_stack(struct taking *taking)
 	}
 
 	cdp->cpu_interrupt_level--;
-	cdp->cpu_preemption_level--;
 	recount_leave_intel_interrupt();
 	cdp->cpu_int_state = before;
 }
 
 /* Takes what waits, and `bits`. Interrupts are off, and stay off. The processor stays the same. */
-__attribute__((noinline))
 static void
-take(cpu_data_t *cdp, unsigned long bits)
+take(unsigned long bits, uint64_t rip, uint64_t rsp, uint64_t rbp)
 {
+	cpu_data_t *cdp = current_cpu_datap();
+	struct hosted_stack_end *end = HOSTED_STACK_END(cdp->cpu_int_stack_top);
 	struct taking taking = {
 		.state.flavor = x86_SAVED_STATE64,
-		.state.ss_64.rbp = (uint64_t)__builtin_frame_address(0),
-		.state.ss_64.isf.rip = (uint64_t)__builtin_return_address(0),
+		.state.ss_64.rbp = rbp,
+		.state.ss_64.isf.rip = rip,
 		.state.ss_64.isf.cs = KERNEL64_CS,
+		.state.ss_64.isf.rsp = rsp,
 		.state.ss_64.isf.ss = KERNEL64_SS,
 		.bits = bits,
 	};
 
-	assert(!cdp->cpu_interrupts_enabled && cdp->cpu_interrupt_level == 0);
-	taking.state.ss_64.isf.rsp = (uint64_t)&taking;
+	assert(!ml_get_interrupts_enabled() && cdp->cpu_interrupt_level == 0);
+	/* What a processor's data says of the thread is the stack's here. */
+	end->active_thread = current_thread_volatile();
+	end->preemption_level = get_preemption_level() + 1;
+	end->interrupt_level = 1;
 	hosted_on_interrupt_stack(take_on_interrupt_stack, &taking, cdp->cpu_int_stack_top);
+	end->interrupt_level = 0;
 }
 
-/* Interrupts are on. Takes what waits and the preemption that is due, and they are on again. */
+/*
+ * Interrupts are on. Takes what waits, `bits`, and the preemption that is due, and they are on again.
+ * What comes while they are off is not brought by the host, so this looks again when they are on.
+ */
+__attribute__((noinline))
 static void
-take_and_preempt(cpu_data_t *cdp, unsigned long bits)
+take_and_preempt(unsigned long bits)
 {
-	if (bits != 0 || waits(cdp)) {
-		cdp->cpu_interrupts_enabled = false;
-		take(cdp, bits);
-		cdp->cpu_interrupts_enabled = true;
-	}
-	if (cdp->cpu_preemption_level == 0 && (cdp->cpu_pending_ast & AST_URGENT)) {
-		cdp->cpu_interrupts_enabled = false;
-		ast_taken_kernel();
-		/* The thread may be on another processor now. */
-		current_cpu_datap()->cpu_interrupts_enabled = true;
-	}
+	do {
+		set_interrupts_on(false);
+		if (bits != 0 || waits()) {
+			take(bits, (uint64_t)__builtin_return_address(0), (uint64_t)__builtin_frame_address(0),
+			    (uint64_t)__builtin_frame_address(0));
+			bits = 0;
+		}
+		if (preemption_is_due()) {
+			/* The thread may be on another processor when this returns. */
+			ast_taken_kernel();
+		}
+		set_interrupts_on(true);
+	} while (waits() || preemption_is_due());
+}
+
+/* From hosted_interrupt_entry. Interrupts are off, and are turned on there. */
+void
+hosted_interrupt(const struct hosted_interrupted *was)
+{
+	do {
+		if (waits()) {
+			take(0, was->rip, was->rsp, was->rbp);
+		}
+		if (preemption_is_due()) {
+			ast_taken_kernel();
+		}
+	} while (waits() || preemption_is_due());
+}
+
+void
+hosted_interrupts_start(void)
+{
+	hosted_table->interrupt_entry((unsigned long)hosted_interrupt_entry,
+	    (unsigned long)hosted_interrupt_on, (unsigned long)hosted_interrupt_out,
+	    (unsigned long)hosted_interrupt_flags, (unsigned long)hosted_interrupt_return);
 }
 
 boolean_t
 ml_get_interrupts_enabled(void)
 {
-	return current_cpu_datap()->cpu_interrupts_enabled;
+	return hosted_stack_end()->interrupts_on != 0;
 }
 
 boolean_t
 ml_set_interrupts_enabled(boolean_t enable)
 {
-	cpu_data_t *cdp = current_cpu_datap();
-	boolean_t istate = cdp->cpu_interrupts_enabled;
+	boolean_t istate = ml_get_interrupts_enabled();
 
 	assert(get_interrupt_level() ? (enable == FALSE) : TRUE);
 
-	cdp->cpu_interrupts_enabled = enable;
-	if (enable) {
-		take_and_preempt(cdp, 0);
+	set_interrupts_on(enable);
+	if (enable && (waits() || preemption_is_due())) {
+		take_and_preempt(0);
 	}
 	return istate;
 }
@@ -162,34 +230,28 @@ ml_set_interrupts_enabled(boolean_t enable)
 void
 kernel_preempt_check(void)
 {
-	cpu_data_t *cdp = current_cpu_datap();
-
 	assert(get_preemption_level() == 0);
 
-	if (cdp->cpu_interrupts_enabled) {
-		take_and_preempt(cdp, 0);
+	if (ml_get_interrupts_enabled() && (waits() || preemption_is_due())) {
+		take_and_preempt(0);
 	}
 }
 
 void
 hosted_pause(void)
 {
-	cpu_data_t *cdp = current_cpu_datap();
-
 	__builtin_ia32_pause();
-	/* What this one waits for may need it to take an interrupt first. */
-	if (cdp->cpu_interrupts_enabled) {
-		take_and_preempt(cdp, 0);
+	/* On the stack the kernel starts on, the host does not bring what this one may wait for. */
+	if (ml_get_interrupts_enabled() && (waits() || preemption_is_due())) {
+		take_and_preempt(0);
 	}
 }
 
 void
 hosted_timer_now(void)
 {
-	cpu_data_t *cdp = current_cpu_datap();
-
-	assert(cdp->cpu_interrupts_enabled);
-	take_and_preempt(cdp, HOSTED_IRQ_TIMER);
+	assert(ml_get_interrupts_enabled());
+	take_and_preempt(HOSTED_IRQ_TIMER);
 }
 
 void

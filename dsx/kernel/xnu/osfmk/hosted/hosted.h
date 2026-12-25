@@ -44,6 +44,9 @@ extern void hosted_end(int code) __attribute__((noreturn, cold));
  */
 extern void hosted_go_outside(void);
 
+/* Tells the host where the kernel's own code takes an interrupt. Before interrupts are first on. */
+extern void hosted_interrupts_start(void);
+
 /* A processor waits for an interrupt with nothing to run, and takes it. */
 extern void hosted_wait(void);
 

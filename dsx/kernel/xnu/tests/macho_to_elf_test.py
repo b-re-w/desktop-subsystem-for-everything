@@ -108,7 +108,9 @@ class Image(unittest.TestCase):
         self.assertEqual(
             struct.unpack_from("<3Q", memory, 0x5000), (0x10001000, 7, 0x10006000)
         )
-        self.assertEqual(note, struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", 65536))
+        block = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", 65536)
+        stacks = struct.pack("<3I4s5Q", 4, 40, 2, b"DSX\0", 16384, 4096, 16, 24, 1)
+        self.assertEqual(note, block + stacks)
 
     def test_the_header_in_memory_names_the_addresses_it_is_at(self):
         image, _ = self.convert(kernel(REBASE))

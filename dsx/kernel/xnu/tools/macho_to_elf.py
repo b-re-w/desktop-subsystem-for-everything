@@ -22,6 +22,10 @@ PAGE = 4096
 # What the start of the kernel's memory is a multiple of: the piece in which Windows gives and
 # shows memory, and more than any section asks for.
 BLOCK = 64 * 1024
+# Where the kernel's stacks are (cpu_data.h): how long each is, how far it begins after a multiple of
+# that, how far below its end the words for interrupts and for the processor are, and that the
+# stacks are among the kernel's mappings.
+STACKS = (16384, 4096, 16, 24, 1)
 
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_X86_64 = 0x01000007
@@ -206,6 +210,7 @@ def write_image(segments, places, entry):
     segments = segments + [relocations]
 
     note = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", BLOCK)
+    note += struct.pack("<3I4s5Q", 4, 40, 2, b"DSX\0", *STACKS)
     count = len(segments) + 2
     headers_end = 64 + 56 * count
     out = bytearray(headers_end)

@@ -17,7 +17,8 @@ Windows and on Linux. What follows is written and has not run yet: the physical 
 own memory, its time and timers, its interrupts, every processor the host has, and free memory going
 back to the host. The kernel is to start its scheduler and IOKit, stop before the BSD side
 (`bsd_init`), say so and end with code 64. Before that it prints what it has of the host's memory,
-that its first thread ran on each processor, and how long a wait of 10 ms took. "DSG kernel test" in
+that its first thread ran on each processor, how long a wait of 10 ms took, and that a
+loop that calls nothing was left for another thread. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
 (`subsystems/dsg/host/kernel`).
 
@@ -49,10 +50,11 @@ Not written: the memory of guest processes and their system calls, the BSD side'
   processor walks them in the host process: where a PC's kernel flushes a TLB, and where it has
   entered a page, the host is made to show what the tables say (`hosted_views_follow()`). Physical
   memory as a whole is where the host gave it, so what is reached through it needs no view.
-- **Interrupts.** The interrupt flag is a field of the processor's data. The host sets bits in
-  memory, and the kernel looks at them where it turns interrupts on, where it allows preemption
-  again, and where it spins or waits for another processor. Nothing interrupts a loop that does none
-  of these.
+- **Interrupts.** The host sets a bit in memory, stops a processor's thread that runs the kernel's
+  own code, and has it go on at `hosted_interrupt_entry`, as it does for every guest's kernel. The
+  interrupt flag is at the end of the stack that runs, where the host reads it, and the image says in
+  a note where that is. A thread may go on at another processor after any instruction, so the
+  thread, the preemption level and the processor's number are there too.
 - **Time.** It is counted in nanoseconds since the start, from the processor's counter while the
   host vouches for it and from the host's clock otherwise. What reads the counter itself on a PC
   gets nanoseconds too. A processor's timer is one of the host's.

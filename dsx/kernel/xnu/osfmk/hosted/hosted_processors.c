@@ -14,6 +14,7 @@
 #include <kern/debug.h>
 #include <kern/misc_protos.h>
 #include <kern/processor.h>
+#include <kern/sched.h>
 #include <kern/sched_prim.h>
 #include <kern/startup.h>
 #include <kern/thread.h>
@@ -203,6 +204,43 @@ report_refusal(void)
 	vm_page_free_list(taken, FALSE);
 }
 
+/* What another thread wrote while a loop ran in which nothing calls anything. */
+static uint32_t came;
+
+static void
+come_to_the_loop(__unused void *parameter, __unused wait_result_t result)
+{
+	/* On the loop's processor, which has to leave the loop for this thread twice. */
+	thread_bind(cpu_to_processor(0));
+	thread_block(THREAD_CONTINUE_NULL);
+	assert_wait_timeout(&came, THREAD_UNINT, 10, NSEC_PER_MSEC);
+	thread_block(THREAD_CONTINUE_NULL);
+	__atomic_store_n(&came, 1, __ATOMIC_RELEASE);
+	thread_bind(PROCESSOR_NULL);
+	(void)thread_terminate(current_thread());
+}
+
+/* Whether the kernel's own code is interrupted, and left for another thread, where it is. */
+static void
+report_loop(void)
+{
+	const uint64_t enough = 1ull << 34;     /* turns, some seconds */
+	uint64_t since = mach_absolute_time(), took, turns = 0;
+	thread_t thread;
+
+	if (kernel_thread_start_priority(come_to_the_loop, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {
+		printf("dsx: no thread for the loop\n");
+		return;
+	}
+	thread_deallocate(thread);
+	while (__atomic_load_n(&came, __ATOMIC_ACQUIRE) == 0 && turns < enough) {
+		turns++;
+	}
+	took = mach_absolute_time() - since;
+	printf("dsx: a loop that calls nothing was %s after %llu us\n",
+	    turns < enough ? "left for another thread" : "never left, and ended", took / NSEC_PER_USEC);
+}
+
 void
 hosted_report(void)
 {
@@ -234,6 +272,7 @@ hosted_report(void)
 	took = mach_absolute_time() - since;
 	printf("dsx: a wait of %u ms took %llu us\n", wait, took / NSEC_PER_USEC);
 
+	report_loop();
 	report_refusal();
 }
 
