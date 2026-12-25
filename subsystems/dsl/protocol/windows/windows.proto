@@ -332,6 +332,10 @@ message WindowConfigure {
   // The renderer's display the window's frames go to. The host hands them out, because every
   // distribution's compositor draws through the one renderer. Never 0.
   uint32 display_id = 13;
+  // Something else changed: the size stays what it is, or what it becomes as the app follows a
+  // configure before this one. The host does not know which of the two it is, and a size it
+  // names again would take back one the app chose since.
+  bool keeps_size = 14;
 }
 
 // A key of the host's keyboard. `code` is the key's place on the keyboard, as Linux numbers it
