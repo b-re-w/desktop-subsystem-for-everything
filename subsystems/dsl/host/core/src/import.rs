@@ -13,7 +13,7 @@ use dsx_files::safe_paths::is_device_name;
 use crate::image::{erofs, tar, wrong};
 use crate::install::{self, size, Host};
 use crate::kernel::{SYSTEM_FILE, TURNED_ON_FILE};
-use crate::{blank_disk, data_files, layout, place};
+use crate::{blank_disk, data_files, first_user, layout, place};
 
 /// The longest name: a disk's name in the guest is at most 31 characters, and begins with what the disk
 /// is for.
@@ -90,7 +90,7 @@ pub fn import(
     let mut off = Vec::new();
     let fill = |new: &Path| {
         off = make(from, new)?;
-        Ok(())
+        first_user::is_imported(new)
     };
     install::add(state, &installed, name, location.as_deref(), fill)?;
     if !off.is_empty() {
@@ -286,6 +286,26 @@ mod tests {
         let text = std::fs::read_to_string(layout::data(&state, "mine").join(TURNED_ON_FILE));
         let wanted = format!("{SERVICE}\t/usr/lib/systemd/system/db.service\n");
         assert_eq!(text.unwrap(), wanted);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn l_fr14_l_fr11_an_imported_distribution_asks_for_no_user() {
+        let state = state("user");
+        let whole = [tarball(&[]), end(true)].concat();
+        let chosen = state.with_extension("chosen");
+        let _ = std::fs::remove_dir_all(&chosen);
+        for (name, at) in [("here", None), ("there", Some(chosen.as_path()))] {
+            let from = &mut &whole[..];
+            import(&state, name, from, None, at, &mut Computer).unwrap();
+            assert!(!first_user::is_needed(&state, name), "{name}");
+            // Its own file names nobody yet, so it is root's.
+            let shown = first_user::shown_settings(&state, name).default_user;
+            assert_eq!(shown.as_deref(), Some("root"), "{name}");
+        }
+        // One that is removed leaves nothing of it, also where the user chose the place.
+        install::remove(&state, "there").unwrap();
+        assert!(!chosen.exists());
         std::fs::remove_dir_all(&state).unwrap();
     }
 

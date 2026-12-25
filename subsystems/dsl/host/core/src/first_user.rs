@@ -10,6 +10,8 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
+use dsx_files::file_write::replace_on_disk;
+
 use crate::distros::display_name;
 use crate::integration::opener;
 use crate::lock::Lock;
@@ -29,9 +31,10 @@ pub fn is_needed(state: &Path, id: &str) -> bool {
         && !layout::imported(state, id).exists()
 }
 
-/// Has the distribution `id`, which is imported with the users it has, never ask for one.
-pub fn is_imported(state: &Path, id: &str) -> io::Result<()> {
-    std::fs::write(layout::imported(state, id), "")
+/// Has the distribution whose folder is `folder`, which is imported with the users it has, never ask for
+/// one. The mark is there before the distribution is installed, so nobody finds it without.
+pub fn is_imported(folder: &Path) -> io::Result<()> {
+    replace_on_disk(&folder.join(layout::IMPORTED), b"", "new")
 }
 
 /// The settings of the distribution `id` as they are shown: without a default user while nobody
@@ -355,7 +358,7 @@ mod tests {
     fn l_fr11_an_imported_one_has_its_files_user_or_root_and_is_not_asked() {
         let state = two("import");
         for id in ["a", "b"] {
-            is_imported(&state, id).unwrap();
+            is_imported(&layout::distribution(&state, id)).unwrap();
         }
         let read = Settings {
             default_user: Some("ana".into()),

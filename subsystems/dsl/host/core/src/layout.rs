@@ -46,7 +46,7 @@ pub const FILES: &str = "files";
 pub const OLD_DATA: &str = "data";
 
 /// All that DSL keeps in a distribution's folder, which may be one that the user chose.
-pub const OF_A_DISTRIBUTION: [&str; 8] = [
+pub const OF_A_DISTRIBUTION: [&str; 10] = [
     SYSTEM,
     FILES,
     OLD_DATA,
@@ -55,7 +55,12 @@ pub const OF_A_DISTRIBUTION: [&str; 8] = [
     "ports",
     "options",
     "first-values",
+    IMPORTED,
+    "asking",
 ];
+
+/// There in the folder of a distribution that came with users of its own.
+pub const IMPORTED: &str = "imported";
 
 /// The end of the name of the file that says where a distribution is.
 pub const PLACE: &str = ".place";
@@ -192,7 +197,7 @@ pub fn first_values(state: &Path, id: &str) -> PathBuf {
 
 /// There for a distribution that was imported with the users it has.
 pub fn imported(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join("imported")
+    distribution(state, id).join(IMPORTED)
 }
 
 /// Held by the window that asks for that distribution's default user.
