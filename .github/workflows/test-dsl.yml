@@ -28,6 +28,11 @@ on:
         type: boolean
         required: false
         default: false
+      boot:
+        description: "Also start Ubuntu; without it this builds the parts of an installer alone"
+        type: boolean
+        required: false
+        default: true
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -278,8 +283,8 @@ jobs:
     name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [kernel, guest]
     # The kernels for other processors are not needed here: one that fails to build keeps this
-    # from nothing.
-    if: ${{ !cancelled() }}
+    # from nothing. A run started by hand has no such input, and starts Ubuntu.
+    if: ${{ !cancelled() && inputs.boot != false }}
     strategy:
       fail-fast: false
       # One line for each host and processor.
