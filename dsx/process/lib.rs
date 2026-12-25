@@ -6,6 +6,7 @@
 //! out. The host sees an ordinary process: its memory, its processor time and its name are
 //! the guest process's own.
 //!
+//! - [`admissions`]: which folders a user's service has the container let into while it runs.
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
 //!   size changes carried to a shell in the guest.
@@ -46,6 +47,14 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+#[cfg(any(
+    all(
+        any(windows, target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub mod admissions;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
