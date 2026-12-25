@@ -80,6 +80,25 @@ fn own_address() -> Result<IpAddr, String> {
     own().map_err(|why| format!("this computer is on no network: {why}"))
 }
 
+/// While this is kept, the test is to the distribution what another computer is. Windows drops what one
+/// of its own programs sends to a program in a container at any address of the computer's. DSL has TCP's
+/// `localhost` go around that and nothing else, so no program of the same computer sees how the rest is
+/// published, unless an administrator lets it in, as this does.
+#[cfg(windows)]
+fn as_another_computer() -> Result<impl Sized, String> {
+    let rule = || {
+        let name = dsl_host_core::container::name()?;
+        dsx_process::contain::Container::open(&name)?.reachable_from_host()
+    };
+    rule().map_err(|why| format!("no administrator's rule lets the test in: {why}"))
+}
+
+/// The other hosts have their own programs reach a container's as other computers do.
+#[cfg(not(windows))]
+fn as_another_computer() -> Result<impl Sized, String> {
+    Ok(())
+}
+
 /// What a container's server for datagrams answers a program of the host's at `at`. It may not be there
 /// yet, and nobody says so of a datagram.
 fn answers_at(at: SocketAddr) -> Result<String, String> {
@@ -297,6 +316,7 @@ proxy=$(dpkg --listfiles docker.io | grep '/docker-proxy$')
 echo $! > proxy.pid
 "#,
     )?;
+    let _let_in = as_another_computer()?;
     let at = |port| round_trip((Ipv4Addr::LOCALHOST, port).into());
     let (straight, through) = (at(3060), at(3061));
     println!(
@@ -550,6 +570,7 @@ docker run --detach --name datagrams --publish 3056:80/udp busybox \
             60,
             "docker inspect --format '{{.NetworkSettings.Networks.bridge.Gateway}}' datagrams",
         )?;
+        let _let_in = as_another_computer()?;
         // Each has its answer from where it asked, and the container knows who it is.
         for address in [Ipv4Addr::LOCALHOST.into(), own_address()?] {
             let said = answers_at((address, 3056).into())?;
@@ -572,6 +593,7 @@ docker run --detach --name one --publish {address}:3057:80 --publish {address}:3
 "#
             ),
         )?;
+        let _let_in = as_another_computer()?;
         soon_at((address, 3057).into(), "one")?;
         let answered = answers_at((address, 3057).into())?;
         let said = shell.tries(
@@ -596,7 +618,10 @@ docker run --detach --name sixth --network dsl-sixth --publish 3058:80 --publish
 "#,
         )?;
         let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 3058));
-        let said = soon_at(at, "sixth").and_then(|()| answers_at(at));
+        let said = soon_at(at, "sixth").and_then(|()| {
+            let _let_in = as_another_computer()?;
+            answers_at(at)
+        });
         shell.tries(60, "docker rm --force sixth; docker network rm dsl-sixth")?;
         let said = said?;
         expect(said == "asked", &said)
