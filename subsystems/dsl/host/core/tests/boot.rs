@@ -379,6 +379,25 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(said(&both), "root\n/root\nsystemd");
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
+    // Each of these was the last shell as it ended, with no window open. So is the next one, which
+    // leaves the inodes of all it looked at (the contents of files are the host's). They stay for a
+    // command that may follow. None does, and within a minute they are gone, although a shell is
+    // open by then and nobody tells the kernel anything.
+    let held = "held() { set -- $(cat /proc/sys/fs/inode-nr); echo $1; }; ";
+    let last = "set -- $(held); find /usr > /dev/null; echo $1 $(held)";
+    let left = shell.must(&["sh", "-c", &format!("{held}{last}")]);
+    let left: Vec<u64> = left
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let [before, after] = left[..] else {
+        panic!("{left:?}");
+    };
+    assert!(after > before, "{left:?}");
+    let half = (before + after) / 2;
+    let gone = format!("{held}until [ $(held) -le {half} ]; do sleep 1; done");
+    shell.must(&["timeout", "60", "sh", "-c", &gone]);
+
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
     let expected: Vec<String> = DEVICES_OF_THE_HOST
         .iter()

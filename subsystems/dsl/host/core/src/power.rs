@@ -23,6 +23,7 @@ use dsx_transport::Connection;
 use crate::exports::Exports;
 use crate::held::Held;
 use crate::integration::is_sandbox;
+use crate::looking::{Looking, Looks};
 use crate::session::{KeptOff, Session};
 use crate::shells::Shells;
 use crate::{install, own_settings};
@@ -59,6 +60,7 @@ pub struct Power {
     state: PathBuf,
     session: Arc<Session>,
     shells: Arc<Shells>,
+    looking: Arc<Looking>,
     joined: OnceLock<Joined>,
     held: OnceLock<Held>,
     exports: Arc<Exports>,
@@ -73,12 +75,14 @@ impl Power {
         state: &Path,
         session: Arc<Session>,
         shells: Arc<Shells>,
+        looking: Arc<Looking>,
         first: &[String],
     ) -> Power {
         Power {
             state: state.to_owned(),
             session,
             shells,
+            looking,
             joined: OnceLock::new(),
             held: OnceLock::new(),
             exports: Arc::default(),
@@ -258,15 +262,18 @@ impl Power {
     }
 
     /// Opens the shell that is asked for, in a distribution that starts for it when it is off. No
-    /// user is the distribution's default user.
-    pub fn shell(&self, mut asked: OpenShell) -> Result<Box<dyn Connection>, String> {
+    /// user is the distribution's default user. Whoever asked keeps what counts it as open until it
+    /// ends.
+    pub fn shell(&self, mut asked: OpenShell) -> Result<(Box<dyn Connection>, Looks), String> {
+        // From before it opens: one that ends meanwhile was not the last.
+        let looks = self.looking.shell();
         self.start_and_wait(&asked.distribution)?;
         if asked.user.is_empty() {
             asked.user = self.default_user(&asked.distribution);
             // A user that is gone locks nobody out of the distribution.
             asked.user_or_root = true;
         }
-        self.shells.open(asked)
+        Ok((self.shells.open(asked)?, looks))
     }
 
     /// Whose the shells, the apps and the files of the distribution `id` are that the host opens
@@ -370,13 +377,19 @@ impl Power {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::looking::tests::counting;
     use crate::own_settings::Setting;
     use dsl_base_protocol::decode;
     use dsl_base_protocol::types::Settings;
     use dsx_transport::memory::{connection_pair, MemoryConnection};
+    use std::sync::atomic::Ordering;
 
     /// A service with the distributions `a` and `b`, of which `a` starts first, and its guest.
     fn power(name: &str) -> (Arc<Power>, MemoryConnection, PathBuf) {
+        looked_at(name, Arc::new(Looking::new(|| ())))
+    }
+
+    fn looked_at(name: &str, looking: Arc<Looking>) -> (Arc<Power>, MemoryConnection, PathBuf) {
         let state = std::env::temp_dir().join(format!("dsl-power-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&state);
         std::fs::create_dir_all(&state).unwrap();
@@ -385,7 +398,7 @@ mod tests {
         let shells = Arc::new(Shells::new(Arc::clone(&session)));
         let (service, guest) = connection_pair();
         shells.guest_is_there(service.try_clone_sender());
-        let power = Arc::new(Power::new(&state, session, shells, &first));
+        let power = Arc::new(Power::new(&state, session, shells, looking, &first));
         (power, guest, state)
     }
 
@@ -568,6 +581,44 @@ mod tests {
         assert_eq!(asked(""), ("ana".into(), true));
         assert_eq!(asked("root"), ("root".into(), false));
         assert_eq!(own_settings::default_user(&state, "b"), "root");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_nfr1_a_shell_counts_from_when_it_is_asked_for_until_it_ends() {
+        let (looking, asked) = counting();
+        let (power, mut guest, state) = looked_at("looks", looking);
+        power.guest_is_there();
+        started(&mut guest);
+        power.session.up("a");
+        // The shell's number, and whoever waits for it.
+        let mut ask = || {
+            let power = Arc::clone(&power);
+            let shell = OpenShell {
+                distribution: "a".into(),
+                ..OpenShell::default()
+            };
+            let opening = std::thread::spawn(move || power.shell(shell));
+            let Body::OpenShell(told) = told(&mut guest) else {
+                panic!("the guest was asked for something else");
+            };
+            (told.shell, opening)
+        };
+        let (number, opening) = ask();
+        power
+            .shells
+            .opened(number, Ok(Box::new(connection_pair().0)));
+        let first = opening.join().unwrap().unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a shell is open");
+
+        // The first ends while another opens.
+        let (number, opening) = ask();
+        drop(first);
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a shell opens");
+        // One that did not open is over as well.
+        power.shells.opened(number, Err("no room".into()));
+        assert!(opening.join().unwrap().is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(state).unwrap();
     }
 

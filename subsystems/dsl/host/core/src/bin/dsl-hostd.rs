@@ -23,7 +23,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, ChildStdin, Command, ExitCode, Stdio};
+use std::process::{ChildStderr, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -31,6 +31,8 @@ use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
 use dsl_host_core::held::{self, Held};
 use dsl_host_core::kernel::{self, Start};
+use dsl_host_core::looking::Looking;
+use dsl_host_core::orders::Kernel;
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::ports::Ports;
 use dsl_host_core::power::Power;
@@ -63,28 +65,6 @@ const DIED: &str = "DSL's service crashed; it starts again when it is asked for"
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The guest's power button: the kernel process's input, whose end presses it.
-#[derive(Default)]
-struct PowerButton(Mutex<(Option<ChildStdin>, bool)>);
-
-impl PowerButton {
-    fn wire(&self, input: Option<ChildStdin>) {
-        let mut button = lock(&self.0);
-        // Pressed before there was a guest: it is shut down as it starts.
-        if !button.1 {
-            button.0 = input;
-        }
-    }
-
-    fn press(&self) {
-        *lock(&self.0) = (None, true);
-    }
-
-    fn is_pressed(&self) -> bool {
-        lock(&self.0).1
-    }
 }
 
 /// Whoever started the service, until that was told how the start went.
@@ -254,12 +234,16 @@ fn run_guest(
         None => vec![choosing::named(state, arguments.start.as_deref())?],
     };
     let session = Arc::new(Session::new(installed.ids(), &first));
-    let button = Arc::new(PowerButton::default());
+    let guest = Arc::new(Kernel::default());
+    let looking = {
+        let guest = Arc::clone(&guest);
+        Arc::new(Looking::new(move || guest.let_go()))
+    };
     let stop: Arc<dyn Fn() + Send + Sync> = {
-        let (session, button) = (Arc::clone(&session), Arc::clone(&button));
+        let (session, guest) = (Arc::clone(&session), Arc::clone(&guest));
         Arc::new(move || {
             session.stopping();
-            button.press();
+            guest.press();
         })
     };
     {
@@ -275,6 +259,7 @@ fn run_guest(
         state,
         Arc::clone(&session),
         Arc::clone(&shells),
+        Arc::clone(&looking),
         &first,
     ));
     let about = Running {
@@ -284,6 +269,7 @@ fn run_guest(
         session: Arc::clone(&session),
         power: Arc::clone(&power),
         ports: Arc::clone(&ports),
+        looking: Arc::clone(&looking),
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
@@ -355,7 +341,9 @@ fn run_guest(
     let mut kernel = running
         .start(state, &mut command)
         .map_err(|e| format!("starting {}: {e}", plan.program.display()))?;
-    button.wire(kernel.stdin.take());
+    if let Some(input) = kernel.stdin.take() {
+        guest.runs(input);
+    }
     let errors = kernel.stderr.take().map(pass_on);
     for part in &mut parts {
         part.started(&about);
@@ -381,7 +369,7 @@ fn run_guest(
     let why = why_ended(
         status.code(),
         &running::how_ended(status),
-        button.is_pressed(),
+        guest.is_pressed(),
         &said.unwrap_or_default(),
     );
     eprintln!("dsl-hostd: {why}");

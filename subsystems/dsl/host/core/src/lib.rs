@@ -28,7 +28,9 @@
 //! - [`limit`]: the most that a distribution may take of the host's drive.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
+//! - [`looking`]: whether a shell or a window of the guest is open.
 //! - `moving`: copies a distribution to another drive.
+//! - [`orders`]: what the service tells the guest's kernel while it runs.
 //! - [`own_settings`]: the settings of each distribution, as WSL has them in `/etc/wsl.conf`.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`place`]: the folder of each distribution, which the user may choose.
@@ -80,7 +82,9 @@ pub mod leaving;
 pub mod limit;
 pub mod lock;
 pub mod log;
+pub mod looking;
 mod moving;
+pub mod orders;
 pub mod own_settings;
 pub mod parts;
 pub mod place;

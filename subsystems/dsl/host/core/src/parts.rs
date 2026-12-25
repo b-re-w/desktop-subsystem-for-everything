@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use dsx_files::folder::Offered;
 
+use crate::looking::Looking;
 use crate::ports::Ports;
 use crate::power::Power;
 use crate::session::Session;
@@ -37,6 +38,8 @@ pub struct Running<'a> {
     pub power: Arc<Power>,
     /// The distributions' ports at the host's localhost.
     pub ports: Arc<Ports>,
+    /// Who looks at the guest: a part that shows windows of it counts them there.
+    pub looking: Arc<Looking>,
 }
 
 /// What a part gives the kernel process to start with, beside its links.
