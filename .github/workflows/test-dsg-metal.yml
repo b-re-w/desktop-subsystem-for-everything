@@ -78,12 +78,15 @@ jobs:
           bash subsystems/dsg/metal/windows/tools.sh ${{ matrix.tools }} .scratch/metal-tools
           tools="$(cygpath -m "$PWD/.scratch/metal-tools")"
           ls "$SYSTEMROOT/System32/vulkan-1.dll"
+          # Visual Studio's own Clang: its C++ library refuses the older one that some images have first
+          clang="$("$(cygpath -u "$PROGRAMFILES (x86)")/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -find 'VC\Tools\Llvm\${{ matrix.tools == 'arm64' && 'ARM64' || 'x64' }}\bin\clang++.exe' | tr -d '\r' | tail -1)"
+          clang="$(cygpath -m "${clang:-$(command -v clang++)}")"
+          "$clang" --version
           {
-            echo "CXX=clang++"
+            echo "CXX=$clang"
             echo "LLVM_INCLUDE=$tools/llvm/include"
             echo "LLVM_AS=$tools/llvm/bin/llvm-as.exe"
           } >> "$GITHUB_ENV"
-          clang++ --version
 
       # The runner's programs are elevated, and Vulkan's loader then takes drivers from the registry
       # and not from the environment.

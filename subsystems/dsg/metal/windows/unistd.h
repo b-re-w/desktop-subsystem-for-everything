@@ -1,8 +1,10 @@
 // The part of POSIX that indium uses, on Windows. See posix.cpp.
 #pragma once
 
+#include <io.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <cstdio>
 
 typedef ptrdiff_t ssize_t;
 typedef long long off_t;
