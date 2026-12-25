@@ -13,12 +13,14 @@ public yet.
 ## Status
 
 The kernel compiles and links for x86-64, starts on its own path and prints its version line, on
-Windows and on Linux. It then stops at the first question to the physical map
-(`pmap_free_pages`), says so and ends with code 64. "DSG kernel test" in `.github/workflows/`
-builds it on Linux and requires that line on both.
+Windows and on Linux. The physical map of the kernel's own memory is written and has not run yet:
+the kernel is to go through the start of its virtual memory, stop where it asks for the machine's
+interrupt controller (`machine_init`), say so and end with code 64. Before that it prints how many
+pages the host shows for it. "DSG kernel test" in `.github/workflows/` builds it on Linux and
+starts it nowhere for now (see "Corecrypto").
 
-Not written: the physical map, interrupts and the timer, idle, other processors, guest
-processes, and ARM64.
+Not written: interrupts and the timer, idle, other processors, the memory of guest processes,
+giving free memory back to the host, and ARM64.
 
 ## Contents
 
@@ -28,8 +30,8 @@ processes, and ARM64.
 - `patches/`: changes to XNU's files, one topic each. They stay under XNU's licence, the Apple
   Public Source License 2.0. What they change is inside `#if CONFIG_HOSTED`, except what
   building outside macOS needs.
-- `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console
-  and the interrupt flag.
+- `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console,
+  the interrupt flag, and what the host shows of the kernel's memory.
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`) and small stand-ins for macOS's tools.
 - `tests/`: a test of `macho_to_elf.py`.
@@ -39,11 +41,25 @@ processes, and ARM64.
 - **The processor's data.** On a PC the GS register leads to it. The host and the guest's
   programs use that register themselves, so here each kernel stack holds the pointer, at a
   place the stack pointer gives (`CPU_DATA()` in `osfmk/i386/cpu_data.h`).
+- **Memory.** The host puts the kernel where it likes, and the kernel learns its addresses when it
+  starts. Its page tables are a PC's, in its own memory, and the only record of what is where. No
+  processor walks them in the host process: where a PC's kernel flushes a TLB, and where it has
+  entered a page, the host is made to show what the tables say (`hosted_views_follow()`). Physical
+  memory as a whole is where the host gave it, so what is reached through it needs no view.
 - **Interrupts.** The interrupt flag is a field of the processor's data. The host sets bits in
   memory, and the kernel looks at them where it turns interrupts on.
 - **Text is not written.** A `static_if` asks its key, where a PC's kernel rewrites its code.
 - **The processor is the host's.** The kernel describes it from `CPUID` alone and reads no model
   specific register.
+
+## Corecrypto
+
+XNU's source carries a part of Apple's corecrypto (`EXTERNAL_HEADERS/corecrypto`,
+`osfmk/corecrypto`). Every file of it is under Apple's Internal Use License, which does not allow
+it to be handed on, and only some name the Apple Public Source License beside it. A kernel built
+with it is therefore for the computer that built it: the workflow uploads no image, and the
+compiler's cache keeps nothing made of these files. Headers and an implementation of the project's
+own are to replace both folders before any kernel is handed out.
 
 ## A compiler that knows types
 

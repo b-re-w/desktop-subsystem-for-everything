@@ -167,14 +167,17 @@ for name in clang clang++; do
     script "$bin/$name" <<EOF
 #!/usr/bin/env bash
 arguments=()
+cache=$(printf '%q' "$ccache")
 while ((\$#)); do
     case "\$1" in
+        # Apple's corecrypto is not to be handed on, so nothing made of its files is kept.
+        */corecrypto/*.c) cache=""; arguments+=("\$1"); shift ;;
         -mno-implicit-sme) shift ;;
         -MJ) : > "\$2"; shift 2 ;;
         *) arguments+=("\$1"); shift ;;
     esac
 done
-exec $ccache $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything
+exec \$cache $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything
 EOF
 done
 
