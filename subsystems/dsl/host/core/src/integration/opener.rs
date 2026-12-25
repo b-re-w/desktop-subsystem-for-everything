@@ -5,7 +5,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use dsl_integration_protocol::{decode, greet, send, Body, OpenApp, ShareFolder};
+use dsl_integration_protocol::{
+    decode, greet, send, Body, Distribution, OpenApp, ShareFolder, WatchDistributions,
+};
 use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
 use dsx_transport::Connection;
@@ -109,6 +111,35 @@ pub fn share(state: &Path, distribution: &str, what: &str, on: bool) -> Result<b
         on,
     });
     ask(connection, body).map(|()| true)
+}
+
+/// How each distribution is while the service runs: now, and again at each change.
+pub struct Distributions(Box<dyn Connection>);
+
+impl Iterator for Distributions {
+    type Item = Vec<Distribution>;
+
+    fn next(&mut self) -> Option<Vec<Distribution>> {
+        loop {
+            let frame = self.0.recv(None).ok()?;
+            if let Some(Body::Distributions(told)) = decode(&frame).ok()? {
+                return Some(told.distributions);
+            }
+        }
+    }
+}
+
+/// Follows how each distribution is. `None` when no service runs.
+pub fn watch_distributions(state: &Path) -> Result<Option<Distributions>, String> {
+    let Ok(mut connection) = connect(&channels::place(state, ENTRIES)) else {
+        return Ok(None);
+    };
+    greet(&mut *connection, BUILD)?;
+    send(
+        &mut *connection,
+        Body::WatchDistributions(WatchDistributions {}),
+    )?;
+    Ok(Some(Distributions(connection)))
 }
 
 /// Asks the service for something, and waits until it is done.

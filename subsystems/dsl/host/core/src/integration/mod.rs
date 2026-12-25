@@ -124,7 +124,11 @@ impl Part for Integration {
             .map(|id| (id.clone(), several.then(|| display_name(id))))
             .collect();
         let menu = menu::Menu::open(state, names)?;
-        let opening = Arc::new(opening::Opening::new(menu, Arc::clone(&shares)));
+        let opening = Arc::new(opening::Opening::new(
+            menu,
+            Arc::clone(&shares),
+            Arc::clone(&running.session),
+        ));
 
         let place = channels::place(state, ENTRIES);
         let entries = Arc::clone(&opening);

@@ -1,7 +1,9 @@
 //! What the service knows of the user's guest, and tells whoever asks.
 
+use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use dsl_integration_protocol::{Distribution, DistributionState, Distributions};
 use dsx_process::session::SessionState;
 use dsx_protocol::host_api::types::{self, envelope::Body, Envelope};
 use dsx_transport::{FrameSender, TransportError};
@@ -68,10 +70,17 @@ impl Status {
 
 struct Now {
     status: Status,
+    /// Every distribution of the guest.
+    all: Vec<String>,
     /// The distributions that are not up yet, and those that are.
     awaited: Vec<String>,
     up: Vec<String>,
+    /// Why each one that ended by itself did.
+    failures: BTreeMap<String, String>,
     watches: Vec<Box<dyn FrameSender>>,
+    /// Who hears how each distribution is, by [`Session::watch_distributions`]'s numbers.
+    distribution_watches: BTreeMap<u64, Box<dyn FrameSender>>,
+    last_watch: u64,
 }
 
 /// The guest of this service, from its start until it stopped. The service lives as long.
@@ -86,9 +95,13 @@ impl Session {
                 reason: String::new(),
                 problem: String::new(),
             },
+            all: distributions.to_vec(),
             awaited: distributions.to_vec(),
             up: Vec::new(),
+            failures: BTreeMap::new(),
             watches: Vec::new(),
+            distribution_watches: BTreeMap::new(),
+            last_watch: 0,
         };
         Session(Mutex::new(now), Condvar::new())
     }
@@ -101,11 +114,16 @@ impl Session {
     /// left is forgotten.
     fn change(&self, change: impl FnOnce(&mut Now)) {
         let mut now = self.now();
-        let before = now.status.clone();
+        let before = (now.status.clone(), now.distributions());
         change(&mut now);
-        if now.status != before {
+        if now.status != before.0 {
             let frame = now.status.change();
             now.watches.retain_mut(|watch| watch.send(&frame).is_ok());
+        }
+        let distributions = now.distributions();
+        if distributions != before.1 {
+            let frame = told(distributions);
+            (now.distribution_watches).retain(|_, watch| watch.send(&frame).is_ok());
         }
         drop(now);
         self.1.notify_all();
@@ -123,6 +141,24 @@ impl Session {
         Ok(())
     }
 
+    /// Tells `watch` how each distribution is, now and at every change, until
+    /// [`Session::unwatch_distributions`] is given the number this returns.
+    pub fn watch_distributions(
+        &self,
+        mut watch: Box<dyn FrameSender>,
+    ) -> Result<u64, TransportError> {
+        let mut now = self.now();
+        watch.send(&told(now.distributions()))?;
+        now.last_watch += 1;
+        let number = now.last_watch;
+        now.distribution_watches.insert(number, watch);
+        Ok(number)
+    }
+
+    pub fn unwatch_distributions(&self, number: u64) {
+        self.now().distribution_watches.remove(&number);
+    }
+
     /// The distribution `id` is up; with the last one, so is the guest.
     pub fn up(&self, id: &str) {
         self.change(|now| {
@@ -136,6 +172,7 @@ impl Session {
         self.change(|now| {
             if !failure.is_empty() {
                 now.status.problem = format!("{id}: {failure}");
+                now.failures.insert(id.to_owned(), failure.to_owned());
             }
             now.arrived(id);
             now.up.retain(|up| up != id);
@@ -185,7 +222,34 @@ impl Session {
     }
 }
 
+/// The frame that says how each distribution is.
+fn told(distributions: Vec<Distribution>) -> Vec<u8> {
+    dsl_integration_protocol::encode(dsl_integration_protocol::Body::Distributions(
+        Distributions { distributions },
+    ))
+}
+
 impl Now {
+    /// How each distribution is.
+    fn distributions(&self) -> Vec<Distribution> {
+        let state = |id: &String| {
+            let (up, awaited) = (self.up.contains(id), self.awaited.contains(id));
+            match self.status.state {
+                SessionState::Stopped => DistributionState::Stopped,
+                SessionState::Stopping if up || awaited => DistributionState::Stopping,
+                _ if up => DistributionState::Running,
+                _ if awaited => DistributionState::Starting,
+                _ => DistributionState::Stopped,
+            }
+        };
+        let one = |id: &String| Distribution {
+            id: id.clone(),
+            state: state(id) as i32,
+            problem: self.failures.get(id).cloned().unwrap_or_default(),
+        };
+        self.all.iter().map(one).collect()
+    }
+
     fn stop(&mut self) {
         if self.status.state != SessionState::Stopped {
             self.status.state = SessionState::Stopping;
@@ -274,6 +338,37 @@ mod tests {
             why_ended(Some(2), "exit status: 2", false, refused),
             format!("DSL could not start: {refused}")
         );
+    }
+
+    #[test]
+    fn x_fr20_each_distribution_is_told_as_it_is() {
+        use dsx_transport::Connection;
+        let session = Session::new(&["a".into(), "b".into()]);
+        let (mut ours, theirs) = dsx_transport::memory::connection_pair();
+        let sender = theirs.try_clone_sender().unwrap();
+        let number = session.watch_distributions(sender).unwrap();
+        let mut heard = || {
+            let frame = ours.recv(None).unwrap();
+            let Ok(Some(dsl_integration_protocol::Body::Distributions(told))) =
+                dsl_integration_protocol::decode(&frame)
+            else {
+                panic!("something else was told");
+            };
+            let of = |one: Distribution| (one.id.clone(), one.state(), one.problem);
+            told.distributions.into_iter().map(of).collect::<Vec<_>>()
+        };
+        use DistributionState::{Running, Starting, Stopped, Stopping};
+        let two = |a, b, why: &str| [("a".into(), a, String::new()), ("b".into(), b, why.into())];
+        assert_eq!(heard(), two(Starting, Starting, ""));
+        session.up("a");
+        assert_eq!(heard(), two(Running, Starting, ""));
+        session.ended("b", "no disk");
+        assert_eq!(heard(), two(Running, Stopped, "no disk"));
+        session.stopping();
+        assert_eq!(heard(), two(Stopping, Stopped, "no disk"));
+        // Whoever left is told nothing more, and nothing is kept for it.
+        session.unwatch_distributions(number);
+        assert!(session.now().distribution_watches.is_empty());
     }
 
     #[test]

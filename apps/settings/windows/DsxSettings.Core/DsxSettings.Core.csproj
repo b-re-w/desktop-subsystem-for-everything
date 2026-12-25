@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    What the settings app knows apart from its screens: how to ask a subsystem's program for what
+    it has, and what the pages show of it. It has no WPF dependency, so its tests run with a plain
+    `dotnet test`.
+
+    It builds for .NET Framework 4.8, the runtime the app uses, and is merged into the app's
+    executable when the app is built, so it never ships as a DLL of its own.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <RootNamespace>Dsx.Settings.Core</RootNamespace>
+    <AssemblyName>DsxSettings.Core</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+
+  <!-- The texts in every language, one table for each, which the apps of all hosts read. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\texts\*.json" LogicalName="texts/%(Filename).json" WithCulture="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Polyfills\DsxSettings.Polyfills.csproj" />
+  </ItemGroup>
+</Project>

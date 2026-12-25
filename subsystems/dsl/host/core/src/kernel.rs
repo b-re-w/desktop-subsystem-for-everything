@@ -115,8 +115,6 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
         start.memory_mb.to_string(),
     ];
     arguments.extend(["--guest-name".to_owned(), GUEST_NAME.to_owned()]);
-    // A distribution's servers are the user's own, who opens them at the host's localhost.
-    arguments.push("--localhost".to_owned());
     arguments.extend([
         "--first-files".to_owned(),
         start.first_files.display().to_string(),
@@ -188,8 +186,10 @@ mod tests {
         ]
     }
 
+    /// With `--localhost` every port is open until the service says which are, one that the user
+    /// turned off too.
     #[test]
-    fn x_fr7_a_distributions_servers_are_reached_at_the_hosts_localhost() {
+    fn l_fr20_no_port_is_at_localhost_before_the_service_says_which_are() {
         let plan = plan(&Start {
             program: Path::new("dsx-process-kernel"),
             image: Path::new("dsl-kernel"),
@@ -202,9 +202,7 @@ mod tests {
             given: &Given::default(),
         })
         .unwrap();
-        // It is an option of the program's, so it comes before the kernel's image.
-        let place = |word: &str| plan.arguments.iter().position(|given| given == word);
-        assert!(place("--localhost").unwrap() < place("dsl-kernel").unwrap());
+        assert!(!plan.arguments.iter().any(|given| given == "--localhost"));
     }
 
     #[test]

@@ -605,6 +605,140 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
     }
 }
 
+/// What `dsl settings --json --watch` says, which is what the settings app shows.
+struct Watch {
+    program: std::process::Child,
+    lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
+}
+
+impl Watch {
+    fn new(shell: &Shell) -> Watch {
+        let mut program = program(&shell.programs, "dsl")
+            .arg("--state")
+            .arg(&shell.state)
+            .args(["settings", "--json", "--watch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(program.stdout.take().unwrap()).lines();
+        Watch { program, lines }
+    }
+
+    /// Returns once the one distribution's `port` is as `is` asks. It gets `null` for a port that
+    /// is not listed.
+    fn until(&mut self, port: u16, what: &str, is: impl Fn(&serde_json::Value) -> bool) {
+        for line in self.lines.by_ref() {
+            let said: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let ports = said["instances"][0]["ports"].as_array().unwrap();
+            let row = ports.iter().find(|row| row["port"] == port);
+            println!("port {port}: {row:?}");
+            if is(row.unwrap_or(&serde_json::Value::Null)) {
+                return;
+            }
+        }
+        panic!("the settings ended before port {port} was {what}");
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // It ends with its input.
+        drop(self.program.stdin.take());
+        let _ = self.program.wait();
+    }
+}
+
+/// The ports of a distribution as the settings app has them: listed while a server runs, turned
+/// off and on, and given another number, which it keeps when the distribution was off.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr20_a_distributions_port_is_listed_turned_off_and_moved() {
+    use std::io::Read;
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    const LIMIT: Duration = Duration::from_secs(60);
+    const PORT: u16 = 3040;
+    const MOVED: u16 = 3041;
+
+    let shell = shell("ports");
+    let dsl = |words: &[&str]| {
+        let done = program(&shell.programs, "dsl")
+            .arg("--state")
+            .arg(&shell.state)
+            .args(words)
+            .status()
+            .unwrap();
+        assert!(done.success(), "{words:?} ended with {done}");
+    };
+    let turn = |how: &[&str]| dsl(&[&["port", &shell.id, &PORT.to_string()], how].concat());
+    let serve = || {
+        let server = format!(
+            "import os, socket; place = socket.create_server(('127.0.0.1', {PORT})); \
+             os.fork() and os._exit(0); \
+             [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]"
+        );
+        shell.must(&[
+            "systemd-run",
+            "--unit=dsl-test-server",
+            "--service-type=forking",
+            "python3",
+            "-c",
+            &server,
+        ]);
+    };
+    let answers = |port: u16| {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let Ok(mut reached) = TcpStream::connect_timeout(&at, LIMIT) else {
+            return false;
+        };
+        reached.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut said = String::new();
+        reached.read_to_string(&mut said).is_ok() && said == "inside"
+    };
+    // The command ends when the service has the choice, and the kernel's process hears of it after
+    // that, which nothing tells the host's programs.
+    let becomes = |port: u16, open: bool| {
+        let end = Instant::now() + LIMIT;
+        while answers(port) != open {
+            assert!(Instant::now() < end, "{port} did not become open={open}");
+        }
+    };
+
+    shell.say_faults();
+    let mut watch = Watch::new(&shell);
+    watch.until(PORT, "absent", |row| row.is_null());
+    serve();
+    watch.until(PORT, "listed", |row| {
+        row["listening"] == true && row["open"] == true && row["host_port"] == PORT
+    });
+    becomes(PORT, true);
+
+    turn(&["off"]);
+    watch.until(PORT, "off", |row| row["open"] == false);
+    becomes(PORT, false);
+    turn(&["on"]);
+    watch.until(PORT, "on", |row| row["open"] == true);
+    becomes(PORT, true);
+
+    let moved = |row: &serde_json::Value| row["open"] == true && row["host_port"] == MOVED;
+    turn(&["on", &MOVED.to_string()]);
+    watch.until(PORT, "moved", moved);
+    becomes(MOVED, true);
+    becomes(PORT, false);
+
+    drop(watch);
+    dsl(&["stop"]);
+    assert!(!answers(MOVED), "a distribution that is off has a server");
+    // The shell starts DSL again.
+    serve();
+    let mut watch = Watch::new(&shell);
+    watch.until(PORT, "moved again", |row| {
+        moved(row) && row["listening"] == true
+    });
+    becomes(MOVED, true);
+    assert!(!answers(PORT), "the port has its first number too");
+}
+
 /// As a user installs a program: `at` has a service, whose files its maintainer script gives to
 /// another user before it has systemd start it, and `hello` is a program alone, installed from a
 /// shell that a user types in.

@@ -12,7 +12,8 @@ use dsx_process::session::SessionState;
 use dsx_process::shell_client;
 use dsx_process::terminal::ShellSpec;
 use dsx_protocol::host_api::types::{
-    envelope::Body, request, response, GetStatus, Request, Role, StopSession, WatchStatus,
+    envelope::Body, request, response, GetStatus, GuestPort, Request, Role, SetGuestPort,
+    StopSession, WatchGuestPorts, WatchStatus,
 };
 use dsx_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
 use dsx_transport::{Connection, Listener, TransportError};
@@ -146,6 +147,23 @@ impl Service {
         }
     }
 
+    /// Opens or closes a port of a distribution at the host's localhost, at once and from then on.
+    pub fn set_port(&mut self, set: SetGuestPort) -> Result<(), String> {
+        match self.ask(request::Body::SetGuestPort(set)) {
+            Ok(response::Body::Done(_)) => Ok(()),
+            Ok(_) => Err("DSL's service answered something else".to_owned()),
+            Err(Over::Ended) => Err("DSL ended before the port was changed".to_owned()),
+            Err(Over::Failed(why)) => Err(why),
+        }
+    }
+
+    /// Gives the distributions' ports from now on. The connection is for them alone, so this is
+    /// used up.
+    pub fn watch_ports(mut self) -> Result<PortsWatch, String> {
+        ended(self.ask(request::Body::WatchGuestPorts(WatchGuestPorts {})))?;
+        Ok(PortsWatch(self))
+    }
+
     /// Shuts the guest down. [`Service::watch`] says when it is.
     pub fn stop(&mut self) -> Result<(), String> {
         ended(self.state(request::Body::StopSession(StopSession {}))).map(drop)
@@ -165,6 +183,22 @@ impl Service {
                 if let Some(status) = status.filter(&enough) {
                     return Ok(status);
                 }
+            }
+        }
+    }
+}
+
+/// Every port of the distributions: the first one now, and another each time one changed, until
+/// the service ends.
+pub struct PortsWatch(Service);
+
+impl Iterator for PortsWatch {
+    type Item = Vec<GuestPort>;
+
+    fn next(&mut self) -> Option<Vec<GuestPort>> {
+        loop {
+            if let Body::GuestPorts(told) = self.0.next().ok()? {
+                return Some(told.ports);
             }
         }
     }

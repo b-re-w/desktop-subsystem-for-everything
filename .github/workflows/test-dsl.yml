@@ -427,6 +427,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost
 
+      - name: Turn a port of Ubuntu off and move it
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr20_a_distributions_port_is_listed_turned_off_and_moved
+
       - name: Install packages in Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl

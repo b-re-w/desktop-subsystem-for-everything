@@ -27,12 +27,20 @@
 //!                          turns one on or off: `drives`, a standard folder (`Documents`), or
 //!                          the whole path of a folder; at once when DSL runs. What a program has
 //!                          open in a folder that is turned off gives it an error from then on
+//! dsl port <id>            the ports of a distribution the host's programs reach at `localhost`
+//! dsl port <id> <port> on|off [<host port>]
+//!                          opens or closes one at once, and keeps it so; with another number,
+//!                          that is the one it has on the host
+//! dsl settings             opens the settings app
+//! dsl settings --json [--watch]
+//!                          what that app shows, as one line of JSON; with `--watch` another one
+//!                          at each change, until this program's input ends
 //! ```
 //!
 //! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 use dsl_host_core::distros::{self, Processor};
 use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
@@ -40,11 +48,20 @@ use dsl_host_core::integration::shell_folder::{Folder, Places};
 use dsl_host_core::integration::{self, opener};
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::{self, Service};
-use dsl_host_core::{command_line, install, layout, places};
+use dsl_host_core::{command_line, install, layout, places, ports, settings};
 use dsx_files::file_share::FOLDERS;
 use dsx_process::session::SessionState;
 use dsx_process::shell_client;
 use dsx_process::terminal::NOT_STARTED;
+use dsx_protocol::host_api::types::SetGuestPort;
+
+/// Where this host's build of the settings app is, below the folder of this program.
+#[cfg(windows)]
+const SETTINGS_APP: &str = r"settings\DsxSettings.exe";
+#[cfg(target_os = "linux")]
+const SETTINGS_APP: &str = "dsx-settings";
+#[cfg(target_os = "macos")]
+const SETTINGS_APP: &str = "DSX Settings.app/Contents/MacOS/DsxSettings";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -53,6 +70,7 @@ fn main() -> ExitCode {
         ["--state", folder, rest @ ..] => (Some(PathBuf::from(folder)), rest),
         words => (None, words),
     };
+    let is_named = named.is_some();
     let result = match (named.or_else(places::state), words) {
         (None, _) => Err("this user has no folder for DSL's state".to_owned()),
         (Some(state), ["list"]) => list(&state),
@@ -71,10 +89,24 @@ fn main() -> ExitCode {
         (Some(state), ["share", id]) => shared(&state, id),
         (Some(state), ["share", id, what, "on"]) => share(&state, id, what, true),
         (Some(state), ["share", id, what, "off"]) => share(&state, id, what, false),
+        (Some(state), ["port", id]) => list_ports(&state, id),
+        (Some(state), ["port", id, port, on, rest @ ..]) if rest.len() < 2 => {
+            port_words(port, on, rest.first().copied())
+                .and_then(|(port, open, host_port)| set_port(&state, id, port, open, host_port))
+        }
+        (Some(state), ["settings"]) => open_settings(&state, is_named),
+        (Some(state), ["settings", "--json"]) => {
+            println!("{}", settings::once(&state));
+            Ok(())
+        }
+        (Some(state), ["settings", "--json", "--watch"]) => {
+            settings::watch(&state, std::io::stdin(), &mut std::io::stdout())
+        }
         _ => Err(
             "usage: dsl list | dsl install [--image <file>] [<id>] | dsl remove <id> | dsl start | \
              dsl stop | dsl status | dsl shell [--cd <folder>] [-- <command>] | \
-             dsl share <id> [<folder>|drives on|off]"
+             dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port> on|off [<host port>]] | \
+             dsl settings"
                 .to_owned(),
         ),
     };
@@ -85,6 +117,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Opens DSX's settings app, which asks this program for everything it shows.
+fn open_settings(state: &Path, is_named: bool) -> Result<(), String> {
+    let own = std::env::current_exe().map_err(|why| why.to_string())?;
+    let app = own.with_file_name(SETTINGS_APP);
+    let mut command = std::process::Command::new(&app);
+    if is_named {
+        let state = std::path::absolute(state).map_err(|why| why.to_string())?;
+        command.arg("--state").arg(state);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|why| format!("{}: {why}", app.display()))
 }
 
 fn list(state: &Path) -> Result<(), String> {
@@ -201,6 +251,65 @@ fn share(state: &Path, id: &str, what: &str, on: bool) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", layout::settings(state, id).display()))
 }
 
+/// The words after a distribution in `dsl port`. Without a host's port it stays what it was.
+fn port_words(
+    port: &str,
+    on: &str,
+    host_port: Option<&str>,
+) -> Result<(u32, bool, Option<u32>), String> {
+    let number = |word: &str| {
+        let number = word.parse().ok().filter(|port| (1..=65535).contains(port));
+        number.ok_or_else(|| format!("a port is a number from 1 to 65535, not {word}"))
+    };
+    let open = ports::on_or_off(on).ok_or_else(|| format!("a port is on or off, not {on}"))?;
+    Ok((number(port)?, open, host_port.map(number).transpose()?))
+}
+
+fn list_ports(state: &Path, id: &str) -> Result<(), String> {
+    check_installed(state, id)?;
+    for port in settings::ports_of(state, id)? {
+        let on = if port.open { "on " } else { "off" };
+        let at = if port.host_port == port.port {
+            String::new()
+        } else {
+            format!(" at {}", port.host_port)
+        };
+        let taken = if port.taken {
+            ", which another program has"
+        } else {
+            ""
+        };
+        println!("{on} {:<5}{at}{taken} {}", port.port, port.name);
+    }
+    Ok(())
+}
+
+fn set_port(
+    state: &Path,
+    id: &str,
+    port: u32,
+    open: bool,
+    host_port: Option<u32>,
+) -> Result<(), String> {
+    check_installed(state, id)?;
+    let kept = || {
+        let chosen = ports::read(state, &[id.to_owned()]);
+        let host_port = chosen.get(id, port as u16)?.host_port?;
+        Some(u32::from(host_port))
+    };
+    let set = SetGuestPort {
+        owner: id.to_owned(),
+        port,
+        open,
+        host_port: host_port.or_else(kept).unwrap_or(0),
+    };
+    match Service::connect(state)? {
+        Some(mut service) => service.set_port(set),
+        // DSL does not run: it starts with what is chosen here.
+        None => ports::keep(state, &set),
+    }
+}
+
 fn start(state: &Path) -> Result<(), String> {
     let mut service = starting::ensure(state, None)?;
     let now = service.watch(|now| now.state != SessionState::Starting)?;
@@ -252,7 +361,24 @@ fn status(state: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_words;
+    use super::{port_words, shell_words};
+
+    #[test]
+    fn l_fr20_the_command_opens_closes_and_moves_a_port() {
+        assert_eq!(port_words("80", "off", None), Ok((80, false, None)));
+        assert_eq!(
+            port_words("80", "on", Some("8080")),
+            Ok((80, true, Some(8080)))
+        );
+        for (port, on, host_port) in [
+            ("0", "on", None),
+            ("65536", "on", None),
+            ("80", "open", None),
+            ("80", "on", Some("0")),
+        ] {
+            assert!(port_words(port, on, host_port).is_err());
+        }
+    }
 
     #[test]
     fn lfr12_cd_and_the_command_are_told_apart() {

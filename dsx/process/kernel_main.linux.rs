@@ -130,9 +130,9 @@ pub fn prepare() {
     }
 }
 
-/// A connection to the host's service at `place`, in the protocol's frames.
-pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
-    crate::devices::connect_service(place)
+/// What connects to the host's service at a place, in the protocol's frames.
+pub fn service_connector(_names: &Names) -> crate::devices::ConnectService {
+    std::sync::Arc::new(crate::devices::connect_service)
 }
 
 /// The names before any option.
