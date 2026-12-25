@@ -56,6 +56,8 @@ EfiMemoryRange hosted_memory_map;
 /* The physical address of the first byte of the memory, which is at memory_base, and its size. */
 static pmap_paddr_t memory_first;
 static vm_size_t memory_size;
+/* How much of it the image has, in whole pieces. */
+static vm_size_t image_size;
 
 /* One view is made or taken away at a time, between reading the tables and doing as they say. */
 SIMPLE_LOCK_DECLARE(hosted_views_lock, 0);
@@ -70,7 +72,7 @@ static struct {
 /*
  * Where everything is. Physical addresses do not begin at 0, whose page means "none", and an
  * address has the same place in a large page as its physical address, so the direct map is made
- * of large pages in the tables.
+ * of large pages in the tables, but for the image.
  */
 void
 hosted_vm_init(boot_args *args)
@@ -78,7 +80,7 @@ hosted_vm_init(boot_args *args)
 	const struct hosted_host *host = hosted_table;
 	vm_offset_t base = host->memory_base;
 	vm_size_t image = (vm_size_t)_mh_execute_header.reserved * PAGE_SIZE;
-	vm_offset_t low, high;
+	vm_offset_t low, high, pending;
 
 	if ((vm_offset_t)&_mh_execute_header != base || image == 0) {
 		panic("the image is at %p, says it has %#lx bytes, and the memory begins at %#lx",
@@ -86,6 +88,19 @@ hosted_vm_init(boot_args *args)
 	}
 	memory_size = host->memory_size;
 	image = (image + PIECE - 1) & ~(PIECE - 1);
+	image_size = image;
+	/*
+	 * The words of waiting interrupts are behind the image when programs' compartments are to have
+	 * them too, and in the host's own memory otherwise.
+	 */
+	pending = (vm_offset_t)host->pending;
+	if (pending >= base && pending - base < memory_size) {
+		if (pending - base > image + PIECE) {
+			panic("the words of waiting interrupts are at %#lx, far behind the image", pending);
+		}
+		image = MAX(image, pending - base + host->processors * sizeof(host->pending[0]));
+		image = (image + PIECE - 1) & ~(PIECE - 1);
+	}
 	if (image >= memory_size) {
 		panic("the image takes %#lx bytes of %#lx", image, memory_size);
 	}
@@ -160,6 +175,57 @@ take_table(void)
 }
 
 /*
+ * What the page at `va`, in the image, may be used for, as the segment it is in says. In the host
+ * process the host sees to that. In a program's compartment these entries do, and there nothing
+ * begins before the segments have their last protection, which they are given here at once.
+ */
+static pt_entry_t
+image_rights(vm_offset_t va)
+{
+	kernel_segment_command_t *segment;
+
+	for (segment = firstseg(); segment != NULL;
+	    segment = nextsegfromheader(&_mh_execute_header, segment)) {
+		if (va < segment->vmaddr || va - segment->vmaddr >= segment->vmsize) {
+			continue;
+		}
+		if ((segment->initprot & VM_PROT_WRITE) && (segment->initprot & VM_PROT_EXECUTE)) {
+			panic("segment %.16s can be written and run", segment->segname);
+		}
+		return (segment->initprot & VM_PROT_WRITE ? INTEL_PTE_WRITE : 0) |
+		       (segment->initprot & VM_PROT_EXECUTE ? 0 : INTEL_PTE_NX);
+	}
+	/* The loader's own list of addresses, which nobody reads any more. */
+	return INTEL_PTE_NX;
+}
+
+/* The direct map's entry for the large page at `va`: small pages where the image has any of it. */
+static pd_entry_t
+direct_entry(vm_offset_t va)
+{
+	const pt_entry_t there = INTEL_PTE_VALID | INTEL_PTE_WIRED | INTEL_PTE_REF | INTEL_PTE_MOD;
+	const vm_offset_t base = hosted_table->memory_base;
+	pd_entry_t table;
+	pt_entry_t *entries;
+	unsigned long i;
+
+	if (va >= base + image_size) {
+		return pa_to_pte(va - physmap_base) | INTEL_PTE_PS | INTEL_PTE_WRITE | INTEL_PTE_NX |
+		       there;
+	}
+	table = take_table();
+	entries = PHYSMAP_PTOV(pte_to_pa(table));
+	for (i = 0; i < NPTEPG; i++, va += PAGE_SIZE) {
+		if (va < base) {
+			continue;
+		}
+		entries[i] = pa_to_pte(va - physmap_base) | there |
+		    (va < base + image_size ? image_rights(va) : INTEL_PTE_WRITE | INTEL_PTE_NX);
+	}
+	return table;
+}
+
+/*
  * The top of the kernel's tables, with an entry for every part of its range, since those are
  * shared with the tables of programs and must not change later; and the direct map. Called
  * before there is a thread, so no lock is taken.
@@ -185,9 +251,7 @@ hosted_pmap_tables(unsigned int *tables)
 			*pdpte = take_table();
 		}
 		pd = PHYSMAP_PTOV(pte_to_pa(*pdpte));
-		pd[(va >> PDSHIFT) & (NPDPG - 1)] = pa_to_pte(va - physmap_base) | INTEL_PTE_PS |
-		    INTEL_PTE_VALID | INTEL_PTE_WRITE | INTEL_PTE_NX | INTEL_PTE_WIRED |
-		    INTEL_PTE_REF | INTEL_PTE_MOD;
+		pd[(va >> PDSHIFT) & (NPDPG - 1)] = direct_entry(va);
 	}
 	*tables = counts.tables;
 	return top;

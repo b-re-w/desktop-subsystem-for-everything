@@ -34,6 +34,13 @@ extern void hosted_main(const struct hosted_host *table) __attribute__((noreturn
 static boot_args hosted_boot_args;
 
 /*
+ * The host's table is in the memory of its own program, and the kernel's code also runs where that
+ * is not: in the compartments of programs, which have the kernel's memory alone. So the kernel
+ * reads a copy.
+ */
+static SECURITY_READ_ONLY_LATE(struct hosted_host) hosted_table_copy;
+
+/*
  * The device tree a boot loader hands over, with nothing in it but what is no device: a hosted
  * kernel has none of a machine. An entry is how many properties and children it has, and then
  * they are; a property is a name of 32 bytes, its length and its value. The kernel takes its first
@@ -71,7 +78,8 @@ hosted_main(const struct hosted_host *table)
 	unsigned long seed[SEED_WORDS * sizeof(uint32_t) / sizeof(unsigned long)];
 	thread_t thread;
 
-	hosted_table = table;
+	hosted_table_copy = *table;
+	hosted_table = &hosted_table_copy;
 	if (table->random(&guard, 1) == 0 ||
 	    table->random(seed, sizeof(seed) / sizeof(seed[0])) == 0) {
 		hosted_print("dsx: the host has no random numbers\n");
