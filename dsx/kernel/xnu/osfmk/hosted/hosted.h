@@ -10,6 +10,7 @@
 #include <mach/boolean.h>
 #include <mach/kern_return.h>
 #include <sys/cdefs.h>
+#include <hosted/host_numbers.h>
 
 struct hosted_host;
 

@@ -89,6 +89,19 @@ for file in "$here"/osfmk/hosted/* "$here/../linux/arch/hosted/include/asm/host_
     into="$src/osfmk/hosted/$(basename "$file")"
     cmp -s "$file" "$into" || cp "$file" "$into"
 done
+# The numbers that go with the table are the same for every kernel. They are written down with the
+# first one's, and taken from there.
+numbers="$src/osfmk/hosted/host_numbers.h"
+{
+    echo '/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */'
+    echo '/* Taken from dsx/kernel/linux/arch/hosted/include/asm by dsx/kernel/xnu/build.sh. */'
+    echo '#ifndef _HOSTED_HOST_NUMBERS_H_'
+    echo '#define _HOSTED_HOST_NUMBERS_H_'
+    grep -hE '^#define HOSTED_(IRQ|ACCESS|READY|COUNTER|QUEUE)_[A-Z_]+[[:space:]]+[(0-9]' \
+        "$here"/../linux/arch/hosted/include/asm/{host,mmu}.h
+    echo '#endif'
+} > "$numbers.new"
+if cmp -s "$numbers.new" "$numbers"; then rm "$numbers.new"; else mv "$numbers.new" "$numbers"; fi
 for file in "$here"/crypto/include/corecrypto/*; do
     into="$src/EXTERNAL_HEADERS/corecrypto/$(basename "$file")"
     cmp -s "$file" "$into" || cp "$file" "$into"
