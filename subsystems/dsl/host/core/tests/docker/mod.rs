@@ -638,6 +638,26 @@ docker run --rm --cpus 0.5 busybox sh -c '
             &said,
         )
     });
+    checks.check(
+        "a limit of processor time for a container that runs",
+        || {
+            let said = shell.tries(
+                120,
+                r#"
+docker run --detach --name spins busybox sh -c 'while :; do :; done' > /dev/null
+docker update --cpus 0.5 spins > /dev/null
+used() { docker exec spins sed -n 's/^usage_usec //p' /sys/fs/cgroup/cpu.stat; }
+begin=$(date +%s%N) had=$(used)
+sleep 4
+echo $(( ($(used) - had) * 100000 / ($(date +%s%N) - begin) ))
+docker rm --force spins > /dev/null
+"#,
+            )?;
+            // In hundredths of a processor.
+            let used: u64 = said.trim().parse().map_err(|_| said.clone())?;
+            expect((20..=65).contains(&used), &said)
+        },
+    );
     checks.check("a limit of processes", || {
         let said = shell.tries(
             60,
