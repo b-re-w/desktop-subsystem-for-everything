@@ -12,6 +12,7 @@ use dsl_setup_actions::pinned::Pinned;
 use dsl_setup_actions::registry::{Key, USER};
 use dsl_setup_actions::stopping::{self, Answer, Asks, Over, QUESTION};
 use dsl_setup_actions::{firewall, profiles, virtualization};
+use dsx_process::contain::Container;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES,
 };
@@ -121,6 +122,11 @@ fn x_fr11_a_service_is_asked_with_the_state_it_was_started_with() {
     let state = stopping::state_named(&arguments);
     assert_eq!(state.as_deref(), Some(r"D:\my state"));
     assert_eq!(stopping::state_named(&["dsl-hostd".to_owned()]), None);
+    // This DSL knew no `--all`: its `dsl stop` ends every distribution.
+    let words = |service: &[String]| stopping::stop_all(service).join(" ");
+    assert_eq!(words(&arguments), r"--state D:\my state stop");
+    let newer = stopping::arguments_of(&format!("{line} --start ubuntu-26.04"));
+    assert_eq!(words(&newer), r"--state D:\my state stop --all");
 }
 
 #[test]
@@ -129,15 +135,16 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
     let state = profile.join(r"AppData\Local\DSL");
     let menu = profile.join("Menu");
     for folder in [
-        state.join(r"distros\ubuntu-26.04\data"),
+        state.join(r"distros\ubuntu-26.04\files"),
         state.join(r"apps\icons\x"),
         state.join(r"installing\ubuntu-24.04"),
         menu.clone(),
     ] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    std::fs::write(state.join(r"distros\ubuntu-26.04\data\data.img"), "disk").unwrap();
+    std::fs::write(state.join(r"distros\ubuntu-26.04\files\names.img"), "disk").unwrap();
     std::fs::write(state.join("installed"), "ubuntu-26.04\n").unwrap();
+    std::fs::write(state.join("default"), "ubuntu-26.04").unwrap();
     std::fs::write(state.join("dsl.log"), "log").unwrap();
     let index = "ubuntu-26.04\torg.x.Edit.desktop\tEdit\t00ff\n\
                  ubuntu-26.04\tevil.desktop\t..\\..\\outside\t00ff\n";
@@ -153,8 +160,10 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     left.sort();
-    assert_eq!(left, ["distros", "installed"]);
-    assert!(state.join(r"distros\ubuntu-26.04\data\data.img").is_file());
+    assert_eq!(left, ["default", "distros", "installed"]);
+    assert!(state
+        .join(r"distros\ubuntu-26.04\files\names.img")
+        .is_file());
     assert!(!menu.join("Edit.lnk").exists());
     assert!(menu.join("Mine.lnk").exists());
 
@@ -164,6 +173,23 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
         !state.exists(),
         "a user without distributions keeps nothing"
     );
+    std::fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn l_fr6_a_removal_takes_the_terminals_profiles_along() {
+    let profile = folder("terminal");
+    let fragments = profile.join(r"Windows Terminal\Fragments");
+    for app in ["DSL", "Another"] {
+        std::fs::create_dir_all(fragments.join(app)).unwrap();
+        std::fs::write(fragments.join(app).join("profiles.json"), "{}").unwrap();
+    }
+    let own = Path::new(r"Windows Terminal\Fragments\DSL");
+    assert_eq!(profiles::remove_folder(&profile, own), Vec::<String>::new());
+    assert!(!fragments.join("DSL").exists());
+    assert!(fragments.join(r"Another\profiles.json").is_file());
+    // A user without them.
+    assert_eq!(profiles::remove_folder(&profile, own), Vec::<String>::new());
     std::fs::remove_dir_all(&profile).unwrap();
 }
 
@@ -198,6 +224,74 @@ fn x_fr11_a_link_of_the_users_leads_the_removal_nowhere() {
     assert!(others.join("dsl.log").exists());
     assert!(!profile.join("DSL").exists());
     for folder in [profile, others] {
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+/// Whether the list of who may use `path` names the container `sid`.
+fn names(path: &Path, sid: &str) -> bool {
+    let said = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "(Get-Acl -LiteralPath $env:DSL_TEST_PATH).Sddl",
+        ])
+        .env("DSL_TEST_PATH", path)
+        // A newer PowerShell above this program leaves its own modules in it, which this one cannot load.
+        .env_remove("PSModulePath")
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{said:?}");
+    String::from_utf8_lossy(&said.stdout).contains(sid)
+}
+
+#[test]
+fn x_fr11_the_distributions_that_stay_let_the_kernels_container_in_no_more() {
+    let (profile, chosen) = (folder("let-out"), folder("let-out-chosen"));
+    let distributions = profile.join(r"DSL\distros");
+    let own = distributions.join("own").join("files");
+    let elsewhere = chosen.join("files");
+    let users = profile.join("users");
+    for folder in [&own, &elsewhere, &users] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("file"), "the user's").unwrap();
+    }
+    let place = format!("{}\n", chosen.display());
+    std::fs::write(distributions.join("other.place"), place).unwrap();
+    let name = format!("dsl-setup-test-{}", std::process::id());
+    // Only the kernel's process is let in to write, by the capability of its own.
+    let sid = Container::kernel_of(&Container::identity(&name).unwrap()).unwrap();
+    for is_users in [true, false] {
+        let container = Container::open(&name).unwrap();
+        for folder in [&own, &elsewhere, &users] {
+            container.admit_writing(folder).unwrap();
+            assert!(names(&folder.join("file"), &sid));
+        }
+        // A link of the user's leads only the user's own rights to another folder.
+        let link = distributions.join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        junction(&link.join("files"), &users);
+        let problems = profiles::let_out(&name, &profile, Path::new("DSL"), is_users);
+        assert_eq!(problems.is_empty(), is_users, "{problems:?}");
+        for folder in [&own, &elsewhere] {
+            assert!(!names(folder, &sid) && !names(&folder.join("file"), &sid));
+        }
+        assert_eq!(names(&users, &sid), !is_users);
+        std::fs::remove_dir(link.join("files")).unwrap();
+        assert_eq!(std::fs::read(own.join("file")).unwrap(), b"the user's");
+    }
+    // The user may have put the whole folder on another drive.
+    let container = Container::open(&name).unwrap();
+    container.admit_writing(&own).unwrap();
+    let elsewhere = folder("let-out-linked");
+    junction(&elsewhere.join("distros"), &distributions);
+    assert!(!profiles::let_out(&name, &elsewhere, Path::new(""), false).is_empty());
+    assert!(names(&own, &sid));
+    let problems = profiles::let_out(&name, &elsewhere, Path::new(""), true);
+    assert!(problems.is_empty() && !names(&own, &sid), "{problems:?}");
+    std::fs::remove_dir(elsewhere.join("distros")).unwrap();
+    Container::remove(&name).unwrap();
+    for folder in [profile, chosen, elsewhere] {
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

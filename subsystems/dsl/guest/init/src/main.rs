@@ -1,9 +1,10 @@
 //! `dsl-init`: DSL's first program in the guest, the kernel's `/init`.
 //!
-//! It puts each installed distribution's file systems together and starts it in namespaces of its
-//! own (mounts, process numbers, host name, System V objects, cgroups), with that
-//! distribution's systemd as the first process there. The publisher's files are never written:
-//! what changes goes to a disk of the user's, and the units and files DSL adds
+//! It puts an installed distribution's file systems together and starts it once the host asks for
+//! it, in namespaces of its own (mounts, process numbers, host name, System V objects, cgroups),
+//! with that distribution's systemd as the first process there, and ends it when the host says so.
+//! Others go on. The publisher's files are never written:
+//! what changes goes to files of the user's, and the units and files DSL adds
 //! (`host/core/src/units.rs`, and those of DSL's parts in [`parts`]) are in memory.
 //!
 //! The kernel also runs it as `/sbin/poweroff` when the host presses the power button: it then
@@ -12,6 +13,10 @@
 #[path = "../../../host/core/src/units.rs"]
 #[allow(dead_code)]
 mod units;
+
+#[cfg(target_os = "linux")]
+#[path = "../../../host/core/src/image/tar_writer.rs"]
+mod tar_writer;
 
 #[path = "../../cuda/additions.rs"]
 mod cuda;
@@ -23,8 +28,17 @@ mod jobs;
 mod parts;
 
 #[cfg(target_os = "linux")]
+#[path = "carry.linux.rs"]
+mod carry;
+#[cfg(target_os = "linux")]
+#[path = "disks.linux.rs"]
+mod disks;
+#[cfg(target_os = "linux")]
 #[path = "distribution.linux.rs"]
 mod distribution;
+#[cfg(target_os = "linux")]
+#[path = "export.linux.rs"]
+mod export;
 #[cfg(target_os = "linux")]
 #[path = "init.linux.rs"]
 mod init;
@@ -35,17 +49,27 @@ mod programs;
 #[path = "services.linux.rs"]
 mod services;
 #[cfg(target_os = "linux")]
+#[path = "settings.linux.rs"]
+mod settings;
+#[cfg(target_os = "linux")]
 #[path = "shell.linux.rs"]
 mod shell;
 #[cfg(target_os = "linux")]
 #[path = "sys.linux.rs"]
 mod sys;
+#[cfg(target_os = "linux")]
+#[path = "user_files.linux.rs"]
+mod user_files;
 
 #[cfg(target_os = "linux")]
 fn main() {
     match std::env::args().next() {
         Some(name) if name.ends_with("/poweroff") => init::power_off(),
-        _ => init::main(),
+        _ => match (std::env::args().nth(1), std::env::args().nth(2)) {
+            (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
+            (Some(word), Some(id)) if word == export::EXPORT => export::main(&id),
+            _ => init::main(),
+        },
     }
 }
 

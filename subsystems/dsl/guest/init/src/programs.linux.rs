@@ -5,7 +5,7 @@
 //! opens each connection itself, says the key on it and hands it to whoever asked at the
 //! distribution's own socket. The distribution finds out no key, and has none to give away.
 
-use std::fs::{self, File, Permissions};
+use std::fs::{self, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
-use dsl_base_protocol::types::WindowsPrograms;
+use dsl_base_protocol::types::{Settings, WindowsPrograms};
 use dsl_run::handed;
 use dsl_run_protocol::{from, send, LINK, PATHS, SOCKET};
 use dsx_transport::host_link;
@@ -56,57 +56,41 @@ impl StreamSocket for Kept {
 /// What one distribution has for it.
 pub struct Programs {
     asks: UnixListener,
-    /// The folders of the host's `PATH` are written here. It is open from before the distribution
-    /// ran, which could lead a path of its own to another distribution since.
-    path: File,
-    /// `None` until the host said it.
-    key: Option<Vec<u8>>,
+    key: Vec<u8>,
 }
 
 impl Programs {
-    /// Makes it in the distribution whose files are at `root`, and which does not run yet. `None`
-    /// on a host that has no programs for it.
-    pub fn make(root: &Path) -> io::Result<Option<Programs>> {
-        if !crate::parts::host_has_programs() {
-            return Ok(None);
-        }
+    /// Makes it in the distribution whose files are at `root`, and which does not run yet, of what
+    /// the host said of it. `settings` are those it runs with.
+    pub fn make(root: &Path, said: &WindowsPrograms, settings: &Settings) -> io::Result<Programs> {
         let at = |path: &str| root.join(path.trim_start_matches('/'));
         let asks = UnixListener::bind(at(SOCKET))?;
         asks.set_nonblocking(true)?;
         // Every user of the distribution runs them, as in WSL.
         fs::set_permissions(at(SOCKET), Permissions::from_mode(0o666))?;
-        let path = File::create(at(PATHS))?;
-        path.set_permissions(Permissions::from_mode(0o444))?;
-        Ok(Some(Programs {
+        let path = match settings.windows_path {
+            Some(true) => said.path.as_str(),
+            _ => "",
+        };
+        fs::write(at(PATHS), format!("{path}\n"))?;
+        fs::set_permissions(at(PATHS), Permissions::from_mode(0o444))?;
+        Ok(Programs {
             asks,
-            path,
-            key: None,
-        }))
+            key: said.key.clone(),
+        })
     }
 
-    /// Takes what the host said of this distribution.
-    pub fn told(&mut self, said: &WindowsPrograms) {
-        if let Err(error) = writeln!(self.path, "{}", said.path) {
-            let id = &said.distribution;
-            eprintln!("dsl-init: {id} does not have the host's PATH: {error}");
-        }
-        self.key = Some(said.key.clone());
-    }
-
-    /// What is waited for until a program asks. Who asks before the host said its key waits.
+    /// What is waited for until a program asks.
     pub fn fd(&self) -> libc::c_int {
-        self.key.as_ref().map_or(-1, |_| self.asks.as_raw_fd())
+        self.asks.as_raw_fd()
     }
 
     /// Hands a connection to the program that asked. One that is told nothing gives up.
     pub fn answer(&self) -> io::Result<()> {
-        let Some(key) = &self.key else {
-            return Ok(());
-        };
         let (to, _) = self.asks.accept()?;
         let link = host_link::link(LINK)?.ok_or(io::ErrorKind::NotFound)?;
         let mut says = FramedConnection::new(Kept(link.try_clone()?.into()));
-        send(&mut says, from(key)).map_err(io::Error::other)?;
+        send(&mut says, from(&self.key)).map_err(io::Error::other)?;
         handed::give(&to, link.as_fd())
     }
 }
@@ -140,5 +124,26 @@ mod tests {
         assert_eq!(said.key, b"key");
         host_link::framed(link.into()).send(b"next").unwrap();
         assert_eq!(host.recv(None).unwrap(), b"next");
+    }
+    #[test]
+    fn l_fr18_a_distribution_has_the_hosts_path_unless_that_is_turned_off() {
+        let root = std::env::temp_dir().join(format!("dsl-programs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let said = WindowsPrograms {
+            key: b"key".to_vec(),
+            path: "/mnt/c/a:/mnt/c/b".into(),
+        };
+        for (on, path) in [(true, "/mnt/c/a:/mnt/c/b\n"), (false, "\n")] {
+            fs::create_dir_all(root.join("run/dsl")).unwrap();
+            let settings = Settings {
+                windows_path: Some(on),
+                ..Settings::default()
+            };
+            let programs = Programs::make(&root, &said, &settings).unwrap();
+            assert!(programs.fd() >= 0);
+            let at = root.join(PATHS.trim_start_matches('/'));
+            assert_eq!(fs::read_to_string(at).unwrap(), path);
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }

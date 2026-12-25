@@ -2,6 +2,8 @@ import Foundation
 
 /// One line of `settings --json`: what a subsystem's program says of its installed systems.
 public struct Report: Decodable, Equatable, Sendable {
+    /// Of the subsystem.
+    public var version: String
     /// The subsystem runs, and did not answer its own program.
     public var unreachable: Bool
     public var instances: [Instance]
@@ -16,11 +18,26 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var sandbox: Bool
+    /// Whether this one opens when none is named.
+    public var `default`: Bool
     public var state: String
     public var problem: String
+    public var options: [Setting]
     public var shares: [Share]
     public var folders: [String]
     public var ports: [GuestPort]
+}
+
+/// A setting of a system: a switch, which is "on" or "off", or a text.
+public struct Setting: Decodable, Equatable, Sendable {
+    public var name: String
+    public var `switch`: Bool
+    public var value: String
+
+    public func title(_ texts: Texts) -> String { texts["Option_\(name)"] }
+
+    /// Whether this is the default user, and nobody is yet.
+    public var needsUser: Bool { name == "default-user" && value.isEmpty }
 }
 
 /// The host's drives or one of its standard folders, and whether the system sees it.
@@ -32,6 +49,8 @@ public struct Share: Decodable, Equatable, Sendable {
 /// A port of a system, and where the host's programs reach it. Foundation has a `Port` of its own.
 public struct GuestPort: Decodable, Equatable, Sendable {
     public var port: UInt16
+    /// Whether it is of UDP; of TCP otherwise, and where nothing is said of it.
+    public var udp: Bool?
     public var program: String
     public var listening: Bool
     public var open: Bool
@@ -40,11 +59,16 @@ public struct GuestPort: Decodable, Equatable, Sendable {
     public var changeable: Bool
 
     enum CodingKeys: String, CodingKey {
-        case port, program, listening, open, taken, changeable
+        case port, udp, program, listening, open, taken, changeable
         case hostPort = "host_port"
     }
 
-    public func title(_ texts: Texts) -> String { texts.fill("Port_Name", String(port)) }
+    /// What tells it from the others of its system, and the word a subsystem's program knows it by.
+    public var word: String { udp == true ? "\(port)/udp" : String(port) }
+
+    public func title(_ texts: Texts) -> String {
+        texts.fill("Port_Name", "\(port) (\(udp == true ? "UDP" : "TCP"))")
+    }
 
     /// Who listens.
     public func text(_ texts: Texts) -> String {
@@ -64,12 +88,32 @@ extension Instance {
         return sandbox ? texts.fill("Item_Name", texts["Sandbox"], own) : own
     }
 
+    /// The words that make this system the one that opens when none is named.
+    public func makeDefault() -> [String] { ["set-default", id] }
+
+    /// The words that open a terminal window, which asks for the default user.
+    public func setUpUser() -> [String] { ["set-up-user", id] }
+
+    /// The words that turn a setting on or off.
+    public func turn(_ setting: Setting, _ on: Bool) -> [String] {
+        ["option", id, setting.name, on ? "on" : "off"]
+    }
+
+    /// The words that give a setting the text that was typed, or nil when it has that already. An
+    /// empty one is what it is without a choice, except for a command, which there is then none of.
+    public func set(_ setting: Setting, to typed: String) -> [String]? {
+        let typed = typed.trimmingCharacters(in: .whitespaces)
+        if typed == setting.value { return nil }
+        let none = typed.isEmpty && setting.name != "boot-command"
+        return ["option", id, setting.name, none ? "--reset" : typed]
+    }
+
     /// The words that share a folder of the host's, by its name or its path, or end that.
     public func share(_ what: String, _ on: Bool) -> [String] { ["share", id, what, on ? "on" : "off"] }
 
     /// The words that open or close a port. The host's port stays the one chosen.
     public func open(_ port: GuestPort, _ on: Bool) -> [String] {
-        ["port", id, String(port.port), on ? "on" : "off"]
+        ["port", id, port.word, on ? "on" : "off"]
     }
 
     /// The port that was typed, or nil for what is none.

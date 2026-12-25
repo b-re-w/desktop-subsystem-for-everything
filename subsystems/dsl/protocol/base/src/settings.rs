@@ -163,6 +163,12 @@ impl Settings {
     }
 }
 
+/// The host name of the distribution `id` with these settings: without one its id names it, whose
+/// dots would part it as a domain's.
+pub fn host_name_of(id: &str, settings: &Settings) -> String {
+    (settings.host_name.clone()).unwrap_or_else(|| id.replace('.', "-"))
+}
+
 /// The values a distribution runs with, of what the user chose on the host and what its own file
 /// says. Every one but `host_name` has a value: without one the distribution's id names it.
 pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings {

@@ -18,11 +18,18 @@ message Envelope {
     ShellNotOpened shell_not_opened = 12;
     // The first and only message of this definition on a shell's own connection.
     ShellOpened shell_opened = 13;
+    SettingsRead settings_read = 14;
+    MemoryUse memory_use = 15;
+    DisksRemoved disks_removed = 16;
 
     // Host to guest, from 20 on.
     OpenShell open_shell = 20;
     HostIdle host_idle = 21;
-    WindowsPrograms windows_programs = 22;
+    StartDistribution start_distribution = 22;
+    StopDistribution stop_distribution = 23;
+    AskMemory ask_memory = 24;
+    PowerOff power_off = 25;
+    RemoveDisks remove_disks = 26;
   }
 }
 
@@ -68,6 +75,10 @@ message OpenShell {
   // says them.
   string folder = 7;
   bool folder_or_home = 8;
+  // Whose shell it is, by the name the distribution has them by. Without one there the shell does
+  // not start, or with `user_or_root` it is root's and says why.
+  string user = 9;
+  bool user_or_root = 10;
 }
 
 // This connection carries the shell from here on, in the shell messages of the core's local API.
@@ -107,6 +118,20 @@ message StartDistribution {
   bool sandbox = 3;
   // What it sees of the host's folders, each as a word (shares.rs of the integration).
   repeated string shares = 4;
+  // Nothing of it runs: the guest writes all of its files to a tarball over a link of the host's
+  // (files.rs), and says DistributionEnded once it is done with them.
+  bool export = 5;
+  // From a host of Windows alone: what the distribution needs to run its programs.
+  WindowsPrograms windows_programs = 6;
+}
+
+message WindowsPrograms {
+  // By this the host knows which distribution asks. It is another one at each start. The guest's
+  // first program keeps it in its memory and gives it to nobody, not to the distribution either.
+  bytes key = 1;
+  // The folders of the host's PATH as the distribution has them, with a colon between them. Its
+  // own file may do without them.
+  string path = 2;
 }
 
 // What a distribution's `/etc/wsl.conf` says of these settings, read as it starts.
@@ -146,13 +171,14 @@ message DistributionMemory {
 // No distribution runs and none is to start: the guest powers off.
 message PowerOff {}
 
-// What a distribution needs to run programs of a Windows host, which says it right after Hello. No
-// other host does.
-message WindowsPrograms {
-  string distribution = 1;
-  // By this the host knows which distribution asks. The guest's first program keeps it in its
-  // memory and gives it to nobody, not to the distribution either.
-  bytes key = 2;
-  // The folders of the host's PATH as the distribution has them, with a colon between them.
-  string path = 3;
+// The host needs the files of a distribution that does not run: the guest closes its disks, and
+// answers with DisksRemoved. The next start opens them again, wherever they are then.
+message RemoveDisks {
+  string id = 1;
+}
+
+message DisksRemoved {
+  string id = 1;
+  // Why a disk stays. Empty when all of them are closed, or none was open.
+  string failure = 2;
 }

@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BREW <81044362+b-re-w@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:48:57 +0900
+Subject: [PATCH] Check the offsets and sizes of a Metal library against its
+ bytes
+
+Every offset and size in the container is the file's own word, and the bitcode's were used unchecked: a damaged library made the translator read outside the caller's buffer. Bitcode that LLVM cannot read ended the process, because a context without a diagnostic handler exits on an error. Both now fail the translation.
+---
+ private-include/iridium/dynamic-llvm.hpp |  3 +
+ src/iridium/air.cpp                      | 77 +++++++++++++++++-------
+ 2 files changed, 59 insertions(+), 21 deletions(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index f684cdb..0a70303 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -79,6 +79,9 @@ namespace Iridium {
+ 			_macro(LLVMCountStructElementTypes) \
+ 			_macro(LLVMGetStructElementTypes) \
+ 			_macro(LLVMStructTypeInContext) \
++			_macro(LLVMContextSetDiagnosticHandler) \
++			_macro(LLVMGetDiagInfoDescription) \
++			_macro(LLVMGetDiagInfoSeverity) \
+ 			_macro(LLVMCreatePassBuilderOptions) \
+ 			_macro(LLVMCreateMemoryBufferWithMemoryRange) \
+ 			_macro(LLVMDisposeMemoryBuffer) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index a6634a2..f1c63d1 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -25,6 +25,21 @@ static bool isUndefinedWeakFunction(LLVMValueRef function) {
+ 		&& DynamicLLVM::LLVMGetLinkage(function) == LLVMExternalWeakLinkage;
+ }
+ 
++// The last error LLVM reported on this thread, for the exception that says what failed.
++static thread_local std::string lastLLVMError;
++
++// Without a handler of its own, a context prints an error and ends the process: LLVMParseBitcodeInContext2 reports
++// bitcode it cannot read that way, and the bitcode is whatever the library's file holds.
++static void noteLLVMDiagnostic(LLVMDiagnosticInfoRef info, void*) {
++	using namespace Iridium;
++	if (DynamicLLVM::LLVMGetDiagInfoSeverity(info) != LLVMDSError) {
++		return;
++	}
++	auto description = DynamicLLVM::LLVMGetDiagInfoDescription(info);
++	lastLLVMError = description ? description : "unknown LLVM error";
++	DynamicLLVM::LLVMDisposeMessage(description);
++}
++
+ // The name AIR gives a type in an intrinsic's name: i32, f16, v4f32 and so on. Empty for a type it has no such name for.
+ static std::string airTypeToken(LLVMTypeRef type) {
+ 	using namespace Iridium;
+@@ -1049,7 +1064,7 @@ class FunctionPointerResolver {
+ 		bool failed = DynamicLLVM::LLVMParseBitcodeInContext2(_context, buffer, &other);
+ 		DynamicLLVM::LLVMDisposeMemoryBuffer(buffer);
+ 		if (failed) {
+-			throw std::runtime_error("Failed to parse the bitcode of function " + name);
++			throw std::runtime_error("Failed to parse the bitcode of function " + name + ": " + lastLLVMError);
+ 		}
+ 		// the linker takes the other module over, whether it succeeds or not
+ 		if (DynamicLLVM::LLVMLinkModules2(_module, other)) {
+@@ -1758,8 +1773,10 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	}
+ 
+ 	_context = LLVMSupport::Context(DynamicLLVM::LLVMContextCreate(), DynamicLLVM::LLVMContextDispose);
++	DynamicLLVM::LLVMContextSetDiagnosticHandler(_context.get(), noteLLVMDiagnostic, nullptr);
++	lastLLVMError.clear();
+ 	if (DynamicLLVM::LLVMParseBitcodeInContext2(_context.get(), _bitcodeBuffer.get(), &moduleRef)) {
+-		throw std::runtime_error("Failed to parse LLVM bitcode");
++		throw std::runtime_error("Failed to parse the bitcode of function " + _name + ": " + lastLLVMError);
+ 	}
+ 
+ 	_module = LLVMSupport::Module(moduleRef, DynamicLLVM::LLVMDisposeModule);
+@@ -9754,6 +9771,18 @@ std::vector<FunctionListEntry> readFunctionList(const void* data, size_t size) {
+ 	auto bcOffset = reader.readIntegerLE<uint64_t>();
+ 	auto bcSize = reader.readIntegerLE<uint64_t>();
+ 
++	// Every offset and size is the file's own word. A section has to lie inside the bytes there are, whatever file
++	// size the header names; subtracting instead of adding keeps a large value from wrapping around.
++	auto checkSection = [&](const char* what, uint64_t offset, uint64_t length) {
++		if (offset > size || length > size - offset) {
++			throw std::runtime_error(std::string("The ") + what + " of the Metal library is outside the file");
++		}
++	};
++	checkSection("function list", funcListOffset, funcListSize);
++	checkSection("public metadata", pubMetaOffset, pubMetaSize);
++	checkSection("private metadata", privMetaOffset, privMetaSize);
++	checkSection("bitcode", bcOffset, bcSize);
++
+ 	reader.seek(funcListOffset);
+ 
+ 	auto funcEntryCount = reader.readIntegerLE<uint32_t>();
+@@ -9762,13 +9791,16 @@ std::vector<FunctionListEntry> readFunctionList(const void* data, size_t size) {
+ 
+ 	for (size_t i = 0; i < funcEntryCount; ++i) {
+ 		auto tagGroupSize = reader.readIntegerLE<uint32_t>();
++		if (tagGroupSize < 4) {
++			throw std::runtime_error("A function of the Metal library has a description shorter than its own size");
++		}
+ 		// for some reason, the tag group size includes the size itself, but tag sizes do *not* include the tag headers
+ 		auto subreader = reader.subrange(tagGroupSize - 4);
+ 
+ 		Function::Type funcType = Function::Type::Unqualified;
+ 		std::string funcName;
+-		const void* bitcode = nullptr;
+-		size_t bitcodeSize = 0;
++		const uint8_t* bitcode = nullptr;
++		uint64_t bitcodeSize = 0;
+ 		uint64_t funcBCOffset = 0;
+ 
+ 		while (true) {
+@@ -9779,39 +9811,42 @@ std::vector<FunctionListEntry> readFunctionList(const void* data, size_t size) {
+ 			}
+ 
+ 			auto tagSize = subreader.readIntegerLE<uint16_t>();
++			// a tag's value is read from the bytes the tag has, and the next tag starts after them
++			auto value = subreader.subrange(tagSize);
+ 
+ 			if (tagName == "NAME") {
+-				funcName = subreader.readVariableString();
++				funcName = value.readVariableString();
+ 			} else if (tagName == "MDSZ") {
+-				bitcodeSize = subreader.readIntegerLE<uint64_t>();
++				bitcodeSize = value.readIntegerLE<uint64_t>();
+ 			} else if (tagName == "TYPE") {
+-				funcType = static_cast<Function::Type>(subreader.readIntegerLE<uint8_t>());
++				funcType = static_cast<Function::Type>(value.readIntegerLE<uint8_t>());
+ 			} else if (tagName == "OFFT") {
+-				auto funcPubMetaOffset = subreader.readIntegerLE<uint64_t>();
+-				auto funcPrivMetaOffset = subreader.readIntegerLE<uint64_t>();
+-				funcBCOffset = subreader.readIntegerLE<uint64_t>();
++				auto funcPubMetaOffset = value.readIntegerLE<uint64_t>();
++				auto funcPrivMetaOffset = value.readIntegerLE<uint64_t>();
++				funcBCOffset = value.readIntegerLE<uint64_t>();
++				if (funcBCOffset > bcSize) {
++					throw std::runtime_error("The bitcode of function " + funcName + " is outside the Metal library's bitcode");
++				}
+ 
+-				bitcode = static_cast<const char*>(data) + bcOffset + funcBCOffset;
+-			} else {
+-				subreader.skip(tagSize);
++				bitcode = static_cast<const uint8_t*>(data) + bcOffset + funcBCOffset;
+ 			}
+ 		}
+ 
+ 		if (bitcodeSize == 0 && bitcode != nullptr) {
+-			const uint8_t* bc = reinterpret_cast<const uint8_t*>(bitcode);
+-			if (funcBCOffset < bcSize && (bcSize - funcBCOffset) >= 20) {
+-				if (bc[0] == 0xde && bc[1] == 0xc0 && bc[2] == 0x17 && bc[3] == 0x0b) {
+-					uint32_t wrappedOffset = *reinterpret_cast<const uint32_t*>(bc + 8);
+-					uint32_t wrappedSize = *reinterpret_cast<const uint32_t*>(bc + 12);
+-					bitcodeSize = static_cast<size_t>(wrappedOffset) + static_cast<size_t>(wrappedSize);
++			if ((bcSize - funcBCOffset) >= 20) {
++				if (bitcode[0] == 0xde && bitcode[1] == 0xc0 && bitcode[2] == 0x17 && bitcode[3] == 0x0b) {
++					bitcodeSize = uint64_t(Iridium::readIntegerLE<uint32_t>(bitcode + 8)) + Iridium::readIntegerLE<uint32_t>(bitcode + 12);
+ 				}
+ 			}
+-			if (bitcodeSize == 0 && funcBCOffset < bcSize) {
++			if (bitcodeSize == 0) {
+ 				bitcodeSize = bcSize - funcBCOffset;
+ 			}
+ 		}
++		if (bitcode != nullptr && bitcodeSize > bcSize - funcBCOffset) {
++			throw std::runtime_error("The bitcode of function " + funcName + " is outside the Metal library's bitcode");
++		}
+ 
+-		entries.push_back(FunctionListEntry { funcType, funcName, bitcode, bitcodeSize });
++		entries.push_back(FunctionListEntry { funcType, funcName, bitcode, static_cast<size_t>(bitcodeSize) });
+ 	}
+ 
+ 	return entries;

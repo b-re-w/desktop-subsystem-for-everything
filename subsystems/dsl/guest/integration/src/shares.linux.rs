@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dsl_integration_protocol::shares::{plain, Place, Seen, DRIVES};
 
@@ -49,22 +49,25 @@ pub struct Shares {
     id: String,
     /// Where its files are for the guest's first program.
     root: PathBuf,
+    /// Whose the host's files are there: its default user as it started, or the first one that
+    /// was set up since.
+    user: Mutex<String>,
     made: Mutex<Vec<Made>>,
     /// Ends once the distribution's first program runs, whose mounts are all there then.
     entered: Mutex<Option<File>>,
 }
 
 impl Shares {
-    /// Makes the mounts that `words` of the kernel's command line give the distribution `id`,
-    /// whose files are at `root`. Nobody sees them before [`Shares::place`]. One that cannot be
+    /// Makes the mounts that `words`, as the host says them, give the distribution `id`,
+    /// whose files are at `root` and whose default user is `user`. Nobody sees them before [`Shares::place`]. One that cannot be
     /// made is said and left out: the distribution starts without it.
-    pub fn make(root: &Path, id: &str, words: &str) -> Shares {
+    pub fn make(root: &Path, id: &str, user: &str, words: &[&str]) -> Shares {
         let mut made = Vec::new();
-        for seen in words.split_whitespace().filter_map(Seen::parse) {
+        for seen in words.iter().filter_map(|word| Seen::parse(word)) {
             if seen.distribution() != id {
                 continue;
             }
-            match Root::open(root).and_then(|tree| make(root, &tree, seen.clone())) {
+            match Root::open(root).and_then(|tree| make(root, &tree, user, seen.clone())) {
                 Ok(one) => made.push(one),
                 Err(error) => eprintln!("dsl-init: {id} does not see {seen:?}: {error}"),
             }
@@ -72,6 +75,7 @@ impl Shares {
         Shares {
             id: id.to_owned(),
             root: root.to_owned(),
+            user: Mutex::new(user.to_owned()),
             made: Mutex::new(made),
             entered: Mutex::new(None),
         }
@@ -92,7 +96,7 @@ impl Shares {
                 .and_then(|tree| tree.at(&one.at, libc::O_PATH | libc::O_DIRECTORY));
             let Some(mount) = &one.placed else { continue };
             if let Err(error) = target.and_then(|target| attach(mount, &target)) {
-                eprintln!("dsl-init: {id} does not see {:?}: {error}", one.seen);
+                say(&format!("{id} does not see {:?}: {error}", one.seen));
             }
         }
         // The mounts have the folder already; whoever is root in the distribution gets an empty
@@ -102,7 +106,7 @@ impl Shares {
         let done = prepare(&self.root)
             .and_then(|()| mount_at("none", &hidden, "tmpfs", flags, "size=0,mode=0700"));
         if let Err(error) = done {
-            eprintln!("dsl-init: {} is open to {id}: {error}", hidden.display());
+            say(&format!("{} is open to {id}: {error}", hidden.display()));
         }
     }
 
@@ -120,11 +124,31 @@ impl Shares {
     /// after the rest was.
     pub fn change(&self, systemd: i32, removed: &[String], added: &[String]) -> Result<(), String> {
         let parse = |word: &String| Seen::parse(word).ok_or(format!("{word} is no folder"));
-        let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed: Vec<Seen> = removed.iter().map(parse).collect::<Result<_, _>>()?;
+        let added = added.iter().map(parse).collect::<Result<_, _>>()?;
+        let made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        self.replace(made, systemd, &removed, added)
+    }
+
+    /// Has all that the distribution sees be `user`'s, in that user's home.
+    pub fn give_to(&self, systemd: i32, user: &str) -> Result<(), String> {
+        let made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        user.clone_into(&mut self.user.lock().unwrap_or_else(PoisonError::into_inner));
+        let all: Vec<Seen> = made.iter().map(|one| one.seen.clone()).collect();
+        self.replace(made, systemd, &all, all.clone())
+    }
+
+    fn replace(
+        &self,
+        mut made: MutexGuard<'_, Vec<Made>>,
+        systemd: i32,
+        removed: &[Seen],
+        added: Vec<Seen>,
+    ) -> Result<(), String> {
+        let user = (self.user.lock().unwrap_or_else(PoisonError::into_inner)).clone();
         let mut failed: Vec<String> = Vec::new();
-        for word in removed {
-            let seen = parse(word)?;
-            while let Some(at) = made.iter().position(|one| one.seen == seen) {
+        for seen in removed {
+            while let Some(at) = made.iter().position(|one| one.seen == *seen) {
                 let one = made.swap_remove(at);
                 // First that nothing of it is reached, wherever it is mounted, then its place.
                 if let Err(why) = shut_down(&one.held) {
@@ -138,15 +162,14 @@ impl Shares {
                 }
             }
         }
-        for word in added {
-            let seen = parse(word)?;
+        for seen in added {
             if made.iter().any(|one| one.seen == seen) {
                 continue;
             }
             let done = self.wait_until_entered().and_then(|()| {
                 // As the distribution's programs see it, with what they mounted.
                 let tree = Root::open(Path::new(&format!("/proc/{systemd}/root")))?;
-                let mut one = make(&self.root, &tree, seen.clone())?;
+                let mut one = make(&self.root, &tree, &user, seen.clone())?;
                 let target = tree.at(&one.at, libc::O_PATH | libc::O_DIRECTORY)?;
                 if let Some(mount) = one.placed.take() {
                     within(systemd, || attach(&mount, &target))?;
@@ -175,6 +198,14 @@ impl Shares {
     }
 }
 
+/// Says a line without the lock of `eprintln!`, which another thread of the guest's first program
+/// may have held as the new process was made of it.
+fn say(line: &str) {
+    let line = format!("dsl-init: {line}\n");
+    // SAFETY: bytes that outlive the call. A console that takes nothing loses the line.
+    unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
+}
+
 fn prepare(root: &Path) -> io::Result<()> {
     let records = root.join(RECORDS);
     std::fs::create_dir_all(&records)?;
@@ -182,10 +213,11 @@ fn prepare(root: &Path) -> io::Result<()> {
 }
 
 /// Makes the mount of `seen`, which is nowhere yet, and the folder it goes over. `root` is where
-/// the distribution's files are, and `tree` the same with what is mounted there.
-fn make(root: &Path, tree: &Root, seen: Seen) -> io::Result<Made> {
+/// the distribution's files are, and `tree` the same with what is mounted there. It is the user
+/// `name`'s.
+fn make(root: &Path, tree: &Root, name: &str, seen: Seen) -> io::Result<Made> {
     prepare(root)?;
-    let user = user::find(tree);
+    let user = user::find(tree, name);
     let (folder, at) = match &seen {
         Seen::Drives { .. } => (DRIVES, "/mnt".to_owned()),
         Seen::Folder { folder, place, .. } => {
@@ -193,7 +225,8 @@ fn make(root: &Path, tree: &Root, seen: Seen) -> io::Result<Made> {
                 Place::Standard(name) => user::standard_folder(tree, &user, name),
                 Place::Named(name) => name.clone(),
             };
-            (folder.as_str(), format!("{}/{name}", user.home))
+            let home = user.home.trim_end_matches('/');
+            (folder.as_str(), format!("{home}/{name}"))
         }
     };
     if tree.at(&at, libc::O_PATH | libc::O_DIRECTORY).is_err() {
@@ -484,6 +517,7 @@ mod tests {
             uid,
             gid,
             home: "/home/ana".into(),
+            shell: "/bin/bash".into(),
         };
         make_folders(&tree, "/home/ana/work/내 폴더", &ana).unwrap();
         assert!(folder.join("home/ana/work/내 폴더").is_dir());

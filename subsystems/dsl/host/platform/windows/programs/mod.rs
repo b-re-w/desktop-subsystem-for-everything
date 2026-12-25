@@ -47,7 +47,7 @@ impl Part for Links {
 
     fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
         let place = channels::link(running.state, LINK);
-        let programs = Arc::clone(&running.programs);
+        let programs = Arc::clone(running.power.programs());
         let runs = Arc::new(AtomicUsize::new(0));
         let serve = move |connection| serve(connection, &programs, &runs);
         self.closers.push(listen(
@@ -117,7 +117,7 @@ fn asked(
     };
     check(&from)?;
     let id = (programs.asks(&from.key)).ok_or("no distribution has this key")?;
-    if !switches(&programs.state, id).0 {
+    if !switches(&programs.state, &id).0 {
         return Err("programs of Windows are turned off for this distribution".into());
     }
     let Ok(frame) = connection.recv(Some(ASKS)) else {
@@ -126,7 +126,7 @@ fn asked(
     let Body::RunProgram(asked) = decode(&frame)? else {
         return Err("the guest did not say what to run".into());
     };
-    let places = Places::of(&Chosen::read(&programs.state, id));
-    let line = line(&asked, &places, id)?;
+    let places = Places::of(&Chosen::read(&programs.state, &id));
+    let line = line(&asked, &places, &id)?;
     Ok(Some((asked, line)))
 }

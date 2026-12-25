@@ -45,8 +45,8 @@ impl Program {
         format!("{}: {why}", self.path.display())
     }
 
-    /// Has it do something, and waits until it did. An error is what it said.
-    pub fn run(&self, words: &[String]) -> Result<(), String> {
+    /// Has it do something, and gives what it printed once it did. An error is what it said.
+    pub fn run(&self, words: &[String]) -> Result<String, String> {
         let output = self
             .command()
             .args(words)
@@ -54,7 +54,7 @@ impl Program {
             .output()
             .map_err(|why| self.failed(why))?;
         if output.status.success() {
-            return Ok(());
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }

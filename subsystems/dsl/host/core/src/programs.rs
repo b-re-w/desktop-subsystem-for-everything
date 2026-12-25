@@ -9,12 +9,14 @@
 //!
 //! Whoever may run a program here may do all that the user may. So whether a distribution may is
 //! decided here, at each request ([`switches`]), and nothing the guest says is part of it. Which
-//! distribution asks is known by a key that the service makes at each start and tells the guest's
+//! distribution asks is known by a key that the service makes at each of its starts and tells the guest's
 //! first program alone. That one opens each connection, says the key on it and hands it to the
 //! program of the distribution that asked, so no distribution ever has a key. The name of a
 //! device would not do: a distribution's root can make a device of any name.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dsl_base_protocol::types::WindowsPrograms;
 use dsl_run_protocol::types::RunProgram;
@@ -49,63 +51,58 @@ pub fn switches(state: &Path, id: &str) -> (bool, bool) {
     (run, run && now.windows_path == Some(true))
 }
 
-/// The distributions of this service, by the key each one asks with.
+/// The distributions that were started, by the key each one asks with.
 pub struct Programs {
-    #[cfg_attr(not(windows), allow(dead_code))]
     state: PathBuf,
-    keys: Vec<(String, Key)>,
+    keys: Mutex<BTreeMap<String, Key>>,
 }
 
 impl Programs {
-    /// Without a Windows host there is nothing to run, and no distribution is told of it.
-    pub fn new(state: &Path, distributions: &[String]) -> Result<Programs, String> {
-        let distributions = if cfg!(windows) { distributions } else { &[] };
-        Programs::with_keys(state, distributions)
-    }
-
-    fn with_keys(state: &Path, distributions: &[String]) -> Result<Programs, String> {
-        let one = |id: &String| {
-            let mut key = Key::default();
-            getrandom::getrandom(&mut key)
-                .map_err(|why| format!("the computer gives no random numbers: {why}"))?;
-            Ok((id.clone(), key))
-        };
-        Ok(Programs {
+    pub fn new(state: &Path) -> Programs {
+        Programs {
             state: state.to_owned(),
-            keys: distributions
-                .iter()
-                .map(one)
-                .collect::<Result<_, String>>()?,
-        })
+            keys: Mutex::default(),
+        }
     }
 
-    /// What the guest's first program is told for each distribution. One that may not run the
-    /// host's programs now has its key too, since the user may turn them on while it runs.
-    pub fn told(&self) -> Vec<dsl_base_protocol::Body> {
-        let one = |(id, key): &(String, Key)| {
-            let path = if switches(&self.state, id).1 {
-                let places = Places::of(&Chosen::read(&self.state, id));
-                path(
-                    &places,
-                    std::env::var_os("PATH").unwrap_or_default().as_ref(),
-                )
-            } else {
-                String::new()
-            };
-            dsl_base_protocol::Body::WindowsPrograms(WindowsPrograms {
-                distribution: id.clone(),
-                key: key.to_vec(),
-                path,
-            })
+    /// What the guest is told of the distribution `id`, which starts, or `None` on a host that is
+    /// not Windows: there is nothing to run. One that may not run the host's programs now has its
+    /// key too, since the user may turn them on while it runs.
+    pub fn starts(&self, id: &str) -> Result<Option<WindowsPrograms>, String> {
+        if !cfg!(windows) {
+            return Ok(None);
+        }
+        // Its own file, which the guest reads as it starts, may turn the PATH off as well.
+        let chosen = own_settings::chosen(&self.state, id);
+        let path = if chosen.windows_path == Some(false) {
+            String::new()
+        } else {
+            let hosts = std::env::var_os("PATH").unwrap_or_default();
+            path(&Places::of(&Chosen::read(&self.state, id)), &hosts)
         };
-        self.keys.iter().map(one).collect()
+        let key = self.new_key(id)?.to_vec();
+        Ok(Some(WindowsPrograms { key, path }))
+    }
+
+    /// Another key for `id`: the one of its last start counts no more.
+    fn new_key(&self, id: &str) -> Result<Key, String> {
+        let mut key = Key::default();
+        getrandom::getrandom(&mut key)
+            .map_err(|why| format!("the computer gives no random numbers: {why}"))?;
+        self.keys().insert(id.to_owned(), key);
+        Ok(key)
     }
 
     /// The distribution that asks with this key.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn asks(&self, key: &[u8]) -> Option<&str> {
-        let one = self.keys.iter().find(|(_, own)| own == key);
-        one.map(|(id, _)| id.as_str())
+    fn asks(&self, key: &[u8]) -> Option<String> {
+        let keys = self.keys();
+        let one = keys.iter().find(|(_, own)| *own == key);
+        one.map(|(id, _)| id.clone())
+    }
+
+    fn keys(&self) -> MutexGuard<'_, BTreeMap<String, Key>> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -257,16 +254,18 @@ mod tests {
 
     #[test]
     fn l_fr18_a_distribution_is_known_by_its_own_key_alone() {
-        let programs = Programs::with_keys(Path::new("x"), &["a".into(), "b".into()]).unwrap();
-        let [(_, a), (_, b)] = programs.keys[..] else {
-            panic!("not two");
-        };
+        let programs = Programs::new(Path::new("x"));
+        let [a, b] = ["a", "b"].map(|id| programs.new_key(id).unwrap());
         assert_ne!(a, b);
-        assert_eq!(programs.asks(&a), Some("a"));
-        assert_eq!(programs.asks(&b), Some("b"));
+        assert_eq!(programs.asks(&a).as_deref(), Some("a"));
+        assert_eq!(programs.asks(&b).as_deref(), Some("b"));
         for wrong in [&[][..], &a[..31], &Key::default(), b"a"] {
             assert_eq!(programs.asks(wrong), None);
         }
+        // The key of its last start is nobody's.
+        let next = programs.new_key("a").unwrap();
+        assert_eq!(programs.asks(&a), None);
+        assert_eq!(programs.asks(&next).as_deref(), Some("a"));
     }
 
     #[test]

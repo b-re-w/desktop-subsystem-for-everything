@@ -17,7 +17,7 @@ use std::io;
 use std::path::Path;
 
 pub use dsl_base_protocol::settings::Setting;
-use dsl_base_protocol::settings::{effective, ROOT};
+use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 pub use dsl_base_protocol::types::Settings;
 
 use crate::integration::shares::{Chosen, ALL_DRIVES};
@@ -27,9 +27,14 @@ use crate::layout;
 /// What the name of a file ends with until it takes the place of the one before.
 const NEW: &str = "new";
 
-/// The settings that are kept here.
-pub fn kept() -> impl Iterator<Item = Setting> {
-    (Setting::ALL.into_iter()).filter(|setting| *setting != Setting::Drives)
+/// The settings that the user chooses here. The drives are among the shared folders, and programs
+/// of Windows' are there on Windows, where DSL is no sandbox.
+pub fn shown() -> impl Iterator<Item = Setting> {
+    (Setting::ALL.into_iter()).filter(|setting| match setting {
+        Setting::Drives => false,
+        Setting::WindowsPrograms | Setting::WindowsPath => cfg!(windows) && !is_sandbox(),
+        _ => true,
+    })
 }
 
 fn parse(text: &str) -> Settings {
@@ -61,7 +66,9 @@ pub fn first(state: &Path, id: &str) -> Settings {
 
 /// The value each setting of the distribution `id` has.
 pub fn now(state: &Path, id: &str) -> Settings {
-    effective(&chosen(state, id), &first(state, id), is_sandbox())
+    let mut now = effective(&chosen(state, id), &first(state, id), is_sandbox());
+    now.host_name = Some(host_name_of(id, &now));
+    now
 }
 
 /// Who a shell of the distribution `id` is for when nobody is named: the user that was chosen on
@@ -100,7 +107,8 @@ pub fn choose(state: &Path, id: &str, setting: Setting, value: Option<&str>) -> 
         })
         .map(|line| format!("{line}\n"))
         .collect();
-    write(&path, &(others + &line)).map_err(|why| format!("{}: {why}", path.display()))
+    dsx_files::file_write::replace_on_disk(&path, (others + &line).as_bytes(), NEW)
+        .map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// Keeps what the guest read in the distribution's own file, for the settings app and for the next
@@ -114,11 +122,8 @@ pub fn keep_first(state: &Path, id: &str, read: &Settings) -> io::Result<()> {
     if text == text_of(&path) {
         return Ok(());
     }
-    write(&path, &text)
-}
-
-fn write(path: &Path, text: &str) -> io::Result<()> {
-    dsx_files::file_write::replace_in_new_folder(path, text.as_bytes(), NEW)
+    // The guest sends it again at each start, so nothing waits for the disk.
+    dsx_files::file_write::replace_in_new_folder(&path, text.as_bytes(), NEW)
 }
 
 #[cfg(test)]
@@ -154,6 +159,53 @@ mod tests {
         std::fs::remove_dir_all(state).unwrap();
     }
 
+    /// The flush of a name opens the folder to read it, and nothing else of a write does: in a
+    /// folder that can be written and not listed, a choice that waits for the disk cannot say it is
+    /// kept.
+    #[cfg(unix)]
+    #[test]
+    fn l_fr19_a_choice_is_kept_only_once_its_name_is_on_the_disk() {
+        use std::fs::{read_dir, set_permissions, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let state = state("on-disk");
+        let folder = layout::distribution(&state, "a");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(layout::installed(&state), "a\n").unwrap();
+        let port = dsx_protocol::host_api::types::SetGuestPort {
+            owner: "a".into(),
+            port: 8080,
+            open: false,
+            host_port: 0,
+            udp: false,
+        };
+        let all = || {
+            [
+                choose(&state, "a", Setting::HostName, Some("work")).is_ok(),
+                crate::ports::keep(&state, &port).is_ok(),
+                shares::Chosen::default().write(&state, "a").is_ok(),
+                crate::choosing::set_default(&state, "a").is_ok(),
+            ]
+        };
+        for folder in [&folder, &state] {
+            set_permissions(folder, Permissions::from_mode(0o300)).unwrap();
+        }
+        // An administrator lists every folder, so there is nothing to see here as one.
+        if read_dir(&state).is_err() {
+            assert_eq!(all(), [false; 4]);
+            // What the guest says again at each start does not wait.
+            let read = Settings {
+                default_user: Some("ana".into()),
+                ..Settings::default()
+            };
+            keep_first(&state, "a", &read).unwrap();
+        }
+        for folder in [&state, &folder] {
+            set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(all(), [true; 4]);
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
     #[test]
     fn l_fr19_the_guests_values_count_until_the_user_chooses() {
         let state = state("first");
@@ -167,7 +219,9 @@ mod tests {
         keep_first(&state, "a", &read).unwrap();
         let now_ = now(&state, "a");
         assert_eq!(now_.default_user.as_deref(), Some("ana"));
-        assert_eq!((now_.host_name, now_.hosts_file), (None, Some(false)));
+        // A name that no host can have is as none: the distribution's id names it.
+        assert_eq!(now_.host_name.as_deref(), Some("a"));
+        assert_eq!(now_.hosts_file, Some(false));
         assert_eq!(now_.drives, Some(false));
         choose(&state, "a", Setting::DefaultUser, Some("root")).unwrap();
         choose(&state, "a", Setting::HostsFile, Some("on")).unwrap();

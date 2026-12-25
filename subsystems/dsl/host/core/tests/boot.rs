@@ -17,9 +17,12 @@ use std::time::{Duration, Instant};
 
 use dsl_host_core::{layout, starting};
 
+mod docker;
+mod tarballs;
 mod terminal;
+mod two;
+mod user_files;
 #[cfg(windows)]
-#[path = "boot/windows_programs.rs"]
 mod windows_programs;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
@@ -112,15 +115,10 @@ fn share(programs: &Path, state: &Path, id: &str, folder: &Path) {
 /// Only root opens them ([`l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run`]
 /// looks). What the host tells the guest's first program goes over others, which must not be here:
 /// who opened one of those would be taken for that program.
-fn devices_of_the_host(id: &str) -> Vec<String> {
-    // The distribution's own service opens it, for each connection that shows this distribution's
-    // files, and no other's, to the user's programs on the host. Only Windows shows the
-    // guests' files so (at `\\dsx`), and no other host has anything for the service to talk to.
-    let files = cfg!(windows).then(|| format!("host-dsl-files-{id}"));
-    // The distribution's own service says over it which app a sound is of, and hears how loud the
-    // user has it. It has no part in the sound itself.
-    files.into_iter().chain(["host-dsl-sound".into()]).collect()
-}
+///
+/// The distribution's own service says over the one there is which app a sound is of, and hears how loud
+/// the user has it. It has no part in the sound itself.
+const DEVICES_OF_THE_HOST: [&str; 1] = ["host-dsl-sound"];
 
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
@@ -204,23 +202,15 @@ impl Shell {
         );
     }
 
-    /// Has a shell of the distribution run `script`, which must succeed.
-    fn script(&self, script: &str) {
-        let done = self.run_script(script);
-        if !done.status.success() {
-            self.look_around();
-            panic!("the script ended with {}", done.status);
-        }
-    }
-
-    /// Has a shell of the distribution run `script`. It comes over the shell's input: what is
-    /// after `dsl shell --` is read by the user's shell first, which puts its own values in place
-    /// of each `$` in it. On Windows nobody quotes that against it.
-    fn run_script(&self, script: &str) -> Output {
+    /// Has `command`, a shell of the distribution, run `script`. It comes over the shell's input:
+    /// what is after `dsl shell --` is read by the user's shell first, which puts its own values in
+    /// place of each `$` in it. On Windows nobody quotes that against it.
+    fn feed(&self, command: &[&str], script: &str) -> Output {
         let mut dsl = program(&self.programs, "dsl")
             .arg("--state")
             .arg(&self.state)
-            .args(["shell", "--cd", "~", "--", "sh"])
+            .args(["shell", "--cd", "~", "--"])
+            .args(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -238,6 +228,15 @@ impl Shell {
         done
     }
 
+    /// Has a shell of the distribution run `script`, which must succeed.
+    fn script(&self, script: &str) {
+        let done = self.feed(&["sh"], script);
+        if !done.status.success() {
+            self.look_around();
+            panic!("the script ended with {}", done.status);
+        }
+    }
+
     /// Runs a command that must succeed. When it does not, everything that may say why is shown:
     /// the package tools' own logs, the units that failed, the journal and the kernel's log.
     fn must(&self, command: &[&str]) -> String {
@@ -252,6 +251,17 @@ impl Shell {
     /// Has the kernel's log say which program ended by a fault, and where.
     fn say_faults(&self) {
         self.must(&["sysctl", "--write", "kernel.print-fatal-signals=1"]);
+    }
+
+    /// Makes root the default user, so that a shell in a terminal opens without asking for one.
+    fn is_roots(&self) {
+        let chosen = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .args(["set-default-user", &self.id, "root"])
+            .status()
+            .unwrap();
+        assert!(chosen.success());
     }
 
     fn look_around(&self) {
@@ -306,9 +316,15 @@ impl Shell {
     /// Shuts the distribution down, which ends DSL. The next command starts both.
     fn power_off(&self) {
         self.run(&["systemctl", "poweroff"]);
-        if let Ok(Some(mut service)) = starting::Service::connect(&self.state) {
+        if let Ok(Some(service)) = starting::Service::connect(&self.state) {
             let _ = service.watch(|_| false);
         }
+    }
+
+    /// What DSL said since it started. It begins anew with the next start.
+    fn log(&self) -> String {
+        let log = std::fs::read(layout::log(&self.state)).unwrap_or_default();
+        String::from_utf8_lossy(&log).into_owned()
     }
 
     /// Returns once `unit` is in the state `state`, which it reaches by itself.
@@ -331,8 +347,7 @@ impl Drop for Shell {
     /// Shuts the distribution down, and says what DSL said meanwhile.
     fn drop(&mut self) {
         self.power_off();
-        let log = std::fs::read(layout::log(&self.state)).unwrap_or_default();
-        println!("== dsl.log\n{}", String::from_utf8_lossy(&log));
+        println!("== dsl.log\n{}", self.log());
         println!("== {}", starting::last_end(&self.state));
     }
 }
@@ -366,8 +381,27 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(said(&both), "root\n/root\nsystemd");
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
+    // Each of these was the last shell as it ended, with no window open. So is the next one, which
+    // leaves the inodes of all it looked at (the contents of files are the host's). They stay for a
+    // command that may follow. None does, and within a minute they are gone, although a shell is
+    // open by then and nobody tells the kernel anything.
+    let held = "held() { set -- $(cat /proc/sys/fs/inode-nr); echo $1; }; ";
+    let last = "set -- $(held); find /usr > /dev/null; echo $1 $(held)";
+    let left = shell.must(&["sh", "-c", &format!("{held}{last}")]);
+    let left: Vec<u64> = left
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let [before, after] = left[..] else {
+        panic!("{left:?}");
+    };
+    assert!(after > before, "{left:?}");
+    let half = (before + after) / 2;
+    let gone = format!("{held}until [ $(held) -le {half} ]; do sleep 1; done");
+    shell.must(&["timeout", "60", "sh", "-c", &gone]);
+
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
-    let expected: Vec<String> = devices_of_the_host(&shell.id)
+    let expected: Vec<String> = DEVICES_OF_THE_HOST
         .iter()
         .map(|name| format!("/dev/{name} 600 root"))
         .collect();
@@ -397,6 +431,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert!(cat.stdout == bytes, "{} bytes came back", cat.stdout.len());
     assert_eq!(cat.status.code(), Some(0));
 
+    shell.is_roots();
     let soon = Duration::from_secs(60);
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(
@@ -612,6 +647,71 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
             assert!(reached.is_err(), "{at} is still there after the server");
         }
     }
+    datagrams_at_localhost(&shell);
+}
+
+/// A server for datagrams answers a program at the host's `localhost`, both as one that serves many
+/// and as one that is for that program from then on, and a program at the distribution's own. It
+/// reaches no other program of the host.
+fn datagrams_at_localhost(shell: &Shell) {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    let kinds: [(IpAddr, &str, &str, u16); 2] = [
+        (Ipv4Addr::LOCALHOST.into(), "AF_INET", "0.0.0.0", 3030),
+        (Ipv6Addr::LOCALHOST.into(), "AF_INET6", "::", 3031),
+    ];
+    for (localhost, family, every, port) in kinds {
+        // One that the distribution's server never heard from.
+        let silent = UdpSocket::bind((localhost, 0)).unwrap();
+        let other = silent.local_addr().unwrap().port();
+        let server = format!(
+            "import os, socket\n\
+             server = socket.socket(socket.{family}, socket.SOCK_DGRAM)\n\
+             server.bind(('{every}', {port}))\n\
+             os.fork() and os._exit(0)\n\
+             for turn in range(2):\n\
+             \x20   said, who = server.recvfrom(100)\n\
+             \x20   try: server.sendto(b'reached', ('{localhost}', {other}))\n\
+             \x20   except OSError: pass\n\
+             \x20   server.sendto(b'many ' + said, who)\n\
+             said, who = server.recvfrom(100)\n\
+             server.connect(who)\n\
+             server.send(b'one ' + said)\n"
+        );
+        shell.must(&[
+            "systemd-run",
+            &format!("--unit=dsl-test-datagrams-{port}"),
+            "--service-type=forking",
+            "python3",
+            "-c",
+            &server,
+        ]);
+        let program = UdpSocket::bind((localhost, 0)).unwrap();
+        program.connect((localhost, port)).unwrap();
+        program.set_read_timeout(Some(LIMIT)).unwrap();
+        let asks = |wanted: &str| {
+            program.send(b"asked").unwrap();
+            let mut said = [0; 100];
+            let length = (program.recv(&mut said))
+                .unwrap_or_else(|why| panic!("{localhost}:{port} did not answer: {why}"));
+            assert_eq!(String::from_utf8_lossy(&said[..length]), wanted);
+        };
+        asks("many asked");
+        let inside = format!(
+            "import socket\n\
+             program = socket.socket(socket.{family}, socket.SOCK_DGRAM)\n\
+             program.settimeout(60)\n\
+             program.sendto(b'inside', ('{localhost}', {port}))\n\
+             print(program.recv(100).decode())\n"
+        );
+        let said = shell.must(&["python3", "-c", &inside]);
+        assert_eq!(said.trim(), "many inside");
+        asks("one asked");
+        silent.set_nonblocking(true).unwrap();
+        let nobody = silent.recv(&mut [0; 100]).unwrap_err();
+        assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+    }
 }
 
 /// What `dsl settings --json --watch` says, which is what the settings app shows.
@@ -770,6 +870,7 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     let did = shell.must(&["timeout", "60", "cat", "/tmp/done"]);
     assert_eq!(did.trim(), "did-it");
 
+    shell.is_roots();
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(
         &shell

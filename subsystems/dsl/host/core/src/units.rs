@@ -368,8 +368,15 @@ pub fn entries(nameservers: &[String], additions: &[Addition]) -> Vec<Entry> {
             text,
         });
     }
-    let resolv: String = nameservers
-        .iter()
+    // A C library asks at the guest's own address where no server is named, and Docker, which asks
+    // for the containers of its networks, asks nobody then. So that address is named.
+    let own = ["127.0.0.1".to_owned()];
+    let servers = if nameservers.is_empty() {
+        &own
+    } else {
+        nameservers
+    };
+    let resolv: String = (servers.iter())
         .map(|server| format!("nameserver {server}\n"))
         .collect();
     for path in [
@@ -496,7 +503,12 @@ mod tests {
     #[test]
     fn l_fr3_a_network_service_the_user_turns_on_leaves_the_hosts_network_as_it_is() {
         let resolved = "/run/systemd/resolved.conf.d/dsl.conf";
-        assert!(text(&entries(&[], &[]), resolved).ends_with("DNS=127.0.0.1\n"));
+        let unnamed = entries(&[], &[]);
+        assert!(text(&unnamed, resolved).ends_with("DNS=127.0.0.1\n"));
+        for name in ["stub-resolv.conf", "resolv.conf"] {
+            let path = format!("/run/systemd/resolve/{name}");
+            assert!(text(&unnamed, &path).ends_with("\nnameserver 127.0.0.1\n"));
+        }
         let servers = ["192.0.2.1".to_owned(), "2001:db8::1".to_owned()];
         let entries = entries(&servers, &[]);
         assert!(text(&entries, resolved).ends_with("DNS=192.0.2.1 2001:db8::1\n"));

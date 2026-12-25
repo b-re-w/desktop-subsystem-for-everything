@@ -33,6 +33,9 @@
         <!-- The setup screens set it to the causes the user agreed to turn on. An unattended
              installation changes nothing of Windows unless the command line says 1. -->
         <Variable Name="DSL_ENABLE_VIRTUALIZATION" Type="string" Value="0" bal:Overridable="yes" />
+        <!-- `dsl update` runs setup with its progress alone and sets this to 1: an update that
+             failed then says so, where any other passive installation closes. -->
+        <Variable Name="DSL_SHOW_FAILURE" Type="string" Value="0" bal:Overridable="yes" />
         <Variable Name="PackageArchitecture" Type="string" Value="$(Arch)" />
 
         <!-- WinFsp, which shows the distributions' files at \\dsx. A computer that has it at this
