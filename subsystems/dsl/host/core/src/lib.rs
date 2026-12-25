@@ -3,6 +3,7 @@
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`command_line`]: a command for the guest's shell, as it was typed.
+//! - [`container`]: the container of the host that the user's kernel runs in.
 //! - [`control`]: what the guest's first program says to the service.
 //! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
@@ -13,6 +14,7 @@
 //! - [`integration`]: the guest's apps, sound and files on the host, and the host's in the guest.
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
+//! - [`leaving`]: what DSL takes back from a user when it is removed from the computer.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
@@ -26,12 +28,14 @@
 //! - [`shells`]: the shells of the host's terminals in the guest.
 //! - [`starting`]: reaching the service, and starting it when it does not run.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
+//! - [`updating`]: whether setup is replacing or removing DSL.
 //! - [`windows`]: the distributions' app windows as windows of the host.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod blank_disk;
 pub mod channels;
 pub mod command_line;
+pub mod container;
 pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;
@@ -43,6 +47,7 @@ pub mod install;
 pub mod integration;
 pub mod kernel;
 pub mod layout;
+pub mod leaving;
 pub mod lock;
 pub mod log;
 pub mod parts;
@@ -59,5 +64,6 @@ pub mod settings;
 pub mod shells;
 pub mod starting;
 pub mod units;
+pub mod updating;
 pub mod windows;
 pub mod wsl;

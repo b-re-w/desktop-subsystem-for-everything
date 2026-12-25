@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use dsx_base::background_process::command_line;
 use dsx_base::com_apartment::ComApartment;
+use dsx_base::user_folders::{own_folder, UserFolder};
 use dsx_window::shell_link::{self, Shortcut};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
@@ -59,9 +60,9 @@ fn icons_folder(state: &Path) -> PathBuf {
 
 impl Host {
     pub fn new(state: &Path) -> Result<Host, String> {
-        let roaming = std::env::var_os("APPDATA").ok_or("the user has no folder for programs")?;
+        let roaming = own_folder(UserFolder::RoamingAppData)?;
         Ok(Host {
-            programs: PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs"),
+            programs: roaming.join(r"Microsoft\Windows\Start Menu\Programs"),
             icons: icons_folder(state),
         })
     }

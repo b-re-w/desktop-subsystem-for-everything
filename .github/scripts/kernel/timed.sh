@@ -31,7 +31,9 @@ done
 
 of=$(cat "/proc/$child/winpid" 2> /dev/null || true)
 # The command may be one that starts the kernel's process.
-others=$(tasklist //FI "IMAGENAME eq dsx-process-kernel.exe" //FO CSV //NH 2> /dev/null | tr -d '"\r' | cut -d, -f2 | grep -x '[0-9]*' || true)
+others=$(for name in dsx-process-kernel.exe dsl-kernel.exe; do
+  tasklist //FI "IMAGENAME eq $name" //FO CSV //NH 2> /dev/null
+done | tr -d '"\r' | cut -d, -f2 | grep -x '[0-9]*' || true)
 echo "still running after $seconds seconds"
 for process in $(printf '%s\n' "$of" "$others" | sort -u); do
   echo "== the threads of process $process"

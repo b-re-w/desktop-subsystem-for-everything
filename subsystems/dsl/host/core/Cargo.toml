@@ -20,6 +20,9 @@ path = "src/bin/dsl.rs"
 name = "dsl-open"
 path = "src/bin/dsl-open.rs"
 
+[build-dependencies]
+dsl-exe-resources = { path = "../packaging/windows/resources" }
+
 [dependencies]
 # What the guest's first program tells the service.
 dsl-base-protocol = { path = "../../protocol/base" }

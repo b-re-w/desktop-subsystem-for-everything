@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the installer shows around DSL's component. build-package.sh fills in @VERSION@ and
+     makes the pages of every language with pages.py. -->
+<installer-gui-script minSpecVersion="2">
+    <title>Desktop Subsystem for Linux</title>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64" rootVolumeOnly="true" />
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="13.0" />
+        </allowed-os-versions>
+    </volume-check>
+    <background file="background.png" alignment="bottomleft" scaling="none" mime-type="image/png" />
+    <background-darkAqua file="background.png" alignment="bottomleft" scaling="none" mime-type="image/png" />
+    <welcome file="welcome.html" mime-type="text/html" />
+    <license file="LICENSE.txt" mime-type="text/plain" />
+    <conclusion file="conclusion.html" mime-type="text/html" />
+    <choices-outline>
+        <line choice="org.thisisthepy.dsl" />
+    </choices-outline>
+    <choice id="org.thisisthepy.dsl" visible="false">
+        <pkg-ref id="org.thisisthepy.dsl" />
+    </choice>
+    <pkg-ref id="org.thisisthepy.dsl" version="@VERSION@" onConclusion="none">dsl-component.pkg</pkg-ref>
+</installer-gui-script>

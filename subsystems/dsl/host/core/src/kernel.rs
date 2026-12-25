@@ -1,4 +1,4 @@
-//! How DSL's one kernel process starts: the core's `dsx-process-kernel` with DSL's kernel and
+//! How DSL's one kernel process starts: `dsl-kernel` with DSL's kernel and
 //! every installed distribution given to it as a disk in a folder of the host.
 //!
 //! However many distributions are installed, there is one kernel process. DSL's first program
@@ -13,10 +13,6 @@ use crate::parts::Given;
 
 /// The name the guest's log and the host's lists call DSL's guest.
 pub const GUEST_NAME: &str = "DSL";
-
-/// The container of the host that the kernel and every guest process run in. The kernel is not
-/// started outside it: a host that cannot make it runs no guest.
-pub const CONTAINER: &str = "dsl";
 
 /// The prefixes of the names the kernel mounts a distribution's two folders by: the publisher's
 /// user space and the user's data.
@@ -48,7 +44,7 @@ pub struct Distribution {
 /// What the kernel process is started with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// `dsx-process-kernel`.
+    /// `dsl-kernel`.
     pub program: PathBuf,
     pub arguments: Vec<String>,
 }
@@ -81,13 +77,13 @@ const COMMAND_LINE: usize = 4096;
 /// What starts DSL's kernel process.
 #[derive(Debug, Clone)]
 pub struct Start<'a> {
-    /// `dsx-process-kernel`.
+    /// `dsl-kernel`.
     pub program: &'a Path,
     /// DSL's kernel image.
     pub image: &'a Path,
     /// The archive of the guest's first files, which holds `dsl-init` as `/init`.
     pub first_files: &'a Path,
-    /// The host's container the kernel runs in.
+    /// The host's container the kernel runs in ([`crate::container`]).
     pub container: &'a str,
     /// The memory the guest sees, in MiB, which is all the host has: a page is taken from the
     /// host only when the guest first uses it.
@@ -191,10 +187,10 @@ mod tests {
     #[test]
     fn l_fr20_no_port_is_at_localhost_before_the_service_says_which_are() {
         let plan = plan(&Start {
-            program: Path::new("dsx-process-kernel"),
-            image: Path::new("dsl-kernel"),
+            program: Path::new("dsl-kernel"),
+            image: Path::new("vmlinux"),
             first_files: Path::new("dsl-first-files.cpio"),
-            container: CONTAINER,
+            container: "dsl",
             memory_mb: 1024,
             report: false,
             distributions: &distributions(),
@@ -225,8 +221,8 @@ mod tests {
             ],
         };
         let start = Start {
-            program: Path::new("dsx-process-kernel.exe"),
-            image: Path::new("dsl-kernel"),
+            program: Path::new("dsl-kernel.exe"),
+            image: Path::new("vmlinux"),
             first_files: Path::new("dsl-first-files.cpio"),
             container: "dsl",
             memory_mb: 65536,
