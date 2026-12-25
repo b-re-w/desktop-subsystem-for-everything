@@ -3,8 +3,8 @@
 //! time.
 
 use super::{Begins, Guests, Host};
-use crate::heap;
 use crate::kernel::{Asked, Ends, Guest};
+use dsx_base::heap;
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::PathBuf;
