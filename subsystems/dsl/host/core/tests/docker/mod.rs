@@ -670,6 +670,68 @@ docker run --detach --name datagrams --publish 3056:80/udp busybox \
         shell.tries(60, "docker rm --force datagrams")?;
         Ok(())
     });
+    let name = format!("many programs at one published port for datagrams{SEEN}");
+    checks.check(&name, || {
+        // A server of names, which answers everybody from one socket. All ask it before any reads its
+        // answer.
+        const PROGRAMS: u16 = 100;
+        shell.tries(
+            120,
+            r#"docker run --detach --name many --publish 3059:53/udp busybox sh -c '
+    echo "one.test 192.0.2.7" > /names
+    exec dnsd -c /names'"#,
+        )?;
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 3059));
+        let asks = |number: u16| -> std::io::Result<UdpSocket> {
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+            socket.connect(at)?;
+            // The question's number, that it is one question, and the address of `one.test`.
+            let mut question = number.to_be_bytes().to_vec();
+            question.extend(b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00");
+            question.extend(b"\x03one\x04test\x00\x00\x01\x00\x01");
+            socket.send(&question)?;
+            Ok(socket)
+        };
+        // An answer has the question's number at its start and the address at its end.
+        let answered = |number: u16, socket: &UdpSocket, wait: Duration| {
+            let mut said = [0; 200];
+            socket
+                .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
+                .and_then(|()| socket.recv(&mut said))
+                .is_ok_and(|length| {
+                    said.starts_with(&number.to_be_bytes())
+                        && said[..length].ends_with(&[192, 0, 2, 7])
+                })
+        };
+        let without = as_another_computer(|| {
+            let end = Instant::now() + LIMIT;
+            while !asks(0).is_ok_and(|socket| answered(0, &socket, Duration::from_secs(1))) {
+                expect(Instant::now() < end, &format!("{at} answers nobody"))?;
+            }
+            let programs = (1..=PROGRAMS)
+                .map(|number| asks(number).map(|socket| (number, socket)))
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(|why| format!("{at}: {why}"))?;
+            let end = Instant::now() + LIMIT;
+            let mut without = Vec::new();
+            for (number, socket) in &programs {
+                if !answered(
+                    *number,
+                    socket,
+                    end.saturating_duration_since(Instant::now()),
+                ) {
+                    without.push(*number);
+                }
+            }
+            Ok(without)
+        });
+        shell.tries(60, "docker logs many; docker rm --force many")?;
+        let without = without?;
+        expect(
+            without.is_empty(),
+            &format!("no answer to {without:?} of {PROGRAMS}"),
+        )
+    });
     let name = format!("a port published at one address of the computer's{SEEN}");
     checks.check(&name, || {
         let address = own_address()?;
