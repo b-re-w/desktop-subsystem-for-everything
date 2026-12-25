@@ -1,0 +1,68 @@
+# DSG's user space: the lowest layer
+
+This folder builds, on Linux and from published sources alone, what every program for macOS on x86_64
+stands on: the dynamic linker `dyld`, `libSystem` with its members, the C++ library, `libobjc`, and a
+first program that writes one line. The versions are those of macOS 26.5, whose kernel
+`dsx/kernel/xnu/` builds. No Mac, no Xcode and no SDK takes part.
+
+Status: the files are not started anywhere yet. That waits for the kernel to run programs.
+
+## Building
+
+```
+uv run --no-project python subsystems/dsg/userland/build.py check
+```
+
+It needs an x86_64 Linux with what `dsx/kernel/xnu/build.sh` needs (clang, lld and LLVM 20, tcsh,
+bison, flex, m4, unifdef, perl, gawk) and `rpcgen`. The first lines of `build.py` say what each stage
+does and where the files go. A library that fails does not stop the others: `out/summary.txt` names
+every file that did not compile and every name that is missing. The workflow
+`.github/workflows/test-dsg-userland.yml` runs it by hand on GitHub.
+
+## What is in this folder
+
+- `revision`: every source, with its commit. What the kernel's folder already pins (XNU, libdispatch,
+  libpthread, the interface generator mig) is taken from `dsx/kernel/xnu/revision`.
+- `tools/headers.py`: makes the headers programs are compiled against, as the projects' own install
+  scripts do.
+- `tools/libraries.py`: the files and the settings of each library. The lists of files are read from
+  each project's own Xcode project (`tools/pbxproj.py`), so a new version brings its own.
+- `tools/macho.py`: makes dyld's kind of file of a linked program, which lld cannot.
+- `tools/check.py`: checks the finished files without starting them.
+- `include/`, `lib/`: this repository's own headers and small libraries, for what Apple does not
+  publish.
+- `undefined.txt`: names a library is linked with although nothing defines them.
+- `hello/`: the first program.
+
+Changes to Apple's files are in [`patches/`](../../../patches/README.md), which also says what may not
+be used of Apple's published sources.
+
+## Which source each library is from
+
+| Library | Source |
+|---|---|
+| `dyld`, `libdyld` | dyld |
+| `libsystem_kernel` | `libsyscall` of XNU, with the calls' stubs made from the kernel's own list |
+| `libsystem_platform`, `libsystem_pthread`, `libsystem_malloc` | the projects of the same name |
+| `libsystem_c`, `libsystem_darwin`, `libsystem_collections` | Libc |
+| `libsystem_info`, `libcopyfile`, `libremovefile`, `libmacho`, `libsystem_blocks`, `libdispatch` | Libinfo, copyfile, removefile, cctools, libclosure, libdispatch |
+| `libobjc` | objc4 |
+| `libc++`, `libc++abi`, `libunwind`, `libcompiler_rt` | LLVM |
+| `libsystem_m` | openlibm, with macOS's own forms of `fenv.h` and the classification functions from `lib/`. Of Apple's Libm only four headers are used: most of its files for Intel name no licence |
+| `libxpc`, `libsystem_trace`, `libsystem_notify`, `libsystem_asl`, `libsystem_sandbox`, `libsystem_configuration`, `libsystem_sanitizers` | `lib/`: they start, and answer that the service is not there |
+| `libcorecrypto` | `lib/crypto_missing.c`: every call ends the program and names the function, because a random number or a digest must not be made up. The layer of `dsx/kernel/xnu/` over a free library takes its place |
+
+`libSystem` on macOS has further members. `NOT_MADE` in `tools/libraries.py` lists them, each with the
+reason.
+
+## What differs from macOS
+
+- `arc4random(3)` and what uses it (`mkstemp(3)`, for example) ends the program until there is a
+  cryptography library.
+- What the environment may change in dyld (`DYLD_INSERT_LIBRARIES` and the rest) is decided on macOS by
+  a kernel extension that is not published. `lib/dyld_policy.c` decides it from the kernel's code
+  signing state: a program that changed its user, or that its signature restricts, gets nothing. That
+  this is what macOS does in every case is a guess.
+- `syslog(3)` writes nowhere, `os_log(3)` writes nothing, and `notify(3)` answers that its server is
+  not there.
+- Host names are looked up in `/etc/hosts` alone.
