@@ -166,12 +166,13 @@ impl Part for Integration {
         // Only the kernel's process, which plays the sound, connects here.
         let place = channels::link(state, "player");
         let player = Arc::clone(&sound);
+        let kept = state.to_owned();
         self.closers.push(listen(
             &place,
             Carries::Frames,
             Caller::Guest,
             "player",
-            move |c| player.serve_player(c),
+            move |c| player.serve_player(c, &kept),
         )?);
 
         #[cfg(windows)]
