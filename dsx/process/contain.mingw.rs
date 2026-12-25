@@ -254,6 +254,16 @@ impl Drop for Turn {
     }
 }
 
+/// Where the host finds the capabilities of a list: nowhere for an empty one, since it takes the
+/// address of a list with nothing in it for a mistake.
+fn first_of(granted: &mut [SID_AND_ATTRIBUTES]) -> *mut SID_AND_ATTRIBUTES {
+    if granted.is_empty() {
+        null_mut()
+    } else {
+        granted.as_mut_ptr()
+    }
+}
+
 impl Container {
     pub(crate) fn open(name: &str) -> Result<Self> {
         Self::open_with(name, &OF_A_KERNEL)
@@ -411,7 +421,7 @@ impl Container {
         let mut granted = self.capabilities();
         let inside = SECURITY_CAPABILITIES {
             AppContainerSid: self.this,
-            Capabilities: granted.as_mut_ptr(),
+            Capabilities: first_of(&mut granted),
             CapabilityCount: granted.len() as u32,
             Reserved: 0,
         };
@@ -606,7 +616,7 @@ impl Container {
         let mut granted = self.capabilities();
         let container = SECURITY_CAPABILITIES {
             AppContainerSid: self.this,
-            Capabilities: granted.as_mut_ptr(),
+            Capabilities: first_of(&mut granted),
             CapabilityCount: granted.len() as u32,
             Reserved: 0,
         };
