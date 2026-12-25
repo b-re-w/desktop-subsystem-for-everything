@@ -173,6 +173,13 @@ target=(
     "-ffile-prefix-map=$work=xnu" "-ffile-prefix-map=$here=dsx/kernel/xnu"
 )
 ccache="$(command -v ccache || true)"
+# Warnings of another clang than Apple's say nothing of the kernel, so they are off. These are errors
+# in every clang and stay so: a call of a function that no header declares, and a pointer to a
+# function or a number in the place of one of another type.
+always=(
+    -Werror=implicit-function-declaration -Werror=int-conversion
+    -Werror=incompatible-function-pointer-types
+)
 for name in clang clang++; do
     # The makefiles' own flags come first, and among them ones only Apple's clang knows. They also
     # ask for a record of each command (-MJ), with which ccache keeps nothing. Nothing here reads
@@ -187,7 +194,7 @@ while ((\$#)); do
         *) arguments+=("\$1"); shift ;;
     esac
 done
-exec ${ccache:+$(printf '%q' "$ccache")} $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything
+exec ${ccache:+$(printf '%q' "$ccache")} $(printf '%q ' "$llvm/$name" "${target[@]}") "\${arguments[@]}" -Wno-everything ${always[*]}
 EOF
 done
 
