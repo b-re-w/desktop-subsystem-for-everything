@@ -11,7 +11,7 @@ use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
 use dsx_base::own_folder;
-use dsx_files::file_write::replace_on_disk;
+use dsx_files::file_write::{replace_on_disk, sync_folder};
 use sha2::{Digest, Sha256};
 
 use crate::choosing;
@@ -182,7 +182,9 @@ pub(crate) fn add(
             clear(&place)?;
             let parent = place.parent().expect("a distribution is in a folder");
             layout::make_folder(parent).map_err(|why| at(parent, why))?;
-            std::fs::rename(&new, &place).map_err(|why| at(&place, why))
+            std::fs::rename(&new, &place)
+                .and_then(|()| sync_folder(parent))
+                .map_err(|why| at(&place, why))
         }
         Some(folder) => {
             clear(&layout::own_place(state, id))?;

@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use dsx_base::own_folder;
-use dsx_files::file_write::replace_on_disk;
+use dsx_files::file_write::{replace_on_disk, sync_folder};
 
 use crate::install::Host;
 use crate::{layout, moving, wsl};
@@ -259,6 +259,10 @@ pub(crate) fn take(
         .and_then(|()| std::fs::rename(&old, folder));
     match named {
         Ok(()) => {
+            // The file that says where it is may be on another volume, so the folder's new name is on the
+            // disk first. Until then that file says both, and whichever is there counts.
+            let parent = folder.parent().expect("it is no root");
+            sync_folder(parent).map_err(at(parent))?;
             settle(state, id, folder).map_err(at(&path))?;
             // It brought along who may look into its old place.
             return own_folder::close(folder).map_err(at(folder));
