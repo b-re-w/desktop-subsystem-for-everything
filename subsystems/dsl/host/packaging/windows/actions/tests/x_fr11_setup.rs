@@ -160,7 +160,9 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
         .collect();
     left.sort();
     assert_eq!(left, ["default", "distros", "installed"]);
-    assert!(state.join(r"distros\ubuntu-26.04\files\names.img").is_file());
+    assert!(state
+        .join(r"distros\ubuntu-26.04\files\names.img")
+        .is_file());
     assert!(!menu.join("Edit.lnk").exists());
     assert!(menu.join("Mine.lnk").exists());
 
