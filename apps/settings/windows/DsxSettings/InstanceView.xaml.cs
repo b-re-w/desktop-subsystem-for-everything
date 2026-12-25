@@ -1,0 +1,74 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Dsx.Settings.Core;
+
+namespace Dsx.Settings;
+
+/// <summary>The page of one system.</summary>
+public partial class InstanceView : UserControl
+{
+    public InstanceView() => InitializeComponent();
+
+    private static T? RowOf<T>(object sender) where T : class => (sender as FrameworkElement)?.DataContext as T;
+
+    private async void OnPortSwitched(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<PortRow>(sender) is { } port)
+        {
+            await port.SetOpenAsync(((SettingSwitch)sender).IsChecked == true);
+        }
+    }
+
+    private async void OnHostPortLeft(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (RowOf<PortRow>(sender) is { } port)
+        {
+            await port.SetHostPortAsync(((TextBox)sender).Text);
+        }
+    }
+
+    private async void OnHostPortKey(object sender, KeyEventArgs e)
+    {
+        if (RowOf<PortRow>(sender) is not { } port)
+        {
+            return;
+        }
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            await port.SetHostPortAsync(((TextBox)sender).Text);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            // What was typed is given up.
+            e.Handled = true;
+            ((TextBox)sender).Text = port.HostPort;
+        }
+    }
+
+    private async void OnShareSwitched(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<ShareRow>(sender) is { } share)
+        {
+            await share.SetAsync(((SettingSwitch)sender).IsChecked == true);
+        }
+    }
+
+    private async void OnFolderRemoved(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<FolderRow>(sender) is { } folder)
+        {
+            await folder.RemoveAsync();
+        }
+    }
+
+    private async void OnFolderAdded(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is InstanceRow instance && Window.GetWindow(this) is { } window
+            && FolderPicker.Pick(window) is { } folder)
+        {
+            await instance.AddFolderAsync(folder);
+        }
+    }
+}
