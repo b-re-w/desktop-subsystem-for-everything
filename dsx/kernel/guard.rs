@@ -40,7 +40,7 @@ pub type Ask = fn() -> io::Result<Vec<IpAddr>>;
 
 /// What the kernel's process keeps from the host itself, with how the host is asked for its own
 /// addresses.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Keeps {
     /// Connections, datagrams and echo requests: the host does none of it.
     Everything(Ask),
