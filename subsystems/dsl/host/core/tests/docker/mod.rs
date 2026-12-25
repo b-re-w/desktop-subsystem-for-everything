@@ -713,7 +713,13 @@ bash -c 'exec 3<> /dev/udp/ntp.ubuntu.com/123
 printf "\x1b%047d" 0 | tr 0 "\000" >&3
 [ "$(timeout 10 head -c 48 <&3 | wc -c)" = 48 ]'
 "#,
-            "docker run --rm --network dsl-out busybox timeout 30 ntpd -n -d -q -w -p ntp.ubuntu.com 2>&1",
+            // It asks as long as it runs, also with `-q`, which waits for a clock that `-w` has it leave.
+            r#"
+docker run --rm --network dsl-out busybox sh -c '
+    mkfifo /said
+    ntpd -n -d -w -p ntp.ubuntu.com > /said 2>&1 &
+    timeout 30 grep -m 1 "reply from" /said'
+"#,
             |said| said.contains("reply from"),
         )
     });
