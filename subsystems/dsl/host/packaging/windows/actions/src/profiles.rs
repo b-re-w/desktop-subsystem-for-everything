@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use dsl_host_core::kernel::CONTAINER;
+use dsl_host_core::container;
 use dsl_integration_protocol::DESKTOP_PREFIX;
 use dsx_base::user::{user_token, OwnedHandle};
 use dsx_base::user_folders::{folder_by, UserFolder};
@@ -107,7 +107,7 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
         _ => {}
     }
     // The kernel's container goes with the kernel, unless that was cut off.
-    let _ = Container::remove(CONTAINER);
+    let _ = Container::remove(&container::name_for(sid));
     // SAFETY: this thread took the user's rights above.
     if unsafe { RevertToSelf() } == 0 {
         // Going on as somebody else would give every later action the wrong rights.

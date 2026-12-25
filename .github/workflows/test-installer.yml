@@ -186,7 +186,7 @@ jobs:
             Get-DslFirewallRules | ForEach-Object DisplayName
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -Force | Where-Object Name -notin distros, installed | ForEach-Object FullName
             Get-ChildItem "$env:ProgramData\Package Cache" -Recurse -Include setup-*.exe, dsl-*.msi -ErrorAction SilentlyContinue | ForEach-Object FullName
-            Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Packages\dsl" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
+            Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Packages\dsl*" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
           )
           if ($left) { throw "the removal left $($left -join ', ')" }
           foreach ($name in $env:USERNAME, 'dsl-second') {

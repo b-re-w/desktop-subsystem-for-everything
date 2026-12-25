@@ -3,6 +3,7 @@
 //! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`command_line`]: a command for the guest's shell, as it was typed.
+//! - [`container`]: the container of the host that the user's kernel runs in.
 //! - [`control`]: what the guest's first program says to the service.
 //! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
@@ -32,6 +33,7 @@
 pub mod blank_disk;
 pub mod channels;
 pub mod command_line;
+pub mod container;
 pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;

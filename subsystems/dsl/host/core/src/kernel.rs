@@ -14,10 +14,6 @@ use crate::parts::Given;
 /// The name the guest's log and the host's lists call DSL's guest.
 pub const GUEST_NAME: &str = "DSL";
 
-/// The container of the host that the kernel and every guest process run in. The kernel is not
-/// started outside it: a host that cannot make it runs no guest.
-pub const CONTAINER: &str = "dsl";
-
 /// The prefixes of the names the kernel mounts a distribution's two folders by: the publisher's
 /// user space and the user's data.
 pub const SYSTEM_FOLDER: &str = "system-";
@@ -87,7 +83,7 @@ pub struct Start<'a> {
     pub image: &'a Path,
     /// The archive of the guest's first files, which holds `dsl-init` as `/init`.
     pub first_files: &'a Path,
-    /// The host's container the kernel runs in.
+    /// The host's container the kernel runs in ([`crate::container`]).
     pub container: &'a str,
     /// The memory the guest sees, in MiB, which is all the host has: a page is taken from the
     /// host only when the guest first uses it.

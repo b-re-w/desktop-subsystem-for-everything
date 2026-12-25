@@ -26,7 +26,7 @@ use std::thread::JoinHandle;
 
 use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
-use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
+use dsl_host_core::kernel::{self, Distribution, Start};
 use dsl_host_core::parts::{self, Running};
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
@@ -233,11 +233,13 @@ fn run_guest(
     let given = parts::prepare(&mut parts, &about)?;
     let mut links = vec![Control::link(state), Shells::link(state)];
     links.extend(parts::links(&parts));
+    let container = dsl_host_core::container::name()
+        .map_err(|why| format!("this user's container has no name: {why}"))?;
     let plan = kernel::plan(&Start {
         program: &program,
         image: &layout::kernel_image(programs),
         first_files: &layout::first_files(programs),
-        container: CONTAINER,
+        container: &container,
         memory_mb,
         report: arguments.report,
         distributions: &distributions,
