@@ -12,6 +12,7 @@ use gtk::{gio, glib};
 use crate::report::{Instance, Port, Report};
 use crate::subsystem::{Following, Program, KINDS};
 use crate::texts::{markup, resolve, Texts};
+use crate::update::Update;
 
 thread_local! {
     /// The one window, for what the programs say on threads of their own.
@@ -51,6 +52,7 @@ struct Source {
     round: u64,
     report: Option<Report>,
     missing: Option<String>,
+    update: Update,
 }
 
 /// A system by its kind's place in [`KINDS`] and its id.
@@ -67,6 +69,13 @@ struct App {
     entries: RefCell<Vec<(Key, Entry)>>,
     open: RefCell<Option<Page>>,
     sources: RefCell<Vec<Source>>,
+    updates: Vec<UpdateRow>,
+}
+
+/// The version of a subsystem, and the button that updates it.
+struct UpdateRow {
+    row: adw::ActionRow,
+    button: gtk::Button,
 }
 
 /// A system in the list.
@@ -100,6 +109,7 @@ fn build(app: &adw::Application, state: Option<String>) {
             round: 0,
             report: None,
             missing: None,
+            update: Update::default(),
         })
         .collect();
 
@@ -115,6 +125,12 @@ fn build(app: &adw::Application, state: Option<String>) {
     let page = adw::PreferencesPage::new();
     page.add(&empty);
     page.add(&list);
+    let versions = adw::PreferencesGroup::new();
+    let updates: Vec<_> = (0..KINDS.len()).map(update_row).collect();
+    for update in &updates {
+        versions.add(&update.row);
+    }
+    page.add(&versions);
     let banner = adw::Banner::new("");
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
@@ -137,6 +153,7 @@ fn build(app: &adw::Application, state: Option<String>) {
         entries: RefCell::default(),
         open: RefCell::default(),
         sources: RefCell::new(sources),
+        updates,
     });
     APP.set(Some(own.clone()));
     let weak = Rc::downgrade(&own);
@@ -164,6 +181,15 @@ fn build(app: &adw::Application, state: Option<String>) {
     });
     window.present();
     own.follow();
+}
+
+/// The row of the subsystem at `kind` in [`KINDS`], which shows once its version is known.
+fn update_row(kind: usize) -> UpdateRow {
+    let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+    button.connect_clicked(move |_| with(|own| own.update(kind)));
+    let row = adw::ActionRow::builder().visible(false).build();
+    row.add_suffix(&button);
+    UpdateRow { row, button }
 }
 
 /// Does `what` with the window, if it is still there.
@@ -248,7 +274,10 @@ impl App {
                 }
                 // A line that is no report changes nothing of what is shown.
                 Some(line) => match Report::parse(line) {
-                    Some(report) => source.report = Some(report),
+                    Some(report) => {
+                        source.update.told(&report);
+                        source.report = Some(report);
+                    }
                     None => return,
                 },
             }
@@ -271,6 +300,7 @@ impl App {
         let instances = self.instances();
         self.show_list(&instances);
         self.show_banner(instances.is_empty());
+        self.show_updates();
         let gone = {
             let open = self.open.borrow();
             open.as_ref().is_some_and(|page| {
@@ -313,6 +343,49 @@ impl App {
             }
         }
         self.banner.set_revealed(text.is_some());
+    }
+
+    fn show_updates(&self) {
+        let sources = self.sources.borrow();
+        for (kind, (row, source)) in self.updates.iter().zip(sources.iter()).enumerate() {
+            let title = source.update.title(KINDS[kind].tag);
+            row.row.set_visible(source.report.is_some());
+            row.row.set_title(&markup(&title));
+            let text = source.update.text(&self.texts);
+            let shown = markup(&text);
+            if row.row.subtitle().unwrap_or_default() != shown {
+                row.row.set_subtitle(&shown);
+                // The focus stays on the button, so a screen reader is told.
+                announce(&row.row, &text);
+            }
+            let button = source.update.button(&self.texts);
+            row.button.set_label(&button);
+            name(
+                &row.button,
+                &self.texts.fill("Item_Name", &[&button, &title]),
+            );
+            row.button.set_sensitive(!source.update.is_busy());
+        }
+    }
+
+    /// Does what the button of a subsystem's version says.
+    fn update(self: &Rc<Self>, kind: usize) {
+        let (program, words) = {
+            let mut sources = self.sources.borrow_mut();
+            let Some(words) = sources[kind].update.press() else {
+                return;
+            };
+            (sources[kind].program.clone(), words)
+        };
+        self.show_updates();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let done = gio::spawn_blocking(move || program.run(&words)).await;
+            if let (Some(own), Ok(ended)) = (weak.upgrade(), done) {
+                own.sources.borrow_mut()[kind].update.done(ended);
+                own.show_updates();
+            }
+        });
     }
 
     fn show_list(self: &Rc<Self>, instances: &[(Key, Instance)]) {

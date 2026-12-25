@@ -7,6 +7,8 @@ use crate::texts::Texts;
 /// One line of `settings --json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Report {
+    /// Of the subsystem.
+    pub version: String,
     /// The subsystem runs, and did not answer its own program.
     pub unreachable: bool,
     pub instances: Vec<Instance>,

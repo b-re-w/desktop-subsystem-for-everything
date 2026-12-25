@@ -2,6 +2,8 @@ import Foundation
 
 /// One line of `settings --json`: what a subsystem's program says of its installed systems.
 public struct Report: Decodable, Equatable, Sendable {
+    /// Of the subsystem.
+    public var version: String
     /// The subsystem runs, and did not answer its own program.
     public var unreachable: Bool
     public var instances: [Instance]

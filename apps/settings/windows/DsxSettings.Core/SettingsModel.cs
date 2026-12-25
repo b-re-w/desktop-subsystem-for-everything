@@ -14,6 +14,7 @@ public sealed class SettingsModel : Shown
     {
         public required Kind Kind { get; init; }
         public required ISubsystem Program { get; init; }
+        public required UpdateRow Update { get; init; }
         public Report? Report { get; set; }
         public bool Running { get; set; }
         public string? Missing { get; set; }
@@ -22,10 +23,19 @@ public sealed class SettingsModel : Shown
     public SettingsModel(ITextSource text, IEnumerable<(Kind Kind, ISubsystem Program)> programs)
     {
         _text = text;
-        _sources = programs.Select(one => new Source { Kind = one.Kind, Program = one.Program }).ToList();
+        _sources = programs.Select(one => new Source
+        {
+            Kind = one.Kind,
+            Program = one.Program,
+            Update = new UpdateRow(one.Kind, one.Program, text),
+        }).ToList();
+        Updates = _sources.Select(source => source.Update).ToList();
     }
 
     public ObservableCollection<InstanceRow> Instances { get; } = new();
+
+    /// <summary>The version of each kind, and its update.</summary>
+    public IReadOnlyList<UpdateRow> Updates { get; }
 
     /// <summary>The system whose page is open, or null for the list.</summary>
     public InstanceRow? Open { get; private set; }
@@ -134,6 +144,7 @@ public sealed class SettingsModel : Shown
             // A line that is no report changes nothing of what is shown.
             return;
         }
+        source.Update.Tell(source.Report);
         var all = _sources.SelectMany(one => (one.Report?.Instances ?? Array.Empty<Instance>())
             .Select(instance => (Source: one, Instance: instance))).ToList();
         // A kind's systems stand together, each kind by its own names.

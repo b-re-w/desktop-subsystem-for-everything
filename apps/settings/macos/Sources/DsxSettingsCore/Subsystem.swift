@@ -17,8 +17,10 @@ public struct Failure: Error, Equatable {
 
 /// A subsystem as the app speaks to it.
 public protocol Subsystem: Sendable {
-    /// Has it do something, and returns once it did. It throws a `Failure` with what it said.
-    func run(_ words: [String]) async throws
+    /// Has it do something, and gives what it printed once it did. It throws a `Failure` with
+    /// what it said.
+    @discardableResult
+    func run(_ words: [String]) async throws -> String
     /// What it has, now and at each change, until the reader stops or the program ends.
     func follow() -> AsyncThrowingStream<String, Error>
 }
@@ -45,13 +47,15 @@ public struct SubsystemProgram: Subsystem {
         Failure("\(path.path): \(error.localizedDescription)")
     }
 
-    public func run(_ words: [String]) async throws {
+    @discardableResult
+    public func run(_ words: [String]) async throws -> String {
         let process = self.process(words)
+        let printed = Pipe()
         let said = Pipe()
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
+        process.standardOutput = printed
         process.standardError = said
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     try process.run()
@@ -59,10 +63,17 @@ public struct SubsystemProgram: Subsystem {
                     done.resume(throwing: failure(error))
                     return
                 }
+                // Both are read at once: a full pipe that nobody reads would stop the program.
+                var output = Data()
+                let read = DispatchGroup()
+                DispatchQueue.global(qos: .userInitiated).async(group: read) {
+                    output = printed.fileHandleForReading.readDataToEndOfFile()
+                }
                 let error = said.fileHandleForReading.readDataToEndOfFile()
+                read.wait()
                 process.waitUntilExit()
                 if process.terminationStatus == 0 {
-                    done.resume()
+                    done.resume(returning: String(decoding: output, as: UTF8.self))
                 } else {
                     let why = String(decoding: error, as: UTF8.self)
                     done.resume(throwing: Failure(why.trimmingCharacters(in: .whitespacesAndNewlines)))

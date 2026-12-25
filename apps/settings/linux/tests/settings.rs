@@ -2,9 +2,10 @@
 
 use dsx_settings::report::{Instance, Report};
 use dsx_settings::texts::{languages, markup, resolve, table, Texts};
+use dsx_settings::update::Update;
 
 /// Two distributions, as `dsl settings --json` says them.
-const TWO: &str = r#"{"unreachable":false,"instances":[
+const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
  {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
@@ -72,6 +73,50 @@ fn l_fr20_a_row_says_who_listens_and_that_the_hosts_port_is_taken() {
     let idle = ubuntu.ports[1].text(&texts);
     assert!(idle.starts_with("No server is using it now\n"), "{idle}");
     assert!(idle.contains("port 9000"), "{idle}");
+}
+
+#[test]
+fn l_fr17_the_app_checks_and_updates_only_when_it_is_asked() {
+    let texts = Texts::new("en");
+    let mut report = Report::parse(TWO).unwrap();
+    let mut update = Update::default();
+    update.told(&report);
+    assert_eq!(update.title("dsl"), "DSL 0.1.0");
+    assert_eq!(update.text(&texts), "");
+    assert_eq!(update.button(&texts), "Check for updates");
+    assert_eq!(update.press().unwrap(), ["update", "--check", "--json"]);
+    // One press is one check.
+    assert!(update.is_busy());
+    assert_eq!(update.press(), None);
+    update.done(Ok(r#"{"version":"0.1.0","newer":"0.2.0"}"#.to_owned()));
+    assert!(update
+        .text(&texts)
+        .starts_with("Version 0.2.0 is available."));
+
+    // Ubuntu runs, so the button says that it is shut down.
+    assert!(update.text(&texts).contains("shuts down"));
+    assert_eq!(update.button(&texts), "Shut down and update");
+    for instance in &mut report.instances {
+        instance.state = "stopped".to_owned();
+    }
+    let mut stopped = update.clone();
+    stopped.told(&report);
+    assert_eq!(stopped.button(&texts), "Update");
+    assert_eq!(stopped.press().unwrap(), ["update"]);
+    assert_eq!(update.press().unwrap(), ["update", "--stop"]);
+    update.done(Err("no approval".to_owned()));
+    assert_eq!(
+        update.text(&texts),
+        "The update was not installed: no approval"
+    );
+
+    report.version = "0.2.0".to_owned();
+    update.told(&report);
+    assert_eq!(update.title("dsl"), "DSL 0.2.0");
+    assert_eq!(update.text(&texts), "");
+    update.press();
+    update.done(Ok(r#"{"version":"0.2.0","newer":null}"#.to_owned()));
+    assert_eq!(update.text(&texts), "This is the newest version.");
 }
 
 #[test]

@@ -7,14 +7,16 @@ import XCTest
 private final class FakeSubsystem: Subsystem, @unchecked Sendable {
     let lines: [String]
     var refusal: String?
+    var answer = ""
     private(set) var asked: [[String]] = []
     private(set) var followed = 0
 
     init(_ lines: [String]) { self.lines = lines }
 
-    func run(_ words: [String]) async throws {
+    func run(_ words: [String]) async throws -> String {
         asked.append(words)
         if let refusal { throw Failure(refusal) }
+        return answer
     }
 
     /// It says its lines and ends.
@@ -36,7 +38,7 @@ final class SettingsTests: XCTestCase {
     private let texts = Texts(folder: SettingsTests.folder, language: "en")
 
     private static let two = """
-        {"unreachable":false,"instances":[\
+        {"version":"0.1.0","unreachable":false,"instances":[\
         {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",\
         "shares":[{"name":"Documents","on":true}],"folders":["/Users/me/work"],\
         "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
@@ -110,6 +112,45 @@ final class SettingsTests: XCTestCase {
         subsystem.refusal = nil
         await model.share("Documents", with: model.items[0], false)
         XCTAssertNil(model.refused)
+    }
+
+    func test_l_fr17_the_app_checks_and_updates_only_when_it_is_asked() async throws {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let dsl = Kind.all[0]
+        XCTAssertEqual(model.updates.map(\.title), ["DSL 0.1.0"])
+        XCTAssertEqual(model.updates[0].text(texts), "")
+        XCTAssertEqual(model.updates[0].button(texts), "Check for updates")
+        XCTAssertTrue(subsystem.asked.isEmpty)
+
+        subsystem.answer = #"{"version":"0.1.0","newer":"0.2.0"}"#
+        await model.update(dsl)
+        XCTAssertTrue(model.updates[0].text(texts).hasPrefix("Version 0.2.0 is available."))
+        // Ubuntu runs, so the button says that it is shut down.
+        XCTAssertTrue(model.updates[0].text(texts).contains("shuts down"))
+        XCTAssertEqual(model.updates[0].button(texts), "Shut down and update")
+        subsystem.refusal = "no approval"
+        await model.update(dsl)
+        XCTAssertEqual(model.updates[0].text(texts), "The update was not installed: no approval")
+        XCTAssertEqual(subsystem.asked, [["update", "--check", "--json"], ["update", "--stop"]])
+
+        // Nothing runs, and later the new version tells itself.
+        var update = Update(kind: dsl)
+        var report = try XCTUnwrap(Report.parse(Self.two))
+        for index in report.instances.indices { report.instances[index].state = "stopped" }
+        update.told(report)
+        XCTAssertEqual(update.press(), ["update", "--check", "--json"])
+        XCTAssertNil(update.press())
+        update.done(.success(subsystem.answer))
+        XCTAssertEqual(update.button(texts), "Update")
+        XCTAssertEqual(update.press(), ["update"])
+        report.version = "0.2.0"
+        update.told(report)
+        XCTAssertEqual(update.title, "DSL 0.2.0")
+        XCTAssertEqual(update.text(texts), "")
+        _ = update.press()
+        update.done(.success(#"{"version":"0.2.0","newer":null}"#))
+        XCTAssertEqual(update.text(texts), "This is the newest version.")
     }
 
     func test_x_fr20_every_language_has_every_text_with_its_places() {
