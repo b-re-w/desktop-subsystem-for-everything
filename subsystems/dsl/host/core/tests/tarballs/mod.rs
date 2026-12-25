@@ -7,11 +7,12 @@ use dsl_host_core::{kernel, layout};
 use crate::{given, program, shell, Shell};
 
 /// Says all that is known of every file, in a fixed order: of the ones that the distribution's programs
-/// do not write by themselves.
+/// do not write by themselves, and that are its own. The drives of a Windows computer are at `/mnt`,
+/// with every file on them.
 const LOOK: &str = r#"
 import hashlib, os, stat
 skipped = ("/dev", "/proc", "/sys", "/run", "/tmp", "/var/tmp", "/var/log", "/var/cache",
-           "/var/lib/systemd", "/var/lib/dbus", "/root/.cache")
+           "/var/lib/systemd", "/var/lib/dbus", "/root/.cache", "/mnt")
 for folder, folders, files in os.walk("/"):
     folders[:] = sorted(f for f in folders
                         if not os.path.join(folder, f).startswith(skipped))
@@ -120,9 +121,28 @@ fn l_fr14_an_exported_distribution_is_the_same_under_another_name() {
     must(&shell, &["remove", &shell.id]);
     std::fs::remove_file(&file).unwrap();
 
-    // A shell opens in the distribution that is there.
+    // A shell opens in the distribution that is there. Its computer's name is its own, which every
+    // start writes to these two, as WSL does.
     shell.id = "copied".to_owned();
-    same(&before, &look(&shell));
+    let others = |mut files: Vec<String>| {
+        files.retain(|file| {
+            !["'/etc/hostname' ", "'/etc/hosts' "]
+                .iter()
+                .any(|it| file.starts_with(it))
+        });
+        files
+    };
+    same(&others(before), &others(look(&shell)));
+    assert_eq!(
+        shell.must(&["cat", "/etc/hostname"]),
+        shell.must(&["hostname"])
+    );
+    let names = shell.must(&["cat", "/etc/hosts"]);
+    let own = shell.must(&["hostname"]);
+    assert!(
+        names.contains(&format!("127.0.1.1\t{}", own.trim())),
+        "{names}"
+    );
     shell.script(
         "set -e
 cd /srv/tree
