@@ -241,8 +241,11 @@ image_rights(vm_offset_t va)
 		return (segment->initprot & VM_PROT_WRITE ? INTEL_PTE_WRITE : 0) |
 		       (segment->initprot & VM_PROT_EXECUTE ? 0 : INTEL_PTE_NX);
 	}
-	/* The loader's own list of addresses, which nobody reads any more. */
-	return INTEL_PTE_NX;
+	/*
+	 * The loader's own list of addresses, which nobody reads any more. It is behind the data, and the
+	 * host has one range of the image that is only read.
+	 */
+	return INTEL_PTE_WRITE | INTEL_PTE_NX;
 }
 
 /* The direct map's entry for the large page at `va`: small pages where the image has any of it. */

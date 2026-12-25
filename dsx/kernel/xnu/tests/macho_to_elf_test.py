@@ -37,7 +37,7 @@ def segment(name, address, size, offset, in_file, protection, sections=()):
     return out
 
 
-def kernel(rebase, bind=0):
+def kernel(rebase, bind=0, linkedit=3, more=()):
     """__TEXT with code at 0x1000, __DATA with two pointers and a zero filled part."""
     commands = [
         segment(b"__TEXT", 0, 0x2000, 0, 0x2000, 5, [(b"__text", 0x1000, 4, 0x1000, 0x80000400)]),
@@ -51,9 +51,10 @@ def kernel(rebase, bind=0):
             3,
             [(b"__data", 0x5000, 24, 0x2000, 0), (b"__bss", 0x6000, 0x800, 0, 1)],
         ),
-        segment(b"__LINKEDIT", 0x7000, 0x1000, 0x3000, len(rebase), 1),
+        segment(b"__LINKEDIT", 0x7000, 0x1000, 0x3000, len(rebase), linkedit),
         struct.pack("<12I", 0x80000022, 48, 0x3000, len(rebase), 0, bind, 0, 0, 0, 0, 0, 0),
         struct.pack("<2I2Q", 0x80000028, 24, 0x1000, 0),
+        *(segment(name, address, 0x1000, 0, 0, protection) for name, address, protection in more),
     ]
     body = b"".join(commands)
     out = bytearray(0x3000 + len(rebase))
@@ -128,6 +129,29 @@ class Image(unittest.TestCase):
         # Eight pages of segments, and one of a table of `moved` relocations.
         self.assertLess(64 + 24 * moved, 0x1000)
         self.assertEqual(struct.unpack_from("<I", memory, 28)[0], 9)
+
+    def test_code_and_read_only_data_in_one_piece_each_are_taken(self):
+        self.convert(kernel(REBASE, more=[(b"__MORE_TEXT", 0x2000, 5), (b"__DATA_CONST", 0x3000, 1)]))
+        # Read-only data behind the data is one piece too, when there is no other.
+        self.convert(kernel(REBASE, linkedit=1))
+
+    def test_code_behind_the_data_is_refused(self):
+        with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__DATA is between __TEXT and __KLD"):
+            self.convert(kernel(REBASE, more=[(b"__KLD", 0x8000, 5)]))
+
+    def test_read_only_data_on_both_sides_of_the_data_is_refused(self):
+        with self.assertRaisesRegex(
+            macho_to_elf.NotAKernel, "__DATA is between __DATA_CONST and __LINKEDIT"
+        ):
+            self.convert(kernel(REBASE, linkedit=1, more=[(b"__DATA_CONST", 0x3000, 1)]))
+
+    def test_data_between_parts_of_the_code_is_refused(self):
+        with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__DATA_CONST is between"):
+            self.convert(kernel(REBASE, more=[(b"__DATA_CONST", 0x2000, 1), (b"__MORE_TEXT", 0x3000, 5)]))
+
+    def test_what_can_be_written_and_run_is_refused(self):
+        with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__HIB can be written and run"):
+            self.convert(kernel(REBASE, more=[(b"__HIB", 0x3000, 7)]))
 
     def test_a_kernel_that_needs_another_image_is_refused(self):
         with self.assertRaises(macho_to_elf.NotAKernel):

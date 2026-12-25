@@ -11,6 +11,8 @@ included, and a relocation for each address in it: those the linker lists for dy
 the header itself holds, which a boot loader would have moved. The header's word that Mach-O keeps
 free says how many pages of memory the image takes, its relocations included: the kernel's
 free memory begins after them.
+
+The host reads the relocations before it enters the kernel, and nobody does after it.
 """
 
 import argparse
@@ -187,6 +189,31 @@ def word_at(segments, address):
     raise NotAKernel(f"an address to move at {address:#x}, outside of the image")
 
 
+def check_parts(segments):
+    """Refuses an image whose code, or whose read-only data, is not in one piece.
+
+    The host tells a program's compartment where the kernel's code is and where its read-only data
+    is as one range each, from the first such segment to the last (dsx/kernel/start.rs). What lies
+    between two of them would be code or not writable there, whatever it is here.
+    """
+    segments = sorted(segments, key=lambda segment: segment.address)
+    for segment in segments:
+        if segment.protection & WRITE and segment.protection & EXECUTE:
+            raise NotAKernel(f"{segment.name} can be written and run")
+    for what, protection in (("run", EXECUTE), ("only read", 0)):
+        kinds = [segment.protection & (WRITE | EXECUTE) == protection for segment in segments]
+        if True not in kinds:
+            continue
+        first = kinds.index(True)
+        last = len(kinds) - 1 - kinds[::-1].index(True)
+        for between, kind in zip(segments[first:last], kinds[first:last]):
+            if not kind:
+                raise NotAKernel(
+                    f"{between.name} is between {segments[first].name} and {segments[last].name}, "
+                    f"which are {what}, and is not"
+                )
+
+
 def write_image(segments, places, entry):
     segments = [segment for segment in segments if segment.size]
     end = up(max(segment.address + segment.size for segment in segments), PAGE)
@@ -200,7 +227,7 @@ def write_image(segments, places, entry):
         "<8Q", 7, end + dynamic_size, 8, len(table), 9, 24, 0, 0
     )
     relocations = Segment(
-        "relocations", end, dynamic_size + len(table), READ, bytearray(dynamic + table)
+        "relocations", end, dynamic_size + len(table), READ | WRITE, bytearray(dynamic + table)
     )
     pages = up(end + relocations.size, PAGE) // PAGE
     first = next((segment for segment in segments if segment.address == 0), None)
@@ -208,6 +235,7 @@ def write_image(segments, places, entry):
         raise NotAKernel("its header is not the image's first byte")
     struct.pack_into("<I", first.contents, 28, pages)
     segments = segments + [relocations]
+    check_parts(segments)
 
     note = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", BLOCK)
     note += struct.pack("<3I4s5Q", 4, 40, 2, b"DSX\0", *STACKS)

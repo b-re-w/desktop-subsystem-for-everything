@@ -52,14 +52,21 @@ RENAMED_SECTIONS = [
     ("__DATA", "__const", "__DATA_CONST", "__const"),
     ("__KLD", "__const", "__KLDDATA", "__const"),
     ("__KLD", "__cstring", "__KLDDATA", "__cstring"),
+    # The host has one range of the image that is run. This was a segment behind the data, which the
+    # kernel gives up once it started; its two pages stay now.
+    ("__KLD", "__text", "__TEXT", "__kld_text"),
 ]
 
+# The host has one range that is only read as well: __DATA_CONST, right behind the code. The two
+# segments for whoever links extensions to the kernel lie behind the data. Nothing here links any, and
+# the kernel gives both their memory back or never reads them.
 PROTECTIONS = [
     ("__PRELINK_TEXT", "r-x"),
     ("__DATA_CONST", "r--"),
     ("__KLDDATA", "rw-"),
     ("__KLD", "r-x"),
-    ("__LINKINFO", "r--"),
+    ("__LINKINFO", "rw-"),
+    ("__LINKEDIT", "rw-"),
 ]
 
 
