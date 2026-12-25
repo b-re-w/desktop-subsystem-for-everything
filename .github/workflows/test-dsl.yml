@@ -451,6 +451,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_a_distribution_with_the_old_disk_opens_with_all_its_files
 
+      - name: Encrypt a disk in a file with Ubuntu's own tools
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file
+
       - name: Export Ubuntu and import it under another name
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl

@@ -563,6 +563,7 @@ fn has_ended(status: &str) -> bool {
 fn make_devices(dev: &Path, id: &str) -> io::Result<()> {
     mount("tmpfs", dev, "tmpfs", libc::MS_NOSUID, "mode=0755")?;
     copy_devices(Path::new("/dev"), dev, id)?;
+    make_own_disks(dev)?;
     let options = "newinstance,ptmxmode=0666,mode=0620,gid=5";
     let flags = libc::MS_NOSUID | libc::MS_NOEXEC;
     mount("devpts", &dev.join("pts"), "devpts", flags, options)?;
@@ -579,6 +580,41 @@ fn make_devices(dev: &Path, id: &str) -> io::Result<()> {
         link(&dev.join(name), target)?;
     }
     Ok(())
+}
+
+/// Makes the names of the disks that a distribution's programs make themselves: of files (`mount -o
+/// loop`, snaps) and of other disks (`cryptsetup`, LVM). The kernel gives such a disk a name when one is
+/// asked for, but only in its own `/dev`, and the program that asked opens it at once.
+fn make_own_disks(dev: &Path) -> io::Result<()> {
+    // The first is Linux's fixed number, and the other one is given at the kernel's start.
+    let kinds = fs::read_to_string("/proc/devices")?;
+    let mapped = number_of(&kinds, "device-mapper");
+    let loops = (0..64).map(|minor| (format!("loop{minor}"), 7, minor));
+    let mapped = (0..16).filter_map(|minor| Some((format!("dm-{minor}"), mapped?, minor)));
+    for (name, major, minor) in loops.chain(mapped) {
+        let path = dev.join(name);
+        // SAFETY: a NUL-terminated path.
+        let made = unsafe {
+            libc::mknod(
+                c_path(&path).as_ptr(),
+                libc::S_IFBLK | 0o600,
+                libc::makedev(major, minor),
+            )
+        };
+        if made != 0 {
+            return Err(fail(&format!("making {}", path.display())));
+        }
+    }
+    Ok(())
+}
+
+/// The number that `/proc/devices` gives the disks of the driver `name`.
+fn number_of(kinds: &str, name: &str) -> Option<u32> {
+    let (_, disks) = kinds.split_once("Block devices:")?;
+    disks.lines().find_map(|line| {
+        let (number, of) = line.trim().split_once(' ')?;
+        (of == name).then(|| number.parse().ok())?
+    })
 }
 
 /// Whether a device leads to what the host serves to somebody else than the distribution `id`,
@@ -721,6 +757,14 @@ fn follow(system: &Path, path: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_number_of_the_mapped_disks_is_that_of_the_disks() {
+        let kinds = "Character devices:\n  1 mem\n 10 device-mapper\n\nBlock devices:\n  7 loop\n\
+                     254 device-mapper\n259 blkext\n";
+        assert_eq!(number_of(kinds, "device-mapper"), Some(254));
+        assert_eq!(number_of(kinds, "mem"), None);
+    }
 
     #[test]
     fn l_nfr1_what_runs_is_said_once_systemds_helpers_have_ended() {

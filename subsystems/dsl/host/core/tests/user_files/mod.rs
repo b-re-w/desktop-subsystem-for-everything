@@ -115,6 +115,36 @@ assert os.pread(file, 5000, 5000) == b"wri" + bytes(4997)
     }
 }
 
+/// The files of a distribution are not encrypted, and a user who wants some that are has them by Linux's
+/// own tools, in a file, as on WSL.
+#[test]
+#[ignore = "needs DSL's kernel, a distribution's image and the network"]
+fn l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file() {
+    let shell = shell("encrypted");
+    shell.say_faults();
+    shell.update();
+    shell.must(&["apt-get", "install", "--yes", "cryptsetup-bin"]);
+    shell.script(
+        "set -e
+truncate -s 64M disk
+printf word > key
+cryptsetup luksFormat --batch-mode --pbkdf-memory 65536 disk key
+cryptsetup open --key-file key disk own
+mke2fs -q -t ext4 /dev/mapper/own
+mount /dev/mapper/own /mnt
+echo 'nobody reads this' > /mnt/letter
+umount /mnt
+cryptsetup close own
+! grep -q 'nobody reads this' disk
+cryptsetup open --key-file key disk own
+mount /dev/mapper/own /mnt
+[ \"$(cat /mnt/letter)\" = 'nobody reads this' ]
+umount /mnt
+cryptsetup close own
+rm disk",
+    );
+}
+
 /// A distribution of DSL's first builds has all its files on one ext4 in a file. It opens with them,
 /// and has them as files of the host then. The old one goes only when another start found the new.
 #[test]
