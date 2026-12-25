@@ -34,6 +34,7 @@
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
 #include <hosted/hosted_copy.h>
+#include <hosted/hosted_owners.h>
 #include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
 #include <hosted/hosted_space.h>
@@ -287,6 +288,7 @@ hosted_report(void)
 	report_refusal();
 	hosted_copy_report();
 	hosted_space_report();
+	hosted_owners_report();
 }
 
 /*

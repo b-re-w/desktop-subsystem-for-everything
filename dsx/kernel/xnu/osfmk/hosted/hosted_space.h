@@ -34,10 +34,11 @@ extern void hosted_space_used(pt_entry_t *ptep, vm_prot_t how);
 extern bool hosted_space_touch(pmap_t pmap, vm_map_offset_t va, unsigned int access);
 
 /*
- * Where the kernel has the byte at `va` of a program, counted as used so (HOSTED_ACCESS_*), or NULL
+ * The physical address of the byte at `va` of a program, counted as used so (HOSTED_ACCESS_*), or 0
  * for a page fault. It is good up to the end of its page and while the caller holds pm_space_lock.
+ * The bytes may be in the program's process (hosted_owners.h).
  */
-extern void *hosted_space_bytes(pmap_t pmap, vm_map_offset_t va, unsigned int access);
+extern pmap_paddr_t hosted_space_page(pmap_t pmap, vm_map_offset_t va, unsigned int access);
 
 /* The host gave back memory that the processes of closed spaces used. In an interrupt. */
 extern void hosted_queues_came(void);

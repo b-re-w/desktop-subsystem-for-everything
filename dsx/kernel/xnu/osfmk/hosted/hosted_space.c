@@ -308,24 +308,24 @@ hosted_space_used(pt_entry_t *ptep, vm_prot_t how)
 	}
 }
 
-void *
-hosted_space_bytes(pmap_t pmap, vm_map_offset_t va, unsigned int access)
+pmap_paddr_t
+hosted_space_page(pmap_t pmap, vm_map_offset_t va, unsigned int access)
 {
 	vm_map_size_t covers;
 	pt_entry_t *ptep, entry;
 
 	if (va < hosted_table->user_start || va >= hosted_table->user_end) {
-		return NULL;
+		return 0;
 	}
 	ptep = entry_of(pmap, va, &covers);
 	entry = ptep == NULL ? 0 : use(ptep, access);
-	return entry == 0 ? NULL : PHYSMAP_PTOV(pte_to_pa(entry) + (va & (covers - 1)));
+	return entry == 0 ? 0 : pte_to_pa(entry) + (va & (covers - 1));
 }
 
 bool
 hosted_space_touch(pmap_t pmap, vm_map_offset_t va, unsigned int access)
 {
-	if (hosted_space_bytes(pmap, va, access) == NULL) {
+	if (hosted_space_page(pmap, va, access) == 0) {
 		return false;
 	}
 	os_atomic_inc(&counts.touches, relaxed);

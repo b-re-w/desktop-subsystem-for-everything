@@ -188,6 +188,8 @@ jobs:
           says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right" output.txt
           # The kernel writes to a program's memory and reads it through the program's page tables.
           says "dsx: a program's memory was written and read, 8 of 8 steps right" output.txt
+          grep -qE "^dsx: (programs' own pages: |this host has every program's pages in the kernel)" output.txt ||
+            { echo "::error::it does not say where programs' pages are"; failed=1; }
           # The BSD side starts, the first program's file is the root, and the kernel goes to load it.
           # It writes to pageable memory of its own then, and the host hands it the faults of its code.
           says "BSD root: md0" output.txt

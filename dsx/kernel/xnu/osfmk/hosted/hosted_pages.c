@@ -38,11 +38,13 @@
 #include <kern/thread_call.h>
 #include <vm/pmap.h>
 #include <vm/vm_page_internal.h>
+#include <i386/machine_routines.h>
 #include <i386/pmap_internal.h>
 #include <string.h>
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_owners.h>
 #include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
 
@@ -218,6 +220,18 @@ tables_trim(ppnum_t page)
 	}
 }
 
+/* Lets go of the entries of who has a page, where they speak of nothing but pieces that are away. */
+static void
+owners_trim(ppnum_t page)
+{
+	ppnum_t first, last;
+
+	if (hosted_owners_part(page, &first, &last) && first >= hosted_first_page &&
+	    last <= hosted_last_page && next(away, piece_of(first), false) > piece_of(last)) {
+		hosted_owners_leave(first, last);
+	}
+}
+
 uint32_t
 hosted_pages_start(void *records, vm_size_t size, vm_size_t room, ppnum_t first, uint32_t count)
 {
@@ -365,6 +379,9 @@ hosted_piece_give(ppnum_t first)
 	}
 	counts.gone++;
 	tables_trim(first);
+	owners_trim(first);
+	/* The host has memory for one piece more. */
+	__atomic_fetch_add(&rooms_came, 1, __ATOMIC_ACQ_REL);
 	return true;
 }
 
@@ -429,6 +446,26 @@ bool
 hosted_pages_are_refused(void)
 {
 	return refused;
+}
+
+void
+hosted_pages_wait(uint32_t rooms)
+{
+	if (get_preemption_level() != 0 || !ml_get_interrupts_enabled()) {
+		panic("the host has no memory for a page that is used with a lock held");
+	}
+	vm_page_host_refused(rooms);
+	assert_wait(&rooms_came, THREAD_UNINT);
+	if (rooms != hosted_pages_rooms()) {
+		clear_wait(current_thread(), THREAD_AWAKENED);
+	}
+	thread_block(THREAD_CONTINUE_NULL);
+}
+
+void
+hosted_pages_wake(void)
+{
+	thread_wakeup(&rooms_came);
 }
 
 void

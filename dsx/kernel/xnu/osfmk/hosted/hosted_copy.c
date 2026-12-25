@@ -6,7 +6,7 @@
  * host process other things are at those, so each page is found through the program's tables and
  * reached at the direct map, with the lock held that every change of what the program has goes
  * through. The tables say what the program itself may do: a page it cannot write is not written for
- * it either.
+ * it either. A page that is in the program's own process stays there, and the host copies.
  *
  * The kernel's own side of a copy may be memory it pages out. The copy holds that lock, so a page
  * fault cannot be answered while it runs: such a page is brought before it is touched, and
@@ -33,6 +33,8 @@
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
 #include <hosted/hosted_copy.h>
+#include <hosted/hosted_owners.h>
+#include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
 #include <hosted/hosted_space.h>
 
@@ -69,18 +71,36 @@ fault(vm_map_t map, vm_map_offset_t va, bool write)
 	return kr == KERN_SUCCESS;
 }
 
+/* The entry of an address of the kernel's, or 0. */
+static pt_entry_t
+kernel_entry(vm_offset_t address)
+{
+	pt_entry_t *ptep;
+
+	if (address < vm_min_kernel_address || address > vm_max_kernel_address) {
+		return 0;
+	}
+	ptep = pmap_pte(kernel_pmap, address);
+	return ptep == NULL ? 0 : os_atomic_load(ptep, acquire);
+}
+
 /* Whether the page of an address of the kernel's is there to be used so. */
 static bool
 kernel_there(vm_offset_t address, bool write)
 {
-	pt_entry_t *ptep, entry;
+	pt_entry_t entry = kernel_entry(address);
 
-	if (address < vm_min_kernel_address || address > vm_max_kernel_address) {
-		return false;
-	}
-	ptep = pmap_pte(kernel_pmap, address);
-	entry = ptep == NULL ? 0 : os_atomic_load(ptep, acquire);
 	return (entry & INTEL_PTE_VALID) && (!write || (entry & INTEL_PTE_WRITE));
+}
+
+/* Whether the kernel's own side of a copy, which may span two pages, stays until the copy is done. */
+static bool
+kernel_stays(vm_offset_t address, vm_size_t length)
+{
+	const pt_entry_t both = INTEL_PTE_VALID | INTEL_PTE_WIRED;
+
+	return (kernel_entry(address) & both) == both &&
+	       (kernel_entry(address + length - 1) & both) == both;
 }
 
 /* Brings what is not there of the kernel's own memory. With no lock held. */
@@ -135,6 +155,27 @@ stretch_out(char *there, char *kernel, vm_size_t length)
 	return length - hosted_try_copy(there, kernel, length);
 }
 
+/*
+ * A stretch of a page that is in the program's own process, which the host copies. The host's code is not
+ * one that stops where memory went away, so the kernel's side is its own bytes when it may.
+ */
+static vm_size_t
+stretch_there(pmap_paddr_t there, char *kernel, vm_size_t length, bool write)
+{
+	char some[256];
+
+	if (kernel_stays((vm_offset_t)kernel, length)) {
+		return hosted_page_reach(there, kernel, length, write) ? length : 0;
+	}
+	length = MIN(length, sizeof(some));
+	if (write) {
+		length -= hosted_try_copy(some, kernel, length);
+		return length != 0 && hosted_page_reach(there, some, length, true) ? length : 0;
+	}
+	return hosted_page_reach(there, some, length, false) ?
+	       length - hosted_try_copy(kernel, some, length) : 0;
+}
+
 /* A word that others see whole. The caller has seen to it that it is inside a page. */
 static vm_size_t
 word_in(char *there, char *kernel, vm_size_t length)
@@ -179,19 +220,32 @@ copy(vm_map_t map, vm_map_offset_t other, char *kernel, vm_size_t length, bool w
 			}
 			done = stretch((char *)(vm_offset_t)other, kernel, now);
 		} else {
+			const uint32_t rooms = hosted_pages_rooms();
 			pmap_t pmap = map->pmap;
-			char *bytes;
+			pmap_paddr_t pa;
+			bool room = true;
 
 			simple_lock(&pmap->pm_space_lock, LCK_GRP_NULL);
-			bytes = hosted_space_bytes(pmap, other,
+			pa = hosted_space_page(pmap, other,
 			    write ? HOSTED_ACCESS_WRITE : HOSTED_ACCESS_READ);
-			if (bytes != NULL) {
-				done = stretch(bytes, kernel, now);
+			there = pa != 0;
+			/* The host does not promise that others see a word whole, so its page comes. */
+			if (there && hosted_page_elsewhere(pa) && stretch != word_in && stretch != word_out) {
+				done = stretch_there(pa, kernel, now, write);
+			}
+			/* Nor does it come when it is the kernel's side that went away meanwhile. */
+			if (there && done == 0 &&
+			    (!hosted_page_elsewhere(pa) || kernel_there((vm_offset_t)kernel, !write))) {
+				room = hosted_page_bring(pa);
+				done = room ? stretch(PHYSMAP_PTOV(pa), kernel, now) : 0;
 			}
 			simple_unlock(&pmap->pm_space_lock);
-			there = bytes != NULL;
 			if (!there && !fault(map, other, write)) {
 				return EFAULT;
+			}
+			if (!room) {
+				hosted_pages_wait(rooms);
+				continue;
 			}
 		}
 		if (done == 0 && there) {

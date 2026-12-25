@@ -15,8 +15,8 @@ public yet.
 The kernel compiles and links for x86-64, starts on its own path and prints its version line, on
 Windows and on Linux. What follows is written and has not run yet: the physical map of the kernel's
 own memory, its time and timers, its interrupts, every processor the host has, and free memory going
-back to the host, the memory of programs and copies from and to it, and the start of the BSD side
-with a first program as the root. The kernel is to start its scheduler, IOKit and the BSD side, go to
+back to the host, the memory of programs, in their own processes, and copies from and to it, and the
+start of the BSD side with a first program as the root. The kernel is to start its scheduler, IOKit and the BSD side, go to
 load that program (`--first-files`), stop where the program's own code would run, say so and end with
 code 64. Without a first program it panics where it would start the BSD side.
 
@@ -26,8 +26,8 @@ and that a program's memory was written and read. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
 (`subsystems/dsg/host/kernel`).
 
-Not written: a program's own code and its system calls, a program's memory in its own process, and
-ARM64.
+Not written: a program's own code and its system calls, and ARM64. Until a program runs, no process
+has a page of its own, so the ways that move pages between a process and the kernel do not run.
 
 ## Contents
 
@@ -39,7 +39,7 @@ ARM64.
   building outside macOS needs.
 - `osfmk/hosted/`: the machine layer's own files (Apache-2.0): the entry, the start, the console,
   interrupts, the time, processors, what the host shows of the kernel's memory, what it has back of
-  it, the cryptography's table, the platform and the answers about signatures.
+  it, the pages that are in programs' processes, the cryptography's table, the platform and the answers about signatures.
 - `crypto/`: the cryptography the kernel calls (see "Cryptography").
 - `threads/`: what makes the kernel's side of the threads of programs, two files of Apple's
   libpthread that are fetched as the kernel is (APSL 2.0), a part of the kernel. A Mac's boot loader

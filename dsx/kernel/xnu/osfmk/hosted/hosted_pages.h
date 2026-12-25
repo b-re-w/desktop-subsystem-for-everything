@@ -95,6 +95,14 @@ extern uint32_t hosted_pages_refused(uint32_t rooms);
 extern uint32_t hosted_pages_counted_again(void);
 extern bool hosted_pages_are_refused(void);
 
+/*
+ * Waits until the host may have memory again, after it had none for a page and hosted_pages_rooms() was
+ * `rooms` before that was asked. What is away does not count as free meanwhile. hosted_pages_wake() has
+ * those who wait look again.
+ */
+extern void hosted_pages_wait(uint32_t rooms);
+extern void hosted_pages_wake(void);
+
 /* The host said that it may have memory again. In an interrupt. */
 extern void hosted_room_came(void);
 
