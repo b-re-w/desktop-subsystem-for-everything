@@ -7,6 +7,9 @@
 use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
+use dsx_files::file_write::replace_on_disk;
+use dsx_files::safe_paths::is_device_name;
+
 use crate::image::{erofs, tar, wrong};
 use crate::install::{self, size, Host};
 use crate::kernel::{SYSTEM_FILE, TURNED_ON_FILE};
@@ -41,11 +44,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
         return refused("it has an end that DSL or the computer uses");
     }
     let first = lower.split('.').next().unwrap_or_default();
-    let is_device = |prefix: &str| {
-        let number = first.strip_prefix(prefix);
-        number.is_some_and(|number| number.len() == 1 && number.as_bytes()[0].is_ascii_digit())
-    };
-    if ["con", "prn", "aux", "nul"].contains(&first) || is_device("com") || is_device("lpt") {
+    if is_device_name(first) {
         return refused("Windows has a device of that name");
     }
     // Files of the folder in which the guest's kernel has the groups of processes.
@@ -143,7 +142,7 @@ fn make(from: &mut dyn Read, new: &Path) -> io::Result<Vec<String>> {
         text.extend([path, &b"\t"[..], target, b"\n"].concat());
     }
     if !text.is_empty() {
-        place::replace(&files.join(TURNED_ON_FILE), &text)?;
+        replace_on_disk(&files.join(TURNED_ON_FILE), &text, "new")?;
     }
     Ok(Vec::new())
 }

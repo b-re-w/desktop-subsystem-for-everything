@@ -7,11 +7,11 @@
 //! that changes anything clears the other folder. Of a folder of the user's only what DSL put into it is
 //! ever deleted.
 
-use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use dsx_base::own_folder;
+use dsx_files::file_write::replace_on_disk;
 
 use crate::install::Host;
 use crate::{layout, moving, wsl};
@@ -77,28 +77,7 @@ fn write(state: &Path, id: &str, place: &Place) -> io::Result<()> {
     if let Some((word, folder)) = &place.other {
         lines += &format!("{} {}\n", word.word(), text(folder)?);
     }
-    replace(&path, lines.as_bytes())
-}
-
-/// Replaces a file, whose folder may not be there yet. The new one is on the disk when this returns.
-pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let folder = path.parent().expect("a file is in a folder");
-    layout::make_folder(folder)?;
-    let fresh = path.with_extension("new");
-    let mut file = File::create(&fresh)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&fresh, path)?;
-    sync_folder(folder)
-}
-
-/// Returns when the names in a folder are on the disk. Windows keeps them in its journal.
-pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
-    match cfg!(windows) {
-        true => Ok(()),
-        false => File::open(folder)?.sync_all(),
-    }
+    replace_on_disk(&path, lines.as_bytes(), "new")
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {

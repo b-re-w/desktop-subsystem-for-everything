@@ -7,13 +7,14 @@ use std::io;
 use std::path::Path;
 
 use dsl_base_protocol::files::{LIMIT_IS, LIMIT_LINK, LIMIT_NONE, LIMIT_UNKNOWN};
+use dsx_files::file_write::replace_on_disk;
 use dsx_files::folder::held;
 use dsx_process::link_listener::Carries;
 use dsx_transport::{Closer, Connection, Listener};
 
 use crate::channels::{self, Caller};
 use crate::kernel::CONTENTS_FOLDER;
-use crate::{install, layout, place};
+use crate::{install, layout};
 
 /// The limit of the distribution `id`, if it has one.
 pub fn read(state: &Path, id: &str) -> io::Result<Option<u64>> {
@@ -31,7 +32,7 @@ pub fn read(state: &Path, id: &str) -> io::Result<Option<u64>> {
 pub fn write(state: &Path, id: &str, limit: Option<u64>) -> io::Result<()> {
     let path = layout::limit(state, id);
     match limit {
-        Some(limit) => place::replace(&path, format!("{limit}\n").as_bytes()),
+        Some(limit) => replace_on_disk(&path, format!("{limit}\n").as_bytes(), "new"),
         None => match std::fs::remove_file(&path) {
             Err(why) if why.kind() != io::ErrorKind::NotFound => Err(why),
             _ => Ok(()),

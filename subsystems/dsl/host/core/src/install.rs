@@ -11,6 +11,7 @@ use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
 use dsx_base::own_folder;
+use dsx_files::file_write::replace_on_disk;
 use sha2::{Digest, Sha256};
 
 use crate::choosing;
@@ -54,7 +55,7 @@ pub fn read_installed(state: &Path) -> Installed {
 
 fn write_installed(state: &Path, installed: &Installed) -> Result<(), String> {
     let path = layout::installed(state);
-    place::replace(&path, installed.to_text().as_bytes())
+    replace_on_disk(&path, installed.to_text().as_bytes(), "new")
         .map_err(|why| format!("{}: {why}", path.display()))
 }
 
