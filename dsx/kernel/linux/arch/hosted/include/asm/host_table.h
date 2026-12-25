@@ -1135,6 +1135,15 @@ struct hosted_host {
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
 	/*
+	 * The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
+	 * begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
+	 * holds those pages, and has the others, which are free, to itself. Each piece of which that is still
+	 * so is not ready any more (memory_ready): the host has back what it set aside for it, and the pages
+	 * stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
+	 * is not ready. The second word of each that went is 0 then. How many went.
+	 */
+	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
+	/*
 	 * A socket of the host's for packets that the guest forwards for others: a container's, which has no
 	 * socket here. `what` is one of HOSTED_FORWARD_*: a TCP connection to `to`, or a socket that sends
 	 * datagrams or echo requests to any address of the kind `to` is. The process of the guest thread
