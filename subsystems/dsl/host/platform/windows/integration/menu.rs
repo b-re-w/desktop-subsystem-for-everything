@@ -35,9 +35,26 @@ pub struct Host {
     icons: PathBuf,
 }
 
-/// Where the host's mixer finds the apps' icons: a folder for each app.
-pub fn sound_icons(state: &Path) -> Option<PathBuf> {
-    Some(layout::apps(state).join("icons"))
+/// The kernel's process reads no icon here: it is told of each ([`mixer_icon`]).
+pub fn sound_icons(_state: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// The icon of the app `package` as Windows' volume mixer takes it: the file and the icon's number
+/// in it. `None` when the app has none.
+pub fn mixer_icon(state: &Path, package: &str) -> Option<String> {
+    // The folder holds the one file `write_icon()` leaves there.
+    let file = std::fs::read_dir(icons_folder(state).join(package))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "ico"))?;
+    Some(format!("{},0", file.display()))
+}
+
+/// The apps' icons: a folder for each app, by the name the mixer knows it by.
+fn icons_folder(state: &Path) -> PathBuf {
+    layout::apps(state).join("icons")
 }
 
 impl Host {
@@ -45,7 +62,7 @@ impl Host {
         let roaming = std::env::var_os("APPDATA").ok_or("the user has no folder for programs")?;
         Ok(Host {
             programs: PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs"),
-            icons: layout::apps(state).join("icons"),
+            icons: icons_folder(state),
         })
     }
 
@@ -411,6 +428,20 @@ mod tests {
         assert_eq!(value(&schemes, "mailto"), Some(id));
         assert_eq!(value(&schemes, "c"), None);
         assert!(!values.iter().any(|(key, ..)| key.contains(r"a\b")));
+    }
+
+    #[test]
+    fn x_fr12_the_mixer_is_told_where_an_apps_icon_is() {
+        let state = std::env::temp_dir().join(format!("dsl-mixer-icon-{}", std::process::id()));
+        let folder = icons_folder(&state).join("ubuntu.org.x.Edit");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(mixer_icon(&state, "ubuntu.org.x.Edit"), None);
+        let file = folder.join("0123456789abcdef.ico");
+        std::fs::write(&file, b"an icon").unwrap();
+        let told = mixer_icon(&state, "ubuntu.org.x.Edit");
+        assert_eq!(told, Some(format!("{},0", file.display())));
+        assert_eq!(mixer_icon(&state, "ubuntu.org.x.Other"), None);
+        std::fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]
