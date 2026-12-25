@@ -81,11 +81,13 @@ impl Sound {
         known.apply();
     }
 
-    /// The kernel's process, which plays the sound.
-    pub fn serve_player(&self, connection: Box<dyn Connection>) {
+    /// The kernel's process, which plays the sound. The apps' icons are in the folder `state`.
+    pub fn serve_player(&self, connection: Box<dyn Connection>, state: &Path) {
         let watch = lock(&self.0).hub.watch();
+        let state = state.to_owned();
+        let icon = move |package: &str, _: &str| super::menu::host::mixer_icon(&state, package);
         let set = |change: &VolumeChange| self.set(change);
-        serve_player(connection, BUILD, watch, is_app_name, &set, &say);
+        serve_player(connection, BUILD, watch, is_app_name, &icon, &set, &say);
     }
 
     /// The user set an app's volume in the host's mixer.
@@ -157,6 +159,7 @@ mod tests {
             app_label: "Music".into(),
             volume: 1.0,
             muted: false,
+            icon: String::new(),
         };
         let shown = named(vec![stream, AppStream::unknown("a 2")], true);
         assert_eq!(shown[0].app_label, "Music (Sandbox)");
