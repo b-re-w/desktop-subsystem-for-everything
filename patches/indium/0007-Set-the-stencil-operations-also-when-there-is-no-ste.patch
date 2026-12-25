@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BREW <81044362+b-re-w@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:19:40 +0900
+Subject: [PATCH] Set the stencil operations also when there is no stencil test
+
+Every render pipeline has VK_DYNAMIC_STATE_STENCIL_OP, but an encoder without a depth and stencil state never called vkCmdSetStencilOp(). The validation layer reports it for each such draw (VUID-vkCmdDraw-None-07848).
+---
+ src/indium/render-command-encoder.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index 602ffd8..b35eb42 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -491,6 +491,8 @@ void Indium::PrivateRenderCommandEncoder::applyDefaultState() {
+ 	DynamicVK::vkCmdSetDepthBoundsTestEnable(vkCmdBuf, false);
+ 
+ 	DynamicVK::vkCmdSetStencilTestEnable(vkCmdBuf, false);
++	// it is dynamic state of every pipeline, so a draw needs it set also when there is no stencil test
++	DynamicVK::vkCmdSetStencilOp(vkCmdBuf, VK_STENCIL_FACE_FRONT_AND_BACK, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
+ 
+ 	setBlendColor(0, 0, 0, 0);
+ 	DynamicVK::vkCmdSetRasterizerDiscardEnable(vkCmdBuf, false);

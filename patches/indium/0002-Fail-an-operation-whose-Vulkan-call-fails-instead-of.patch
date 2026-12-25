@@ -1,0 +1,1534 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BREW <81044362+b-re-w@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:52:59 +0900
+Subject: [PATCH] Fail an operation whose Vulkan call fails instead of ending
+ the process
+
+Every failed Vulkan call ended in abort(): a device out of memory, a pipeline the driver refuses, or a flush that fails took the application with it. A call made for the caller now throws to it, and what was made so far is released. A call on the threads that submit and complete command buffers has nobody to throw to: the device counts as lost once the GPU is idle, and the command buffers that were not finished complete with an error. Recording that failed is not submitted.
+
+The one-shot command buffers of textures and of new memory share one function, which checks each call.
+---
+ .../indium/command-buffer.private.hpp         |  10 +-
+ private-include/indium/device.private.hpp     |  18 ++
+ private-include/indium/pipeline.private.hpp   |   4 +-
+ private-include/indium/texture.private.hpp    |   7 +-
+ .../indium/vulkan-failure.private.hpp         |  17 ++
+ src/indium/buffer.cpp                         |  35 +--
+ src/indium/command-buffer.cpp                 | 139 ++++++++---
+ src/indium/command-queue.cpp                  |  18 +-
+ src/indium/compute-pipeline.cpp               |   4 +-
+ src/indium/device.cpp                         | 177 +++++++++-----
+ src/indium/library.cpp                        |   4 +-
+ src/indium/render-command-encoder.cpp         |   4 +-
+ src/indium/render-pipeline.cpp                |   5 +-
+ src/indium/sampler.cpp                        |   7 +-
+ src/indium/texture-upload.cpp                 |  39 ++-
+ src/indium/texture.cpp                        | 222 +++++-------------
+ src/indium/translation-store.cpp              |   2 +-
+ 17 files changed, 400 insertions(+), 312 deletions(-)
+ create mode 100644 private-include/indium/vulkan-failure.private.hpp
+
+diff --git a/private-include/indium/command-buffer.private.hpp b/private-include/indium/command-buffer.private.hpp
+index a64249d..154079a 100644
+--- a/private-include/indium/command-buffer.private.hpp
++++ b/private-include/indium/command-buffer.private.hpp
+@@ -42,7 +42,7 @@ namespace Indium {
+ 		struct Error {
+ 			enum class Code {
+ 				Cancelled, ExpiredPeerTexture, InvalidPeerTextureDevice, PeerTextureBusy,
+-				EndRecording, ExportPeerSignal, DeviceLost,
++				EndRecording, ExportPeerSignal, DeviceLost, ReadBack,
+ 			};
+ 			Code code;
+ 			VkResult vkResult = VK_SUCCESS;
+@@ -202,6 +202,10 @@ namespace Indium {
+ 
+ 	private:
+ 		VkCommandBuffer newSegment();
++		// Notes that a Vulkan call failed while recording, so that commit() submits nothing of what is only partly
++		// there, and throws to the caller that was recording.
++		[[noreturn]] void failRecording(const char* call);
++		bool _recordingFailed = false;
+ 
+ 		/**
+ 		 * An encodeSignalEvent() or encodeWaitForEvent(): it sits in front of the segment with the index
+@@ -263,6 +267,10 @@ namespace Indium {
+ 		void submitCompletionOnly();
+ 
+ 		void prepareSubmission();
++		// Fills in the submission, which moves to _submission when it is complete.
++		void prepareSubmission(std::unique_ptr<Submission>& submissionPtr);
++		// Lets the presentable textures of a submission that is not made be used again.
++		void abandonPresentationSemaphores(const Submission& submission);
+ 		void appendExternalTransfers(Submission& submission);
+ 		void freeSegments(VkCommandPool pool, const std::vector<VkCommandBuffer>& segments);
+ 		/** Runs on the submission thread right after the last batch has been submitted. */
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index d5f7753..ef2af05 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -268,6 +268,24 @@ namespace Indium {
+ 		bool deviceLost() const { return _deviceLost.load(std::memory_order_acquire); }
+ 		/** Records that a Vulkan call returned `result`; a lost device is reported once on stderr. */
+ 		void noteVulkanFailure(VkResult result, const char* call);
++		/**
++		 * Ends the use of the device after a Vulkan call failed on a thread that has no caller to tell: the one that
++		 * submits command buffers and the one that completes them. The queue's timelines cannot go on when a signal
++		 * that was promised is not submitted, so the device counts as lost and what was not finished completes with
++		 * an error. Unlike after VK_ERROR_DEVICE_LOST the GPU may still be working, so this waits for it first:
++		 * completing a command buffer frees what it used.
++		 *
++		 * @param queueLocked Whether the caller holds graphicsQueueMutex().
++		 */
++		void failDevice(VkResult result, const char* call, bool queueLocked);
++
++		/**
++		 * Allocates and begins a command buffer of the one-shot pool. The caller holds oneshotCommandPoolMutex() until
++		 * submitOneshot() has returned.
++		 */
++		VkCommandBuffer beginOneshot();
++		/** Ends, submits and frees a command buffer of beginOneshot(), and returns when the GPU is done with it. Throws on failure. */
++		void submitOneshot(VkCommandBuffer commandBuffer);
+ 
+ 		/**
+ 		 * @note This method MAY return a previously-used semaphore, so the count may not
+diff --git a/private-include/indium/pipeline.private.hpp b/private-include/indium/pipeline.private.hpp
+index 3d1db0b..3e456be 100644
+--- a/private-include/indium/pipeline.private.hpp
++++ b/private-include/indium/pipeline.private.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/library.private.hpp>
+ #include <indium/device.private.hpp>
+ #include <indium/dynamic-vk.hpp>
+@@ -140,8 +141,7 @@ namespace Indium {
+ 			VkDescriptorSetLayout layout;
+ 
+ 			if (DynamicVK::vkCreateDescriptorSetLayout(privateDevice->device(), &layoutInfo, nullptr, &layout) != VK_SUCCESS) {
+-				// TODO
+-				abort();
++				throwVulkanFailure("vkCreateDescriptorSetLayout");
+ 			}
+ 
+ 			layouts[layoutIndex] = layout;
+diff --git a/private-include/indium/texture.private.hpp b/private-include/indium/texture.private.hpp
+index 9bcf5cd..51f4373 100644
+--- a/private-include/indium/texture.private.hpp
++++ b/private-include/indium/texture.private.hpp
+@@ -191,7 +191,7 @@ namespace Indium {
+ 
+ 		// TODO: optimize this better to avoid blocking callers of `synchronizePresentation` while someone is updating the presentation semaphore
+ 		virtual void beginUpdatingPresentationSemaphore(std::shared_ptr<BinarySemaphore> presentationSemaphore);
+-		virtual void endUpdatingPresentationSemaphore();
++		virtual void endUpdatingPresentationSemaphore(bool submitted = true);
+ 		virtual std::shared_ptr<BinarySemaphore> synchronizePresentation();
+ 
+ 		virtual void precommit(std::shared_ptr<Indium::PrivateCommandBuffer> cmdbuf);
+@@ -324,7 +324,7 @@ namespace Indium {
+ 
+ 		virtual const TimelineSemaphore& acquire(uint64_t& waitValue, std::shared_ptr<BinarySemaphore>& extraWaitSemaphore, uint64_t& signalValue) override;
+ 		virtual void beginUpdatingPresentationSemaphore(std::shared_ptr<BinarySemaphore> presentationSemaphore) override;
+-		virtual void endUpdatingPresentationSemaphore() override;
++		virtual void endUpdatingPresentationSemaphore(bool submitted = true) override;
+ 		virtual std::shared_ptr<BinarySemaphore> synchronizePresentation() override;
+ 
+ 		virtual bool isBufferShadow() override;
+@@ -482,6 +482,9 @@ namespace Indium {
+ 		                const HeapBacking* heapBacking = nullptr, PeerExport peerExport = PeerExport::None);
+ 		virtual ~ConcreteTexture();
+ 
++		/** Destroys the Vulkan objects made so far, for the destructor and for a constructor that fails. */
++		void releaseObjects();
++
+ 	private:
+ 		bool importMemory(const DMABufImport& import, const VkMemoryRequirements& reqs);
+ 		void initializeImageLayout(VkImageLayout initialLayout, const VkImageSubresourceRange& range);
+diff --git a/private-include/indium/vulkan-failure.private.hpp b/private-include/indium/vulkan-failure.private.hpp
+new file mode 100644
+index 0000000..c687562
+--- /dev/null
++++ b/private-include/indium/vulkan-failure.private.hpp
+@@ -0,0 +1,17 @@
++#pragma once
++
++#include <stdexcept>
++#include <string>
++
++namespace Indium {
++	/**
++	 * Ends an operation whose Vulkan call failed. The caller of the operation gets an exception, as it does for an
++	 * argument Metal refuses: a device out of memory or a pipeline a driver cannot make is no reason to end the process.
++	 *
++	 * Not for the threads that submit and complete command buffers, where nobody is there to catch it: see
++	 * PrivateDevice::failDevice().
++	 */
++	[[noreturn]] inline void throwVulkanFailure(const char* call) {
++		throw std::runtime_error(std::string("The Vulkan call ") + call + " failed");
++	};
++};
+diff --git a/src/indium/buffer.cpp b/src/indium/buffer.cpp
+index 4bd9793..7ba1bed 100644
+--- a/src/indium/buffer.cpp
++++ b/src/indium/buffer.cpp
+@@ -3,6 +3,7 @@
+ #include <indium/texture.private.hpp>
+ #include <indium/device.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -53,8 +54,7 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size
+ 	auto info = bufferCreateInfo(alignUp4(length));
+ 
+ 	if (DynamicVK::vkCreateBuffer(_privateDevice->device(), &info, nullptr, &_buffer) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateBuffer");
+ 	}
+ 
+ 	VkMemoryRequirements requirements;
+@@ -65,6 +65,7 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size
+ 	size_t targetIndex = _privateDevice->findMemoryType(requirements.memoryTypeBits, _storageMode, static_cast<CPUCacheMode>(static_cast<size_t>(options) & 0xf));
+ 
+ 	if (targetIndex == SIZE_MAX) {
++		DynamicVK::vkDestroyBuffer(_privateDevice->device(), _buffer, nullptr);
+ 		throw std::runtime_error("No suitable memory region found for buffer with requested storage mode");
+ 	}
+ 
+@@ -78,7 +79,11 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size
+ 	}
+ 	_memory = _allocation.memory;
+ 
+-	_privateDevice->memoryPool().bindBuffer(_privateDevice->device(), _buffer, _allocation);
++	if (_privateDevice->memoryPool().bindBuffer(_privateDevice->device(), _buffer, _allocation) != VK_SUCCESS) {
++		DynamicVK::vkDestroyBuffer(_privateDevice->device(), _buffer, nullptr);
++		_privateDevice->memoryPool().free(_privateDevice->device(), _allocation);
++		throwVulkanFailure("vkBindBufferMemory");
++	}
+ 
+ 	if (contents == Contents::Zeroed) {
+ 		try {
+@@ -121,7 +126,10 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size
+ 	_allocation = placement.heap->subAllocation(*_heapAllocation);
+ 	_memory = _allocation.memory;
+ 
+-	DynamicVK::vkBindBufferMemory(_privateDevice->device(), _buffer, _memory, placement.heap->memoryOffset(_heapAllocation->offset()));
++	if (DynamicVK::vkBindBufferMemory(_privateDevice->device(), _buffer, _memory, placement.heap->memoryOffset(_heapAllocation->offset())) != VK_SUCCESS) {
++		DynamicVK::vkDestroyBuffer(_privateDevice->device(), _buffer, nullptr);
++		throwVulkanFailure("vkBindBufferMemory");
++	}
+ };
+ 
+ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, const void* pointer, size_t length, ResourceOptions options):
+@@ -130,8 +138,8 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, cons
+ 	auto ptr = contents();
+ 
+ 	if (!ptr) {
+-		// TODO: support non-host-visible memory
+-		abort();
++		// Metal has no such buffer either: the bytes of a private buffer come from a blit
++		throw std::invalid_argument("A buffer with private storage cannot be made from bytes");
+ 	}
+ 
+ 	memcpy(ptr, pointer, length);
+@@ -140,8 +148,7 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, cons
+ 		// the memory may hold other resources too, so flush only this buffer's part of it
+ 		auto range = MemoryPool::flushRange(_allocation, 0, length, _privateDevice->properties().limits.nonCoherentAtomSize);
+ 		if (range.size != 0 && DynamicVK::vkFlushMappedMemoryRanges(_privateDevice->device(), 1, &range) != VK_SUCCESS) {
+-			// TODO
+-			abort();
++			throwVulkanFailure("vkFlushMappedMemoryRanges");
+ 		}
+ 	}
+ };
+@@ -321,8 +328,7 @@ void* Indium::PrivateBuffer::contents() {
+ 	if (!_mapped) {
+ 		_mapped = _privateDevice->memoryPool().map(_privateDevice->device(), _allocation);
+ 		if (!_mapped) {
+-			// TODO
+-			abort();
++			throwVulkanFailure("vkMapMemory");
+ 		}
+ 	}
+ 
+@@ -337,16 +343,14 @@ void Indium::PrivateBuffer::invalidateMappedRange() {
+ 	// after completion would otherwise see what the host cached of the memory before. Blocks stay mapped once
+ 	// mapped, so mapping here (under the pool's lock) is what contents() will find.
+ 	if (!_privateDevice->memoryPool().map(_privateDevice->device(), _allocation)) {
+-		abort();
++		throwVulkanFailure("vkMapMemory");
+ 	}
+ 	auto vulkanRange = MemoryPool::flushRange(_allocation, 0, _length, _privateDevice->properties().limits.nonCoherentAtomSize);
+ 	if (vulkanRange.size == 0) {
+ 		return;
+ 	}
+-	// this runs on the completion path, where an exception would leave the command buffer's waiters hanging; a
+-	// failed flush aborts as well (didModifyRange)
+ 	if (DynamicVK::vkInvalidateMappedMemoryRanges(_privateDevice->device(), 1, &vulkanRange) != VK_SUCCESS) {
+-		abort();
++		throwVulkanFailure("vkInvalidateMappedMemoryRanges");
+ 	}
+ };
+ 
+@@ -361,8 +365,7 @@ void Indium::PrivateBuffer::didModifyRange(Range<size_t> range) {
+ 		return;
+ 	}
+ 	if (DynamicVK::vkFlushMappedMemoryRanges(_privateDevice->device(), 1, &vulkanRange) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkFlushMappedMemoryRanges");
+ 	}
+ };
+ 
+diff --git a/src/indium/command-buffer.cpp b/src/indium/command-buffer.cpp
+index f918ea2..82ae9d6 100644
+--- a/src/indium/command-buffer.cpp
++++ b/src/indium/command-buffer.cpp
+@@ -8,9 +8,12 @@
+ #include <indium/blit-command-encoder.private.hpp>
+ #include <indium/compute-command-encoder.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/event.private.hpp>
+ #include <indium/external-image-ownership.private.hpp>
+ 
++#include <cstdio>
++#include <stdexcept>
+ #include <algorithm>
+ #include <condition_variable>
+ #include <map>
+@@ -48,7 +51,18 @@ Indium::PrivateCommandBuffer::PrivateCommandBuffer(std::shared_ptr<PrivateComman
+ 	_privateDevice = _privateCommandQueue->privateDevice();
+ 
+ 	_commandPool = _privateCommandQueue->acquireCommandPool();
+-	_commandBuffer = newSegment();
++	try {
++		_commandBuffer = newSegment();
++	} catch (...) {
++		// the destructor does not run for an object whose constructor throws
++		freeSegments(_commandPool, _allSegments);
++		throw;
++	}
++};
++
++void Indium::PrivateCommandBuffer::failRecording(const char* call) {
++	_recordingFailed = true;
++	throwVulkanFailure(call);
+ };
+ 
+ VkCommandBuffer Indium::PrivateCommandBuffer::newSegment() {
+@@ -60,16 +74,14 @@ VkCommandBuffer Indium::PrivateCommandBuffer::newSegment() {
+ 
+ 	VkCommandBuffer segment = VK_NULL_HANDLE;
+ 	if (DynamicVK::vkAllocateCommandBuffers(_privateDevice->device(), &allocInfo, &segment) != VK_SUCCESS) {
+-		// TODO: handle this in a more C++-friendly way
+-		abort();
++		failRecording("vkAllocateCommandBuffers");
+ 	}
+ 	_allSegments.push_back(segment);
+ 
+ 	VkCommandBufferBeginInfo beginInfo {};
+ 	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+ 	if (DynamicVK::vkBeginCommandBuffer(segment, &beginInfo) != VK_SUCCESS) {
+-		// TODO: same
+-		abort();
++		failRecording("vkBeginCommandBuffer");
+ 	}
+ 	return segment;
+ };
+@@ -92,8 +104,7 @@ void Indium::PrivateCommandBuffer::beginEncoderSegment(bool wantsPrologue) {
+ 	}
+ 	// what was recorded so far ends here, so that copies for the encoder can go in front of its commands
+ 	if (DynamicVK::vkEndCommandBuffer(_commandBuffer) != VK_SUCCESS) {
+-		// an unrecoverable failure, like the other command buffer calls that abort
+-		abort();
++		failRecording("vkEndCommandBuffer");
+ 	}
+ 	_finishedSegments.push_back(_commandBuffer);
+ 	_commandBuffer = newSegment();
+@@ -181,8 +192,7 @@ void Indium::PrivateCommandBuffer::endEncoderSegment(const std::vector<std::shar
+ 	}
+ 
+ 	if (DynamicVK::vkEndCommandBuffer(_commandBuffer) != VK_SUCCESS) {
+-		// an unrecoverable failure, like the other command buffer calls that abort
+-		abort();
++		failRecording("vkEndCommandBuffer");
+ 	}
+ 	auto encoderSegment = _commandBuffer;
+ 
+@@ -192,7 +202,9 @@ void Indium::PrivateCommandBuffer::endEncoderSegment(const std::vector<std::shar
+ 		for (const auto& texture: toRead) {
+ 			texture->recordBufferToImage(prologue);
+ 		}
+-		DynamicVK::vkEndCommandBuffer(prologue);
++		if (DynamicVK::vkEndCommandBuffer(prologue) != VK_SUCCESS) {
++			failRecording("vkEndCommandBuffer");
++		}
+ 		_finishedSegments.push_back(prologue);
+ 	}
+ 	_finishedSegments.push_back(encoderSegment);
+@@ -201,7 +213,9 @@ void Indium::PrivateCommandBuffer::endEncoderSegment(const std::vector<std::shar
+ 		for (const auto& texture: toWrite) {
+ 			texture->recordImageToBuffer(epilogue);
+ 		}
+-		DynamicVK::vkEndCommandBuffer(epilogue);
++		if (DynamicVK::vkEndCommandBuffer(epilogue) != VK_SUCCESS) {
++			failRecording("vkEndCommandBuffer");
++		}
+ 		_finishedSegments.push_back(epilogue);
+ 	}
+ 
+@@ -369,8 +383,7 @@ void Indium::PrivateCommandBuffer::addEventOperation(const std::shared_ptr<Event
+ 	// the operation takes effect between the commands recorded so far and the ones recorded next, so they end up
+ 	// in command buffers of their own
+ 	if (DynamicVK::vkEndCommandBuffer(_commandBuffer) != VK_SUCCESS) {
+-		// an unrecoverable failure, like the other command buffer calls that abort
+-		abort();
++		failRecording("vkEndCommandBuffer");
+ 	}
+ 	_finishedSegments.push_back(_commandBuffer);
+ 	_commandBuffer = newSegment();
+@@ -519,8 +532,15 @@ void Indium::PrivateCommandBuffer::commit() {
+ 		}
+ 		_committed = true;
+ 
+-		if (admitPeerTextures()) {
+-			const auto result = finishRecording();
++		if (_recordingFailed) {
++			recordError({ Error::Code::EndRecording, VK_ERROR_UNKNOWN });
++		} else if (admitPeerTextures()) {
++			VkResult result = VK_ERROR_UNKNOWN;
++			try {
++				result = finishRecording();
++			} catch (const std::exception& e) {
++				fprintf(stderr, "indium: a command buffer is not submitted: %s\n", e.what());
++			}
+ 			if (result != VK_SUCCESS) {
+ 				recordError({ Error::Code::EndRecording, result });
+ 				rollbackPeerTextures();
+@@ -593,6 +613,10 @@ void Indium::PrivateCommandBuffer::submitCompletionOnly()
+ 	completion.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+ 	completion.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+ 	_privateCommandQueue->nextCompletion(completion.semaphore, _completionValue);
++	if (_privateDevice->deviceLost()) {
++		// nothing is submitted any more, and the queue completes it without the signal
++		return;
++	}
+ 	completion.value = _completionValue;
+ 	VkSubmitInfo2 submit {};
+ 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+@@ -601,10 +625,7 @@ void Indium::PrivateCommandBuffer::submitCompletionOnly()
+ 	auto result = DynamicVK::vkQueueSubmit2(_privateDevice->graphicsQueue(), 1, &submit, VK_NULL_HANDLE);
+ 	if (result != VK_SUCCESS) {
+ 		// on a lost device the queue completes it anyway (see PrivateDevice::deviceLost())
+-		_privateDevice->noteVulkanFailure(result, "vkQueueSubmit2");
+-		if (!_privateDevice->deviceLost()) {
+-			abort();
+-		}
++		_privateDevice->failDevice(result, "vkQueueSubmit2", true);
+ 		recordError({ Error::Code::DeviceLost, result });
+ 	}
+ }
+@@ -616,18 +637,40 @@ bool Indium::PrivateCommandBuffer::submitReady(std::vector<std::function<void()>
+ 	// or a submission could wait on a binary semaphore that a later-reserved one signals first.
+ 	std::unique_lock queueLock(_privateDevice->graphicsQueueMutex());
+ 
+-	if (_error) {
++	const auto completeWithError = [&]() {
+ 		submitCompletionOnly();
+ 		afterSubmit.push_back([releases = std::move(_externalReleases)]() {
+ 			for (const auto& release: releases) {
+ 				release.signal(std::nullopt);
+ 			}
+ 		});
++		if (_submission) {
++			// the rest of the batches is dropped; whoever presents the textures is let through, as after a submission
++			abandonPresentationSemaphores(*_submission);
++			_submission.reset();
++		}
+ 		return true;
++	};
++	// this is the queue's submission thread, which has no caller to throw to
++	const auto fail = [&](const std::exception& e) {
++		_privateDevice->failDevice(VK_ERROR_UNKNOWN, e.what(), true);
++		recordError({ Error::Code::DeviceLost, VK_ERROR_UNKNOWN });
++		return completeWithError();
++	};
++
++	if (_privateDevice->deviceLost()) {
++		recordError({ Error::Code::DeviceLost, VK_ERROR_DEVICE_LOST });
++	}
++	if (_error) {
++		return completeWithError();
+ 	}
+ 
+ 	if (!_submission) {
+-		prepareSubmission();
++		try {
++			prepareSubmission();
++		} catch (const std::exception& e) {
++			return fail(e);
++		}
+ 	}
+ 	auto& submission = *_submission;
+ 
+@@ -665,7 +708,11 @@ bool Indium::PrivateCommandBuffer::submitReady(std::vector<std::function<void()>
+ 	if (end > submission.next) {
+ 		// Host writes to textures (replaceRegion) made since the last submission are copied into their images
+ 		// before this command buffer's work, so that it sees them.
+-		_privateDevice->textureUploader().flushLocked();
++		try {
++			_privateDevice->textureUploader().flushLocked();
++		} catch (const std::exception& e) {
++			return fail(e);
++		}
+ 
+ 		std::vector<VkSubmitInfo2> infos;
+ 		infos.reserve(end - submission.next);
+@@ -701,14 +748,11 @@ bool Indium::PrivateCommandBuffer::submitReady(std::vector<std::function<void()>
+ 		auto result = DynamicVK::vkQueueSubmit2(_privateDevice->graphicsQueue(), infos.size(), infos.data(), VK_NULL_HANDLE);
+ 		if (result != VK_SUCCESS) {
+ 			// on a lost device the queue completes the command buffer anyway (see PrivateDevice::deviceLost())
+-			_privateDevice->noteVulkanFailure(result, "vkQueueSubmit2");
+-			if (!_privateDevice->deviceLost()) {
+-				// any other failure has no way to be reported
+-				abort();
+-			}
++			_privateDevice->failDevice(result, "vkQueueSubmit2", true);
+ 			recordError({ Error::Code::DeviceLost, result });
++		} else {
++			_submittedWork = true;
+ 		}
+-		_submittedWork = true;
+ 		submission.next = end;
+ 	}
+ 
+@@ -753,8 +797,27 @@ bool Indium::PrivateCommandBuffer::submitReady(std::vector<std::function<void()>
+ 	return true;
+ };
+ 
++void Indium::PrivateCommandBuffer::abandonPresentationSemaphores(const Submission& submission) {
++	for (size_t i = 0; i < submission.presentationSemaphores.size(); ++i) {
++		if (submission.presentationSemaphores[i]) {
++			std::dynamic_pointer_cast<PrivateTexture>(submission.readWriteTextures[i])->endUpdatingPresentationSemaphore(false);
++		}
++	}
++};
++
+ void Indium::PrivateCommandBuffer::prepareSubmission() {
+ 	auto submissionPtr = std::make_unique<Submission>();
++	try {
++		prepareSubmission(submissionPtr);
++	} catch (...) {
++		if (submissionPtr) {
++			abandonPresentationSemaphores(*submissionPtr);
++		}
++		throw;
++	}
++};
++
++void Indium::PrivateCommandBuffer::prepareSubmission(std::unique_ptr<Submission>& submissionPtr) {
+ 	auto& submission = *submissionPtr;
+ 
+ 	// to keep ourselves alive until we're done
+@@ -981,7 +1044,7 @@ void Indium::PrivateCommandBuffer::appendExternalTransfers(Submission& submissio
+ 		dependency.pImageMemoryBarriers = barriers.data();
+ 		DynamicVK::vkCmdPipelineBarrier2(segment, &dependency);
+ 		if (DynamicVK::vkEndCommandBuffer(segment) != VK_SUCCESS) {
+-			abort();
++			throwVulkanFailure("vkEndCommandBuffer");
+ 		}
+ 		return VkCommandBufferSubmitInfo { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, segment, 0 };
+ 	};
+@@ -1029,7 +1092,14 @@ void Indium::PrivateCommandBuffer::markCompleted() {
+ 		// the caller's memory gets what the GPU wrote before anything learns that the command buffer is done
+ 		_privateDevice->syncShadowBuffers(false);
+ 		for (const auto& buffer: invalidated) {
+-			buffer->invalidateMappedRange();
++			// this is the thread that completes command buffers: an exception would leave their waiters hanging
++			try {
++				buffer->invalidateMappedRange();
++			} catch (const std::exception& e) {
++				fprintf(stderr, "indium: the CPU cannot read what a command buffer wrote: %s\n", e.what());
++				std::unique_lock lock(_mutex);
++				recordError({ Error::Code::ReadBack, VK_ERROR_UNKNOWN });
++			}
+ 		}
+ 	}
+ 	{
+@@ -1143,8 +1213,7 @@ void Indium::PrivateCommandBuffer::freeSegments(VkCommandPool pool, const std::v
+ void Indium::PrivateCommandBuffer::presentDrawable(std::shared_ptr<Drawable> drawable) {
+ 	std::scoped_lock lock(_mutex);
+ 	if (_committed) {
+-		// TODO
+-		abort();
++		throw std::logic_error("The command buffer has been committed");
+ 	}
+ 	_drawablesToPresent.push_back(drawable);
+ };
+@@ -1160,8 +1229,7 @@ void Indium::PrivateCommandBuffer::addCompletedHandlerLocked(std::function<void(
+ void Indium::PrivateCommandBuffer::addScheduledHandler(std::function<void(std::shared_ptr<CommandBuffer>)> handler) {
+ 	std::scoped_lock lock(_mutex);
+ 	if (_committed) {
+-		// TODO
+-		abort();
++		throw std::logic_error("The command buffer has been committed");
+ 	}
+ 	addScheduledHandlerLocked(handler);
+ };
+@@ -1169,8 +1237,7 @@ void Indium::PrivateCommandBuffer::addScheduledHandler(std::function<void(std::s
+ void Indium::PrivateCommandBuffer::addCompletedHandler(std::function<void(std::shared_ptr<CommandBuffer>)> handler) {
+ 	std::scoped_lock lock(_mutex);
+ 	if (_committed) {
+-		// TODO
+-		abort();
++		throw std::logic_error("The command buffer has been committed");
+ 	}
+ 	addCompletedHandlerLocked(handler);
+ };
+diff --git a/src/indium/command-queue.cpp b/src/indium/command-queue.cpp
+index f218843..1a4aef7 100644
+--- a/src/indium/command-queue.cpp
++++ b/src/indium/command-queue.cpp
+@@ -265,9 +265,6 @@ void Indium::PrivateCommandQueue::drain() {
+ };
+ 
+ void Indium::PrivateCommandQueue::nextCompletion(VkSemaphore& semaphore, uint64_t& value) {
+-	if (!_completionTimeline) {
+-		_completionTimeline = _privateDevice->getWrappedTimelineSemaphore();
+-	}
+ 	semaphore = _completionTimeline->semaphore;
+ 	value = ++_completionTimeline->count;
+ };
+@@ -289,18 +286,18 @@ void Indium::PrivateCommandQueue::onCompletion() {
+ 	// still counted when markCompleted() lets a waiting thread go, until the handler thread has been woken
+ 	QueueActivity activity;
+ 	uint64_t reached = 0;
+-	if (!_privateDevice->deviceLost()) {
++	{
+ 		auto result = DynamicVK::vkGetSemaphoreCounterValue(_privateDevice->device(), _completionTimeline->semaphore, &reached);
+ 		if (result != VK_SUCCESS) {
+ 			_privateDevice->noteVulkanFailure(result, "vkGetSemaphoreCounterValue");
+ 			if (!_privateDevice->deviceLost()) {
+-				// an unrecoverable failure, like the other queue calls that abort
+-				abort();
++				_privateDevice->failDevice(result, "vkGetSemaphoreCounterValue", false);
+ 			}
+ 		}
+ 	}
+ 	// a lost device finishes nothing more: whatever is left is done, with an error
+ 	bool lost = _privateDevice->deviceLost();
++	const uint64_t finishedByDevice = reached;
+ 	if (lost) {
+ 		reached = UINT64_MAX;
+ 	}
+@@ -316,7 +313,7 @@ void Indium::PrivateCommandQueue::onCompletion() {
+ 		watchCompletion();
+ 	}
+ 	for (const auto& commandBuffer: finished) {
+-		if (lost) {
++		if (lost && commandBuffer->completionValue() > finishedByDevice) {
+ 			commandBuffer->recordDeviceLoss();
+ 		}
+ 		commandBuffer->markCompleted();
+@@ -353,5 +350,12 @@ void Indium::PrivateCommandQueue::runHandlers() {
+ };
+ 
+ std::shared_ptr<Indium::CommandBuffer> Indium::PrivateCommandQueue::commandBuffer() {
++	{
++		// made here and not by the submission thread, so that its failure reaches a caller
++		std::scoped_lock lock(_workersMutex);
++		if (!_completionTimeline) {
++			_completionTimeline = _privateDevice->getWrappedTimelineSemaphore();
++		}
++	}
+ 	return std::make_shared<PrivateCommandBuffer>(shared_from_this());
+ };
+diff --git a/src/indium/compute-pipeline.cpp b/src/indium/compute-pipeline.cpp
+index bcdf874..219be24 100644
+--- a/src/indium/compute-pipeline.cpp
++++ b/src/indium/compute-pipeline.cpp
+@@ -7,6 +7,7 @@
+ #include <stdexcept>
+ #include <string>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ 
+ Indium::ComputePipelineState::~ComputePipelineState() {};
+ 
+@@ -109,8 +110,7 @@ Indium::PrivateComputePipelineState::PrivateComputePipelineState(std::shared_ptr
+ 	}
+ 
+ 	if (DynamicVK::vkCreatePipelineLayout(_privateDevice->device(), &layoutInfo, nullptr, &_layout) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreatePipelineLayout");
+ 	}
+ };
+ 
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 4bb220e..5e4db97 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -20,6 +20,7 @@
+ #include <indium/event.private.hpp>
+ #include <indium/compute-pipeline.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/translation-store.private.hpp>
+ #include <indium/translation-cache.private.hpp>
+ #include <indium/spirv-scan.private.hpp>
+@@ -792,8 +793,7 @@ void Indium::PrivateDevice::createLogicalDevice() {
+ 	deviceCreateInfo.enabledExtensionCount = _enabledExtensions.size();
+ 	deviceCreateInfo.ppEnabledExtensionNames = _enabledExtensions.data();
+ 	if (DynamicVK::vkCreateDevice(_physicalDevice, &deviceCreateInfo, nullptr, &_device) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateDevice");
+ 	}
+ 
+ 	for (const auto& index: _queueFamilyIndices) {
+@@ -831,18 +831,12 @@ void Indium::PrivateDevice::createLogicalDevice() {
+ 	semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+ 	semaphoreCreateInfo.pNext = &semaphoreTypeInfo;
+ 
+-	VkSemaphore wakeupSemaphore;
++	// the next call that needs the device tries again, so a failure leaves nothing of this attempt
++	VkSemaphore wakeupSemaphore = VK_NULL_HANDLE;
+ 	if (DynamicVK::vkCreateSemaphore(_device, &semaphoreCreateInfo, nullptr, &wakeupSemaphore) != VK_SUCCESS) {
+-		// TODO
+-		abort();
+-	}
+-
+-	{
+-		std::unique_lock lock(_eventLoopMutex);
+-		_eventLoopSemaphores.push_back(wakeupSemaphore);
+-		// unused: a poll waits for the wakeup after the ones it has seen (_wakeupsSeen)
+-		_eventLoopWaitValues.push_back(0);
+-		_eventLoopCallbacks.push_back(nullptr);
++		DynamicVK::vkDestroyDevice(_device, nullptr);
++		_device = VK_NULL_HANDLE;
++		throwVulkanFailure("vkCreateSemaphore");
+ 	}
+ 
+ 	if (_graphicsQueueFamilyIndex || _computeQueueFamilyIndex) {
+@@ -851,11 +845,21 @@ void Indium::PrivateDevice::createLogicalDevice() {
+ 		createInfo.queueFamilyIndex = _graphicsQueueFamilyIndex ? *_graphicsQueueFamilyIndex : *_computeQueueFamilyIndex;
+ 
+ 		if (DynamicVK::vkCreateCommandPool(_device, &createInfo, nullptr, &_oneshotCommandPool) != VK_SUCCESS) {
+-			// TODO
+-			abort();
++			DynamicVK::vkDestroySemaphore(_device, wakeupSemaphore, nullptr);
++			DynamicVK::vkDestroyDevice(_device, nullptr);
++			_device = VK_NULL_HANDLE;
++			throwVulkanFailure("vkCreateCommandPool");
+ 		}
+ 	}
+ 
++	{
++		std::unique_lock lock(_eventLoopMutex);
++		_eventLoopSemaphores.push_back(wakeupSemaphore);
++		// unused: a poll waits for the wakeup after the ones it has seen (_wakeupsSeen)
++		_eventLoopWaitValues.push_back(0);
++		_eventLoopCallbacks.push_back(nullptr);
++	}
++
+ 	{
+ 		PipelineCacheIdentity identity;
+ 		identity.vendorID = _properties.vendorID;
+@@ -1382,50 +1386,14 @@ void Indium::PrivateDevice::clearMemory(const MemoryPool::Allocation& allocation
+ 
+ 	std::unique_lock poolLock(oneshotCommandPoolMutex());
+ 
+-	VkCommandBufferAllocateInfo allocateInfo {};
+-	allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+-	allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-	allocateInfo.commandPool = oneshotCommandPool();
+-	allocateInfo.commandBufferCount = 1;
+-	VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+-	if (DynamicVK::vkAllocateCommandBuffers(device(), &allocateInfo, &commandBuffer) != VK_SUCCESS) {
+-		throw std::runtime_error("Failed to clear new memory");
+-	}
+-
+-	VkCommandBufferBeginInfo beginInfo {};
+-	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+-	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-	DynamicVK::vkBeginCommandBuffer(commandBuffer, &beginInfo);
++	VkCommandBuffer commandBuffer = beginOneshot();
+ 	DynamicVK::vkCmdFillBuffer(commandBuffer, buffer, 0, VK_WHOLE_SIZE, 0);
+ 	VkMemoryBarrier barrier {};
+ 	barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+ 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+ 	barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+ 	DynamicVK::vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+-	DynamicVK::vkEndCommandBuffer(commandBuffer);
+-
+-	VkFenceCreateInfo fenceInfo {};
+-	fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+-	VkFence fence = VK_NULL_HANDLE;
+-	VkResult result = DynamicVK::vkCreateFence(device(), &fenceInfo, nullptr, &fence);
+-	if (result == VK_SUCCESS) {
+-		VkSubmitInfo submitInfo {};
+-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+-		submitInfo.commandBufferCount = 1;
+-		submitInfo.pCommandBuffers = &commandBuffer;
+-		{
+-			std::lock_guard queueLock(graphicsQueueMutex());
+-			result = DynamicVK::vkQueueSubmit(graphicsQueue(), 1, &submitInfo, fence);
+-		}
+-		if (result == VK_SUCCESS) {
+-			result = DynamicVK::vkWaitForFences(device(), 1, &fence, VK_TRUE, UINT64_MAX);
+-		}
+-		DynamicVK::vkDestroyFence(device(), fence, nullptr);
+-	}
+-	DynamicVK::vkFreeCommandBuffers(device(), oneshotCommandPool(), 1, &commandBuffer);
+-	if (result != VK_SUCCESS) {
+-		throw std::runtime_error("Failed to clear new memory");
+-	}
++	submitOneshot(commandBuffer);
+ };
+ 
+ size_t Indium::PrivateDevice::findMemoryType(uint32_t memoryTypeBits, StorageMode storageMode, CPUCacheMode cacheMode) const {
+@@ -1488,8 +1456,8 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* d
+ 
+ 	// The module depends on nothing but the library's bytes (function constants are specialization constants
+ 	// of the module and are applied per function), so a library seen before, by this process or an earlier
+-	// one, is not translated again. nullptr: Iridium could not translate it, which is reported here instead of
+-	// as an abort() in vkCreateShaderModule.
++	// one, is not translated again. nullptr: Iridium could not translate it, which is reported here, before Vulkan
++	// is given anything.
+ 	auto entry = TranslationStore::shared().translate(data, length);
+ 	if (!entry) {
+ 		return nullptr;
+@@ -1536,9 +1504,9 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* s
+ 		return std::make_shared<PrivateLibrary>(shared_from_this(), nullptr, 0, PrivateLibrary::FunctionInfoMap {});
+ 	}
+ 
+-	// PrivateLibrary abort()s if vkCreateShaderModule rejects the module, so
+-	// everything that would make it do so gets rejected here instead, where the
+-	// reason can still name the module. A producer that hands over something
++	// PrivateLibrary throws if vkCreateShaderModule rejects the module, but a
++	// driver need not reject what is not SPIR-V, so what can be told from the
++	// bytes gets rejected here, where the reason can still name the module. A producer that hands over something
+ 	// that is not a module at all is the common case; a module that is valid
+ 	// but incompatible is Vulkan's to report, and its message is better than
+ 	// one invented here.
+@@ -1594,7 +1562,7 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* s
+ 		}
+ 
+ 		// A name that is not in the module cannot be a pipeline's pName, and
+-		// pipeline creation abort()s when Vulkan refuses it. A name in a
++		// pipeline creation throws when Vulkan refuses it. A name in a
+ 		// well-formed module is a NUL-terminated literal, so looking for the
+ 		// bytes cannot miss one; it does not prove the name is an entry point,
+ 		// which is why the header still calls that the producer's job.
+@@ -2332,6 +2300,87 @@ void Indium::PrivateDevice::noteVulkanFailure(VkResult result, const char* call)
+ 	wakeupEventLoop();
+ };
+ 
++void Indium::PrivateDevice::failDevice(VkResult result, const char* call, bool queueLocked) {
++	if (result == VK_ERROR_DEVICE_LOST || deviceLost()) {
++		noteVulkanFailure(result, call);
++		return;
++	}
++	{
++		std::unique_lock queueLock(_graphicsQueueMutex, std::defer_lock);
++		if (!queueLocked) {
++			queueLock.lock();
++		}
++		DynamicVK::vkDeviceWaitIdle(_device);
++		// set with the queue locked, so that nothing is submitted after the wait
++		if (_deviceLost.exchange(true, std::memory_order_acq_rel)) {
++			return;
++		}
++	}
++	fprintf(stderr, "indium: %s failed (VkResult %d) where the queue cannot go on without it; command buffers that were not finished complete with an error\n", call, static_cast<int>(result));
++	wakeupEventLoop();
++};
++
++VkCommandBuffer Indium::PrivateDevice::beginOneshot() {
++	VkCommandBufferAllocateInfo allocateInfo {};
++	allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
++	allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++	allocateInfo.commandPool = oneshotCommandPool();
++	allocateInfo.commandBufferCount = 1;
++	VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
++	if (DynamicVK::vkAllocateCommandBuffers(device(), &allocateInfo, &commandBuffer) != VK_SUCCESS) {
++		throwVulkanFailure("vkAllocateCommandBuffers");
++	}
++
++	VkCommandBufferBeginInfo beginInfo {};
++	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++	if (DynamicVK::vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
++		DynamicVK::vkFreeCommandBuffers(device(), oneshotCommandPool(), 1, &commandBuffer);
++		throwVulkanFailure("vkBeginCommandBuffer");
++	}
++	return commandBuffer;
++};
++
++void Indium::PrivateDevice::submitOneshot(VkCommandBuffer commandBuffer) {
++	const char* call = "vkEndCommandBuffer";
++	VkFence fence = VK_NULL_HANDLE;
++	VkResult result = DynamicVK::vkEndCommandBuffer(commandBuffer);
++	if (result == VK_SUCCESS) {
++		VkFenceCreateInfo fenceInfo {};
++		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++		call = "vkCreateFence";
++		result = DynamicVK::vkCreateFence(device(), &fenceInfo, nullptr, &fence);
++	}
++	if (result == VK_SUCCESS) {
++		VkSubmitInfo submitInfo {};
++		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++		submitInfo.commandBufferCount = 1;
++		submitInfo.pCommandBuffers = &commandBuffer;
++		call = "vkQueueSubmit";
++		{
++			std::lock_guard queueLock(graphicsQueueMutex());
++			result = DynamicVK::vkQueueSubmit(graphicsQueue(), 1, &submitInfo, fence);
++		}
++		if (result == VK_SUCCESS) {
++			// This runs after every command buffer already submitted on the queue, which can take seconds (a CPU
++			// driver, a long dispatch), and Metal sets no limit on how long its caller may wait for the GPU.
++			call = "vkWaitForFences";
++			result = DynamicVK::vkWaitForFences(device(), 1, &fence, VK_TRUE, UINT64_MAX);
++			if (result != VK_SUCCESS) {
++				// the GPU may still be using what is freed below and what the caller frees
++				failDevice(result, call, false);
++			}
++		} else {
++			noteVulkanFailure(result, call);
++		}
++	}
++	DynamicVK::vkDestroyFence(device(), fence, nullptr);
++	DynamicVK::vkFreeCommandBuffers(device(), oneshotCommandPool(), 1, &commandBuffer);
++	if (result != VK_SUCCESS) {
++		throwVulkanFailure(call);
++	}
++};
++
+ void Indium::PrivateDevice::pollEvents(uint64_t timeoutNanoseconds) {
+ 	// this is held for the entire duration of the poll so we can
+ 	// ensure we're the only one polling, which allows us to avoid
+@@ -2443,8 +2492,8 @@ void Indium::PrivateDevice::pollEvents(uint64_t timeoutNanoseconds) {
+ 			if (counted != VK_SUCCESS) {
+ 				noteVulkanFailure(counted, "vkGetSemaphoreCounterValue");
+ 				if (!deviceLost()) {
+-					// a failure other than a lost device leaves nothing to go on
+-					abort();
++					// a failure other than a lost device leaves nothing to go on: every wait is over, with an error
++					failDevice(counted, "vkGetSemaphoreCounterValue", false);
+ 				}
+ 			}
+ 		}
+@@ -2532,8 +2581,7 @@ Indium::TimelineSemaphore Indium::PrivateDevice::getTimelineSemaphore() {
+ 
+ 	VkSemaphore semaphore;
+ 	if (DynamicVK::vkCreateSemaphore(device(), &createInfo, nullptr, &semaphore) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateSemaphore");
+ 	}
+ 
+ 	return TimelineSemaphore {
+@@ -2577,8 +2625,7 @@ Indium::BinarySemaphore Indium::PrivateDevice::getBinarySemaphore(SemaphoreExpor
+ 
+ 	VkSemaphore semaphore;
+ 	if (DynamicVK::vkCreateSemaphore(device(), &createInfo, nullptr, &semaphore) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateSemaphore");
+ 	}
+ 
+ 	return BinarySemaphore { shared_from_this(), semaphore };
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index 7060dbf..e4ee79f 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -3,6 +3,7 @@
+ #include <indium/device.private.hpp>
+ #include <indium/sampler.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/texture.hpp>
+ #include <indium/spirv-scan.private.hpp>
+ 
+@@ -238,8 +239,7 @@ Indium::PrivateLibrary::PrivateLibrary(std::shared_ptr<PrivateDevice> device, co
+ 	createInfo.pCode = reinterpret_cast<const uint32_t*>(data);
+ 
+ 	if (DynamicVK::vkCreateShaderModule(_privateDevice->device(), &createInfo, nullptr, &_shaderModule) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateShaderModule");
+ 	}
+ 
+ 	// the image type of each texture binding, which tells which of several arguments at one texture index a texture can be
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index 0d51a48..602ffd8 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -15,6 +15,7 @@
+ #include <indium/blit-command-encoder.hpp>
+ #include <indium/visibility-results.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/pipeline-timing.private.hpp>
+ #include <indium/counter.private.hpp>
+ #include <vulkan/vulkan_core.h>
+@@ -447,8 +448,7 @@ void Indium::PrivateRenderCommandEncoder::beginRenderPass(bool withInputAttachme
+ 	framebufferInfo.height = std::max<size_t>(rtHeight, 1);
+ 	framebufferInfo.layers = rtLayers;
+ 	if (DynamicVK::vkCreateFramebuffer(vkDevice, &framebufferInfo, nullptr, &_framebuffer) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateFramebuffer");
+ 	}
+ 
+ 	VkRenderPassBeginInfo renderPassBeginInfo {};
+diff --git a/src/indium/render-pipeline.cpp b/src/indium/render-pipeline.cpp
+index 1c355fc..b7c0f59 100644
+--- a/src/indium/render-pipeline.cpp
++++ b/src/indium/render-pipeline.cpp
+@@ -5,6 +5,7 @@
+ #include <indium/shader-capabilities.private.hpp>
+ #include <indium/types.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/vertex-plan.private.hpp>
+ 
+ #include <stdexcept>
+@@ -135,7 +136,7 @@ Indium::PrivateRenderPipelineState::PrivateRenderPipelineState(std::shared_ptr<P
+ 	layoutCreateInfo.pPushConstantRanges = pushRanges.data();
+ 
+ 	if (DynamicVK::vkCreatePipelineLayout(_privateDevice->device(), &layoutCreateInfo, nullptr, &_pipelineLayout) != VK_SUCCESS) {
+-		abort();
++		throwVulkanFailure("vkCreatePipelineLayout");
+ 	}
+ };
+ 
+@@ -460,7 +461,7 @@ VkPipeline Indium::PrivateRenderPipelineState::pipelineFor(size_t topologyClass,
+ 
+ 	if (!passClass.recipe) {
+ 		// recreatePipeline() has not been called for this class of passes, so there is nothing to draw with
+-		abort();
++		throw std::logic_error("The render pipeline has no recipe for this class of render passes");
+ 	}
+ 
+ 	// the default fill mode and depth clip mode of the class: the other combinations are variants of it
+diff --git a/src/indium/sampler.cpp b/src/indium/sampler.cpp
+index 1287c2e..eb3e084 100644
+--- a/src/indium/sampler.cpp
++++ b/src/indium/sampler.cpp
+@@ -1,6 +1,7 @@
+ #include <indium/sampler.private.hpp>
+ #include <indium/device.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ 
+ #include <algorithm>
+ 
+@@ -54,8 +55,7 @@ Indium::PrivateSamplerState::PrivateSamplerState(std::shared_ptr<PrivateDevice>
+ 	info.unnormalizedCoordinates = descriptor.normalizedCoordinates ? VK_FALSE : VK_TRUE;
+ 
+ 	if (DynamicVK::vkCreateSampler(_privateDevice->device(), &info, nullptr, &_sampler) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateSampler");
+ 	}
+ 	_createInfo = info;
+ };
+@@ -76,8 +76,7 @@ VkSampler Indium::PrivateSamplerState::comparisonSampler() {
+ 		VkSamplerCreateInfo info = _createInfo;
+ 		info.compareEnable = VK_TRUE;
+ 		if (DynamicVK::vkCreateSampler(_privateDevice->device(), &info, nullptr, &_comparisonSampler) != VK_SUCCESS) {
+-			// the same failure as creating the sampler in the constructor, which has no way to report it either
+-			abort();
++			throwVulkanFailure("vkCreateSampler");
+ 		}
+ 	});
+ 	return _comparisonSampler;
+diff --git a/src/indium/texture-upload.cpp b/src/indium/texture-upload.cpp
+index 0cf0a6b..0d06434 100644
+--- a/src/indium/texture-upload.cpp
++++ b/src/indium/texture-upload.cpp
+@@ -5,9 +5,11 @@
+ #include <indium/buffer.private.hpp>
+ #include <indium/texture.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ 
+ #include <algorithm>
+-#include <cstdlib>
++#include <cstdio>
++#include <stdexcept>
+ 
+ namespace {
+ 	// what one staging buffer holds; a larger upload gets a buffer of its own, a multiple of this
+@@ -153,8 +155,7 @@ void Indium::TextureUploader::submitPendingLocked() {
+ 		createInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+ 		createInfo.pNext = &typeInfo;
+ 		if (DynamicVK::vkCreateSemaphore(device, &createInfo, nullptr, &_timeline) != VK_SUCCESS) {
+-			// an unrecoverable failure, like the other submission calls that abort
+-			abort();
++			throwVulkanFailure("vkCreateSemaphore");
+ 		}
+ 	}
+ 
+@@ -165,7 +166,7 @@ void Indium::TextureUploader::submitPendingLocked() {
+ 		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+ 		poolInfo.queueFamilyIndex = _device.graphicsQueueFamilyIndex() ? *_device.graphicsQueueFamilyIndex() : *_device.computeQueueFamilyIndex();
+ 		if (DynamicVK::vkCreateCommandPool(device, &poolInfo, nullptr, &_commandPool) != VK_SUCCESS) {
+-			abort();
++			throwVulkanFailure("vkCreateCommandPool");
+ 		}
+ 	}
+ 
+@@ -177,14 +178,18 @@ void Indium::TextureUploader::submitPendingLocked() {
+ 		allocateInfo.commandPool = _commandPool;
+ 		allocateInfo.commandBufferCount = 1;
+ 		if (DynamicVK::vkAllocateCommandBuffers(device, &allocateInfo, &commandBuffer) != VK_SUCCESS) {
+-			abort();
++			throwVulkanFailure("vkAllocateCommandBuffers");
+ 		}
+ 	}
+ 
+ 	VkCommandBufferBeginInfo beginInfo {};
+ 	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+ 	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-	DynamicVK::vkBeginCommandBuffer(commandBuffer, &beginInfo);
++	// the copies stay pending when this fails, for the next flush
++	if (DynamicVK::vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
++		DynamicVK::vkFreeCommandBuffers(device, _commandPool, 1, &commandBuffer);
++		throwVulkanFailure("vkBeginCommandBuffer");
++	}
+ 
+ 	// Everything submitted before this command buffer is in the first scope: its reads of an image have to end
+ 	// before the image is written, and its writes (which a copy into the same texels must follow) have to be
+@@ -261,9 +266,12 @@ void Indium::TextureUploader::submitPendingLocked() {
+ 	barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+ 	DynamicVK::vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+ 
+-	DynamicVK::vkEndCommandBuffer(commandBuffer);
++	if (DynamicVK::vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
++		DynamicVK::vkFreeCommandBuffers(device, _commandPool, 1, &commandBuffer);
++		throwVulkanFailure("vkEndCommandBuffer");
++	}
+ 
+-	record.value = ++_lastValue;
++	record.value = _lastValue + 1;
+ 
+ 	VkCommandBufferSubmitInfo commandBufferInfo {};
+ 	commandBufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+@@ -280,9 +288,13 @@ void Indium::TextureUploader::submitPendingLocked() {
+ 	submitInfo.signalSemaphoreInfoCount = 1;
+ 	submitInfo.pSignalSemaphoreInfos = &signalInfo;
+ 	// the caller holds the graphics queue mutex
+-	if (DynamicVK::vkQueueSubmit2(_device.graphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS) {
+-		abort();
++	const auto result = DynamicVK::vkQueueSubmit2(_device.graphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
++	if (result != VK_SUCCESS) {
++		_device.noteVulkanFailure(result, "vkQueueSubmit2");
++		DynamicVK::vkFreeCommandBuffers(device, _commandPool, 1, &commandBuffer);
++		throwVulkanFailure("vkQueueSubmit2");
+ 	}
++	_lastValue = record.value;
+ 
+ 	_inFlight.push_back(std::move(record));
+ 	_pending.clear();
+@@ -342,7 +354,12 @@ void Indium::TextureUploader::releaseAll() {
+ 	if (!_device.logicalDeviceCreated()) {
+ 		return;
+ 	}
+-	flush();
++	try {
++		flush();
++	} catch (const std::exception& e) {
++		// the device is going away, and its textures with it: nobody is left to see the copies
++		fprintf(stderr, "indium: texture uploads were dropped with their device: %s\n", e.what());
++	}
+ 
+ 	std::vector<std::shared_ptr<void>> graveyard;
+ 	{
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 3205e4b..2453a1d 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -4,6 +4,7 @@
+ #include <indium/buffer.private.hpp>
+ #include <indium/view-formats.private.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <indium/vulkan-failure.private.hpp>
+ #include <indium/dmabuf-export.private.hpp>
+ #include <indium/multisample-readback-kernel.private.hpp>
+ 
+@@ -305,8 +306,7 @@ Indium::TextureView::TextureView(std::shared_ptr<PrivateTexture> original, Pixel
+ 	}
+ 
+ 	if (DynamicVK::vkCreateImageView(std::dynamic_pointer_cast<PrivateDevice>(_original->device())->device(), &info, nullptr, &_imageView) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateImageView");
+ 	}
+ 
+ 	_sampledImageView = createSampledImageView(*privateDevice, info, _pixelFormat, _swizzle);
+@@ -432,8 +432,8 @@ void Indium::TextureView::beginUpdatingPresentationSemaphore(std::shared_ptr<Bin
+ 	return _original->beginUpdatingPresentationSemaphore(presentationSemaphore);
+ };
+ 
+-void Indium::TextureView::endUpdatingPresentationSemaphore() {
+-	return _original->endUpdatingPresentationSemaphore();
++void Indium::TextureView::endUpdatingPresentationSemaphore(bool submitted) {
++	return _original->endUpdatingPresentationSemaphore(submitted);
+ };
+ 
+ std::shared_ptr<Indium::BinarySemaphore> Indium::TextureView::synchronizePresentation() {
+@@ -533,7 +533,11 @@ void Indium::PrivateTexture::beginUpdatingPresentationSemaphore(std::shared_ptr<
+ 	_presentationSemaphore = presentationSemaphore;
+ };
+ 
+-void Indium::PrivateTexture::endUpdatingPresentationSemaphore() {
++void Indium::PrivateTexture::endUpdatingPresentationSemaphore(bool submitted) {
++	if (!submitted) {
++		// nothing will signal it, so nothing may wait for it
++		_presentationSemaphore = nullptr;
++	}
+ 	_presentationMutex.unlock();
+ };
+ 
+@@ -971,8 +975,13 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		_requiredSize = exported.size;
+ 		_hazardRange = HazardRange::memory(_peerExport->memory(), 0, exported.size);
+ 		const VkImageSubresourceRange range { imageAspect, 0, 1, 0, 1 };
+-		initializeImageLayout(VK_IMAGE_LAYOUT_UNDEFINED, range);
+-		initializeImageViews(range);
++		try {
++			initializeImageLayout(VK_IMAGE_LAYOUT_UNDEFINED, range);
++			initializeImageViews(range);
++		} catch (...) {
++			releaseObjects();
++			throw;
++		}
+ 		return;
+ 	}
+ 
+@@ -1106,7 +1115,10 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		}
+ 		_requiredSize = _heapAllocation->size();
+ 		auto heapMemoryOffset = heapBacking->heap->memoryOffset(_heapAllocation->offset());
+-		DynamicVK::vkBindImageMemory(_device->device(), _image, heapBacking->heap->memory(), heapMemoryOffset);
++		if (DynamicVK::vkBindImageMemory(_device->device(), _image, heapBacking->heap->memory(), heapMemoryOffset) != VK_SUCCESS) {
++			releaseObjects();
++			throwVulkanFailure("vkBindImageMemory");
++		}
+ 		_hazardRange = HazardRange::memory(heapBacking->heap->memory(), heapMemoryOffset, heapMemoryOffset + reqs.size);
+ 	} else if (direct) {
+ 		// The image has to lie where the buffer's rows are: at the pitch the buffer was laid out with, at an
+@@ -1136,7 +1148,10 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		_backingOffset = direct->offset;
+ 		_backingBytesPerRow = direct->bytesPerRow;
+ 		_memory = VK_NULL_HANDLE;
+-		DynamicVK::vkBindImageMemory(_device->device(), _image, buffer->memory(), bindOffset);
++		if (DynamicVK::vkBindImageMemory(_device->device(), _image, buffer->memory(), bindOffset) != VK_SUCCESS) {
++			releaseObjects();
++			throwVulkanFailure("vkBindImageMemory");
++		}
+ 		_hazardRange = HazardRange::memory(buffer->memory(), bindOffset, bindOffset + reqs.size);
+ 	} else if (import) {
+ 		// An imported DMA-BUF is a dedicated allocation of its own, bound at offset 0 and freed
+@@ -1145,7 +1160,10 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 			DynamicVK::vkDestroyImage(_device->device(), _image, nullptr);
+ 			throw std::runtime_error("The DMA-BUF could not be imported");
+ 		}
+-		DynamicVK::vkBindImageMemory(_device->device(), _image, _memory, 0);
++		if (DynamicVK::vkBindImageMemory(_device->device(), _image, _memory, 0) != VK_SUCCESS) {
++			releaseObjects();
++			throwVulkanFailure("vkBindImageMemory");
++		}
+ 		_hazardRange = HazardRange::memory(_memory, 0, reqs.size);
+ 	} else {
+ 		auto cacheMode = static_cast<CPUCacheMode>(static_cast<size_t>(_descriptor.resourceOptions) & 0xf);
+@@ -1173,7 +1191,10 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 	}
+ 
+ 	if (!direct && !heapBacking && !import) {
+-		_device->memoryPool().bindImage(_device->device(), _image, _allocation);
++		if (_device->memoryPool().bindImage(_device->device(), _image, _allocation) != VK_SUCCESS) {
++			releaseObjects();
++			throwVulkanFailure("vkBindImageMemory");
++		}
+ 		_hazardRange = HazardRange::memory(_memory, memoryOffset, memoryOffset + reqs.size);
+ 	}
+ 
+@@ -1189,10 +1210,16 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		imageAspect, 0, static_cast<uint32_t>(_descriptor.mipmapLevelCount),
+ 		0, static_cast<uint32_t>(_descriptor.arrayLength * (isCube ? 6 : 1)),
+ 	};
+-	if (!isVulkanPeerImage()) {
+-		initializeImageLayout(info.initialLayout, range);
++	try {
++		if (!isVulkanPeerImage()) {
++			initializeImageLayout(info.initialLayout, range);
++		}
++		initializeImageViews(range);
++	} catch (...) {
++		// the destructor does not run for an object whose constructor throws
++		releaseObjects();
++		throw;
+ 	}
+-	initializeImageViews(range);
+ }
+ 
+ void Indium::ConcreteTexture::initializeImageViews(const VkImageSubresourceRange& range)
+@@ -1217,8 +1244,7 @@ void Indium::ConcreteTexture::initializeImageViews(const VkImageSubresourceRange
+ 	}
+ 
+ 	if (DynamicVK::vkCreateImageView(_device->device(), &info2, nullptr, &_imageView) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++		throwVulkanFailure("vkCreateImageView");
+ 	}
+ 
+ 	_sampledImageView = createSampledImageView(*_device, info2, _descriptor.pixelFormat, _descriptor.swizzle);
+@@ -1231,7 +1257,7 @@ void Indium::ConcreteTexture::initializeImageViews(const VkImageSubresourceRange
+ 		storageInfo.format = _storageImageFormat;
+ 		storageInfo.components = {};
+ 		if (DynamicVK::vkCreateImageView(_device->device(), &storageInfo, nullptr, &_storageImageView) != VK_SUCCESS) {
+-			abort();
++			throwVulkanFailure("vkCreateImageView");
+ 		}
+ 	}
+ }
+@@ -1240,23 +1266,7 @@ void Indium::ConcreteTexture::initializeImageLayout(VkImageLayout initialLayout,
+ {
+ 	// the one-shot command pool is shared by every thread that uploads or reads back
+ 	std::unique_lock oneshotLock(_device->oneshotCommandPoolMutex());
+-	VkCommandBufferAllocateInfo cmdBufAllocInfo {};
+-	cmdBufAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+-	cmdBufAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-	cmdBufAllocInfo.commandPool = _device->oneshotCommandPool();
+-	cmdBufAllocInfo.commandBufferCount = 1;
+-
+-	VkCommandBuffer cmdBuf;
+-	if (DynamicVK::vkAllocateCommandBuffers(_device->device(), &cmdBufAllocInfo, &cmdBuf) != VK_SUCCESS) {
+-		// TODO
+-		abort();
+-	}
+-
+-	VkCommandBufferBeginInfo cmdBufBeginInfo {};
+-	cmdBufBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+-	cmdBufBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-
+-	DynamicVK::vkBeginCommandBuffer(cmdBuf, &cmdBufBeginInfo);
++	VkCommandBuffer cmdBuf = _device->beginOneshot();
+ 
+ 	VkImageMemoryBarrier barrier {};
+ 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+@@ -1271,48 +1281,15 @@ void Indium::ConcreteTexture::initializeImageLayout(VkImageLayout initialLayout,
+ 
+ 	DynamicVK::vkCmdPipelineBarrier(cmdBuf, VK_PIPELINE_STAGE_NONE, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+ 
+-	DynamicVK::vkEndCommandBuffer(cmdBuf);
+-
+-	VkFenceCreateInfo fenceCreateInfo {};
+-	fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+-
+-	VkFence theFence = VK_NULL_HANDLE;
+-
+-	if (DynamicVK::vkCreateFence(_device->device(), &fenceCreateInfo, nullptr, &theFence) != VK_SUCCESS) {
+-		// TODO
+-		abort();
+-	}
+-
+-	VkSubmitInfo submitInfo {};
+-	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+-	submitInfo.commandBufferCount = 1;
+-	submitInfo.pCommandBuffers = &cmdBuf;
+-
+-	VkResult result;
+-	{
+-		std::lock_guard queueLock(_device->graphicsQueueMutex());
+-		result = DynamicVK::vkQueueSubmit(_device->graphicsQueue(), 1, &submitInfo, theFence);
+-	}
+-	// The transition runs after every command buffer already submitted on the queue, which can take seconds (a CPU
+-	// driver, a long dispatch), and Metal sets no limit on how long creating a texture may wait for the GPU.
+-	const char* call = "vkQueueSubmit";
+-	if (result == VK_SUCCESS) {
+-		call = "vkWaitForFences";
+-		result = DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, UINT64_MAX);
+-	}
+-	if (result != VK_SUCCESS) {
++	try {
++		_device->submitOneshot(cmdBuf);
++	} catch (...) {
+ 		// On a lost device the texture is still made without its layout: no command that would use it runs any more,
+ 		// as command buffers complete with an error (see PrivateDevice::deviceLost()).
+-		_device->noteVulkanFailure(result, call);
+ 		if (!_device->deviceLost()) {
+-			abort();
++			throw;
+ 		}
+ 	}
+-
+-	DynamicVK::vkDestroyFence(_device->device(), theFence, nullptr);
+-
+-	DynamicVK::vkFreeCommandBuffers(_device->device(), _device->oneshotCommandPool(), 1, &cmdBuf);
+-	oneshotLock.unlock();
+ }
+ 
+ // Imports the DMA-BUF as the dedicated memory of `_image` (VK_KHR_external_memory_fd,
+@@ -1382,6 +1359,10 @@ VkImageView Indium::ConcreteTexture::fetchImageView() {
+ };
+ 
+ Indium::ConcreteTexture::~ConcreteTexture() {
++	releaseObjects();
++};
++
++void Indium::ConcreteTexture::releaseObjects() {
+ 	if (_storageImageView) {
+ 		DynamicVK::vkDestroyImageView(_device->device(), _storageImageView, nullptr);
+ 	}
+@@ -1827,23 +1808,7 @@ void Indium::ConcreteTexture::downloadRegion(Indium::Region region, size_t mipma
+ 
+ 	// the one-shot command pool is shared by every thread that uploads or reads back
+ 	std::unique_lock oneshotLock(_device->oneshotCommandPoolMutex());
+-	VkCommandBufferAllocateInfo cmdBufAllocInfo {};
+-	cmdBufAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+-	cmdBufAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-	cmdBufAllocInfo.commandPool = _device->oneshotCommandPool();
+-	cmdBufAllocInfo.commandBufferCount = 1;
+-
+-	VkCommandBuffer cmdBuf;
+-	if (DynamicVK::vkAllocateCommandBuffers(_device->device(), &cmdBufAllocInfo, &cmdBuf) != VK_SUCCESS) {
+-		// TODO
+-		abort();
+-	}
+-
+-	VkCommandBufferBeginInfo cmdBufBeginInfo {};
+-	cmdBufBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+-	cmdBufBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-
+-	DynamicVK::vkBeginCommandBuffer(cmdBuf, &cmdBufBeginInfo);
++	VkCommandBuffer cmdBuf = _device->beginOneshot();
+ 
+ 	// first, transition the image to the optimal layout for transfer sources; what the GPU wrote earlier
+ 	// (and the uploads submitted just now) has to be visible to the copy
+@@ -1893,36 +1858,8 @@ void Indium::ConcreteTexture::downloadRegion(Indium::Region region, size_t mipma
+ 	barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+ 	DynamicVK::vkCmdPipelineBarrier(cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+ 
+-	DynamicVK::vkEndCommandBuffer(cmdBuf);
+-
+-	VkFenceCreateInfo fenceCreateInfo {};
+-	fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+-
+-	VkFence theFence = VK_NULL_HANDLE;
+-
+-	if (DynamicVK::vkCreateFence(_device->device(), &fenceCreateInfo, nullptr, &theFence) != VK_SUCCESS) {
+-		// TODO
+-		abort();
+-	}
+-
+-	VkSubmitInfo submitInfo {};
+-	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+-	submitInfo.commandBufferCount = 1;
+-	submitInfo.pCommandBuffers = &cmdBuf;
+-
+-	{
+-		std::lock_guard queueLock(_device->graphicsQueueMutex());
+-		DynamicVK::vkQueueSubmit(_device->graphicsQueue(), 1, &submitInfo, theFence);
+-	}
+-	// the copy comes after the work already submitted on the queue, which may take longer than a second
+-	if (DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+-		// an unrecoverable failure (device loss), like the other calls that abort
+-		abort();
+-	}
+-
+-	DynamicVK::vkDestroyFence(_device->device(), theFence, nullptr);
+-
+-	DynamicVK::vkFreeCommandBuffers(_device->device(), _device->oneshotCommandPool(), 1, &cmdBuf);
++	// the copy comes after the work already submitted on the queue
++	_device->submitOneshot(cmdBuf);
+ 	oneshotLock.unlock();
+ 
+ 	if (extendedRange) {
+@@ -2023,20 +1960,7 @@ void Indium::ConcreteTexture::downloadMultisample(Indium::Region region, size_t
+ 
+ 	// the one-shot command pool is shared by every thread that uploads or reads back
+ 	std::unique_lock oneshotLock(_device->oneshotCommandPoolMutex());
+-	VkCommandBufferAllocateInfo cmdBufAllocInfo {};
+-	cmdBufAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+-	cmdBufAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-	cmdBufAllocInfo.commandPool = _device->oneshotCommandPool();
+-	cmdBufAllocInfo.commandBufferCount = 1;
+-	VkCommandBuffer cmdBuf;
+-	if (DynamicVK::vkAllocateCommandBuffers(device, &cmdBufAllocInfo, &cmdBuf) != VK_SUCCESS) {
+-		abort();
+-	}
+-
+-	VkCommandBufferBeginInfo cmdBufBeginInfo {};
+-	cmdBufBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+-	cmdBufBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-	DynamicVK::vkBeginCommandBuffer(cmdBuf, &cmdBufBeginInfo);
++	VkCommandBuffer cmdBuf = _device->beginOneshot();
+ 
+ 	// what the GPU wrote to the image earlier is visible to the pass; the image stays in the general layout
+ 	VkMemoryBarrier toShader {};
+@@ -2054,35 +1978,15 @@ void Indium::ConcreteTexture::downloadMultisample(Indium::Region region, size_t
+ 	toHost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+ 	toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+ 	DynamicVK::vkCmdPipelineBarrier(cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toHost, 0, nullptr, 0, nullptr);
+-	DynamicVK::vkEndCommandBuffer(cmdBuf);
+-
+-	VkFenceCreateInfo fenceCreateInfo {};
+-	fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+-	VkFence theFence = VK_NULL_HANDLE;
+-	if (DynamicVK::vkCreateFence(device, &fenceCreateInfo, nullptr, &theFence) != VK_SUCCESS) {
+-		abort();
+-	}
+-
+-	VkSubmitInfo submitInfo {};
+-	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+-	submitInfo.commandBufferCount = 1;
+-	submitInfo.pCommandBuffers = &cmdBuf;
+-	VkResult submitted;
+-	{
+-		std::lock_guard queueLock(_device->graphicsQueueMutex());
+-		submitted = DynamicVK::vkQueueSubmit(_device->graphicsQueue(), 1, &submitInfo, theFence);
+-	}
+-	// the pass comes after the work already submitted on the queue, which may take longer than a second
+-	if (submitted == VK_SUCCESS && DynamicVK::vkWaitForFences(device, 1, &theFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+-		abort();
+-	}
+-	DynamicVK::vkDestroyFence(device, theFence, nullptr);
+-	DynamicVK::vkFreeCommandBuffers(device, _device->oneshotCommandPool(), 1, &cmdBuf);
++	// the pass comes after the work already submitted on the queue
++	try {
++		_device->submitOneshot(cmdBuf);
++	} catch (...) {
++		DynamicVK::vkDestroyDescriptorPool(device, pool, nullptr);
++		throw;
++	}
+ 	oneshotLock.unlock();
+ 	DynamicVK::vkDestroyDescriptorPool(device, pool, nullptr);
+-	if (submitted != VK_SUCCESS) {
+-		throw std::runtime_error("Cannot submit the pass that reads a multisample texture");
+-	}
+ 
+ 	const auto* tmpBytes = static_cast<const uint8_t*>(tmpBuf->contents());
+ 	for (size_t row = 0; row < height; ++row) {
+diff --git a/src/indium/translation-store.cpp b/src/indium/translation-store.cpp
+index a7b51de..f8df466 100644
+--- a/src/indium/translation-store.cpp
++++ b/src/indium/translation-store.cpp
+@@ -253,7 +253,7 @@ std::shared_ptr<const Indium::TranslationCache::Entry> Indium::TranslationStore:
+ 
+ 	// translate() returns nullptr on failure, and a failed translation reports a zero output size, so
+ 	// there is no module to hand PrivateLibrary: it would call vkCreateShaderModule with a null pointer
+-	// and abort() there, a crash a long way from the translation that failed. A failure is remembered for
++	// and fail there, a crash a long way from the translation that failed. A failure is remembered for
+ 	// the life of the process, so that the threads that waited for this one do not each try again, and
+ 	// never written to disk.
+ 	if (!translatedData) {
