@@ -83,7 +83,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
           cargo build --locked -p dsw-inside --target i686-pc-windows-msvc --manifest-path $env:MANIFEST
-          cargo build --locked -p dsw-host --bin dsw-probe --target i686-pc-windows-msvc --manifest-path $env:MANIFEST
+          cargo build --locked -p dsw-probe --target i686-pc-windows-msvc --manifest-path $env:MANIFEST
 
       - name: Run the tests
         if: ${{ !cancelled() }}

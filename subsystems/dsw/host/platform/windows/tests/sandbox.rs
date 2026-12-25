@@ -25,6 +25,13 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
 };
 
+/// What the workspace's build left beside this package's own programs.
+fn built(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_dsw")).with_file_name(name);
+    assert!(path.is_file(), "no {}: build the workspace", path.display());
+    path
+}
+
 /// Where the 32-bit library and probe were built, for the test of programs of that size.
 fn narrow() -> PathBuf {
     let folder = std::env::var_os("DSW_TEST_NARROW");
@@ -55,9 +62,7 @@ impl Test {
         // SAFETY: the path ends with a zero, and the rules outlive the call.
         let made = unsafe { CreateDirectoryW(letters.as_ptr(), &rules.attributes()) };
         assert_ne!(made, 0, "{}", std::io::Error::last_os_error());
-        let built = Path::new(env!("CARGO_BIN_EXE_dsw")).with_file_name("dsw_inside.dll");
-        fs::copy(&built, programs.join(LIBRARY))
-            .unwrap_or_else(|why| panic!("{}: {why}; build the workspace", built.display()));
+        fs::copy(built("dsw_inside.dll"), programs.join(LIBRARY)).unwrap();
         Test {
             sandbox: Sandbox(Windows {
                 records: Records(folder.join("DSW").join("apps")),
@@ -73,7 +78,7 @@ impl Test {
     /// The probe under a name that says what it installs.
     fn installer(&self, name: &str) -> PathBuf {
         let path = self.folder.join(name);
-        fs::copy(env!("CARGO_BIN_EXE_dsw-probe"), &path).unwrap();
+        fs::copy(built("dsw-probe.exe"), &path).unwrap();
         path
     }
 
@@ -191,7 +196,7 @@ fn w_fr11_an_installed_app_runs_and_removing_it_leaves_no_trace() {
     assert_eq!(shown.arguments, "run probe-setup \"DSW Probe\"");
     assert_eq!(shown.target, test.sandbox.0.programs.join("dsw-open.exe"));
     let name = format!("{}.probe-setup", test.sandbox.0.name);
-    assert_eq!(shown.app_user_model_id, format!("{name}.DSW.Probe"));
+    assert_eq!(shown.app_user_model_id, format!("{name}.DSW-Probe"));
     let picture = shown.icon.0;
     assert!(picture.is_file(), "{}", picture.display());
     let listed = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{name}");
@@ -265,7 +270,7 @@ fn w_fr11_a_program_of_an_opened_folder_runs_in_the_sandbox() {
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("note.txt"), "note").unwrap();
     let program = folder.join("tool.exe");
-    fs::copy(env!("CARGO_BIN_EXE_dsw-probe"), &program).unwrap();
+    fs::copy(built("dsw-probe.exe"), &program).unwrap();
     let path = |path: &Path| path.to_string_lossy().into_owned();
     test.sandbox
         .permit(app.id.as_str(), |may, kept| {
@@ -296,7 +301,7 @@ fn w_fr11_an_installer_of_several_files_installs_from_its_folder() {
     let disk = test.folder.join("disk");
     fs::create_dir(&disk).unwrap();
     let file = disk.join("Disk Setup.exe");
-    fs::copy(env!("CARGO_BIN_EXE_dsw-probe"), &file).unwrap();
+    fs::copy(built("dsw-probe.exe"), &file).unwrap();
     fs::copy(&file, disk.join("probe.bin")).unwrap();
     let alone = test
         .sandbox
@@ -369,11 +374,11 @@ fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
 #[ignore = "needs the 32-bit library and probe, which DSW_TEST_NARROW names"]
 fn w_fr11_programs_of_32_bits_are_shut_in_as_well() {
     let test = Test::new();
-    let built = narrow();
+    let narrow = narrow();
     let library = test.sandbox.0.programs.join("dsw-inside32.dll");
-    fs::copy(built.join("dsw_inside.dll"), library).unwrap();
+    fs::copy(narrow.join("dsw_inside.dll"), library).unwrap();
     let file = test.folder.join("Probe Setup.exe");
-    fs::copy(built.join("dsw-probe.exe"), &file).unwrap();
+    fs::copy(narrow.join("dsw-probe.exe"), &file).unwrap();
     let app = test.install_from(&file);
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     assert_eq!(test.ask(&app, "child"), "missing: []");

@@ -8,6 +8,7 @@ members = [
     "host/platform/windows",
     "host/platform/windows/detours",
     "host/platform/windows/inside",
+    "host/platform/windows/probe",
     "host/view",
 ]
 

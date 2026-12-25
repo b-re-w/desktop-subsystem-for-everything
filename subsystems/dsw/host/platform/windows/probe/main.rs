@@ -20,7 +20,9 @@ mod inside {
     use std::ptr::{null, null_mut};
 
     use dsx_base::com_apartment::ComApartment;
-    use dsx_window::shell_link::{self, Shortcut};
+    use windows::core::{h, Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows_sys::core::w;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
@@ -92,17 +94,19 @@ mod inside {
         let _com = ComApartment::enter();
         let menu = PathBuf::from(std::env::var("ProgramData").map_err(|why| why.to_string())?)
             .join(r"Microsoft\Windows\Start Menu\Programs\DSW Probe.lnk");
-        shell_link::write(
-            &menu,
-            &Shortcut {
-                target: program.clone(),
-                arguments: "installed".into(),
-                icon: (program, 0),
-                working_dir: FOLDER.into(),
-                description: String::new(),
-                app_user_model_id: "DSW.Probe".into(),
-            },
-        )
+        shortcut(&program, &menu).map_err(|why| format!("making the shortcut: {why}"))
+    }
+
+    fn shortcut(program: &Path, menu: &Path) -> windows::core::Result<()> {
+        // SAFETY: COM is ready on this thread, and every text ends with a zero.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(program))?;
+            link.SetArguments(h!("installed"))?;
+            link.SetWorkingDirectory(&HSTRING::from(FOLDER))?;
+            link.cast::<IPersistFile>()?
+                .Save(&HSTRING::from(menu), true)
+        }
     }
 
     fn write_value(root: HKEY) -> Result<(), String> {

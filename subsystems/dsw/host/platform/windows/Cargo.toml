@@ -16,12 +16,6 @@ path = "src/bin/dsw.rs"
 name = "dsw-open"
 path = "src/bin/dsw-open.rs"
 
-# What the tests run inside a container. No part of what is shipped.
-[[bin]]
-name = "dsw-probe"
-path = "probe/main.rs"
-test = false
-
 [dependencies]
 dsw-host-core = { path = "../../core" }
 dsw-view = { path = "../../view" }
