@@ -227,6 +227,36 @@ jobs:
           [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }
           [ "$failed" = 0 ]
 
+      # The same start where the compartments of programs are to have the kernel's memory. The kernel
+      # walks its tables as a processor in one does. No compartment runs yet. A runner whose
+      # processor has too few addresses for it cannot check this, which is no pass: it says so.
+      - name: Start the kernel with its memory for programs' compartments
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          code=0
+          ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" --kernel-inside \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > inside.txt 2> inside-errors.txt || code=$?
+          cat inside.txt inside-errors.txt
+          echo "it ended with $code"
+          [ "$code" != 139 ] || bash .github/scripts/kernel/last_fault.sh 120 \
+            "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" --kernel-inside \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel || true
+          failed=0
+          says() { grep -qF "$1" inside.txt || { echo "::error::it does not say: $1"; failed=1; }; }
+          says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right"
+          says "dsx: a program's memory was written and read, 9 of 9 steps right"
+          says "dsx: not written yet: the code of a program"
+          if grep "^dsx: where a compartment finds the kernel's mappings was not checked" inside.txt; then
+            echo "::warning::the kernel's mappings in a compartment were NOT checked on this runner"
+          else
+            grep -qE "^dsx: ([1-9][0-9]*) of \1 mappings are where a compartment finds them" inside.txt ||
+              { echo "::error::a compartment does not find every mapping of the kernel's"; failed=1; }
+          fi
+          held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" inside-errors.txt)"
+          [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
+          [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }
+          [ "$failed" = 0 ]
+
       - name: Test that the kernel's addresses cost the host nothing
         if: ${{ !cancelled() }}
         run: |

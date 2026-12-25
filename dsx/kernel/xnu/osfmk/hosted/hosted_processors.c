@@ -317,6 +317,7 @@ hosted_report(void)
 
 	(void)vm_page_give_back();
 	hosted_report_memory();
+	hosted_report_inside();
 
 	/* Each processor in turn, and the first one last. */
 	for (uint32_t i = 1; i <= count; i++) {
