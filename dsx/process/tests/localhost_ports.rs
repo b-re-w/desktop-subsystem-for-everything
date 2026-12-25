@@ -137,12 +137,34 @@ impl Guest {
         tell_localhost_ports(&mut *self.service, rule).unwrap();
     }
 
+    /// Every port is open but for these: the control group, its port, whether that is open, and
+    /// the host's port.
+    fn chooses(&mut self, ports: &[(&str, u16, bool, u16)]) {
+        let ports = (ports.iter()).map(|&(group, port, open, host_port)| LocalhostPort {
+            group: group.into(),
+            port: port.into(),
+            open,
+            host_port: host_port.into(),
+            ..Default::default()
+        });
+        let rule = LocalhostPorts {
+            open_by_default: true,
+            ports: ports.collect(),
+        };
+        tell_localhost_ports(&mut *self.service, rule).unwrap();
+    }
+
     /// The app of `user` listens at localhost, and at no other address.
     fn listens(&self, user: u32, port: u16) -> u64 {
+        self.listens_in("apps", user, port)
+    }
+
+    /// The same for a program in the control group `group`.
+    fn listens_in(&self, group: &str, user: u32, port: u16) -> u64 {
         let bound = self.links.bind_ruled((LOCALHOST, port).into(), false, make);
         let place = bound.expect("a rule is there").unwrap();
         self.links.listens_for(place, user);
-        self.links.listens_as(place, "apps", "server");
+        self.links.listens_as(place, group, "server");
         self.links.listen(place, None, 8).unwrap();
         place
     }
@@ -156,6 +178,21 @@ impl Guest {
             let [one] = &all[..] else { continue };
             assert!(one.at_localhost);
             if (one.localhost_port, one.localhost_taken) == (at.into(), taken) {
+                return;
+            }
+        }
+    }
+
+    /// Waits until the service hears that each group's one server is at that port of the host, or
+    /// at none where it is 0.
+    fn are(&self, expected: &[(&str, u16)]) {
+        loop {
+            let all = (self.told.recv_timeout(SOON))
+                .unwrap_or_else(|_| panic!("nothing came of {expected:?}"));
+            let is = |&(group, at): &(&str, u16)| {
+                (all.iter()).any(|one| one.group == group && one.localhost_port == at.into())
+            };
+            if all.len() == expected.len() && expected.iter().all(is) {
                 return;
             }
         }
@@ -235,4 +272,32 @@ fn fr28_an_apps_port_opens_at_another_port_of_the_host() {
     let to_host = TcpStream::connect((LOCALHOST, port)).unwrap();
     assert_eq!(host.accept().unwrap().1, to_host.local_addr().unwrap());
     guest.links.close(place);
+}
+
+/// Two distributions on one kernel, each a control group, with servers of the same user.
+#[test]
+fn l_fr20_a_port_turned_off_in_one_distribution_leaves_the_others_open() {
+    let mut guest = Guest::new();
+    let (ubuntu, zorin, another) = (free(), free(), free());
+    guest.chooses(&[]);
+    let places = [("ubuntu", ubuntu), ("zorin", zorin)]
+        .map(|(group, port)| guest.listens_in(group, 0, port));
+    guest.are(&[("ubuntu", ubuntu), ("zorin", zorin)]);
+
+    guest.chooses(&[
+        ("ubuntu", ubuntu, false, ubuntu),
+        ("ubuntu", zorin, false, zorin),
+    ]);
+    guest.are(&[("ubuntu", 0), ("zorin", zorin)]);
+    assert!(is_refused(ubuntu));
+    guest.links.close(guest.answers(places[1], zorin).0);
+
+    guest.chooses(&[("ubuntu", ubuntu, true, another)]);
+    guest.are(&[("ubuntu", another), ("zorin", zorin)]);
+    assert!(is_refused(ubuntu));
+    guest.links.close(guest.answers(places[0], another).0);
+    guest.links.close(guest.answers(places[1], zorin).0);
+    for place in places {
+        guest.links.close(place);
+    }
 }
