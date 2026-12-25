@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use dsl_host_core::{layout, starting};
 
+mod docker;
 mod terminal;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
@@ -201,14 +202,15 @@ impl Shell {
         );
     }
 
-    /// Has a shell of the distribution run `script`, which must succeed. It comes over the
-    /// shell's input: what is after `dsl shell --` is read by the user's shell first, which puts
-    /// its own values in place of each `$` in it. On Windows nobody quotes that against it.
-    fn script(&self, script: &str) {
+    /// Has `command`, a shell of the distribution, run `script`. It comes over the shell's input:
+    /// what is after `dsl shell --` is read by the user's shell first, which puts its own values in
+    /// place of each `$` in it. On Windows nobody quotes that against it.
+    fn feed(&self, command: &[&str], script: &str) -> Output {
         let mut dsl = program(&self.programs, "dsl")
             .arg("--state")
             .arg(&self.state)
-            .args(["shell", "--cd", "~", "--", "sh"])
+            .args(["shell", "--cd", "~", "--"])
+            .args(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -223,6 +225,12 @@ impl Shell {
             .unwrap();
         let done = dsl.wait_with_output().unwrap();
         Self::show(script, &done);
+        done
+    }
+
+    /// Has a shell of the distribution run `script`, which must succeed.
+    fn script(&self, script: &str) {
+        let done = self.feed(&["sh"], script);
         if !done.status.success() {
             self.look_around();
             panic!("the script ended with {}", done.status);

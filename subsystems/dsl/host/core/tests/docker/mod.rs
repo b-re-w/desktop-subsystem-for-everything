@@ -1,0 +1,622 @@
+//! Docker, installed from the distribution's own packages, as a user of WSL has it there.
+//!
+//! Everything a user does with it is a check by itself, and one that fails keeps no other from
+//! running: installing it takes minutes, so one run tells of all of them. Docker's images are few
+//! and small, and come through a mirror of Docker's registry, which lets nobody without an account
+//! fetch many.
+
+use std::io::{Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use super::{shell, Shell};
+
+/// How long a program of the host waits for an answer.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// `says`: a web server that says `$1` at port `$2` or 80, in place of a container's command.
+const SAYS: &str = r#"
+says() { echo "mkdir /www && echo $1 > /www/index.html && exec httpd -f -p ${2:-80} -h /www"; }
+# Asks a server that may not listen yet.
+asks() { echo "for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -T 5 -O - $1 && exit; sleep 1; done; exit 1"; }
+"#;
+
+/// The checks that were made, and those that failed.
+#[derive(Default)]
+struct Checks {
+    failed: Vec<String>,
+}
+
+impl Checks {
+    fn check(&mut self, name: &str, does: impl FnOnce() -> Result<(), String>) {
+        println!("== l_fr21: {name}");
+        let begin = Instant::now();
+        let done = does();
+        let took = begin.elapsed().as_secs_f32();
+        match done {
+            Ok(()) => println!("== l_fr21 ok: {name} ({took:.1} s)"),
+            Err(why) => {
+                println!("== l_fr21 FAILED: {name} ({took:.1} s): {why}");
+                self.failed.push(format!("{name}: {why}"));
+            }
+        }
+    }
+}
+
+/// Fails with what was said when it is not as it should be.
+fn expect(is: bool, said: &str) -> Result<(), String> {
+    is.then_some(()).ok_or_else(|| format!("it said {said:?}"))
+}
+
+impl Shell {
+    /// Runs `script` in a shell of the distribution for at most `seconds`, and gives what it wrote.
+    /// The script ends at the first command that fails.
+    fn tries(&self, seconds: u32, script: &str) -> Result<String, String> {
+        let limit = seconds.to_string();
+        let script = format!("set -e\n{SAYS}\n{script}");
+        let done = self.feed(&["timeout", &limit, "sh"], &script);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+        match done.status.code() {
+            Some(0) => Ok(text(&done.stdout)),
+            Some(124) => Err(format!("it did not end in {seconds} s")),
+            _ => {
+                let said = text(&done.stderr);
+                let last: Vec<&str> = said.lines().rev().take(4).collect();
+                let last: Vec<&str> = last.into_iter().rev().collect();
+                Err(format!("{}: {}", done.status, last.join(" / ")))
+            }
+        }
+    }
+}
+
+/// What a web server of a container says to a program of the host at `localhost`.
+fn at_localhost(port: u16) -> Result<String, String> {
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let asks = || -> std::io::Result<String> {
+        let mut server = TcpStream::connect_timeout(&at, LIMIT)?;
+        server.set_read_timeout(Some(LIMIT))?;
+        server.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+        let mut said = String::new();
+        server.read_to_string(&mut said)?;
+        Ok(said)
+    };
+    asks().map_err(|why| format!("{at}: {why}"))
+}
+
+/// The same from a server that has just been started: its port is Docker's from the beginning, and
+/// what is behind it may not listen yet.
+fn soon_at_localhost(port: u16, wanted: &str) -> Result<(), String> {
+    let end = Instant::now() + LIMIT;
+    loop {
+        let said = at_localhost(port);
+        if said.as_ref().is_ok_and(|said| said.contains(wanted)) {
+            return Ok(());
+        }
+        if Instant::now() > end {
+            return Err(format!("{said:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// That no program of the host gets to `port`.
+fn is_shut(port: u16) -> Result<(), String> {
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    match TcpStream::connect_timeout(&at, LIMIT) {
+        Err(why) if why.kind() == std::io::ErrorKind::ConnectionRefused => Ok(()),
+        Err(why) => Err(format!("{at} was not refused at once: {why}")),
+        Ok(_) => Err(format!("{at} answers")),
+    }
+}
+
+/// Installs Docker as its users do.
+fn install(shell: &Shell) -> Result<(), String> {
+    shell.tries(
+        1200,
+        r#"
+mkdir -p /etc/docker
+echo '{ "registry-mirrors": ["https://mirror.gcr.io"] }' > /etc/docker/daemon.json
+export DEBIAN_FRONTEND=noninteractive
+apt-get install --yes docker.io docker-buildx docker-compose-v2
+"#,
+    )?;
+    Ok(())
+}
+
+/// The programs that were started while the kernel wrote `trace`, and how many processes and threads
+/// were made.
+fn programs_of(trace: &str) -> (Vec<&str>, usize, usize) {
+    const THREAD: u64 = 0x1_0000; // CLONE_THREAD
+    let value = |line: &'_ str, name: &str| -> Option<(usize, usize)> {
+        let begin = line.find(name)? + name.len();
+        let end = line[begin..]
+            .find(' ')
+            .map_or(line.len(), |length| begin + length);
+        Some((begin, end))
+    };
+    let programs = trace
+        .lines()
+        .filter(|line| line.contains("sched_process_exec:"))
+        .filter_map(|line| value(line, "filename=").map(|(begin, end)| &line[begin..end]))
+        .collect();
+    let (threads, processes): (Vec<u64>, Vec<u64>) = trace
+        .lines()
+        .filter(|line| line.contains("task_newtask:"))
+        .filter_map(|line| {
+            let (begin, end) = value(line, "clone_flags=")?;
+            u64::from_str_radix(&line[begin..end], 16).ok()
+        })
+        .partition(|flags| flags & THREAD != 0);
+    (programs, processes.len(), threads.len())
+}
+
+#[test]
+fn l_fr21_what_a_container_starts_is_counted_from_the_kernels_trace() {
+    let trace = "\
+ dockerd-10 [001] ..... 1.0: task_newtask: pid=11 comm=dockerd clone_flags=3d0f00 oom_score_adj=0
+ dockerd-10 [001] ..... 1.1: task_newtask: pid=12 comm=dockerd clone_flags=1200000 oom_score_adj=0
+ runc-12 [001] ..... 1.2: sched_process_exec: filename=/usr/bin/runc pid=12 old_pid=12
+";
+    assert_eq!(programs_of(trace), (vec!["/usr/bin/runc"], 1, 1));
+}
+
+/// Says how long a container takes to run and to end, and what is started for it.
+fn measure(shell: &Shell) -> Result<(), String> {
+    let times = shell.tries(
+        300,
+        r#"
+for turn in 1 2 3 4 5; do
+    begin=$(date +%s%N)
+    docker run --rm busybox /bin/true
+    echo $(( ($(date +%s%N) - begin) / 1000000 ))
+done
+"#,
+    )?;
+    let times: Vec<&str> = times.lines().collect();
+    println!(
+        "== l_fr21 measured: docker run --rm busybox /bin/true, one after another: {times:?} ms"
+    );
+    let trace = shell.tries(
+        120,
+        r#"
+cd /sys/kernel/tracing
+[ -e trace ] || mount -t tracefs tracefs .
+echo 256 > buffer_size_kb
+echo > trace
+echo 1 > events/task/task_newtask/enable
+echo 1 > events/sched/sched_process_exec/enable
+echo 1 > tracing_on
+docker run --rm busybox /bin/true > /dev/null
+echo 0 > tracing_on
+echo 0 > events/enable
+cat trace
+"#,
+    )?;
+    let (programs, processes, threads) = programs_of(&trace);
+    println!(
+        "== l_fr21 measured: one such container makes {processes} processes and {threads} threads, \
+         and starts {} programs: {programs:#?}",
+        programs.len()
+    );
+    expect(!programs.is_empty(), "nothing in the kernel's trace")
+}
+
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr21_docker_from_the_distributions_packages_works_as_in_wsl() {
+    let shell = shell("docker");
+    shell.say_faults();
+    shell.update();
+    let (shared, shared_at) = shell.share("docker-shared");
+    let mut checks = Checks::default();
+    checks.check(
+        "docker is installed from the distribution's packages",
+        || install(&shell),
+    );
+    checks.check("docker runs once it is installed", || {
+        shell.tries(120, "systemctl is-active docker.service; docker version")?;
+        Ok(())
+    });
+    if !checks.failed.is_empty() {
+        shell.look_around();
+        panic!("there is no Docker to check: {:#?}", checks.failed);
+    }
+    // For a failure below to be read from. What the list of Docker's own names is no failure here.
+    let _ = shell.tries(
+        120,
+        r#"
+docker info
+list=$(dpkg --listfiles docker.io | grep 'check-config.sh$' || true)
+[ -z "$list" ] || sh "$list" || true
+iptables --version
+iptables -t nat --list-rules
+ip address
+"#,
+    );
+
+    checks.check("layers are the kernel's, not copies", || {
+        let said = shell.tries(60, "docker info --format '{{.Driver}}'")?;
+        expect(matches!(said.as_str(), "overlay2" | "overlayfs"), &said)
+    });
+    checks.check(
+        "systemd has the containers' control groups, of version 2",
+        || {
+            let asks = "docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}'";
+            let said = shell.tries(60, asks)?;
+            expect(said == "systemd 2", &said)
+        },
+    );
+    checks.check("hello-world", || {
+        let said = shell.tries(180, "docker run --rm hello-world")?;
+        expect(said.contains("Hello from Docker!"), &said)
+    });
+    checks.check("a command's output, input and exit code", || {
+        let said = shell.tries(
+            180,
+            r#"
+docker run --rm busybox echo out
+echo in | docker run --rm --interactive busybox cat
+code=0; docker run --rm busybox sh -c 'exit 7' || code=$?
+echo $code
+"#,
+        )?;
+        expect(said == "out\nin\n7", &said)
+    });
+    checks.check("a terminal", || {
+        let said = shell.tries(60, "docker run --rm --tty busybox tty")?;
+        expect(said.starts_with("/dev/pts/"), &said)
+    });
+    checks.check("iptables in both of its forms", || {
+        let said = shell.tries(
+            60,
+            "iptables-nft -t nat -S > /dev/null; iptables-legacy -t nat -S; ip6tables-legacy -S",
+        )?;
+        expect(said.contains("-P PREROUTING ACCEPT"), &said)
+    });
+    checks.check("a container has its own filter of system calls", || {
+        let said = shell.tries(
+            60,
+            "docker run --rm busybox grep Seccomp: /proc/self/status",
+        )?;
+        expect(said.ends_with('2'), &said)
+    });
+    checks.check("a container has only the devices it is given", || {
+        let said = shell.tries(
+            120,
+            r#"
+opens='mknod /tmp/fuse c 10 229; if true < /tmp/fuse; then echo open; else echo shut; fi'
+docker run --rm busybox sh -c "$opens"
+docker run --rm --device /dev/fuse busybox sh -c "$opens"
+"#,
+        )?;
+        expect(said == "shut\nopen", &said)
+    });
+    checks.check("an image is built, with a program run on the way", || {
+        let said = shell.tries(
+            300,
+            r#"
+mkdir -p build && cd build
+echo copied > file
+cat > Dockerfile <<'END'
+FROM busybox
+COPY file /file
+RUN echo ran-$(cat /file) > /made && adduser -D somebody
+USER somebody
+CMD cat /made && id -un
+END
+docker build --tag dsl-built .
+docker run --rm dsl-built | tail -n 2
+"#,
+        )?;
+        expect(said.ends_with("ran-copied\nsomebody"), &said)
+    });
+
+    checks.check("a published port is at the host's localhost", || {
+        shell.tries(
+            120,
+            r#"
+docker run --detach --name published --publish 3050:80 busybox sh -c "$(says published)"
+docker run --detach --name local --publish 127.0.0.1:3052:80 busybox sh -c "$(says local)"
+docker run --detach --name unpublished busybox sh -c "$(says unpublished 3051)"
+"#,
+        )?;
+        soon_at_localhost(3050, "published")?;
+        soon_at_localhost(3052, "local")
+    });
+    checks.check("a port that is not published is not there", || {
+        // The server answers in the distribution, at the container's own address and no other.
+        let said = shell.tries(
+            60,
+            r#"
+address=$(docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' unpublished)
+curl --silent --show-error --max-time 20 "http://$address:3051/"
+"#,
+        )?;
+        expect(said == "unpublished", &said)?;
+        is_shut(3051)
+    });
+    checks.check(
+        "a program in a running container, and what the container said",
+        || {
+            let said = shell.tries(
+                120,
+                r#"
+docker exec published cat /www/index.html
+docker run --name speaks busybox echo said > /dev/null
+docker logs speaks
+docker rm speaks > /dev/null
+"#,
+            )?;
+            expect(said == "published\nsaid", &said)
+        },
+    );
+    checks.check("a port is shut when its container is gone", || {
+        shell.tries(120, "docker rm --force published local unpublished")?;
+        is_shut(3050)?;
+        is_shut(3052)
+    });
+
+    checks.check("containers of a network find each other by name", || {
+        let said = shell.tries(
+            180,
+            r#"
+docker network create dsl-net > /dev/null
+docker run --detach --name server --network dsl-net busybox sh -c "$(says by-name)" > /dev/null
+docker run --rm --network dsl-net busybox sh -c "$(asks http://server/)"
+"#,
+        )?;
+        expect(said == "by-name", &said)
+    });
+    checks.check("a container of another network does not reach them", || {
+        let said = shell.tries(
+            120,
+            r#"
+address=$(docker inspect --format '{{index .NetworkSettings.Networks "dsl-net" "IPAddress"}}' server)
+docker run --rm busybox sh -c "wget -q -T 5 -O - http://$address/ || echo shut"
+"#,
+        );
+        shell.tries(60, "docker rm --force server; docker network rm dsl-net")?;
+        let said = said?;
+        expect(said == "shut", &said)
+    });
+
+    // Each network has its own way out and its own resolver: Docker's answers in one a user made.
+    for network in ["bridge", "dsl-out"] {
+        if network != "bridge" {
+            let _ = shell.tries(60, &format!("docker network create {network}"));
+        }
+        let run = format!("docker run --rm --network {network} busybox");
+        checks.check(
+            &format!("an address of the internet, from {network}"),
+            || {
+                let asks =
+                    r"printf 'HEAD / HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n' | nc -w 20 1.1.1.1 80";
+                let said = shell.tries(60, &format!("{run} sh -c \"{asks}\""))?;
+                expect(said.starts_with("HTTP/"), &said)
+            },
+        );
+        checks.check(&format!("a name of the internet, from {network}"), || {
+            let said = shell.tries(60, &format!("{run} nslookup -type=a archive.ubuntu.com"))?;
+            expect(said.contains("Name:"), &said)
+        });
+        checks.check(&format!("a file of the internet, from {network}"), || {
+            let page = "http://archive.ubuntu.com/ubuntu/dists/noble/Release";
+            let said = shell.tries(60, &format!("{run} wget -q -T 20 -O - {page} | head -n 1"))?;
+            expect(said == "Origin: Ubuntu", &said)
+        });
+    }
+    let _ = shell.tries(60, "docker network rm dsl-out");
+    checks.check("a build fetches from the internet", || {
+        let said = shell.tries(
+            180,
+            r#"
+mkdir -p fetch && cd fetch
+cat > Dockerfile <<'END'
+FROM busybox
+RUN wget -T 20 -O /got http://archive.ubuntu.com/ubuntu/dists/noble/Release
+CMD head -n 1 /got
+END
+docker build --tag dsl-fetched .
+docker run --rm dsl-fetched
+"#,
+        )?;
+        expect(said.ends_with("Origin: Ubuntu"), &said)
+    });
+
+    checks.check("a volume keeps its files", || {
+        let said = shell.tries(
+            120,
+            r#"
+docker volume create dsl-kept > /dev/null
+docker run --rm --volume dsl-kept:/kept busybox sh -c 'echo kept > /kept/file && sync /kept/file'
+docker run --rm --volume dsl-kept:/kept busybox cat /kept/file
+docker volume rm dsl-kept > /dev/null
+"#,
+        )?;
+        expect(said == "kept", &said)
+    });
+    checks.check("a folder of the distribution's", || {
+        let said = shell.tries(
+            120,
+            r#"
+mkdir -p bound && echo outside > bound/file
+docker run --rm --volume "$PWD/bound:/bound" busybox sh -c 'cat /bound/file; echo inside > /bound/file'
+cat bound/file
+docker run --rm --volume /:/all:ro,rslave busybox grep '^ID=' /all/etc/os-release
+"#,
+        )?;
+        expect(said.starts_with("outside\ninside\nID="), &said)
+    });
+    checks.check("a folder of the host's", || {
+        std::fs::write(shared.join("host"), "host").unwrap();
+        let said = shell.tries(
+            60,
+            &format!(
+                "docker run --rm --volume '{shared_at}:/shared' busybox \
+                 sh -c 'cat /shared/host; echo guest > /shared/guest'"
+            ),
+        )?;
+        expect(said == "host", &said)?;
+        let wrote = std::fs::read_to_string(shared.join("guest")).unwrap_or_default();
+        expect(wrote.trim() == "guest", &wrote)
+    });
+
+    checks.check("a limit of memory", || {
+        // `tail` keeps the whole of a line that has no end.
+        let said = shell.tries(
+            120,
+            r#"
+docker run --rm --memory 32m busybox sh -c '
+    cat /sys/fs/cgroup/memory.max
+    head -c 256m /dev/zero | tail -n 1 | wc -c > /dev/null
+    grep "^oom_kill " /sys/fs/cgroup/memory.events'
+"#,
+        )?;
+        let mut lines = said.lines();
+        expect(lines.next() == Some("33554432"), &said)?;
+        let killed = lines.next().and_then(|line| line.split(' ').nth(1));
+        expect(killed.is_some_and(|killed| killed != "0"), &said)
+    });
+    checks.check("a limit of processor time", || {
+        let said = shell.tries(
+            120,
+            r#"
+docker run --rm --cpus 0.5 busybox sh -c '
+    timeout 4 sh -c "while :; do :; done"
+    cat /sys/fs/cgroup/cpu.stat'
+"#,
+        )?;
+        let of = |name: &str| -> u64 {
+            let line = said.lines().find_map(|line| line.strip_prefix(name));
+            line.and_then(|line| line.trim().parse().ok()).unwrap_or(0)
+        };
+        // Four seconds of one processor, of which it may have half.
+        let used = of("usage_usec ");
+        expect(
+            of("nr_throttled ") > 0 && (1..2_800_000).contains(&used),
+            &said,
+        )
+    });
+    checks.check("a limit of processes", || {
+        let said = shell.tries(
+            60,
+            r#"docker run --rm --pids-limit 20 busybox sh -c '
+    cat /sys/fs/cgroup/pids.max
+    for i in $(seq 40); do sleep 5 & done' 2>&1 || true"#,
+        )?;
+        let holds = said.starts_with("20\n") && said.contains("can't fork");
+        expect(holds, &said)
+    });
+
+    checks.check("stop tells the program, and gives its exit code", || {
+        let said = shell.tries(
+            120,
+            r#"
+docker run --detach --name stops busybox \
+    sh -c 'trap "echo told; exit 3" TERM; echo ready; while :; do sleep 0.1; done' > /dev/null
+until [ "$(docker logs stops)" = ready ]; do sleep 0.1; done
+docker stop --time 30 stops > /dev/null
+docker logs stops
+docker inspect --format '{{.State.ExitCode}}' stops
+docker rm stops > /dev/null
+"#,
+        )?;
+        expect(said == "ready\ntold\n3", &said)
+    });
+    checks.check(
+        "a container that fails starts again as often as it may",
+        || {
+            let said = shell.tries(
+                120,
+                r#"
+docker run --detach --name fails --restart on-failure:2 busybox false > /dev/null
+until [ "$(docker inspect --format '{{.State.Status}}' fails)" = exited ]; do sleep 0.1; done
+docker inspect --format '{{.RestartCount}}' fails
+docker rm fails > /dev/null
+"#,
+            )?;
+            expect(said == "2", &said)
+        },
+    );
+    checks.check("docker compose", || {
+        shell.tries(
+            300,
+            r#"
+mkdir -p composed && cd composed
+cat > compose.yaml <<'END'
+services:
+  web:
+    image: busybox
+    command: sh -c "mkdir /www && echo composed > /www/index.html && exec httpd -f -p 80 -h /www"
+    ports: ["3053:80"]
+    volumes: ["kept:/kept"]
+    healthcheck:
+      test: wget -q -O - http://127.0.0.1/
+      interval: 1s
+      retries: 30
+  asks:
+    image: busybox
+    depends_on: { web: { condition: service_healthy } }
+    command: wget -q -T 20 -O - http://web/
+volumes: { kept: {} }
+END
+docker compose up --detach --wait web
+docker compose run --rm asks | grep composed
+"#,
+        )?;
+        let reached = soon_at_localhost(3053, "composed");
+        shell.tries(120, "cd composed && docker compose down --volumes")?;
+        reached?;
+        is_shut(3053)
+    });
+
+    checks.check("how long a container takes", || measure(&shell));
+
+    checks.check(
+        "a container that is to run always is back with the distribution",
+        || {
+            shell.tries(
+                120,
+                "docker run --detach --name stays --restart always --publish 3054:80 busybox \
+             sh -c \"$(says stays)\"",
+            )?;
+            soon_at_localhost(3054, "stays")?;
+            shell.power_off();
+            shell.tries(
+                180,
+                "until [ \"$(docker inspect --format '{{.State.Running}}' stays)\" = true ]; \
+             do sleep 0.2; done",
+            )?;
+            soon_at_localhost(3054, "stays")
+        },
+    );
+    checks.check("nothing is left of a container that is gone", || {
+        shell.tries(
+            180,
+            r#"
+docker rm --force --volumes $(docker ps --all --quiet)
+left() {
+    docker ps --all --quiet
+    findmnt --noheadings --list --types overlay --output TARGET | grep -vx / || true
+    ls /sys/class/net | grep ^veth || true
+    pgrep --list-full 'containerd-shim|docker-proxy|runc' || true
+    find /sys/fs/cgroup -name 'docker-*.scope'
+}
+for turn in $(seq 100); do [ -n "$(left)" ] || exit 0; sleep 0.1; done
+left >&2
+exit 1
+"#,
+        )?;
+        is_shut(3054)
+    });
+
+    if !checks.failed.is_empty() {
+        let _ = shell.tries(60, "journalctl --no-pager --unit docker --unit containerd");
+        shell.look_around();
+        panic!(
+            "{} checks failed: {:#?}",
+            checks.failed.len(),
+            checks.failed
+        );
+    }
+}
