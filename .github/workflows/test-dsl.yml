@@ -4,14 +4,16 @@
 #     of dsl.config is in the configuration it was built with
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
 #     its disk with the publisher's image
-#   boot (Linux and Windows, x86_64) installs and starts that Ubuntu with dsl: systemd comes up as
-#     the first process, only what an app needs runs, and it powers off by itself, twice; then
+#   boot (Linux on x86_64 and arm64, Windows on x86_64) installs and starts that Ubuntu with dsl:
+#     systemd comes up as the first process, only what an app needs runs, and it powers off by
+#     itself, twice; then
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
 #     services the user turned on start again with it; and a second Ubuntu runs beside it, which
 #     starts, ends and is set up by itself
 #
-# ARM64 is built and not started: Linux on ARM64 has no guest processes in the core yet, and no
-# ARM64 runner of Windows or macOS has a hypervisor for a compartment.
+# On Windows and macOS a distribution's processes run in compartments, which need the computer's
+# hypervisor. GitHub's ARM64 computers of both have none, so ARM64 is started on Linux alone,
+# where a process needs no compartment.
 name: DSL test
 
 on:
@@ -297,6 +299,7 @@ jobs:
         include:
           - { os: windows-latest, arch: x86_64 }
           - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 65
     defaults:
@@ -378,6 +381,17 @@ jobs:
       - name: Build the test
         working-directory: subsystems/dsl
         run: cargo test -p dsl-host-core --test boot --no-run
+
+      # What a failure is read with: the host's processor, its kernel and page size, and its room,
+      # of which each test's distribution takes more than a gigabyte.
+      - name: Say what computer this is
+        if: runner.os == 'Linux'
+        run: |
+          uname -a
+          getconf PAGESIZE
+          lscpu
+          free -m
+          df -h "$HOME" "$GITHUB_WORKSPACE"
 
       # DSL's state is in a folder with a short name, as a user's is: the name of a socket on
       # Linux is at most 107 bytes. One that is still running after ten minutes is stopped, and
