@@ -12,6 +12,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread::JoinHandle;
 
 use dsl_integration_protocol::{Distribution, DistributionState};
 use dsx_files::file_share::FOLDERS;
@@ -165,9 +166,20 @@ enum News {
 /// the program that reads the lines is gone however that ended.
 pub fn watch(
     state: &Path,
-    mut input: impl Read + Send + 'static,
+    input: impl Read + Send + 'static,
     out: &mut dyn Write,
 ) -> Result<(), String> {
+    // This program ends with the watch, and what still follows a service that runs ends with it.
+    tell_changes(state, input, out).map(drop)
+}
+
+/// [`watch`], with the thread that follows the service. It ends by itself once the service does,
+/// or at once when none runs.
+fn tell_changes(
+    state: &Path,
+    mut input: impl Read + Send + 'static,
+    out: &mut dyn Write,
+) -> Result<JoinHandle<()>, String> {
     let (tell, news) = channel();
     let over = tell.clone();
     thread("input", move || {
@@ -177,7 +189,7 @@ pub fn watch(
     })?;
     let (wake, woken) = channel();
     let (place, telling) = (state.to_owned(), tell.clone());
-    thread("service", move || follow(&place, &woken, &telling))?;
+    let following = thread("service", move || follow(&place, &woken, &telling))?;
     let mut watched: Option<(Vec<PathBuf>, FolderWatch)> = None;
     let mut look = move || -> Result<(), String> {
         // A distribution's own folder comes and goes with it.
@@ -204,7 +216,7 @@ pub fn watch(
     while let Ok(first) = news.recv() {
         for one in std::iter::once(first).chain(news.try_iter()) {
             match one {
-                News::Over => return Ok(()),
+                News::Over => return Ok(following),
                 News::Files => {
                     look()?;
                     let _ = wake.send(());
@@ -228,19 +240,18 @@ pub fn watch(
             let written = writeln!(out, "{line}").and_then(|()| out.flush());
             // Nobody reads any more.
             if written.is_err() {
-                return Ok(());
+                return Ok(following);
             }
             last = line;
         }
     }
-    Ok(())
+    Ok(following)
 }
 
-fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
+fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name(name.into())
         .spawn(run)
-        .map(drop)
         .map_err(|why| why.to_string())
 }
 
@@ -501,7 +512,7 @@ mod tests {
         let input = Input(Arc::new(Mutex::new(input)));
         let place = state.clone();
         let watching =
-            std::thread::spawn(move || watch(&place, input, &mut Lines(tells, Vec::new())));
+            std::thread::spawn(move || tell_changes(&place, input, &mut Lines(tells, Vec::new())));
         let mut heard = told.recv().unwrap();
         assert_eq!(instance(&heard, UBUNTU)["state"], "stopped");
         assert_eq!(instance(&heard, UBUNTU)["ports"], json!([]));
@@ -525,11 +536,13 @@ mod tests {
             heard = told.recv().unwrap();
         }
         drop(open);
-        watching.join().unwrap().unwrap();
+        let following = watching.join().unwrap().unwrap();
         // The lines end with it, and nothing is told after that.
         assert!(told
             .iter()
             .all(|line| line["instances"].as_array().unwrap().len() == 1));
+        // It looks into the folder until it ends.
+        following.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
     }
 }
