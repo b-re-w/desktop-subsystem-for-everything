@@ -107,7 +107,7 @@ $parts = @(
     "licenses\wix-ms-rl.txt"
 )
 if ($Settings) {
-    $parts += "settings\DsxSettings.exe", "settings\DsxSettings.exe.config"
+    $parts += "settings\DsxSettings.exe", "settings\DsxSettings.exe.config", "settings\NOTICE.txt"
 }
 $missing = $parts | Where-Object {
     $file = Get-Item (Join-Path $stage $_) -ErrorAction SilentlyContinue
