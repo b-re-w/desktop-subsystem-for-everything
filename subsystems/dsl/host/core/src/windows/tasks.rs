@@ -301,10 +301,6 @@ impl Tasks {
             .collect()
     }
 
-    pub fn has_guests(&self) -> bool {
-        !self.guests.is_empty()
-    }
-
     fn end(&mut self, number: i32) -> Vec<Do> {
         let Some(window) = self.windows.remove(&number) else {
             return Vec::new();
@@ -361,9 +357,8 @@ impl Tasks {
     /// What a guest said of its windows. `None` for what is about something else.
     pub fn said(&mut self, guest: u32, body: Body) -> Option<Vec<Do>> {
         let word = |number: Option<i32>, word| {
-            (number.into_iter())
-                .map(|number| Do::Word(number, word))
-                .collect()
+            let done = number.map(|number| Do::Word(number, word));
+            done.into_iter().collect()
         };
         Some(match body {
             Body::WindowUpdated(told) => self.updated(guest, told),
@@ -687,10 +682,7 @@ impl Tasks {
         for number in shown {
             if let Some(window) = self.windows.get_mut(number).filter(|window| !window.open) {
                 window.open = true;
-                done.push(Do::Tell(
-                    window.guest,
-                    Body::WindowConfigure(window.now.clone()),
-                ));
+                done.push(Do::Tell(window.guest, Body::WindowConfigure(window.now)));
                 done.push(Do::Opened(*number as u32));
             }
         }
@@ -828,10 +820,7 @@ impl Tasks {
             window.now.activated = active == Some(number);
             window.now.keeps_size = !sized.contains(&number);
             if window.open {
-                done.push(Do::Tell(
-                    window.guest,
-                    Body::WindowConfigure(window.now.clone()),
-                ));
+                done.push(Do::Tell(window.guest, Body::WindowConfigure(window.now)));
             }
         }
         done
@@ -1034,7 +1023,9 @@ mod tests {
         let bands = vec![DensityCaption {
             density_dpi: 96,
             height: 32,
-            ..Default::default()
+            start_width: 0,
+            end_width: 0,
+            app_drawn_height: 0,
         }];
         tasks.requests(vec![TaskRequest::CaptionGeometry { bands }], Instant::now());
         tasks
@@ -1100,10 +1091,7 @@ mod tests {
         assert_eq!(done[1], Do::Opened(number as u32));
         assert!(tasks.listed(&[number]).is_empty(), "once");
 
-        let gone = Body::WindowRemoved(control::TaskRemoved {
-            task_id: 7,
-            ..Default::default()
-        });
+        let gone = Body::WindowRemoved(control::TaskRemoved { task_id: 7 });
         assert_eq!(
             say(&mut tasks, gone),
             [
@@ -1290,14 +1278,8 @@ mod tests {
     fn l_fr4_a_pointer_is_where_the_app_drew_what_is_under_it() {
         let mut tasks = started();
         let number = open(&mut tasks, window(7, (640, 480)));
-        let at = PointerEvent {
-            task_id: number,
-            action: PointerAction::Down,
-            tool: PointerTool::Mouse,
-            x: 12.0,
-            y: 40.0,
-            ..Default::default()
-        };
+        let (down, mouse) = (PointerAction::Down, PointerTool::Mouse);
+        let at = PointerEvent::new(number, down, mouse, (12.0, 40.0));
         let done = tasks.input(InputEvent::Pointer(at));
         let [Do::Tell(GUEST_ID, Body::Pointer(told))] = &done[..] else {
             panic!("{done:?}");

@@ -952,7 +952,7 @@ impl Manager {
         match self.clips.guest_offers(guest, offer) {
             clips::Do::Offer(ClipKind::Clipboard, number, offer) => {
                 let now = self.copied.fetch_add(1, Ordering::Relaxed) + 1;
-                self.to_clipboard(number, &offer.mime_types, now);
+                self.put_on_clipboard(number, &offer.mime_types, now);
             }
             clips::Do::Offer(ClipKind::Drag, _, offer) => {
                 let Some(holder) = self.clips.holder(ClipKind::Drag) else {
@@ -989,7 +989,7 @@ impl Manager {
 
     /// Puts what a guest's app copied on the user's clipboard, unless something else was copied
     /// by then.
-    fn to_clipboard(&mut self, number: u32, offered: &[String], now: u32) {
+    fn put_on_clipboard(&mut self, number: u32, offered: &[String], now: u32) {
         let Some(window) = &self.clipboard else {
             return;
         };

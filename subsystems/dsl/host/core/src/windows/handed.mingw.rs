@@ -44,9 +44,10 @@ fn connected(pipe: &OwnedHandle, client: u32) -> io::Result<OwnedHandle> {
     // SAFETY: opened just now, and nobody else has it.
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
     // It has the pipe open still, so the number was not given to another since.
-    let null = std::ptr::null_mut;
+    let none = std::ptr::null_mut();
+    let (pipe, buffer) = (pipe.as_raw_handle(), std::ptr::null_mut());
     // SAFETY: an open pipe, of which nothing is asked but whether it is connected.
-    if unsafe { PeekNamedPipe(pipe.as_raw_handle(), null(), 0, null(), null(), null()) } == 0 {
+    if unsafe { PeekNamedPipe(pipe, buffer, 0, none, none, none) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(process)

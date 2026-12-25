@@ -172,7 +172,7 @@ mod tests {
         let copied = Step::Finished(DragAction::Copy as i32);
         // Only the one it was dropped on says how it ended.
         assert!(drag.said(1, 40, &copied).is_empty());
-        assert_eq!(drag.said(2, 7, &copied), [(1, 40, copied.clone())]);
+        assert_eq!(drag.said(2, 7, &copied), [(1, 40, copied)]);
         assert!(drag.is_over());
     }
 
