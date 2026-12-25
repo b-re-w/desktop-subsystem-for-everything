@@ -872,36 +872,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lfr5_a_guest_is_given_as_much_as_it_asks_for() {
-        let (guest, told) = listening(1);
-        let (asks, asked) = channel();
-        for length in [4, 4, 4] {
-            asks.send(length).unwrap();
-        }
-        give(&guest, 7, Ok(&b"notebook"[..]), &asked);
-        let pieces: Vec<(Vec<u8>, bool)> = std::iter::from_fn(|| told.try_recv().ok())
-            .map(|body| match body {
-                Body::ClipData(data) => (data.data.to_vec(), data.end),
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            pieces,
-            [
-                (b"note".to_vec(), false),
-                (b"book".to_vec(), false),
-                (Vec::new(), true)
-            ]
-        );
-    }
-
-    #[test]
     fn lfr5_a_file_that_is_not_there_says_so() {
         let (guest, told) = listening(1);
-        let (_asks, asked) = channel();
-        give(&guest, 7, open(Path::new("/no/such/file")), &asked);
+        let read = ClipRead {
+            request_id: 7,
+            length: 1,
+            ..Default::default()
+        };
+        Gives::default().start(guest, &read, || open(Path::new("/no/such/file")));
         assert!(
-            matches!(told.try_recv(), Ok(Body::ClipData(data)) if data.end && !data.error.is_empty())
+            matches!(told.recv(), Ok(Body::ClipData(data)) if data.end && !data.error.is_empty())
         );
         assert!(open(Path::new("/")).is_err());
     }

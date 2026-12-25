@@ -721,4 +721,28 @@ mod tests {
             assert_eq!((&data.data[..], data.end), (piece, last));
         }
     }
+
+    #[test]
+    fn lfr5_a_guest_is_given_as_much_as_it_asks_for() {
+        let (guest, told) = listening(1);
+        let (asks, asked) = mpsc::channel();
+        for length in [4, 4, 4] {
+            asks.send(length).unwrap();
+        }
+        give(&guest, 7, Ok(&b"notebook"[..]), &asked);
+        let pieces: Vec<(Vec<u8>, bool)> = std::iter::from_fn(|| told.try_recv().ok())
+            .map(|body| match body {
+                Body::ClipData(data) => (data.data.to_vec(), data.end),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            pieces,
+            [
+                (b"note".to_vec(), false),
+                (b"book".to_vec(), false),
+                (Vec::new(), true)
+            ]
+        );
+    }
 }
