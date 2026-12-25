@@ -20,6 +20,8 @@
 //! distros/<id>/settings              which folders and drives of the host it sees
 //! distros/<id>/options               its other settings that the user chose
 //! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
+//! distros/<id>/imported              there when it came with users of its own
+//! distros/<id>/asking                held by the window that asks for its default user
 //! distros/<id>/ports                 which of its ports the user changed
 //! distros/<id>.place                 where all of that is instead, when the user chose another folder
 //! ```
@@ -188,6 +190,16 @@ pub fn first_values(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("first-values")
 }
 
+/// There for a distribution that was imported with the users it has.
+pub fn imported(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("imported")
+}
+
+/// Held by the window that asks for that distribution's default user.
+pub fn asking(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("asking")
+}
+
 /// What the user chose for that distribution's ports at the host's localhost.
 pub fn ports(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("ports")
@@ -289,9 +301,18 @@ mod tests {
         let folder = scratch.join("DSL");
         std::fs::create_dir(&folder).unwrap();
         icacls(&folder, &["/inheritance:r"]);
+        // Also where it got rights of its own as it was made, which stay without the inherited.
+        icacls(&folder, &["/deny", "*S-1-1-0:(RA)"]);
         // Listing the folder it is in would tell what it is.
         icacls(&scratch, &["/deny", "*S-1-1-0:(RD)"]);
         let made = as_an_ordinary_user(|| make_folder(&folder));
+        if made.is_ok() {
+            // Who has a right to it after all.
+            for of in [&scratch, &folder] {
+                let rights = std::process::Command::new("icacls").arg(of).output();
+                println!("{rights:?}");
+            }
+        }
         icacls(&scratch, &["/remove:d", "*S-1-1-0"]);
         icacls(&folder, &["/reset"]);
         assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);

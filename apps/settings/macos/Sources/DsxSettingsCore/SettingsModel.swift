@@ -105,6 +105,10 @@ public final class SettingsModel: ObservableObject {
         await change(item, item.instance.makeDefault())
     }
 
+    public func setUpUser(of item: Item) async {
+        await change(item, item.instance.setUpUser())
+    }
+
     public func turn(_ setting: Setting, of item: Item, _ on: Bool) async {
         await change(item, item.instance.turn(setting, on))
     }

@@ -19,6 +19,8 @@
   "Option_resolv-conf": "DSL schreibt /etc/resolv.conf",
   "Option_windows-programs": "Windows-Programme ausführen",
   "Option_windows-path": "PATH von Windows hinzufügen",
+  "User_None": "Noch nicht eingerichtet. Das erste Terminal dieser Distribution fragt nach einem Namen und einem Passwort.",
+  "User_SetUp": "Einrichten",
   "Ports_Title": "Ports an localhost",
   "Ports_Text": "Programme auf diesem Computer erreichen die Server dieser Distribution unter localhost. Ein Port ist offen, bis Sie ihn ausschalten.",
   "Ports_Empty": "Kein Programm in dieser Distribution lauscht an einem Port.",

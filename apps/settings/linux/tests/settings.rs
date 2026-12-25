@@ -68,6 +68,20 @@ fn l_fr10_l_fr19_a_setting_is_asked_of_its_distribution_alone() {
 }
 
 #[test]
+fn l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up() {
+    let (ubuntu, zorin, _) = two();
+    assert!(!ubuntu.options[0].needs_user());
+    let mut user = ubuntu.options[0].clone();
+    user.value.clear();
+    assert!(user.needs_user());
+    // An empty command is a choice, and no user.
+    let mut command = ubuntu.options[1].clone();
+    command.value.clear();
+    assert!(!command.needs_user());
+    assert_eq!(zorin.set_up_user(), ["set-up-user", "zorin-18-core"]);
+}
+
+#[test]
 fn l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() {
     let (ubuntu, _, texts) = two();
     let (node, idle) = (&ubuntu.ports[0], &ubuntu.ports[1]);

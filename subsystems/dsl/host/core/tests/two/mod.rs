@@ -128,22 +128,12 @@ impl Two {
              os.fork() and os._exit(0); \
              [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]"
         );
+        const PLACE: &str = "/run/dsl-test-server.py";
+        self.write(id, PLACE, &server);
+        // Without a pipe to it, for which `systemd-run` would wait until the service ends.
         let words = ["shell", "-d", id, "-u", "root", "--cd", "~", "--"];
-        let run = ["systemd-run", "--service-type=forking", "python3", "-"];
-        let mut dsl = program(&self.shell.programs, "dsl")
-            .arg("--state")
-            .arg(&self.shell.state)
-            .args(words)
-            .args(&run[..2])
-            .args(["--pipe", "--quiet"])
-            .args(&run[2..])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = dsl.stdin.take().unwrap();
-        input.write_all(server.as_bytes()).unwrap();
-        drop(input);
-        assert!(dsl.wait().unwrap().success());
+        let run = ["systemd-run", "--service-type=forking", "python3", PLACE];
+        self.must(&[&words[..], &run].concat());
     }
 }
 
@@ -206,43 +196,93 @@ fn l_fr10_the_named_one_opens_and_else_the_default(two: &Two, first: &str, secon
 }
 
 fn l_fr11_each_has_a_default_user_of_its_own(two: &Two, first: &str, second: &str) {
-    assert_eq!(two.say(second, "id -u"), "0");
-    let state = two.shell.state.to_str().unwrap();
-    let dsl = format!("dsl{}", std::env::consts::EXE_SUFFIX);
-    // The password is typed in the distribution's own `passwd`, twice.
-    let mut window = terminal::Terminal::start(
-        &two.shell.programs.join(dsl),
-        &["--state", state, "add-user", second, "ana"],
-        (30, 100),
-    );
-    for _ in 0..2 {
-        window.until("password:", LIMIT);
-        window.type_in("only-for-this-test-1\r");
-    }
-    assert_eq!(window.end(), 0);
-    // A user alone changes nothing of whose shell opens.
+    const PASSWORD: &str = "only-for-this-test-1\r";
+    const ASKS: &str = "New username";
+    let kept = two.shell.state.join("kept-of-the-user");
+    std::fs::create_dir(&kept).unwrap();
+    share(&two.shell.programs, &two.shell.state, second, &kept);
+    // A command has nobody to ask, and settles nothing.
     assert_eq!(two.say(second, "id -un"), "root");
-    two.must(&["set-default-user", second, "ana"]);
+    assert_eq!(two.how(second)["default_user"], Value::Null);
+    let state = two.shell.state.to_str().unwrap().to_owned();
+    let dsl = format!("dsl{}", std::env::consts::EXE_SUFFIX);
+    let window = |words: &[&str]| {
+        let words = [&["--state", &state], words].concat();
+        terminal::Terminal::start(&two.shell.programs.join(&dsl), &words, (30, 100))
+    };
+    let opens = ["shell", "-d", second, "--cd", "~"];
+
+    // Given up at the password: no shell, and nobody was made.
+    let mut asked = window(&opens);
+    asked.until(ASKS, LIMIT);
+    asked.type_in("ana\r");
+    asked.until("password:", LIMIT);
+    asked.type_in("\x03");
+    assert_ne!(asked.end(), 0);
+    two.fails(&["shell", "-d", second, "--", "getent", "passwd", "ana"]);
+    assert_eq!(two.how(second)["default_user"], Value::Null);
+
+    // So the next one asks again: for a name that can be one, and for a password twice, in the
+    // distribution's own `passwd`.
+    let mut asked = window(&opens);
+    asked.until(ASKS, LIMIT);
+    asked.type_in("1 Ana\r");
+    asked.until(ASKS, LIMIT);
+    asked.type_in("ana\r");
+    asked.until("password:", LIMIT);
+    asked.type_in(PASSWORD);
+    asked.until("password:", LIMIT);
+    asked.type_in("another-one-2\r");
+    asked.until("Try again?", LIMIT);
+    asked.type_in("y\r");
+    for _ in 0..2 {
+        asked.until("password:", LIMIT);
+        asked.type_in(PASSWORD);
+    }
+    asked.type_in("echo i-am-$(id -un)-$((40 + 2)); exit\r");
+    asked.until("i-am-ana-42", LIMIT);
+    assert_eq!(asked.end(), 0);
+
+    // Never again. Their own terminal is theirs, and with their password they do root's work.
+    let mut later = window(&opens);
+    later.type_in("test -w $(tty) && test -O $(tty) && echo it-is-$((40 + 2))\r");
+    let before = later.until("it-is-42", LIMIT);
+    assert!(!before.contains(ASKS), "{before}");
+    later.type_in("sudo sh -c 'echo now-$(id -un)-$((40 + 3))'; exit\r");
+    later.until("password for ana:", LIMIT);
+    later.type_in(PASSWORD);
+    later.until("now-root-43", LIMIT);
+    later.end();
     assert_eq!(two.say(second, "id -un"), "ana");
+    assert_eq!(two.say(second, "pwd"), "/home/ana");
     let groups = two.say(second, "id -Gn");
     assert!(groups.split(' ').any(|group| group == "sudo"), "{groups}");
-    assert_eq!(two.say(second, "pwd"), "/home/ana");
-    // Their own terminal is theirs, as `sudo` and `ssh` need it.
-    let mut window = terminal::Terminal::start(
-        &two.shell
-            .programs
-            .join(format!("dsl{}", std::env::consts::EXE_SUFFIX)),
-        &["--state", state, "shell", "-d", second, "--cd", "~"],
-        (30, 100),
-    );
-    window.type_in("test -w $(tty) && test -O $(tty) && echo it-is-$((40 + 2)); exit\r");
-    window.until("it-is-42", LIMIT);
-    window.end();
+    // The host's folders are theirs at once.
+    let mounts = two.say(second, "findmnt --noheadings --output=TARGET --list");
+    let mut places = mounts.lines().map(str::trim);
+    let place = places.find(|it| it.ends_with("/kept-of-the-user"));
+    let owner = two.say(second, &format!("stat --format=%U {}", place.unwrap()));
+    assert_eq!(owner, "ana");
+
     let root = ["shell", "-d", second, "-u", "root", "--", "id", "-un"];
     assert_eq!(two.must(&root), "root");
+    // The other one has still nobody.
     assert_eq!(two.say(first, "id -un"), "root");
-    assert_eq!(two.how(first)["default_user"], "root");
+    assert_eq!(two.how(first)["default_user"], Value::Null);
     assert_eq!(two.how(second)["default_user"], "ana");
+
+    // Another user alone changes nothing of whose shell opens, until they are made the default.
+    let mut adds = window(&["add-user", second, "bo"]);
+    for _ in 0..2 {
+        adds.until("password:", LIMIT);
+        adds.type_in(PASSWORD);
+    }
+    assert_eq!(adds.end(), 0);
+    assert_eq!(two.say(second, "id -un"), "ana");
+    for user in ["bo", "ana"] {
+        two.must(&["set-default-user", second, user]);
+        assert_eq!(two.say(second, "id -un"), user);
+    }
     // Nobody is made the default who is not there, or opens a shell.
     two.fails(&["set-default-user", second, "nobody-here"]);
     let why = two.fails(&["shell", "-d", second, "-u", "nobody-here", "--", "true"]);

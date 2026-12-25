@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use dsl_integration_protocol::shares::{DRIVES, FOLDER};
+use dsl_integration_protocol::terminals::TERMINALS;
 use dsl_integration_protocol::{decode, send, Body, OpenApp, Opened, FILES_LINK};
 use dsx_base::desktop_entry::value;
 use dsx_files::guest_view::{serve, Places};
@@ -19,17 +20,6 @@ use crate::root::Root;
 use crate::tree::Tree;
 use crate::units::PROGRAM;
 use crate::user::{self, User};
-
-/// What runs a command in a terminal window, the first that is installed.
-const TERMINALS: [(&str, &[&str]); 7] = [
-    ("xdg-terminal-exec", &[]),
-    ("x-terminal-emulator", &["-e"]),
-    ("gnome-terminal", &["--"]),
-    ("konsole", &["-e"]),
-    ("kgx", &["-e"]),
-    ("foot", &[]),
-    ("xterm", &["-e"]),
-];
 
 /// Answers the request on this program's input.
 pub fn main() -> Result<(), String> {

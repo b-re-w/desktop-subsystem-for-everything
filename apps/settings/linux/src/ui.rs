@@ -724,6 +724,7 @@ impl OptionRow {
         match self {
             OptionRow::Switch(row) => row.show(setting.value == "on"),
             OptionRow::Text(row) => {
+                row.offer(setting);
                 let before = row.shown.replace(setting.clone());
                 // What is being typed stays while something else changes.
                 if before.value != setting.value {
@@ -744,6 +745,10 @@ impl OptionRow {
 struct TextRow {
     row: adw::ActionRow,
     entry: gtk::Entry,
+    /// Opens the terminal that asks for the default user, while there is none.
+    set_up: gtk::Button,
+    /// Says that there is none.
+    none: String,
     shown: RefCell<Setting>,
 }
 
@@ -756,12 +761,32 @@ impl TextRow {
             .build();
         name(&entry, title);
         let row = adw::ActionRow::builder().title(markup(title)).build();
+        let label = app.texts.get("User_SetUp");
+        let set_up = gtk::Button::builder()
+            .label(&label)
+            .valign(gtk::Align::Center)
+            .build();
+        name(&set_up, &app.texts.fill("Item_Name", &[&label, title]));
+        row.add_suffix(&set_up);
         row.add_suffix(&entry);
+        {
+            let (weak, key) = (Rc::downgrade(app), key.clone());
+            set_up.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    if let Some(instance) = now(&app, &key) {
+                        app.change(key.0, instance.set_up_user());
+                    }
+                }
+            });
+        }
         let own = Rc::new(TextRow {
             row,
             entry,
+            set_up,
+            none: markup(&app.texts.get("User_None")),
             shown: RefCell::new(setting.clone()),
         });
+        own.offer(setting);
         let typed = {
             let (weak, own, key) = (Rc::downgrade(app), Rc::downgrade(&own), key.clone());
             move || {
@@ -772,6 +797,12 @@ impl TextRow {
         };
         when_typed(&own.entry, typed);
         own
+    }
+
+    fn offer(&self, setting: &Setting) {
+        let none = setting.needs_user();
+        self.set_up.set_visible(none);
+        self.row.set_subtitle(if none { &self.none } else { "" });
     }
 
     fn typed(&self, app: &Rc<App>, key: &Key) {

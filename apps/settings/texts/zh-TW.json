@@ -19,6 +19,8 @@
   "Option_resolv-conf": "由 DSL 寫入 /etc/resolv.conf",
   "Option_windows-programs": "執行 Windows 程式",
   "Option_windows-path": "加入 Windows 的 PATH",
+  "User_None": "尚未設定。第一次開啟此發行版的終端機時會詢問使用者名稱和密碼。",
+  "User_SetUp": "設定",
   "Ports_Title": "localhost 連接埠",
   "Ports_Text": "這部電腦上的程式會透過 localhost 連線至此發行版中的伺服器。連接埠在關閉之前都會開放。",
   "Ports_Empty": "此發行版中沒有程式在接聽連接埠。",

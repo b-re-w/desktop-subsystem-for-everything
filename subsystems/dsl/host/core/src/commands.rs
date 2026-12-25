@@ -12,12 +12,15 @@ use serde_json::{json, Value};
 
 use crate::choosing::{default_id, named};
 use crate::distros::display_name;
+use crate::first_user::{GIVEN_UP, NAME_NOT_TAKEN};
 use crate::integration::opener;
 use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
-use crate::{command_line, data_files, disk_use, install, layout};
+use crate::{
+    command_line, data_files, disk_use, first_user, install, layout, terminal_window,
+};
 
 /// The words after `dsl shell`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -93,6 +96,11 @@ pub fn shell(state: &Path, asked: &ShellWords<'_>) -> Result<i32, String> {
     let user = asked.user.map(user_name).transpose()?.unwrap_or_default();
     // Before DSL is started: a folder that is not there opens nothing.
     let folder = start_folder(state, &id, asked.cd)?;
+    if asked.command.is_none() && shell_client::here(Vec::new()).pty {
+        first_user::set_up(state, &id)?;
+    } else {
+        first_user::wait(state, &id)?;
+    }
     let command = asked.command.map(command_line::line).unwrap_or_default();
     run_here(state, &id, &user, command, folder)
 }
@@ -155,7 +163,7 @@ pub fn set_default_user(state: &Path, id: &str, user: &str) -> Result<(), String
     if is_up(state, &id)? {
         look_for(state, &id, &user)?;
     }
-    own_settings::choose(state, &id, Setting::DefaultUser, Some(&user))
+    first_user::choose(state, &id, &user)
 }
 
 fn is_up(state: &Path, id: &str) -> Result<bool, String> {
@@ -166,17 +174,43 @@ fn is_up(state: &Path, id: &str) -> Result<bool, String> {
 
 /// An error when the distribution has no such user, or no shell opens for them.
 fn look_for(state: &Path, id: &str, user: &str) -> Result<(), String> {
+    said(state, id, user, "exit").map(drop)
+}
+
+/// What `command` says when root of the distribution runs it.
+pub fn said_to_root(state: &Path, id: &str, command: &str) -> Result<String, String> {
+    match said(state, id, ROOT, command)? {
+        (0, text) => Ok(String::from_utf8_lossy(&text).into_owned()),
+        (code, _) => Err(format!("`{command}` ended with {code} in {id}")),
+    }
+}
+
+/// The most that is read of what a command says.
+const MOST: usize = 4 << 20;
+
+fn said(state: &Path, id: &str, user: &str, command: &str) -> Result<(i32, Vec<u8>), String> {
     let spec = ShellSpec {
         command: Vec::new(),
         rows: 0,
         cols: 0,
         pty: false,
     };
-    let asked = shell_of(id, user, "exit".to_owned(), &spec, home());
+    let asked = shell_of(id, user, command.to_owned(), &spec, home());
     let mut shell = ShellStream::new(opener::shell(state, asked)?);
+    let mut text = Vec::new();
     loop {
-        if let ShellReply::Exited { error, .. } = shell.reply()? {
-            return error.map_or(Ok(()), Err);
+        match shell.reply()? {
+            ShellReply::Exited { code, error } => {
+                return error.map_or(Ok((code, text)), Err);
+            }
+            ShellReply::Output {
+                data,
+                stderr: false,
+            } if text.len() + data.len() <= MOST => {
+                text.extend(data);
+            }
+            ShellReply::Output { stderr: true, .. } => {}
+            ShellReply::Output { .. } => return Err(format!("{id} says too much")),
         }
     }
 }
@@ -188,8 +222,18 @@ fn home() -> Folder {
     }
 }
 
+/// Opens a terminal window that asks for the default user of the distribution `id`, for the
+/// settings app.
+pub fn set_up_user(state: &Path, id: &str) -> Result<(), String> {
+    let id = named(state, Some(id))?;
+    // One that does not start is told here, and not in a window that closes at once.
+    opener::start(state, &id)?;
+    terminal_window::open(state, &id)
+}
+
 /// Makes a user who may use `sudo` where the distribution has it, and asks for their password in
-/// this terminal. The distribution's own programs do it, so nothing of it is kept here.
+/// this terminal. The distribution's own programs do it, so nothing of it is kept here. A user who
+/// has no password in the end is taken away again: `sudo` would refuse them for good.
 pub fn add_user(state: &Path, id: &str, user: &str) -> Result<i32, String> {
     let id = named(state, Some(id))?;
     let command = add_user_line(&user_name(user)?);
@@ -198,11 +242,18 @@ pub fn add_user(state: &Path, id: &str, user: &str) -> Result<i32, String> {
 
 fn add_user_line(user: &str) -> String {
     let user = format!("'{}'", user.replace('\'', r"'\''"));
+    // The groups are those a new user has in Ubuntu and Debian, of which `sudo` is the
+    // administrators', and `wheel`, which is that elsewhere.
     format!(
-        "shell=/bin/bash; [ -x $shell ] || shell=/bin/sh; useradd -m -s $shell {user} || exit; \
-         for group in sudo wheel; do \
-         if grep -q \"^$group:\" /etc/group; then usermod -a -G $group {user}; fi; done; \
-         exec passwd {user}"
+        "shell=/bin/bash; [ -x $shell ] || shell=/bin/sh; \
+         useradd -m -s $shell {user} || exit {NAME_NOT_TAKEN}; \
+         undo() {{ trap '' HUP INT TERM; userdel -r {user} >/dev/null 2>&1; exit {GIVEN_UP}; }}; \
+         trap undo HUP INT TERM; \
+         for group in adm cdrom sudo dip plugdev wheel; do \
+         if grep -q \"^$group:\" /etc/group; then usermod -a -G $group {user} || undo; fi; done; \
+         until passwd {user}; do \
+         printf 'Try again? [y/N] '; read -r again || undo; \
+         case $again in [yY]*) ;; *) undo;; esac; done"
     )
 }
 
@@ -272,7 +323,8 @@ pub fn status(state: &Path, as_json: bool) -> Result<String, String> {
                 "state": one.state,
                 "problem": one.problem,
                 "default": default.as_ref() == Some(&one.id),
-                "default_user": own_settings::default_user(state, &one.id),
+                // None until the first opening set one up.
+                "default_user": first_user::shown_settings(state, &one.id).default_user,
                 "memory": one.memory.as_ref().map(|used| json!({
                     "private_kb": used.private_kb,
                     "shared_kb": used.shared_kb,
@@ -308,10 +360,13 @@ pub fn status(state: &Path, as_json: bool) -> Result<String, String> {
             None => String::new(),
         };
         lines.push(format!(
-            "{mark} {:<16} {:<8} user {}, {memory}disk {}",
+            "{mark} {:<16} {:<8} {}, {memory}disk {}",
             one.id,
             one.state,
-            own_settings::default_user(state, &one.id),
+            match first_user::shown_settings(state, &one.id).default_user {
+                Some(user) => format!("user {user}"),
+                None => "no user yet".to_owned(),
+            },
             size(disk(&one.id)?)
         ));
     }
@@ -333,7 +388,7 @@ pub fn options(state: &Path, id: &str) -> Result<String, String> {
     let id = named(state, Some(id))?;
     let (chosen, now) = (
         own_settings::chosen(state, &id),
-        own_settings::now(state, &id),
+        first_user::shown_settings(state, &id),
     );
     let lines = own_settings::shown().map(|setting| {
         let whose = if chosen.get(setting).is_some() {
@@ -424,7 +479,7 @@ mod tests {
             (&json!(false), &json!(true))
         );
         assert_eq!(a["default_user"], "ana");
-        assert_eq!(b["default_user"], "root");
+        assert_eq!(b["default_user"], Value::Null);
         assert_eq!(a["memory"], Value::Null);
         assert!(a["disk_bytes"].is_u64());
         let said = status(&state, false).unwrap();
@@ -454,6 +509,10 @@ mod tests {
     fn l_fr11_a_users_name_is_one_word_of_the_line_that_makes_them() {
         assert!(user_name("a b").is_err() && user_name("-x").is_err());
         let line = add_user_line("a;b'c");
-        assert!(line.ends_with(r"exec passwd 'a;b'\''c'"), "{line}");
+        let (all, quoted) = (
+            line.matches("a;b").count(),
+            line.matches(r"'a;b'\''c'").count(),
+        );
+        assert!(all == quoted && quoted > 0, "{line}");
     }
 }
