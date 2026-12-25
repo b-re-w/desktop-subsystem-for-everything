@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DSX Settings
+Comment=The systems Desktop Subsystem for Everything runs, their ports at localhost and their shared folders
+Exec=/usr/lib/dsl/bin/dsx-settings
+Icon=io.github.thisisthepy.DSX.Settings
+Terminal=false
+Categories=Settings;System;
+StartupNotify=true

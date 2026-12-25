@@ -1,6 +1,7 @@
 # The Rust code of this repository, on every host and processor it is made for: the shared core
 # (dsx/) and DSL (subsystems/dsl/). Started by hand; nothing starts it on a push. DSL's kernel and
-# a distribution on it are the DSL test (test-dsl.yml).
+# a distribution on it are the DSL test (test-dsl.yml). The settings app of each host is tested on
+# that host.
 name: Test
 
 on:
@@ -110,3 +111,84 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: cargo test --no-fail-fast --workspace
+
+  settings:
+    name: Test the settings app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      # The app of each host is a program of its own.
+      matrix:
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the app for Windows
+        if: runner.os == 'Windows'
+        run: dotnet test apps/settings/windows/DsxSettings.Core.Tests/DsxSettings.Core.Tests.csproj
+
+      - name: Build the app for Windows
+        if: runner.os == 'Windows'
+        run: dotnet build apps/settings/windows/DsxSettings/DsxSettings.csproj -c Release -p:Platform=x64 -o .scratch/settings
+
+      - name: Open the app for Windows and take its picture
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .github/scripts/settings/pictures.ps1 "$PWD/.scratch/settings" "$PWD/.scratch/pictures"
+
+      - name: Install GTK
+        if: runner.os == 'Linux'
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q libgtk-4-dev libadwaita-1-dev desktop-file-utils xvfb xdotool imagemagick dbus-x11
+
+      - name: Test the app for Linux
+        if: runner.os == 'Linux'
+        working-directory: apps/settings/linux
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --no-fail-fast
+          cargo build --release
+
+      - name: Put the app for Linux into a package's files
+        if: runner.os == 'Linux'
+        run: |
+          root="$PWD/.scratch/package"
+          bash subsystems/dsl/host/packaging/linux/settings-app.sh apps/settings/linux/target/release/dsx-settings "$root"
+          desktop-file-validate "$root"/usr/share/applications/*.desktop
+          find "$root" -type f
+
+      - name: Open the app for Linux and take its picture
+        if: runner.os == 'Linux'
+        env:
+          GSK_RENDERER: cairo
+        run: >-
+          xvfb-run -s "-screen 0 800x760x24" dbus-run-session --
+          bash .github/scripts/settings/pictures.sh .scratch/package/usr/lib/dsl/bin .scratch/pictures
+
+      - name: Test the app for macOS
+        if: runner.os == 'macOS'
+        run: swift test --package-path apps/settings/macos
+
+      - name: Build the app for macOS
+        if: runner.os == 'macOS'
+        run: |
+          bash apps/settings/macos/packaging/build-app.sh 0.1.0 .scratch/settings
+          plutil -lint ".scratch/settings/DSX Settings.app/Contents/Info.plist"
+          codesign --verify --strict ".scratch/settings/DSX Settings.app"
+
+      - name: Open the app for macOS and take its picture
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/settings/pictures.sh .scratch/settings .scratch/pictures
+
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-app-${{ matrix.os }}
+          path: .scratch/pictures
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7

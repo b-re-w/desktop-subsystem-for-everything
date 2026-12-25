@@ -1,0 +1,70 @@
+[package]
+name = "dsw-host"
+version = "0.1.0"
+description = "DSW's sandbox on a Windows host: the container, the job and the files and keys of each app"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dsw"
+path = "src/bin/dsw.rs"
+
+# Without a console: what goes on after `dsw` ended.
+[[bin]]
+name = "dsw-open"
+path = "src/bin/dsw-open.rs"
+
+[dependencies]
+dsw-host-core = { path = "../../core" }
+dsw-view = { path = "../../view" }
+dsx-base = { path = "../../../../../dsx/base" }
+serde_json = "1"
+
+[build-dependencies]
+dsw-exe-resources = { path = "../../packaging/windows/resources" }
+
+[target.'cfg(windows)'.dependencies]
+dsw-detours = { path = "detours" }
+# The shortcuts an app puts into its start menu.
+dsx-window = { path = "../../../../../dsx/window" }
+# The desktop's lists of the files an app opened, which only its COM objects change.
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The tests make packages of their own.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_System_ApplicationInstallationAndServicing",
+    # Where a program stands that does not end.
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_SystemInformation",
+] }

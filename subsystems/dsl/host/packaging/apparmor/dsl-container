@@ -5,7 +5,7 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile dsl-container /usr/lib/dsl/bin/dsx-process-kernel flags=(unconfined) {
+profile dsl-container /usr/lib/dsl/bin/dsl-kernel flags=(unconfined) {
   userns,
   include if exists <local/dsl-container>
 }

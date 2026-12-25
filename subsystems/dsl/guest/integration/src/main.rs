@@ -49,8 +49,8 @@ fn sound() -> Result<(), String> {
     listener
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
-    // Each distribution has a host name of its own: the name it is installed under.
-    let distribution = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    // The guest's first program says which one this is as it starts it.
+    let distribution = std::fs::read_to_string("/run/dsl/id").unwrap_or_default();
     let host = Host {
         sound: || link("audio"),
         apps: || link(dsl_integration_protocol::SOUND_LINK),

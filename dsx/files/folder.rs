@@ -18,9 +18,10 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use dsx_base::number::number;
 
@@ -36,6 +37,8 @@ mod host;
 #[path = "folder.macos.rs"]
 mod host;
 
+#[path = "folder_held.rs"]
+mod held;
 #[path = "folder_offered.rs"]
 mod offered;
 #[cfg(windows)]
@@ -45,6 +48,7 @@ mod passing;
 #[path = "folder_passing.posix.rs"]
 mod passing;
 
+pub use held::held;
 pub use offered::{Connect, Offered};
 pub use passing::Passing;
 
@@ -62,6 +66,9 @@ pub const WRITE: u32 = 2;
 /// cache, so that they are in memory once. The caller reads and writes whole sectors only,
 /// from memory that begins at a multiple of a page.
 pub const DIRECT: u32 = 4;
+/// Added to both: the file is the caller's alone, and no program of the host writes it. One that is
+/// [`DIRECT`] always is. The disk has the room of what is cut off it at once.
+pub const OWN: u32 = 8;
 
 /// The path that stands for every drive the host has, instead of one folder: `/` has a folder
 /// for each, and what is below it is the drive's. The drives are asked of the host each time, so
@@ -177,7 +184,9 @@ impl Change {
 
 /// This process opens the files itself. What the guest sees at `/`:
 enum Own {
-    Folder(Place),
+    /// A folder at this path, and what is known of it since it was first opened: that is later
+    /// than the start for one the host lets this process into only then.
+    Folder(PathBuf, OnceLock<Place>),
     /// The host's drives ([`EVERY_DRIVE`]).
     Drives,
 }
@@ -234,17 +243,43 @@ struct Parent {
 impl Own {
     /// `path` is a folder's, or [`EVERY_DRIVE`].
     fn new(path: &Path) -> io::Result<Own> {
+        let own = Own::unseen(path)?;
+        if let Own::Folder(path, known) = &own {
+            match Place::new(path.clone(), 0) {
+                Ok(place) => {
+                    let _ = known.set(place);
+                }
+                Err(why)
+                    if matches!(
+                        why.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        Ok(own)
+    }
+
+    /// As [`Own::new`], for a folder that nobody looks at before a file of it is asked for: only
+    /// who asks waits for a disk that does not answer.
+    fn unseen(path: &Path) -> io::Result<Own> {
         if path.as_os_str() == EVERY_DRIVE {
             return Ok(Own::Drives);
         }
-        Place::new(std::path::absolute(path)?, 0).map(Own::Folder)
+        Ok(Own::Folder(std::path::absolute(path)?, OnceLock::new()))
     }
 
     /// Where `path` is on the host. `None` for the folder that has the drives.
     fn below(&self, path: &str) -> Result<Option<Below>, Errno> {
         let mut names = path.split('/').filter(|name| !name.is_empty());
         let place = match self {
-            Own::Folder(place) => place.clone(),
+            Own::Folder(path, known) => match known.get() {
+                Some(place) => place.clone(),
+                None => {
+                    let place = Place::new(path.clone(), 0).map_err(number_of)?;
+                    known.get_or_init(|| place).clone()
+                }
+            },
             Own::Drives => {
                 let Some(drive) = names.next() else {
                     return Ok(None);
@@ -423,6 +458,8 @@ struct Open {
     drive: u64,
     /// The file was opened to go past the host's cache.
     direct: bool,
+    /// The file is the guest's alone.
+    own: bool,
     /// It was opened to be written.
     written: bool,
     /// The guest set the file's times, and nothing was written since.
@@ -454,6 +491,44 @@ impl Shelf {
         if !all.iter().flatten().any(known) {
             all.push(Some(shared));
         }
+    }
+
+    /// Has the folder at `path` too, whose files this process opens itself.
+    fn lend(&self, name: String, path: &Path) -> Result<(), Errno> {
+        let own = Own::new(path).map_err(number_of)?;
+        // One that the host does not let this process into is of no use, and whoever lends it hears
+        // so now.
+        own.look("/")?;
+        let mut all = self.shared.write().unwrap_or_else(PoisonError::into_inner);
+        if all.iter().flatten().any(|known| known.name == name) {
+            return Err(errno::EEXIST);
+        }
+        all.push(Some(Shared {
+            name,
+            opener: Arc::new(own),
+            offered: None,
+        }));
+        Ok(())
+    }
+
+    /// Lets go of the folder `name`, whose files this process opens itself, unless one is open.
+    fn take_back(&self, name: &str) -> Result<(), Errno> {
+        // In the order whoever opens a file takes the two: one that is being opened now is either
+        // counted here, or finds the folder gone and is not kept.
+        let open = self.files();
+        let mut all = self.shared.write().unwrap_or_else(PoisonError::into_inner);
+        let known = |place: &Option<Shared>| {
+            (place.as_ref()).is_some_and(|it| it.offered.is_none() && it.name == name)
+        };
+        let Some(number) = all.iter().position(known) else {
+            // It is gone, as is asked.
+            return Ok(());
+        };
+        if open.values().any(|open| open.folder == number) {
+            return Err(errno::EBUSY);
+        }
+        all[number] = None;
+        Ok(())
     }
 
     /// Takes away the folders that are offered by a number `gone` holds for, and closes every
@@ -506,6 +581,10 @@ impl Open {
 impl Folders {
     /// `folders` are what the guest calls each folder, and where it is on the host, or
     /// [`EVERY_DRIVE`].
+    ///
+    /// A folder that is not there yet, or that the host does not let this process into yet, is
+    /// still the guest's by its name: each call about it fails as the host says until the host
+    /// lets it in, and works from then on.
     pub fn new(folders: &[(String, PathBuf)]) -> io::Result<Self> {
         let shelf = Shelf::default();
         for (name, path) in folders {
@@ -549,11 +628,12 @@ impl Folders {
     }
 
     /// Opens the file or folder at `path` in `folder`, for [`READ`], [`WRITE`] or both, and
-    /// [`DIRECT`] with both. The number stands for it until [`Folders::close`].
+    /// [`DIRECT`] or [`OWN`] with both. The number stands for it until [`Folders::close`].
     pub fn open(&self, folder: usize, path: &[u8], how: u32) -> Result<(u64, About), Errno> {
         let purpose = match (how & READ != 0, how & WRITE != 0, how & DIRECT != 0) {
             (true, true, true) => host::For::Direct,
             (_, _, true) => return Err(errno::EINVAL),
+            (false, _, false) | (_, false, false) if how & OWN != 0 => return Err(errno::EINVAL),
             (true, false, false) => host::For::Reading,
             (false, true, false) => host::For::Writing,
             (true, true, false) => host::For::Both,
@@ -572,6 +652,7 @@ impl Folders {
             path: path.to_owned(),
             drive: opened.drive,
             direct: matches!(purpose, host::For::Direct),
+            own: how & (DIRECT | OWN) != 0,
             written: how & WRITE != 0,
             timed: AtomicBool::new(false),
             holes: AtomicBool::new(false),
@@ -655,11 +736,35 @@ impl Folders {
         call(self.known(open)?.file()?).map_err(number_of)
     }
 
-    /// Makes an open file `size` bytes long.
+    /// Makes an open file `size` bytes long. A [`DIRECT`] or [`OWN`] one has holes where it grew, which stay
+    /// around what is written there, and the disk has the room of what was cut off when this returns:
+    /// nobody else makes the file longer before that.
     pub fn resize(&self, open: u64, size: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
-        open.opener
-            .change_open(open.file()?, &open.path, Change::Length(size))
+        let file = open.file()?;
+        let before = match open.own {
+            true => Some(file.metadata().map_err(number_of)?),
+            false => None,
+        };
+        (open.opener).change_open(file, &open.path, Change::Length(size))?;
+        let Some(before) = before else {
+            return Ok(());
+        };
+        if size < before.len() {
+            host::cut(file, size);
+        }
+        if size == 0 {
+            host::emptied(file, &open.holes, &before);
+        }
+        host::keep_holes(file, before.len()).map_err(number_of)
+    }
+
+    /// Says that `length` bytes are about to be written at `at`, and nothing of what is before them
+    /// from `from` on, where the file has held nothing yet: that part takes no room on the disk.
+    /// Nobody else writes after `from` before this returns, and the file may be longer then.
+    pub fn skip(&self, open: u64, from: u64, at: u64, length: u64) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        host::skip(open.file()?, &open.holes, from, at, length).map_err(number_of)
     }
 
     /// Returns when what was written to an open file, or the names in an open folder, are on
@@ -703,12 +808,39 @@ impl Folders {
         (open.opener).change_open(open.file()?, &open.path, Change::Room(at, length))
     }
 
+    /// Keeps room on the disk for what an open file has none for in the `length` bytes from `at`
+    /// on, which are within the file. What it holds there is as before. Nobody else may write
+    /// there meanwhile: a host without a call for this writes the zeros that a hole reads as.
+    pub fn fill(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        host::fill(open.file()?, at, length).map_err(number_of)
+    }
+
+    /// The first part of the `length` bytes from `at` on that has no room on the disk: a hole, or
+    /// what is past the end of the file. It is empty, at the end of them, when there is none. A
+    /// file system without holes has room for all of a file.
+    pub fn hole(&self, open: u64, at: u64, length: u64) -> Result<Range<u64>, Errno> {
+        let open = self.known(open)?;
+        let file = open.file()?;
+        let end = at.checked_add(length).ok_or(errno::EINVAL)?;
+        let size = file.metadata().map_err(number_of)?.len();
+        let hole = match host::hole(file, at..end.min(size)).map_err(number_of)? {
+            Some(hole) if hole.end < size => hole,
+            Some(hole) => hole.start..end,
+            None => at.max(size).min(end)..end,
+        };
+        Ok(hole)
+    }
+
     /// Makes the `length` bytes from `at` on zeros and gives the host the room on its disk back.
     /// The file is as long as before. How much comes back at a time is the host's to say: what
-    /// is left of it at either end is written over.
-    pub fn clear(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
+    /// is left of it at either end is written over. Returns how much that is on a host that keeps
+    /// the room of such an end even once all around it is zeros too, until one call clears the
+    /// whole of it: 0 on the others.
+    pub fn clear(&self, open: u64, at: u64, length: u64) -> Result<u64, Errno> {
         let open = self.known(open)?;
-        host::clear(open.file()?, &open.holes, at, length).map_err(number_of)
+        host::clear(open.file()?, &open.holes, at, length).map_err(number_of)?;
+        Ok(host::CLEARED_AS_ONE)
     }
 
     /// Sets when the file `id` was last read and changed, each if given. `path` is where it is,
@@ -856,6 +988,73 @@ fn entries(
 /// it has there.
 pub fn every_drive() -> Vec<(String, PathBuf)> {
     host::drives()
+}
+
+/// Makes `file` `size` bytes long. Where it grew it has holes on a host whose files may have them,
+/// and they stay around what is written there. Nobody else writes there before this returns.
+pub fn set_length(file: &File, size: u64) -> io::Result<()> {
+    let before = file.metadata()?.len();
+    file.set_len(size)?;
+    host::keep_holes(file, before)
+}
+
+/// Has `write` write what it holds already to what of `range`, which is within the file, is a hole. That
+/// is zeros, but a host may call a hole what it has in its cache alone so far.
+#[cfg(not(target_os = "linux"))]
+fn fill_holes(
+    file: &File,
+    range: Range<u64>,
+    mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    // A file opened direct takes only memory that begins at a page.
+    #[derive(Clone, Copy)]
+    #[repr(align(4096))]
+    struct Page(#[expect(dead_code, reason = "read as plain bytes")] [u8; 4096]);
+    let mut pages: Vec<Page> = Vec::new();
+    let mut at = range.start;
+    while let Some(hole) = host::hole(file, at..range.end)? {
+        pages.resize(16, Page([0; 4096]));
+        let room = size_of_val(&pages[..]);
+        // SAFETY: the pages are plain bytes, one after the other, and are used by nobody else here.
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr().cast::<u8>(), room) };
+        at = hole.start;
+        while at < hole.end {
+            let length = (hole.end - at).min(room as u64) as usize;
+            let mut got = 0;
+            while got < length {
+                match host::read_at(file, at + got as u64, &mut bytes[got..length]) {
+                    Ok(0) => break,
+                    Ok(read) => got += read,
+                    Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+                    Err(why) => return Err(why),
+                }
+            }
+            bytes[got..length].fill(0);
+            write(at, &bytes[..length])?;
+            at += length as u64;
+        }
+    }
+    Ok(())
+}
+
+/// Has `write` write zeros to all of `range`, at most 64 KiB at a time, from memory that begins at
+/// a page: a file opened direct takes no other.
+#[cfg(target_os = "macos")]
+fn write_zeros(
+    range: Range<u64>,
+    mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    #[repr(align(4096))]
+    struct Zeros([u8; 1 << 16]);
+    static ZEROS: Zeros = Zeros([0; 1 << 16]);
+    let mut at = range.start;
+    while at < range.end {
+        let length = (range.end - at).min(ZEROS.0.len() as u64);
+        write(at, &ZEROS.0[..length as usize])?;
+        at += length;
+    }
+    Ok(())
 }
 
 fn number_of(why: io::Error) -> Errno {

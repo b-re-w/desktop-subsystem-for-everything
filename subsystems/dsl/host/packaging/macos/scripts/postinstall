@@ -1,0 +1,3 @@
+#!/bin/sh
+# DSL's files are in place: it may start again.
+exec /usr/local/lib/dsl/packaging/every-user.sh go-on

@@ -1,0 +1,42 @@
+[package]
+name = "dsw-probe"
+version = "0.1.0"
+description = "What the sandbox's tests run inside a container. No part of what is shipped"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# What a package of the tests has called while it installs.
+[lib]
+name = "dsw_probe_action"
+path = "action.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[[bin]]
+name = "dsw-probe"
+path = "main.rs"
+test = false
+
+# It is built for 32 bits as well, which the parts of the core that run guests are not. So it makes
+# its shortcut as any installer does.
+[target.'cfg(windows)'.dependencies]
+dsx-base = { path = "../../../../../../dsx/base" }
+windows = { version = "0.62", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

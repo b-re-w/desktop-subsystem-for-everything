@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::io;
 use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
@@ -22,10 +23,14 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
-use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Last};
+use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Goes, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
+
+/// Who had the exceptions that nobody takes before [`unhandled`]: it hears of them after it.
+/// Null for nobody.
+static BEFORE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 pub struct Installed {
     handler: *mut c_void,
@@ -42,6 +47,8 @@ impl Installed {
         }
         // SAFETY: as above.
         let before = unsafe { SetUnhandledExceptionFilter(Some(unhandled)) };
+        let hears = before.map_or(std::ptr::null_mut(), |before| before as *mut c_void);
+        BEFORE.store(hears, Ordering::Release);
         Ok(Installed { handler, before })
     }
 }
@@ -74,11 +81,14 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
     let here = std::ptr::from_ref(&touched) as u64;
     let whole = !crate::start::passed_the_stack(sp(context), here);
     // The processor says whether it was a read (0), a write (1) or code (8).
-    if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+    let there = match record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         && record.NumberParameters >= 2
         && record.ExceptionInformation[0] <= 1
-        && crate::start::touched(record.ExceptionInformation[1] as u64, sp(context))
     {
+        true => crate::start::touched(record.ExceptionInformation[1] as u64, sp(context)),
+        false => Ok(false),
+    };
+    if matches!(there, Ok(true)) {
         if whole {
             // The instruction is done again. One of the kernel's gets there as from any call
             // into the host, looking at its interrupts on the way.
@@ -90,16 +100,24 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         return leave(
             note(
                 pc(context),
+                sp(context),
                 FaultKind::Stack,
                 touched(),
                 flags(context),
                 whole,
+                |_, _| None,
             ),
             record,
             context,
         );
     }
+    // Nothing in this process steps through code, so the trap flag was set by a flags word that
+    // should not have had it (a popf of a wrong word), and the words at the stack say which.
+    if record.ExceptionCode == EXCEPTION_SINGLE_STEP {
+        say_step(context);
+    }
     let (kind, address) = match record.ExceptionCode {
+        _ if there.is_err() => (FaultKind::HostMemory, touched()),
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_IN_PAGE_ERROR => (FaultKind::Access, touched()),
         EXCEPTION_STACK_OVERFLOW => (FaultKind::Access, None),
         EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_PRIV_INSTRUCTION => {
@@ -116,22 +134,77 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         _ => return leave(None, record, context),
     };
     leave(
-        note(pc(context), kind, address, flags(context), whole),
+        note(
+            pc(context),
+            sp(context),
+            kind,
+            address,
+            flags(context),
+            whole,
+            |entry, address| ask(record, context, entry, address),
+        ),
         record,
         context,
     )
 }
 
-/// An exception that nobody took on a thread of the host's own: the process ends by it.
+/// Says where a thread of this process stopped on a single step, which nothing here asks for:
+/// the address (also from this function, for the program's map), the stack pointer, the
+/// flags and the two words at the stack pointer.
+fn say_step(context: &CONTEXT) {
+    // A function of this program, for placing the address in its map.
+    let base = say_step as *const () as u64;
+    let at = pc(context);
+    let word = |offset| crate::interrupt::word(sp(context) + offset);
+    let line = format!(
+        "hosted: a processor stopped on a single step at {at:#x} (say_step + {:#x}), \
+         stack {:#x}, flags {:#x}, words at the stack {:x?} {:x?}\n",
+        at.wrapping_sub(base),
+        sp(context),
+        flags(context),
+        word(0),
+        word(8),
+    );
+    crate::start::say(&line);
+}
+
+/// An exception that nobody took on a thread of the host's own: the process ends by it, unless
+/// who had it before says otherwise.
 unsafe extern "system" fn unhandled(exception: *const EXCEPTION_POINTERS) -> i32 {
     // SAFETY: as in `taken`.
     let (record, context) =
         unsafe { (&*(*exception).ExceptionRecord, &*(*exception).ContextRecord) };
-    // On a thread that is in the kernel it was told already (`leave`).
-    if crate::start::entered_from() == 0 {
-        tell(record, context);
+    // On a thread that is in the kernel it was told already, and heard of (`leave`).
+    if ends_at_once(record) {
+        return CONTINUE_SEARCH;
     }
-    CONTINUE_SEARCH
+    tell(record, context);
+    // SAFETY: the exception is the one this was given.
+    unsafe { pass_on(exception) }
+}
+
+/// Whether an error of the host's code ends the process without the system asking [`unhandled`]:
+/// one on a thread that is in the kernel.
+fn ends_at_once(record: &EXCEPTION_RECORD) -> bool {
+    is_error(record) && crate::start::entered_from() != 0
+}
+
+/// Has who had the unhandled exceptions before hear of this one, and gives its answer. It may
+/// wait there until somebody ends the process, so it hears after the last words.
+///
+/// # Safety
+///
+/// `exception` is as the system gives it to a filter.
+unsafe fn pass_on(exception: *const EXCEPTION_POINTERS) -> i32 {
+    let before = BEFORE.load(Ordering::Acquire);
+    // SAFETY: the word is null, which is `None`, or what the system gave as the filter it had.
+    let before =
+        unsafe { std::mem::transmute::<*mut c_void, LPTOP_LEVEL_EXCEPTION_FILTER>(before) };
+    match before {
+        // SAFETY: the caller's promise is passed on.
+        Some(before) => unsafe { before(exception) },
+        None => CONTINUE_SEARCH,
+    }
 }
 
 /// Whether an exception is an error of the host's own kind, and not a language's or a message.
@@ -233,12 +306,34 @@ pub(super) fn name(last: &mut Last, at: u64) -> bool {
     true
 }
 
+/// Has the thread go on at the kernel's `entry` for its touch of `address`, as `note` asks. What the host
+/// could not read from a file is no memory that is missing: the kernel would have the instruction run
+/// again and again.
+fn ask(record: &EXCEPTION_RECORD, context: &mut CONTEXT, entry: u64, address: u64) -> Option<bool> {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
+        return None;
+    }
+    // As in `taken`: a read, a write, or code.
+    let written = match record.ExceptionInformation[0] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let mut state = crate::interrupt::frame(context);
+    let goes = crate::interrupt::enter(&mut state, entry, address, written);
+    if goes {
+        restore(context, &state);
+    }
+    Some(goes)
+}
+
 /// Has the thread go on at `to`, if the fault was the kernel's. Otherwise who had it before gets
 /// it. For a thread that is in the kernel nobody does: the host cannot go through the kernel's
 /// functions to the one that would, nor asks [`unhandled`], and ends the process.
-fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
+fn leave(to: Option<Goes>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
     match to {
-        Some(to) => {
+        Some(Goes::Asked) => CONTINUE_EXECUTION,
+        Some(Goes::To(to)) => {
             // The way out of the kernel returns to where this thread entered it: its second
             // argument. Code that goes on in the kernel has nothing in that register.
             set_second(context, crate::start::entered_from());
@@ -250,8 +345,14 @@ fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i
             CONTINUE_EXECUTION
         }
         None => {
-            if is_error(record) && crate::start::entered_from() != 0 {
+            if ends_at_once(record) {
                 tell(record, context);
+                let exception = EXCEPTION_POINTERS {
+                    ExceptionRecord: std::ptr::from_ref(record).cast_mut(),
+                    ContextRecord: context,
+                };
+                // SAFETY: both live until this returns. The process ends whatever the answer is.
+                unsafe { pass_on(&exception) };
             }
             CONTINUE_SEARCH
         }
@@ -300,41 +401,41 @@ fn set_flags(context: &mut CONTEXT, flags: u64) {
     context.Cpsr = flags as u32;
 }
 
-/// Gives the thread the registers of a record of the kernel's entry for interrupts.
+/// Gives the thread the registers of `state`.
 #[cfg(target_arch = "x86_64")]
-fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut CONTEXT, state: &crate::interrupt::Frame) {
     use crate::interrupt::*;
-    context.R15 = frame[R15];
-    context.R14 = frame[R14];
-    context.R13 = frame[R13];
-    context.R12 = frame[R12];
-    context.Rbp = frame[BP];
-    context.Rbx = frame[BX];
-    context.R11 = frame[R11];
-    context.R10 = frame[R10];
-    context.R9 = frame[R9];
-    context.R8 = frame[R8];
-    context.Rax = frame[AX];
-    context.Rcx = frame[CX];
-    context.Rdx = frame[DX];
-    context.Rsi = frame[SI];
-    context.Rdi = frame[DI];
-    context.Rip = frame[IP];
-    context.EFlags = frame[FLAGS] as u32;
-    context.Rsp = frame[SP];
+    context.R15 = state[R15];
+    context.R14 = state[R14];
+    context.R13 = state[R13];
+    context.R12 = state[R12];
+    context.Rbp = state[BP];
+    context.Rbx = state[BX];
+    context.R11 = state[R11];
+    context.R10 = state[R10];
+    context.R9 = state[R9];
+    context.R8 = state[R8];
+    context.Rax = state[AX];
+    context.Rcx = state[CX];
+    context.Rdx = state[DX];
+    context.Rsi = state[SI];
+    context.Rdi = state[DI];
+    context.Rip = state[IP];
+    context.EFlags = state[FLAGS] as u32;
+    context.Rsp = state[SP];
 }
 
-/// Gives the thread the registers of a record of the kernel's entry for interrupts: x0 to x30,
+/// Gives the thread the registers of `state`: x0 to x30,
 /// the stack pointer, the address and the condition flags.
 #[cfg(target_arch = "aarch64")]
-fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut CONTEXT, state: &crate::interrupt::Frame) {
     use crate::interrupt::{PC, PSTATE, SP};
     const NZCV: u64 = 0xf000_0000;
     // SAFETY: both views of the union are the general registers, as words.
-    unsafe { context.Anonymous.X.copy_from_slice(&frame[..31]) };
-    context.Sp = frame[SP];
-    context.Pc = frame[PC];
-    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (frame[PSTATE] & NZCV) as u32;
+    unsafe { context.Anonymous.X.copy_from_slice(&state[..31]) };
+    context.Sp = state[SP];
+    context.Pc = state[PC];
+    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (state[PSTATE] & NZCV) as u32;
 }
 
 /// The register of a call's second argument: rsi, or x1.

@@ -11,7 +11,12 @@ mod host;
 
 #[cfg(target_os = "macos")]
 pub use host::meet;
+#[cfg(windows)]
+pub use host::Right;
 use std::io::Result;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
+#[cfg(not(windows))]
 use std::process::Child;
 
 /// A process this one started.
@@ -19,19 +24,26 @@ pub struct Peer(host::Peer);
 
 impl Peer {
     /// The process `child` is. The peer stays usable after `child` is waited for or dropped.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fn of(child: &Child) -> Result<Self> {
         host::Peer::of(child).map(Self)
     }
 
-    /// Gives the peer a handle of its own to what this process's `handle` names, with the
-    /// same rights, and returns its value in the peer. This process keeps its own.
+    /// The process that `process` is a handle of, with every right. The peer stays usable after
+    /// the handle is closed.
+    #[cfg(windows)]
+    pub fn of(process: &impl AsHandle) -> Result<Self> {
+        host::Peer::of(process.as_handle()).map(Self)
+    }
+
+    /// Gives the peer a handle of its own to what this process's `handle` names, with `right` to it
+    /// and no other, and returns its value in the peer. This process keeps its own.
     ///
     /// A host that hands a process descriptors only over a socket it reads (Linux) has no
     /// such call: its guest process takes them over its socket to the kernel's process.
     #[cfg(windows)]
-    pub fn give(&self, handle: usize) -> Result<usize> {
-        self.0.give(handle)
+    pub fn give(&self, handle: usize, right: Right) -> Result<usize> {
+        self.0.give(handle, right)
     }
 
     /// The process `child` is, which meets this one over Mach once and is answered then with
@@ -70,6 +82,22 @@ impl Peer {
     pub fn reserve(&self, len: u64) -> Result<u64> {
         let len = usize::try_from(len).map_err(|_| std::io::ErrorKind::InvalidInput)?;
         self.0.reserve(len)
+    }
+
+    /// Reserves `len` bytes of addresses in the peer for a pool ([`crate::Pool::open_at`]) and returns
+    /// where they begin.
+    #[cfg(windows)]
+    pub fn reserve_pool(&self, len: u64) -> Result<u64> {
+        let len = usize::try_from(len).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        self.0.reserve_for_views(len)
+    }
+
+    /// Takes the piece away that the peer has mapped at `address`, and says whether there was one.
+    /// Once this returns, nothing in the peer reaches its memory there, a compartment neither, and
+    /// none of the peer's threads had to run for it. The addresses stay the pool's.
+    #[cfg(windows)]
+    pub fn take_piece(&self, address: u64) -> bool {
+        self.0.take_view(address)
     }
 
     /// Has the peer's pages from `address` for `len` bytes, inside a reservation, be there. Those

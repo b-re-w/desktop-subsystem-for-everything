@@ -16,14 +16,22 @@ pub(crate) mod host;
 #[cfg(target_os = "macos")]
 pub(crate) use host::follow_parent;
 use std::io::Result;
+#[cfg(not(windows))]
 use std::process::Child;
 
 /// What keeps a process this one started alive. When it is dropped, or this process ends in
 /// any way, the host ends that process.
-pub struct Tie(#[allow(dead_code)] host::Tie);
+pub struct Tie(#[allow(dead_code)] pub(crate) host::Tie);
 
 impl Tie {
+    /// A tie for a process that is about to be started ([`crate::child`]).
+    #[cfg(windows)]
+    pub(crate) fn new() -> Result<Self> {
+        host::Tie::new().map(Self)
+    }
+
     /// Ties `child` to this process.
+    #[cfg(not(windows))]
     pub fn of(child: &Child) -> Result<Self> {
         host::Tie::of(child).map(Self)
     }

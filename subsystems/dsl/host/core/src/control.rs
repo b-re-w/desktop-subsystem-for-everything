@@ -10,6 +10,7 @@ use dsx_transport::Listener;
 
 use crate::channels::{self, Caller};
 use crate::idle;
+use crate::power::Power;
 use crate::session::Session;
 use crate::shells::Shells;
 
@@ -46,6 +47,7 @@ impl Control {
         mut self,
         session: Arc<Session>,
         shells: Arc<Shells>,
+        power: Arc<Power>,
         started: impl FnOnce(Result<(), String>) + Send + 'static,
     ) -> std::io::Result<()> {
         let run = move || {
@@ -56,27 +58,40 @@ impl Control {
             // The guest has one first program.
             drop(self);
             shells.guest_is_there(guest.try_clone_sender());
-            started(match hello {
+            let hello = match hello {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
-            });
+            };
+            if hello.is_ok() {
+                power.guest_is_there();
+            }
+            started(hello);
             tell_idle(&shells);
             while let Ok(frame) = guest.recv(None) {
                 match decode(&frame) {
                     Ok(Body::DistributionUp(up)) => session.up(&up.id),
-                    Ok(Body::DistributionEnded(ended)) => session.ended(&ended.id, &ended.failure),
+                    Ok(Body::DistributionEnded(ended)) => power.ended(&ended.id, &ended.failure),
                     Ok(Body::ShellNotOpened(shell)) => {
                         shells.opened(shell.shell, Err(shell.failure));
                     }
+                    Ok(Body::SettingsRead(read)) => power.settings_read(read),
+                    Ok(Body::MemoryUse(used)) => power.memory_use(used),
+                    Ok(Body::DisksRemoved(removed)) => power.disks_removed(removed),
                     Ok(
                         Body::Hello(_)
                         | Body::ShellOpened(_)
                         | Body::OpenShell(_)
-                        | Body::HostIdle(_),
+                        | Body::HostIdle(_)
+                        | Body::StartDistribution(_)
+                        | Body::StopDistribution(_)
+                        | Body::AskMemory(_)
+                        | Body::RemoveDisks(_)
+                        | Body::PowerOff(_),
                     ) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),
                 }
             }
+            power.guest_is_gone();
             shells.guest_is_gone();
         };
         std::thread::Builder::new()

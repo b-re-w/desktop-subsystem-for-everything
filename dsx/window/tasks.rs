@@ -101,6 +101,9 @@ pub struct Task {
     /// size only from its corners, keeping its shape, and turns between portrait and landscape
     /// ([`crate::compositor::aspect`]).
     pub non_resizeable: bool,
+    /// The user ID the task's app runs as in the guest, which tells its processes where their
+    /// names do not; 0 when not known.
+    pub uid: u32,
 }
 
 /// An app overlay window: a window an app adds over other apps with the guest's permission to
@@ -127,6 +130,10 @@ pub struct OverlayWindow {
     /// keeps stopping): that task. Its window owns the overlay's window, which is modal to it.
     /// 0 for an app's overlay and a system dialog about no task, which opens on its own.
     pub owner_task_id: i32,
+    /// Whether the window is a dialog of the system rather than an app's overlay. Its window is
+    /// an ordinary one that others may cover, not one that stays above them
+    /// ([`crate::compositor::overlay_windows::stays_on_top`]).
+    pub system_dialog: bool,
 }
 
 /// The first ID the guest gives an app overlay window. The guest's task IDs stay far below it.
@@ -340,6 +347,10 @@ pub enum TaskRequest {
     /// The tasks whose window is shown: open and not minimized. The guest keeps less memory
     /// for a minimized task's app.
     TasksShown { task_ids: Vec<i32> },
+    /// The guest's processes the graphics renderer waits for before it ends while the guest
+    /// rests: they hold pictures that exist only in it, and no task has a window of theirs. The
+    /// guest ends those it keeps only as a cache.
+    GraphicsWaits { process_ids: Vec<u32> },
     /// Where the host's screen is in its refresh under the window that leads: it last
     /// refreshed `since_vblank` ago, every `period` (`None`: not known). The guest's vsync
     /// ticks on that grid. Sent only when it changed.
@@ -369,6 +380,16 @@ pub enum TaskRequest {
         press_id: u64,
         outcome: crate::keys::KeysOutcome,
     },
+    /// Where the task's window is on the host's desktop and how it is shown, for a guest that
+    /// follows it ([`crate::guest_model::GuestModel::follows_windows`]). Sent on each change,
+    /// before the size that comes with it.
+    WindowPlaced {
+        task_id: i32,
+        place: crate::window_words::WindowPlace,
+    },
+    /// The task whose window is the active one, for a guest that follows its windows; `None`
+    /// when none of them is.
+    ActiveWindow { task_id: Option<i32> },
 }
 
 impl TaskRequest {
@@ -498,6 +519,9 @@ impl TaskRequest {
             TaskRequest::TasksShown { task_ids } => {
                 format!("keep memory for the shown tasks {task_ids:?}")
             }
+            TaskRequest::GraphicsWaits { process_ids } => {
+                format!("clear away the cached processes {process_ids:?} the renderer waits for")
+            }
             TaskRequest::DisplayVsync {
                 since_vblank,
                 period,
@@ -525,6 +549,12 @@ impl TaskRequest {
             }
             TaskRequest::AnswerKeys { press_id, outcome } => {
                 format!("answer key press {press_id}: {outcome:?}")
+            }
+            TaskRequest::WindowPlaced { task_id, place } => {
+                format!("follow task {task_id}'s window: {place:?}")
+            }
+            TaskRequest::ActiveWindow { task_id } => {
+                format!("follow the active window: {task_id:?}")
             }
         }
     }
@@ -582,8 +612,14 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                     TaskRequest::SetTurnSize { task_id: a, .. },
                     TaskRequest::SetTurnSize { task_id: b, .. },
                 ) => a == b,
+                (
+                    TaskRequest::WindowPlaced { task_id: a, .. },
+                    TaskRequest::WindowPlaced { task_id: b, .. },
+                ) => a == b,
+                (TaskRequest::ActiveWindow { .. }, TaskRequest::ActiveWindow { .. }) => true,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,
+                (TaskRequest::GraphicsWaits { .. }, TaskRequest::GraphicsWaits { .. }) => true,
                 (TaskRequest::DisplayVsync { .. }, TaskRequest::DisplayVsync { .. }) => true,
                 (TaskRequest::CaptionCompat { .. }, TaskRequest::CaptionCompat { .. }) => true,
                 (TaskRequest::CaptionGeometry { .. }, TaskRequest::CaptionGeometry { .. }) => true,
@@ -1201,6 +1237,11 @@ impl<A: TableApp> TaskTable<A> {
     /// the guest has said which.
     pub fn installed(&self) -> Option<Vec<A>> {
         self.installed.clone()
+    }
+
+    /// The same apps, where the table has them.
+    pub fn installed_apps(&self) -> Option<&[A]> {
+        self.installed.as_deref()
     }
 
     /// Whether the table has heard of `task_id`, from the agent or from the hwcomposer.

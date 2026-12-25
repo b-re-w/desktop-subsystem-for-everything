@@ -12,16 +12,19 @@
 //!
 //! What touches one host is under `host/platform/<host>/integration/`.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dsx_base::sandbox::System;
 use dsx_files::folder::Offered;
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_transport::{Closer, Connection, Listener, TransportError};
+use dsx_transport::accept_wait::accept_each;
+use dsx_transport::{Closer, Connection, Listener, Stop, TransportError};
 
 use crate::channels::{self, Caller};
 use crate::distros::display_name;
 use crate::parts::{Given, Part, Running};
+use crate::power::Joined;
 
 #[cfg(windows)]
 #[path = "../../../platform/windows/integration/files.rs"]
@@ -55,7 +58,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Serves each connection to `place` on a thread of its own, until the closer is used.
-fn listen(
+pub(crate) fn listen(
     place: &str,
     carries: Carries,
     caller: Caller,
@@ -73,26 +76,42 @@ fn serve_each<C: Send + 'static>(
     accept: impl Fn(&mut LinkListener) -> Result<C, TransportError> + Send + 'static,
     serve: impl Fn(C) + Send + Sync + 'static,
 ) -> Result<Closer, String> {
-    let closer = listener.closer();
+    let stop = Stop::new();
+    let over = stop.clone();
     let serve = Arc::new(serve);
-    let run = move || loop {
-        match accept(&mut listener) {
-            Ok(connection) => {
-                let serve = Arc::clone(&serve);
-                let one = std::thread::Builder::new().name(name.into());
-                if let Err(why) = one.spawn(move || serve(connection)) {
-                    say(&format!("a connection for {name} is lost: {why}"));
-                }
+    let run = move || {
+        let lost = |why: &TransportError| {
+            if *why != TransportError::Closed {
+                say(&format!("a connection for {name} is lost: {why}"));
             }
-            Err(TransportError::Closed) => return,
-            Err(why) => say(&format!("a connection for {name} is lost: {why}")),
+        };
+        let ended = accept_each(&mut listener, accept, &over, lost, |connection, hold| {
+            let serve = Arc::clone(&serve);
+            let one = std::thread::Builder::new().name(name.into());
+            let run = move || {
+                let _hold = hold;
+                serve(connection);
+            };
+            if let Err(why) = one.spawn(run) {
+                say(&format!("a connection for {name} is lost: {why}"));
+            }
+        });
+        if let Err(why) = ended {
+            say(&format!("no more connections for {name} are taken: {why}"));
         }
     };
     std::thread::Builder::new()
         .name(name.into())
         .spawn(run)
         .map_err(|why| why.to_string())?;
-    Ok(closer)
+    Ok(Closer::new(move || stop.stop()))
+}
+
+/// The name of each distribution in the entries of its apps, which have it when there are several.
+fn names_of(distributions: &[String]) -> BTreeMap<String, Option<String>> {
+    let several = distributions.len() > 1;
+    let name = |id: &String| (id.clone(), several.then(|| display_name(id)));
+    distributions.iter().map(name).collect()
 }
 
 /// The integration as a part of DSL's service.
@@ -104,7 +123,7 @@ pub struct Integration {
     sound: Option<Arc<sound::Sound>>,
     offered: Option<Arc<Offered>>,
     #[cfg(windows)]
-    files: Vec<files::Shown>,
+    files: Option<Arc<files::Files>>,
 }
 
 impl Part for Integration {
@@ -116,15 +135,46 @@ impl Part for Integration {
         self.links.clone()
     }
 
+    fn offered(&self) -> Option<Arc<Offered>> {
+        self.offered.clone()
+    }
+
     fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
         let state = running.state;
         let shares = Arc::new(shares::Sharing::new(state, running.distributions));
-        let several = running.distributions.len() > 1;
-        let names = (running.distributions.iter())
-            .map(|id| (id.clone(), several.then(|| display_name(id))))
-            .collect();
-        let menu = menu::Menu::open(state, names)?;
-        let opening = Arc::new(opening::Opening::new(menu, Arc::clone(&shares)));
+        let menu = menu::Menu::open(state, names_of(running.distributions))?;
+        let opening = Arc::new(opening::Opening::new(
+            menu,
+            Arc::clone(&shares),
+            Arc::clone(&running.session),
+            Arc::clone(&running.power),
+        ));
+        #[cfg(windows)]
+        let files = Arc::new(files::Files::new(Arc::clone(&opening))?);
+        let (seen, told) = (Arc::clone(&shares), Arc::downgrade(&opening));
+        let (folders, names) = (Arc::clone(&shares), Arc::downgrade(&opening));
+        let ports = Arc::clone(&running.ports);
+        #[cfg(windows)]
+        let shown = Arc::downgrade(&files);
+        running.power.join(Joined {
+            shares: Box::new(move |id| seen.words(id)),
+            settings_read: Arc::new(move |id| {
+                if let Some(opening) = told.upgrade() {
+                    opening.settings_read(id);
+                }
+            }),
+            installed: Box::new(move |all| {
+                folders.set_installed(all);
+                ports.set_installed(all);
+                if let Some(opening) = names.upgrade() {
+                    opening.set_installed(names_of(all));
+                }
+                #[cfg(windows)]
+                if let Some(files) = shown.upgrade() {
+                    files.set_installed(all);
+                }
+            }),
+        });
 
         let place = channels::place(state, ENTRIES);
         let entries = Arc::clone(&opening);
@@ -162,25 +212,30 @@ impl Part for Integration {
         // Only the kernel's process, which plays the sound, connects here.
         let place = channels::link(state, "player");
         let player = Arc::clone(&sound);
+        let kept = state.to_owned();
         self.closers.push(listen(
             &place,
             Carries::Frames,
             Caller::Guest,
             "player",
-            move |c| player.serve_player(c),
+            move |c| player.serve_player(c, &kept),
         )?);
 
         #[cfg(windows)]
-        for id in running.distributions {
-            let name = format!("{}{id}", dsl_integration_protocol::FILES_LINK);
-            let place = channels::link(state, &name);
-            match files::Shown::start(id, &place, Arc::clone(&opening)) {
-                Ok(shown) => {
-                    self.files.push(shown);
-                    self.links.push((name, place));
-                }
-                Err(why) => say(&format!("{id}'s files are not shown: {why}")),
-            }
+        {
+            let place = channels::link(state, dsl_integration_protocol::FILES_LINK);
+            files.set_installed(running.distributions);
+            let servers = Arc::clone(&files);
+            self.closers.push(listen(
+                &place,
+                Carries::Bytes,
+                Caller::Guest,
+                "files",
+                move |c| servers.serve_guest(c),
+            )?);
+            self.links
+                .push((dsl_integration_protocol::FILES_LINK.to_owned(), place));
+            self.files = Some(files);
         }
 
         // The kernel's process has the shared folders' files opened here.
@@ -198,7 +253,6 @@ impl Part for Integration {
         )?);
 
         let mut given = Given {
-            words: shares.words(),
             arguments: sound::arguments(state, &place),
             ..Given::default()
         };
@@ -217,12 +271,66 @@ impl Part for Integration {
             offered.end();
         }
         #[cfg(windows)]
-        self.files.clear();
+        drop(self.files.take());
         if let Some(opening) = self.opening.take() {
             opening.over();
         }
         if let Some(sound) = self.sound.take() {
             sound.over();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// The computer has room for one connection. The loop once asked for another at once, and
+    /// again, for as long as there was none.
+    #[test]
+    fn x_nfr7_a_place_that_can_take_no_connection_waits_until_one_ends() {
+        let state = std::env::temp_dir().join(format!("dsl-full-{}", std::process::id()));
+        channels::make_folders(&state).unwrap();
+        let place = channels::place(&state, "full");
+        let listener = channels::bind(&place, Carries::Frames, Caller::User).unwrap();
+        let (asks, asked) = mpsc::channel();
+        let count = AtomicUsize::new(0);
+        let accept = move |_: &mut LinkListener| {
+            asks.send(()).unwrap();
+            // The first comes, and the third, once the first left.
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 | 2 => Ok(()),
+                _ => Err(TransportError::Io {
+                    kind: std::io::ErrorKind::Other,
+                    message: "no room".into(),
+                }),
+            }
+        };
+        let (leave, leaves) = mpsc::channel::<()>();
+        let leaves = Mutex::new(leaves);
+        let serve = move |()| {
+            let _ = lock(&leaves).recv();
+        };
+        let closer = serve_each(listener, "test", accept, serve).unwrap();
+        for _ in 0..2 {
+            asked.recv_timeout(WAIT).unwrap();
+        }
+        let quiet = asked.recv_timeout(Duration::from_millis(200));
+        assert_eq!(quiet, Err(mpsc::RecvTimeoutError::Timeout));
+        leave.send(()).unwrap();
+        for _ in 0..2 {
+            asked.recv_timeout(WAIT).unwrap();
+        }
+        // The one that is there still does not keep the place from being closed.
+        closer.close();
+        let over = asked.recv_timeout(WAIT);
+        assert_eq!(over, Err(mpsc::RecvTimeoutError::Disconnected));
+        drop(leave);
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

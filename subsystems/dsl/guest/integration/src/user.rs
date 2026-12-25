@@ -1,51 +1,63 @@
-//! The user of a distribution: who the host's user is there. The host's programs open its apps
-//! and its files as this user, and the folders the host shares are this user's.
+//! The user of a distribution: who the host's user is there. A shell, the apps and the files that
+//! the host opens, and the folders it shares are all this user's: the distribution's default user,
+//! whom the host names.
 
 use crate::tree::Tree;
 
 /// The most `/etc/passwd` is read of.
 const MOST: usize = 4 * 1024 * 1024;
 
-/// The numbers people have, as distributions give them out.
-const PEOPLE: std::ops::Range<u32> = 1000..60_000;
+/// Who the user is when the one the host names is not there.
+pub const ROOT: &str = "root";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
     pub name: String,
     pub uid: u32,
     pub gid: u32,
+    /// `/` for one who has none.
     pub home: String,
+    pub shell: String,
 }
 
-/// The first person of the distribution, or root when it has none.
-pub fn find(tree: &dyn Tree) -> User {
-    let text = tree.text("/etc/passwd", MOST).unwrap_or_default();
-    parse(&text).unwrap_or(User {
-        name: "root".into(),
-        uid: 0,
-        gid: 0,
-        home: "/root".into(),
+/// The user `name` of the distribution whose `/etc/passwd` is `passwd`.
+pub fn named(passwd: &str, name: &str) -> Option<User> {
+    passwd.lines().find_map(|line| {
+        let parts: Vec<&str> = line.split(':').collect();
+        let [found, _, uid, gid, _, home, shell] = parts[..] else {
+            return None;
+        };
+        if found != name {
+            return None;
+        }
+        let real = home.starts_with('/') && !home.split('/').any(|part| part == "..");
+        let home = home.trim_end_matches('/');
+        Some(User {
+            name: found.to_owned(),
+            uid: uid.parse().ok()?,
+            gid: gid.parse().ok()?,
+            home: if real && !home.is_empty() { home } else { "/" }.to_owned(),
+            shell: if shell.is_empty() { "/bin/sh" } else { shell }.to_owned(),
+        })
     })
 }
 
-fn parse(passwd: &str) -> Option<User> {
-    passwd
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split(':').collect();
-            let [name, _, uid, gid, _, home, _] = parts[..] else {
-                return None;
-            };
-            let user = User {
-                name: name.to_owned(),
-                uid: uid.parse().ok()?,
-                gid: gid.parse().ok()?,
-                home: home.trim_end_matches('/').to_owned(),
-            };
-            let real = home.starts_with('/') && !home.split('/').any(|part| part == "..");
-            (PEOPLE.contains(&user.uid) && real && !user.home.is_empty()).then_some(user)
-        })
-        .min_by_key(|user| user.uid)
+/// The default user `name`, or root when the distribution has no such user: one who is gone locks
+/// nobody out of it.
+pub fn or_root(passwd: &str, name: &str) -> User {
+    let found = named(passwd, name).or_else(|| named(passwd, ROOT));
+    found.unwrap_or_else(|| User {
+        name: ROOT.into(),
+        uid: 0,
+        gid: 0,
+        home: "/root".into(),
+        shell: "/bin/sh".into(),
+    })
+}
+
+/// As [`or_root`], of the distribution whose files are in `tree`.
+pub fn find(tree: &dyn Tree, name: &str) -> User {
+    or_root(&tree.text("/etc/passwd", MOST).unwrap_or_default(), name)
 }
 
 /// The language the distribution is set to (`ko_KR`), or an empty text.
@@ -94,11 +106,20 @@ mod tests {
                           ana:x:1000:100:Ana,,,:/home/ana/:/bin/bash\n";
 
     #[test]
-    fn lfr5_the_hosts_user_is_the_first_person_of_the_distribution() {
-        let ana = find(&Files::default().with("/etc/passwd", PASSWD));
+    fn l_fr11_the_hosts_user_is_the_default_user_or_root_when_they_are_gone() {
+        let files = Files::default().with("/etc/passwd", PASSWD);
+        let ana = find(&files, "ana");
         assert_eq!((ana.uid, ana.gid), (1000, 100));
         assert_eq!((ana.name.as_str(), ana.home.as_str()), ("ana", "/home/ana"));
-        assert_eq!(find(&Files::default()).home, "/root");
+        // Being there makes nobody the default user.
+        for gone in ["root", "", "bo"] {
+            assert_eq!(find(&files, gone).name, "root");
+        }
+        assert_eq!(find(&Files::default(), "ana").home, "/root");
+        let odd = "a:x:1:1::../x:\nb:x:2:2::/home/../..:/bin/zsh\n";
+        assert_eq!(named(odd, "a").unwrap().home, "/");
+        assert_eq!(named(odd, "a").unwrap().shell, "/bin/sh");
+        assert_eq!(named(odd, "b").unwrap().home, "/");
     }
 
     #[test]
@@ -109,7 +130,7 @@ mod tests {
              XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"\nXDG_MUSIC_DIR=\"$HOME/\"\n\
              XDG_VIDEOS_DIR=\"$HOME/../other\"\n",
         );
-        let ana = find(&files);
+        let ana = find(&files, "ana");
         for (folder, name) in [
             ("Documents", "문서"),
             ("Downloads", "다운로드"),

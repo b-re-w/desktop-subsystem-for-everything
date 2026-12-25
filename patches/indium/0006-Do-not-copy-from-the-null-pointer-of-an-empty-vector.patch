@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BREW <81044362+b-re-w@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:15:22 +0900
+Subject: [PATCH] Do not copy from the null pointer of an empty vector
+
+A module without functions, as an empty library gives, has empty sections, and writeRaw() passed their null data() to memcpy(). No byte was copied, but memcpy's pointers have to be valid all the same.
+---
+ private-include/iridium/bits.hpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/private-include/iridium/bits.hpp b/private-include/iridium/bits.hpp
+index 9622fa5..82e240b 100644
+--- a/private-include/iridium/bits.hpp
++++ b/private-include/iridium/bits.hpp
+@@ -215,7 +215,10 @@ namespace Iridium {
+ 				throw std::out_of_range("Not enough space for raw data");
+ 			}
+ 
+-			memcpy(_data + _offset, data, length);
++			// an empty vector's data() may be null, which memcpy does not take
++			if (length != 0) {
++				memcpy(_data + _offset, data, length);
++			}
+ 			_offset += length;
+ 			return length;
+ 		};

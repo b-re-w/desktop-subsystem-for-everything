@@ -13,7 +13,8 @@
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
+    allow_descriptors, enter, files_most, guests_from, host_socket, kick_signal, prepare, Memory,
+    Process, Setup, SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, Socket};
@@ -106,6 +107,10 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             Reply::SetExtended { at, len } => Request::ExtendedSet {
                 taken: thread.set_extended(at, len),
             },
+            // A thread with no compartment reads and writes the pool itself.
+            Reply::WantState | Reply::SetState { .. } => {
+                return After::Lost("the kernel asked for the state of a compartment's thread")
+            }
             // A program of the host cannot give its own threads the processor's debug registers:
             // the kernel's process gives them from outside.
             Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
@@ -147,9 +152,17 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 }
                 Request::Done(thread.narrow(&narrowed, all_threads))
             }
-            // Threads start, and names and proxies are answered, through the process's control
-            // channel, never through a thread's own.
-            Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) | Reply::Release(_) => {
+            // Threads start, and names, proxies and what the process holds are answered, through the
+            // process's control channel, never through a thread's own.
+            Reply::Spawn(_)
+            | Reply::Names(_)
+            | Reply::Proxy(_)
+            | Reply::Files(_)
+            | Reply::LetGo(_)
+            | Reply::Release(_)
+            // Nor has it a compartment that the kernel's code could be in.
+            | Reply::Enter { .. }
+            | Reply::GoOutside => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use dsx_process::contain::Container;
 use dsx_process::link_listener::{Carries, LinkListener};
 
-use crate::kernel::CONTAINER;
-
 #[cfg(windows)]
 #[path = "channels.mingw.rs"]
 mod host;
@@ -51,7 +49,11 @@ pub fn bind(place: &str, carries: Carries, caller: Caller) -> Result<LinkListene
     let said = |why: io::Error| format!("{place}: {why}");
     let inside = match caller {
         Caller::User => None,
-        Caller::Guest => Some(Container::identity(CONTAINER).map_err(said)?),
+        Caller::Guest => Some(
+            crate::container::name()
+                .and_then(|name| Container::identity(&name))
+                .map_err(said)?,
+        ),
     };
     LinkListener::bind(place, carries, inside.as_deref()).map_err(said)
 }

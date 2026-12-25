@@ -105,6 +105,7 @@ fn fr49_a_guest_reaches_a_program_of_the_host_over_a_unix_socket() {
         name: "camera".into(),
         place: at.to_str().unwrap().into(),
         keeper: Keeper::User,
+        memory: None,
     };
     let guest = Guest::new(&[program]);
     let link = guest.links.open(b"camera").unwrap();
@@ -128,6 +129,7 @@ fn fr49_a_program_that_is_not_there_takes_no_connection() {
         name: "nobody".into(),
         place: place("nobody").to_str().unwrap().into(),
         keeper: Keeper::User,
+        memory: None,
     };
     let guest = Guest::new(&[program]);
     let link = guest.links.open(b"nobody").unwrap();
@@ -149,6 +151,7 @@ fn fr49_a_program_of_another_keeper_takes_no_connection() {
         name: "service".into(),
         place: at.to_str().unwrap().into(),
         keeper: Keeper::Service,
+        memory: None,
     };
     let guest = Guest::new(&[program]);
     let link = guest.links.open(b"service").unwrap();
@@ -163,6 +166,7 @@ fn fr49_a_program_that_listens_again_is_there_again() {
         name: "again".into(),
         place: at.to_str().unwrap().into(),
         keeper: Keeper::User,
+        memory: None,
     };
     let guest = Guest::new(&[program]);
     // It went away: its connection was not taken.
@@ -182,6 +186,7 @@ fn program(name: &str, at: &Path) -> Program {
         name: name.into(),
         place: at.to_str().unwrap().into(),
         keeper: Keeper::User,
+        memory: None,
     }
 }
 
@@ -393,6 +398,38 @@ fn fr49_a_connection_nobody_answers_says_why() {
     guest.links.close(held);
 }
 
+/// As when a server is started again.
+#[test]
+fn fr49_a_port_is_taken_again_while_its_connections_last_and_not_from_the_hosts_programs() {
+    let guest = Guest::new(&[]);
+    let mut at = (Ipv4Addr::UNSPECIFIED, 0).into();
+    let mut connections = Vec::new();
+    for _ in 0..2 {
+        let place = guest.links.bind(socket(false), at, false).unwrap();
+        at = guest.links.here(place).unwrap();
+        guest.links.listen(place, None, 8).unwrap();
+        let other = TcpStream::connect((Ipv4Addr::LOCALHOST, at.port())).unwrap();
+        let mut accepted = None;
+        guest.until(|| {
+            accepted = guest.links.accept(place, None).ok();
+            accepted.is_some()
+        });
+        connections.push((accepted.unwrap().0, other));
+        guest.links.close(place);
+    }
+    for (link, _other) in connections {
+        guest.links.close(link);
+    }
+    // One socket for every address is refused beside a program at localhost. What the guest gets
+    // instead is in `apart.rs`.
+    let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = (Ipv4Addr::UNSPECIFIED, host.local_addr().unwrap().port()).into();
+    assert_eq!(
+        guest.links.bind(socket(false), taken, false),
+        Err(libc::EADDRINUSE)
+    );
+}
+
 #[test]
 fn fr49_others_connect_to_a_place_where_the_guest_listens() {
     let guest = Guest::new(&[]);
@@ -497,6 +534,7 @@ fn xfr16_a_program_of_the_host_is_given_the_hosts_own_descriptor_of_a_buffer() {
         name: "buffers".to_owned(),
         place: place.to_string_lossy().into_owned(),
         keeper: Keeper::User,
+        memory: None,
     }]);
     let link = guest.links.open(b"buffers").unwrap();
     let (mut host, _) = listener.accept().unwrap();
