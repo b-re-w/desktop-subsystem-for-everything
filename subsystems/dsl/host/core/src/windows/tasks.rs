@@ -154,6 +154,8 @@ struct Window {
     package: String,
     popup: bool,
     told: WindowUpdated,
+    /// The window it is a dialog of, as the window code last heard.
+    owner: Option<i32>,
     own_frame: Option<OwnFrame>,
     /// How high the host's title bar is over the app's content, in the app's pixels, and whether
     /// its window said so itself.
@@ -461,9 +463,21 @@ impl Tasks {
         let id = about.task_id;
         let density = about.density_dpi.clamp(BASE / 4, BASE * 16);
         let popup = told.popup.is_some();
-        // A window does not turn into a menu: the app closed the one and opened the other.
+        let parent = (self.number_of(guest, told.parent_id))
+            .and_then(|parent| self.windows.get(&parent))
+            // A menu may be one of another menu; a dialog is a window's.
+            .filter(|parent| parent.id != id && (popup || !parent.popup))
+            .map(|parent| parent.package.clone());
         let known = self.number_of(guest, id).filter(|number| {
-            (self.windows.get(number)).is_some_and(|window| window.popup == popup)
+            (self.windows.get(number)).is_some_and(|window| {
+                // A window does not turn into a menu: the app closed the one and opened the other.
+                window.popup == popup
+                    // One that became a dialog of another app's window opens again in that app's
+                    // program: a window's dialogs are where the window is.
+                    && (popup
+                        || window.told.parent_id == told.parent_id
+                        || (parent.as_ref()).is_none_or(|parent| *parent == window.package))
+            })
         });
         let mut done = Vec::new();
         let number = match known {
@@ -482,15 +496,8 @@ impl Tasks {
                     self.last_window += 1;
                     self.last_window
                 };
-                let parent = (popup
-                    .then(|| self.number_of(guest, told.parent_id))
-                    .flatten())
-                .and_then(|parent| self.windows.get(&parent));
-                let package = match parent {
-                    // A menu belongs to the program its window is in.
-                    Some(parent) => parent.package.clone(),
-                    None => self.package(guest, &about.package_name),
-                };
+                // A menu or a dialog belongs to the program its window is in.
+                let package = parent.unwrap_or_else(|| self.package(guest, &about.package_name));
                 self.numbers.insert((guest, id), number);
                 let band = self.band_at(density);
                 self.windows.insert(
@@ -501,6 +508,7 @@ impl Tasks {
                         package,
                         popup,
                         told: told.clone(),
+                        owner: None,
                         own_frame: None,
                         band: band.unwrap_or(0),
                         band_said: band.is_some(),
@@ -540,6 +548,7 @@ impl Tasks {
                 done.push(Do::Word(number, WindowWord::PopupOf(parent)));
             }
         }
+        done.extend(self.owners());
         let task = self.task(number);
         if first && !self.apps.contains_key(&task.package_name) {
             // The window program shows the app's name before the guest says one.
@@ -560,6 +569,29 @@ impl Tasks {
             }));
         }
         done
+    }
+
+    /// Which windows are dialogs of which others now, where that is news.
+    fn owners(&mut self) -> Vec<Do> {
+        let news: Vec<_> = (self.windows.iter())
+            .filter(|(_, window)| !window.popup)
+            .filter_map(|(number, window)| {
+                let owner = (self.number_of(window.guest, window.told.parent_id)).filter(|owner| {
+                    let its = self.windows.get(owner);
+                    owner != number
+                        && its.is_some_and(|its| !its.popup && its.package == window.package)
+                });
+                (owner != window.owner).then_some((*number, owner))
+            })
+            .collect();
+        (news.into_iter())
+            .map(|(number, owner)| {
+                if let Some(window) = self.windows.get_mut(&number) {
+                    window.owner = owner;
+                }
+                Do::Word(number, WindowWord::OwnedBy(owner))
+            })
+            .collect()
     }
 
     /// The height of the title bar at `density`, as the window code last said it.
@@ -1272,6 +1304,52 @@ mod tests {
             task_ids: vec![number],
         };
         assert!(configured(&asked(&mut tasks, vec![shown])).is_empty());
+    }
+
+    #[test]
+    fn l_fr4_a_dialog_belongs_to_its_window() {
+        let owned = |done: &[Do]| -> Vec<(i32, Option<i32>)> {
+            (done.iter())
+                .filter_map(|done| match done {
+                    Do::Word(number, WindowWord::OwnedBy(owner)) => Some((*number, *owner)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let dialog = |id: i32, app: &str, parent_id: i32| {
+            let mut dialog = window(id, (300, 200));
+            dialog.window.as_mut().unwrap().package_name = app.into();
+            dialog.parent_id = parent_id;
+            Body::WindowUpdated(dialog)
+        };
+        let mut tasks = started();
+        let number = open(&mut tasks, window(1, (640, 480)));
+
+        // The file chooser is a program of its own, and its window a dialog of the app's.
+        let done = say(&mut tasks, dialog(2, "portal", 1));
+        let chooser = task(&done);
+        assert_eq!(chooser.package_name, "dsl.ubuntu.org.gnome.TextEditor");
+        assert!(chooser.below_title_bar && chooser.overlay.is_none());
+        let chooser = chooser.task_id;
+        assert_eq!(owned(&done), [(chooser, Some(number))]);
+        assert!(owned(&say(&mut tasks, dialog(2, "portal", 1))).is_empty());
+        let done = say(&mut tasks, dialog(2, "portal", 0));
+        assert_eq!(owned(&done), [(chooser, None)]);
+
+        // A window of another app that becomes its dialog later moves to its program.
+        let done = say(&mut tasks, dialog(3, "other", 0));
+        let (alone, other) = (task(&done).task_id, &task(&done).package_name);
+        assert_eq!(other, "dsl.ubuntu.other");
+        let done = say(&mut tasks, dialog(3, "other", 1));
+        assert_eq!(done[1], Do::Ended(alone as u32));
+        let moved = task(&done);
+        assert_eq!(moved.package_name, "dsl.ubuntu.org.gnome.TextEditor");
+        assert_eq!(owned(&done), [(moved.task_id, Some(number))]);
+
+        // Its own dialog, and one of a window that is not there, stand alone.
+        for parent in [4, 99] {
+            assert!(owned(&say(&mut tasks, dialog(4, "other", parent))).is_empty());
+        }
     }
 
     #[test]
