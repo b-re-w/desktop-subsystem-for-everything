@@ -47,6 +47,15 @@ check_rights() {
     [ -z "$open" ] || fail "a user could change $open"
 }
 
+# check_shut_down <home>: its Linux was shut down, and not cut off, when it last ran. The guest's
+# first process says so once the distribution's systemd has powered itself off, and the log is
+# kept until the next start.
+check_shut_down() {
+    sudo grep 'dsl-init: .* powered off' "$1/$state/dsl.log" && return
+    sudo cat "$1/$state/dsl.log" || true
+    fail "Linux of $1 was not shut down"
+}
+
 # What is left of DSL in a home: the distributions, and the list of them.
 check_home() {
     local left; left="$(sudo ls -A "$1/$state" | grep -vx -e distros -e installed || true)"

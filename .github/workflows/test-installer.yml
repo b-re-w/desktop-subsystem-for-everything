@@ -149,14 +149,12 @@ jobs:
           if ($left) { throw "the update left $($left.Name) running" }
           Assert-OneDslEntry
           if ((Get-Item $Key).GetValueNames() -contains 'Updating') { throw 'DSL is still held as if it were being updated' }
+          Assert-ShutDown $env:USERPROFILE
+          Assert-ShutDown "$env:SystemDrive\Users\dsl-second"
           # The state says why the service last ended: a guest that was cut off left a reason.
           "the first user's DSL is $(Invoke-Dsl status)"
           if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the first user lost a file' }
           if ((Invoke-As $user "$Programs\dsl.exe" 'shell', '--cd', '~', '--', 'cat', 'note') -notcontains 'kept') { throw 'the second user lost a file' }
-          # systemd writes this as the last thing of a proper shutdown.
-          $end = Invoke-Dsl shell '--' journalctl --boot=-1 --no-pager --lines=30
-          $end
-          if ("$end" -notmatch 'Reached target .*(Power-Off|Power Off|Shutdown)') { throw 'Linux was not shut down before the update' }
 
       - name: x_fr11_a_repair_puts_a_missing_file_back
         run: |
@@ -337,11 +335,10 @@ jobs:
           left="$(comm -12 <(echo "$before") <(processes | cut -d' ' -f1 | sort))"
           [ -z "$left" ] || fail "the update left the processes $left"
           test ! -e /var/run/dsl-updating || fail "DSL is still held as if it were being updated"
+          check_shut_down "$HOME"
+          check_shut_down /home/dsl-second
           dsl shell --cd '~' -- cat note | grep -q kept || fail "the first user lost a file"
           as_second dsl shell --cd '~' -- cat note | grep -q kept || fail "the second user lost a file"
-          # systemd writes this as the last thing of a proper shutdown.
-          dsl shell -- journalctl --boot=-1 --no-pager --lines=30 | tee end
-          grep -qE 'Reached target .*(Power-Off|Power Off|Shutdown)' end || fail "Linux was not shut down before the update"
 
       - name: x_fr11_a_removal_leaves_the_distributions_alone_and_nothing_else
         run: |

@@ -102,6 +102,16 @@ function Invoke-As([pscredential]$User, [string]$Program, [string[]]$With) {
     $text
 }
 
+# Linux of a user was shut down, and not cut off, when it last ran. The guest's first process says
+# so once the distribution's systemd has powered itself off, and the log is kept until the next
+# start.
+function Assert-ShutDown([string]$UserFolder) {
+    $said = Get-Content "$UserFolder\AppData\Local\DSL\dsl.log"
+    if ($said -match 'dsl-init: .* powered off') { return }
+    $said | Out-Host
+    throw "Linux of $UserFolder was not shut down"
+}
+
 # Runs `dsl` as a terminal does, and gives what it said.
 function Invoke-Dsl {
     $text = & dsl @args
