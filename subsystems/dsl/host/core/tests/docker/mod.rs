@@ -819,7 +819,12 @@ docker run --rm --volume /:/all:ro,rslave busybox grep '^ID=' /all/etc/os-releas
 docker run --rm --memory 32m busybox sh -c '
     cat /sys/fs/cgroup/memory.max
     head -c 256m /dev/zero | tail -n 1 | wc -c > /dev/null
-    grep "^oom_kill " /sys/fs/cgroup/memory.events'
+    grep "^oom_kill " /sys/fs/cgroup/memory.events' || {
+    code=$?
+    # Whom the kernel ended, and what the memory was used for then.
+    dmesg | grep -A 60 'invoked oom-killer' | tail -n 200
+    exit $code
+}
 "#,
         )?;
         let mut lines = said.lines();
