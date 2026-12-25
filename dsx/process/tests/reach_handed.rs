@@ -18,14 +18,18 @@
 //! listens on the host's own addresses alone.
 #![cfg(windows)]
 
+use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::links::{Links, BYTES, SPACE};
+use dsx_kernel::listens::{AtLocalhost, Told};
+use dsx_kernel::localhost::{Every, Localhost, Rules};
 use dsx_process::contain::{Contained, Container};
-use dsx_process::localhost::{localhost, outside, Listeners};
+use dsx_process::localhost::{opens, Listeners};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::{AsRawSocket, FromRawHandle, FromRawSocket};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
@@ -348,7 +352,6 @@ fn servers_inside(host_port: u16) {
         std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
         return;
     }
-    const IN_USE: i32 = 98;
     let mut port = [0; 2];
     std::io::stdin().read_exact(&mut port).unwrap();
     let everywhere_port = u16::from_le_bytes(port);
@@ -359,9 +362,15 @@ fn servers_inside(host_port: u16) {
         let links = Links::new(&[], move || {
             let _ = raise.lock().unwrap().send(());
         });
-        (links.with_localhost(Some(localhost())), raised)
+        let (tell, told) = std::sync::mpsc::channel();
+        let tell = std::sync::Mutex::new(tell);
+        let links = links.with_listening(Told::new(move |all| {
+            let _ = tell.lock().unwrap().send(all);
+        }));
+        let localhost = Localhost::new(Rules::new(Arc::new(Every)), opens());
+        (links.with_localhost(Some(localhost)), raised, told)
     }));
-    let (links, raised) = (&links.0, &links.1);
+    let (links, raised, told) = (&links.0, &links.1, &links.2);
     let until = |link: u64, states: u64| {
         while links.state(link) & states == 0 {
             raised.recv_timeout(COMES).expect("nobody was told");
@@ -370,15 +379,22 @@ fn servers_inside(host_port: u16) {
     };
     // As the kernel does for a socket of the guest's that listens.
     let place = |to: SocketAddr| {
-        let place = match links.bind_outside(to) {
-            Some(place) => place?,
-            None => links.bind(stream(to.is_ipv6()), to, false)?,
+        let make = || {
+            let made = |ipv6| Ok(stream(ipv6));
+            Some(Make {
+                now: Box::new(made),
+                later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+            })
         };
-        links.listen(place, Some(stream(to.is_ipv6())), 8)?;
-        while links.wants(place) {
-            links.provide(place, Some(stream(to.is_ipv6())))?;
-        }
-        Ok::<_, i32>(place)
+        let bound = links.bind_ruled(to, false, make);
+        let place = bound
+            .expect("a rule says of it")
+            .unwrap_or_else(|error| panic!("{to}: {error}"));
+        links.listens_for(place, 0);
+        (links.listen(place, None, 8)).unwrap_or_else(|error| panic!("{to}: {error}"));
+        let all = told.try_iter().last().expect("it was told of");
+        let of_it = all.iter().find(|it| it.port == to.port()).unwrap();
+        (place, of_it.localhost)
     };
     // Ports that nobody has: the guest's kernel chooses them before the host hears of them.
     let ports = [(); 5].map(|()| {
@@ -386,20 +402,21 @@ fn servers_inside(host_port: u16) {
         free.local_addr().unwrap().port()
     });
 
-    // What is made outside is not given before it listens, and is no way out once it is.
-    let outside = outside().expect("this runs in a container");
+    // What is made outside is no way out.
+    let outside = opens();
     let raw = at(Ipv4Addr::LOCALHOST, ports[4]);
     let raw_again = at(Ipv6Addr::LOCALHOST, ports[4]);
-    let held = outside.hold(raw, false).unwrap();
     say(&ports);
     wait_to_go();
-    let socket = outside.listen(held).unwrap();
+    let socket = outside.open(raw, false).unwrap();
     // SAFETY: the socket was just opened here, and nothing else owns it.
     let listener = unsafe { TcpListener::from_raw_socket(socket as _) };
     assert_eq!(listener.local_addr().unwrap(), raw);
     // Once the other side has answered another request it has closed its own, so that the port is
     // free when this one is closed.
-    outside.let_go(outside.hold(raw_again, false).unwrap());
+    let again = outside.open(raw_again, false).unwrap();
+    // SAFETY: the socket was just opened here, and nothing else owns it.
+    drop(unsafe { TcpListener::from_raw_socket(again as _) });
     let alone = handles_of(stream(false));
     assert_eq!(
         handles_of(socket),
@@ -434,10 +451,12 @@ fn servers_inside(host_port: u16) {
     drop((came, listener));
     say(&[]);
 
-    // A port that a program of the host has, at localhost or at every address, is that program's.
+    // A port that a program of the host has, at localhost or at every address, is that program's, and
+    // the guest's server listens all the same.
     for port in [host_port, everywhere_port] {
-        let taken = place(at(Ipv4Addr::LOCALHOST, port));
-        assert_eq!(taken, Err(IN_USE), "{port}");
+        let (place, localhost) = place(at(Ipv4Addr::LOCALHOST, port));
+        assert_eq!(localhost, AtLocalhost::Taken(port));
+        links.close(place);
     }
     let [v4, both, v4_alone, v6_alone, _] = ports;
     let places = [
@@ -447,17 +466,15 @@ fn servers_inside(host_port: u16) {
         at(Ipv6Addr::LOCALHOST, v6_alone),
     ]
     .map(|to| {
-        (
-            to,
-            place(to).unwrap_or_else(|error| panic!("{to}: {error}")),
-        )
+        let (place, localhost) = place(to);
+        assert_eq!(localhost, AtLocalhost::At(to.port()), "{to}");
+        (to, place)
     });
     let [v4, both, v4_alone, v6_alone] = places;
     let answered = [v4, both, both, v4_alone, v6_alone];
-    for (to, place) in answered.into_iter().chain(answered) {
+    for (_, place) in answered.into_iter().chain(answered) {
         until(place, BYTES);
-        let next = Some(stream(to.is_ipv6()));
-        let (link, whose) = links.accept(place, next).unwrap();
+        let (link, whose) = links.accept(place, None).unwrap();
         assert!(whose.ip().to_canonical().is_loopback(), "{whose}");
         until(link, SPACE);
         let (room, length) = links.space(link);
@@ -475,7 +492,7 @@ fn servers_inside(host_port: u16) {
     }
     say(&[]);
     wait_to_go();
-    place(at(Ipv4Addr::LOCALHOST, v4_alone.0.port())).unwrap();
+    place(at(Ipv4Addr::LOCALHOST, v4_alone.0.port()));
     say(&[v4_alone.0.port()]);
     wait_to_go();
 }

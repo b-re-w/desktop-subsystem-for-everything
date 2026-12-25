@@ -19,7 +19,7 @@
 mod first_files;
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -414,6 +414,281 @@ extern "C" {
     static reads_the_time_end: u8;
 }
 
+// A program that prints the last lines of the boot before, the console's and then the programs', and
+// writes ten thousand lines of its own to pmsg0. It makes that device itself, by the number the
+// kernel says in /sys, as Android's init does: not every kernel has a file system that makes them.
+// It ends with status 7, and with another one when a call failed: 2 and 3 are the mounts, 4 and 5
+// the last lines, 6 and 8 opening and writing the device, 9 and 10 its number and making it.
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".pushsection .rodata.keeps_lines,\"a\",@progbits",
+    ".globl keeps_lines",
+    ".globl keeps_lines_end",
+    "keeps_lines:",
+    "sub rsp, 4096",
+    // mkdir, and mount the two file systems.
+    "lea rdi, [rip + 90f]",
+    "mov esi, 493",
+    "mov eax, 83",
+    "syscall",
+    "lea rdi, [rip + 92f]",
+    "mov esi, 493",
+    "mov eax, 83",
+    "syscall",
+    "mov r12d, 2",
+    "lea rsi, [rip + 90f]",
+    "lea rdx, [rip + 91f]",
+    "call 60f",
+    "mov r12d, 3",
+    "lea rsi, [rip + 92f]",
+    "lea rdx, [rip + 93f]",
+    "call 60f",
+    "mov r12d, 4",
+    "lea rdi, [rip + 94f]",
+    "call 50f",
+    "mov r12d, 5",
+    "lea rdi, [rip + 95f]",
+    "call 50f",
+    // Reads the device's number, "<major>:0", into edx.
+    "mov r12d, 9",
+    "lea rdi, [rip + 98f]",
+    "xor esi, esi",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70f",
+    "mov edi, eax",
+    "mov rsi, rsp",
+    "mov edx, 16",
+    "xor eax, eax",
+    "syscall",
+    "test rax, rax",
+    "jle 70f",
+    "xor edx, edx",
+    "mov rsi, rsp",
+    "3: movzx eax, byte ptr [rsi]",
+    "inc rsi",
+    "sub eax, 48",
+    "cmp eax, 9",
+    "ja 4f",
+    "imul edx, edx, 10",
+    "add edx, eax",
+    "jmp 3b",
+    // mknod(/pmsg0, S_IFCHR | 0600, major << 8)
+    "4: shl edx, 8",
+    "mov r12d, 10",
+    "lea rdi, [rip + 96f]",
+    "mov esi, 0x2180",
+    "mov eax, 133",
+    "syscall",
+    "test eax, eax",
+    "jnz 70f",
+    // open(/pmsg0, O_WRONLY)
+    "mov r12d, 6",
+    "lea rdi, [rip + 96f]",
+    "mov esi, 1",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70f",
+    "mov ebx, eax",
+    "mov r12d, 8",
+    "mov r13d, 10000",
+    "2: mov edi, ebx",
+    "lea rsi, [rip + 97f]",
+    "mov edx, 7",
+    "mov eax, 1",
+    "syscall",
+    "cmp rax, 7",
+    "jne 70f",
+    "dec r13d",
+    "jnz 2b",
+    "mov r12d, 7",
+    // exit_group
+    "70: mov edi, r12d",
+    "mov eax, 231",
+    "syscall",
+    "ud2",
+    // Prints the file rdi names.
+    "50: xor esi, esi",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70b",
+    "mov edi, eax",
+    "lea rsi, [rsp + 8]",
+    "mov edx, 4000",
+    "xor eax, eax",
+    "syscall",
+    "test rax, rax",
+    "jle 70b",
+    "mov rdx, rax",
+    "mov edi, 1",
+    "lea rsi, [rsp + 8]",
+    "mov eax, 1",
+    "syscall",
+    "ret",
+    // Mounts the file system rdx names at rsi.
+    "60: mov rdi, rdx",
+    "xor r10d, r10d",
+    "xor r8d, r8d",
+    "mov eax, 165",
+    "syscall",
+    "test eax, eax",
+    "jnz 70b",
+    "ret",
+    "90: .asciz \"/last\"",
+    "91: .asciz \"pstore\"",
+    "92: .asciz \"/sys\"",
+    "93: .asciz \"sysfs\"",
+    "94: .asciz \"/last/console-ramoops-0\"",
+    "95: .asciz \"/last/pmsg-ramoops-0\"",
+    "96: .asciz \"/pmsg0\"",
+    "98: .asciz \"/sys/class/pmsg/pmsg0/dev\"",
+    "97: .ascii \"a line\\n\"",
+    "keeps_lines_end:",
+    ".popsection",
+);
+
+// As above, for ARM64.
+#[cfg(target_arch = "aarch64")]
+std::arch::global_asm!(
+    ".pushsection .rodata.keeps_lines,\"a\",@progbits",
+    ".p2align 2",
+    ".globl keeps_lines",
+    ".globl keeps_lines_end",
+    "keeps_lines:",
+    "sub sp, sp, #4096",
+    // mkdirat, and mount the two file systems. w20: the status of the step that fails.
+    "mov x0, #-100",
+    "adr x1, 90f",
+    "mov x2, #493",
+    "mov x8, #34",
+    "svc #0",
+    "mov x0, #-100",
+    "adr x1, 92f",
+    "mov x2, #493",
+    "mov x8, #34",
+    "svc #0",
+    "mov w20, #2",
+    "adr x1, 90f",
+    "adr x2, 91f",
+    "bl 60f",
+    "mov w20, #3",
+    "adr x1, 92f",
+    "adr x2, 93f",
+    "bl 60f",
+    "mov w20, #4",
+    "adr x1, 94f",
+    "bl 50f",
+    "mov w20, #5",
+    "adr x1, 95f",
+    "bl 50f",
+    // Reads the device's number, "<major>:0", into w3.
+    "mov w20, #9",
+    "mov x0, #-100",
+    "adr x1, 98f",
+    "mov x2, #0",
+    "mov x3, #0",
+    "mov x8, #56",
+    "svc #0",
+    "tbnz w0, #31, 70f",
+    "mov x1, sp",
+    "mov x2, #16",
+    "mov x8, #63",
+    "svc #0",
+    "cmp x0, #0",
+    "b.le 70f",
+    "mov w3, #0",
+    "mov w5, #10",
+    "mov x1, sp",
+    "3: ldrb w4, [x1], #1",
+    "sub w4, w4, #48",
+    "cmp w4, #9",
+    "b.hi 4f",
+    "madd w3, w3, w5, w4",
+    "b 3b",
+    // mknodat(AT_FDCWD, /pmsg0, S_IFCHR | 0600, major << 8)
+    "4: lsl w3, w3, #8",
+    "mov w20, #10",
+    "mov x0, #-100",
+    "adr x1, 96f",
+    "mov x2, #0x2180",
+    "mov x8, #33",
+    "svc #0",
+    "cbnz w0, 70f",
+    // openat(AT_FDCWD, /pmsg0, O_WRONLY, 0)
+    "mov w20, #6",
+    "mov x0, #-100",
+    "adr x1, 96f",
+    "mov x2, #1",
+    "mov x3, #0",
+    "mov x8, #56",
+    "svc #0",
+    "tbnz w0, #31, 70f",
+    "mov w21, w0",
+    "mov w20, #8",
+    "mov w22, #10000",
+    "2: mov w0, w21",
+    "adr x1, 97f",
+    "mov x2, #7",
+    "mov x8, #64",
+    "svc #0",
+    "cmp x0, #7",
+    "b.ne 70f",
+    "subs w22, w22, #1",
+    "b.ne 2b",
+    "mov w20, #7",
+    // exit_group
+    "70: mov w0, w20",
+    "mov x8, #94",
+    "svc #0",
+    "brk #0",
+    // Prints the file x1 names.
+    "50: mov x0, #-100",
+    "mov x2, #0",
+    "mov x3, #0",
+    "mov x8, #56",
+    "svc #0",
+    "tbnz w0, #31, 70b",
+    "mov x1, sp",
+    "mov x2, #4000",
+    "mov x8, #63",
+    "svc #0",
+    "cmp x0, #0",
+    "b.le 70b",
+    "mov x2, x0",
+    "mov x0, #1",
+    "mov x1, sp",
+    "mov x8, #64",
+    "svc #0",
+    "ret",
+    // Mounts the file system x2 names at x1.
+    "60: mov x0, x2",
+    "mov x3, #0",
+    "mov x4, #0",
+    "mov x8, #40",
+    "svc #0",
+    "cbnz w0, 70b",
+    "ret",
+    "90: .asciz \"/last\"",
+    "91: .asciz \"pstore\"",
+    "92: .asciz \"/sys\"",
+    "93: .asciz \"sysfs\"",
+    "94: .asciz \"/last/console-ramoops-0\"",
+    "95: .asciz \"/last/pmsg-ramoops-0\"",
+    "96: .asciz \"/pmsg0\"",
+    "98: .asciz \"/sys/class/pmsg/pmsg0/dev\"",
+    "97: .ascii \"a line\\n\"",
+    "keeps_lines_end:",
+    ".popsection",
+);
+
+extern "C" {
+    static keeps_lines: u8;
+    static keeps_lines_end: u8;
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
@@ -441,14 +716,50 @@ fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
     );
 }
 
-/// Runs the kernel with `program` as its first, and gives what came out of its console.
-fn run(name: &str, program: &[u8]) -> String {
-    run_with(name, program, None, "")
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it() {
+    use dsx_process::last_lines::{LastLines, OPTION, ROOM};
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-linux-last-lines");
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    let lines = LastLines::new(file);
+    lines
+        .begin(b"the console before\n", b"the programs before\n")
+        .unwrap();
+    // SAFETY: both are in the bytes of one section, in this order.
+    let code = unsafe {
+        let (start, end) = (&raw const keeps_lines, &raw const keeps_lines_end);
+        std::slice::from_raw_parts(start, end as usize - start as usize)
+    };
+    let options = [OPTION, path.to_str().unwrap()];
+    let said = run_with("guest-linux-lines", &elf(code, 0), &options, "");
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program failed: its status says which"
+    );
+    assert!(said.contains("the console before") && said.contains("the programs before"));
+    // The kernel's process is gone, and wrote more than there is room for: the newest are left.
+    let written = "a line\n".repeat(10_000);
+    let expected = &written.as_bytes()[written.len() - ROOM..];
+    assert!(lines.left().unwrap().as_deref() == Some(expected));
 }
 
-/// [`run`], with a folder of the host's that the guest's kernel knows as `shared`, and `line` as
-/// its command line.
-fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> String {
+/// Runs the kernel with `program` as its first, and gives what came out of its console.
+fn run(name: &str, program: &[u8]) -> String {
+    run_with(name, program, &[], "")
+}
+
+/// [`run`], with `options` for the kernel's program and `line` as the kernel's command line.
+fn run_with(name: &str, program: &[u8], options: &[&str], line: &str) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -458,12 +769,7 @@ fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> St
 
     let mut command = Command::new(kernel);
     command.arg("--first-files").arg(&files);
-    if let Some(shared) = shared {
-        command
-            .arg("--folder")
-            .arg(format!("shared={}", shared.display()));
-    }
-    command.arg(image);
+    command.args(options).arg(image);
     if !line.is_empty() {
         command.arg(line);
     }
@@ -494,6 +800,15 @@ fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> St
     let said = String::from_utf8_lossy(&said);
     let told = String::from_utf8_lossy(&told);
     println!("{said}\n{told}\nthe kernel's process ended: {status:?}");
+    assert!(
+        !told.contains("hosted: a processor stands still:"),
+        "a processor of the kernel stood still"
+    );
+    // A status has room for one of the two, and the number of an error may be any.
+    let wrong = said.lines().find_map(|line| line.split_once(WRONG));
+    if let Some((_, step)) = wrong {
+        panic!("{WRONG}{step}: its status is the number of the error the step had");
+    }
     said.into_owned()
 }
 
@@ -539,6 +854,9 @@ mod number {
     pub const PIPE2: u64 = 59;
 }
 
+/// What a program says before the number of the step that did not find what it should.
+const WRONG: &str = "the program went wrong at step";
+
 /// A program written as its steps. Each step has one result, which the next looks at.
 #[derive(Default)]
 struct Steps(Vec<u8>);
@@ -558,6 +876,28 @@ impl Steps {
         }
         self.put(0, number);
         self.0.extend([0x0f, 0x05]);
+    }
+
+    /// Writes `text`, and ends the process with the last result taken from 0 as its status: the
+    /// number of the error, if it was one.
+    fn fail(&mut self, text: &[u8]) {
+        // mov r12, rax
+        self.0.extend([0x49, 0x89, 0xc4]);
+        self.put(7, 1);
+        // lea rsi, [rip + what is between here and the text]
+        self.0.extend([0x48, 0x8d, 0x35]);
+        let between = self.0.len();
+        self.0.extend([0; 4]);
+        self.put(2, text.len() as u64);
+        self.put(0, number::WRITE);
+        self.0.extend([0x0f, 0x05]);
+        // mov rdi, r12; neg rdi
+        self.0.extend([0x4c, 0x89, 0xe7, 0x48, 0xf7, 0xdf]);
+        self.put(0, number::EXIT_GROUP);
+        self.0.extend([0x0f, 0x05]);
+        let past = (self.0.len() - between - 4) as u32;
+        self.0[between..between + 4].copy_from_slice(&past.to_le_bytes());
+        self.0.extend(text);
     }
 
     /// The byte at `address`.
@@ -621,6 +961,30 @@ impl Steps {
         self.word(0xd400_0001);
     }
 
+    /// Writes `text`, and ends the process with the last result taken from 0 as its status: the
+    /// number of the error, if it was one.
+    fn fail(&mut self, text: &[u8]) {
+        // mov x19, x0
+        self.word(0xaa00_03f3);
+        self.put(0, 1);
+        let from = self.0.len();
+        self.word(0);
+        self.put(2, text.len() as u64);
+        self.put(8, number::WRITE);
+        // svc #0
+        self.word(0xd400_0001);
+        // neg x0, x19
+        self.word(0xcb13_03e0);
+        self.put(8, number::EXIT_GROUP);
+        self.word(0xd400_0001);
+        // adr x1, the text, which is a multiple of four away
+        let past = (self.0.len() - from) as u32 / 4;
+        let adr = 0x1000_0001 | past << 5;
+        self.0[from..from + 4].copy_from_slice(&adr.to_le_bytes());
+        self.0.extend(text);
+        self.0.resize(self.0.len().next_multiple_of(4), 0);
+    }
+
     /// The byte at `address`.
     fn read(&mut self, address: u64) {
         self.put(9, address);
@@ -658,10 +1022,11 @@ impl Steps {
 }
 
 impl Steps {
-    /// Ends the process with the status `otherwise` where the result is not `value`.
-    fn expect(&mut self, value: u64, otherwise: u64) {
+    /// Says that the step `step` went wrong where the result is not `value`, and ends the process
+    /// with the number of the error as its status ([`Steps::fail`]).
+    fn expect(&mut self, value: u64, step: u64) {
         let mut end = Steps::default();
-        end.call(number::EXIT_GROUP, &[otherwise]);
+        end.fail(format!("{WRONG} {step}\n").as_bytes());
         self.branch(value, false, &end);
     }
 }
@@ -836,7 +1201,7 @@ fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
     let said = run("guest-device", &device_program(minor));
     assert!(
         said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
     let left = std::fs::read(&node).unwrap();
     assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
@@ -853,7 +1218,7 @@ const MARK: usize = 8;
 /// and one that a new process shares until it is written. Then a thread sleeps on a futex that is
 /// not private while the disk's first page is read straight into the futex's page, which takes the
 /// page into the guest's kernel and back, and a wake has to find the thread. It ends with
-/// [`STATUS`], or with the number of the step that went wrong.
+/// [`STATUS`], or says the step that went wrong.
 fn memory_program() -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -978,7 +1343,7 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
     let said = run_with(
         "guest-memory",
         &memory_program(),
-        Some(&shared),
+        &["--folder", &format!("shared={}", shared.display())],
         "hosted_disk_writable=spare=shared/disk.img",
     );
     assert!(
@@ -986,14 +1351,104 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
+}
+
+/// An address and a port as the guest's kernel takes them (`struct sockaddr_in`).
+fn socket_address(at: std::net::SocketAddrV4) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..2].copy_from_slice(&(libc::AF_INET as u16).to_le_bytes());
+    bytes[2..4].copy_from_slice(&at.port().to_be_bytes());
+    bytes[4..8].copy_from_slice(&at.ip().octets());
+    bytes
+}
+
+/// A program that listens and takes datagrams at every address of `port`, connects to `caller` to
+/// say so, and writes [`SAID`] to who comes. It ends with [`STATUS`], or says the step
+/// that went wrong.
+fn listening_program(port: u16, caller: std::net::SocketAddrV4) -> Vec<u8> {
+    let every = std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port);
+    let (every_at, caller_at) = (BASE + HEADERS, BASE + HEADERS + 16);
+    let said_at = caller_at + 16;
+    let mut data = [socket_address(every), socket_address(caller)].concat();
+    data.extend(SAID);
+    let (inet, stream) = (libc::AF_INET as u64, libc::SOCK_STREAM as u64);
+
+    let mut steps = Steps::default();
+    // The first descriptor after the three the program has.
+    steps.call(libc::SYS_socket as u64, &[inet, stream, 0]);
+    steps.expect(3, 20);
+    steps.call(libc::SYS_bind as u64, &[3, every_at, 16]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_listen as u64, &[3, 1]);
+    steps.expect(0, 22);
+    steps.call(libc::SYS_socket as u64, &[inet, libc::SOCK_DGRAM as u64, 0]);
+    steps.expect(4, 23);
+    steps.call(libc::SYS_bind as u64, &[4, every_at, 16]);
+    steps.expect(0, 24);
+    steps.call(libc::SYS_socket as u64, &[inet, stream, 0]);
+    steps.expect(5, 25);
+    steps.call(libc::SYS_connect as u64, &[5, caller_at, 16]);
+    steps.expect(0, 26);
+    steps.call(libc::SYS_accept4 as u64, &[3, 0, 0, 0]);
+    steps.expect(6, 27);
+    steps.call(number::WRITE, &[6, said_at, SAID.len() as u64]);
+    steps.expect(SAID.len() as u64, 28);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    // An instruction of ARM64 is at a multiple of four.
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// Its own process makes the sockets for each address, while the thread that listens waits.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+    // Choosing the address sends nothing.
+    let own = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    own.connect("192.0.2.1:9").unwrap();
+    let IpAddr::V4(own) = own.local_addr().unwrap().ip() else {
+        panic!("an address of IPv4 was asked for");
+    };
+    let (host, _datagrams) = (0..1000)
+        .find_map(|_| {
+            let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let datagrams = UdpSocket::bind(host.local_addr().unwrap()).ok()?;
+            Some((host, datagrams))
+        })
+        .expect("the host gives no port for both");
+    let port = host.local_addr().unwrap().port();
+    let caller = TcpListener::bind((own, 0)).unwrap();
+    let caller_at = SocketAddrV4::new(own, caller.local_addr().unwrap().port());
+    let (tell, heard) = std::sync::mpsc::channel();
+    // It waits for the guest, and ends with the test when the guest never comes.
+    std::thread::spawn(move || {
+        let _guest = caller.accept();
+        let mut said = Vec::new();
+        let came = TcpStream::connect((own, port)).and_then(|mut it| it.read_to_end(&mut said));
+        let _ = tell.send(came.map(|_| said));
+    });
+    let said = run("guest-listens", &listening_program(port, caller_at));
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "the program did not come to its end"
+    );
+    let heard = heard.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(heard.unwrap(), SAID);
 }
 
 /// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
 /// minor number `node`, by their numbers, and finds both under their names in /sys. The guest's
 /// kernel answers for the card, and the node's memory is the host's. It ends with [`STATUS`], or
-/// with the number of the step that went wrong.
+/// says the step that went wrong.
 fn numbers_program(node: u64, card: u64) -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -1074,6 +1529,6 @@ fn fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers() 
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
 }

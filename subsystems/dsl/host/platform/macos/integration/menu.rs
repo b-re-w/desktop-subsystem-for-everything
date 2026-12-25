@@ -27,6 +27,10 @@ pub fn sound_icons(_state: &Path) -> Option<PathBuf> {
     None
 }
 
+pub fn mixer_icon(_state: &Path, _package: &str) -> Option<String> {
+    None
+}
+
 impl Host {
     pub fn new(_state: &Path) -> Result<Host, String> {
         let home = std::env::var_os("HOME").ok_or("the user has no home folder")?;

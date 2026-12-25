@@ -36,8 +36,8 @@ use super::{live, word_op, Failure, FAILED};
 use crate::clock::HostClock;
 use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
+use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
-use dsx_syscall::channel::Names;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, After, Memory, Setup};
 use dsx_syscall::{Channel, Reply, Request};
@@ -49,6 +49,7 @@ use std::io::{BufRead, Error, Result, Write};
 use std::mem::ManuallyDrop;
 use std::ops::Range;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -99,7 +100,9 @@ const COPY: u64 = 1;
 const ZERO: u64 = 2;
 
 /// What [`dsx_hop`] does: `count` steps from `ops`, then on at `jump` with the stack at `rsp` and
-/// `next` as its first argument.
+/// `next` as its first argument. A call that fails has its line from `messages` (where each step's
+/// line is and how long it is, [`messages`]) written to the descriptor `report`, then the process
+/// ends.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Plan {
@@ -108,9 +111,54 @@ struct Plan {
     rsp: u64,
     jump: u64,
     next: u64,
+    messages: u64,
+    report: u64,
 }
 
-const _: () = assert!(std::mem::size_of::<Op>() == 64 && std::mem::size_of::<Plan>() == 40);
+const _: () = assert!(std::mem::size_of::<Op>() == 64 && std::mem::size_of::<Plan>() == 56);
+
+/// What the step `op` asks of the host's kernel, in words.
+fn describe(op: &Op) -> String {
+    let [a, b, c, d, e, f] = op.arguments;
+    match op.number as libc::c_long {
+        libc::SYS_mmap => format!(
+            "mmap of {b:#x} bytes at {a:#x}, access {c:#x}, flags {d:#x}, descriptor {}, from \
+             byte {f:#x}",
+            e as i64
+        ),
+        libc::SYS_munmap => format!("munmap of {b:#x} bytes at {a:#x}"),
+        libc::SYS_mprotect => format!("mprotect of {b:#x} bytes at {a:#x} to access {c:#x}"),
+        number => format!("system call {number}"),
+    }
+}
+
+/// The lines [`dsx_hop`] reports a failed step with, to be at `at`: for each step where its line
+/// is and how long (none for a step that makes no call), then the lines. Each ends with three
+/// digits that the hop replaces with the error's number, and a newline.
+fn messages(ops: &[Op], at: u64, host: (u64, u64)) -> Vec<u8> {
+    let mut entries: Vec<u64> = Vec::with_capacity(ops.len() * 2);
+    let mut lines = Vec::new();
+    let mut line_at = at + ops.len() as u64 * 16;
+    for (index, op) in ops.iter().enumerate() {
+        if op.kind != CALL {
+            entries.extend([0, 0]);
+            continue;
+        }
+        let line = format!(
+            "the guest process cannot run: moving it into its host pages at {:#x} to {:#x}, step \
+             {index}, {}, failed with error 0x000\n",
+            host.0,
+            host.1,
+            describe(op)
+        );
+        entries.extend([line_at, line.len() as u64]);
+        line_at += line.len() as u64;
+        lines.extend_from_slice(line.as_bytes());
+    }
+    let mut bytes = bytes_of(&entries).to_vec();
+    bytes.extend_from_slice(&lines);
+    bytes
+}
 
 fn call(number: libc::c_long, arguments: [u64; 6]) -> Op {
     Op {
@@ -182,7 +230,7 @@ fn tell(what: std::fmt::Arguments<'_>) {
 
 fn fail(what: &str) -> ! {
     report(what);
-    std::process::exit(FAILED)
+    crate::crash::leave(FAILED)
 }
 
 /// The whole life of a guest process's host process: placing itself, as the host started it with
@@ -399,15 +447,26 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         (AT_MINSIGSTKSZ, aux(AT_MINSIGSTKSZ)),
     ];
     let line = start.to_line();
+    // The copy goes by the name the program was started with, which is the subsystem's own.
+    let started = std::env::args_os().next().unwrap_or_default();
+    let name = std::path::Path::new(&started)
+        .file_name()
+        .unwrap_or(&started);
     let arguments: [&[u8]; 3] = [
-        b"dsx-process-host",
+        name.as_bytes(),
         PLACED.as_bytes(),
         line.trim_end().as_bytes(),
     ];
     // The copy's C library starts again, and hears the same.
     let (name, value) = NO_SEQUENCES;
     let setting = format!("{name}={value}");
-    let environment = [setting.as_bytes()];
+    // Its kernel's process says to the copy whether somebody watches.
+    let watched = crate::crash::host::for_copy();
+    let environment: Vec<&[u8]> = [Some(setting.as_str()), watched.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::as_bytes)
+        .collect();
     let (first, rsp) = first_stack(stack_at + STACK, &arguments, &environment, &auxv);
 
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
@@ -418,15 +477,24 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         taken(host_end, top - host_end),
     ];
     last.extend(hop::before_start());
+    let report = REPORT.load(Ordering::Relaxed) as u64;
+    let second_ops = stack_at + std::mem::size_of::<Plan>() as u64;
+    let second_messages = second_ops + std::mem::size_of_val(last.as_slice()) as u64;
     let second = Plan {
-        ops: stack_at + std::mem::size_of::<Plan>() as u64,
+        ops: second_ops,
         count: last.len() as u64,
         rsp,
         jump: host_at + elf.entry,
         next: 0,
+        messages: second_messages,
+        report,
     };
     let mut tail = bytes_of(&[second]).to_vec();
     tail.extend_from_slice(bytes_of(&last));
+    tail.extend_from_slice(&messages(&last, second_messages, (host_at, host_end)));
+    if tail.len() as u64 > STACK {
+        return Err("the move's last steps do not fit in the copy's stack".into());
+    }
 
     // Where the first plan runs from: outside the host's pages, and free.
     let hop = dsx_hop as *const () as u64;
@@ -437,11 +505,19 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     );
     let code_len = hop_end - hop;
     let planned = PAGE;
+    // The first plan's lines: each step's is at most this long.
+    let told = (MOST_OPS as u64) * 16 + (MOST_OPS as u64) * 320;
     let tail_len = layout::up(tail.len() as u64);
-    let bounce_len = PAGE + layout::up(planned) + layout::up(first.len() as u64) + tail_len + CLOCK;
+    let bounce_len = PAGE
+        + layout::up(planned)
+        + layout::up(first.len() as u64)
+        + tail_len
+        + layout::up(told)
+        + CLOCK;
     let bounce = free_outside(bounce_len, (host_at, host_end))?;
     let (plan_at, first_at) = (bounce + PAGE, bounce + PAGE + layout::up(planned));
     let tail_at = first_at + layout::up(first.len() as u64);
+    let told_at = tail_at + tail_len;
 
     // The first plan: the host's pages are taken whole, then the copy is mapped into them.
     let private = libc::MAP_PRIVATE;
@@ -454,7 +530,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let clock_start = clock.first().map_or(0, |data| data.start);
     // Where the host had put them among the pages it now takes, they go out of the way first.
     if clock_start < host_end && clock_end > host_at {
-        let aside = tail_at + tail_len;
+        let aside = told_at + layout::up(told);
         for pages in &mut clock {
             let to = aside + (pages.start - clock_start);
             ops.push(moved(pages, to));
@@ -535,7 +611,13 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         // The copy's own instructions, at the same place in it as in this program.
         jump: host_at + (hop - base),
         next: stack_at,
+        messages: told_at,
+        report,
     };
+    let lines = messages(&ops, told_at, (host_at, host_end));
+    if lines.len() as u64 > told {
+        return Err("the move's steps take more words to report than it has room for".into());
+    }
 
     // SAFETY: new private memory at addresses this process does not use.
     let made = unsafe {
@@ -565,6 +647,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         );
         std::ptr::copy_nonoverlapping(first.as_ptr(), first_at as *mut u8, first.len());
         std::ptr::copy_nonoverlapping(tail.as_ptr(), tail_at as *mut u8, tail.len());
+        std::ptr::copy_nonoverlapping(lines.as_ptr(), told_at as *mut u8, lines.len());
         if libc::mprotect(
             bounce as *mut libc::c_void,
             PAGE as usize,
@@ -679,7 +762,7 @@ impl Memory for Process {
         if !self.apply_held(&mut held) {
             return None;
         }
-        let word = held.space.word(address)?;
+        let word = held.space.word(address, op != WORD_LOAD)?;
         // SAFETY: the word is aligned, in a page mapped for writing, which stays while the
         // address space is held; an atomic is valid for any bytes.
         let word = unsafe { &*word.cast::<AtomicU32>() };
@@ -804,6 +887,9 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     let control = own(start.control[0] as RawFd, own_from)?;
     let descriptors = own(start.stops[0] as RawFd, own_from)?;
     let bell = own(start.stops[1] as RawFd, own_from)?;
+    crate::crash::host::rings(bell);
+    crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
     // SAFETY: plain values; nothing of this process uses them any more.
     unsafe { libc::syscall(libc::SYS_close_range, 0u32, own_from as u32 - 1, 0u32) };
 
@@ -867,6 +953,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         descriptors: table_at as *const u8,
         socket: trap_socket,
         report: REPORT.load(Ordering::Relaxed),
+        bell: crate::crash::host::bell(),
         memory: process,
     })?;
     let mut threads = Threads {
@@ -888,12 +975,22 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             }
             // The pipe came over the control's socket just before.
             Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
-                crate::names::answer(Names {
-                    pipe,
-                    datagrams: asked.datagrams,
-                })
+                // SAFETY: the kernel's process gave this process the descriptor, for this alone.
+                crate::names::answer(unsafe { crate::names::open(pipe) }, asked.datagrams)
             }),
-            Some(Reply::Proxy(_)) => threads.handed().map(crate::proxy::answer),
+            Some(Reply::Proxy(_)) => threads.handed().map(|pipe| {
+                // SAFETY: as above.
+                crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
+            }),
+            Some(Reply::Socket(kind)) => {
+                let made = trap::host_socket(kind, own_from);
+                control.request(Request::Socket(made.map(|socket| socket as usize)));
+                if let Ok(socket) = made {
+                    // SAFETY: this process's own, and the kernel's process has taken its own.
+                    unsafe { libc::close(socket) };
+                }
+                Ok(())
+            }
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);
@@ -961,7 +1058,7 @@ impl Threads {
         if mapped == libc::MAP_FAILED {
             return Err(Error::last_os_error().into());
         }
-        // SAFETY: the file is this thread's channel's, and its page is the thread's own.
+        // SAFETY: the file is this thread's channel's, and its place is the thread's own.
         let channel = unsafe {
             Channel::open_at(
                 [file.into_raw_fd() as usize, NONE, NONE],
@@ -1033,9 +1130,20 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
-    /// Runs a plan in a process of its own and returns the status it ends with.
-    fn ends_with(ops: &[Op]) -> i32 {
+    /// Runs a plan in a process of its own: the status it ends with, and what it reported.
+    fn ends_with(ops: &[Op]) -> (i32, String) {
+        let mut ends = [0; 2];
+        // SAFETY: room for both ends, which this function owns from then on.
+        let (mut said, report) = unsafe {
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        // The lines say where they are themselves, and are as long wherever they are.
+        let mut lines = messages(ops, 0, (0, 0));
+        let at = lines.as_ptr() as u64;
+        lines.copy_from_slice(&messages(ops, at, (0, 0)));
         let mut stack = vec![0u64; 512];
         let plan = Plan {
             ops: bytes_of(ops).as_ptr() as u64,
@@ -1043,6 +1151,8 @@ mod tests {
             rsp: (&raw mut stack[508]) as u64 & !15,
             jump: ended as *const () as u64,
             next: 7,
+            messages: at,
+            report: report.as_raw_fd() as u64,
         };
         // SAFETY: the child only runs the plan, which ends it.
         unsafe {
@@ -1055,7 +1165,10 @@ mod tests {
             let mut status = 0;
             assert_eq!(libc::waitpid(child, &mut status, 0), child);
             assert!(libc::WIFEXITED(status), "the plan ended by {status:#x}");
-            libc::WEXITSTATUS(status)
+            drop(report);
+            let mut line = String::new();
+            std::io::Read::read_to_string(&mut said, &mut line).unwrap();
+            (libc::WEXITSTATUS(status), line)
         }
     }
 
@@ -1089,12 +1202,17 @@ mod tests {
         let copy = step(COPY, [at, from.as_ptr() as u64, 5, 0, 0, 0]);
         let zero = step(ZERO, [at + 1, 2, 0, 0, 0, 0]);
         let fine = call(libc::SYS_getpid, [0; 6]);
-        assert_eq!(ends_with(&[copy, fine, zero]), 7, "goes on with its value");
+        let goes_on = ends_with(&[copy, fine, zero]);
+        assert_eq!(goes_on, (7, String::new()), "goes on with its value");
         // SAFETY: the memory was made above.
         let wrote = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
         assert_eq!(wrote, b"m\0\0ed");
         let refused = call(libc::SYS_close, [u64::from(u32::MAX), 0, 0, 0, 0, 0]);
-        assert_eq!(ends_with(&[refused, copy]), 125);
+        let (status, said) = ends_with(&[fine, refused, copy]);
+        assert_eq!(status, 125);
+        let what = format!("step 1, system call {}, failed", libc::SYS_close);
+        assert!(said.contains(&what), "{said}");
+        assert!(said.ends_with("with error 0x009\n"), "EBADF: {said}");
     }
 
     #[test]

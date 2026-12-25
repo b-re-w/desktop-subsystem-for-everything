@@ -188,13 +188,13 @@ fn stopped(thread: u32, ask: &Ask, is_it: impl FnOnce() -> Result<()>) -> Result
 ///
 /// The number comes from inside the container, so it is taken for nothing: the host's kernel says
 /// what the thread is ([`Folder::is_a_guests`]), before it is traced and once more while it is, as
-/// a number may have gone to another thread in between. Only plain calls: it runs in a child of
-/// fork.
-pub(crate) fn inside(thread: u32, ask: &Ask) -> Result<u64> {
+/// a number may have gone to another thread in between. `program` is where the program of a guest
+/// process is. Only plain calls: it runs in a child of fork.
+pub(crate) fn inside(thread: u32, ask: &Ask, program: &[u8]) -> Result<u64> {
     /// The kernel's process: the first of the container's PID namespace.
     const KERNEL: u32 = 1;
     let folder = Folder::of(thread)?;
-    let is_it = || folder.is_a_guests(KERNEL, crate::kernel::GUEST_PROGRAM.as_bytes());
+    let is_it = || folder.is_a_guests(KERNEL, program);
     is_it()?;
     stopped(thread, ask, is_it)
 }
@@ -218,20 +218,18 @@ impl Folder {
     }
 
     /// Whether the thread is one of a guest process of the kernel whose process is `kernel`: of a
-    /// process that one started, never of its own, and one that runs the program `name` beside the
-    /// kernel's. Anything else is refused.
-    fn is_a_guests(&self, kernel: u32, name: &[u8]) -> Result<()> {
+    /// process that one started, never of its own, and one that runs `program`. Anything else is
+    /// refused.
+    fn is_a_guests(&self, kernel: u32, program: &[u8]) -> Result<()> {
         let mut text = [0u8; 4096];
         let status = read_at(self.0.as_raw_fd(), c"status", &mut text)?;
         let process = number(status, b"Tgid:");
         let parent = number(status, b"PPid:");
         let mut runs = [0u8; libc::PATH_MAX as usize];
         let runs = link_at(self.0.as_raw_fd(), c"exe", &mut runs)?;
-        let mut kernels = [0u8; libc::PATH_MAX as usize];
-        let kernels = link_at(Self::of(kernel)?.0.as_raw_fd(), c"exe", &mut kernels)?;
         if process.is_none_or(|it| it == kernel)
             || parent != Some(kernel)
-            || !runs_beside(runs, kernels, name)
+            || !is_program(runs, program)
         {
             return Err(Error::from_raw_os_error(libc::EPERM));
         }
@@ -239,14 +237,10 @@ impl Folder {
     }
 }
 
-/// Whether `runs`, a process's program as its `exe` names it, is the program `name` in the folder
-/// of the program `other`. One replaced while it runs, as an update does, has a word after its name.
-fn runs_beside(runs: &[u8], other: &[u8], name: &[u8]) -> bool {
-    let Some(folder) = other.iter().rposition(|&byte| byte == b'/') else {
-        return false;
-    };
-    runs.strip_prefix(&other[..=folder])
-        .and_then(|rest| rest.strip_prefix(name))
+/// Whether `runs`, a process's program as its `exe` names it, is `program`. One replaced while it
+/// runs, as an update does, has a word after its name.
+fn is_program(runs: &[u8], program: &[u8]) -> bool {
+    runs.strip_prefix(program)
         .is_some_and(|rest| rest.is_empty() || rest == b" (deleted)")
 }
 
@@ -338,15 +332,16 @@ mod tests {
 
     #[test]
     fn fr49_only_a_thread_of_a_guest_process_is_traced_for_the_guests_kernel() {
-        let refused = |thread: u32, kernel: u32, name: &[u8]| {
-            let is_it = Folder::of(thread).and_then(|it| it.is_a_guests(kernel, name));
+        let refused = |thread: u32, kernel: u32, program: &[u8]| {
+            let is_it = Folder::of(thread).and_then(|it| it.is_a_guests(kernel, program));
             is_it.err().map(|why| why.raw_os_error())
         };
         // This test is the kernel's process here, and its child runs the same program, so that is
-        // the one beside it.
+        // the guest processes' one.
         let own = std::process::id();
         let program = std::env::current_exe().unwrap();
-        let name = program.file_name().unwrap().as_encoded_bytes();
+        let program = std::fs::canonicalize(program).unwrap();
+        let program = program.as_os_str().as_encoded_bytes();
         // SAFETY: the child only waits, for the signal that ends it or its parent's end.
         let child = unsafe { libc::fork() };
         assert!(child >= 0);
@@ -360,9 +355,9 @@ mod tests {
             }
         }
         let child = child as u32;
-        let a_guests = refused(child, own, name);
-        let another_program = refused(child, own, b"another");
-        let another_kernels = refused(child, child, name);
+        let a_guests = refused(child, own, program);
+        let another_program = refused(child, own, b"/another");
+        let another_kernels = refused(child, child, program);
         let folder = Folder::of(child).unwrap();
         // SAFETY: the child is this test's own.
         unsafe {
@@ -373,24 +368,23 @@ mod tests {
         assert_eq!(another_program, Some(Some(libc::EPERM)));
         assert_eq!(another_kernels, Some(Some(libc::EPERM)));
         // Its number may be another's now, and its folder is still its own.
-        assert!(folder.is_a_guests(own, name).is_err());
+        assert!(folder.is_a_guests(own, program).is_err());
         // The kernel's own process, by its first thread and by another.
         // SAFETY: plain call.
         let thread = unsafe { libc::gettid() } as u32;
-        assert_eq!(refused(own, own, name), Some(Some(libc::EPERM)));
-        assert_eq!(refused(thread, own, name), Some(Some(libc::EPERM)));
+        assert_eq!(refused(own, own, program), Some(Some(libc::EPERM)));
+        assert_eq!(refused(thread, own, program), Some(Some(libc::EPERM)));
     }
 
     #[test]
-    fn fr49_a_guest_process_runs_the_program_beside_the_kernels() {
-        let kernel = b"/opt/dsa/dsx-process-kernel";
-        let beside = |runs: &[u8]| runs_beside(runs, kernel, b"dsx-process-host");
-        assert!(beside(b"/opt/dsa/dsx-process-host"));
-        assert!(beside(b"/opt/dsa/dsx-process-host (deleted)"));
-        assert!(!beside(b"/opt/dsa/dsx-process-kernel"));
-        assert!(!beside(b"/opt/dsa/dsx-process-hosts"));
-        assert!(!beside(b"/tmp/dsx-process-host"));
-        assert!(!beside(b"dsx-process-host"));
+    fn fr49_a_guest_process_runs_the_program_its_subsystem_named() {
+        let named = |runs: &[u8]| is_program(runs, b"/opt/dsa/dsa-process");
+        assert!(named(b"/opt/dsa/dsa-process"));
+        assert!(named(b"/opt/dsa/dsa-process (deleted)"));
+        assert!(!named(b"/opt/dsa/dsa-kernel"));
+        assert!(!named(b"/opt/dsa/dsa-processes"));
+        assert!(!named(b"/tmp/dsa-process"));
+        assert!(!named(b"dsa-process"));
     }
 
     /// What the watched child writes, and where its handler counts and says what it met.

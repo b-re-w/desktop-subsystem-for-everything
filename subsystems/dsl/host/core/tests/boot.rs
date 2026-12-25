@@ -439,6 +439,12 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
     // A program of the host has a port that the distribution's server wants too.
     let taken = SocketAddr::from((Ipv4Addr::LOCALHOST, 3005));
     let host = TcpListener::bind(taken).unwrap();
+    // And one that only the host has a server at.
+    let hosts = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 3006)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, 3006)),
+    ]
+    .map(|at| TcpListener::bind(at).unwrap());
 
     let shell = shell("localhost");
     shell.say_faults();
@@ -509,6 +515,22 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
         let reached = TcpStream::connect_timeout(&taken, LIMIT).unwrap();
         let (_, whose) = host.accept().unwrap();
         assert_eq!(whose, reached.local_addr().unwrap());
+
+        // The other way is shut: no program of the distribution reaches the host's servers.
+        for hosts in &hosts {
+            let at = hosts.local_addr().unwrap();
+            let asks = format!(
+                "import socket; s = socket.socket(socket.{}); s.settimeout(5); \
+                 print(s.connect_ex(('{}', {})) != 0)",
+                if at.is_ipv4() { "AF_INET" } else { "AF_INET6" },
+                at.ip(),
+                at.port()
+            );
+            assert_eq!(shell.must(&["python3", "-c", &asks]).trim(), "True", "{at}");
+            hosts.set_nonblocking(true).unwrap();
+            let nobody = hosts.accept().map(|_| ()).unwrap_err();
+            assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock, "{at}");
+        }
 
         if killed {
             // It has no time to close anything itself.
