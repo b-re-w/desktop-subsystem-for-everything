@@ -20,7 +20,7 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var problem: String
     public var shares: [Share]
     public var folders: [String]
-    public var ports: [Port]
+    public var ports: [GuestPort]
 }
 
 /// The host's drives or one of its standard folders, and whether the system sees it.
@@ -29,8 +29,8 @@ public struct Share: Decodable, Equatable, Sendable {
     public var on: Bool
 }
 
-/// A port of a system, and where the host's programs reach it.
-public struct Port: Decodable, Equatable, Sendable {
+/// A port of a system, and where the host's programs reach it. Foundation has a `Port` of its own.
+public struct GuestPort: Decodable, Equatable, Sendable {
     public var port: UInt16
     public var program: String
     public var listening: Bool
@@ -68,7 +68,7 @@ extension Instance {
     public func share(_ what: String, _ on: Bool) -> [String] { ["share", id, what, on ? "on" : "off"] }
 
     /// The words that open or close a port. The host's port stays the one chosen.
-    public func open(_ port: Port, _ on: Bool) -> [String] {
+    public func open(_ port: GuestPort, _ on: Bool) -> [String] {
         ["port", id, String(port.port), on ? "on" : "off"]
     }
 
@@ -81,7 +81,7 @@ extension Instance {
     }
 
     /// The words that give a port another number on the host. A closed port stays closed.
-    public func move(_ port: Port, to number: UInt16) -> [String] {
+    public func move(_ port: GuestPort, to number: UInt16) -> [String] {
         open(port, port.open) + [String(number)]
     }
 }

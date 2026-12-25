@@ -101,11 +101,11 @@ public final class SettingsModel: ObservableObject {
 
     public func item(_ id: Item.ID?) -> Item? { items.first { $0.id == id } }
 
-    public func open(_ port: Port, of item: Item, _ on: Bool) async {
+    public func open(_ port: GuestPort, of item: Item, _ on: Bool) async {
         await change(item, item.instance.open(port, on))
     }
 
-    public func move(_ port: Port, of item: Item, to typed: String) async {
+    public func move(_ port: GuestPort, of item: Item, to typed: String) async {
         guard let number = Instance.number(typed) else {
             refuse(texts["Port_Invalid"])
             return

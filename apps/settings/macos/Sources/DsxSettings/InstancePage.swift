@@ -101,11 +101,11 @@ private struct Switch: View {
 private struct PortRow: View {
     @EnvironmentObject private var model: SettingsModel
     let item: Item
-    let port: Port
+    let port: GuestPort
     @State private var typed: String
     @FocusState private var typing: Bool
 
-    init(item: Item, port: Port) {
+    init(item: Item, port: GuestPort) {
         self.item = item
         self.port = port
         _typed = State(initialValue: String(port.hostPort))
