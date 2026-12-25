@@ -227,10 +227,11 @@ impl Platform for Windows {
 
     fn remove(&self, id: &Id) -> Result<(), String> {
         Job::end(&self.job(id))?;
-        self.entries(id).remove()?;
         let container = Container::of(&self.container(id))?;
         // A container that was never made has no folder.
-        if let Ok(folder) = container.folder() {
+        let folder = container.folder().ok();
+        self.entries(id).remove(folder.as_deref())?;
+        if let Some(folder) = folder {
             store::remove(&folder.join("S"))?;
         }
         keys::remove(&self.key(id))?;

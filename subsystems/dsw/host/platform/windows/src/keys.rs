@@ -14,7 +14,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, 
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegEnumKeyExW,
     RegEnumValueW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_READ, REG_DWORD, REG_EXPAND_SZ,
     REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_THREAD_AGNOSTIC, REG_OPTION_NON_VOLATILE,
@@ -177,6 +177,18 @@ fn names(mut next: impl FnMut(u32, *mut u16, &mut u32) -> u32) -> Result<Vec<Str
     }
 }
 
+/// The names of the keys right below the key `path`.
+pub(crate) fn below(root: HKEY, path: &str) -> Result<Vec<String>, String> {
+    let Some(key) = open(root, path, KEY_READ)? else {
+        return Ok(Vec::new());
+    };
+    names(|at, name, length| {
+        let (kind, size) = (null_mut(), null_mut());
+        // SAFETY: the key is open, and the room is as long as said.
+        unsafe { RegEnumKeyExW(key.0, at, name, length, null(), kind, size, null_mut()) }
+    })
+}
+
 /// The names of the values of the key `path`.
 pub(crate) fn values(root: HKEY, path: &str) -> Result<Vec<String>, String> {
     let Some(key) = open(root, path, KEY_READ)? else {
@@ -187,6 +199,20 @@ pub(crate) fn values(root: HKEY, path: &str) -> Result<Vec<String>, String> {
         // SAFETY: the key is open, and the room is as long as said.
         unsafe { RegEnumValueW(key.0, at, name, length, null(), none(), null_mut(), none()) }
     })
+}
+
+/// Removes the values of the user's key `path` whose names `is_one` says.
+pub(crate) fn remove_values(path: &str, is_one: impl Fn(&str) -> bool) -> Result<(), String> {
+    let names = values(HKEY_CURRENT_USER, path)?;
+    for name in names.iter().filter(|name| is_one(name)) {
+        let (path, name) = (wide(path), wide(name));
+        // SAFETY: both texts end with a zero.
+        let code = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, path.as_ptr(), name.as_ptr()) };
+        if code != ERROR_FILE_NOT_FOUND {
+            check("removing a value", code)?;
+        }
+    }
+    Ok(())
 }
 
 /// A text a key has.

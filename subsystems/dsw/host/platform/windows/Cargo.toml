@@ -29,6 +29,12 @@ dsw-exe-resources = { path = "../../packaging/windows/resources" }
 dsw-detours = { path = "detours" }
 # The shortcuts an app puts into its start menu.
 dsx-window = { path = "../../../../../dsx/window" }
+# The desktop's lists of the files an app opened, which only its COM objects change.
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",

@@ -17,6 +17,7 @@ use dsx_window::shell_link::{self, Shortcut};
 
 use crate::installing::OPENER;
 use crate::keys;
+use crate::shown_before::{self, Known};
 
 /// Where the host lists the apps this user installed.
 const INSTALLED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -145,11 +146,26 @@ impl Entries<'_> {
         format!(r"{INSTALLED}\{}", self.app)
     }
 
-    pub fn remove(&self) -> Result<(), String> {
+    /// Removes the app's entries, and what the desktop kept of them. `folder` is the one of its
+    /// container.
+    pub fn remove(&self, folder: Option<&Path>) -> Result<(), String> {
         let _com = ComApartment::enter();
-        for path in self.in_menu()? {
-            remove_file(&path)?;
+        let entries = self.in_menu()?;
+        for path in &entries {
+            if let Ok(entry) = shell_link::read(path) {
+                shown_before::forget_files(&entry.app_user_model_id);
+            }
+            remove_file(path)?;
         }
+        let names = entries.iter().filter_map(|path| path.file_name());
+        let names: Vec<String> = names
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        shown_before::forget(&Known {
+            first: &window_id(&self.app, ""),
+            entries: &names,
+            folder: folder.map(Path::to_string_lossy).as_deref(),
+        })?;
         keys::remove_one(&self.key())
     }
 }
