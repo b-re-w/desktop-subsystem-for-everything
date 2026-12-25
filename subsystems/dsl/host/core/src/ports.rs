@@ -99,7 +99,7 @@ pub fn keep(state: &Path, set: &SetGuestPort) -> Result<(), String> {
 
 fn write(state: &Path, id: &str, choices: &Choices) -> Result<(), String> {
     let path = layout::ports(state, id);
-    dsx_files::file_write::replace_in_new_folder(&path, to_text(choices, id).as_bytes(), "new")
+    dsx_files::file_write::replace_on_disk(&path, to_text(choices, id).as_bytes(), "new")
         .map_err(|why: io::Error| format!("{}: {why}", path.display()))
 }
 
@@ -111,12 +111,12 @@ pub fn at_rest(state: &Path, ids: &[String]) -> Vec<GuestPort> {
 /// The ports of the distributions while DSL runs.
 pub struct Ports {
     state: PathBuf,
-    distributions: Vec<String>,
     now: Mutex<Now>,
 }
 
 #[derive(Default)]
 struct Now {
+    distributions: Vec<String>,
     choices: Choices,
     listening: Vec<ListeningPort>,
     /// Tells the kernel's process the rule, once that is there.
@@ -153,8 +153,8 @@ impl Ports {
     pub fn new(state: &Path, distributions: &[String]) -> Ports {
         Ports {
             state: state.to_owned(),
-            distributions: distributions.to_vec(),
             now: Mutex::new(Now {
+                distributions: distributions.to_vec(),
                 choices: read(state, distributions),
                 ..Now::default()
             }),
@@ -165,11 +165,20 @@ impl Ports {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// These are the distributions from now on.
+    pub fn set_installed(&self, distributions: &[String]) {
+        self.change(|now| {
+            now.distributions = distributions.to_vec();
+            now.choices = read(&self.state, distributions);
+            now.tell_kernel();
+        });
+    }
+
     /// Every port of the distributions: where their programs listen, and what the user changed.
     fn rows(&self, now: &Now) -> Vec<GuestPort> {
         let listeners = (now.listening.iter())
             // What is in no distribution is DSL's own.
-            .filter(|one| self.distributions.contains(&one.group))
+            .filter(|one| now.distributions.contains(&one.group))
             .filter_map(|one| {
                 Some(Listener {
                     port: u16::try_from(one.port).ok()?,
@@ -198,11 +207,11 @@ impl Ports {
 
     /// Opens or closes a port at once, and keeps it so.
     pub fn set(&self, set: &SetGuestPort) -> Result<(), String> {
-        if !self.distributions.contains(&set.owner) {
-            return Err(format!("{} is not installed", set.owner));
-        }
         let (port, choice) = asked(set)?;
         self.change(|now| {
+            if !now.distributions.contains(&set.owner) {
+                return Err(format!("{} is not installed", set.owner));
+            }
             let mut choices = now.choices.clone();
             choices.set(&set.owner, port, choice, OPEN_BY_DEFAULT);
             write(&self.state, &set.owner, &choices)?;

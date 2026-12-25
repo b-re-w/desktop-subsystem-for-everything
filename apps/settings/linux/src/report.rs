@@ -7,6 +7,8 @@ use crate::texts::Texts;
 /// One line of `settings --json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Report {
+    /// Of the subsystem.
+    pub version: String,
     /// The subsystem runs, and did not answer its own program.
     pub unreachable: bool,
     pub instances: Vec<Instance>,
@@ -24,11 +26,22 @@ pub struct Instance {
     pub id: String,
     pub name: String,
     pub sandbox: bool,
+    /// Whether this one opens when none is named.
+    pub default: bool,
     pub state: String,
     pub problem: String,
+    pub options: Vec<Setting>,
     pub shares: Vec<Share>,
     pub folders: Vec<String>,
     pub ports: Vec<Port>,
+}
+
+/// A setting of a system: a switch, which is `on` or `off`, or a text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Setting {
+    pub name: String,
+    pub switch: bool,
+    pub value: String,
 }
 
 /// The host's drives or one of its standard folders, and whether the system sees it.
@@ -64,6 +77,33 @@ impl Instance {
         }
     }
 
+    /// The words that make this system the one that opens when none is named.
+    pub fn make_default(&self) -> Vec<String> {
+        words(&["set-default", &self.id])
+    }
+
+    /// The words that open a terminal window, which asks for the default user.
+    pub fn set_up_user(&self) -> Vec<String> {
+        words(&["set-up-user", &self.id])
+    }
+
+    /// The words that turn a setting on or off.
+    pub fn turn(&self, setting: &str, on: bool) -> Vec<String> {
+        words(&["option", &self.id, setting, on_or_off(on)])
+    }
+
+    /// The words that give a setting the text that was typed; `None` when it has that already. An
+    /// empty one is what it is without a choice, except for a command, which there is then none of.
+    pub fn set(&self, setting: &Setting, typed: &str) -> Option<Vec<String>> {
+        let typed = typed.trim();
+        let value = if typed.is_empty() && setting.name != "boot-command" {
+            "--reset"
+        } else {
+            typed
+        };
+        (typed != setting.value).then(|| words(&["option", &self.id, &setting.name, value]))
+    }
+
     /// The words that share a folder of the host's, by its name or its path, or end that.
     pub fn share(&self, what: &str, on: bool) -> Vec<String> {
         words(&["share", &self.id, what, on_or_off(on)])
@@ -96,6 +136,17 @@ impl Instance {
                 &number.to_string(),
             ]))),
         }
+    }
+}
+
+impl Setting {
+    pub fn title(&self, texts: &Texts) -> String {
+        texts.get(&format!("Option_{}", self.name))
+    }
+
+    /// Whether this is the default user, and nobody is yet.
+    pub fn needs_user(&self) -> bool {
+        self.name == "default-user" && self.value.is_empty()
     }
 }
 

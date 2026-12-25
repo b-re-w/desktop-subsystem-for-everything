@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 use dsl_host_core::{layout, starting};
 
 mod docker;
+mod tarballs;
 mod terminal;
+mod two;
+mod user_files;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
 const ALWAYS: [&str; 3] = ["systemd", "systemd-journal", "dbus-daemon"];
@@ -110,15 +113,10 @@ fn share(programs: &Path, state: &Path, id: &str, folder: &Path) {
 /// Only root opens them ([`l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run`]
 /// looks). What the host tells the guest's first program goes over others, which must not be here:
 /// who opened one of those would be taken for that program.
-fn devices_of_the_host(id: &str) -> Vec<String> {
-    // The distribution's own service opens it, for each connection that shows this distribution's
-    // files, and no other's, to the user's programs on the host. Only Windows shows the
-    // guests' files so (at `\\dsx`), and no other host has anything for the service to talk to.
-    let files = cfg!(windows).then(|| format!("host-dsl-files-{id}"));
-    // The distribution's own service says over it which app a sound is of, and hears how loud the
-    // user has it. It has no part in the sound itself.
-    files.into_iter().chain(["host-dsl-sound".into()]).collect()
-}
+///
+/// The distribution's own service says over the one there is which app a sound is of, and hears how loud
+/// the user has it. It has no part in the sound itself.
+const DEVICES_OF_THE_HOST: [&str; 1] = ["host-dsl-sound"];
 
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
@@ -253,6 +251,17 @@ impl Shell {
         self.must(&["sysctl", "--write", "kernel.print-fatal-signals=1"]);
     }
 
+    /// Makes root the default user, so that a shell in a terminal opens without asking for one.
+    fn is_roots(&self) {
+        let chosen = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .args(["set-default-user", &self.id, "root"])
+            .status()
+            .unwrap();
+        assert!(chosen.success());
+    }
+
     fn look_around(&self) {
         for look in [
             "tail -n 100 /var/log/apt/term.log /var/log/dpkg.log",
@@ -305,7 +314,7 @@ impl Shell {
     /// Shuts the distribution down, which ends DSL. The next command starts both.
     fn power_off(&self) {
         self.run(&["systemctl", "poweroff"]);
-        if let Ok(Some(mut service)) = starting::Service::connect(&self.state) {
+        if let Ok(Some(service)) = starting::Service::connect(&self.state) {
             let _ = service.watch(|_| false);
         }
     }
@@ -371,7 +380,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert_eq!(String::from_utf8_lossy(&both.stderr).trim(), "wrong");
 
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
-    let expected: Vec<String> = devices_of_the_host(&shell.id)
+    let expected: Vec<String> = DEVICES_OF_THE_HOST
         .iter()
         .map(|name| format!("/dev/{name} 600 root"))
         .collect();
@@ -401,6 +410,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     assert!(cat.stdout == bytes, "{} bytes came back", cat.stdout.len());
     assert_eq!(cat.status.code(), Some(0));
 
+    shell.is_roots();
     let soon = Duration::from_secs(60);
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(
@@ -839,6 +849,7 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     let did = shell.must(&["timeout", "60", "cat", "/tmp/done"]);
     assert_eq!(did.trim(), "did-it");
 
+    shell.is_roots();
     let state = shell.state.to_str().unwrap();
     let mut window = terminal::Terminal::start(
         &shell

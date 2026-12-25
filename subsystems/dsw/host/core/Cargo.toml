@@ -1,0 +1,13 @@
+[package]
+name = "dsw-host-core"
+version = "0.1.0"
+description = "What DSW's sandbox does with an app, whatever the host does it with"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dsw-view = { path = "../view" }
+dsx-base = { path = "../../../../dsx/base" }
+serde_json = "1"

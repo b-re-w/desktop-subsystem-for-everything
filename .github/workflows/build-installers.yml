@@ -115,6 +115,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'the settings app did not build' }
           }
 
+      # Only the test of an update builds a DSL that takes lists of this key.
+      - name: Make the key of the update's test
+        if: env.NEXT != ''
+        shell: bash
+        run: bash .github/scripts/installer/test-update.sh key .scratch/update-key
+
       - name: Build setup.exe
         run: |
           $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=DSL test build' `
@@ -140,6 +146,13 @@ jobs:
           if ($why -notmatch 'would be without cuda\\libnvidia-ml.so.1') { throw "the build said: $why" }
           exit 0
 
+      - name: Write the list of the update's test
+        if: env.NEXT != ''
+        shell: bash
+        run: |
+          bash .github/scripts/installer/test-update.sh list .scratch/update-key "$NEXT" windows-${{ matrix.arch }} "subsystems/dsl/target/installer/setup-$NEXT-${{ matrix.arch }}.exe"
+          rm -r .scratch/update-key
+
       - name: Upload setup.exe
         uses: actions/upload-artifact@v4
         with:
@@ -154,7 +167,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsl-windows-${{ matrix.arch }}-next
-          path: subsystems/dsl/target/installer/setup-${{ env.NEXT }}-${{ matrix.arch }}.exe
+          path: |
+            subsystems/dsl/target/installer/setup-${{ env.NEXT }}-${{ matrix.arch }}.exe
+            subsystems/dsl/target/installer/program-*
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -309,6 +324,12 @@ jobs:
             --host ${{ matrix.machine }}-unknown-linux-gnu --guest ${{ matrix.machine }}-unknown-linux-musl \
             --glibc ".scratch/guest-process/$VERSION/glibc"
 
+      # Only the test of an update builds a DSL that takes lists of this key.
+      - name: Make the key of the update's test
+        if: env.NEXT != ''
+        shell: bash
+        run: bash .github/scripts/installer/test-update.sh key .scratch/update-key
+
       - name: Build the packages
         run: |
           settings=(); [ ! -e .scratch/settings/dsx-settings ] || settings=(--settings .scratch/settings/dsx-settings)
@@ -339,6 +360,16 @@ jobs:
           fi
           grep -F 'only with glibc 2.36 or newer' why
 
+      - name: Write the list of the update's test
+        if: env.NEXT != ''
+        shell: bash
+        run: |
+          arch=${{ matrix.guest == 'x86_64' && 'x64' || 'arm64' }}
+          for kind in deb rpm; do
+            bash .github/scripts/installer/test-update.sh list .scratch/update-key "$NEXT" "linux-$arch-$kind" ".scratch/packages-$NEXT"/*."$kind"
+          done
+          rm -r .scratch/update-key
+
       - name: Upload the packages
         uses: actions/upload-artifact@v4
         with:
@@ -359,6 +390,7 @@ jobs:
           path: |
             .scratch/packages-${{ env.NEXT }}/*.deb
             .scratch/packages-${{ env.NEXT }}/*.rpm
+            .scratch/packages-${{ env.NEXT }}/program-*
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 1
@@ -402,6 +434,12 @@ jobs:
           python3 subsystems/dsl/host/packaging/licenses/notices.py .scratch/licenses \
             --host aarch64-apple-darwin --guest aarch64-unknown-linux-musl
 
+      # Only the test of an update builds a DSL that takes lists of this key.
+      - name: Make the key of the update's test
+        if: env.NEXT != ''
+        shell: bash
+        run: bash .github/scripts/installer/test-update.sh key .scratch/update-key
+
       - name: Build the package
         run: |
           for version in $VERSION $NEXT; do
@@ -416,6 +454,13 @@ jobs:
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
               --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses
           done
+
+      - name: Write the list of the update's test
+        if: env.NEXT != ''
+        shell: bash
+        run: |
+          bash .github/scripts/installer/test-update.sh list .scratch/update-key "$NEXT" macos-arm64 ".scratch/packages-$NEXT"/*.pkg
+          rm -r .scratch/update-key
 
       - name: Upload the package
         uses: actions/upload-artifact@v4
@@ -432,7 +477,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsl-macos-arm64-next
-          path: .scratch/packages-${{ env.NEXT }}/*.pkg
+          path: |
+            .scratch/packages-${{ env.NEXT }}/*.pkg
+            .scratch/packages-${{ env.NEXT }}/program-*
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 1

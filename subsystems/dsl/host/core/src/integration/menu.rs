@@ -159,19 +159,11 @@ impl Menu {
         let opener = own.with_file_name(format!("{OPENER}{}", std::env::consts::EXE_SUFFIX));
         let usual = crate::places::state();
         let state_told = (usual.as_deref() != Some(state)).then(|| state.to_owned());
-        let sandbox = is_sandbox();
-        let names = names.into_iter().map(|(id, distribution)| {
-            let names = Names {
-                distribution,
-                sandbox,
-            };
-            (id, names)
-        });
         let mut menu = Menu {
             shell: Box::new(host::Host::new(state)?),
             index_at: Some(layout::apps(state).join("index")),
             index: Index::new(),
-            names: names.collect(),
+            names: named(names),
             language: language().tag(),
             opener,
             state: state_told,
@@ -182,6 +174,21 @@ impl Menu {
         }
         menu.clear_uninstalled();
         Ok(menu)
+    }
+
+    /// These are the installed distributions from now on, as in [`Menu::open`]. Gives those that have
+    /// another name than before, whose entries are of the old one until their apps are told again.
+    pub fn set_installed(&mut self, names: BTreeMap<String, Option<String>>) -> Vec<String> {
+        let names = named(names);
+        let other = |(id, new): &(&String, &Names)| {
+            let old = self.names.get(*id);
+            old.is_some_and(|old| old.distribution != new.distribution)
+        };
+        let renamed = names.iter().filter(other).map(|(id, _)| id.clone());
+        let renamed: Vec<String> = renamed.collect();
+        self.names = names;
+        self.clear_uninstalled();
+        renamed
     }
 
     /// Takes away the entries of distributions that are not installed.
@@ -359,6 +366,18 @@ impl Menu {
     }
 }
 
+fn named(names: BTreeMap<String, Option<String>>) -> BTreeMap<String, Names> {
+    let sandbox = is_sandbox();
+    let named = |(id, distribution)| {
+        let names = Names {
+            distribution,
+            sandbox,
+        };
+        (id, names)
+    };
+    names.into_iter().map(named).collect()
+}
+
 /// Takes away the entries of distributions that are not among `installed`.
 pub fn clear(state: &Path, installed: &[String]) -> Result<(), String> {
     let names = installed.iter().map(|id| (id.clone(), None)).collect();
@@ -532,5 +551,22 @@ mod tests {
         menu.names.remove("a");
         menu.clear_uninstalled();
         assert_eq!(entries.files(), ["파일 (B)"]);
+    }
+
+    #[test]
+    fn l_fr13_a_distribution_that_comes_or_goes_while_dsl_runs_changes_the_others_names() {
+        let (mut menu, entries) = menu(&["a"], false);
+        let installed = |ids: &[&str]| -> BTreeMap<String, Option<String>> {
+            let several = ids.len() > 1;
+            let named = |id: &&str| ((*id).to_owned(), several.then(|| id.to_uppercase()));
+            ids.iter().map(named).collect()
+        };
+        assert_eq!(menu.set_installed(installed(&["a", "b"])), ["a"]);
+        menu.take(whole("a", vec![app("files", "파일")]));
+        menu.take(whole("b", vec![app("files", "파일")]));
+        assert_eq!(entries.files().len(), 2);
+        assert_eq!(menu.set_installed(installed(&["b"])), ["b"]);
+        assert_eq!(entries.files().len(), 1);
+        assert!(menu.set_installed(installed(&["b"])).is_empty());
     }
 }

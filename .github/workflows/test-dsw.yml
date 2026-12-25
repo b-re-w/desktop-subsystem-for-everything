@@ -1,0 +1,125 @@
+# DSW's sandbox on a Windows host. Started by hand; nothing starts it on a push.
+#
+# On each processor it checks the format and the lints, builds what is shipped with build.ps1, and
+# runs every test. The tests install a program of our own in containers of their own, for each kind
+# of program the computer runs, and remove it again. What they printed is kept with the build.
+name: DSW test
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: dsw-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: "1"
+  MANIFEST: subsystems/dsw/Cargo.toml
+
+jobs:
+  sandbox:
+    name: Run the sandbox (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, others: i686-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, others: "i686-pc-windows-msvc,x86_64-pc-windows-msvc" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # The ARM64 runner image does not always carry a Rust toolchain.
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},${{ matrix.others }}
+          components: rustfmt, clippy
+
+      - name: Show the host
+        run: |
+          New-Item -ItemType Directory -Force .scratch/logs | Out-Null
+          rustc -vV | Tee-Object .scratch/logs/host.txt
+          [Environment]::OSVersion.VersionString | Tee-Object -Append .scratch/logs/host.txt
+          whoami /groups | Out-File -Append .scratch/logs/host.txt
+
+      - name: Keep the Rust build between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsw -> target
+          key: dsw-${{ matrix.os }}
+
+      - name: Fetch the source of Detours
+        run: ./subsystems/dsw/host/platform/windows/detours/fetch.ps1
+
+      - name: Check the format
+        run: cargo fmt --all --manifest-path $env:MANIFEST -- --check
+
+      - name: Check the lints
+        run: cargo clippy --locked --workspace --all-targets --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- -D warnings
+
+      # The next three run whatever the one before gave, so one run tells of every failure.
+      - name: Build what is shipped
+        if: ${{ !cancelled() }}
+        run: |
+          ./subsystems/dsw/host/packaging/windows/build.ps1 -Out .scratch/dsw *>&1 |
+            Tee-Object .scratch/logs/build.txt
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-package32.exe', 'dsw-helper64.exe', 'dsw-helper32.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
+            if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
+          }
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-helper64.exe') {
+            $says = (Get-Item ".scratch/dsw/$file").VersionInfo
+            "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"
+            if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
+          }
+
+      - name: Build the library and the probe for every kind of program
+        if: ${{ !cancelled() }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
+          # As they are shipped: this computer may have no C runtime for programs of another kind.
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          foreach ($target in '${{ matrix.others }}'.Split(',')) {
+            cargo build --locked -p dsw-inside -p dsw-package -p dsw-helper -p dsw-probe --target $target --manifest-path $env:MANIFEST
+          }
+
+      - name: Run the tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          DSW_TEST_NARROW: ${{ github.workspace }}/subsystems/dsw/target/i686-pc-windows-msvc/debug
+          DSW_TEST_X64: ${{ github.workspace }}/subsystems/dsw/target/x86_64-pc-windows-msvc/debug
+        run: |
+          cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- --include-ignored --nocapture --test-threads=1 *>&1 |
+            Tee-Object .scratch/logs/tests.txt
+          exit $LASTEXITCODE
+
+      # A program that breaks before it can write its answer leaves only what the host wrote of it.
+      - name: Keep what the host wrote of broken programs
+        if: ${{ !cancelled() }}
+        run: |
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddHours(-1) } -ErrorAction SilentlyContinue |
+            Where-Object ProviderName -in 'Application Error', 'Windows Error Reporting', 'SideBySide' |
+            Format-List TimeCreated, ProviderName, Message | Out-File .scratch/logs/events.txt
+          exit 0
+
+      - name: Keep the logs and the build
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsw-${{ matrix.target }}
+          path: |
+            .scratch/logs
+            .scratch/dsw
+          include-hidden-files: true
+          retention-days: 7

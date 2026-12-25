@@ -108,6 +108,11 @@ public sealed class InstanceRow : Row<Instance>
         ? AccessibleText.ItemName(_text, _text.Get("Sandbox"), StateText)
         : StateText);
 
+    /// <summary>Whether this one opens when none is named.</summary>
+    public bool IsDefault => Value.Default;
+    public bool IsNotDefault => !Value.Default;
+
+    public ObservableCollection<OptionRow> Options { get; } = new();
     public ObservableCollection<PortRow> Ports { get; } = new();
     public bool HasNoPorts => Ports.Count == 0;
     public ObservableCollection<ShareRow> Shares { get; } = new();
@@ -118,6 +123,7 @@ public sealed class InstanceRow : Row<Instance>
 
     protected override void Updated()
     {
+        Options.Show(Value.Options, option => option.Name, option => new OptionRow(this, _text, option));
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));
@@ -137,8 +143,63 @@ public sealed class InstanceRow : Row<Instance>
 
     internal void Refuse(string why) => _failed(why);
 
+    /// <summary>Makes this system the one that opens when none is named.</summary>
+    public async Task MakeDefaultAsync()
+    {
+        if (!await DoAsync("set-default"))
+        {
+            Changed();
+        }
+    }
+
     /// <summary>Shares one of the host's folders with this system.</summary>
     public Task AddFolderAsync(string folder) => DoAsync("share", folder, "on");
+}
+
+/// <summary>A setting of a system.</summary>
+public sealed class OptionRow : Row<Option>
+{
+    private readonly InstanceRow _owner;
+    private readonly ITextSource _text;
+
+    public OptionRow(InstanceRow owner, ITextSource text, Option value) : base(value)
+    {
+        _owner = owner;
+        _text = text;
+    }
+
+    public string Title => _text.Get("Option_" + Value.Name);
+    public bool IsSwitch => Value.IsSwitch;
+    public bool IsText => !Value.IsSwitch;
+    public bool IsOn => Value.Value == "on";
+    public string Text => Value.IsSwitch ? "" : Value.Value;
+    /// <summary>Whether this is the default user, and nobody is yet.</summary>
+    public bool NeedsUser => Value.Name == "default-user" && Text.Length == 0;
+    public string SetUpName => AccessibleText.ItemName(_text, _text.Get("User_SetUp"), Title);
+
+    /// <summary>Opens a terminal window that asks for the default user.</summary>
+    public Task SetUpUserAsync() => _owner.DoAsync("set-up-user");
+
+    /// <summary>Gives the setting the value that was typed. An empty one is what it is without a
+    /// choice, except for a command, which there is then none of.</summary>
+    public async Task SetTextAsync(string typed)
+    {
+        typed = typed.Trim();
+        if (typed == Text || !await SetAsync(typed.Length > 0 || Value.Name == "boot-command" ? typed : "--reset"))
+        {
+            Changed();
+        }
+    }
+
+    public async Task SetOnAsync(bool on)
+    {
+        if (!await SetAsync(on ? "on" : "off"))
+        {
+            Changed();
+        }
+    }
+
+    private Task<bool> SetAsync(string value) => _owner.DoAsync("option", Value.Name, value);
 }
 
 /// <summary>A port of a system.</summary>

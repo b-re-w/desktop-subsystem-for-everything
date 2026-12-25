@@ -1,23 +1,32 @@
-//! A distribution's disk for all that changes, as it is before the guest first starts: a file of
-//! zeros that takes no room on the host. The guest makes the file system in it.
+//! The file of a file system that the guest makes at its first start: zeros that take no room on the
+//! host.
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-/// The most a distribution's data may grow to. The file takes room only for what is written, and
-/// what the guest deletes gives the room back, so this is no reservation.
-pub const LARGEST: u64 = 1 << 40;
-
-/// Makes the disk at `path`, where nothing is yet.
+/// Makes the file at `path`, where nothing is yet.
 pub fn make(path: &Path, size: u64) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let made = without_room(&file).and_then(|()| file.set_len(size));
+    let file = begin(path)?;
+    let made = file.set_len(size);
     if made.is_err() {
         drop(file);
         let _ = std::fs::remove_file(path);
     }
     made
+}
+
+/// Makes an empty file at `path`, where nothing is yet. What is never written of it takes no room.
+pub fn begin(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    match without_room(&file) {
+        Ok(()) => Ok(file),
+        Err(why) => {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            Err(why)
+        }
+    }
 }
 
 /// Has the host give the file room only for what is written to it, before it has a length:

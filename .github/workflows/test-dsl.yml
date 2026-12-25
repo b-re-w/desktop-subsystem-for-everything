@@ -9,7 +9,7 @@
 #     itself, twice; then
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
 #     services the user turned on start again with it; Docker from Ubuntu's own packages runs
-#     containers
+#     containers; and a second Ubuntu runs beside it, which starts, ends and is set up by itself
 #
 # On Windows and macOS a distribution's processes run in compartments, which need the computer's
 # hypervisor. GitHub's ARM64 computers of both have none, so ARM64 is started on Linux alone,
@@ -58,6 +58,8 @@ permissions:
 
 env:
   DISTRIBUTION: ubuntu-24.04
+  # Another one beside it.
+  SECOND: ubuntu-26.04
 
 jobs:
   kernel:
@@ -422,6 +424,7 @@ jobs:
             echo "DSL_TEST_PROGRAMS=$root/.scratch/dsl-boot/programs"
             echo "DSL_TEST_IMAGE=$root/.scratch/dsl-boot/image/image"
             echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
+            echo "DSL_TEST_SECOND=$SECOND"
             echo "DSL_TEST_STATE=$state"
             echo "DSL_TEST_ONLY=$ONLY"
           } >> "$GITHUB_ENV"
@@ -458,6 +461,36 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named
+
+      - name: Find what Ubuntu writes among the host's files
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_x_fr6_what_the_user_writes_is_in_files_of_the_host_and_its_room_comes_back
+
+      - name: Open an Ubuntu that has the disk of DSL's first builds
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_a_distribution_with_the_old_disk_opens_with_all_its_files
+
+      - name: Encrypt a disk in a file with Ubuntu's own tools
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file
+
+      - name: Export Ubuntu and import it under another name
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_an_exported_distribution_is_the_same_under_another_name
+
+      - name: Make a distribution of a file that the user has
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_a_distribution_is_made_of_a_file_that_the_user_has
+
+      - name: Move Ubuntu to another folder and limit its size
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit
 
       - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
@@ -503,6 +536,12 @@ jobs:
             docker run --rm "$image" /bin/true
             echo "docker run on the runner itself: $(( ($(date +%s%N) - begin) / 1000000 )) ms"
           done
+
+      # It downloads the second one from its publisher, as for a user.
+      - name: Run two distributions side by side
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh two::l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way 1800
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.
