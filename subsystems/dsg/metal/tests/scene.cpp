@@ -34,34 +34,27 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
-#include <psapi.h>
-
-// The libraries that were loaded before Vulkan was ended, for a crash in one that is gone.
-static std::vector<MODULEINFO> modules;
-static std::vector<std::string> moduleNames;
-
-static void noteModules() {
-    HMODULE loaded[512];
-    DWORD size = 0;
-    EnumProcessModules(GetCurrentProcess(), loaded, sizeof(loaded), &size);
-    for (DWORD i = 0; i < size / sizeof(HMODULE) && i < 512; ++i) {
-        char name[MAX_PATH] {};
-        MODULEINFO info {};
-        GetModuleFileNameA(loaded[i], name, MAX_PATH);
-        GetModuleInformation(GetCurrentProcess(), loaded[i], &info, sizeof(info));
-        modules.push_back(info);
-        moduleNames.push_back(name);
-    }
-}
 
 // Linux keeps a core of a crash; here the crash says itself where it was.
 static LONG WINAPI sayWhere(EXCEPTION_POINTERS* exception) {
     fflush(stdout);
-    fprintf(stderr, "scene: exception %08lx\n", exception->ExceptionRecord->ExceptionCode);
-    for (size_t i = 0; i < modules.size(); ++i) {
-        const auto into = static_cast<char*>(exception->ExceptionRecord->ExceptionAddress) - static_cast<char*>(modules[i].lpBaseOfDll);
-        if (into >= 0 && into < static_cast<ptrdiff_t>(modules[i].SizeOfImage)) {
-            fprintf(stderr, "  at %s+0x%zx\n", moduleNames[i].c_str(), static_cast<size_t>(into));
+    fprintf(stderr, "scene: exception %08lx at %p\n", exception->ExceptionRecord->ExceptionCode, exception->ExceptionRecord->ExceptionAddress);
+    // a library that is gone is known only by what Windows keeps of the last ones it unloaded
+    struct Unloaded {
+        char* base;
+        SIZE_T size;
+        ULONG sequence;
+        ULONG time;
+        ULONG checksum;
+        WCHAR name[32];
+        ULONG version[2];
+    };
+    const auto trace = reinterpret_cast<Unloaded*(NTAPI*)()>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetUnloadEventTrace"));
+    const auto* unloaded = trace ? trace() : nullptr;
+    for (int i = 0; unloaded && i < 16; ++i) {
+        const auto into = static_cast<char*>(exception->ExceptionRecord->ExceptionAddress) - unloaded[i].base;
+        if (unloaded[i].base && into >= 0 && static_cast<SIZE_T>(into) < unloaded[i].size) {
+            fprintf(stderr, "  in %.32ls+0x%zx, which was unloaded\n", unloaded[i].name, static_cast<size_t>(into));
         }
     }
     const HANDLE process = GetCurrentProcess();
@@ -428,10 +421,6 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         fprintf(stderr, "scene: %s\n", e.what());
     }
-
-#ifdef _WIN32
-    noteModules();
-#endif
 
     running = false;
     device->wakeupEventLoop();
