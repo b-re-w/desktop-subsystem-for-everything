@@ -1377,8 +1377,8 @@ mod tests {
             kind: control::ImeInputKind::Text as i32,
             text: "say hanja".into(),
             text_start: 100,
-            selection_start: 9,
-            selection_end: 9,
+            selection_start: 109,
+            selection_end: 109,
             ..Default::default()
         };
         say(&mut tasks, Body::ImeEditor(editor));
