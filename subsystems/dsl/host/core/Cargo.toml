@@ -41,8 +41,8 @@ dsx-hal = { path = "../../../../dsx/hal" }
 dsx-process = { path = "../../../../dsx/process" }
 dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
-# The proxy the host's settings name, for downloads.
-dsx-proxy = { path = "../../../../dsx/hal/proxy" }
+# The keys that the lists of DSL's releases are signed with. The tests make their own.
+ed25519-dalek = "2"
 prost = "0.14"
 # What the settings app reads.
 serde_json = "1"

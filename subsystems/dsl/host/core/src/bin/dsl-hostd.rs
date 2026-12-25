@@ -39,6 +39,7 @@ use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
     choosing, install, layout, leaving, limit, log, places, running, service, session_end,
+    terminal_profiles, update,
 };
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
@@ -237,6 +238,12 @@ fn run_guest(
     let distributions = held::at_start(state, installed.ids());
     let distributions_in = layout::distributions(state);
     layout::make_folder(&distributions_in).map_err(at(&distributions_in))?;
+
+    // What setup could not do for this user as it replaced DSL, or installed it again.
+    update::clean(state);
+    if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
+        eprintln!("dsl-hostd: {why}");
+    }
 
     let first = match &arguments.export {
         Some(_) => Vec::new(),

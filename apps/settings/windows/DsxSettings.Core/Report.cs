@@ -5,6 +5,7 @@ namespace Dsx.Settings.Core;
 
 /// <summary>What a subsystem's program says of its installed systems, one line of JSON.</summary>
 public sealed record Report(
+    [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("unreachable")] bool Unreachable,
     [property: JsonPropertyName("instances")] IReadOnlyList<Instance> Instances)
 {

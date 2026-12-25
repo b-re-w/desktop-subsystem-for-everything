@@ -302,7 +302,7 @@ namespace Dsl.Setup
             this.ResultPanel.Visibility = Visible(screen == Screen.Result);
             this.HelpPanel.Visibility = Visible(screen == Screen.Help);
 
-            bool passive = this.app.Display != Display.Full;
+            bool passive = this.app.Display != Display.Full && screen != Screen.Result;
             this.CancelButton.Visibility = Visible(screen == Screen.Detecting || screen == Screen.Install || screen == Screen.Progress);
             this.CloseButton.Visibility = Visible(screen == Screen.Maintenance || close);
             this.UninstallButton.Visibility = Visible(screen == Screen.Maintenance);
