@@ -5,11 +5,14 @@ use dsx_settings::texts::{languages, markup, resolve, table, Texts};
 
 /// Two distributions, as `dsl settings --json` says them.
 const TWO: &str = r#"{"unreachable":false,"instances":[
- {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",
+ {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"default":true,"state":"running","problem":"",
+  "options":[{"name":"default-user","switch":false,"value":"ana","chosen":true},
+             {"name":"boot-command","switch":false,"value":"date","chosen":true},
+             {"name":"hosts-file","switch":true,"value":"on","chosen":false}],
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
            {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}]},
- {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"state":"stopped","problem":"",
+ {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,"state":"stopped","problem":"","options":[],
   "shares":[],"folders":[],"ports":[]}]}"#;
 
 fn two() -> (Instance, Instance, Texts) {
@@ -39,6 +42,43 @@ fn x_fr20_sharing_a_folder_is_asked_of_that_distribution_alone() {
         zorin.share("/srv/my files", true),
         ["share", "zorin-18-core", "/srv/my files", "on"]
     );
+}
+
+#[test]
+fn l_fr10_l_fr19_a_setting_is_asked_of_its_distribution_alone() {
+    let (ubuntu, zorin, texts) = two();
+    assert_eq!((ubuntu.default, zorin.default), (true, false));
+    assert_eq!(zorin.make_default(), ["set-default", "zorin-18-core"]);
+    let [user, command, hosts] = &ubuntu.options[..] else {
+        panic!("{:?}", ubuntu.options);
+    };
+    assert_eq!(user.title(&texts), "Default user");
+    let set = |setting, typed| ubuntu.set(setting, typed);
+    let asked = |name: &str, value: &str| {
+        let words = ["option", "ubuntu-24.04", name, value];
+        Some(words.map(str::to_owned).to_vec())
+    };
+    assert_eq!(set(user, " bo "), asked("default-user", "bo"));
+    assert_eq!(set(user, "ana"), None);
+    assert_eq!(set(user, ""), asked("default-user", "--reset"));
+    // No command is a choice too.
+    assert_eq!(set(command, ""), asked("boot-command", ""));
+    let turned = ubuntu.turn(&hosts.name, false);
+    assert_eq!(turned, ["option", "ubuntu-24.04", "hosts-file", "off"]);
+}
+
+#[test]
+fn l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up() {
+    let (ubuntu, zorin, _) = two();
+    assert!(!ubuntu.options[0].needs_user());
+    let mut user = ubuntu.options[0].clone();
+    user.value.clear();
+    assert!(user.needs_user());
+    // An empty command is a choice, and no user.
+    let mut command = ubuntu.options[1].clone();
+    command.value.clear();
+    assert!(!command.needs_user());
+    assert_eq!(zorin.set_up_user(), ["set-up-user", "zorin-18-core"]);
 }
 
 #[test]

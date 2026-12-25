@@ -2,22 +2,26 @@
 //! apps there are and opens what it is asked to, and the entries of the host's start menu, which
 //! ask for an app. An entry waits until the guest has started and its app was opened; it is told
 //! the reason when it was not. The `dsl` command asks where they do, for a folder of the host's to
-//! be shared or not, and hears there how each distribution is.
+//! be shared or not, for one distribution to start or end, for its files to be let go of or written to a
+//! tarball and for a shell, and hears there how each distribution is.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use dsl_integration_protocol::{
-    answer, decode, encode, send, Body, ChangeShares, OpenApp, Opened, ShareFolder,
+    answer, decode, encode, send, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
+    OpenShell, Opened, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
 use dsx_transport::{Connection, FrameSender};
 
 use super::menu::Menu;
 use super::shares::Sharing;
 use super::{lock, say, BUILD};
+use crate::power::Power;
 use crate::session::Session;
+use crate::shells;
 
 #[derive(Default)]
 struct Guest {
@@ -34,19 +38,37 @@ pub struct Opening {
     menu: Mutex<Menu>,
     shares: Arc<Sharing>,
     session: Arc<Session>,
+    power: Arc<Power>,
     guest: Mutex<Guest>,
     came: Condvar,
+    /// What lets go of a distribution's file server, which serves as one user.
+    file_servers: Mutex<BTreeMap<String, LetGo>>,
 }
 
+pub type LetGo = Box<dyn Fn() + Send + Sync>;
+
 impl Opening {
-    pub fn new(menu: Menu, shares: Arc<Sharing>, session: Arc<Session>) -> Opening {
+    pub fn new(
+        menu: Menu,
+        shares: Arc<Sharing>,
+        session: Arc<Session>,
+        power: Arc<Power>,
+    ) -> Opening {
         Opening {
             menu: Mutex::new(menu),
             shares,
             session,
+            power,
             guest: Mutex::default(),
             came: Condvar::new(),
+            file_servers: Mutex::default(),
         }
+    }
+
+    /// `let_go` is called when the distribution gets another user while it runs: what is opened of
+    /// its files from then on is that user's.
+    pub fn on_new_user(&self, distribution: &str, let_go: LetGo) {
+        lock(&self.file_servers).insert(distribution.to_owned(), let_go);
     }
 
     /// The guest's first program, until it goes away.
@@ -100,12 +122,129 @@ impl Opening {
         let (request, done) = match decode(&frame) {
             Ok(Some(Body::OpenApp(asked))) => (asked.request, self.open(asked)),
             Ok(Some(Body::ShareFolder(asked))) => (asked.request, self.share(asked)),
+            Ok(Some(Body::StartDistribution(asked))) => {
+                let done = self.power.start_and_wait(&asked.distribution);
+                (asked.request, done)
+            }
+            Ok(Some(Body::UseDefaultUser(asked))) => {
+                (asked.request, self.use_default_user(asked.distribution))
+            }
+            Ok(Some(Body::StopDistribution(asked))) => {
+                self.power.stop(&asked.distribution, asked.force);
+                (asked.request, Ok(()))
+            }
+            Ok(Some(Body::ReleaseDistribution(asked))) => {
+                return self.release(connection, asked.request, &asked.distribution);
+            }
+            Ok(Some(Body::ReadInstalled(asked))) => (asked.request, self.power.read_installed()),
+            Ok(Some(Body::ExportDistribution(asked))) => {
+                let request = asked.request;
+                self.power
+                    .export(&asked.distribution, connection, |to, how| {
+                        let error = how.err().unwrap_or_default();
+                        let _ = send(to, Body::Opened(Opened { request, error }));
+                    });
+                return;
+            }
+            Ok(Some(Body::OpenShell(asked))) => return self.shell(connection, asked),
+            Ok(Some(Body::AskMemory(asked))) => match self.memory(asked.request) {
+                Ok(used) => {
+                    let _ = send(&mut *connection, Body::MemoryUse(used));
+                    return;
+                }
+                Err(why) => (asked.request, Err(why)),
+            },
             Ok(Some(Body::WatchDistributions(_))) => return self.tell_distributions(connection),
             Ok(_) => return,
             Err(why) => return say(&format!("an entry is not understood: {why}")),
         };
         let error = done.err().unwrap_or_default();
         let _ = send(&mut *connection, Body::Opened(Opened { request, error }));
+    }
+
+    /// Ends a distribution and lets go of its files, until the program at the other end says that it is
+    /// done with them, or leaves. When the guest goes with that distribution, that program hears it by the
+    /// end of the connection, once nothing runs.
+    fn release(&self, mut connection: Box<dyn Connection>, request: u64, id: &str) {
+        let error = match self.power.release(id) {
+            Ok(true) => String::new(),
+            Ok(false) => return self.session.wait_until_stopped(),
+            Err(why) => why,
+        };
+        let is_released = error.is_empty();
+        let told = send(&mut *connection, Body::Opened(Opened { request, error }));
+        if !is_released {
+            return;
+        }
+        let asked = told.ok().and_then(|()| connection.recv(None).ok());
+        // It may have left in the middle, after the list was another.
+        let done = self.power.read_installed();
+        self.session.let_start(id);
+        if let Some(Ok(Some(Body::ReadInstalled(asked)))) = asked.map(|frame| decode(&frame)) {
+            let opened = Opened {
+                request: asked.request,
+                error: done.err().unwrap_or_default(),
+            };
+            let _ = send(&mut *connection, Body::Opened(opened));
+        } else if let Err(why) = done {
+            say(&why);
+        }
+    }
+
+    /// `names` are the installed distributions, with the name that each one's entries have in the start
+    /// menu where there are several.
+    pub fn set_installed(&self, names: BTreeMap<String, Option<String>>) {
+        let renamed = lock(&self.menu).set_installed(names);
+        for distribution in renamed {
+            if !self.session.is_on(&distribution) {
+                // All of its apps are told as it starts.
+                continue;
+            }
+            // So they are when the guest comes.
+            if let Some((_, sender)) = &mut lock(&self.guest).sender {
+                let _ = sender.send(&encode(Body::TellApps(TellApps { distribution })));
+            }
+        }
+    }
+
+    /// Opens a shell, which has the connection for itself from then on.
+    fn shell(&self, mut connection: Box<dyn Connection>, asked: OpenShell) {
+        let request = asked.request;
+        let opened = self.power.shell(dsl_base_protocol::types::OpenShell {
+            distribution: asked.distribution,
+            user: asked.user,
+            command: asked.command,
+            rows: asked.rows,
+            cols: asked.cols,
+            pty: asked.pty,
+            folder: asked.folder,
+            folder_or_home: asked.folder_or_home,
+            ..Default::default()
+        });
+        let (shell, error) = match opened {
+            Ok(shell) => (Some(shell), String::new()),
+            Err(why) => (None, why),
+        };
+        let told = send(&mut *connection, Body::Opened(Opened { request, error }));
+        if let (Some(shell), Ok(())) = (shell, told) {
+            // Either side may leave at any time.
+            let _ = shells::pass(connection, shell);
+        }
+    }
+
+    fn memory(&self, request: u64) -> Result<MemoryUse, String> {
+        let used = self.power.memory()?.into_iter();
+        let distributions = used.map(|one| DistributionMemory {
+            id: one.id,
+            private_kb: one.private_kb,
+            shared_kb: one.shared_kb,
+            anonymous_kb: one.anonymous_kb,
+            file_kb: one.file_kb,
+        });
+        Ok(MemoryUse {
+            request,
+            distributions: distributions.collect(),
+        })
     }
 
     /// Tells the program at the other end how each distribution is until it leaves.
@@ -136,25 +275,94 @@ impl Opening {
                 )
             })?;
         }
+        self.start(&asked.distribution)?;
+        asked.user = self.power.default_user(&asked.distribution);
         self.ask_and_wait(|request| {
             asked.request = request;
             Body::OpenApp(asked)
         })
     }
 
+    /// Has a distribution run, for the guest to be asked for something of it. It may still be
+    /// starting then: the guest does what it is asked as soon as it can.
+    fn start(&self, distribution: &str) -> Result<(), String> {
+        self.power.start(distribution)?;
+        self.session.wait_until_there(distribution)
+    }
+
+    /// Something on the host opens a file of a distribution, whose file server is to connect.
+    pub fn serve_files(&self, distribution: String) -> Result<(), String> {
+        self.start(&distribution)?;
+        let user = self.power.default_user(&distribution);
+        let asked = ServeFiles { distribution, user };
+        self.ask(|_| (Body::ServeFiles(asked), None))
+    }
+
     /// Turns something of the host's on or off for a distribution, which has it so when this
     /// returns.
     fn share(&self, asked: ShareFolder) -> Result<(), String> {
-        let distribution = asked.distribution;
-        (self.shares).switch(&distribution, &asked.what, asked.on, |removed, added| {
-            self.ask_and_wait(|request| {
-                Body::ChangeShares(ChangeShares {
-                    request,
-                    distribution: distribution.clone(),
-                    removed,
-                    added,
-                })
+        let id = &asked.distribution;
+        (self.shares).switch(id, &asked.what, asked.on, |removed, added| {
+            self.change_shares(id, removed, added)
+        })
+    }
+
+    /// A distribution that starts said what its own file has: it may turn the drives off.
+    pub fn settings_read(&self, id: &str) {
+        let done =
+            (self.shares).read_again(id, |removed, added| self.change_shares(id, removed, added));
+        if let Err(why) = done {
+            say(&format!("{id} does not see what it is set to: {why}"));
+        }
+    }
+
+    /// Has the guest show a distribution what changed. One that is off sees it as it starts.
+    fn change_shares(
+        &self,
+        distribution: &str,
+        removed: Vec<String>,
+        added: Vec<String>,
+    ) -> Result<(), String> {
+        self.tell_running(distribution, |request| {
+            Body::ChangeShares(ChangeShares {
+                request,
+                distribution: distribution.to_owned(),
+                removed,
+                added,
             })
+        })
+    }
+
+    /// The first default user of a distribution was set up. One that is off has it as it starts.
+    fn use_default_user(&self, distribution: String) -> Result<(), String> {
+        let user = self.power.default_user(&distribution);
+        if let Some(let_go) = lock(&self.file_servers).get(&distribution) {
+            let_go();
+        }
+        self.tell_running(&distribution.clone(), |request| {
+            Body::UseDefaultUser(UseDefaultUser {
+                request,
+                distribution,
+                user,
+            })
+        })
+    }
+
+    /// Asks the guest for something in a distribution, and waits until it is done, unless that one
+    /// is off: it starts with things as they are then.
+    fn tell_running(
+        &self,
+        distribution: &str,
+        body: impl FnOnce(u64) -> Body,
+    ) -> Result<(), String> {
+        if self.session.wait_until_there(distribution).is_err() {
+            return Ok(());
+        }
+        let done = self.ask_and_wait(body);
+        // It may have been shut down meanwhile, with all it saw.
+        done.or_else(|why| match self.session.is_on(distribution) {
+            true => Err(why),
+            false => Ok(()),
         })
     }
 
@@ -170,7 +378,7 @@ impl Opening {
     }
 
     /// Sends the guest a message, once it is there to take it.
-    pub(super) fn ask(
+    fn ask(
         &self,
         body: impl FnOnce(u64) -> (Body, Option<mpsc::Sender<String>>),
     ) -> Result<(), String> {
@@ -232,9 +440,12 @@ mod tests {
         chosen.write(&state, "ubuntu").unwrap();
         let installed = ["ubuntu".to_owned()];
         let shares = Arc::new(Sharing::new(&state, &installed));
-        let session = Arc::new(Session::new(&installed));
+        let session = Arc::new(Session::new(&installed, &installed));
+        session.there("ubuntu");
+        let shells = Arc::new(shells::Shells::new(Arc::clone(&session)));
+        let power = Arc::new(Power::new(&state, Arc::clone(&session), shells, &installed));
         (
-            Arc::new(Opening::new(Menu::nowhere(), shares, session)),
+            Arc::new(Opening::new(Menu::nowhere(), shares, session, power)),
             state,
         )
     }
@@ -263,6 +474,7 @@ mod tests {
             app: "org.x.desktop".into(),
             action: String::new(),
             files: files.iter().map(|file| (*file).to_owned()).collect(),
+            user: String::new(),
         })
     }
 
@@ -281,6 +493,7 @@ mod tests {
             panic!("the guest was not asked");
         };
         assert_eq!(open.files, ["https://example.org/a b"]);
+        assert_eq!(open.user, "root");
         let opened = Opened {
             request: open.request,
             error: "no".into(),
@@ -293,6 +506,70 @@ mod tests {
         guest.recv(None).unwrap();
         drop(guest);
         assert!(!waits.join().unwrap().is_empty());
+        serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr11_apps_and_files_are_the_default_users_from_the_next_one_on() {
+        let (opening, state) = opening("users");
+        let (mut guest, theirs) = connection_pair();
+        let serving = {
+            let opening = Arc::clone(&opening);
+            std::thread::spawn(move || opening.serve_guest(Box::new(theirs)))
+        };
+        greet(&mut guest, "guest").unwrap();
+        for (chosen, wanted) in [(None, "root"), (Some("ana"), "ana")] {
+            let setting = crate::own_settings::Setting::DefaultUser;
+            crate::own_settings::choose(&state, "ubuntu", setting, chosen).unwrap();
+            opening.serve_files("ubuntu".into()).unwrap();
+            match decode(&guest.recv(None).unwrap()).unwrap() {
+                Some(Body::ServeFiles(asked)) => assert_eq!(asked.user, wanted),
+                other => panic!("{other:?}"),
+            }
+            // Whoever an entry names: it is the service that says who the user is.
+            let Body::OpenApp(mut open) = asked(&[]) else {
+                unreachable!()
+            };
+            open.user = "bo".into();
+            let waits = entry(&opening, Body::OpenApp(open));
+            let Some(Body::OpenApp(open)) = decode(&guest.recv(None).unwrap()).unwrap() else {
+                panic!("the guest was not asked");
+            };
+            assert_eq!(open.user, wanted);
+            let opened = Opened {
+                request: open.request,
+                error: String::new(),
+            };
+            send(&mut guest, Body::Opened(opened)).unwrap();
+            assert_eq!(waits.join().unwrap(), "");
+        }
+        // The first user has the shared folders and the list of apps too, while it runs.
+        let body = Body::UseDefaultUser(UseDefaultUser {
+            request: 7,
+            distribution: "ubuntu".into(),
+            user: "bo".into(),
+        });
+        let (tells, let_go) = mpsc::channel();
+        opening.on_new_user("ubuntu", Box::new(move || tells.send(()).unwrap()));
+        let waits = entry(&opening, body);
+        let Some(Body::UseDefaultUser(told)) = decode(&guest.recv(None).unwrap()).unwrap() else {
+            panic!("the guest was not told");
+        };
+        assert_eq!(
+            (told.distribution.as_str(), told.user.as_str()),
+            ("ubuntu", "ana")
+        );
+        let_go
+            .try_recv()
+            .expect("the files are still the user's of before");
+        let opened = Opened {
+            request: told.request,
+            error: String::new(),
+        };
+        send(&mut guest, Body::Opened(opened)).unwrap();
+        assert_eq!(waits.join().unwrap(), "");
+        drop(guest);
         serving.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
     }
@@ -360,6 +637,97 @@ mod tests {
         assert!(running());
         drop(ours);
         serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_a_folder_is_chosen_for_a_distribution_that_is_off_without_starting_it() {
+        let (opening, state) = opening("off");
+        opening.session.up("ubuntu");
+        opening.session.ended("ubuntu", "");
+        let share = Body::ShareFolder(ShareFolder {
+            request: 7,
+            distribution: "ubuntu".into(),
+            what: state.to_str().unwrap().to_owned(),
+            on: true,
+        });
+        // There is no guest that could answer.
+        assert_eq!(entry(&opening, share).join().unwrap(), "");
+        assert!(!opening.session.is_on("ubuntu"));
+        assert_eq!(Chosen::read(&state, "ubuntu").folders.len(), 1);
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_one_distribution_is_ended_for_whoever_asks() {
+        let (opening, state) = opening("ended");
+        opening.session.up("ubuntu");
+        let stop = Body::StopDistribution(dsl_integration_protocol::StopDistribution {
+            request: 7,
+            distribution: "ubuntu".into(),
+            force: false,
+        });
+        let waits = entry(&opening, stop);
+        opening.power.ended("ubuntu", "");
+        assert_eq!(waits.join().unwrap(), "");
+        let start = Body::StartDistribution(dsl_integration_protocol::StartDistribution {
+            request: 7,
+            distribution: "ubuntu".into(),
+        });
+        // It was the last one, so the guest goes.
+        assert_ne!(entry(&opening, start).join().unwrap(), "");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr15_a_distribution_that_is_let_go_of_starts_again_once_that_is_done_or_given_up() {
+        let (opening, state) = opening("released");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(crate::layout::installed(&state), "ubuntu\nother\n").unwrap();
+        opening.power.read_installed().unwrap();
+        opening.session.up("ubuntu");
+        opening.power.guest_is_there();
+        for is_done in [true, false] {
+            let (mut ours, theirs) = connection_pair();
+            let serving = {
+                let opening = Arc::clone(&opening);
+                std::thread::spawn(move || opening.serve_entry(Box::new(theirs)))
+            };
+            greet(&mut ours, "dsl").unwrap();
+            let release = dsl_integration_protocol::ReleaseDistribution {
+                request: 7,
+                distribution: "other".into(),
+            };
+            send(&mut ours, Body::ReleaseDistribution(release)).unwrap();
+            // What the guest's first program says, as soon as it is asked.
+            while !opening.power.is_let_go_of("other") {
+                std::thread::yield_now();
+            }
+            opening
+                .power
+                .disks_removed(dsl_base_protocol::types::DisksRemoved {
+                    id: "other".into(),
+                    failure: String::new(),
+                });
+            assert!(matches!(
+                decode(&ours.recv(None).unwrap()).unwrap(),
+                Some(Body::Opened(opened)) if opened.error.is_empty()
+            ));
+            assert!(opening.session.begin("other").is_err());
+            if is_done {
+                let read = dsl_integration_protocol::ReadInstalled { request: 8 };
+                send(&mut ours, Body::ReadInstalled(read)).unwrap();
+                assert!(matches!(
+                    decode(&ours.recv(None).unwrap()).unwrap(),
+                    Some(Body::Opened(opened)) if opened.request == 8 && opened.error.is_empty()
+                ));
+            } else {
+                drop(ours);
+                serving.join().unwrap();
+            }
+            assert_eq!(opening.session.begin("other"), Ok(true));
+            opening.session.ended("other", "");
+        }
         std::fs::remove_dir_all(state).unwrap();
     }
 

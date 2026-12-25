@@ -37,14 +37,17 @@ final class SettingsTests: XCTestCase {
 
     private static let two = """
         {"unreachable":false,"instances":[\
-        {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",\
+        {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"default":true,"state":"running","problem":"",\
+        "options":[{"name":"default-user","switch":false,"value":"ana","chosen":true},\
+        {"name":"boot-command","switch":false,"value":"date","chosen":true},\
+        {"name":"hosts-file","switch":true,"value":"on","chosen":false}],\
         "shares":[{"name":"Documents","on":true}],"folders":["/Users/me/work"],\
         "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
         "taken":false,"changeable":true},\
         {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,\
         "taken":true,"changeable":true}]},\
-        {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"state":"stopped",\
-        "problem":"","shares":[],"folders":[],"ports":[]}]}
+        {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,\
+        "state":"stopped","problem":"","options":[],"shares":[],"folders":[],"ports":[]}]}
         """
 
     private func model(_ subsystem: FakeSubsystem) async -> SettingsModel {
@@ -65,6 +68,44 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(model.items[0].instance.ports.count, 2)
         XCTAssertTrue(model.items[1].instance.ports.isEmpty)
         XCTAssertNil(model.notice)
+    }
+
+    func test_l_fr10_l_fr19_a_setting_is_asked_of_its_distribution_alone() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let (ubuntu, zorin) = (model.items[0], model.items[1])
+        XCTAssertEqual(model.items.map(\.instance.default), [true, false])
+        await model.makeDefault(zorin)
+        let options = ubuntu.instance.options
+        XCTAssertEqual(options[0].title(texts), "Default user")
+        await model.set(options[0], of: ubuntu, to: " bo ")
+        await model.set(options[0], of: ubuntu, to: "ana")
+        await model.set(options[0], of: ubuntu, to: "")
+        // No command is a choice too.
+        await model.set(options[1], of: ubuntu, to: "")
+        await model.turn(options[2], of: ubuntu, false)
+        XCTAssertEqual(subsystem.asked, [
+            ["set-default", "zorin-18-core"],
+            ["option", "ubuntu-24.04", "default-user", "bo"],
+            ["option", "ubuntu-24.04", "default-user", "--reset"],
+            ["option", "ubuntu-24.04", "boot-command", ""],
+            ["option", "ubuntu-24.04", "hosts-file", "off"],
+        ])
+    }
+
+    func test_l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let options = model.items[0].instance.options
+        XCTAssertFalse(options[0].needsUser)
+        var (user, command) = (options[0], options[1])
+        user.value = ""
+        command.value = ""
+        XCTAssertTrue(user.needsUser)
+        // An empty command is a choice, and no user.
+        XCTAssertFalse(command.needsUser)
+        await model.setUpUser(of: model.items[1])
+        XCTAssertEqual(subsystem.asked, [["set-up-user", "zorin-18-core"]])
     }
 
     func test_l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() async {

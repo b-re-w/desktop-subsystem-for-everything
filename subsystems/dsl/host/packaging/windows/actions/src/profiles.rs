@@ -5,11 +5,14 @@
 //! What a signed-in user has is removed with that user's own rights, wherever their folders are.
 //! For one who is not signed in the system does it, in the folders below their profile and in the
 //! registry's files there, which it loads for as long as it needs them.
+//!
+//! The distributions' folders stay, and nothing in them names DSL any more: the container of that user's
+//! kernel, which was let into them, is taken out of who may use them.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
-use dsl_host_core::container;
+use dsl_host_core::{container, layout};
 use dsl_integration_protocol::DESKTOP_PREFIX;
 use dsx_base::user::{user_token, OwnedHandle};
 use dsx_base::user_folders::{folder_by, UserFolder};
@@ -27,8 +30,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use crate::pinned::Pinned;
 use crate::registry::{wide, Key, COMPUTER, USERS};
 
-/// The user's distributions and the list of them, in the folder of DSL's state.
-const KEPT: [&str; 2] = ["distros", "installed"];
+/// The user's distributions, the list of them and which one is the default, in the folder of DSL's state.
+const KEPT: [&str; 3] = ["distros", "installed", "default"];
 
 /// The folder of DSL's state, in the one for the user's local data.
 const STATE: &str = "DSL";
@@ -46,7 +49,7 @@ pub fn remove_every_users_data() -> Vec<String> {
     for (sid, profile) in profiles() {
         let result = match user_token(&sid) {
             Ok(user) => remove_signed_in(&sid, &user),
-            Err(_) => remove_signed_out(&profile),
+            Err(_) => remove_signed_out(&sid, &profile),
         };
         problems.extend(result.into_iter().map(|why| format!("{sid}: {why}")));
     }
@@ -106,8 +109,10 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
         (Err(why), _) | (_, Err(why)) => problems.push(why),
         _ => {}
     }
+    let name = container::name_for(sid);
+    problems.extend(let_out(&name, &local, Path::new(STATE), true));
     // The kernel's container goes with the kernel, unless that was cut off.
-    let _ = Container::remove(&container::name_for(sid));
+    let _ = Container::remove(&name);
     // SAFETY: this thread took the user's rights above.
     if unsafe { RevertToSelf() } == 0 {
         // Going on as somebody else would give every later action the wrong rights.
@@ -116,9 +121,13 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
     problems
 }
 
-fn remove_signed_out(profile: &Path) -> Vec<String> {
+fn remove_signed_out(sid: &str, profile: &Path) -> Vec<String> {
     let below = Path::new(LOCAL).join(STATE);
     let mut problems = remove_files(profile, &below, profile, Path::new(PROGRAMS));
+    let name = container::name_for(sid);
+    problems.extend(let_out(&name, profile, &below, false));
+    // This is the system's own of that name, which the line above made.
+    let _ = Container::remove(&name);
     // Both files of the user's registry, held where they are as the folders are.
     let classes = Path::new(LOCAL).join(r"Microsoft\Windows");
     let hives = Pinned::open(profile, Path::new(""))
@@ -141,6 +150,88 @@ fn remove_signed_out(profile: &Path) -> Vec<String> {
         Err(why) => problems.push(why),
     }
     problems
+}
+
+/// Takes the container `name` out of who may use the distributions' folders, which are in the state
+/// `below` in `root` or where the user chose. With the user's own rights (`is_users`) a folder is found as
+/// DSL finds it. The system follows no link in the place of one, which may lead to what is not the user's.
+pub fn let_out(name: &str, root: &Path, below: &Path, is_users: bool) -> Vec<String> {
+    let below = below.join(KEPT[0]);
+    let distributions = root.join(&below);
+    // Held for the system until this is done.
+    let held = match is_users {
+        true => Ok(distributions.is_dir().then_some(None)),
+        false => Pinned::open(root, &below).map(|held| held.map(Some)),
+    };
+    let _held = match held {
+        Ok(Some(held)) => held,
+        Ok(None) => return Vec::new(),
+        Err(why) => return vec![why.to_string()],
+    };
+    let names = match names_in(&distributions) {
+        Ok(names) if names.is_empty() => return Vec::new(),
+        Ok(names) => names,
+        Err(why) => return vec![format!("{}: {why}", distributions.display())],
+    };
+    let container = match Container::open(name) {
+        Ok(container) => container,
+        Err(why) => return vec![format!("the container {name}: {why}")],
+    };
+    let mut problems = Vec::new();
+    for name in names {
+        let entry = distributions.join(&name);
+        let is_file = std::fs::symlink_metadata(&entry).is_ok_and(|known| known.is_file());
+        let folder = match name.strip_suffix(layout::PLACE) {
+            None if is_file => continue,
+            None => entry,
+            Some(_) if !is_file => continue,
+            Some(_) => match std::fs::read_to_string(&entry) {
+                Ok(text) => PathBuf::from(text.lines().next().unwrap_or_default()),
+                Err(why) => {
+                    problems.push(format!("{}: {why}", entry.display()));
+                    continue;
+                }
+            },
+        };
+        for part in [layout::SYSTEM, layout::FILES, layout::OLD_DATA] {
+            let part = folder.join(part);
+            // Held where it is until its list is written.
+            let held = match is_users {
+                true => Ok(part.is_dir().then_some(None)),
+                false => on_its_drive(&part).map(|held| held.map(Some)),
+            };
+            let done = match &held {
+                Ok(None) => Ok(()),
+                Ok(Some(_)) => container.dismiss(&part),
+                Err(why) => Err(std::io::Error::new(why.kind(), why.to_string())),
+            };
+            if let Err(why) = done {
+                problems.push(format!("{}: {why}", part.display()));
+            }
+        }
+    }
+    problems
+}
+
+fn names_in(folder: &Path) -> std::io::Result<Vec<String>> {
+    std::fs::read_dir(folder)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// The folder `path` of a drive of this computer's, held with every folder it is in; `None` when it is
+/// not there.
+fn on_its_drive(path: &Path) -> std::io::Result<Option<Pinned>> {
+    let mut steps = path.components();
+    let drive = steps.next().map(|step| match step {
+        Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::Disk(_)),
+        _ => false,
+    });
+    if drive != Some(true) || steps.next() != Some(Component::RootDir) {
+        return Err(std::io::Error::other("it is on no drive of this computer"));
+    }
+    let root: PathBuf = path.components().take(2).collect();
+    Pinned::open(&root, steps.as_path())
 }
 
 /// Removes the start menu's entries that DSL's list names, and DSL's files but the distributions.

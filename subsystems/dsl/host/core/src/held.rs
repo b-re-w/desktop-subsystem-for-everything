@@ -1,0 +1,199 @@
+//! The folders of the distributions, as the kernel's process has them.
+//!
+//! That process opens the files of a distribution itself, so its container is let into their folders,
+//! and the kernel knows each by a name. It is started with those of every distribution there is then.
+//! One that is installed later gets its folders as it starts, and one that is moved or removed has them
+//! taken back first, while the others go on.
+//!
+//! On Linux a container that runs is let into no folder but those in DSL's own ([`layout::distributions`]).
+//! The files of a distribution that came later to a folder of the user's choice are opened by this
+//! service then, for as long as the kernel runs, as those of the folders that the user shares.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use dsx_files::folder::Offered;
+use dsx_process::admissions::Admissions;
+
+use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FOLDER};
+use crate::{data_files, layout, place};
+
+/// How the kernel's process has a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Had {
+    /// It opens the files itself.
+    Own,
+    /// This service opens them.
+    Offered,
+}
+
+/// A folder the kernel has, by the name it mounts it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Folder {
+    name: String,
+    path: PathBuf,
+    had: Had,
+}
+
+pub struct Held {
+    state: PathBuf,
+    offered: Arc<Offered>,
+    admissions: Admissions,
+    now: Mutex<BTreeMap<String, Vec<Folder>>>,
+}
+
+/// The names and the places of a distribution's folders.
+pub fn folders(of: &Distribution) -> Vec<(String, PathBuf)> {
+    let old = of.old.as_ref().map(|old| (OLD_FOLDER, old));
+    [(SYSTEM_FOLDER, &of.system), (DATA_FOLDER, &of.data)]
+        .into_iter()
+        .chain(old)
+        .map(|(prefix, path)| (format!("{prefix}{}", of.id), path.clone()))
+        .collect()
+}
+
+/// The distribution `id` for a start, with its files made ready. An error says why it cannot start.
+fn ready(state: &Path, id: &str) -> Result<Distribution, String> {
+    if place::is_changing(state, id) {
+        return Err("it is being moved or removed; it can start after that".to_owned());
+    }
+    Ok(Distribution {
+        id: id.to_owned(),
+        system: layout::system(state, id),
+        data: layout::data(state, id),
+        old: data_files::ready(state, id).map_err(|why| why.to_string())?,
+    })
+}
+
+/// The distributions of `ids` that the kernel is started with. One without its files is left out, and
+/// says why when it is to start.
+pub fn at_start(state: &Path, ids: &[String]) -> Vec<Distribution> {
+    let one = |id: &String| {
+        ready(state, id)
+            .inspect_err(|why| eprintln!("dsl-hostd: {id}: {why}"))
+            .ok()
+    };
+    ids.iter().filter_map(one).collect()
+}
+
+impl Held {
+    /// The kernel is started with the folders of `first`.
+    pub fn new(
+        state: &Path,
+        first: &[Distribution],
+        offered: Arc<Offered>,
+        admissions: Admissions,
+    ) -> Held {
+        let own = |(name, path)| Folder {
+            name,
+            path,
+            had: Had::Own,
+        };
+        let now = (first.iter())
+            .map(|one| (one.id.clone(), folders(one).into_iter().map(own).collect()))
+            .collect();
+        Held {
+            state: state.to_owned(),
+            offered,
+            admissions,
+            now: Mutex::new(now),
+        }
+    }
+
+    fn now(&self) -> MutexGuard<'_, BTreeMap<String, Vec<Folder>>> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the kernel have the folders of `id`, which is about to start.
+    pub fn give(&self, id: &str) -> Result<(), String> {
+        let mut now = self.now();
+        if now.contains_key(id) {
+            return Ok(());
+        }
+        let mut given = Vec::new();
+        for (name, path) in folders(&ready(&self.state, id)?) {
+            match self.give_one(name, path) {
+                Ok(folder) => given.push(folder),
+                Err(why) => {
+                    for folder in &given {
+                        let _ = self.take_one(folder);
+                    }
+                    return Err(why);
+                }
+            }
+        }
+        now.insert(id.to_owned(), given);
+        Ok(())
+    }
+
+    fn give_one(&self, name: String, path: PathBuf) -> Result<Folder, String> {
+        let failed = |why: io::Error| format!("{}: {why}", path.display());
+        let had = match self.admissions.let_in(&path) {
+            Ok(()) => {
+                if let Err(why) = self.offered.lend(&name, &path) {
+                    let _ = self.admissions.let_out(&path);
+                    return Err(failed(why));
+                }
+                Had::Own
+            }
+            Err(why) if why.kind() == io::ErrorKind::Unsupported => {
+                self.offered.add(&name, &path).map_err(failed)?;
+                Had::Offered
+            }
+            Err(why) => return Err(failed(why)),
+        };
+        Ok(Folder { name, path, had })
+    }
+
+    /// Has the kernel's process let go of the folders of `id`, whose disks the guest closed. While a
+    /// file there is open nothing is taken back, and the error says so.
+    pub fn take_back(&self, id: &str) -> Result<(), String> {
+        let mut now = self.now();
+        let Some(folders) = now.get(id) else {
+            return Ok(());
+        };
+        for (at, folder) in folders.iter().enumerate() {
+            let Err(why) = self.take_one(folder) else {
+                continue;
+            };
+            let why = format!("{}: {why}", folder.path.display());
+            // Those before it are had again, so the distribution can start as before.
+            let mut left = folders[at..].to_vec();
+            for gone in &folders[..at] {
+                match self.give_one(gone.name.clone(), gone.path.clone()) {
+                    Ok(folder) => left.push(folder),
+                    Err(why) => eprintln!("dsl-hostd: {id}: {why}"),
+                }
+            }
+            // One without all of them gets them anew at its next start.
+            let whole = left.len() == folders.len();
+            if whole {
+                now.insert(id.to_owned(), left);
+            } else {
+                left.iter().for_each(|folder| drop(self.take_one(folder)));
+                now.remove(id);
+            }
+            return Err(why);
+        }
+        now.remove(id);
+        Ok(())
+    }
+
+    fn take_one(&self, folder: &Folder) -> io::Result<()> {
+        match folder.had {
+            Had::Offered => {
+                self.offered.remove(&folder.name);
+                Ok(())
+            }
+            Had::Own => {
+                self.offered.take_back(&folder.name)?;
+                self.admissions.let_out(&folder.path).inspect_err(|_| {
+                    // The container still has it, and so has the kernel then.
+                    let _ = self.offered.lend(&folder.name, &folder.path);
+                })
+            }
+        }
+    }
+}

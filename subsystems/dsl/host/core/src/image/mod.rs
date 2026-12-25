@@ -3,6 +3,7 @@
 //!
 //! - [`erofs`]: writes the disk, a file system that nobody writes afterwards;
 //! - [`tar`]: reads a user space that is a tarball;
+//! - [`tar_writer`]: the headers of the tarball that a distribution is exported to;
 //! - [`iso`]: finds a file in an installer's ISO;
 //! - [`squashfs`]: reads the user space of a live system, as an installer copies it.
 //!
@@ -13,6 +14,8 @@ pub mod erofs;
 pub mod iso;
 pub mod squashfs;
 pub mod tar;
+mod tar_marks;
+pub mod tar_writer;
 
 use std::io;
 

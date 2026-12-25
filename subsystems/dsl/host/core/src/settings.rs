@@ -2,7 +2,8 @@
 //! the host's folders, and its ports at the host's `localhost`. `dsl settings --json` says it once,
 //! and with `--watch` again at each change, one line of JSON each time.
 //!
-//! The app changes something with a command (`dsl share`, `dsl port`), and hears of it here like
+//! The app changes something with a command (`dsl share`, `dsl port`, `dsl option`,
+//! `dsl set-default`), and hears of it here like
 //! of any other change. Nothing here starts DSL or looks on a timer: the host says when a file of
 //! the state is replaced ([`FolderWatch`]), and the service when a distribution or a port changed.
 //! The kernel's disks are in folders below the ones watched, so what a distribution writes wakes
@@ -18,12 +19,13 @@ use dsx_files::folder_watch::FolderWatch;
 use dsx_protocol::host_api::types::GuestPort;
 use serde_json::{json, Value};
 
+use crate::choosing::default_id;
 use crate::distros::display_name;
 use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::lock::Lock;
 use crate::starting::Service;
-use crate::{install, layout, ports};
+use crate::{first_user, install, layout, own_settings, ports};
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -38,7 +40,7 @@ struct Now {
     ports: Option<Vec<GuestPort>>,
 }
 
-fn word(state: DistributionState) -> &'static str {
+pub(crate) fn word(state: DistributionState) -> &'static str {
     match state {
         DistributionState::Starting => "starting",
         DistributionState::Running => "running",
@@ -54,11 +56,13 @@ fn all(state: &Path, now: &Now) -> Value {
         Some(ports) => ports.clone(),
         None => ports::at_rest(state, &ids),
     };
+    let default = default_id(state);
     let one = |id: &String| {
         let known = now.distributions.iter().flatten().find(|one| one.id == *id);
         let how = match known {
             Some(one) => word(one.state()),
-            None if now.starting => "starting",
+            // The one that is started first, as far as anybody can tell yet.
+            None if now.starting && default.as_ref() == Some(id) => "starting",
             None => "stopped",
         };
         let chosen = Chosen::read(state, id);
@@ -82,12 +86,28 @@ fn all(state: &Path, now: &Now) -> Value {
                 })
             })
             .collect();
+        let (picked, values) = (
+            own_settings::chosen(state, id),
+            first_user::shown_settings(state, id),
+        );
+        let options: Vec<Value> = own_settings::shown()
+            .map(|setting| {
+                json!({
+                    "name": setting.name(),
+                    "switch": setting.is_switch(),
+                    "value": values.get(setting).unwrap_or_default(),
+                    "chosen": picked.get(setting).is_some(),
+                })
+            })
+            .collect();
         json!({
             "id": id,
             "name": display_name(id),
             "sandbox": is_sandbox(),
+            "default": default.as_ref() == Some(id),
             "state": how,
             "problem": known.map(|one| one.problem.as_str()).unwrap_or_default(),
+            "options": options,
             "shares": shares,
             "folders": folders,
             "ports": ports,
@@ -352,6 +372,45 @@ mod tests {
         let after = all(&state, &Now::default());
         assert_eq!(is_shared(&after, UBUNTU, "Documents"), !documents);
         assert_eq!(instance(&after, ZORIN), instance(&before, ZORIN));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr19_a_setting_is_shown_as_it_is_wherever_it_was_changed() {
+        let state = two("options");
+        let shown = |id: &str, name: &str| {
+            let all = all(&state, &Now::default());
+            let options = instance(&all, id)["options"].as_array().unwrap().clone();
+            let one = options.into_iter().find(|one| one["name"] == name).unwrap();
+            (one["value"].clone(), one["chosen"].clone())
+        };
+        let user = "default-user";
+        // Nobody yet: the app offers to set them up.
+        assert_eq!(shown(UBUNTU, user), (json!(""), json!(false)));
+        let read = own_settings::Settings {
+            default_user: Some("ana".into()),
+            ..Default::default()
+        };
+        own_settings::keep_first(&state, UBUNTU, &read).unwrap();
+        assert_eq!(shown(UBUNTU, user), (json!("ana"), json!(false)));
+        crate::commands::set_default_user(&state, UBUNTU, "bo").unwrap();
+        assert_eq!(shown(UBUNTU, user), (json!("bo"), json!(true)));
+        assert_eq!(shown(ZORIN, user), (json!(""), json!(false)));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr10_the_default_distribution_is_shown_and_changes_with_the_choice() {
+        let state = two("default");
+        let defaults = || {
+            let all = all(&state, &Now::default());
+            [UBUNTU, ZORIN].map(|id| instance(&all, id)["default"] == true)
+        };
+        assert_eq!(defaults(), [true, false]);
+        crate::choosing::set_default(&state, ZORIN).unwrap();
+        assert_eq!(defaults(), [false, true]);
+        install::remove(&state, ZORIN).unwrap();
+        assert_eq!(crate::choosing::default_id(&state).as_deref(), Some(UBUNTU));
         std::fs::remove_dir_all(state).unwrap();
     }
 
