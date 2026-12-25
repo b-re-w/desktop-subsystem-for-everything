@@ -176,6 +176,12 @@ jobs:
             --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
           cat output.txt errors.txt
           echo "it ended with $code"
+          # Windows ends a process at once, without asking the kernel's handler, when it cannot
+          # write a fault on the stack of its thread. A debugger still hears of it, so the kernel
+          # starts once more under one, which says where each thread was.
+          [ "$code" != 139 ] || bash .github/scripts/kernel/last_fault.sh 120 \
+            "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel || true
           version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
           failed=0
           says() { grep -qF "$1" "$2" || { echo "::error::it does not say: $1"; failed=1; }; }
