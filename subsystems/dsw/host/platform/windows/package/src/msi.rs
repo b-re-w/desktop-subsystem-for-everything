@@ -15,6 +15,9 @@ pub type Result<T> = std::result::Result<T, String>;
 
 /// Without a computer's state: nothing of what is installed is asked, and nothing can be changed.
 const IGNORE_MACHINE_STATE: u32 = 1;
+/// What gives every property of an open product: its name first, then its value. The columns have not
+/// the names they have in the package's own table of properties, so they are not named.
+pub const EVERY_PROPERTY: &str = "SELECT * FROM `_Property`";
 /// The answers to a condition.
 const FALSE: i32 = 0;
 const ERROR: i32 = 3;
@@ -345,7 +348,7 @@ impl Session {
 
     /// Every property.
     pub fn properties(&self) -> Result<Vec<(String, String)>> {
-        let found = (self.database()).select("SELECT `Property`,`Value` FROM `_Property`", &[])?;
+        let found = (self.database()).select(EVERY_PROPERTY, &[])?;
         Ok(found.iter().map(|one| (one.text(1), one.text(2))).collect())
     }
 

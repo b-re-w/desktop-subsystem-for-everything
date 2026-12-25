@@ -5,7 +5,7 @@ use std::path::Path;
 
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::INSTALLSTATE;
 
-use crate::msi::Result;
+use crate::msi::{Result, EVERY_PROPERTY};
 
 /// What a script is told of the product.
 pub struct Product<'a> {
@@ -84,7 +84,7 @@ pub fn whole(product: &Product, file: &Path, function: &str, answer: &Path) -> S
          Set Answer = CreateObject(\"Scripting.FileSystemObject\").CreateTextFile({})\n\
          If IsEmpty(Result) Then Result = 0\n\
          Answer.WriteLine CLng(Result)\n\
-         Set View = Session.Database.OpenView(\"SELECT `Property`,`Value` FROM `_Property`\")\n\
+         Set View = Session.Database.OpenView(\"{EVERY_PROPERTY}\")\n\
          View.Execute\n\
          Do\n\
          Set One = View.Fetch\n\
