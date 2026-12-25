@@ -240,16 +240,21 @@ pub fn add_user(state: &Path, id: &str, user: &str) -> Result<i32, String> {
 
 fn add_user_line(user: &str) -> String {
     let user = format!("'{}'", user.replace('\'', r"'\''"));
+    // `passwd` ignores the signals of its terminal, so Ctrl+C and a closed window end it here: the
+    // shell hears them only while it waits for a program that runs beside it.
     // The groups are those a new user has in Ubuntu and Debian, of which `sudo` is the
     // administrators', and `wheel`, which is that elsewhere.
     format!(
         "shell=/bin/bash; [ -x $shell ] || shell=/bin/sh; \
          useradd -m -s $shell {user} || exit {NAME_NOT_TAKEN}; \
-         undo() {{ trap '' HUP INT TERM; userdel -r {user} >/dev/null 2>&1; exit {GIVEN_UP}; }}; \
+         exec 3<&0; asks=; \
+         undo() {{ trap '' HUP INT TERM; exec 2>/dev/null; \
+         if [ -n \"$asks\" ]; then kill -KILL $asks; wait $asks; echo; fi; \
+         userdel -r {user} >/dev/null; exit {GIVEN_UP}; }}; \
          trap undo HUP INT TERM; \
          for group in adm cdrom sudo dip plugdev wheel; do \
          if grep -q \"^$group:\" /etc/group; then usermod -a -G $group {user} || undo; fi; done; \
-         until passwd {user}; do \
+         until passwd {user} <&3 3<&- & asks=$!; wait $asks; do asks=; \
          printf 'Try again? [y/N] '; read -r again || undo; \
          case $again in [yY]*) ;; *) undo;; esac; done"
     )
@@ -512,5 +517,59 @@ mod tests {
             line.matches(r"'a;b'\''c'").count(),
         );
         assert!(all == quoted && quoted > 0, "{line}");
+    }
+
+    /// The line with programs of the test's in place of the distribution's. Its `passwd` ignores
+    /// the terminal's signals, as the real one does, and ends once it read a line.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn l_fr11_ctrl_c_at_the_password_gives_up_and_takes_the_user_away() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        let state = two("give-up");
+        let write = |name: &str, text: &str| {
+            let place = state.join(name);
+            std::fs::write(&place, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for name in ["useradd", "usermod", "userdel"] {
+            write(name, "echo \"$*\" > \"$0.told\"");
+        }
+        write("passwd", "trap '' HUP INT TERM; echo asks; read -r typed");
+        let path = format!("{}:{}", state.display(), std::env::var("PATH").unwrap());
+        let start = || {
+            let mut started = Command::new("/bin/sh")
+                .args(["-c", &add_user_line("ana")])
+                .env("PATH", &path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = BufReader::new(started.stdout.take().unwrap());
+            let mut line = String::new();
+            said.read_line(&mut line).unwrap();
+            assert_eq!(line, "asks\n");
+            (started, said)
+        };
+        let taken_away = state.join("userdel.told");
+
+        let (mut started, said) = start();
+        let mut keys = started.stdin.take().unwrap();
+        keys.write_all(b"a password\n").unwrap();
+        assert_eq!(started.wait().unwrap().code(), Some(0));
+        assert!(!taken_away.exists());
+        drop(said);
+
+        let (mut started, _said) = start();
+        // SAFETY: a signal to a child that was not waited for.
+        unsafe { libc::kill(started.id() as libc::pid_t, libc::SIGINT) };
+        // Nothing was typed, and the input stays open until the program ended.
+        let keys = started.stdin.take();
+        assert_eq!(started.wait().unwrap().code(), Some(GIVEN_UP));
+        drop(keys);
+        assert_eq!(std::fs::read_to_string(taken_away).unwrap(), "-r ana\n");
+        std::fs::remove_dir_all(state).unwrap();
     }
 }
