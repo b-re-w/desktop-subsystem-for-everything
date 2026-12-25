@@ -440,12 +440,13 @@ struct hosted_host {
 	/*
 	 * The bytes of a page that one process alone uses, where the host keeps them: in that
 	 * process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
-	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
+	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory. It says how many it
+	 * did, the first ones, which end with a page when they are not all of them.
 	 * page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
 	 * took for the process of the guest thread `thread` alone, in that process's memory: `to` is
 	 * its own from then on. With `thread` 0 the copy is for the process whose own page `from`
-	 * is (the kernel moves the page). Both return 0 when the host did not, and the kernel
-	 * brings the page and does it itself. Either may be called with any lock held.
+	 * is (the kernel moves the page), and it returns 1. Both return 0 when the host did not, and the
+	 * kernel brings the page and does it itself. Either may be called with any lock held.
 	 */
 	unsigned long (*page_reach)(unsigned long at, void *bytes, unsigned long length, unsigned long write);
 	unsigned long (*page_copy)(unsigned long to, unsigned long from, unsigned long thread);
@@ -616,7 +617,8 @@ struct hosted_host {
 	void (*pressure_unwatch)(unsigned long watch);
 	/*
 	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-	 * many; those left over come with the next call.
+	 * many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+	 * the host's memory began to be short, which it says once each time.
 	 */
 	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
 	/*
@@ -1135,6 +1137,28 @@ struct hosted_host {
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
 	/*
+	 * The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+	 * whoever made it gave. 0 when the host knows which program it runs such a process from, and
+	 * guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+	 * processor's word once it knows, and this is called again. A name the host has no program for is no
+	 * error: the process runs from the program every other one runs from.
+	 */
+	unsigned long (*space_program)(unsigned long space, const char *name, unsigned long length);
+	/*
+	 * The process of the new `space` is to have a process of its own on the host, which guest_open asks
+	 * for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
+	 * for one without a name. The host may start that process from now on, while the kernel does the
+	 * rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+	 * `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
+	 */
+	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
+	/*
+	 * The program of the space `maker` waits for something and has no child: the host lets go of what it
+	 * has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
+	 * for nothing.
+	 */
+	void (*space_waits)(unsigned long maker);
+	/*
 	 * The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
 	 * begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
 	 * holds those pages, and has the others, which are free, to itself. Each piece of which that is still
@@ -1143,6 +1167,14 @@ struct hosted_host {
 	 * is not ready. The second word of each that went is 0 then. How many went.
 	 */
 	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
+	/*
+	 * What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
+	 * address space has: the host uses their memory for something else until the kernel touches them
+	 * again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
+	 * ready (memory_ready), and no guest process is told. It waits for no process and for no lock of
+	 * one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
+	 */
+	unsigned long (*memory_empty)(unsigned long at, unsigned long length);
 };
 
 #endif

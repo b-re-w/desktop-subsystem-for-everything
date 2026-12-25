@@ -312,7 +312,7 @@ fn set_port(
 }
 
 fn start(state: &Path) -> Result<(), String> {
-    let mut service = starting::ensure(state, None)?;
+    let service = starting::ensure(state, None)?;
     let now = service.watch(|now| now.state != SessionState::Starting)?;
     match now.filter(|now| now.state != SessionState::Stopped) {
         Some(now) if now.problem.is_empty() => Ok(()),
