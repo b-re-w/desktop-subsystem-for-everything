@@ -34,11 +34,36 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
+#include <psapi.h>
+
+// The libraries that were loaded before Vulkan was ended, for a crash in one that is gone.
+static std::vector<MODULEINFO> modules;
+static std::vector<std::string> moduleNames;
+
+static void noteModules() {
+    HMODULE loaded[512];
+    DWORD size = 0;
+    EnumProcessModules(GetCurrentProcess(), loaded, sizeof(loaded), &size);
+    for (DWORD i = 0; i < size / sizeof(HMODULE) && i < 512; ++i) {
+        char name[MAX_PATH] {};
+        MODULEINFO info {};
+        GetModuleFileNameA(loaded[i], name, MAX_PATH);
+        GetModuleInformation(GetCurrentProcess(), loaded[i], &info, sizeof(info));
+        modules.push_back(info);
+        moduleNames.push_back(name);
+    }
+}
 
 // Linux keeps a core of a crash; here the crash says itself where it was.
 static LONG WINAPI sayWhere(EXCEPTION_POINTERS* exception) {
     fflush(stdout);
     fprintf(stderr, "scene: exception %08lx\n", exception->ExceptionRecord->ExceptionCode);
+    for (size_t i = 0; i < modules.size(); ++i) {
+        const auto into = static_cast<char*>(exception->ExceptionRecord->ExceptionAddress) - static_cast<char*>(modules[i].lpBaseOfDll);
+        if (into >= 0 && into < static_cast<ptrdiff_t>(modules[i].SizeOfImage)) {
+            fprintf(stderr, "  at %s+0x%zx\n", moduleNames[i].c_str(), static_cast<size_t>(into));
+        }
+    }
     const HANDLE process = GetCurrentProcess();
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
     SymInitialize(process, nullptr, TRUE);
@@ -405,11 +430,7 @@ int main(int argc, char** argv) {
     }
 
 #ifdef _WIN32
-    // Mesa's lavapipe leaves Windows a function to call when a thread or the process ends, and Vulkan's
-    // loader unloads the driver with the instance: a process that then ends calls into nothing. Only the
-    // tests use this driver, so the test keeps it loaded.
-    HMODULE lavapipe = nullptr;
-    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, "vulkan_lvp.dll", &lavapipe);
+    noteModules();
 #endif
 
     running = false;
