@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use dsl_integration_protocol::shares::{DRIVES, FOLDER};
+use dsl_integration_protocol::shares::{plain, DRIVES, FOLDER};
 use dsl_integration_protocol::{decode, send, Body, OpenApp, Opened, FILES_LINK};
 use dsx_base::desktop_entry::value;
 use dsx_files::guest_view::{serve, Places};
@@ -110,19 +110,6 @@ fn mounted(name: &str, mounts: &str) -> Option<String> {
         }
         Some(plain(mount.split(' ').nth(4)?))
     })
-}
-
-/// A path as a `mountinfo` writes it, without the octal numbers that stand for its blanks.
-pub(crate) fn plain(path: &str) -> String {
-    let blanks = [
-        ("\\040", " "),
-        ("\\011", "\t"),
-        ("\\012", "\n"),
-        ("\\134", "\\"),
-    ];
-    blanks
-        .iter()
-        .fold(path.to_owned(), |text, (from, to)| text.replace(from, to))
 }
 
 /// The command that has D-Bus start an app that is only started so.

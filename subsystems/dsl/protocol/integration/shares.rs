@@ -13,6 +13,19 @@ pub const FOLDER: &str = "share-";
 const DRIVES_WORD: &str = "dsl.mnt=";
 const FOLDER_WORD: &str = "dsl.share=";
 
+/// A path as a `mountinfo` writes it, without the octal numbers that stand for its blanks.
+pub fn plain(path: &str) -> String {
+    let blanks = [
+        ("\\040", " "),
+        ("\\011", "\t"),
+        ("\\012", "\n"),
+        ("\\134", "\\"),
+    ];
+    blanks
+        .iter()
+        .fold(path.to_owned(), |text, (from, to)| text.replace(from, to))
+}
+
 /// Where a folder of the host is in the user's home.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
