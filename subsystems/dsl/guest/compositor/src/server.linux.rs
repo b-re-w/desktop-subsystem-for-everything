@@ -28,6 +28,8 @@ pub mod xwayland;
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -84,7 +86,7 @@ use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::XWaylandClientData;
 
 use self::frames::{buffer_image, KeptSurfaces, SHM_FORMATS};
-use self::link::{Host, Key, LinkEvent};
+use self::link::{Host, Key, Link, LinkEvent};
 use self::pictures::{Pictures, Screen};
 use self::windows::Window;
 use crate::clock::Clock;
@@ -122,6 +124,15 @@ pub struct State {
 
     /// The host's window manager, while one answers.
     pub host: Option<Host>,
+    /// Keeps the connection to it while there are apps.
+    link: Link,
+    linked: bool,
+    /// The host said how its monitors are, or has nobody to say it.
+    answered: bool,
+    /// How many apps are connected, and those that wait to be until the host answered: an app
+    /// asks once, at its start, what it draws for.
+    apps_connected: Arc<AtomicUsize>,
+    apps_waiting: Vec<UnixStream>,
     /// It reads the apps' own memory, which it is lent with this.
     pub loans: Option<Key>,
     pub pictures: Option<Pictures>,
@@ -164,14 +175,17 @@ pub struct State {
 }
 
 /// What this program keeps of an app's connection.
-#[derive(Default)]
 struct AppClient {
     compositor: CompositorClientState,
+    /// One less of these with the connection.
+    connected: Arc<AtomicUsize>,
 }
 
 impl ClientData for AppClient {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {
+        self.connected.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The distribution this program runs in, as the host named it.
@@ -212,11 +226,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         icons: XdgToplevelIconManager::new::<State>(&dh),
         text_input: text_input::global(&dh),
     };
+    let (sender, receiver) = channel::channel();
+    let link = link::start(distribution(), sender)?;
     let mut state = State {
         handle: handle.clone(),
         signal: events.get_signal(),
         display: dh.clone(),
         host: None,
+        link,
+        linked: false,
+        answered: false,
+        apps_connected: Arc::default(),
+        apps_waiting: Vec::new(),
         loans: None,
         pictures: None,
         kept: HashMap::new(),
@@ -266,12 +287,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     });
 
     handle.insert_source(socket, |stream, _, state| {
-        if let Err(error) = state
-            .display
-            .insert_client(stream, Arc::new(AppClient::default()))
-        {
-            eprintln!("dsl-compositor: an app does not connect: {error}");
-        }
+        state.apps_waiting.push(stream);
+        state.let_apps_in();
     })?;
     handle.insert_source(
         Generic::new(
@@ -285,18 +302,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             Ok(PostAction::Continue)
         },
     )?;
-    let (sender, receiver) = channel::channel();
     handle.insert_source(receiver, |event, _, state| {
         if let channel::Event::Msg(event) = event {
             state.link_event(event);
         }
     })?;
-    link::start(distribution(), sender)?;
     state.listen_for_x11();
     systemd_ready();
 
     events.run(None, &mut state, |state| {
         state.check_lock();
+        state.follow_apps();
         if let Err(error) = state.display.flush_clients() {
             eprintln!("dsl-compositor: {error}");
         }
@@ -331,6 +347,48 @@ impl State {
         }
     }
 
+    /// Lets the apps that wait connect, once the host answered.
+    fn let_apps_in(&mut self) {
+        self.follow_apps();
+        if !self.answered {
+            return;
+        }
+        for app in std::mem::take(&mut self.apps_waiting) {
+            let connected = Arc::clone(&self.apps_connected);
+            connected.fetch_add(1, Ordering::Relaxed);
+            let data = Arc::new(AppClient {
+                compositor: CompositorClientState::default(),
+                connected,
+            });
+            if let Err(error) = self.display.insert_client(app, data) {
+                self.apps_connected.fetch_sub(1, Ordering::Relaxed);
+                eprintln!("dsl-compositor: an app does not connect: {error}");
+            }
+        }
+        self.start_x11();
+    }
+
+    /// Has the link to the host be there while there are apps.
+    fn follow_apps(&mut self) {
+        let wanted = !self.apps_waiting.is_empty()
+            || self.apps_connected.load(Ordering::Relaxed) > 0
+            || self.x11.is_used();
+        if wanted != self.linked {
+            self.linked = wanted;
+            // The next app finds the monitors as they are then.
+            self.answered = false;
+            self.link.want(wanted);
+        }
+    }
+
+    fn host_answered(&mut self) {
+        // An answer that was on its way when the last app left is none for the next.
+        if self.linked {
+            self.answered = true;
+            self.let_apps_in();
+        }
+    }
+
     pub fn stop(&self) {
         self.signal.stop();
     }
@@ -360,6 +418,7 @@ impl State {
                 self.clips_restarted();
             }
             LinkEvent::Message(body) => self.message(*body),
+            LinkEvent::Nobody => self.host_answered(),
         }
     }
 
@@ -378,7 +437,10 @@ impl State {
                 self.clock
                     .told(Instant::now(), vsync.since_vblank_ns, vsync.period_ns)
             }
-            Body::Monitors(monitors) => self.set_monitors(monitors),
+            Body::Monitors(monitors) => {
+                self.set_monitors(monitors);
+                self.host_answered();
+            }
             Body::RequestFrame(request) => {
                 if let Some(window) = self.windows.get_mut(&request.task_id) {
                     window.frames.send_again();
