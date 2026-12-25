@@ -65,13 +65,25 @@ function Get-DslProcesses {
     Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Programs\*" }
 }
 
-# What of the computer setup could change and has to give back. WinFsp's service and driver come
-# with setup and stay. A service of each user's has the number of their session at its end.
+# Whether a driver is the one of Microsoft Defender that Defender itself registers when it needs it
+# and removes afterwards, whatever is installed meanwhile: by its name, and by its file, which
+# Microsoft signed as a part of Defender. Defender's other drivers stay, and are compared.
+function Test-DefenderDriver($Driver) {
+    if ($Driver.Name -ne 'KslD') { return $false }
+    $file = $Driver.PathName -replace '^\\\?\?\\'
+    if (-not $file -or -not (Test-Path -LiteralPath $file)) { return $false }
+    $signed = Get-AuthenticodeSignature -LiteralPath $file
+    $signed.Status -eq 'Valid' -and $signed.SignerCertificate.Subject -match 'O=Microsoft Corporation' -and
+        (Get-Item -LiteralPath $file).VersionInfo.ProductName -eq 'Microsoft Malware Protection'
+}
+
+# What of the computer setup could change and has to give back. A service of each user's has the
+# number of their session at its end.
 function Get-Computer {
     [ordered]@{
         Path = Get-SystemPath
-        Services = @(Get-CimInstance Win32_Service | Where-Object Name -NotLike 'WinFsp*' | ForEach-Object { $_.Name -replace '_[0-9a-f]{4,}$' } | Sort-Object -Unique)
-        Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object Name -NotLike 'WinFsp*' | ForEach-Object Name | Sort-Object -Unique)
+        Services = @(Get-CimInstance Win32_Service | ForEach-Object { $_.Name -replace '_[0-9a-f]{4,}$' } | Sort-Object -Unique)
+        Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object { -not (Test-DefenderDriver $_) } | ForEach-Object Name | Sort-Object -Unique)
         ProgramFiles = (Get-Acl $env:ProgramFiles).Sddl
         WslConfig = (Get-FileHash "$env:USERPROFILE\.wslconfig").Hash
         WslDistributions = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
@@ -79,10 +91,19 @@ function Get-Computer {
     }
 }
 
+# What setup adds and leaves: WinFsp, the one package with a service and a driver, whose driver has
+# the time of its installation in its name.
+$script:Stays = @{ Services = '^WinFsp\.Launcher$'; Drivers = '^WinFsp\+\d{8}T\d{6}Z$' }
+
 function Assert-SameComputer($Before) {
+    # Setup has nothing to do with the driver that is not compared, so its logs do not name it.
+    $touched = Select-String -Path logs\*.log -Pattern '\bKslD\b' -ErrorAction SilentlyContinue
+    if ($touched) { throw "setup changed a driver of Microsoft Defender: $($touched[0])" }
     $now = Get-Computer
     $changes = foreach ($what in $Before.Keys) {
-        Compare-Object @($Before[$what]) @($now[$what]) | ForEach-Object {
+        Compare-Object @($Before[$what]) @($now[$what]) | Where-Object {
+            -not ($_.SideIndicator -eq '=>' -and $Stays[$what] -and $_.InputObject -match $Stays[$what])
+        } | ForEach-Object {
             "$what $(if ($_.SideIndicator -eq '=>') { 'has now' } else { 'has no more' }): $($_.InputObject)"
         }
     }
