@@ -50,7 +50,7 @@ jobs:
     name: Build the guest's parts
     uses: ./.github/workflows/test-dsl.yml
     with:
-      boot: false
+      without_boot: true
 
   windows:
     name: Build setup.exe (Windows, ${{ matrix.arch }})
