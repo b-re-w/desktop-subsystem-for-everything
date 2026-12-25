@@ -401,41 +401,41 @@ fn set_flags(context: &mut CONTEXT, flags: u64) {
     context.Cpsr = flags as u32;
 }
 
-/// Gives the thread the registers of `frame`.
+/// Gives the thread the registers of `state`.
 #[cfg(target_arch = "x86_64")]
-fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut CONTEXT, state: &crate::interrupt::Frame) {
     use crate::interrupt::*;
-    context.R15 = frame[R15];
-    context.R14 = frame[R14];
-    context.R13 = frame[R13];
-    context.R12 = frame[R12];
-    context.Rbp = frame[BP];
-    context.Rbx = frame[BX];
-    context.R11 = frame[R11];
-    context.R10 = frame[R10];
-    context.R9 = frame[R9];
-    context.R8 = frame[R8];
-    context.Rax = frame[AX];
-    context.Rcx = frame[CX];
-    context.Rdx = frame[DX];
-    context.Rsi = frame[SI];
-    context.Rdi = frame[DI];
-    context.Rip = frame[IP];
-    context.EFlags = frame[FLAGS] as u32;
-    context.Rsp = frame[SP];
+    context.R15 = state[R15];
+    context.R14 = state[R14];
+    context.R13 = state[R13];
+    context.R12 = state[R12];
+    context.Rbp = state[BP];
+    context.Rbx = state[BX];
+    context.R11 = state[R11];
+    context.R10 = state[R10];
+    context.R9 = state[R9];
+    context.R8 = state[R8];
+    context.Rax = state[AX];
+    context.Rcx = state[CX];
+    context.Rdx = state[DX];
+    context.Rsi = state[SI];
+    context.Rdi = state[DI];
+    context.Rip = state[IP];
+    context.EFlags = state[FLAGS] as u32;
+    context.Rsp = state[SP];
 }
 
-/// Gives the thread the registers of `frame`: x0 to x30,
+/// Gives the thread the registers of `state`: x0 to x30,
 /// the stack pointer, the address and the condition flags.
 #[cfg(target_arch = "aarch64")]
-fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut CONTEXT, state: &crate::interrupt::Frame) {
     use crate::interrupt::{PC, PSTATE, SP};
     const NZCV: u64 = 0xf000_0000;
     // SAFETY: both views of the union are the general registers, as words.
-    unsafe { context.Anonymous.X.copy_from_slice(&frame[..31]) };
-    context.Sp = frame[SP];
-    context.Pc = frame[PC];
-    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (frame[PSTATE] & NZCV) as u32;
+    unsafe { context.Anonymous.X.copy_from_slice(&state[..31]) };
+    context.Sp = state[SP];
+    context.Pc = state[PC];
+    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (state[PSTATE] & NZCV) as u32;
 }
 
 /// The register of a call's second argument: rsi, or x1.

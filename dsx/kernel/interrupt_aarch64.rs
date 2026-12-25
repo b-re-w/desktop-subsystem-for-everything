@@ -562,7 +562,6 @@ mod tests {
         for (index, value) in recorded(&code).into_iter().enumerate() {
             assert_eq!(word(record + index as u64 * 8), Some(value), "{index}");
         }
-        drop(kept);
     }
 
     #[test]
