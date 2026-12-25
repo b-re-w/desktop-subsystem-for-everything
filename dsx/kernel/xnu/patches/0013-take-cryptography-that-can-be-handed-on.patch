@@ -84,3 +84,29 @@ index 61475bcb7ff6..9253b32bba92 100644
  osfmk/hosted/hosted_console.c	optional config_hosted
  osfmk/hosted/hosted_interrupts.c	optional config_hosted
  osfmk/hosted/hosted_trustcache.c	optional config_hosted
+diff --git a/san/coverage/kcov-denylist-x86_64 b/san/coverage/kcov-denylist-x86_64
+index 9fb8ffd94063..7782102c28ef 100644
+--- a/san/coverage/kcov-denylist-x86_64
++++ b/san/coverage/kcov-denylist-x86_64
+@@ -3,8 +3,6 @@
+ # Early boot AUTOGEN
+ src:./bsd/kern/kdebug.c
+ src:./bsd/kern/kern_csr.c
+-src:./osfmk/corecrypto/cc_clear.c
+-src:./osfmk/corecrypto/ccdrbg_nisthmac.c
+ src:./osfmk/device/subrs.c
+ src:./osfmk/i386/Diagnostics.c
+ src:./osfmk/i386/acpi.c
+diff --git a/san/memory/kasan-denylist-x86_64 b/san/memory/kasan-denylist-x86_64
+index 40c9ca93f438..c3da720b1ac4 100644
+--- a/san/memory/kasan-denylist-x86_64
++++ b/san/memory/kasan-denylist-x86_64
+@@ -5,8 +5,6 @@
+ # Early boot AUTOGEN
+ src:./bsd/kern/kdebug.c
+ src:./bsd/kern/kern_csr.c
+-src:./osfmk/corecrypto/cc_clear.c
+-src:./osfmk/corecrypto/ccdrbg_nisthmac.c
+ src:./osfmk/device/subrs.c
+ src:./osfmk/i386/Diagnostics.c
+ src:./osfmk/i386/acpi.c
