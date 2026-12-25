@@ -72,7 +72,7 @@ impl Source {
         };
         let keys: Result<_, _> = keys.split_whitespace().map(parse_key).collect();
         let kind = host::setup_kind();
-        let list = |channel: ReleaseChannel| format!("{lists}program-{channel}-{kind}.json");
+        let list = |channel| list_name(lists, channel, kind);
         Ok(Source {
             channel,
             stable: list(ReleaseChannel::Stable),
@@ -107,6 +107,12 @@ impl Source {
             ProgramDecision::NotNewer(_) => None,
         })
     }
+}
+
+/// The list of the releases of `channel` for setup files of `kind`, as the release workflow names it:
+/// with the channel's name, and not as it is shown to people.
+fn list_name(lists: &str, channel: ReleaseChannel, kind: &str) -> String {
+    format!("{lists}program-{}-{kind}.json", channel.as_str())
 }
 
 /// A value of the build; an empty one, as a script gives for what it does not have, is none.
@@ -376,6 +382,19 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("dsl-update-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         folder
+    }
+
+    #[test]
+    fn l_fr17_the_lists_have_the_names_a_release_gives_them() {
+        let name = |channel| list_name("https://dsl.invalid/", channel, "windows-x64");
+        assert_eq!(
+            name(ReleaseChannel::Prerelease),
+            "https://dsl.invalid/program-prerelease-windows-x64.json"
+        );
+        assert_eq!(
+            name(ReleaseChannel::Stable),
+            "https://dsl.invalid/program-stable-windows-x64.json"
+        );
     }
 
     #[test]
