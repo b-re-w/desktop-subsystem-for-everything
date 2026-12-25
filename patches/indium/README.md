@@ -96,6 +96,14 @@ Title: `iridium: do not copy from the null pointer of an empty vector`
 > A module without functions, as an empty library gives, has empty sections, and `writeRaw()` passed
 > their null `data()` to `memcpy()`. No byte was copied, but the pointer has to be valid all the same.
 
+### 0007, the stencil operations of a pass without a stencil test
+
+Title: `Set the stencil operations also when there is no stencil test`
+
+> Every render pipeline has `VK_DYNAMIC_STATE_STENCIL_OP`, but an encoder without a depth and stencil
+> state never calls `vkCmdSetStencilOp()`. The validation layer of Vulkan 1.3.275 reports it for each
+> such draw (VUID-vkCmdDraw-None-07848).
+
 ## Licences
 
 Read in the files themselves, at the revision above.

@@ -404,6 +404,14 @@ int main(int argc, char** argv) {
         fprintf(stderr, "scene: %s\n", e.what());
     }
 
+#ifdef _WIN32
+    // Mesa's lavapipe leaves Windows a function to call when a thread or the process ends, and Vulkan's
+    // loader unloads the driver with the instance: a process that then ends calls into nothing. Only the
+    // tests use this driver, so the test keeps it loaded.
+    HMODULE lavapipe = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, "vulkan_lvp.dll", &lavapipe);
+#endif
+
     running = false;
     device->wakeupEventLoop();
     events.join();
