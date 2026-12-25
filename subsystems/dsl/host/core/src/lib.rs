@@ -1,6 +1,6 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
-//! - [`blank_disk`]: a distribution's disk for what changes, before its first start.
+//! - [`blank_disk`]: the file of an ext4, before the guest makes it.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`choosing`]: which distribution is meant when none is named.
 //! - [`command_line`]: a command for the guest's shell, as it was typed.
@@ -8,6 +8,7 @@
 //! - [`container`]: the container of the host that the user's kernel runs in.
 //! - [`control`]: what the guest's first program says to the service.
 //! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
+//! - [`data_files`]: where all that a distribution writes is.
 //! - [`disk_use`]: how much of the host's disk a distribution takes.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`fetch`]: downloads a publisher's image.
@@ -46,6 +47,7 @@ pub mod container;
 pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;
+pub mod data_files;
 pub mod disk_use;
 pub mod distros;
 pub mod fetch;

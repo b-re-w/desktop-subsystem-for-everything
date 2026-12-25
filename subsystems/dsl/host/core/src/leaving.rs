@@ -50,7 +50,7 @@ mod tests {
     #[test]
     fn x_fr11_a_removal_leaves_a_user_the_distributions_alone() {
         let state = std::env::temp_dir().join(format!("dsl-leave-{}", std::process::id()));
-        let disk = layout::data_disk(&state, "ubuntu-24.04");
+        let disk = layout::names(&state, "ubuntu-24.04");
         std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
         std::fs::write(&disk, "a disk").unwrap();
         std::fs::write(layout::installed(&state), "ubuntu-24.04\n").unwrap();

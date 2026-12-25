@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+use dsx_base::own_folder;
 use sha2::{Digest, Sha256};
 
 use crate::choosing;
@@ -18,7 +19,7 @@ use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::menu;
 use crate::lock::Lock;
 use crate::running::Running;
-use crate::{blank_disk, layout, wsl};
+use crate::{data_files, layout, wsl};
 
 /// What an install asks of the host.
 pub trait Host {
@@ -39,11 +40,7 @@ impl Host for Computer {
     }
 
     fn room(&self, folder: &Path) -> io::Result<u64> {
-        let folders = [("state".to_owned(), folder.to_owned())];
-        dsx_files::folder::Folders::new(&folders)?
-            .space(0, b"")
-            .map(|(_, free)| free)
-            .map_err(|number| io::Error::other(format!("the host's error {number}")))
+        data_files::space(folder).map(|(_, free)| free)
     }
 
     fn say(&mut self, what: &str) {
@@ -130,7 +127,7 @@ pub fn install(
     let new = work.join("new");
     // What an install that was cut off here left.
     clear(&new)?;
-    let made = make(pin, image, &new);
+    let made = own_folder::make(&new).and_then(|()| make(pin, image, &new));
     if made.is_err() {
         let _ = std::fs::remove_dir_all(&new);
     }
@@ -174,12 +171,10 @@ fn clear(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Makes a distribution's folder, as [`layout`] has it, at `new`.
+/// Fills a distribution's folder, as [`layout`] has it, at `new`, which is there and the user's alone.
 fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
     let system = new.join(layout::SYSTEM);
-    let data = new.join(layout::DATA);
-    std::fs::create_dir_all(&system)?;
-    std::fs::create_dir_all(&data)?;
+    std::fs::create_dir(&system)?;
     let disk = File::create_new(system.join(crate::kernel::SYSTEM_FILE))?;
     let mut writer = erofs::Writer::new(BufWriter::with_capacity(1 << 20, &disk))?;
     let image = BufReader::with_capacity(1 << 20, File::open(image)?);
@@ -203,7 +198,7 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
     }
     writer.finish()?;
     disk.sync_all()?;
-    blank_disk::make(&data.join(crate::kernel::DATA_FILE), blank_disk::LARGEST)
+    data_files::make(&new.join(layout::FILES))
 }
 
 fn sum_of(path: &Path) -> io::Result<String> {
@@ -285,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn l_fr2_an_install_makes_the_publishers_disk_and_a_blank_one() {
+    fn l_fr2_an_install_makes_the_publishers_disk_and_the_places_of_the_users_files() {
         let state = state("install");
         let image = image();
         let pin = pin(&image);
@@ -298,12 +293,7 @@ mod tests {
         assert!(read_installed(&state).contains(&pin.id));
         let disk = std::fs::read(layout::system_disk(&state, &pin.id)).unwrap();
         assert_eq!(erofs::read::all(&disk).len(), 1);
-        assert_eq!(
-            std::fs::metadata(layout::data_disk(&state, &pin.id))
-                .unwrap()
-                .len(),
-            blank_disk::LARGEST
-        );
+        assert_eq!(data_files::ready(&state, &pin.id).unwrap(), None);
         assert!(!layout::installing(&state, &pin.id).exists());
         assert!(install(&state, &pin, None, &mut host).is_err());
 

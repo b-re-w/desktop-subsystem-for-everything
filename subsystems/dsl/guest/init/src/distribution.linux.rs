@@ -2,14 +2,14 @@
 //!
 //! Its root is made of layers, the first of which that has a file wins:
 //!
-//! 1. what the user and the distribution's own tools wrote, on a disk of the user's (ext4);
+//! 1. what the user and the distribution's own tools wrote, in files of the host's
+//!    ([`crate::user_files`]);
 //! 2. the files DSL adds, in memory and made anew at each start;
 //! 3. the publisher's user space, on a disk nobody writes (EROFS). Its files are read as the
 //!    host's own pages, so every distribution shares the host's one cache.
 //!
-//! So a file the publisher shipped keeps its bytes for good, and everything that changes is on
-//! the user's disk. That disk comes empty from the host; the distribution's own `mke2fs` makes
-//! its file system at the first start.
+//! So a file the publisher shipped keeps its bytes for good, and everything that changes is with
+//! the user's files.
 
 use std::ffi::OsString;
 use std::fs;
@@ -31,6 +31,7 @@ use crate::services::{self, Layers};
 use crate::settings;
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
+use crate::user_files;
 
 /// Where each distribution's file systems are, in the first namespace.
 const DISTRIBUTIONS: &str = "/distros";
@@ -48,8 +49,9 @@ const FILE_SYSTEMS: [&str; 4] = ["root", "added", "data", "system"];
 /// The word with which this program is run once more to mount a distribution's disks.
 pub const MOUNT: &str = "mount-disks";
 
-/// The ends of the names of a distribution's two disks.
-const DATA_DISK: &str = "-data";
+/// Beside the folder of what the distribution's programs write, for the kernel's use. The first start
+/// makes it.
+const WORK: &str = "work";
 
 pub struct Distribution<'a> {
     pub id: &'a str,
@@ -141,22 +143,10 @@ pub fn mount_main(id: &str) -> ! {
 /// Mounts the publisher's user space and the user's files, below `place`.
 fn mount_disks(id: &str, place: &Path) -> io::Result<()> {
     let [_, _, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
-    let fixed = libc::MS_RDONLY | libc::MS_NODEV;
-    mount(&format!("/dev/{id}"), &system, "erofs", fixed, "dax=always")?;
-    let disk = format!("/dev/{id}{DATA_DISK}");
-    if is_blank(&disk)? {
-        format(&disk, &system)?;
-    }
-    // The kernel would fill the tables of every inode the disk may ever have, gigabytes that
-    // nobody reads, so it is told not to. What is deleted goes back to the host.
-    let options = "discard,noinit_itable";
-    mount(
-        &disk,
-        &data,
-        "ext4",
-        libc::MS_NODEV | libc::MS_NOATIME,
-        options,
-    )
+    mount_system(id, &system)?;
+    user_files::mount_at(&data, id, place, &system)?;
+    fs::create_dir_all(data.join(user_files::FILES))?;
+    fs::create_dir_all(data.join(WORK))
 }
 
 /// Takes all that is mounted for the distribution `id` out of this namespace.
@@ -260,12 +250,9 @@ impl Distribution<'_> {
     /// Puts the layers together, and what every start makes anew over them.
     fn make_root(&self, place: &Path) -> io::Result<(PathBuf, Settings)> {
         let [root, added, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
-        for folder in ["files", "work"] {
-            fs::create_dir_all(data.join(folder))?;
-        }
+        let user = data.join(user_files::FILES);
         mount("tmpfs", &added, "tmpfs", libc::MS_NODEV, "mode=0755")?;
         let mut additions = crate::parts::additions();
-        let user = data.join("files");
         let layers = Layers {
             user: &user,
             image: &system,
@@ -299,8 +286,8 @@ impl Distribution<'_> {
                 "lowerdir={}:{},upperdir={},workdir={}",
                 added.display(),
                 system.display(),
-                data.join("files").display(),
-                data.join("work").display()
+                user.display(),
+                data.join(WORK).display()
             ),
         )?;
 
@@ -382,6 +369,18 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// Mounts the publisher's files of the distribution `id`.
+fn mount_system(id: &str, system: &Path) -> io::Result<()> {
+    let fixed = libc::MS_RDONLY | libc::MS_NODEV;
+    mount(
+        &format!("/dev/system-{id}"),
+        system,
+        "erofs",
+        fixed,
+        "dax=always",
+    )
 }
 
 /// Removes the group of processes at `group` and those in it. None of them has a process any more.
@@ -527,70 +526,6 @@ fn has_ended(status: &str) -> bool {
         line.unwrap_or_default().trim()
     };
     said("State:").starts_with('Z') && matches!(said("Threads:"), "" | "0" | "1")
-}
-
-/// Whether nothing was ever written on the disk. One that holds something else than ext4 is
-/// refused, so nothing of the user's is ever written over.
-fn is_blank(disk: &str) -> io::Result<bool> {
-    let mut start = [0; 64 << 10];
-    fs::File::open(disk)?.read_exact(&mut start)?;
-    if start[1024 + 56..1024 + 58] == [0x53, 0xef] {
-        return Ok(false);
-    }
-    if start.iter().all(|byte| *byte == 0) {
-        return Ok(true);
-    }
-    let why = format!("{disk} holds something that is not DSL's");
-    Err(io::Error::new(io::ErrorKind::InvalidData, why))
-}
-
-/// Makes the file system of the user's disk with the distribution's own `mke2fs`.
-fn format(disk: &str, system: &Path) -> io::Result<()> {
-    let pid = sys::fork()?;
-    if pid == 0 {
-        // SAFETY: changes this new process alone.
-        let own = match unsafe { libc::unshare(libc::CLONE_NEWNS) } {
-            0 => Ok(()),
-            _ => Err(fail("a namespace of mounts")),
-        };
-        let private = libc::MS_REC | libc::MS_PRIVATE;
-        let made = own
-            .and_then(|()| mount("none", Path::new("/"), "", private, ""))
-            .and_then(|()| mount("/dev", &system.join("dev"), "", libc::MS_BIND, ""))
-            .and_then(|()| mount("proc", &system.join("proc"), "proc", 0, ""))
-            .and_then(|()| std::env::set_current_dir(system))
-            .and_then(|()| sys::chroot_here());
-        let error = match made {
-            Ok(()) => sys::exec(
-                &[
-                    "/sbin/mke2fs",
-                    "-F",
-                    "-q",
-                    "-t",
-                    "ext4",
-                    // Nothing is kept back for root, and the journal stays small.
-                    "-m",
-                    "0",
-                    "-J",
-                    "size=64",
-                    "-E",
-                    "lazy_itable_init=1,lazy_journal_init=1,nodiscard",
-                    disk,
-                ]
-                .map(str::to_owned),
-                &["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
-            ),
-            Err(error) => error,
-        };
-        sys::say(&format!("dsl-init: {error}"));
-        sys::end(1);
-    }
-    match sys::wait(pid)? {
-        0 => Ok(()),
-        status => Err(io::Error::other(format!(
-            "mke2fs made no file system on {disk} ({status:#x})"
-        ))),
-    }
 }
 
 /// The `/dev` of the distribution `id`: the kernel's character devices, and terminals of its

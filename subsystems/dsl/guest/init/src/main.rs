@@ -4,7 +4,7 @@
 //! it, in namespaces of its own (mounts, process numbers, host name, System V objects, cgroups),
 //! with that distribution's systemd as the first process there, and ends it when the host says so.
 //! Others go on. The publisher's files are never written:
-//! what changes goes to a disk of the user's, and the units and files DSL adds
+//! what changes goes to files of the user's, and the units and files DSL adds
 //! (`host/core/src/units.rs`, and those of DSL's parts in [`parts`]) are in memory.
 //!
 //! The kernel also runs it as `/sbin/poweroff` when the host presses the power button: it then
@@ -24,6 +24,9 @@ mod jobs;
 mod parts;
 
 #[cfg(target_os = "linux")]
+#[path = "carry.linux.rs"]
+mod carry;
+#[cfg(target_os = "linux")]
 #[path = "distribution.linux.rs"]
 mod distribution;
 #[cfg(target_os = "linux")]
@@ -41,6 +44,9 @@ mod shell;
 #[cfg(target_os = "linux")]
 #[path = "sys.linux.rs"]
 mod sys;
+#[cfg(target_os = "linux")]
+#[path = "user_files.linux.rs"]
+mod user_files;
 
 #[cfg(target_os = "linux")]
 fn main() {

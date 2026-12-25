@@ -37,7 +37,7 @@ use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
-    choosing, install, layout, leaving, log, places, running, service, session_end,
+    choosing, data_files, install, layout, leaving, log, places, running, service, session_end,
 };
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
@@ -216,6 +216,11 @@ fn run_guest(
             id: id.clone(),
             system: layout::system(state, id),
             data: layout::data(state, id),
+            // Without its files the guest says that it cannot start, and the others do.
+            old: data_files::ready(state, id).unwrap_or_else(|why| {
+                eprintln!("dsl-hostd: {id}: {why}");
+                None
+            }),
         })
         .collect();
 

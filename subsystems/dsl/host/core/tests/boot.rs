@@ -19,6 +19,7 @@ use dsl_host_core::{layout, starting};
 
 mod terminal;
 mod two;
+mod user_files;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
 const ALWAYS: [&str; 3] = ["systemd", "systemd-journal", "dbus-daemon"];

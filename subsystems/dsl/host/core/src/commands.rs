@@ -17,7 +17,7 @@ use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
-use crate::{command_line, disk_use, install, layout};
+use crate::{command_line, data_files, disk_use, install, layout};
 
 /// The words after `dsl shell`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -104,6 +104,7 @@ fn run_here(
     command: String,
     folder: Folder,
 ) -> Result<i32, String> {
+    data_files::tell_if_carried(state, id);
     let spec = shell_client::here(Vec::new());
     let connection = opener::shell(state, shell_of(id, user, command, &spec, folder))?;
     shell_client::run(connection, spec.pty)
@@ -111,7 +112,9 @@ fn run_here(
 
 /// Starts one distribution, the default one without a name, and returns once it is up.
 pub fn start(state: &Path, name: Option<&str>) -> Result<(), String> {
-    opener::start(state, &named(state, name)?)
+    let id = named(state, name)?;
+    data_files::tell_if_carried(state, &id);
+    opener::start(state, &id)
 }
 
 /// Ends one distribution, the default one without a name, and returns once it is off. With the

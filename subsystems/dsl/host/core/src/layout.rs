@@ -13,11 +13,9 @@
 //! changing                           held by a command that installs or removes
 //! installing/<id>/                   a distribution that is being installed
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
-//! distros/<id>/data/data.img         all that the user and the distribution changed
-//! distros/<id>/settings              which folders and drives of the host it sees
-//! distros/<id>/options               its other settings that the user chose
-//! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
-//! distros/<id>/ports                 which of its ports the user changed
+//! distros/<id>/files/names.img       the names, owners and modes of all that changed (ext4)
+//! distros/<id>/files/contents/       what each of those files holds, a file of the host for each
+//! distros/<id>/data/data.img         both of these in one, from an earlier DSL
 //! ```
 //!
 //! What DSL ships is one copy for every user of the computer, beside its programs:
@@ -30,11 +28,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::kernel::{DATA_FILE, SYSTEM_FILE};
+use crate::kernel::{NAMES_FILE, SYSTEM_FILE};
 
-/// The folders of a distribution's two disks in its own.
+/// The folders of the publisher's files and of what changed, in a distribution's own.
 pub const SYSTEM: &str = "system";
-pub const DATA: &str = "data";
+pub const FILES: &str = "files";
+/// Where an earlier DSL kept what changed.
+pub const OLD_DATA: &str = "data";
 
 /// Makes `folder` and those it is in, unless they are there. One that is there and that this
 /// user may not look into is told as that.
@@ -104,13 +104,18 @@ pub fn system_disk(state: &Path, id: &str) -> PathBuf {
     system(state, id).join(SYSTEM_FILE)
 }
 
-/// The folder the kernel writes the user's disk in.
+/// The folder the kernel writes the user's files in ([`crate::data_files`]).
 pub fn data(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join(DATA)
+    distribution(state, id).join(FILES)
 }
 
-pub fn data_disk(state: &Path, id: &str) -> PathBuf {
-    data(state, id).join(DATA_FILE)
+/// The folder of a distribution's old disk.
+pub fn old_data(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join(OLD_DATA)
+}
+
+pub fn names(state: &Path, id: &str) -> PathBuf {
+    data(state, id).join(NAMES_FILE)
 }
 
 pub fn kernel_image(programs: &Path) -> PathBuf {

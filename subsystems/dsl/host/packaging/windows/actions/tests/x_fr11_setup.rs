@@ -134,14 +134,14 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
     let state = profile.join(r"AppData\Local\DSL");
     let menu = profile.join("Menu");
     for folder in [
-        state.join(r"distros\ubuntu-26.04\data"),
+        state.join(r"distros\ubuntu-26.04\files"),
         state.join(r"apps\icons\x"),
         state.join(r"installing\ubuntu-24.04"),
         menu.clone(),
     ] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    std::fs::write(state.join(r"distros\ubuntu-26.04\data\data.img"), "disk").unwrap();
+    std::fs::write(state.join(r"distros\ubuntu-26.04\files\names.img"), "disk").unwrap();
     std::fs::write(state.join("installed"), "ubuntu-26.04\n").unwrap();
     std::fs::write(state.join("default"), "ubuntu-26.04").unwrap();
     std::fs::write(state.join("dsl.log"), "log").unwrap();
@@ -160,7 +160,7 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
         .collect();
     left.sort();
     assert_eq!(left, ["default", "distros", "installed"]);
-    assert!(state.join(r"distros\ubuntu-26.04\data\data.img").is_file());
+    assert!(state.join(r"distros\ubuntu-26.04\files\names.img").is_file());
     assert!(!menu.join("Edit.lnk").exists());
     assert!(menu.join("Mine.lnk").exists());
 

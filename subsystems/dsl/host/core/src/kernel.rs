@@ -3,9 +3,9 @@
 //!
 //! However many distributions are installed, there is one kernel process. DSL's first program
 //! in the guest (`dsl-init`) mounts each distribution's disk and starts it in namespaces of its
-//! own, with systemd as the first process there. A distribution has two disks: its publisher's
-//! user space, which nobody writes and whose pages are the host's own cache of the file, and one
-//! of the user's, which holds all that changed.
+//! own, with systemd as the first process there. A distribution has its publisher's user space, a
+//! disk which nobody writes and whose pages are the host's own cache of the file, and all that
+//! changed, in files of the host's ([`crate::data_files`]).
 
 use std::path::{Path, PathBuf};
 
@@ -14,18 +14,25 @@ use crate::parts::Given;
 /// The name the guest's log and the host's lists call DSL's guest.
 pub const GUEST_NAME: &str = "DSL";
 
-/// The prefixes of the names the kernel mounts a distribution's two folders by: the publisher's
-/// user space and the user's data.
+/// The prefixes of the names the kernel mounts a distribution's folders by, and the guest its disks in
+/// them (`/dev/<prefix><id>`): the publisher's user space, the user's data, and the old disk that the
+/// user's data is copied from.
 pub const SYSTEM_FOLDER: &str = "system-";
 pub const DATA_FOLDER: &str = "data-";
+pub const OLD_FOLDER: &str = "old-";
 
-/// The files of a distribution's two disks in their folders.
+/// The publisher's disk in its folder.
 pub const SYSTEM_FILE: &str = "system.erofs";
-pub const DATA_FILE: &str = "data.img";
 
-/// What the name of the user's disk adds to the distribution's id: the disks are
-/// `/dev/<id>` and `/dev/<id>-data`.
-pub const DATA_DISK: &str = "-data";
+/// In the folder of the user's data: the ext4 with the names, and the folder of what the files hold,
+/// which the guest's first program tells the kernel.
+pub const NAMES_FILE: &str = "names.img";
+pub const CONTENTS_FOLDER: &str = "contents";
+
+/// Of a distribution that an earlier DSL installed: the disk that held names and contents, in a folder
+/// of its own, and the file beside the names by which the guest says that both are in the places above.
+pub const OLD_DISK_FILE: &str = "data.img";
+pub const CARRIED_FILE: &str = "carried";
 
 /// The word that has the guest say what runs in each distribution once it is up.
 pub const REPORT_WORD: &str = "dsl.report";
@@ -33,12 +40,14 @@ pub const REPORT_WORD: &str = "dsl.report";
 /// The kernel command line's word that names the installed distributions, in order.
 pub const DISTRIBUTIONS_WORD: &str = "dsl.distros=";
 
-/// A distribution on the host: its id and the folders its disks are in.
+/// A distribution on the host: its id and the folders its files are in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Distribution {
     pub id: String,
     pub system: PathBuf,
     pub data: PathBuf,
+    /// The folder of an old disk that the guest is to copy the user's files from.
+    pub old: Option<PathBuf>,
 }
 
 /// What the kernel process is started with.
@@ -117,10 +126,14 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
         start.first_files.display().to_string(),
     ]);
     for distribution in start.distributions {
+        let old = distribution.old.as_ref().map(|old| (OLD_FOLDER, old));
         for (prefix, folder) in [
             (SYSTEM_FOLDER, &distribution.system),
             (DATA_FOLDER, &distribution.data),
-        ] {
+        ]
+        .into_iter()
+        .chain(old)
+        {
             arguments.extend([
                 "--folder".to_owned(),
                 format!("{prefix}{}={}", distribution.id, folder.display()),
@@ -143,13 +156,21 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
     arguments.push(start.image.display().to_string());
     let ids: Vec<&str> = start.distributions.iter().map(|d| d.id.as_str()).collect();
     let mut line = vec![format!("{DISTRIBUTIONS_WORD}{}", ids.join(","))];
-    for id in &ids {
+    for distribution in start.distributions {
+        let id = &distribution.id;
         line.push(format!(
-            "hosted_disk={id}={SYSTEM_FOLDER}{id}/{SYSTEM_FILE}"
+            "hosted_disk={SYSTEM_FOLDER}{id}={SYSTEM_FOLDER}{id}/{SYSTEM_FILE}"
         ));
         line.push(format!(
-            "hosted_disk_writable={id}{DATA_DISK}={DATA_FOLDER}{id}/{DATA_FILE}"
+            "hosted_disk_writable={DATA_FOLDER}{id}={DATA_FOLDER}{id}/{NAMES_FILE}"
         ));
+        // It begins small, and grows as there are more files to name.
+        line.push(format!("hosted_disk_grows={DATA_FOLDER}{id}"));
+        if distribution.old.is_some() {
+            line.push(format!(
+                "hosted_disk_writable={OLD_FOLDER}{id}={OLD_FOLDER}{id}/{OLD_DISK_FILE}"
+            ));
+        }
     }
     line.extend_from_slice(&start.given.words);
     line.push(if start.report { REPORT_WORD } else { "quiet" }.to_owned());
@@ -173,12 +194,14 @@ mod tests {
             Distribution {
                 id: "ubuntu-26.04".into(),
                 system: "D:/dsl/ubuntu-26.04/system".into(),
-                data: "D:/dsl/ubuntu-26.04/data".into(),
+                data: "D:/dsl/ubuntu-26.04/files".into(),
+                old: None,
             },
             Distribution {
                 id: "zorin-18-core".into(),
                 system: "D:/dsl/zorin-18-core/system".into(),
-                data: "D:/dsl/zorin-18-core/data".into(),
+                data: "D:/dsl/zorin-18-core/files".into(),
+                old: Some("D:/dsl/zorin-18-core/data".into()),
             },
         ]
     }
@@ -243,9 +266,10 @@ mod tests {
             folders,
             [
                 "system-ubuntu-26.04=D:/dsl/ubuntu-26.04/system",
-                "data-ubuntu-26.04=D:/dsl/ubuntu-26.04/data",
+                "data-ubuntu-26.04=D:/dsl/ubuntu-26.04/files",
                 "system-zorin-18-core=D:/dsl/zorin-18-core/system",
-                "data-zorin-18-core=D:/dsl/zorin-18-core/data",
+                "data-zorin-18-core=D:/dsl/zorin-18-core/files",
+                "old-zorin-18-core=D:/dsl/zorin-18-core/data",
                 "share-1=D:/work"
             ]
         );
@@ -255,10 +279,13 @@ mod tests {
         assert_eq!(
             plan.arguments.last().unwrap(),
             "dsl.distros=ubuntu-26.04,zorin-18-core \
-             hosted_disk=ubuntu-26.04=system-ubuntu-26.04/system.erofs \
-             hosted_disk_writable=ubuntu-26.04-data=data-ubuntu-26.04/data.img \
-             hosted_disk=zorin-18-core=system-zorin-18-core/system.erofs \
-             hosted_disk_writable=zorin-18-core-data=data-zorin-18-core/data.img \
+             hosted_disk=system-ubuntu-26.04=system-ubuntu-26.04/system.erofs \
+             hosted_disk_writable=data-ubuntu-26.04=data-ubuntu-26.04/names.img \
+             hosted_disk_grows=data-ubuntu-26.04 \
+             hosted_disk=system-zorin-18-core=system-zorin-18-core/system.erofs \
+             hosted_disk_writable=data-zorin-18-core=data-zorin-18-core/names.img \
+             hosted_disk_grows=data-zorin-18-core \
+             hosted_disk_writable=old-zorin-18-core=old-zorin-18-core/data.img \
              dsl.share=ubuntu-26.04:share-1:work dsl.nvidia=580.95.05:1 quiet"
         );
         let given: Vec<_> = plan
