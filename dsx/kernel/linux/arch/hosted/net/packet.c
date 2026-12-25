@@ -32,6 +32,7 @@
 #include <net/route.h>
 
 #include "link.h"
+#include "names.h"
 #include "network.h"
 #include "packet.h"
 
@@ -137,7 +138,9 @@ struct sk_buff *hosted_packet(struct sock *sk, const struct hosted_address *peer
 		  length);
 	/* The host looks at the sums, and makes them. */
 	skb->ip_summed = CHECKSUM_UNNECESSARY;
-	skb->dev = hosted_network_device(here, peer->ipv6);
+	/* Rules know a program of this computer by the device, as they do on any other. */
+	skb->dev = hosted_is_loopback(peer) ? sock_net(sk)->loopback_dev :
+					      hosted_network_device(here, peer->ipv6);
 	return skb;
 }
 
