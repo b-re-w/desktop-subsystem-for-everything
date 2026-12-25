@@ -102,7 +102,7 @@ pub trait Part: Send {
 pub fn parts() -> Vec<Box<dyn Part>> {
     // Each part adds itself here.
     vec![
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         Box::new(crate::windows::Windows::default()),
         Box::new(crate::integration::Integration::default()),
         Box::new(crate::ports::Channels::default()),

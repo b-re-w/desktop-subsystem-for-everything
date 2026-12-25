@@ -15,6 +15,7 @@ use crate::windows::guests::{GuestEvent, Hears};
 
 #[derive(Default)]
 struct Now {
+    /// The shells, and the other programs that show windows.
     shells: usize,
     /// Each window, by its compositor's connection and its number there.
     windows: BTreeSet<(u32, i32)>,
@@ -29,6 +30,7 @@ impl Now {
 /// Who looks at the guest.
 pub struct Looking {
     now: Mutex<Now>,
+    changed: Box<dyn Fn(bool) + Send + Sync>,
     nobody: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -37,7 +39,19 @@ impl Looking {
     pub fn new(nobody: impl Fn() + Send + Sync + 'static) -> Looking {
         Looking {
             now: Mutex::default(),
+            changed: Box::new(|_| {}),
             nobody: Box::new(nobody),
+        }
+    }
+
+    /// For a program that shows windows beside the service, which has to hear of it from there
+    /// ([`Looking::windows`]). `changed` is called with whether somebody looks each time that
+    /// changes, in that order. It must not wait: whoever comes to look waits for it.
+    pub fn telling(changed: impl Fn(bool) + Send + Sync + 'static) -> Looking {
+        Looking {
+            now: Mutex::default(),
+            changed: Box::new(changed),
+            nobody: Box::new(|| {}),
         }
     }
 
@@ -50,7 +64,11 @@ impl Looking {
             let mut now = self.now();
             let before = now.is_looked_at();
             change(&mut now);
-            before && !now.is_looked_at()
+            let after = now.is_looked_at();
+            if after != before {
+                (self.changed)(after);
+            }
+            before && !after
         };
         // Whoever comes to look meanwhile does not wait for this.
         if is_over {
@@ -62,6 +80,11 @@ impl Looking {
     pub fn shell(self: &Arc<Self>) -> Looks {
         self.change(|now| now.shells += 1);
         Looks(Arc::clone(self))
+    }
+
+    /// Another program has windows of the guest open, until what this gives is dropped.
+    pub fn windows(self: &Arc<Self>) -> Looks {
+        self.shell()
     }
 
     fn hear(&self, event: &GuestEvent) {
@@ -87,7 +110,7 @@ impl Looking {
     }
 }
 
-/// A shell that is asked for or open.
+/// A shell that is asked for or open, or another program's windows.
 pub struct Looks(Arc<Looking>);
 
 impl Drop for Looks {
@@ -126,7 +149,7 @@ pub mod tests {
         (Arc::new(looking), asked)
     }
 
-    struct Shows(Mutex<Vec<String>>);
+    pub struct Shows(pub Mutex<Vec<String>>);
 
     impl Hears for Shows {
         fn hear(&self, event: GuestEvent) {
@@ -141,7 +164,7 @@ pub mod tests {
         }
     }
 
-    fn updated(guest: u32, task_id: i32) -> GuestEvent {
+    pub fn updated(guest: u32, task_id: i32) -> GuestEvent {
         let window = Some(TaskUpdated {
             task_id,
             ..TaskUpdated::default()
@@ -155,7 +178,7 @@ pub mod tests {
         )
     }
 
-    fn removed(guest: u32, task_id: i32) -> GuestEvent {
+    pub fn removed(guest: u32, task_id: i32) -> GuestEvent {
         GuestEvent::Said(guest, Body::WindowRemoved(TaskRemoved { task_id }))
     }
 

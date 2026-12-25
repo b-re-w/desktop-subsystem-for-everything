@@ -20,6 +20,15 @@ path = "src/bin/dsl.rs"
 name = "dsl-open"
 path = "src/bin/dsl-open.rs"
 
+# The guests' windows on a Windows desktop: the window manager, and each app's windows.
+[[bin]]
+name = "dsl-wm"
+path = "src/bin/dsl-wm.rs"
+
+[[bin]]
+name = "dsl-app-window"
+path = "src/bin/dsl-app-window.rs"
+
 [build-dependencies]
 dsl-exe-resources = { path = "../packaging/windows/resources" }
 
@@ -83,11 +92,15 @@ objc2 = "0.6"
 dsl-host-cuda = { path = "../cuda" }
 
 [target.'cfg(windows)'.dependencies]
-# The shortcuts of the start menu, and the window that hears that the user signs out.
+# The guests' windows, the shortcuts of the start menu, and the window that hears that the user
+# signs out.
 dsx-window = { path = "../../../../dsx/window" }
+# The places only one program is told of: the window manager's, and that of the apps' pages.
+getrandom = "0.2"
 # Files that take room only for what is written to them, and files one process at a time holds.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
@@ -95,11 +108,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Power",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

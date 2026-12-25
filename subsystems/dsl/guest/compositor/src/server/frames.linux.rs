@@ -1,7 +1,8 @@
 //! From an app's buffers to the host's frames.
 //!
-//! A buffer the GPU drew is an image of the host's already and is only named. What an app drew
-//! with the CPU goes into an image kept for the surface, the changed part of it alone. A window
+//! A buffer the GPU drew is an image of the host's already and is only named, as is one an app
+//! drew with the CPU where the host reads the app's memory. Elsewhere what an app drew with the
+//! CPU goes into an image kept for the surface, the changed part of it alone. A window
 //! draws at most once in a refresh of the host's screen, and its apps are told of the refresh
 //! their frame was shown at.
 
@@ -40,6 +41,7 @@ use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::direct::Direct;
 use super::link::Graphics;
+use super::memory::Memory;
 use super::pictures::{Pictures, Screen};
 use super::State;
 use crate::frame::{frame_size, History, Layer, Plan};
@@ -127,7 +129,7 @@ impl Frames {
 }
 
 /// The DRM code of a CPU buffer's format.
-fn shm_format(format: wl_shm::Format) -> Option<u32> {
+pub fn shm_format(format: wl_shm::Format) -> Option<u32> {
     Some(match format {
         wl_shm::Format::Argb8888 => ARGB8888,
         wl_shm::Format::Xrgb8888 => XRGB8888,
@@ -232,6 +234,8 @@ struct Seen {
     layer: Layer,
     drm: u32,
     gpu: bool,
+    /// The host reads the buffer itself, as the layer's image.
+    named: bool,
     /// What each of its images lacks of the content, in their order.
     stale: Vec<Rect>,
 }
@@ -306,6 +310,7 @@ fn see(
         },
         drm,
         gpu,
+        named: gpu,
         stale: kept
             .map(|kept| {
                 kept.images
@@ -321,7 +326,7 @@ fn see(
 /// whole frame, so the one the host shows is not drawn over.
 fn upload(pictures: &mut Pictures, kept: &mut Kept, one: &mut Seen, alone: bool) -> io::Result<()> {
     kept.seen = Some(one.commit);
-    if one.gpu {
+    if one.named {
         for image in kept.images.drain(..) {
             pictures.drop_image(image.name);
         }
@@ -503,7 +508,14 @@ impl State {
         let size = frame_size(drawn, window.asked, scale);
         let alone = seen.len() == 1;
         for one in &mut seen {
-            one.layer.showable = !one.gpu || pictures.screen.shows(one.layer.image);
+            if one.gpu {
+                one.layer.showable = pictures.screen.shows(one.layer.image);
+            } else if let Some(image) = pictures.screen.reads(&one.buffer) {
+                one.named = true;
+                one.layer.image = image;
+                // The host is told of the layers, also when there is one.
+                one.layer.showable = false;
+            }
             upload(
                 pictures,
                 kept.entry(one.surface.clone()).or_default(),
@@ -538,7 +550,7 @@ impl State {
         }
         frames.held = seen
             .into_iter()
-            .filter(|one| one.gpu)
+            .filter(|one| one.named)
             .map(|one| (one.layer.image, one.buffer))
             .collect();
         let resized = frames.size.replace(size) != Some(size);
@@ -644,7 +656,19 @@ impl State {
         }
     }
 
-    fn lose_graphics(&mut self) {
+    /// The host read this frame of the window's, so the app may draw into its buffers again.
+    pub fn frame_read(&mut self, display: u32, frame: u64) {
+        let Some(pictures) = self.pictures.as_mut() else {
+            return;
+        };
+        pictures.screen.read(display, frame);
+        for window in self.windows.values_mut().filter(|w| w.display == display) {
+            let before = &mut window.frames.before;
+            before.retain(|(image, _)| pictures.screen.busy(*image));
+        }
+    }
+
+    pub fn lose_graphics(&mut self) {
         self.pictures = None;
         self.kept.clear();
         for window in self.windows.values_mut() {
@@ -669,11 +693,18 @@ impl State {
         let direct = std::path::Path::new("/dev")
             .join(format!("host-{}", dsl_windows_protocol::BUFFER_LINK))
             .exists();
-        let opened: io::Result<Box<dyn Screen>> = if direct {
-            Direct::open().map(|direct| Box::new(direct) as Box<dyn Screen>)
-        } else {
-            Graphics::open().map(|graphics| Box::new(graphics) as Box<dyn Screen>)
-        };
+        let there = std::path::Path::new("/dev/host-graphics").exists();
+        let opened: io::Result<Box<dyn Screen>> =
+            if let (Some(key), Some(host)) = (self.loans, self.host.as_ref()) {
+                Ok(Box::new(Memory::new(host.clone(), key)))
+            } else if !direct && !there {
+                // The host says next whether it reads the apps' memory.
+                return;
+            } else if direct {
+                Direct::open().map(|direct| Box::new(direct) as Box<dyn Screen>)
+            } else {
+                Graphics::open().map(|graphics| Box::new(graphics) as Box<dyn Screen>)
+            };
         let mut pictures = match opened {
             Ok(screen) => Pictures::new(screen),
             Err(error) => {

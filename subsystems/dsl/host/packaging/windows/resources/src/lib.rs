@@ -52,6 +52,40 @@ pub mod names {
         "Pembuka aplikasi untuk Linux",
         "Uygulama başlatıcı (Linux için)",
     ]);
+    /// `dsl-wm.exe`: which places the windows of the distributions' apps on the desktop.
+    pub const WINDOW_MANAGER: Name = Name::In(&[
+        "Window manager for Linux",
+        "Linux용 창 관리자",
+        "ウィンドウ マネージャー (Linux 用)",
+        "适用于 Linux 的窗口管理器",
+        "適用於 Linux 的視窗管理員",
+        "Administrador de ventanas para Linux",
+        "Gestionnaire de fenêtres pour Linux",
+        "Fenstermanager für Linux",
+        "Gerenciador de janelas para Linux",
+        "Диспетчер окон для Linux",
+        "Gestore finestre per Linux",
+        "Trình quản lý cửa sổ cho Linux",
+        "Pengelola jendela untuk Linux",
+        "Pencere yöneticisi (Linux için)",
+    ]);
+    /// `dsl-app-window.exe`: which has the windows of one app of a distribution.
+    pub const APP_WINDOW: Name = Name::In(&[
+        "App window for Linux",
+        "Linux용 앱 창",
+        "アプリ ウィンドウ (Linux 用)",
+        "适用于 Linux 的应用窗口",
+        "適用於 Linux 的應用程式視窗",
+        "Ventana de aplicación para Linux",
+        "Fenêtre d'application pour Linux",
+        "App-Fenster für Linux",
+        "Janela de app para Linux",
+        "Окно приложения для Linux",
+        "Finestra app per Linux",
+        "Cửa sổ ứng dụng cho Linux",
+        "Jendela aplikasi untuk Linux",
+        "Uygulama penceresi (Linux için)",
+    ]);
     /// `dsl-cuda.exe`: what calls the graphics card's driver for the distributions' programs.
     pub const GPU: Name = Name::In(&[
         "GPU computing host for Linux",
@@ -178,6 +212,8 @@ mod tests {
             names::SERVICE,
             names::COMMAND,
             names::OPENER,
+            names::WINDOW_MANAGER,
+            names::APP_WINDOW,
             names::GPU,
             names::KERNEL,
             names::PROCESS,

@@ -159,6 +159,17 @@ fn pixels(units: i32, scale: f64) -> u32 {
     (f64::from(units.max(0)) * scale).round() as u32
 }
 
+/// The size of a window whose app has drawn all that it was told, `drawn`: the app may have chosen
+/// it itself since. None while the app is still to follow what it was told last.
+fn size_chosen(role: &Role, drawn: Option<Size<i32, Logical>>) -> Option<Size<i32, Logical>> {
+    let Role::Toplevel(toplevel) = role else {
+        return None;
+    };
+    let told = toplevel.with_pending_state(|state| state.size);
+    let followed = toplevel.is_initial_configure_sent() && toplevel.current_state().size == told;
+    drawn.filter(|_| followed)
+}
+
 impl State {
     pub fn window_of(&self, surface: &WlSurface) -> Option<i32> {
         self.windows
@@ -497,6 +508,7 @@ impl State {
     /// The host's window is this now.
     pub fn configure(&mut self, now: WindowConfigure) {
         let id = now.window_id;
+        let drawn = self.geometry(id).map(|geometry| geometry.size);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
@@ -510,7 +522,9 @@ impl State {
         let deactivated = window.activated && !now.activated;
         let moved = window.place != (now.left, now.top);
         window.display = now.display_id;
-        window.asked = (now.width > 0 && now.height > 0).then_some((now.width, now.height));
+        if !now.keeps_size {
+            window.asked = (now.width > 0 && now.height > 0).then_some((now.width, now.height));
+        }
         window.place = (now.left, now.top);
         window.maximized = now.maximized;
         window.full_screen = now.full_screen;
@@ -518,11 +532,15 @@ impl State {
         window.suspended = now.suspended;
         let scale = scale_of(now.scale_120);
         let mut rescaled = false;
+        let chosen = (now.keeps_size).then(|| size_chosen(&window.role, drawn));
         match &window.role {
             Role::Toplevel(toplevel) => {
                 rescaled = window.scale != scale;
                 window.scale = scale;
-                let size = window.asked.map(|asked| units(asked, scale).into());
+                let size = match chosen.flatten() {
+                    Some(size) => Some(size),
+                    None => window.asked.map(|asked| units(asked, scale).into()),
+                };
                 toplevel.with_pending_state(|state| {
                     state.size = size;
                     for (state_of, on) in [
@@ -570,8 +588,9 @@ impl State {
                 let x11 = x11.clone();
                 if !x11.is_override_redirect() {
                     let scale = window.scale;
-                    let size = window
-                        .asked
+                    // An X11 window has the size it was last given, by the host or by its app.
+                    let size = (window.asked)
+                        .filter(|_| !now.keeps_size)
                         .map_or(x11.geometry().size, |asked| units(asked, scale).into());
                     let at = Point::from((
                         (f64::from(now.left) / scale).round() as i32,
