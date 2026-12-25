@@ -20,9 +20,9 @@
         <l:RowList ItemsSource="{Binding Instances, Mode=OneWay}">
             <l:RowList.ItemTemplate>
                 <DataTemplate>
-                    <ui:CardAction Icon="{ui:SymbolIcon Desktop24}" Click="OnOpen"
-                                   AutomationProperties.Name="{Binding Spoken}"
-                                   AutomationProperties.HelpText="{Binding KindText}">
+                    <l:PageCard Icon="{ui:SymbolIcon Desktop24}" Click="OnOpen"
+                                AutomationProperties.Name="{Binding Spoken}"
+                                AutomationProperties.HelpText="{Binding KindText}">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -44,7 +44,7 @@
                             <TextBlock Grid.Column="2" Margin="16,0,0,0" l:Words.Text="{Binding StateText, Mode=OneWay}"
                                        Style="{StaticResource CardValue}" />
                         </Grid>
-                    </ui:CardAction>
+                    </l:PageCard>
                 </DataTemplate>
             </l:RowList.ItemTemplate>
         </l:RowList>
