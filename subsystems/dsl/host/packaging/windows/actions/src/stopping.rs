@@ -1,7 +1,7 @@
 //! Ending every signed-in user's DSL before its files are replaced or removed.
 //!
 //! Each user's service is asked with DSL's own command, as that user, so every distribution shuts
-//! down as `dsl stop` shuts it down, with its data on its disk. What takes longer than a shutdown
+//! down as `dsl stop --all` shuts it down, with its data on its disk. What takes longer than a shutdown
 //! may is ended only when the user of the setup says so, or when nobody is there to ask.
 
 use std::ffi::{c_void, OsString};
@@ -171,15 +171,11 @@ impl Program {
         self.ended_within(GONE)
     }
 
-    /// Runs `dsl stop` for this service, as its user and in its session. The command that is
+    /// Runs `dsl stop --all` for this service, as its user and in its session. The command that is
     /// installed beside it speaks its language, whatever version it is of.
     fn ask_to_stop(&self, folder: &Path) -> Result<(), String> {
         let line = command_line_of(self.process.0)?;
-        let mut arguments = Vec::new();
-        if let Some(state) = state_named(&arguments_of(&line)) {
-            arguments.extend(["--state".to_owned(), state]);
-        }
-        arguments.push("stop".to_owned());
+        let arguments = stop_all(&arguments_of(&line));
         let command = folder.join("dsl.exe");
         let failed = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
         let (mut own, mut user) = (null_mut(), null_mut());
@@ -240,6 +236,19 @@ impl Program {
         drop(started);
         Ok(())
     }
+}
+
+/// The arguments of the `dsl` that shuts down all of the service with these ones. A service that is
+/// told which distribution to start with is of a DSL whose `dsl stop` ends one; before that it
+/// ended all of them, and knew no `--all`.
+pub fn stop_all(service: &[String]) -> Vec<String> {
+    let state = state_named(service).map(|state| ["--state".to_owned(), state]);
+    let mut arguments: Vec<String> = state.into_iter().flatten().collect();
+    arguments.push("stop".to_owned());
+    if service.iter().any(|word| word == "--start") {
+        arguments.push("--all".to_owned());
+    }
+    arguments
 }
 
 /// The folder a service's command line names for its state.

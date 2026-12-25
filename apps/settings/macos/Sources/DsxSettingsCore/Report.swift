@@ -16,11 +16,26 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var sandbox: Bool
+    /// Whether this one opens when none is named.
+    public var `default`: Bool
     public var state: String
     public var problem: String
+    public var options: [Setting]
     public var shares: [Share]
     public var folders: [String]
     public var ports: [GuestPort]
+}
+
+/// A setting of a system: a switch, which is "on" or "off", or a text.
+public struct Setting: Decodable, Equatable, Sendable {
+    public var name: String
+    public var `switch`: Bool
+    public var value: String
+
+    public func title(_ texts: Texts) -> String { texts["Option_\(name)"] }
+
+    /// Whether this is the default user, and nobody is yet.
+    public var needsUser: Bool { name == "default-user" && value.isEmpty }
 }
 
 /// The host's drives or one of its standard folders, and whether the system sees it.
@@ -62,6 +77,26 @@ extension Instance {
     public func stateText(_ texts: Texts) -> String {
         let own = texts["State_\(state)"]
         return sandbox ? texts.fill("Item_Name", texts["Sandbox"], own) : own
+    }
+
+    /// The words that make this system the one that opens when none is named.
+    public func makeDefault() -> [String] { ["set-default", id] }
+
+    /// The words that open a terminal window, which asks for the default user.
+    public func setUpUser() -> [String] { ["set-up-user", id] }
+
+    /// The words that turn a setting on or off.
+    public func turn(_ setting: Setting, _ on: Bool) -> [String] {
+        ["option", id, setting.name, on ? "on" : "off"]
+    }
+
+    /// The words that give a setting the text that was typed, or nil when it has that already. An
+    /// empty one is what it is without a choice, except for a command, which there is then none of.
+    public func set(_ setting: Setting, to typed: String) -> [String]? {
+        let typed = typed.trimmingCharacters(in: .whitespaces)
+        if typed == setting.value { return nil }
+        let none = typed.isEmpty && setting.name != "boot-command"
+        return ["option", id, setting.name, none ? "--reset" : typed]
     }
 
     /// The words that share a folder of the host's, by its name or its path, or end that.

@@ -160,8 +160,8 @@ jobs:
         run: |
           . .github/scripts/installer/installed.ps1
           Update-Path
-          Invoke-Dsl stop
-          (Import-Clixml .scratch/second.xml) | ForEach-Object { Invoke-As $_ "$Programs\dsl.exe" 'stop' }
+          Invoke-Dsl stop '--all'
+          (Import-Clixml .scratch/second.xml) | ForEach-Object { Invoke-As $_ "$Programs\dsl.exe" 'stop', '--all' }
           Remove-Item "$Programs\cuda\libcuda.so.1"
           Invoke-Setup $env:NEXT '/repair', '/quiet', '/norestart' repair
           if (-not (Test-Path "$Programs\cuda\libcuda.so.1")) { throw 'the repair did not put the file back' }

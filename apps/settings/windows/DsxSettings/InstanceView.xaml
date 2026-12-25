@@ -4,13 +4,55 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:l="clr-namespace:Dsx.Settings">
-    <!-- One system: its ports at the host's localhost, and the host's folders it sees. -->
+    <!-- One system: its settings, its ports at the host's localhost, and the host's folders it sees. -->
     <StackPanel>
         <TextBlock l:Words.Text="{Binding StateText, Mode=OneWay}" Style="{StaticResource Note}" Margin="1,0,0,12" />
         <ui:InfoBar Title="{l:Text Problem_Title}" Severity="Warning" IsClosable="False"
                     IsOpen="{Binding HasProblem, Mode=OneWay}" Message="{Binding Problem, Mode=OneWay}" />
 
-        <TextBlock Text="{l:Text Ports_Title}" Style="{StaticResource SectionHeader}" Margin="1,6,0,2" />
+        <ui:CardControl>
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock Text="{l:Text Default_Title}" Style="{StaticResource CardTitle}" />
+                    <TextBlock Text="{l:Text Default_Text}" Style="{StaticResource CardDescription}" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <!-- Another one is made the default there, so this one is never turned off. -->
+            <l:SettingSwitch IsChecked="{Binding IsDefault, Mode=OneWay}" IsEnabled="{Binding IsNotDefault, Mode=OneWay}"
+                             Click="OnMadeDefault" AutomationProperties.Name="{l:Text Default_Title}" />
+        </ui:CardControl>
+
+        <TextBlock Text="{l:Text Options_Title}" Style="{StaticResource SectionHeader}" Margin="1,30,0,2" />
+        <TextBlock Text="{l:Text Options_Text}" Style="{StaticResource Note}" Margin="1,0,0,10" />
+        <l:RowList ItemsSource="{Binding Options, Mode=OneWay}">
+            <l:RowList.ItemTemplate>
+                <DataTemplate>
+                    <ui:CardControl>
+                        <ui:CardControl.Header>
+                            <StackPanel>
+                                <TextBlock l:Words.Text="{Binding Title, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                                <TextBlock Text="{l:Text User_None}" Style="{StaticResource CardDescription}"
+                                           Visibility="{Binding NeedsUser, Mode=OneWay, Converter={StaticResource Visible}}" />
+                            </StackPanel>
+                        </ui:CardControl.Header>
+                        <StackPanel Style="{StaticResource CardControls}">
+                            <ui:Button Content="{l:Text User_SetUp}" Click="OnUserSetUp" Margin="0,0,8,0"
+                                       Visibility="{Binding NeedsUser, Mode=OneWay, Converter={StaticResource Visible}}"
+                                       AutomationProperties.Name="{Binding SetUpName}" />
+                            <ui:TextBox Width="220" ClearButtonEnabled="False" Text="{Binding Text, Mode=OneWay}"
+                                        Visibility="{Binding IsText, Converter={StaticResource Visible}}"
+                                        LostKeyboardFocus="OnOptionLeft" KeyDown="OnOptionKey"
+                                        AutomationProperties.Name="{Binding Title}" />
+                            <l:SettingSwitch IsChecked="{Binding IsOn, Mode=OneWay}" Click="OnOptionSwitched"
+                                             Visibility="{Binding IsSwitch, Converter={StaticResource Visible}}"
+                                             AutomationProperties.Name="{Binding Title}" />
+                        </StackPanel>
+                    </ui:CardControl>
+                </DataTemplate>
+            </l:RowList.ItemTemplate>
+        </l:RowList>
+
+        <TextBlock Text="{l:Text Ports_Title}" Style="{StaticResource SectionHeader}" Margin="1,30,0,2" />
         <TextBlock Text="{l:Text Ports_Text}" Style="{StaticResource Note}" Margin="1,0,0,10" />
         <!-- An empty-list message is a row of the list, like the cards it stands in for. -->
         <ui:CardControl AutomationProperties.Name="{l:Text Ports_Empty}"

@@ -588,6 +588,7 @@ dependencies = [
  "dsx-proxy",
  "dsx-transport",
  "dsx-window",
+ "flate2",
  "libc",
  "lzma-rust2",
  "objc2",

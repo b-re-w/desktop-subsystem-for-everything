@@ -10,9 +10,6 @@ use std::time::Duration;
 use dsx_api::client::{Client, ClientError, UNTIL_CLOSED};
 use dsx_api::status::StatusNews;
 use dsx_process::link_listener::{connect, Carries};
-use dsx_process::session::SessionState;
-use dsx_process::shell_client;
-use dsx_process::terminal::ShellSpec;
 use dsx_protocol::host_api::types::{
     envelope::Body, request, response, GuestPort, SetGuestPort, WatchGuestPorts,
 };
@@ -20,7 +17,6 @@ use dsx_protocol::host_api::{decode, HandshakeError};
 use dsx_transport::{Connection, Connector, Listener, TransportError};
 
 use crate::channels::Caller;
-use crate::integration::shell_folder::Folder;
 use crate::lock::Lock;
 use crate::session::Status;
 use crate::{channels, layout, updating};
@@ -104,27 +100,6 @@ impl Service {
         ended(self.0.status().map(Status::from))
     }
 
-    /// Opens a shell once its distribution is up. The connection carries the shell alone from here
-    /// on, so this is used up.
-    pub fn shell(
-        mut self,
-        spec: &ShellSpec,
-        folder: &Folder,
-    ) -> Result<Box<dyn Connection>, String> {
-        let mut open = shell_client::open(spec);
-        if let request::Body::OpenShell(open) = &mut open {
-            open.folder = folder.at.clone();
-            open.folder_or_home = folder.or_home;
-        }
-        // A distribution takes as long to start as it takes.
-        match self.0.exchange(open, UNTIL_CLOSED).map_err(Over::from) {
-            Ok(response::Body::Done(_)) => Ok(self.0.into_connection()),
-            Ok(_) => Err("DSL's service answered something else".to_owned()),
-            Err(Over::Ended) => Err("DSL ended before the shell was open".to_owned()),
-            Err(Over::Failed(why)) => Err(why),
-        }
-    }
-
     /// Opens or closes a port of a distribution at the host's localhost, at once and from then on.
     pub fn set_port(&mut self, set: SetGuestPort) -> Result<(), String> {
         ended(self.0.done(request::Body::SetGuestPort(set)))?
@@ -193,7 +168,7 @@ fn ended<T>(result: Result<T, ClientError<Dsl>>) -> Result<Option<T>, String> {
 /// when whoever asked for it ends.
 struct Launch<'a> {
     program: &'a Path,
-    arguments: [String; 4],
+    arguments: Vec<String>,
     /// The folder of the user's state, for what the host reads the service's settings from.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     state: &'a Path,
@@ -203,8 +178,10 @@ struct Launch<'a> {
 /// or says why DSL did not start. `programs` is the folder with `dsl-hostd`, or `None` for the
 /// one this program is in.
 ///
-/// The distributions may still be starting: [`Service::watch`] says when they are up.
-pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> {
+/// A service that is started for this has the distribution `first` start with it, which may still
+/// be starting then. One that ran already is asked for a distribution by itself
+/// ([`crate::integration::opener::start`]).
+pub fn ensure(state: &Path, programs: Option<&Path>, first: &str) -> Result<Service, String> {
     let state = std::path::absolute(state).map_err(|why| why.to_string())?;
     let at = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
     channels::make_folders(&state)
@@ -213,10 +190,8 @@ pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> 
     let one_starts = layout::starting(&state);
     loop {
         if let Some(mut service) = Service::connect(&state)? {
-            let ending =
-                |now: &Status| matches!(now.state, SessionState::Stopping | SessionState::Stopped);
             match service.status()? {
-                Some(now) if !ending(&now) => return Ok(service),
+                Some(now) if !now.is_over() => return Ok(service),
                 // It is about to end, and says so by closing.
                 Some(_) => drop(service.watch(|_| false)?),
                 None => {}
@@ -228,9 +203,27 @@ pub fn ensure(state: &Path, programs: Option<&Path>) -> Result<Service, String> 
             drop((alone, service));
             continue;
         }
-        start(&state, programs)?;
+        start(&state, programs, ["--start", first])?;
         return Service::connect(&state)?.ok_or_else(|| last_end(&state));
     }
+}
+
+/// Starts the service for nothing but to write the distribution `id` to a tarball, which comes over the
+/// connection that this returns. `None` when it runs already, and can be asked.
+pub fn export(state: &Path, id: &str) -> Result<Option<Box<dyn Connection>>, String> {
+    let state = std::path::absolute(state).map_err(|why| why.to_string())?;
+    let at = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
+    channels::make_folders(&state).map_err(|why| at(&state, why))?;
+    let one_starts = layout::starting(&state);
+    let _alone = Lock::wait(&one_starts).map_err(|why| at(&one_starts, why))?;
+    if let Some(mut service) = Service::connect(&state)? {
+        match service.status()? {
+            Some(now) if !now.is_over() => return Ok(None),
+            // It closes the connection as it ends.
+            _ => drop(service.watch(|_| false)?),
+        }
+    }
+    start(&state, None, ["--export", id]).map(Some)
 }
 
 /// Why the service last ended.
@@ -241,8 +234,13 @@ pub fn last_end(state: &Path) -> String {
     }
 }
 
-/// Starts the service, and waits until it takes requests or says why not.
-fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
+/// Starts the service for `what`, and waits until it takes requests or says why not. Gives the
+/// connection over which it said so.
+fn start(
+    state: &Path,
+    programs: Option<&Path>,
+    what: [&str; 2],
+) -> Result<Box<dyn Connection>, String> {
     updating::check()?;
     let own;
     let programs = match programs {
@@ -261,7 +259,9 @@ fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
         .ok_or("DSL's state is in a folder whose name is not text")?;
     launch::launch(&Launch {
         program: &program,
-        arguments: ["--state", text, "--tell", &told].map(str::to_owned),
+        arguments: ["--state", text, "--tell", &told, what[0], what[1]]
+            .map(str::to_owned)
+            .into(),
         state,
     })
     .map_err(|why| format!("{} did not start: {why}", program.display()))?;
@@ -275,7 +275,7 @@ fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
     let mut service = listener.accept(Some(PROCESS_START)).map_err(|_| died())?;
     let why = service.recv(None).map_err(|_| died())?;
     if why.is_empty() {
-        Ok(())
+        Ok(service)
     } else {
         Err(String::from_utf8_lossy(&why).into_owned())
     }
@@ -293,8 +293,17 @@ impl Starter {
 
     /// The service takes connections, or ends for this reason.
     pub fn tell(mut self, how: Result<(), &str>) {
+        Starter::say(&mut *self.0, how);
+    }
+
+    /// The same over its connection, which carries more after that.
+    pub fn say(connection: &mut dyn Connection, how: Result<(), &str>) {
         // One that left meanwhile needs no answer.
-        let _ = self.0.send(how.err().unwrap_or_default().as_bytes());
+        let _ = connection.send(how.err().unwrap_or_default().as_bytes());
+    }
+
+    pub fn connection(self) -> Box<dyn Connection> {
+        self.0
     }
 }
 

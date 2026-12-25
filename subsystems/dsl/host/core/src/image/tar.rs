@@ -5,23 +5,41 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, Write};
 
 use super::erofs::{show, About, Kind, Writer};
+use super::tar_marks;
+use super::tar_writer::{EXPORTED, TURNED_ON};
 use super::wrong;
 
-const BLOCK: usize = 512;
+pub(super) const BLOCK: usize = 512;
 /// The longest extended header taken: a path and some attributes.
 const LONGEST: u64 = 1 << 20;
 
-type Extra = BTreeMap<Vec<u8>, Vec<u8>>;
+pub(super) type Extra = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// What a tarball says beside its files.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Whether DSL wrote it.
+    pub is_exported: bool,
+    /// The links and files by which the user of the exported distribution had turned services on: each
+    /// one's path, and where a link leads.
+    pub turned_on: Vec<(Vec<u8>, Vec<u8>)>,
+}
 
 /// Adds every file of the tarball `from` to `image`.
-pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::Result<()> {
+pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::Result<Found> {
+    let mut found = Found::default();
     let mut everywhere = Extra::new();
     let mut extra = Extra::new();
     loop {
         let mut header = [0; BLOCK];
-        from.read_exact(&mut header)?;
+        from.read_exact(&mut header)
+            .map_err(|why| match why.kind() {
+                io::ErrorKind::UnexpectedEof => wrong("the tarball ends before its end"),
+                _ => why,
+            })?;
         if header.iter().all(|byte| *byte == 0) {
-            return Ok(());
+            found.is_exported = everywhere.contains_key(EXPORTED.as_bytes());
+            return Ok(found);
         }
         let sum: u64 = header
             .iter()
@@ -60,7 +78,10 @@ pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::
         if let Some(whole) = given.get(&b"size"[..]) {
             size = decimal(whole)?;
         }
-        let path = match given.get(&b"path"[..]) {
+        // A file whose holes are left out has its name and its length elsewhere.
+        let holes = tar_marks::has_holes(&given)?;
+        let named = holes.and_then(|(_, name)| name);
+        let path = match named.or_else(|| given.get(&b"path"[..])) {
             Some(path) => path.clone(),
             // POSIX has the beginning of a long path in a field of its own.
             None if header[257..263] == *b"ustar\0" && header[345] != 0 => {
@@ -73,6 +94,9 @@ pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::
             .cloned()
             .unwrap_or_else(|| text(&header[157..257]).to_vec());
         let about = about(&header, &given, &path)?;
+        if given.contains_key(TURNED_ON.as_bytes()) {
+            found.turned_on.push((path.clone(), target.clone()));
+        }
         let device = || -> io::Result<(u32, u32)> {
             Ok((
                 number(&header[329..337])? as u32,
@@ -80,6 +104,18 @@ pub fn read<W: Write + Seek>(from: &mut dyn Read, image: &mut Writer<W>) -> io::
             ))
         };
         let mut data = from.take(size);
+        if let (Some((whole, _)), b'0' | 0) = (holes, header[156]) {
+            let parts = tar_marks::parts(&mut data, whole)?;
+            let kind = Kind::Holes {
+                size: whole,
+                parts: &parts,
+                data: &mut data,
+            };
+            image.add(&path, about, kind)?;
+            io::copy(&mut data, &mut io::sink())?;
+            skip(from, size)?;
+            continue;
+        }
         let kind = match header[156] {
             b'0' | 0 | b'7' => Kind::File {
                 size,
@@ -119,6 +155,11 @@ fn about(header: &[u8; BLOCK], given: &Extra, path: &[u8]) -> io::Result<About> 
             b"uid" => about.uid = decimal(value)? as u32,
             b"gid" => about.gid = decimal(value)? as u32,
             b"mtime" => {
+                // Before 1970 is kept as 1970: the disk counts from there.
+                let value = match value.first() {
+                    Some(b'-') => b"0",
+                    _ => value.as_slice(),
+                };
                 let mut halves = value.splitn(2, |byte| *byte == b'.');
                 about.seconds = decimal(halves.next().unwrap_or_default())?;
                 let mut part = halves.next().unwrap_or_default().to_vec();
@@ -129,16 +170,16 @@ fn about(header: &[u8; BLOCK], given: &Extra, path: &[u8]) -> io::Result<About> 
             // other times are not kept on a disk nobody writes.
             b"path" | b"linkpath" | b"size" | b"uname" | b"gname" | b"atime" | b"ctime"
             | b"comment" => {}
-            _ => match key.strip_prefix(b"SCHILY.xattr.") {
-                Some(name) => about.attributes.push((name.to_vec(), value.clone())),
-                None => {
+            key if tar_marks::is_left(key) => {}
+            key => {
+                if !tar_marks::attribute(&mut about, key, value)? {
                     return Err(wrong(format!(
                         "{} has something DSL does not know ({})",
                         show(path),
                         show(key)
-                    )))
+                    )));
                 }
-            },
+            }
         }
     }
     Ok(about)
@@ -182,7 +223,7 @@ fn small(from: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
 
 /// Goes past what fills up the last block of `size` bytes.
 fn skip(from: &mut dyn Read, size: u64) -> io::Result<()> {
-    let rest = (size.next_multiple_of(BLOCK as u64) - size) as usize;
+    let rest = (size.wrapping_neg() % BLOCK as u64) as usize;
     from.read_exact(&mut [0; BLOCK][..rest])
 }
 
@@ -209,7 +250,7 @@ fn number(field: &[u8]) -> io::Result<u64> {
     })
 }
 
-fn decimal(text: &[u8]) -> io::Result<u64> {
+pub(super) fn decimal(text: &[u8]) -> io::Result<u64> {
     std::str::from_utf8(text)
         .ok()
         .and_then(|text| text.parse().ok())
@@ -299,6 +340,139 @@ mod tests {
         assert_eq!(files["/lib"].data, b"usr/lib");
         assert_eq!(files["/a"].number, files["/b"].number);
         assert_eq!(files["/a"].seconds, 0o1750);
+    }
+
+    /// As bsdtar writes a file with holes, which is what WSL exports with.
+    #[test]
+    fn l_fr14_a_tarball_of_wsls_is_taken_with_its_holes() {
+        let extra = [
+            record("GNU.sparse.major", b"1"),
+            record("GNU.sparse.minor", b"0"),
+            record("GNU.sparse.name", b"srv/disk"),
+            record("GNU.sparse.realsize", b"200000"),
+            record("SCHILY.dev", b"2080"),
+            record("LIBARCHIVE.creationtime", b"1700000000.1"),
+            record("LIBARCHIVE.xattr.user.x", b"eQ=="),
+            record("SCHILY.acl.access", b"user::rw-,group::r--,other::r--"),
+        ]
+        .concat();
+        let mut data = b"1\n199999\n1\n".to_vec();
+        data.resize(BLOCK, 0);
+        data.push(b'z');
+        let tarball = [
+            entry("PaxHeader/disk", b'x', "", &extra),
+            entry("srv/GNUSparseFile.0/disk", b'0', "", &data),
+            entry("after", b'0', "", b"after"),
+            vec![0; 1024],
+        ]
+        .concat();
+        let files = all(&unpack(&tarball).unwrap());
+        let disk = &files["/srv/disk"];
+        assert_eq!(disk.data.len(), 200_000);
+        assert_eq!(disk.data[199_999], b'z');
+        assert!(disk.data[..199_999].iter().all(|byte| *byte == 0));
+        assert!(!disk.attributes.is_empty());
+        assert_eq!(files["/after"].data, b"after");
+        assert!(!files.contains_key("/srv/GNUSparseFile.0"));
+    }
+
+    #[test]
+    fn l_fr14_what_is_exported_is_read_back_as_it_was() {
+        use super::super::tar_writer::{end, header, Entry, Kind};
+        let long = [&b"home/"[..], &[b'n'; 200], b"/file"].concat();
+        let attributes = [(b"user.note".to_vec(), b"a\n=b\0".to_vec())];
+        let entry = |path, kind| Entry {
+            path,
+            mode: 0o4751,
+            uid: 3_000_000,
+            gid: 1000,
+            seconds: 1_700_000_000,
+            nanoseconds: 5,
+            attributes: &attributes,
+            turned_on: false,
+            kind,
+        };
+        let mut tarball = Vec::new();
+        let mut add = |entry: &Entry<'_>, data: &[u8]| {
+            let (header, rest) = header(entry);
+            tarball.extend(header);
+            tarball.extend(data);
+            tarball.resize(tarball.len() + rest, 0);
+            assert_eq!(tarball.len() % BLOCK, 0);
+        };
+        let (size, parts) = (6, [(0, 6)]);
+        add(
+            &entry(
+                &long,
+                Kind::File {
+                    size,
+                    parts: &parts,
+                },
+            ),
+            b"whole.",
+        );
+        let (size, parts) = (20_000, [(4096, 3), (12_288, 1)]);
+        add(
+            &entry(
+                b"holes",
+                Kind::File {
+                    size,
+                    parts: &parts,
+                },
+            ),
+            b"abcd",
+        );
+        add(&entry(b"second", Kind::Same(&long)), b"");
+        let to = [b't'; 150];
+        let mut link = entry(b"on", Kind::Link(&to));
+        link.turned_on = true;
+        add(&link, b"");
+        add(&entry(b"null", Kind::Character(1, 3)), b"");
+        tarball.extend(end(true));
+
+        let mut disk = Cursor::new(Vec::new());
+        let mut image = Writer::new(&mut disk).unwrap();
+        let found = read(&mut &tarball[..], &mut image).unwrap();
+        image.finish().unwrap();
+        assert!(found.is_exported);
+        assert_eq!(found.turned_on, [(b"on".to_vec(), to.to_vec())]);
+        let files = all(&disk.into_inner());
+        let whole = &files[&format!("/{}", show(&long))];
+        assert_eq!(whole.data, b"whole.");
+        assert_eq!(
+            (whole.mode, whole.uid, whole.gid),
+            (0o104_751, 3_000_000, 1000)
+        );
+        assert_eq!(whole.seconds, 1_700_000_000);
+        assert!(!whole.attributes.is_empty());
+        assert_eq!(whole.number, files["/second"].number);
+        let holes = &files["/holes"].data;
+        assert_eq!(
+            (holes.len(), &holes[4096..4099], holes[12_288]),
+            (20_000, &b"abc"[..], b'd')
+        );
+        assert!(holes[..4096].iter().all(|byte| *byte == 0));
+        assert_eq!(files["/on"].data, to);
+        assert_eq!(files["/null"].device, 0x103);
+    }
+
+    #[test]
+    fn l_fr14_a_path_out_of_the_distribution_is_refused() {
+        for path in ["../etc/passwd", "a/../../b"] {
+            let tarball = [entry(path, b'0', "", b"x"), vec![0; 1024]].concat();
+            assert!(unpack(&tarball).is_err(), "{path}");
+        }
+        // Through a link it would leave the distribution too.
+        let through = [
+            entry("out", b'2', "/", b""),
+            entry("out/file", b'0', "", b"x"),
+            vec![0; 1024],
+        ]
+        .concat();
+        assert!(unpack(&through).is_err());
+        // An absolute one begins at the distribution's own root.
+        let whole = [entry("/etc/passwd", b'0', "", b"x"), vec![0; 1024]].concat();
+        assert!(all(&unpack(&whole).unwrap()).contains_key("/etc/passwd"));
     }
 
     #[test]
