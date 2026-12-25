@@ -19,6 +19,7 @@ use crate::keys::{self, Notes};
 use crate::launch::{Job, Launch};
 use crate::offered::Counter;
 use crate::store::{self, Folders, Records};
+use crate::variables;
 
 /// The name of the library for programs of this computer's processor. Those for the other kinds of
 /// programs are beside it.
@@ -206,6 +207,7 @@ impl Platform for Windows {
             told.pipe = counter.pipe().to_owned();
             Some(counter)
         };
+        let variables = variables::of_app(&self.key(id))?;
         let ended = Launch {
             container: &container,
             capabilities: &capabilities,
@@ -214,6 +216,7 @@ impl Platform for Windows {
             path: &program.path,
             arguments: &program.arguments,
             folder: &program.folder,
+            variables: &variables,
             notes: &notes,
             copies: copies.as_ref(),
         }

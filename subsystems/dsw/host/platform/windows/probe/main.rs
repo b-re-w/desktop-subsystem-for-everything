@@ -233,6 +233,7 @@ mod inside {
                     text(PathBuf::from(name))
                 )
             }
+            ["variable", name] => std::env::var(name).unwrap_or_else(|why| why.to_string()),
             ["read", path] => match fs::read_to_string(path) {
                 Ok(text) => text,
                 Err(why) => format!("{:?}", why.kind()),

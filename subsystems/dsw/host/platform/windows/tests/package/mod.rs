@@ -104,7 +104,7 @@ const LONG_TEXT: &str = "CHAR(0)";
 const NUMBER: &str = "SHORT";
 
 /// The actions of a package, in their order.
-const ACTIONS: [&str; 15] = [
+const ACTIONS: [&str; 16] = [
     "LaunchConditions",
     "ValidateProductID",
     "CostInitialize",
@@ -118,6 +118,7 @@ const ACTIONS: [&str; 15] = [
     "InstallFiles",
     "CreateShortcuts",
     "WriteRegistryValues",
+    "WriteEnvironmentStrings",
     "PublishProduct",
     "InstallFinalize",
 ];
@@ -320,6 +321,31 @@ impl Package {
             &[
                 &value("machine", 2, key),
                 &value("user", 1, Text(r"SOFTWARE\DSW Probe")),
+            ],
+        );
+        // Of everyone: one of its own, and one more folder of programs.
+        database.table(
+            "Environment",
+            1,
+            &[
+                ("Environment", ID),
+                ("Name", "CHAR(255) NOT NULL"),
+                ("Value", TEXT),
+                ("Component_", ID),
+            ],
+            &[
+                &[
+                    Text("own"),
+                    Text("=-*DSW_PROBE"),
+                    Text("[INSTALLDIR]"),
+                    Text("Probe"),
+                ],
+                &[
+                    Text("path"),
+                    Text("=-*Path"),
+                    Text("[~];[INSTALLDIR]"),
+                    Text("Probe"),
+                ],
             ],
         );
         database.table(

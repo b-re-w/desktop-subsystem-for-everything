@@ -417,6 +417,14 @@ fn w_fr11_a_package_is_installed_without_the_service_of_the_system() {
     assert_eq!(program.arguments, "installed");
     // Its file, what its library did, and what that and its script found out, in both keys.
     assert_eq!(test.ask(&app, "installed"), "missing: []");
+    // The variables it set are the app's, and the host's list of folders is still in its own.
+    let folder = "C:\\Program Files\\DSW Probe\\";
+    assert_eq!(test.ask(&app, "variable DSW_PROBE"), folder);
+    let path = test.ask(&app, "variable Path").to_lowercase();
+    let has = |folder: &str| path.split(';').any(|one| one == folder.to_lowercase());
+    let system = format!(r"{}\system32", std::env::var("SystemRoot").unwrap());
+    assert!(has(folder) && has(&system), "{path}");
+    assert!(std::env::var_os("DSW_PROBE").is_none());
     assert!(!Path::new(r"C:\Program Files\DSW Probe").exists());
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         assert!(!has_key(root, r"SOFTWARE\DSW Probe"));

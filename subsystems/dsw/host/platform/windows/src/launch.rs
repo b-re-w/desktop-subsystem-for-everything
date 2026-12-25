@@ -12,12 +12,11 @@ use dsx_base::user::OwnedHandle;
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_FILE_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::Security::{SECURITY_CAPABILITIES, TOKEN_DUPLICATE, TOKEN_QUERY};
+use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
-use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JobObjectAssociateCompletionPortInformation, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
@@ -27,13 +26,13 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, RegisterWaitForSingleObject,
-    ResumeThread, TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
+    InitializeProcThreadAttributeList, OpenProcess, RegisterWaitForSingleObject, ResumeThread,
+    TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW, WT_EXECUTEINWAITTHREAD,
+    WT_EXECUTEONLYONCE,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
@@ -177,6 +176,8 @@ pub struct Launch<'a> {
     pub path: &'a str,
     pub arguments: &'a str,
     pub folder: &'a str,
+    /// Its variables, as the host takes them.
+    pub variables: &'a [u16],
     pub notes: &'a Notes,
     /// Where programs of the folders the user opened are started from, when any is open.
     pub copies: Option<&'a Copies>,
@@ -201,51 +202,6 @@ fn actual(
 /// identifier.
 fn is_of_windows(path: &str) -> bool {
     std::fs::File::open(path).is_ok_and(|mut file| has_windows(&mut file).unwrap_or(false))
-}
-
-/// The variables a program of this user starts with, and not those this one has, which its
-/// terminal may have changed. An installer that asks for an administrator's rights starts without
-/// them: it needs none for the app's own files and keys.
-fn variables() -> Result<Vec<u16>, String> {
-    let mut token = null_mut();
-    let mut block = null_mut();
-    // SAFETY: this process's own token; the block is a list of texts that each end with a zero,
-    // with an empty one at the end, and is given back below.
-    let mut all = unsafe {
-        if OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_QUERY | TOKEN_DUPLICATE,
-            &mut token,
-        ) == 0
-        {
-            return Err(failed("opening this user's token"));
-        }
-        let token = OwnedHandle(token);
-        if CreateEnvironmentBlock(&mut block, token.0, 0) == 0 {
-            return Err(failed("reading the user's variables"));
-        }
-        let (mut at, mut all) = (block.cast::<u16>().cast_const(), Vec::new());
-        while *at != 0 {
-            let length = (0..).take_while(|end| *at.add(*end) != 0).count();
-            all.push(String::from_utf16_lossy(std::slice::from_raw_parts(
-                at, length,
-            )));
-            at = at.add(length + 1);
-        }
-        DestroyEnvironmentBlock(block);
-        all
-    };
-    all.push("__COMPAT_LAYER=RunAsInvoker".to_owned());
-    // The host looks for a variable in a sorted list.
-    all.sort_by_key(|variable| {
-        let name = variable[1.min(variable.len())..]
-            .find('=')
-            .map_or(variable.len(), |at| at + 1);
-        variable[..name].to_uppercase()
-    });
-    let mut block: Vec<u16> = all.iter().flat_map(|variable| wide(variable)).collect();
-    block.push(0);
-    Ok(block)
 }
 
 /// Attributes of a new process that are more than flags.
@@ -431,7 +387,6 @@ impl Launch<'_> {
         let copy = |copies: &Copies| copies.of_folder(&folder);
         let folder = wide(&actual(self.told, &folder, copy, self.copies)?);
         let mut line = wide(format!("\"{}\" {}", self.path, self.arguments).trim_end());
-        let variables = variables()?;
 
         let mut capabilities = self.capabilities.list();
         let container = [SECURITY_CAPABILITIES {
@@ -485,7 +440,7 @@ impl Launch<'_> {
                 null(),
                 i32::from(!handed.is_empty()),
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                variables.as_ptr().cast(),
+                self.variables.as_ptr().cast(),
                 folder.as_ptr(),
                 &start.StartupInfo,
                 &mut made,
@@ -515,16 +470,6 @@ impl Launch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn w_fr11_an_installer_starts_with_the_users_variables_and_no_question() {
-        let block = variables().unwrap();
-        assert!(block.ends_with(&[0, 0]));
-        let text = String::from_utf16_lossy(&block).to_uppercase();
-        let all: Vec<&str> = text.split('\0').filter(|line| !line.is_empty()).collect();
-        assert!(all.contains(&"__COMPAT_LAYER=RUNASINVOKER"));
-        assert!(all.iter().any(|line| line.starts_with("USERPROFILE=")));
-    }
 
     /// Starts a program of the system's that never runs, with some of what an app is started with.
     fn starts(
@@ -599,7 +544,7 @@ mod tests {
         } else {
             &[]
         };
-        let own = variables().unwrap();
+        let own = crate::variables::of_app(r"Software\DSW\no such app").unwrap();
         let folder = container.folder().unwrap();
         let folder = folder.to_str();
         let tries = [

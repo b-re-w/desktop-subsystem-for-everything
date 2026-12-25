@@ -15,6 +15,7 @@
 //! - [`offered`]: opening files of the folders the user opened to the app.
 //! - [`notice`]: the dialogs for an app that cannot run here, and for what failed.
 //! - [`installing`]: installing in a program of its own, which stays while the app goes on.
+//! - [`variables`]: the variables an app starts with.
 //! - [`host`]: all of it for `dsw-host-core`.
 #![cfg(windows)]
 
@@ -28,6 +29,7 @@ pub mod launch;
 pub mod notice;
 pub mod offered;
 pub mod store;
+pub mod variables;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()

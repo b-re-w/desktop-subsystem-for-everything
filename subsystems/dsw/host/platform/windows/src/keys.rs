@@ -6,17 +6,19 @@ use std::ptr::{null, null_mut};
 use dsw_view::keys::FIRST;
 use dsx_base::user::OwnedHandle;
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE,
+    LocalFree, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND,
+    ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, HANDLE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegNotifyChangeKeyValue,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, 
+    RegEnumValueW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_READ, REG_DWORD, REG_EXPAND_SZ,
     REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_THREAD_AGNOSTIC, REG_OPTION_NON_VOLATILE,
-    REG_OPTION_VOLATILE, REG_SZ,
+    REG_OPTION_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::Threading::CreateEventW;
 
@@ -142,6 +144,108 @@ pub fn write(path: &str, texts: &[(&str, &str)], numbers: &[(&str, u32)]) -> Res
         set(name, REG_DWORD, &number.to_le_bytes())?;
     }
     Ok(())
+}
+
+/// The key `path` below `root`, or `None` when there is none.
+fn open(root: HKEY, path: &str, access: u32) -> Result<Option<Key>, String> {
+    let letters = wide(path);
+    let mut key = null_mut();
+    // SAFETY: the path ends with a zero.
+    let code = unsafe { RegOpenKeyExW(root, letters.as_ptr(), 0, access, &mut key) };
+    if matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        return Ok(None);
+    }
+    check(&format!("opening the key {path}"), code)?;
+    Ok(Some(Key(key)))
+}
+
+/// Goes through what a key has: `next` is given which one, and room for its name with how long that
+/// is.
+fn names(mut next: impl FnMut(u32, *mut u16, &mut u32) -> u32) -> Result<Vec<String>, String> {
+    /// The longest name of a value, with the zero after it. Those of keys are shorter.
+    const LONGEST: usize = 16384;
+    let mut room = vec![0u16; LONGEST];
+    let mut names = Vec::new();
+    loop {
+        let mut length = LONGEST as u32;
+        let code = next(names.len() as u32, room.as_mut_ptr(), &mut length);
+        if code == ERROR_NO_MORE_ITEMS {
+            return Ok(names);
+        }
+        check("going through a key", code)?;
+        names.push(String::from_utf16_lossy(&room[..length as usize]));
+    }
+}
+
+/// The names of the values of the key `path`.
+pub(crate) fn values(root: HKEY, path: &str) -> Result<Vec<String>, String> {
+    let Some(key) = open(root, path, KEY_READ)? else {
+        return Ok(Vec::new());
+    };
+    names(|at, name, length| {
+        let none = null_mut;
+        // SAFETY: the key is open, and the room is as long as said.
+        unsafe { RegEnumValueW(key.0, at, name, length, null(), none(), null_mut(), none()) }
+    })
+}
+
+/// A text a key has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Text {
+    pub name: String,
+    pub text: String,
+    /// Whether it names variables whose values are meant.
+    pub expands: bool,
+}
+
+/// The texts of the key `path`. One that is not there has none.
+pub(crate) fn texts(root: HKEY, path: &str) -> Result<Vec<Text>, String> {
+    let mut texts = Vec::new();
+    let letters = wide(path);
+    for name in values(root, path)? {
+        let own = wide(&name);
+        let read = |kind: &mut u32, room: *mut u16, size: &mut u32| {
+            const KINDS: u32 = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+            // SAFETY: both texts end with a zero, and the room is null or as long as said.
+            unsafe {
+                RegGetValueW(
+                    root,
+                    letters.as_ptr(),
+                    own.as_ptr(),
+                    KINDS,
+                    kind,
+                    room.cast(),
+                    size,
+                )
+            }
+        };
+        let (mut kind, mut size) = (0, 0);
+        let mut room = Vec::new();
+        // The value may grow between the two calls.
+        let code = loop {
+            let code = read(&mut kind, null_mut(), &mut size);
+            if code != ERROR_SUCCESS {
+                break code;
+            }
+            room = vec![0u16; size.div_ceil(2) as usize];
+            let code = read(&mut kind, room.as_mut_ptr(), &mut size);
+            if code != ERROR_MORE_DATA {
+                break code;
+            }
+        };
+        // One of another kind is no text, and one that is gone is none any more.
+        if matches!(code, ERROR_UNSUPPORTED_TYPE | ERROR_FILE_NOT_FOUND) {
+            continue;
+        }
+        check(&format!("reading {name} of the key {path}"), code)?;
+        let length = room.iter().position(|unit| *unit == 0);
+        texts.push(Text {
+            name,
+            text: String::from_utf16_lossy(&room[..length.unwrap_or(room.len())]),
+            expands: kind == REG_EXPAND_SZ,
+        });
+    }
+    Ok(texts)
 }
 
 /// Removes the key `path` and all below it.
