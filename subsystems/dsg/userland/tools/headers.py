@@ -72,7 +72,8 @@ PROJECTS = {
 }
 
 OBJC_PUBLIC = "message objc-api objc-auto objc-exception objc-sync objc runtime NSObjCRuntime NSObject"
-OBJC_PRIVATE = "maptable objc-abi objc-gdb objc-internal NSObject-internal"
+OBJC_PRIVATE = """hashtable hashtable2 maptable objc-abi objc-block-trampolines objc-class objc-gdb
+    objc-internal objc-runtime NSObject-internal"""
 
 # What macos_version is not enough to compile without, as it is in Apple's own SDK. The names are
 # used by the sources above and the file that should have them was published without.
@@ -447,6 +448,8 @@ class Headers:
             link = system / name
             if not link.is_symlink():
                 link.symlink_to(f"../../../include/{name}")
+        # And one of them <Kernel/...>.
+        self.copy(self.include / "sys/decmpfs.h", local / "Kernel/sys/decmpfs.h")
         self.copy(self.src / "Libc/stdlib/FreeBSD/atexit.h", system / "atexit.h")
         probes(self.src / "objc4/runtime/objc-probes.d", local / "objc-probes.h")
         probes(self.src / "libmalloc/src/magmallocProvider.d", local / "magmallocProvider.h")

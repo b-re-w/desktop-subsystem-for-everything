@@ -22,6 +22,8 @@ SYSTEM = "/usr/lib/system"
 # This folder's own headers, before what the published ones have under the same name.
 OWN = ["-iwithsysroot", "/usr/local/include"]
 PRIVATE = [*OWN, "-iwithsysroot", "/System/Library/Frameworks/System.framework/PrivateHeaders"]
+# A library that is linked before those it calls: a name nobody has is left open.
+ANY_NAME = "-Wl,-undefined,dynamic_lookup"
 COMPILED = (".c", ".s", ".S", ".cpp", ".mm", ".m")
 
 # libSystem's list (requiredlibs and optionallibs) has these too. They are not made, for the reason
@@ -84,6 +86,8 @@ class Libraries:
         result = []
         for name, flags in project.sources(target):
             flags = flags.replace("$(FreeBSD_CFLAGS)", "").replace('$(SRCROOT)', str(project.folder))
+            # Of Apple's own compiler alone, and about its allocator.
+            flags = flags.replace("-fno-typed-memory-operations", "")
             result.append((project.folder, name, flags.split()))
         return result
 
@@ -102,7 +106,7 @@ class Libraries:
         self.members[name] = (objects, list(arguments), version)
         self.b.dylib(
             name, objects, self.b.first, f"{SYSTEM}/lib{name}.dylib",
-            ["-Wl,-no_fixup_chains", "-Wl,-undefined,dynamic_lookup", *arguments], version)
+            [ANY_NAME, *arguments], version)
 
     def crash_info(self):
         objects = self.b.compile("crash_info", [self.own("crash_info.c")], ["-Os"])
@@ -133,6 +137,9 @@ class Libraries:
             "compiler_rt", [Unit(root / name, []) for name in names + machine],
             ["-fPIC", "-O3", "-fomit-frame-pointer", "-I", str(root)])
         self.b.archive("compiler_rt", objects, self.b.obj / "libcompiler_rt.a")
+        # What asks the processor for its kind does so before main(), for names the library keeps
+        # to itself. A program that asks has its own copy, from the compiler's archive.
+        objects = [item for item in objects if "cpu_model" not in item.name]
         self.member("compiler_rt", objects, version=self.pins["llvm_version"])
 
     def unwind(self):
@@ -165,7 +172,7 @@ class Libraries:
             [*self.CXX, "-funwind-tables", "-D_LIBCXXABI_BUILDING_LIBRARY",
              *includes(root, "libcxxabi/include libcxx/src libc")])
         self.b.dylib("c++abi", self.cxxabi_objects, self.b.first, "/usr/lib/libc++abi.dylib",
-                     ["-Wl,-no_fixup_chains", "-Wl,-undefined,dynamic_lookup"])
+                     [ANY_NAME])
 
     def cxx_units(self):
         root = self.src / "llvm/libcxx/src"
@@ -187,7 +194,7 @@ class Libraries:
     def cxx(self):
         self.cxx_objects = self.b.compile("c++", self.cxx_units(), self.cxx_flags())
         self.b.dylib("c++", self.cxx_objects, self.b.first, "/usr/lib/libc++.1.dylib",
-                     ["-Wl,-no_fixup_chains", "-Wl,-undefined,dynamic_lookup"])
+                     [ANY_NAME])
 
     # The kernel's side of libSystem
 
@@ -220,7 +227,7 @@ class Libraries:
                 user = messages / f"{stem}User.c"
                 if self.generate(library, name, lambda: mig(
                         self.kernel, self.sdk,
-                        ["-DKOBJECT_SERVER", "-I", self.src / "xnu/osfmk", "-user", user,
+                        ["-DKOBJECT_SERVER", f"-I{self.src / 'xnu/osfmk'}", "-user", user,
                          "-header", messages / f"{stem}.h", "-server", "/dev/null", folder / name],
                         self.b.llvm)):
                     users.append(Unit(user, []))
@@ -236,7 +243,10 @@ class Libraries:
         sources = [Unit(folder / name, own) for folder, name, own in static
                    if name.endswith(COMPILED)]
         sources += self.units("xnu/libsyscall/Libsyscall.xcodeproj", "Libsyscall_dynamic")
-        sources += users + [Unit(pathlib.Path(name), []) for name in listed]
+        sources += users
+        # custom.s writes a macro right after the $ of a number.
+        sources += [Unit(pathlib.Path(name), ["-fno-dollars-in-identifiers"]
+                         if name.endswith("/custom.s") else []) for name in listed]
         for unit in sources:
             if unit.source.suffix == ".c":
                 unit.flags.append("-std=gnu11")
@@ -306,7 +316,7 @@ class Libraries:
         flags = """-Os -fno-common -fno-stack-protector -fno-stack-check -fno-builtin
             -momit-leaf-frame-pointer -D__LIBC__ -D__POSIX_LIB__ -D__DARWIN_UNIX03=1
             -D__DARWIN_64_BIT_INO_T=1 -D__DARWIN_NON_CANCELABLE=1 -D__DARWIN_VERS_1050=1
-            -D_FORTIFY_SOURCE=0 -D__PTHREAD_BUILDING_PTHREAD__=1 -D__PTHREAD_EXPOSE_INTERNALS__
+            -Wno-int-conversion -D_FORTIFY_SOURCE=0 -D__PTHREAD_BUILDING_PTHREAD__=1 -D__PTHREAD_EXPOSE_INTERNALS__
             -DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1""".split()
         flags += [*includes(root, "src/resolver private include ."), *PRIVATE,
                   "-include", str(chrooted)]
@@ -445,9 +455,28 @@ class Libraries:
     def system_darwin(self):
         root = self.src / "Libc"
         units = self.units("Libc/Libc.xcodeproj", "libsystem_darwin.dylib", ("libdarwin/variant.c",))
+        # Headers of services Apple does not publish. The sources use no name of the first two, and
+        # one of the third. The fourth describes a request that is never sent: the function behind
+        # it is turned off by dirstat.c itself.
+        made = self.made / "darwin"
+        for name, text in {
+            "os/transaction_private.h": "// No name of it is used.\n",
+            "bsm/libbsm.h": "// No name of it is used.\n",
+            "bootstrap_priv.h": "#include <servers/bootstrap.h>\n",
+            "apfs/apfs_fsctl.h":
+                "#include <stdint.h>\n"
+                "struct apfs_dir_stats_ext { uint64_t flags, total_size, num_children; };\n"
+                "#define APFS_DIR_STATS_FAST_PATH 0\n#define APFSIOC_GET_DIR_STATS_EXT 0\n",
+        }.items():
+            target = made / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"#pragma once\n{text}")
+        # libdarwin/h has headers called stdio.h, stdlib.h and string.h, so it comes last.
         objects = self.b.compile("system_darwin", [*units, self.own("variant.c")], [
-            "-std=gnu11", *self.LIBC, *self.NORMAL,
-            *includes(root, "libdarwin/h libdarwin . include darwin gen"), *PRIVATE])
+            "-std=gnu11", *self.LIBC, *self.NORMAL, "-D_LIBC_NO_FEATURE_VERIFICATION=1",
+            "-DDARWIN_BUILDING_LIBSYSTEM_DARWIN=1", "-DOS_CRASH_ENABLE_EXPERIMENTAL_LIBTRACE=1",
+            "-include", "string.h", *includes(root, "libdarwin . include darwin gen"),
+            "-I", str(made), *PRIVATE, "-idirafter", str(root / "libdarwin/h")])
         self.member("system_darwin", objects, self.crash, version=self.pins["Libc_version"])
 
     def small_ones(self):
@@ -529,7 +558,7 @@ class Libraries:
             stem = pathlib.PurePath(name).name
             if self.generate("dispatch", f"{stem}.defs", lambda: mig(
                     self.kernel, self.sdk,
-                    ["-I", self.sdk / "usr/include", "-I", root, "-I", root / "src",
+                    [f"-I{root}", f"-I{root / 'src'}",
                      "-user", messages / f"{stem}User.c", "-server", messages / f"{stem}Server.c",
                      "-header", messages / f"{stem}.h", "-sheader", messages / f"{stem}Server.h",
                      root / f"src/{name}.defs"], self.b.llvm)):
@@ -538,9 +567,13 @@ class Libraries:
         units.append(self.own("work_interval_instance.c"))
         for unit in units:
             suffix = unit.source.suffix
-            unit.flags += (["-std=gnu++20", "-fno-exceptions"] if suffix == ".cpp" else
-                           ["-std=gnu++20", "-fexceptions"] if suffix == ".mm" else
+            # C++14 as in its project: later, an atomic number in a union has no default.
+            unit.flags += (["-std=gnu++14", "-fno-exceptions"] if suffix == ".cpp" else
+                           ["-std=gnu++14", "-fexceptions"] if suffix == ".mm" else
                            ["-std=gnu11"] if suffix in (".c", ".m") else [])
+            # These two read a priority with the functions the kernel's header keeps for libpthread.
+            if unit.source.name in ("mach.c", "queue.c"):
+                unit.flags.append("-D__PTHREAD_EXPOSE_INTERNALS__")
         flags = """-Os -fblocks -fno-common -fvisibility=hidden -DDISPATCH_USE_DTRACE=0
             -DDISPATCH_SEND_ACTIVITY_IN_MSGV=0 -DHAVE_DYLD_IS_MEMORY_IMMUTABLE=0
             -DPTHREAD_WQ_QUANTUM_EXPIRY_NARROW=0 -DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1
@@ -662,7 +695,10 @@ class Libraries:
         self.mach_o = str(self.b.archive("mach_o", reader, self.b.obj / "libmach_o.a"))
 
         abort = Unit(self.src / "llvm/libcxx/src/verbose_abort.cpp", self.CXX20)
-        objects = self.b.compile("system_dyld", [*self.dyld_units("libdyld.dylib"), abort],
+        release = [int(part) for part in f"{self.b.macos}.0.0".split(".")[:3]]
+        number = release[0] << 16 | release[1] << 8 | release[2]
+        available = self.own("availability.c", "-std=gnu17", f"-DDSX_MACOS_VERSION={number:#x}")
+        objects = self.b.compile("system_dyld", [*self.dyld_units("libdyld.dylib"), abort, available],
                                  self.dyld_flags("-DBUILDING_LIBDYLD=1"))
         self.member("dyld", objects, self.mach_o, self.crash, "-Wl,-dead_strip",
                     "-Wl,-unexported_symbol,__ZNSt3*", version=self.pins["dyld_version"])
@@ -709,9 +745,10 @@ class Libraries:
         arguments = [*arguments, *self.undefined(name)]
         if not self.b.dylib(name, objects, self.b.root, install,
                             ["-Wl,-undefined,error", *arguments], version):
-            self.b.dylib(name, objects, self.b.root, install,
-                         ["-Wl,-no_fixup_chains", "-Wl,-undefined,dynamic_lookup", *arguments],
-                         version)
+            # An alias of a name that did not compile is an error of its own.
+            self.b.dylib(name, objects, self.b.root, install, [
+                ANY_NAME, *(part for part in arguments if not part.startswith("-Wl,-alias,"))],
+                version)
 
     def umbrella(self):
         first = {name: str(self.b.first) + f"{SYSTEM}/lib{name}.dylib" for name in self.members}
@@ -760,8 +797,14 @@ class Libraries:
         flags = """-Os -momit-leaf-frame-pointer -fobjc-legacy-dispatch
             -fdollars-in-identifiers -fno-objc-convert-messages-to-runtime-calls -fvisibility=hidden
             -fvisibility-inlines-hidden -fno-common -fstrict-aliasing
-            -DOS_OBJECT_USE_OBJC=0 -DNDEBUG=1 -D_LIBCPP_VISIBLE=""".split()
-        units = self.units("objc4/objc.xcodeproj", "objc")
+            -DOS_OBJECT_USE_OBJC=0 -DNDEBUG=1 -D_LIBCPP_VISIBLE=
+            """.split()
+        # LLVM's ptrauth.h does not have these. They sign pointers, which x86_64 does not do.
+        flags += [f"-D__ptrauth_{name}=" for name in (
+            "objc_method_list_imp", "objc_method_list_pointer", "objc_sel", "cxx_vtable_pointer")]
+        flags.append("-Dptrauth_function_pointer_type_discriminator(type)=0")
+        # The one left out is the whole library for a 32-bit system that has none.
+        units = self.units("objc4/objc.xcodeproj", "objc", ("runtime/dummy-library-mac-i386.c",))
         for unit in units:
             suffix = unit.source.suffix
             if suffix in (".mm", ".cpp"):
@@ -777,7 +820,7 @@ class Libraries:
             self.crash, "-Wl,-init_offsets", "-Wl,-sectalign,__DATA,__objc_data,0x1000",
             f"-Wl,-unexported_symbols_list,{root / 'unexported_symbols'}"]
         self.b.dylib("objc", self.objc_objects, self.b.first, "/usr/lib/libobjc.A.dylib",
-                     ["-Wl,-no_fixup_chains", "-Wl,-undefined,dynamic_lookup", *self.objc_link])
+                     [ANY_NAME, *self.objc_link])
 
     def make(self):
         for folder in (self.b.first, self.b.root):
