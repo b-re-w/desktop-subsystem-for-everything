@@ -292,6 +292,14 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           files > before.txt
 
+      # Linux hands the memory of a program that falls to this one, outside any container.
+      - name: Keep what a program that falls leaves
+        run: |
+          mkdir "$RUNNER_TEMP/cores"
+          printf '#!/bin/sh\nexec cat > "%s/cores/$1.$2"\n' "$RUNNER_TEMP" > "$RUNNER_TEMP/keep-core"
+          chmod 0755 "$RUNNER_TEMP/keep-core"
+          sudo sysctl -w "kernel.core_pattern=|$RUNNER_TEMP/keep-core %e %p"
+
       - name: x_fr11_the_deb_installs
         run: |
           . .github/scripts/installer/installed.sh
@@ -379,6 +387,18 @@ jobs:
           for home in "$HOME" /home/dsl-second; do
             sudo cp "$home/.local/share/dsl/dsl.log" "logs/$(basename "$home").log" 2>/dev/null || true
           done
+          sudo journalctl --dmesg --no-pager > logs/kernel.log || true
+          grep -iE 'segfault|general protection|trap |apparmor="?DENIED|oom' logs/kernel.log || true
+          if [ -n "$(ls "$RUNNER_TEMP/cores")" ]; then
+            command -v gdb >/dev/null || sudo apt-get install -y -q --no-install-recommends gdb
+            dpkg-deb -x now/*.deb "$RUNNER_TEMP/programs"
+            for core in "$RUNNER_TEMP/cores"/*; do
+              name="$(basename "$core")"
+              sudo gdb -batch -ex 'info registers' -ex 'x/8i $pc' -ex 'x/16gx $sp' -ex 'thread apply all backtrace 20' \
+                -ex 'info proc mappings' "$RUNNER_TEMP/programs/usr/lib/dsl/bin/${name%.*}" "$core" > "logs/core-$name.txt" 2>&1 || true
+              head -n 60 "logs/core-$name.txt"
+            done
+          fi
           sudo chown -R "$USER" logs
 
       - name: Keep the logs
