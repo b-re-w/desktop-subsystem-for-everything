@@ -247,9 +247,9 @@ fn wrote(syndrome: u64) -> Option<bool> {
     (syndrome >> 27 & 0b11111 == DATA).then_some(syndrome & WRITE != 0)
 }
 
-/// Gives the thread the registers of `frame`.
+/// Gives the thread the registers of `state`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn restore(context: &mut libc::ucontext_t, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
     use crate::interrupt::*;
     for (register, index) in [
         (libc::REG_R15, R15),
@@ -270,30 +270,30 @@ fn restore(context: &mut libc::ucontext_t, frame: &crate::interrupt::Frame) {
         (libc::REG_RIP, IP),
         (libc::REG_RSP, SP),
     ] {
-        context.uc_mcontext.gregs[register as usize] = frame[index] as i64;
+        context.uc_mcontext.gregs[register as usize] = state[index] as i64;
     }
-    set_flags(context, frame[FLAGS]);
+    set_flags(context, state[FLAGS]);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-fn restore(context: &mut libc::ucontext_t, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
     use crate::interrupt::{PC, SP};
     let registers = &mut context.uc_mcontext;
-    registers.regs.copy_from_slice(&frame[..31]);
-    registers.sp = frame[SP];
-    registers.pc = frame[PC];
+    registers.regs.copy_from_slice(&state[..31]);
+    registers.sp = state[SP];
+    registers.pc = state[PC];
 }
 
 #[cfg(target_os = "macos")]
-fn restore(context: &mut libc::ucontext_t, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
     use crate::interrupt::{PC, SP};
     // SAFETY: as in pc.
     let registers = unsafe { &mut (*context.uc_mcontext).__ss };
-    registers.__x.copy_from_slice(&frame[..29]);
-    registers.__fp = frame[29];
-    registers.__lr = frame[30];
-    registers.__sp = frame[SP];
-    registers.__pc = frame[PC];
+    registers.__x.copy_from_slice(&state[..29]);
+    registers.__fp = state[29];
+    registers.__lr = state[30];
+    registers.__sp = state[SP];
+    registers.__pc = state[PC];
 }
 
 /// The code of a signal that the host's kernel sends for an instruction made to stop the program
