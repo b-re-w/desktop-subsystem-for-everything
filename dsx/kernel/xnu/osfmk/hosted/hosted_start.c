@@ -7,6 +7,7 @@
 #include <mach/i386/vm_param.h>
 #include <kern/debug.h>
 #include <kern/misc_protos.h>
+#include <kern/processor.h>
 #include <kern/startup.h>
 #include <kern/thread.h>
 #include <kern/timer_call.h>
@@ -22,6 +23,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_pmap.h>
 
 extern unsigned long __stack_chk_guard;
 extern int disableConsoleOutput;
@@ -32,21 +34,31 @@ extern void hosted_main(const struct hosted_host *table) __attribute__((noreturn
 static boot_args hosted_boot_args;
 
 /*
- * The device tree a boot loader hands over, with nothing in it but the name of its root: a
- * hosted kernel has no devices of a machine. One property, no children, and the property: a
- * name of 32 bytes, its length, its value.
+ * The device tree a boot loader hands over, with nothing in it but what is no device: a hosted
+ * kernel has none of a machine. An entry is how many properties and children it has, and then
+ * they are; a property is a name of 32 bytes, its length and its value. The kernel takes its first
+ * random numbers from `random-seed`, and leaves zeros there.
  */
-extern const uint32_t hosted_device_tree[];
+extern uint32_t hosted_device_tree[];
 extern const uint32_t hosted_device_tree_size;
 
 #define FOUR(a, b, c, d) \
 	((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
-const uint32_t hosted_device_tree[] __attribute__((aligned(8))) = {
-	1, 0,
+#define SEED_WORDS      16      /* 64 bytes, what the kernel asks for */
+
+uint32_t hosted_device_tree[] __attribute__((aligned(8))) = {
+	1, 1,
 	FOUR('n', 'a', 'm', 'e'), 0, 0, 0, 0, 0, 0, 0,
 	12,
 	FOUR('d', 'e', 'v', 'i'), FOUR('c', 'e', '-', 't'), FOUR('r', 'e', 'e', 0),
+	2, 0,
+	FOUR('n', 'a', 'm', 'e'), 0, 0, 0, 0, 0, 0, 0,
+	8,
+	FOUR('c', 'h', 'o', 's'), FOUR('e', 'n', 0, 0),
+	FOUR('r', 'a', 'n', 'd'), FOUR('o', 'm', '-', 's'), FOUR('e', 'e', 'd', 0), 0, 0, 0, 0, 0,
+	SEED_WORDS * sizeof(uint32_t),
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 const uint32_t hosted_device_tree_size = sizeof(hosted_device_tree);
 
@@ -56,14 +68,20 @@ void
 hosted_main(const struct hosted_host *table)
 {
 	unsigned long guard;
+	unsigned long seed[SEED_WORDS * sizeof(uint32_t) / sizeof(unsigned long)];
+	thread_t thread;
 
 	hosted_table = table;
-	if (table->random(&guard, 1) == 0) {
+	if (table->random(&guard, 1) == 0 ||
+	    table->random(seed, sizeof(seed) / sizeof(seed[0])) == 0) {
 		hosted_print("dsx: the host has no random numbers\n");
 		table->halt(HOSTED_EXIT_PANIC);
 	}
 	/* A zero byte in it stops a string that runs over, as on a real machine. */
 	__stack_chk_guard = guard & ~0xff00UL;
+	memcpy(&hosted_device_tree[sizeof(hosted_device_tree) / sizeof(uint32_t) - SEED_WORDS], seed,
+	    sizeof(seed));
+	memset_s(seed, sizeof(seed), 0, sizeof(seed));
 
 	hosted_boot_args.Version = 2;
 	hosted_boot_args.Revision = 0;
@@ -96,6 +114,12 @@ hosted_main(const struct hosted_host *table)
 	    "not keep them apart. It is for bringing the kernel up, and not for running anything.\n");
 #endif
 
-	kernel_bootstrap();
-	hosted_not_yet("what comes after kernel_bootstrap()");
+	hosted_vm_init(&hosted_boot_args);
+
+	thread = thread_bootstrap();
+	machine_set_current_thread(thread);
+	processor_bootstrap();
+
+	machine_startup();
+	hosted_not_yet("what comes after machine_startup()");
 }

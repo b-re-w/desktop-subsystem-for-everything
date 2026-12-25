@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * What the physical map (i386/pmap_x86_common.c, x86_64/pmap.c) and the start of virtual memory
+ * (i386/i386_vm_init.c) ask of the machine layer for a host program.
+ */
+#ifndef _HOSTED_HOSTED_PMAP_H_
+#define _HOSTED_HOSTED_PMAP_H_
+
+#include <mach/vm_types.h>
+#include <pexpert/i386/boot.h>
+#include <i386/pmap.h>
+
+__BEGIN_DECLS
+
+/* The one range of physical memory there is, as a boot loader's memory map says it. */
+extern EfiMemoryRange hosted_memory_map;
+
+/* Finds where the host put the kernel, and starts virtual memory with it. */
+extern void hosted_vm_init(boot_args *args);
+
+/* Makes the kernel's first page tables, and says how many pages they take. */
+extern pml4_entry_t *hosted_pmap_tables(unsigned int *tables);
+
+/* Has the host make a part of physical memory ready before the kernel touches it. */
+extern void hosted_memory_ready(pmap_paddr_t from, vm_size_t length);
+
+/* Has the host show from `start` to `end` what the kernel's page tables say. */
+extern void hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end);
+
+/* Prints how much the host shows and holds for the kernel. */
+extern void hosted_report_memory(void);
+
+__END_DECLS
+
+#endif /* _HOSTED_HOSTED_PMAP_H_ */
