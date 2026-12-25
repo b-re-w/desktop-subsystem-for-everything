@@ -361,6 +361,10 @@ use_a_map(vm_map_t map, char *own)
 	if (mach_vm_deallocate_kernel(map, at + PAGE_SIZE, PAGE_SIZE) == KERN_SUCCESS) {
 		right += copyin(across, own, sizeof(text)) == EFAULT;
 	}
+
+	/* The kernel's own code touches a page of the kernel's that is not there, with this map. */
+	right += !kernel_there((vm_offset_t)own + 2 * PAGE_SIZE, false) &&
+	    *(volatile char *)(own + 2 * PAGE_SIZE) == 0;
 	return right;
 }
 
@@ -408,14 +412,14 @@ hosted_copy_report(void)
 	}
 	map = vm_map_create_options(pmap, vm_compute_min_offset(), vm_compute_max_offset(TRUE),
 	    VM_MAP_CREATE_DEFAULT);
-	if (kmem_alloc(kernel_map, &own, 2 * PAGE_SIZE, KMA_PAGEABLE | KMA_DATA_SHARED,
+	if (kmem_alloc(kernel_map, &own, 3 * PAGE_SIZE, KMA_PAGEABLE | KMA_DATA_SHARED,
 	    VM_KERN_MEMORY_OSFMK) == KERN_SUCCESS) {
 		before = vm_map_switch_to(map);
 		right = use_a_map(map, (char *)own);
 		vm_map_switch_back(before);
-		printf("dsx: a program's memory was written and read, %u of 8 steps right\n", right);
+		printf("dsx: a program's memory was written and read, %u of 9 steps right\n", right);
 		hosted_space_report();
-		kmem_free(kernel_map, own, 2 * PAGE_SIZE);
+		kmem_free(kernel_map, own, 3 * PAGE_SIZE);
 	}
 	vm_map_deallocate(map);
 }
