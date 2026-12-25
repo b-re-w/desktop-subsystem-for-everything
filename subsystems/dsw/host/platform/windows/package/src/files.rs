@@ -299,8 +299,8 @@ mod tests {
         assert_eq!(version_of(""), None);
         assert_eq!(version_of("app.exe"), None);
         let system = std::env::var("SystemRoot").unwrap();
-        let there = version_at(&Path::new(&system).join(r"System32\kernel32.dll"));
-        assert!(there >= version_of("10.0"), "{there:?}");
+        let there = version_at(&Path::new(&system).join(r"System32\msi.dll"));
+        assert!(there >= version_of("5.0"), "{there:?}");
         assert_eq!(version_at(Path::new("nothing")), None);
     }
 
