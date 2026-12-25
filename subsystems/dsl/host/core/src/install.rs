@@ -20,7 +20,7 @@ use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::{menu, opener};
 use crate::lock::Lock;
 use crate::running::Running;
-use crate::{data_files, layout, place, wsl};
+use crate::{data_files, layout, place, terminal_profiles, wsl};
 
 /// What an install asks of the host.
 pub trait Host {
@@ -222,6 +222,10 @@ pub(crate) fn add(
     if let Err(why) = opener::read_installed(state) {
         eprintln!("dsl: DSL runs and has not heard of {id} yet: {why}");
     }
+    // The distribution is there whether or not the terminal program lists it.
+    if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
+        host.say(&why);
+    }
     Ok(())
 }
 
@@ -277,10 +281,10 @@ pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     write_installed(state, &installed)?;
     let told = again(state, released);
     place::remove(state, id, &folder)?;
-    match told? {
-        true => Ok(()),
-        false => menu::clear(state, installed.ids()),
+    if !told? {
+        menu::clear(state, installed.ids())?;
     }
+    terminal_profiles::follow(state, installed.ids())
 }
 
 /// Takes a distribution to another folder, which may be on another drive. One that runs ends for it, and
@@ -338,6 +342,7 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
     data_files::make(&new.join(layout::FILES))
 }
 
+/// The SHA-256 of a file, in lower-case hexadecimal.
 pub(crate) fn sum_of(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut sum = Sha256::new();

@@ -26,6 +26,10 @@ public interface ISubsystem
     /// <summary>Has it do something. Gives why it did not, or null.</summary>
     Task<string?> DoAsync(params string[] arguments);
 
+    /// <summary>Has it answer something. Gives what it printed, and why it did not answer or
+    /// null.</summary>
+    Task<(string Printed, string? Why)> AskAsync(params string[] arguments);
+
     /// <summary>Gives each line it prints of what it has, now and at each change, until it ends or
     /// <paramref name="cancel"/> ends it. Gives why it could not be started, or null.</summary>
     Task<string?> FollowAsync(Action<string> told, CancellationToken cancel);
@@ -73,20 +77,22 @@ public sealed class SubsystemProgram : ISubsystem
         }
     }
 
-    public async Task<string?> DoAsync(params string[] arguments)
+    public async Task<string?> DoAsync(params string[] arguments) => (await AskAsync(arguments)).Why;
+
+    public async Task<(string Printed, string? Why)> AskAsync(params string[] arguments)
     {
         using var process = Start(arguments, out var why);
         if (process is null)
         {
-            return why;
+            return ("", why);
         }
         process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync();
         var error = await process.StandardError.ReadToEndAsync();
-        await output;
+        var printed = await output;
         // Both ends are closed: it ended, or is about to.
         await Task.Run(process.WaitForExit);
-        return process.ExitCode == 0 ? null : error.Trim();
+        return (printed, process.ExitCode == 0 ? null : error.Trim());
     }
 
     public async Task<string?> FollowAsync(Action<string> told, CancellationToken cancel)

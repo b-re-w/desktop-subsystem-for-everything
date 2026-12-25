@@ -57,6 +57,10 @@
 //! dsl port <id> <port> on|off [<host port>]
 //!                          opens or closes one at once, and keeps it so; with another number,
 //!                          that is the one it has on the host
+//! dsl update               installs the newest DSL. Distributions that run are shut down only once
+//!                          you said so, here or with `--stop`
+//! dsl update --check       only says whether there is a newer one; with `--json`, as JSON
+//! dsl --version            which DSL, kernel and distributions are installed
 //! dsl settings             opens the settings app
 //! dsl settings --json [--watch]
 //!                          what that app shows, as one line of JSON; with `--watch` another one
@@ -75,7 +79,9 @@ use dsl_host_core::integration::{self, opener};
 use dsl_host_core::lock::Lock;
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
-use dsl_host_core::{choosing, file_commands, install, layout, places, ports, settings};
+use dsl_host_core::{
+    choosing, file_commands, install, layout, places, ports, settings, update, versions,
+};
 use dsx_files::file_share::FOLDERS;
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api::types::SetGuestPort;
@@ -139,6 +145,8 @@ fn main() -> ExitCode {
             port_words(port, on, rest.first().copied())
                 .and_then(|(port, open, host_port)| set_port(&state, id, port, open, host_port))
         }
+        (Some(state), ["update", rest @ ..]) => update::run(&state, rest),
+        (Some(state), ["--version"]) => versions::print(&state),
         (Some(state), ["settings"]) => open_settings(&state, is_named),
         (Some(state), ["settings", "--json"]) => {
             println!("{}", settings::once(&state));
@@ -156,7 +164,7 @@ fn main() -> ExitCode {
              dsl set-up-user <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port> on|off [<host port>]] | \
-             dsl settings",
+             dsl update [--check [--json] | --stop] | dsl --version | dsl settings",
                 file_commands::USAGE
             ))
         }),

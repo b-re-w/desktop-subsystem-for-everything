@@ -176,6 +176,23 @@ fn x_fr11_a_users_distributions_stay_and_all_else_goes() {
     std::fs::remove_dir_all(&profile).unwrap();
 }
 
+#[test]
+fn l_fr6_a_removal_takes_the_terminals_profiles_along() {
+    let profile = folder("terminal");
+    let fragments = profile.join(r"Windows Terminal\Fragments");
+    for app in ["DSL", "Another"] {
+        std::fs::create_dir_all(fragments.join(app)).unwrap();
+        std::fs::write(fragments.join(app).join("profiles.json"), "{}").unwrap();
+    }
+    let own = Path::new(r"Windows Terminal\Fragments\DSL");
+    assert_eq!(profiles::remove_folder(&profile, own), Vec::<String>::new());
+    assert!(!fragments.join("DSL").exists());
+    assert!(fragments.join(r"Another\profiles.json").is_file());
+    // A user without them.
+    assert_eq!(profiles::remove_folder(&profile, own), Vec::<String>::new());
+    std::fs::remove_dir_all(&profile).unwrap();
+}
+
 /// Makes `link` lead to the folder `to`, as any user may.
 fn junction(link: &Path, to: &Path) {
     let made = Command::new("cmd")

@@ -40,6 +40,9 @@ const LOCAL: &str = r"AppData\Local";
 const MENU: &str = r"Microsoft\Windows\Start Menu\Programs";
 const PROGRAMS: &str = r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs";
 
+/// The profiles of the user's distributions in the terminal, in the folder for their local data.
+const TERMINAL: &str = r"Microsoft\Windows Terminal\Fragments\DSL";
+
 /// What a user's registry is loaded as while its keys are removed.
 const LOADED: &str = "DSL-Setup";
 
@@ -101,6 +104,7 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
         )];
     }
     let mut problems = remove_files(&local, Path::new(STATE), &roaming, Path::new(MENU));
+    problems.extend(remove_folder(&local, Path::new(TERMINAL)));
     match (
         Key::open(&USERS, sid),
         Key::open(&USERS, &format!("{sid}_Classes")),
@@ -124,6 +128,7 @@ fn remove_signed_in(sid: &str, user: &OwnedHandle) -> Vec<String> {
 fn remove_signed_out(sid: &str, profile: &Path) -> Vec<String> {
     let below = Path::new(LOCAL).join(STATE);
     let mut problems = remove_files(profile, &below, profile, Path::new(PROGRAMS));
+    problems.extend(remove_folder(profile, &Path::new(LOCAL).join(TERMINAL)));
     let name = container::name_for(sid);
     problems.extend(let_out(&name, profile, &below, false));
     // This is the system's own of that name, which the line above made.
@@ -288,6 +293,26 @@ pub fn remove_files(root: &Path, state: &Path, menu: &Path, programs: &Path) -> 
         }
     }
     state.remove_if_empty();
+    problems
+}
+
+/// Removes a folder that is DSL's alone.
+pub fn remove_folder(root: &Path, below: &Path) -> Vec<String> {
+    let folder = match Pinned::open(root, below) {
+        Ok(Some(folder)) => folder,
+        Ok(None) => return Vec::new(),
+        Err(why) => return vec![why.to_string()],
+    };
+    let names = match folder.names() {
+        Ok(names) => names,
+        Err(why) => return vec![why.to_string()],
+    };
+    let problems = names
+        .iter()
+        .filter_map(|name| folder.remove(name).err())
+        .map(|why| why.to_string())
+        .collect();
+    folder.remove_if_empty();
     problems
 }
 

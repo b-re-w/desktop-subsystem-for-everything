@@ -14,6 +14,8 @@ public class SettingsModelTests
 
         public List<string> Asked { get; } = new();
         public string? Refuses { get; set; }
+        public string Answers { get; set; } = "";
+        public string Version { get; set; } = "0.1.0";
         public bool Followed => _told is not null;
 
         public Task<string?> DoAsync(params string[] arguments)
@@ -21,6 +23,9 @@ public class SettingsModelTests
             Asked.Add(string.Join(" ", arguments));
             return Task.FromResult(Refuses);
         }
+
+        public async Task<(string Printed, string? Why)> AskAsync(params string[] arguments) =>
+            (Answers, await DoAsync(arguments));
 
         public Task<string?> FollowAsync(Action<string> told, CancellationToken cancel)
         {
@@ -37,7 +42,7 @@ public class SettingsModelTests
         }
 
         public void Say(bool unreachable, params object[] instances) =>
-            _told!(JsonSerializer.Serialize(new { unreachable, instances }));
+            _told!(JsonSerializer.Serialize(new { version = Version, unreachable, instances }));
     }
 
     private static object Instance(string id, string state = "running", bool sandbox = false, params object[] ports) =>
@@ -267,6 +272,46 @@ public class SettingsModelTests
 
         Assert.Same(port, model.Instances[0].Ports[1]);
         Assert.False(shownAgain);
+    }
+
+    [Fact]
+    public async Task l_fr17_the_app_checks_and_updates_only_when_it_is_asked()
+    {
+        var (model, program) = Opened();
+        var update = Assert.Single(model.Updates);
+        Assert.False(update.IsKnown);
+        program.Say(false, Instance("ubuntu"));
+        Assert.Equal("DSL 0.1.0", update.Title);
+        Assert.False(update.HasDescription);
+        Assert.Equal("Check for updates", update.Button);
+        Assert.Empty(program.Asked);
+
+        program.Answers = "{\"version\":\"0.1.0\",\"newer\":\"0.2.0\"}";
+        await update.PressAsync();
+        Assert.StartsWith("Version 0.2.0 is available.", update.Description);
+        // Ubuntu runs, so the button says that it is shut down.
+        Assert.Contains("shuts down", update.Description);
+        Assert.Equal("Shut down and update", update.Button);
+        program.Refuses = "no approval";
+        await update.PressAsync();
+        Assert.Equal("The update was not installed: no approval", update.Description);
+
+        program.Refuses = null;
+        program.Say(false, Instance("ubuntu", "stopped"));
+        await update.PressAsync();
+        Assert.Equal("Update", update.Button);
+        await update.PressAsync();
+        Assert.Equal(new[]
+        {
+            "update --check --json", "update --stop", "update --check --json", "update",
+        }, program.Asked);
+
+        program.Version = "0.2.0";
+        program.Answers = "{\"version\":\"0.2.0\",\"newer\":null}";
+        program.Say(false, Instance("ubuntu", "stopped"));
+        Assert.Equal("DSL 0.2.0", update.Title);
+        await update.PressAsync();
+        Assert.Equal("This is the newest version.", update.Description);
     }
 
     [Fact]
