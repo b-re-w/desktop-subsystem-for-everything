@@ -122,7 +122,7 @@ install -d "$deb/DEBIAN"
     echo "Architecture: $arch"
     echo "Maintainer: thisisthepy <noreply@github.com>"
     echo "Installed-Size: $(du -sk "$stage" | cut -f1)"
-    echo "Depends: libc6 (>= $glibc), libgcc-s1, libcap2-bin, util-linux"
+    echo "Depends: libc6 (>= $glibc), libgcc-s1, libcap2-bin, util-linux, curl"
     echo "Recommends: systemd, libpipewire-0.3-0 | libpipewire-0.3-0t64 | libpulse0, desktop-file-utils$settings_needs"
     echo "Section: otherosfs"
     echo "Priority: optional"
@@ -161,6 +161,7 @@ Requires:       glibc >= $glibc
 Requires:       libgcc
 Requires:       libcap
 Requires:       util-linux
+Requires:       /usr/bin/curl
 Recommends:     pipewire-libs
 ${settings:+Recommends:     gtk4
 Recommends:     libadwaita
