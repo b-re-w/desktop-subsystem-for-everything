@@ -29,6 +29,7 @@ mod inside {
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows_sys::core::w;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
     use windows_sys::Win32::System::ApplicationInstallationAndServicing::MsiInstallProductW;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
@@ -278,6 +279,8 @@ mod inside {
                 }
                 Err(why) => format!("{:?}", why.kind()),
             },
+            ["volume"] => volume(null()),
+            ["volume", root] => volume(HSTRING::from(*root).as_ptr()),
             ["wait"] => {
                 // SAFETY: the call takes a number. The test ends this.
                 unsafe { Sleep(INFINITE) };
@@ -324,6 +327,30 @@ mod inside {
             .map(|(name, _)| *name)
             .collect();
         format!("missing: {missing:?}")
+    }
+
+    /// What the drive `root` can do: its system of files, and the longest name in it.
+    fn volume(root: *const u16) -> String {
+        let mut system = [0u16; 32];
+        let mut longest = 0;
+        // SAFETY: the root is null or ends with a zero, and the room is as long as said.
+        let done = unsafe {
+            GetVolumeInformationW(
+                root,
+                null_mut(),
+                0,
+                null_mut(),
+                &mut longest,
+                null_mut(),
+                system.as_mut_ptr(),
+                system.len() as u32,
+            )
+        };
+        if done == 0 {
+            return std::io::Error::last_os_error().to_string();
+        }
+        let end = system.iter().position(|unit| *unit == 0).unwrap_or(0);
+        format!("{} {longest}", String::from_utf16_lossy(&system[..end]))
     }
 
     fn subkeys(path: *const u16) -> String {

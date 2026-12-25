@@ -17,6 +17,7 @@
 //! - [`rights`]: what an installer is told when it asks whether it may install.
 //! - [`refused`]: what no app of the sandbox can do, told to the host's program.
 //! - [`titles`]: the names of the app's windows.
+//! - [`volumes`]: what a drive is formatted with.
 #![cfg(windows)]
 // The names of the functions this library is in front of are the host's.
 #![allow(non_snake_case)]
@@ -32,6 +33,7 @@ mod programs;
 mod refused;
 mod rights;
 mod titles;
+mod volumes;
 
 use std::ffi::c_void;
 use std::sync::OnceLock;

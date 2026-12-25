@@ -64,7 +64,8 @@ fn filled(fill: impl Fn(u32, PWSTR) -> u32) -> Option<String> {
     }
 }
 
-fn full(path: &str) -> Option<String> {
+/// `path` with its drive and folder, where it leaves them out.
+pub fn full(path: &str) -> Option<String> {
     let path = wide(path);
     // SAFETY: the path ends with a zero, and the room is as long as said.
     filled(|length, room| unsafe {

@@ -394,6 +394,21 @@ fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
     }
 }
 
+/// An installer asks a drive what names its files may have, and the drive of the profile answers.
+#[test]
+fn w_fr11_a_drive_says_what_it_is_formatted_with() {
+    let test = Test::new();
+    let app = test.install();
+    assert_eq!(test.ask(&app, r"volume C:\"), "NTFS 255");
+    assert_eq!(test.ask(&app, "volume"), "NTFS 255");
+    // One the app has no file on yet, as the drive of a folder that was opened to it.
+    let of_tests = test.folder.to_str().unwrap().split_at(3).0;
+    assert_eq!(test.ask(&app, &format!("volume {of_tests}")), "NTFS 255");
+    // A folder is none, as on the host.
+    let folder = test.ask(&app, r"volume C:\Windows\");
+    assert!(folder.contains("(os error 144)"), "{folder}");
+}
+
 /// A package that installs the probe, in a folder of its own.
 fn package(test: &Test, change: impl FnOnce(&mut package::Package)) -> PathBuf {
     let folder = test.folder.join("package");

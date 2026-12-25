@@ -131,13 +131,14 @@ pub unsafe fn start() -> bool {
         if kernel.is_null() || base.is_null() {
             return false;
         }
-        let ours: [(HMODULE, Hooks); 6] = [
+        let ours: [(HMODULE, Hooks); 7] = [
             (kernel, &crate::files::HOOKS),
             (kernel, &crate::folders::HOOKS),
             (kernel, &crate::keys::HOOKS),
             (kernel, &crate::refused::KERNEL),
             (base, &crate::programs::HOOKS),
             (base, &crate::rights::HOOKS),
+            (base, &crate::volumes::HOOKS),
         ];
         let mut found = Vec::new();
         for (library, hooks) in ours {
