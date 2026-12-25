@@ -588,6 +588,7 @@ dependencies = [
  "dsx-proxy",
  "dsx-transport",
  "dsx-window",
+ "ed25519-dalek",
  "libc",
  "lzma-rust2",
  "objc2",
@@ -702,6 +703,7 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

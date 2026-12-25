@@ -33,7 +33,7 @@ use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
-    install, layout, leaving, log, places, running, service, session_end, terminal_profiles,
+    install, layout, leaving, log, places, running, service, session_end, terminal_profiles, update,
 };
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
@@ -208,6 +208,7 @@ fn run_guest(
         .collect();
 
     // What setup could not do for this user as it replaced DSL, or installed it again.
+    update::clean(state);
     if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
         eprintln!("dsl-hostd: {why}");
     }

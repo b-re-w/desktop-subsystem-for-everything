@@ -7,7 +7,7 @@
 //! - [`control`]: what the guest's first program says to the service.
 //! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
-//! - [`fetch`]: downloads a publisher's image.
+//! - [`fetch`]: downloads a publisher's image, and what DSL updates itself from.
 //! - [`idle`]: when nobody uses the host, as the host says it.
 //! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
 //! - [`install`]: installs and removes distributions, whole or not at all.
@@ -29,7 +29,9 @@
 //! - [`starting`]: reaching the service, and starting it when it does not run.
 //! - [`terminal_profiles`]: a profile for each distribution in the host's terminal program.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
+//! - [`update`]: finds a newer DSL, checks it and has it installed.
 //! - [`updating`]: whether setup is replacing or removing DSL.
+//! - [`versions`]: which DSL, kernel and distributions are installed.
 //! - [`windows`]: the distributions' app windows as windows of the host.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
@@ -66,6 +68,8 @@ pub mod shells;
 pub mod starting;
 pub mod terminal_profiles;
 pub mod units;
+pub mod update;
 pub mod updating;
+pub mod versions;
 pub mod windows;
 pub mod wsl;

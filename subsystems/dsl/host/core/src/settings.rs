@@ -23,7 +23,7 @@ use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::lock::Lock;
 use crate::starting::Service;
-use crate::{install, layout, ports};
+use crate::{install, layout, ports, versions};
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,6 +94,7 @@ fn all(state: &Path, now: &Now) -> Value {
         })
     };
     json!({
+        "version": versions::DSL,
         "unreachable": now.unreachable,
         "instances": ids.iter().map(one).collect::<Vec<_>>(),
     })

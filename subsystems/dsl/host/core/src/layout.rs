@@ -12,6 +12,9 @@
 //! run/                               where the service is reached (Linux and macOS)
 //! changing                           held by a command that installs or removes
 //! installing/<id>/                   a distribution that is being installed
+//! updating                           held by a command that updates DSL
+//! update/                            the setup file of a newer DSL
+//! update.log                         what DSL's setup said of the last update (Windows)
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/data/data.img         all that the user and the distribution changed
 //! distros/<id>/settings              which folders and drives of the host it sees
@@ -81,6 +84,21 @@ pub fn changing(state: &Path) -> PathBuf {
 /// Where a distribution is made before it is installed.
 pub fn installing(state: &Path, id: &str) -> PathBuf {
     state.join("installing").join(id)
+}
+
+/// Held by a command that updates DSL.
+pub fn updating(state: &Path) -> PathBuf {
+    state.join("updating")
+}
+
+/// The setup file of a newer DSL.
+pub fn update(state: &Path) -> PathBuf {
+    state.join("update")
+}
+
+/// What DSL's setup said of the last update.
+pub fn update_log(state: &Path) -> PathBuf {
+    state.join("update.log")
 }
 
 /// The folder of every distribution.

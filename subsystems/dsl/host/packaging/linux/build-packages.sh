@@ -65,7 +65,8 @@ done
 install -m 0644 "$kernel" "$stage/usr/lib/dsl/bin/vmlinux"
 install -m 0644 "$first_files" "$stage/usr/lib/dsl/bin/dsl-first-files.cpio"
 ln -s ../lib/dsl/bin/dsl "$stage/usr/bin/dsl"
-install -m 0755 "$here/give-privileges.sh" "$here/../unix/every-user.sh" "$stage/usr/lib/dsl/packaging/"
+install -m 0755 "$here/give-privileges.sh" "$here/../unix/every-user.sh" \
+    "$here/../unix/install-update.sh" "$stage/usr/lib/dsl/packaging/"
 install -m 0644 "$here/../apparmor/dsl-container" "$stage/etc/apparmor.d/"
 for text in NOTICE.txt LICENSE.txt gpl-2.0.txt lgpl-2.1.txt glibc.txt crates.txt guest-libraries.txt; do
     [[ -s "$licenses/$text" ]] || die "the package would be without $text"
