@@ -611,6 +611,73 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
             assert!(reached.is_err(), "{at} is still there after the server");
         }
     }
+    if cfg!(not(windows)) {
+        datagrams_at_localhost(&shell);
+    }
+}
+
+/// A server for datagrams answers a program at the host's `localhost`, both as one that serves many
+/// and as one that is for that program from then on, and a program at the distribution's own. It
+/// reaches no other program of the host. Windows lets no such datagram in.
+fn datagrams_at_localhost(shell: &Shell) {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    let kinds: [(IpAddr, &str, &str, u16); 2] = [
+        (Ipv4Addr::LOCALHOST.into(), "AF_INET", "0.0.0.0", 3030),
+        (Ipv6Addr::LOCALHOST.into(), "AF_INET6", "::", 3031),
+    ];
+    for (localhost, family, every, port) in kinds {
+        // One that the distribution's server never heard from.
+        let silent = UdpSocket::bind((localhost, 0)).unwrap();
+        let other = silent.local_addr().unwrap().port();
+        let server = format!(
+            "import os, socket\n\
+             server = socket.socket(socket.{family}, socket.SOCK_DGRAM)\n\
+             server.bind(('{every}', {port}))\n\
+             os.fork() and os._exit(0)\n\
+             for turn in range(2):\n\
+             \x20   said, who = server.recvfrom(100)\n\
+             \x20   try: server.sendto(b'reached', ('{localhost}', {other}))\n\
+             \x20   except OSError: pass\n\
+             \x20   server.sendto(b'many ' + said, who)\n\
+             said, who = server.recvfrom(100)\n\
+             server.connect(who)\n\
+             server.send(b'one ' + said)\n"
+        );
+        shell.must(&[
+            "systemd-run",
+            &format!("--unit=dsl-test-datagrams-{port}"),
+            "--service-type=forking",
+            "python3",
+            "-c",
+            &server,
+        ]);
+        let program = UdpSocket::bind((localhost, 0)).unwrap();
+        program.connect((localhost, port)).unwrap();
+        program.set_read_timeout(Some(LIMIT)).unwrap();
+        let asks = |wanted: &str| {
+            program.send(b"asked").unwrap();
+            let mut said = [0; 100];
+            let length = (program.recv(&mut said))
+                .unwrap_or_else(|why| panic!("{localhost}:{port} did not answer: {why}"));
+            assert_eq!(String::from_utf8_lossy(&said[..length]), wanted);
+        };
+        asks("many asked");
+        let inside = format!(
+            "import socket\n\
+             program = socket.socket(socket.{family}, socket.SOCK_DGRAM)\n\
+             program.settimeout(60)\n\
+             program.sendto(b'inside', ('{localhost}', {port}))\n\
+             print(program.recv(100).decode())\n"
+        );
+        let said = shell.must(&["python3", "-c", &inside]);
+        assert_eq!(said.trim(), "many inside");
+        asks("one asked");
+        silent.set_nonblocking(true).unwrap();
+        let nobody = silent.recv(&mut [0; 100]).unwrap_err();
+        assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+    }
 }
 
 /// What `dsl settings --json --watch` says, which is what the settings app shows.

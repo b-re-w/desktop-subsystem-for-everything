@@ -53,7 +53,7 @@ struct beside {
 	bool connected;		/* to somewhere outside */
 	bool whole;		/* what the host was told of HOSTED_SOCKET_WHOLE */
 	struct hosted_groups groups;
-	struct xarray itself;	/* programs of this computer whose datagrams went on (note_loopback()) */
+	struct xarray itself;	/* heard from at this computer's loopback (note_loopback()) */
 	struct sk_buff_head held;	/* answers to them and others that wait for the host */
 	unsigned int held_bytes;
 	unsigned long listed;	/* bit 0: it is in `came` */
@@ -155,11 +155,20 @@ static unsigned long place_of(u16 port, bool ipv6)
 	return port | (ipv6 ? 1UL << 16 : 0);
 }
 
+/* What is kept there of the loopback's address `at`. */
+static void *at_loopback(const struct hosted_address *at)
+{
+	__be32 v4;
+
+	memcpy(&v4, at->bytes, sizeof(v4));
+	return xa_mk_value(at->ipv6 ? 1 : ntohl(v4));
+}
+
 /*
- * A program of this computer comes from its loopback, and a container knows it by the computer's own
- * address. So it is kept which ports there are the loopback's, and at which address of that, for the
- * answers. Another program may have the same port at the computer's own address: the last that
- * came has the answers. Whether it is known.
+ * A program of this computer comes from its loopback, which the guest has one of its own of, and a
+ * container knows it by the computer's own address. So it is kept which ports there are the
+ * loopback's, and at which address of that, for the answers. Another program may have the same port at
+ * the computer's own address: the last that came has a container's answers. Whether it is known.
  */
 static bool note_loopback(struct sock *sk, const struct hosted_address *from, bool itself)
 {
@@ -168,7 +177,7 @@ static bool note_loopback(struct sock *sk, const struct hosted_address *from, bo
 	void *is;
 
 	if (itself) {
-		is = xa_mk_value(from->ipv6 ? 1 : ntohl(*(const __be32 *)from->bytes));
+		is = at_loopback(from);
 		return xa_load(ports, at) == is ||
 		       !xa_is_err(xa_store_bh(ports, at, is, GFP_ATOMIC | __GFP_NOWARN));
 	}
@@ -240,8 +249,12 @@ static void comes(struct sock *sk, const struct hosted_address *from, int length
 		rcu_read_unlock();
 		local_bh_enable();
 	}
-	if (!gone)
-		put(sk, from, skb, room, length);
+	if (gone)
+		return;
+	/* Without room for it the program has no answer, as when that is lost on the way. */
+	if (hosted_is_loopback(from))
+		note_loopback(sk, from, true);
+	put(sk, from, skb, room, length);
 }
 
 /* The socket that has the port an answer is from. Under rcu_read_lock(). */
@@ -256,6 +269,39 @@ static struct sock *with_port(const struct hosted_ends *ends)
 #endif
 	return __udp4_lib_lookup(&init_net, ends->there.s6_addr32[0], ends->there_port,
 				 ends->here.s6_addr32[0], ends->here_port, 0, 0, table, NULL);
+}
+
+/*
+ * Whether `to` is a program at this computer's loopback that the socket heard from, and none of the
+ * guest's at its own: one of those that has the same port is who the guest's programs mean.
+ */
+static bool was_heard(struct sock *sk, const struct hosted_address *to)
+{
+	struct hosted_ends ends = {
+		.here_port = htons(to->port),
+		.there_port = inet_sk(sk)->inet_sport,
+		.ipv6 = to->ipv6,
+	};
+	struct sock *found;
+
+	if (xa_empty(&beside(sk)->itself) || !hosted_is_loopback(to) ||
+	    xa_load(&beside(sk)->itself, place_of(to->port, to->ipv6)) != at_loopback(to))
+		return false;
+	memcpy(&ends.here, to->bytes, sizeof(ends.here));
+	if (to->ipv6)
+		ends.there = in6addr_loopback;
+	else
+		ends.there.s6_addr32[0] = htonl(INADDR_LOOPBACK);
+	guard(rcu)();
+	found = with_port(&ends);
+	return !found || found == sk;
+}
+
+/* Whether the address is outside, and it as the host has it. */
+static bool is_outside(struct sock *sk, struct sockaddr *uaddr, int length,
+		       struct hosted_address *to)
+{
+	return hosted_leaves(sk, uaddr, length, to) || was_heard(sk, to);
 }
 
 void hosted_datagram_answers(struct sk_buff *skb, const struct hosted_ends *ends)
@@ -591,7 +637,7 @@ static int ask_policy(struct sock *sk, struct msghdr *msg, struct hosted_address
 	}
 	if (error)
 		return error;
-	if (!hosted_leaves(sk, msg->msg_name, msg->msg_namelen, to) &&
+	if (!is_outside(sk, msg->msg_name, msg->msg_namelen, to) &&
 	    !hosted_asks_names(sk, msg->msg_name, msg->msg_namelen, false, to))
 		return -EADDRNOTAVAIL;
 	if (!to->port)
@@ -608,7 +654,7 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 	bool outside, names;
 	int error;
 
-	outside = name ? hosted_leaves(sk, name, msg->msg_namelen, &to) :
+	outside = name ? is_outside(sk, name, msg->msg_namelen, &to) :
 			 READ_ONCE(beside(sk)->connected);
 	names = hosted_asks_names(sk, name, msg->msg_namelen, outside, &to);
 	if ((!outside && !names) || !current->thread.guest)
@@ -684,7 +730,7 @@ static int datagram_connect(struct socket *sock, struct sockaddr *uaddr, int len
 	struct hosted_address to;
 	int error;
 
-	if (!current->thread.guest || !hosted_leaves(sk, uaddr, length, &to)) {
+	if (!current->thread.guest || !is_outside(sk, uaddr, length, &to)) {
 		lock_sock(sk);
 		set_peer(sk, NULL);
 		release_sock(sk);
@@ -699,7 +745,7 @@ static int datagram_connect(struct socket *sock, struct sockaddr *uaddr, int len
 		if (error)
 			return error;
 		/* Such a program may send it elsewhere, but not back into the guest. */
-		if (!hosted_leaves(sk, uaddr, length, &to))
+		if (!is_outside(sk, uaddr, length, &to))
 			return -EADDRNOTAVAIL;
 	}
 	lock_sock(sk);
