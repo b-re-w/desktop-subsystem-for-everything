@@ -14,6 +14,7 @@
 #include <console/serial_protos.h>
 #include <i386/cpu_data.h>
 #include <i386/misc_protos.h>
+#include <i386/mp.h>
 #include <i386/mp_desc.h>
 #include <machine/pal_routines.h>
 #include <pexpert/pexpert.h>
@@ -68,6 +69,18 @@ uint32_t hosted_device_tree[] __attribute__((aligned(8))) = {
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 const uint32_t hosted_device_tree_size = sizeof(hosted_device_tree);
+
+/* How many processors the host has for the kernel, and how many of them the kernel is to start. */
+static void
+hosted_processors_count(void)
+{
+	unsigned int cpus;
+
+	max_cpus_from_firmware = (unsigned int)MIN(MAX(hosted_table->processors, 1), MAX_CPUS);
+	if (PE_parse_boot_argn("cpus", &cpus, sizeof(cpus)) && 0 < cpus && cpus < max_ncpus) {
+		max_ncpus = cpus;
+	}
+}
 
 /* It changes the stack protector's word, so its own frame must not have one. */
 __attribute__((no_stack_protector))
@@ -129,6 +142,8 @@ hosted_main(const struct hosted_host *table)
 	 */
 	(void)early_random();
 
+	/* The memory of each processor's data is taken as the memory manager starts. */
+	hosted_processors_count();
 	hosted_vm_init(&hosted_boot_args);
 
 	thread = thread_bootstrap();
