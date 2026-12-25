@@ -478,4 +478,7 @@ hosted_report_memory(void)
 	printf("dsx: pieces of 64 KiB: %u away, %u free and not given back, %llu came, %llu went, %llu of "
 	    "records went, %u pages on the free queue\n", pieces_now.away, pieces_now.whole,
 	    pieces_now.brought, pieces_now.gone, pieces_now.records_gone, vm_page_queue_free.vmpfq_count);
+	printf("dsx: %u pieces are for programs' pages alone, with %u of them free, %llu were closed when "
+	    "nothing was in them, %llu are for anybody again\n", pieces_now.closed, vm_page_kept_count,
+	    pieces_now.emptied, pieces_now.opened);
 }

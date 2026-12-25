@@ -199,6 +199,9 @@ jobs:
           # Every processor the kernel has ran its first thread and answered a call, and there are two.
           processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"
           [ "${processors:-0}" -ge 2 ] || { echo "::error::not every processor runs, or there is only one"; failed=1; }
+          # A program's page takes no memory of the kernel's, where the host sets any aside.
+          grep -qE "^dsx: (of 64 new pages of programs' 64 take none of the kernel's memory, and of 64 the kernel had 0 before and 64 after|this host sets no memory aside for a program's page)" output.txt ||
+            { echo "::error::programs' pages take the kernel's memory"; failed=1; }
           # With every page taken and none to be had, it goes on when the host says that it has some.
           says "dsx: refused memory, the kernel had" output.txt
           says "and pages came again" output.txt

@@ -28,6 +28,7 @@
 #include <i386/misc_protos.h>
 #include <i386/mp.h>
 #include <i386/pmap.h>
+#include <vm/cpm_internal.h>
 #include <vm/vm_page_internal.h>
 #include <vm/vm_pageout_xnu.h>
 
@@ -216,6 +217,59 @@ report_refusal(void)
 	vm_page_free_list(taken, FALSE);
 }
 
+/* How many pages of the list have none of the host's memory behind their place in the kernel's. */
+static uint32_t
+without_memory(vm_page_t list)
+{
+	uint32_t count = 0;
+
+	for (vm_page_t page = list; page != VM_PAGE_NULL; page = NEXT_PAGE(page)) {
+		count += !hosted_piece_ready(VM_PAGE_GET_PHYS_PAGE(page));
+	}
+	return count;
+}
+
+/*
+ * What programs' pages take of the kernel's memory: pages that are a program's from the start, and pages
+ * the kernel had and has no bytes of any more, whose pieces are closed.
+ */
+static void
+report_closed(void)
+{
+	const uint32_t count = 4 * HOSTED_PIECE_PAGES;
+	uint32_t new_ones, before, after;
+	vm_page_t programs = VM_PAGE_NULL, kernels = VM_PAGE_NULL, page;
+
+	if (!hosted_pieces_can_close()) {
+		printf("dsx: this host sets no memory aside for a program's page\n");
+		return;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		page = vm_page_grab_options(VM_PAGE_GRAB_PROGRAM | VM_PAGE_GRAB_ZERO_FILL);
+		if (page == VM_PAGE_NULL) {
+			panic("the kernel has no page for its test");
+		}
+		NEXT_PAGE(page) = programs;
+		programs = page;
+	}
+	/* Whole pieces, so that no other page of theirs is the kernel's. */
+	if (cpm_allocate(ptoa((vm_size_t)count), &kernels, 0, HOSTED_PIECE_PAGES - 1, FALSE, 0) !=
+	    KERN_SUCCESS) {
+		panic("the kernel has no pieces for its test");
+	}
+	new_ones = without_memory(programs);
+	before = without_memory(kernels);
+	for (page = kernels; page != VM_PAGE_NULL; page = NEXT_PAGE(page)) {
+		hosted_page_new(VM_PAGE_GET_PHYS_PAGE(page));
+	}
+	vm_page_close_pieces();
+	after = without_memory(kernels);
+	printf("dsx: of %u new pages of programs' %u take none of the kernel's memory, and of %u the kernel "
+	    "had %u before and %u after they were programs'\n", count, new_ones, count, before, after);
+	vm_page_free_list(programs, FALSE);
+	vm_page_free_list(kernels, FALSE);
+}
+
 /* What another thread wrote while a loop ran in which nothing calls anything. */
 static uint32_t came;
 
@@ -285,6 +339,7 @@ hosted_report(void)
 	printf("dsx: a wait of %u ms took %llu us\n", wait, took / NSEC_PER_USEC);
 
 	report_loop();
+	report_closed();
 	report_refusal();
 	hosted_copy_report();
 	hosted_space_report();

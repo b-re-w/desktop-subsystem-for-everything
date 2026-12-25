@@ -22,6 +22,7 @@
 #include <kern/misc_protos.h>
 #include <kern/thread.h>
 #include <vm/pmap.h>
+#include <vm/vm_page_internal.h>
 #include <i386/machine_routines.h>
 #include <i386/misc_protos.h>
 #include <i386/pmap_internal.h>
@@ -98,6 +99,14 @@ bool
 hosted_page_elsewhere(pmap_paddr_t pa)
 {
 	return space_of(memory_at(pa)) != 0;
+}
+
+bool
+hosted_page_away(pmap_paddr_t pa)
+{
+	const unsigned long space = space_of(memory_at(pa));
+
+	return space != 0 && space != HOSTED_PAGE_LOST;
 }
 
 bool
@@ -185,6 +194,7 @@ hosted_page_new(ppnum_t page)
 	}
 	__atomic_store_n(&owner->space, HOSTED_PAGE_NEW, __ATOMIC_RELEASE);
 	os_atomic_inc(&counts.zeros, relaxed);
+	vm_page_piece_look(page);
 }
 
 bool
@@ -195,6 +205,7 @@ hosted_page_copied(ppnum_t to, ppnum_t from, unsigned long space)
 	if (space != 0 && owner_made(at) != NULL &&
 	    hosted_table->page_copy_for(at, memory_at(ptoa((pmap_paddr_t)from)), space) != 0) {
 		os_atomic_inc(&counts.copies, relaxed);
+		vm_page_piece_look(to);
 		return true;
 	}
 	/* The kernel writes to it after this. */
@@ -211,6 +222,7 @@ hosted_page_home(ppnum_t page, unsigned long space)
 	/* A copy of a page into itself is the page put where it is wanted. */
 	if (owner_made(at) != NULL && space_of(at) == 0 && hosted_table->page_copy_for(at, at, space) != 0) {
 		os_atomic_inc(&counts.homes, relaxed);
+		vm_page_piece_look(page);
 	}
 }
 
@@ -227,6 +239,7 @@ hosted_page_moved(ppnum_t to, ppnum_t from)
 	if (space != 0 && space != HOSTED_PAGE_LOST && owner_made(memory_at(to_pa)) != NULL &&
 	    hosted_table->page_copy(memory_at(to_pa), memory_at(from_pa), 0) != 0) {
 		os_atomic_inc(&counts.moves, relaxed);
+		vm_page_piece_look(to);
 		return true;
 	}
 	if (space != 0 && hosted_page_reach(from_pa, PHYSMAP_PTOV(to_pa), PAGE_SIZE, false)) {
@@ -285,6 +298,7 @@ hosted_pages_freed(struct hosted_freed *freed)
 	if (freed->count != 0) {
 		hosted_table->page_drop(memory_at(ptoa((pmap_paddr_t)freed->first)), freed->count);
 		os_atomic_add(&counts.dropped, freed->count, relaxed);
+		hosted_room_made();
 		freed->count = 0;
 	}
 }

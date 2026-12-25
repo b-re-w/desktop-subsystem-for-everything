@@ -20,7 +20,14 @@ start of the BSD side with a first program as the root. The kernel is to start i
 load that program (`--first-files`), stop where the program's own code would run, say so and end with
 code 64. Without a first program it panics where it would start the BSD side.
 
-Before the BSD side it prints what it has of the host's memory, that its first thread ran on each
+A program's page takes none of the kernel's memory. A piece of 64 KiB whose pages are all free or in
+programs' processes is closed: the host has its memory, and its free pages are for programs. When a
+program needs a page and no closed piece has one, a piece comes closed, without memory. The kernel gets
+the free pages of a closed piece only when nothing else is left. All this is where the host sets memory
+aside before it is used, which is Windows.
+
+Before the BSD side it prints what it has of the host's memory, that new pages of programs and pages that
+became programs' take none of the kernel's memory, that its first thread ran on each
 processor, how long a wait of 10 ms took, that a loop that calls nothing was left for another thread,
 and that a program's memory was written and read. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program

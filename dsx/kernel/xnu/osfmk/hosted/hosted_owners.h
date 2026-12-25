@@ -18,6 +18,8 @@ __BEGIN_DECLS
 
 /* Whether the bytes of the page at `pa` are anywhere but in the kernel's memory. */
 extern bool hosted_page_elsewhere(pmap_paddr_t pa);
+/* The same, and they are not lost with the process they were in. */
+extern bool hosted_page_away(pmap_paddr_t pa);
 
 /*
  * Has the bytes of the page at `pa` be in the kernel's memory, for good. False when the host has no

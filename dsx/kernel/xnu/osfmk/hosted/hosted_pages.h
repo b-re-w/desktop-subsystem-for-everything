@@ -25,6 +25,9 @@ struct hosted_pages_counts {
 	uint64_t gone;                  /* pieces the host got back, ever */
 	uint64_t records_gone;          /* pieces of records the host got back, ever */
 	uint64_t refused;               /* how often the host had no memory for a piece */
+	uint32_t closed;                /* pieces that are for programs' pages, without memory as a rule */
+	uint64_t emptied;               /* pieces closed because nothing was in them any more, ever */
+	uint64_t opened;                /* closed pieces that are for anybody again, ever */
 };
 
 /*
@@ -71,17 +74,47 @@ extern bool hosted_piece_to_give(ppnum_t *first);
  * The first is called with both locks, the second with the lock of the pieces alone.
  */
 extern void hosted_piece_leaves(ppnum_t first);
-extern bool hosted_piece_give(ppnum_t first);
+extern bool hosted_piece_give(ppnum_t first, bool *room);
+
+/*
+ * A piece is closed when no page of it has its bytes in the kernel's memory, though some are in use: they
+ * are in programs' processes (hosted_owners.h). The records are there, and the host has the memory. The
+ * free pages of a closed piece are given to programs alone. One of its pages may be brought all the same:
+ * the piece has memory then, and is closed still.
+ *
+ * Only where the host sets memory aside before it is used is there anything to gain, which the first says.
+ */
+extern bool hosted_pieces_can_close(void);
+extern bool hosted_piece_closed(ppnum_t page);
+/* Whether the piece has memory of the host's set aside. */
+extern bool hosted_piece_ready(ppnum_t page);
+/* Has it have some. False when the host has none. */
+extern bool hosted_piece_memory(ppnum_t first);
+/* Nothing is in the piece as far as its records say: the giver is to close it. With the free queue's lock. */
+extern void hosted_piece_closes(ppnum_t first);
+/* One of those, which is none of them then, or false. With both locks. */
+extern bool hosted_piece_to_close(ppnum_t *first);
+/* The piece is closed from now on, or no more. With both locks. */
+extern void hosted_piece_closed_now(ppnum_t first);
+extern void hosted_piece_opened(ppnum_t first);
+
+/* Has the host take the memory of `count` pieces, if nothing is in them. With the lock of the pieces. */
+struct hosted_piece_asked {
+	ppnum_t first;
+	uint32_t elsewhere;     /* a bit for each page that is not the kernel's. The others are free. */
+	bool went;              /* the answer */
+};
+extern void hosted_pieces_close(struct hosted_piece_asked *asked, uint32_t count);
 
 /* The first page of the lowest piece that is away, or false. With the lock of the pieces. */
 extern bool hosted_piece_to_bring(ppnum_t *first);
 /*
  * Its memory and records are there after this. The records are zeros, or what they were. False when
- * the host has no memory for it: the piece is away as before.
+ * the host has no memory for it: the piece is away as before. Without `memory` only the records come.
  */
-extern bool hosted_piece_bring(ppnum_t first);
-/* Everybody may look at its records. With both locks. */
-extern void hosted_piece_came(ppnum_t first);
+extern bool hosted_piece_bring(ppnum_t first, bool memory);
+/* Everybody may look at its records. It may be closed from the start. With both locks. */
+extern void hosted_piece_came(ppnum_t first, bool closed);
 
 /*
  * When the host has no memory for a piece it has none for the others that are away, and they do not
@@ -105,6 +138,8 @@ extern void hosted_pages_wake(void);
 
 /* The host said that it may have memory again. In an interrupt. */
 extern void hosted_room_came(void);
+/* The kernel gave the host some back. */
+extern void hosted_room_made(void);
 
 /* Has pieces be refused as if the host had no memory, to see what the kernel does. */
 extern void hosted_pages_refuse(bool refuse);

@@ -11,6 +11,10 @@
  * - Away: all of its pages are free, none is on the free queue, and the host has the memory. A piece
  *   nobody ever used is no different from one that went back.
  *
+ * - Closed: some of its pages are in use, and their bytes are in programs' own processes. What the kernel
+ *   keeps of the pages is there, and the host has the memory. Its free pages are for programs alone, whose
+ *   first piece comes like this.
+ *
  * A piece comes when the free queue has no page left, and goes when all of its pages are free and
  * a processor has nothing better to do: a thread of the lowest priority gives it back
  * (vm_page_give_back()), and the last page of a piece that comes free wakes it. Nothing looks for
@@ -74,6 +78,11 @@ static struct table tables[TABLES];
 /* A bit for each piece. `away` is written with both locks, `whole` with the free queue's. */
 static uint64_t *away;
 static uint64_t *whole;
+/* The pieces that are for programs' pages, written with both locks, and those the giver is to close. */
+static uint64_t *closed;
+static uint64_t *closing;
+static uint32_t to_close;
+static uint32_t closing_from;
 static uint32_t pieces;
 /* No piece before this one is away, or is whole. */
 static uint32_t away_from;
@@ -161,6 +170,8 @@ hosted_pages_tables(void)
 	/* What pmap_steal_memory() gives is zeros: nobody had it before. */
 	away = pmap_steal_memory(words * sizeof(*away), sizeof(*away));
 	whole = pmap_steal_memory(words * sizeof(*whole), sizeof(*whole));
+	closed = pmap_steal_memory(words * sizeof(*closed), sizeof(*closed));
+	closing = pmap_steal_memory(words * sizeof(*closing), sizeof(*closing));
 
 	tables[HEADS].each = sizeof(struct pv_rooted_entry);
 	tables[ATTRIBUTES].each = sizeof(*hosted_page_attributes);
@@ -288,6 +299,15 @@ hosted_pages_unlock(void)
 	lck_mtx_unlock(&hosted_pages_mutex);
 }
 
+static void
+wake_giver(void)
+{
+	if (giver_waits) {
+		giver_waits = false;
+		thread_wakeup(&giver_waits);
+	}
+}
+
 void
 hosted_piece_whole(ppnum_t page)
 {
@@ -296,9 +316,116 @@ hosted_piece_whole(ppnum_t page)
 	put(whole, piece, true);
 	whole_from = MIN(whole_from, piece);
 	counts.whole++;
-	if (giver_waits) {
-		giver_waits = false;
-		thread_wakeup(&giver_waits);
+	wake_giver();
+}
+
+bool
+hosted_pieces_can_close(void)
+{
+	return hosted_table->memory_ready != NULL && hosted_table->page_owners != NULL;
+}
+
+bool
+hosted_piece_closed(ppnum_t page)
+{
+	return has(closed, piece_of(page));
+}
+
+bool
+hosted_piece_ready(ppnum_t page)
+{
+	const unsigned long *ready = hosted_table->memory_ready;
+	uint32_t piece = piece_of(page);
+
+	return ready == NULL || __atomic_load_n(&ready[piece / 64], __ATOMIC_ACQUIRE) >> (piece % 64) & 1;
+}
+
+bool
+hosted_piece_memory(ppnum_t first)
+{
+	return !test_refuses && hosted_memory_take(ptoa((pmap_paddr_t)first), PIECE);
+}
+
+void
+hosted_piece_closes(ppnum_t first)
+{
+	uint32_t piece = piece_of(first);
+
+	if (!has(closing, piece)) {
+		put(closing, piece, true);
+		closing_from = MIN(closing_from, piece);
+		to_close++;
+		wake_giver();
+	}
+}
+
+static void
+close_no_more(uint32_t piece)
+{
+	if (has(closing, piece)) {
+		put(closing, piece, false);
+		to_close--;
+	}
+}
+
+bool
+hosted_piece_to_close(ppnum_t *first)
+{
+	closing_from = next(closing, closing_from, true);
+	if (closing_from == pieces) {
+		return false;
+	}
+	close_no_more(closing_from);
+	*first = first_of(closing_from);
+	return true;
+}
+
+static void
+set_closed(uint32_t piece, bool value)
+{
+	if (has(closed, piece) != value) {
+		put(closed, piece, value);
+		if (value) {
+			counts.closed++;
+		} else {
+			counts.closed--;
+		}
+	}
+}
+
+void
+hosted_piece_closed_now(ppnum_t first)
+{
+	set_closed(piece_of(first), true);
+}
+
+void
+hosted_piece_opened(ppnum_t first)
+{
+	set_closed(piece_of(first), false);
+	counts.opened++;
+}
+
+void
+hosted_pieces_close(struct hosted_piece_asked *asked, uint32_t count)
+{
+	/* With the lock of the pieces. */
+	static unsigned long pairs[32][2];
+
+	for (uint32_t from = 0, some; from < count; from += some) {
+		some = MIN(count - from, (uint32_t)(sizeof(pairs) / sizeof(pairs[0])));
+		for (uint32_t at = 0; at < some; at++) {
+			pairs[at][0] = physmap_base + ptoa((pmap_paddr_t)asked[from + at].first) -
+			    hosted_table->memory_base;
+			pairs[at][1] = asked[from + at].elsewhere;
+		}
+		if (hosted_table->pieces_away(&pairs[0][0], some) != 0) {
+			hosted_room_made();
+		}
+		for (uint32_t at = 0; at < some; at++) {
+			asked[from + at].went = pairs[at][1] == 0;
+			counts.emptied += pairs[at][1] == 0;
+		}
 	}
 }
 
@@ -308,9 +435,10 @@ give(__unused void *parameter, __unused wait_result_t result)
 {
 	bool taken = vm_page_give_back();
 
+	vm_page_close_pieces();
 	vm_free_page_lock();
 	/* What the host did not take now is tried again with the next piece. */
-	if (!taken || counts.whole == 0) {
+	if (to_close == 0 && (!taken || counts.whole == 0)) {
 		giver_waits = true;
 		assert_wait(&giver_waits, THREAD_UNINT);
 	}
@@ -369,19 +497,28 @@ hosted_piece_leaves(ppnum_t first)
 	put(away, piece, true);
 	away_from = MIN(away_from, piece);
 	counts.away++;
+	set_closed(piece, false);
+	close_no_more(piece);
 }
 
 bool
-hosted_piece_give(ppnum_t first)
+hosted_piece_give(ppnum_t first, bool *room)
 {
-	if (!host_takes(physmap_base + ptoa(first), PIECE)) {
+	uint64_t records = counts.records_gone;
+
+	/* A closed piece may have nothing but its records. */
+	*room = hosted_piece_ready(first);
+	if (*room && !host_takes(physmap_base + ptoa((pmap_paddr_t)first), PIECE)) {
 		return false;
 	}
 	counts.gone++;
 	tables_trim(first);
 	owners_trim(first);
-	/* The host has memory for one piece more. */
-	__atomic_fetch_add(&rooms_came, 1, __ATOMIC_ACQ_REL);
+	*room = *room || counts.records_gone != records;
+	if (*room) {
+		/* The host has memory for one piece more. */
+		__atomic_fetch_add(&rooms_came, 1, __ATOMIC_ACQ_REL);
+	}
 	return true;
 }
 
@@ -400,14 +537,14 @@ hosted_piece_to_bring(ppnum_t *first)
 }
 
 bool
-hosted_piece_bring(ppnum_t first)
+hosted_piece_bring(ppnum_t first, bool memory)
 {
-	if (test_refuses || !hosted_memory_take(ptoa(first), PIECE)) {
+	if (test_refuses || (memory && !hosted_piece_memory(first))) {
 		return false;
 	}
 	if (!tables_ready(first, HOSTED_PIECE_PAGES)) {
 		/* What came of it goes back. */
-		(void)host_takes(physmap_base + ptoa(first), PIECE);
+		(void)host_takes(physmap_base + ptoa((pmap_paddr_t)first), PIECE);
 		tables_trim(first);
 		return false;
 	}
@@ -424,10 +561,13 @@ hosted_pages_rooms(void)
 uint32_t
 hosted_pages_refused(uint32_t rooms)
 {
+	/* First the word, then the look: who makes room does it the other way round. */
+	__atomic_store_n(&refused, true, __ATOMIC_SEQ_CST);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if (rooms != hosted_pages_rooms()) {
+		refused = false;
 		return 0;
 	}
-	refused = true;
 	counts.refused++;
 	return counts.away * HOSTED_PIECE_PAGES;
 }
@@ -479,6 +619,16 @@ hosted_room_came(void)
 }
 
 void
+hosted_room_made(void)
+{
+	__atomic_fetch_add(&rooms_came, 1, __ATOMIC_SEQ_CST);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if (__atomic_load_n(&refused, __ATOMIC_SEQ_CST)) {
+		hosted_room_came();
+	}
+}
+
+void
 hosted_pages_refuse(bool refuse)
 {
 	hosted_pages_lock();
@@ -487,17 +637,18 @@ hosted_pages_refuse(bool refuse)
 }
 
 void
-hosted_piece_came(ppnum_t first)
+hosted_piece_came(ppnum_t first, bool for_programs)
 {
 	put(away, piece_of(first), false);
 	counts.away--;
+	set_closed(piece_of(first), for_programs);
 }
 
 /* All pages of the piece are free, and the memory is there or the host may have it. */
 static bool
 can_be_had(uint32_t piece)
 {
-	return has(whole, piece) || (!refused && has(away, piece));
+	return (has(whole, piece) && !has(closed, piece)) || (!refused && has(away, piece));
 }
 
 ppnum_t
