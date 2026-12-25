@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the licences of what an installed DSL is made of into a folder.
 
-    notices.py <folder> --host <target> --guest <target> [--windows]
+    notices.py <folder> --host <target> --guest <target> [--windows] [--glibc <folder>]
 
     NOTICE.txt      what is in it, who made it and where its source is
     LICENSE.txt     DSL's own licence
@@ -11,6 +11,9 @@
     guest-libraries.txt
                     the licences of the C libraries in the guest's first files
     wix-ms-rl.txt   with --windows: the licence of the engine of setup.exe
+    lgpl-2.1.txt, glibc.txt
+                    on Linux: the licence of the C library inside dsl-process, and that library's
+                    own notices, from the folder build-guest-process.sh writes (--glibc)
 
 The crates are the ones Cargo resolves for the programs that are installed, for the two targets.
 One that names no licence fails the package.
@@ -81,7 +84,32 @@ def crates_text(crates: list) -> str:
     return "\n".join(lines)
 
 
-def notice(windows: bool) -> str:
+def glibc_notice(source: str, target: str, commit: str) -> list:
+    """What the LGPL 2.1 asks of a program that has the library inside it (section 6): that it says
+    so, has the licence with it, and that whoever has the program can link it with a changed
+    library. The sources of both are offered where the package is (6d)."""
+    name, version = source.split()
+    return [
+        "",
+        "The GNU C Library (glibc), inside dsl-process",
+        "    The program dsl-process uses the GNU C Library and has it inside it. The library is",
+        "    under the GNU Lesser General Public License, version 2.1 or later (lgpl-2.1.txt); its",
+        "    own notices are in glibc.txt.",
+        f"    It is Ubuntu's, unchanged, made from the source package {name} {version}. That",
+        "    source is offered beside this package, where this package is downloaded from.",
+        "    You may change the library, link dsl-process with it again, and reverse engineer",
+        "    dsl-process to debug such changes. The source of dsl-process is",
+        f"    {REPOSITORY}",
+        f"    at commit {commit}.",
+        "    In its folder subsystems/dsl this links it with the libc.a in a folder of yours:",
+        f"        DSL_VERSION=<version> cargo rustc --release --target {target} \\",
+        "            -p dsl-host-kernel --bin dsl-process -- \\",
+        "            -C target-feature=+crt-static -L native=<folder>",
+        "    The program goes to /usr/lib/dsl/bin/dsl-process.",
+    ]
+
+
+def notice(windows: bool, glibc: str, target: str) -> str:
     revision = next(line for line in (ROOT / "dsx/kernel/linux/revision").read_text(encoding="utf-8").splitlines()
                     if line and not line.startswith("#"))
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True,
@@ -113,6 +141,8 @@ def notice(windows: bool) -> str:
         "musl and libxkbcommon, in the guest's first files",
         "    guest-libraries.txt has their licences.",
     ]
+    if glibc:
+        parts += glibc_notice(glibc, target, commit)
     if windows:
         parts += [
             "",
@@ -134,7 +164,13 @@ def main():
     parser.add_argument("--host", required=True, help="the target of the host's programs")
     parser.add_argument("--guest", required=True, help="the target of the guest's programs")
     parser.add_argument("--windows", action="store_true", help="also what only setup.exe has")
+    parser.add_argument("--glibc", type=Path, help="what build-guest-process.sh says of the C library")
     options = parser.parse_args()
+    if ("linux" in options.host) != (options.glibc is not None):
+        sys.exit("notices.py: --glibc is for the packages of Linux, where dsl-process has glibc inside it")
+    glibc = (options.glibc / "source").read_text(encoding="utf-8").strip() if options.glibc else ""
+    if options.glibc and len(glibc.split()) != 2:
+        sys.exit(f"notices.py: {options.glibc / 'source'} names no source package and version")
     crates = {}
     for workspace, programs in PROGRAMS.items():
         for side, target in (("host", options.host), ("guest", options.guest)):
@@ -146,11 +182,14 @@ def main():
     def write(name: str, text: str):
         (options.folder / name).write_text(text, encoding="utf-8", newline="\n")
 
-    write("NOTICE.txt", notice(options.windows))
+    write("NOTICE.txt", notice(options.windows, glibc, options.host))
     write("crates.txt", crates_text([crates[key] for key in sorted(crates)]))
     shutil.copyfile(ROOT / "LICENSE", options.folder / "LICENSE.txt")
     for text in ("gpl-2.0.txt", "guest-libraries.txt"):
         shutil.copyfile(HERE / text, options.folder / text)
+    if options.glibc:
+        shutil.copyfile(HERE / "lgpl-2.1.txt", options.folder / "lgpl-2.1.txt")
+        shutil.copyfile(options.glibc / "copyright", options.folder / "glibc.txt")
     if options.windows:
         shutil.copyfile(HERE / "wix-ms-rl.txt", options.folder / "wix-ms-rl.txt")
 

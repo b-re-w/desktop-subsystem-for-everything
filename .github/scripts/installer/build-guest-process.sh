@@ -9,6 +9,10 @@
 # distribution's process leaves it and starts there again, where the kernel cannot extend its data
 # (brk). Before 2.36 glibc takes the memory of the first thread there without looking whether it
 # got any, and the program ends with SIGSEGV; since then it takes it with mmap instead.
+#
+# On Linux the folder glibc beside the file tells of that library, for the package's notices
+# (notices.py): "source", the source package it was made from with its version, and "copyright",
+# the notices that package has.
 set -euo pipefail
 
 export DSL_VERSION="${1:?usage: build-guest-process.sh <version> <file>}"
@@ -27,5 +31,9 @@ if [[ "$(uname)" = Linux ]]; then
         echo "build-guest-process.sh: dsl-process has the C library ${library:-of no known version} inside it, and starts in a distribution only with glibc 2.36 or newer: build it on a newer Linux" >&2
         exit 1
     fi
+    told="$(dirname "$file")/glibc"
+    mkdir -p "$told"
+    dpkg-query -W -f '${source:Package} ${source:Version}\n' libc6-dev > "$told/source"
+    cp /usr/share/doc/libc6-dev/copyright "$told/copyright"
 fi
 cp "$built" "$file"

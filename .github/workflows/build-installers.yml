@@ -212,6 +212,15 @@ jobs:
           key: dsl-process-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
+      # The library is Ubuntu's newest, as the archive keeps the source of no older one.
+      - name: Get the C library and its source
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q libc6-dev dpkg-dev
+          mkdir -p .scratch/glibc-source && cd .scratch/glibc-source
+          apt-get source --download-only --only-source "glibc=$(dpkg-query -W -f '${source:Version}' libc6-dev)"
+
       - name: Build dsl-process
         run: |
           for version in $VERSION $NEXT; do
@@ -226,6 +235,18 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 1
+
+      # dsl-process has the library inside it, so whoever offers the packages offers this source
+      # at the same place, for as long as they do (the LGPL 2.1, section 6d).
+      - name: Upload the C library's source
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-linux-${{ matrix.arch }}-glibc-source
+          path: .scratch/glibc-source
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+          compression-level: 0
 
   linux:
     name: Build the packages (Linux, ${{ matrix.arch }})
@@ -269,11 +290,6 @@ jobs:
           name: dsl-first-files-${{ matrix.guest }}
           path: .scratch/guest
 
-      - name: Write the licences
-        run: |
-          python3 subsystems/dsl/host/packaging/licenses/notices.py .scratch/licenses \
-            --host ${{ matrix.machine }}-unknown-linux-gnu --guest ${{ matrix.machine }}-unknown-linux-musl
-
       - name: Download the settings app
         if: hashFiles('apps/settings/linux/Cargo.toml') != ''
         uses: actions/download-artifact@v4
@@ -286,6 +302,12 @@ jobs:
         with:
           name: dsl-process-linux-${{ matrix.arch }}
           path: .scratch/guest-process
+
+      - name: Write the licences
+        run: |
+          python3 subsystems/dsl/host/packaging/licenses/notices.py .scratch/licenses \
+            --host ${{ matrix.machine }}-unknown-linux-gnu --guest ${{ matrix.machine }}-unknown-linux-musl \
+            --glibc ".scratch/guest-process/$VERSION/glibc"
 
       - name: Build the packages
         run: |

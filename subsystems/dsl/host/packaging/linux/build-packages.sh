@@ -67,7 +67,7 @@ install -m 0644 "$first_files" "$stage/usr/lib/dsl/bin/dsl-first-files.cpio"
 ln -s ../lib/dsl/bin/dsl "$stage/usr/bin/dsl"
 install -m 0755 "$here/give-privileges.sh" "$here/../unix/every-user.sh" "$stage/usr/lib/dsl/packaging/"
 install -m 0644 "$here/../apparmor/dsl-container" "$stage/etc/apparmor.d/"
-for text in NOTICE.txt LICENSE.txt gpl-2.0.txt crates.txt guest-libraries.txt; do
+for text in NOTICE.txt LICENSE.txt gpl-2.0.txt lgpl-2.1.txt glibc.txt crates.txt guest-libraries.txt; do
     [[ -s "$licenses/$text" ]] || die "the package would be without $text"
     install -m 0644 "$licenses/$text" "$stage/usr/share/doc/$package/"
 done
@@ -154,7 +154,7 @@ Name:           $package
 Version:        $package_version
 Release:        1
 Summary:        $summary
-License:        Apache-2.0 AND GPL-2.0-only
+License:        Apache-2.0 AND GPL-2.0-only AND LGPL-2.1-or-later
 URL:            $homepage
 Requires:       glibc >= $glibc
 Requires:       libgcc
