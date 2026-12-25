@@ -43,7 +43,7 @@ const char* EndFor(HANDLE process)
 }  // namespace
 
 // Gives the suspended `process` the library that fits it, of those beside `library`.
-extern "C" BOOL PutLibraryIn(HANDLE process, LPCSTR library)
+extern "C" BOOL WINAPI PutLibraryIn(HANDLE process, LPCSTR library)
 {
     const char* end = EndFor(process);
     size_t length = 0;
