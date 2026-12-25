@@ -1,0 +1,12 @@
+# DSG's Rust workspace: the host's side. The shared core's packages are reached by path.
+[workspace]
+resolver = "2"
+members = [
+    "host/kernel",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
