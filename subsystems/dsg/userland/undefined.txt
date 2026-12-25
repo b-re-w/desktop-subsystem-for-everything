@@ -1,3 +1,3 @@
 # Names a library is linked with although nothing here defines them: one library and one name on
-# each line, with the reason after a #. A name that is not here stops the link. A program that
-# calls one is ended by dyld with the name.
+# each line, with the reason after a #. A name that is not here stops the link. dyld
+# loads a library with such a name only if something else in the process has it.

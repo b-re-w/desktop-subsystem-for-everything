@@ -172,7 +172,7 @@ class Libraries:
             [*self.CXX, "-funwind-tables", "-D_LIBCXXABI_BUILDING_LIBRARY",
              *includes(root, "libcxxabi/include libcxx/src libc")])
         self.b.dylib("c++abi", self.cxxabi_objects, self.b.first, "/usr/lib/libc++abi.dylib",
-                     [ANY_NAME])
+                     [ANY_NAME, self.crash])
 
     def cxx_units(self):
         root = self.src / "llvm/libcxx/src"
@@ -194,7 +194,7 @@ class Libraries:
     def cxx(self):
         self.cxx_objects = self.b.compile("c++", self.cxx_units(), self.cxx_flags())
         self.b.dylib("c++", self.cxx_objects, self.b.first, "/usr/lib/libc++.1.dylib",
-                     [ANY_NAME])
+                     [ANY_NAME, self.crash])
 
     # The kernel's side of libSystem
 
@@ -475,7 +475,8 @@ class Libraries:
         objects = self.b.compile("system_darwin", [*units, self.own("variant.c")], [
             "-std=gnu11", *self.LIBC, *self.NORMAL, "-D_LIBC_NO_FEATURE_VERIFICATION=1",
             "-DDARWIN_BUILDING_LIBSYSTEM_DARWIN=1", "-DOS_CRASH_ENABLE_EXPERIMENTAL_LIBTRACE=1",
-            "-include", "string.h", *includes(root, "libdarwin . include darwin gen"),
+            "-include", "string.h",
+            *includes(root, "libdarwin . include gen locale locale/FreeBSD stdtime/FreeBSD darwin"),
             "-I", str(made), *PRIVATE, "-idirafter", str(root / "libdarwin/h")])
         self.member("system_darwin", objects, self.crash, version=self.pins["Libc_version"])
 
@@ -567,9 +568,13 @@ class Libraries:
         units.append(self.own("work_interval_instance.c"))
         for unit in units:
             suffix = unit.source.suffix
-            # C++14 as in its project: later, an atomic number in a union has no default.
+            # C++14 as in its project: later, an atomic number in a union has no default. The .mm
+            # file calls a program's functions, and its own personality routine ends the program
+            # when one throws. With exceptions LLVM would add a call of std::terminate that is never
+            # reached, and with it a need of libc++abi. The tables that name the routine are kept.
             unit.flags += (["-std=gnu++14", "-fno-exceptions"] if suffix == ".cpp" else
-                           ["-std=gnu++14", "-fexceptions"] if suffix == ".mm" else
+                           ["-std=gnu++14", "-fno-exceptions", "-funwind-tables"]
+                           if suffix == ".mm" else
                            ["-std=gnu11"] if suffix in (".c", ".m") else [])
             # These two read a priority with the functions the kernel's header keeps for libpthread.
             if unit.source.name in ("mach.c", "queue.c"):
@@ -780,11 +785,12 @@ class Libraries:
         """The libraries over libSystem, and the first program."""
         tree = f"-Wl,-syslibroot,{self.b.root}"
         system = str(self.b.root / "usr/lib/libSystem.B.dylib")
-        self.final("c++abi", self.cxxabi_objects, "/usr/lib/libc++abi.dylib", [tree, system],
-                   self.pins["llvm_version"])
+        self.final("c++abi", self.cxxabi_objects, "/usr/lib/libc++abi.dylib",
+                   [tree, self.crash, system], self.pins["llvm_version"])
         abi = str(self.b.root / "usr/lib/libc++abi.dylib")
         self.final("c++", self.cxx_objects, "/usr/lib/libc++.1.dylib",
-                   [tree, f"-Wl,-reexport_library,{abi}", system], self.pins["llvm_version"])
+                   [tree, self.crash, f"-Wl,-reexport_library,{abi}", system],
+                   self.pins["llvm_version"])
         cxx = str(self.b.root / "usr/lib/libc++.1.dylib")
         self.final("objc", self.objc_objects, "/usr/lib/libobjc.A.dylib",
                    [tree, *self.objc_link, abi, cxx, system], self.pins["objc4_version"])
@@ -797,12 +803,13 @@ class Libraries:
         flags = """-Os -momit-leaf-frame-pointer -fobjc-legacy-dispatch
             -fdollars-in-identifiers -fno-objc-convert-messages-to-runtime-calls -fvisibility=hidden
             -fvisibility-inlines-hidden -fno-common -fstrict-aliasing
-            -DOS_OBJECT_USE_OBJC=0 -DNDEBUG=1 -D_LIBCPP_VISIBLE=
+            -DOS_OBJECT_USE_OBJC=0 -DNDEBUG=1 -D_LIBCPP_VISIBLE= -DOBJC_WITHOUT_DELAY_INIT=1
             """.split()
         # LLVM's ptrauth.h does not have these. They sign pointers, which x86_64 does not do.
         flags += [f"-D__ptrauth_{name}=" for name in (
             "objc_method_list_imp", "objc_method_list_pointer", "objc_sel", "cxx_vtable_pointer")]
-        flags.append("-Dptrauth_function_pointer_type_discriminator(type)=0")
+        flags += ["-Dptrauth_function_pointer_type_discriminator(type)=0",
+                  "-Dptrauth_key_method_list_pointer=ptrauth_key_process_dependent_data"]
         # The one left out is the whole library for a 32-bit system that has none.
         units = self.units("objc4/objc.xcodeproj", "objc", ("runtime/dummy-library-mac-i386.c",))
         for unit in units:
