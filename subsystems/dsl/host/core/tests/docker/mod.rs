@@ -80,23 +80,56 @@ fn own_address() -> Result<IpAddr, String> {
     own().map_err(|why| format!("this computer is on no network: {why}"))
 }
 
-/// While this is kept, the test is to the distribution what another computer is. Windows drops what one
+/// What the checks below add to their names where they see a published port as another computer does, and
+/// not as a program of this one.
+const SEEN: &str = if cfg!(windows) {
+    ", as another computer sees it"
+} else {
+    ""
+};
+
+/// Says what a program of this same computer gets at `at` on Windows without what
+/// [`as_another_computer`] does. It is for whoever reads the log: nothing depends on it.
+fn say_on_this_computer(protocol: &str, at: SocketAddr) {
+    if !cfg!(windows) {
+        return;
+    }
+    let wait = Duration::from_secs(5);
+    let any: IpAddr = match at {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let got = match protocol {
+        "TCP" => TcpStream::connect_timeout(&at, wait).map(|_| ()),
+        _ => UdpSocket::bind((any, 0)).and_then(|socket| {
+            socket.connect(at)?;
+            socket.set_read_timeout(Some(wait))?;
+            socket.send(b"asked")?;
+            socket.recv(&mut [0; 200]).map(|_| ())
+        }),
+    };
+    let got = got.map_or_else(|why| format!("NOT reached: {why}"), |()| "reached".into());
+    println!("== l_fr21 a program of this same computer, {protocol} {at}: {got}");
+}
+
+/// Runs `asks`, in which the test is to the distribution what another computer is. Windows drops what one
 /// of its own programs sends to a program in a container at any address of the computer's. DSL has TCP's
 /// `localhost` go around that and nothing else, so no program of the same computer sees how the rest is
 /// published, unless an administrator lets it in, as this does.
 #[cfg(windows)]
-fn as_another_computer() -> Result<impl Sized, String> {
+fn as_another_computer<T>(asks: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let rule = || {
         let name = dsl_host_core::container::name()?;
         dsx_process::contain::Container::open(&name)?.reachable_from_host()
     };
-    rule().map_err(|why| format!("no administrator's rule lets the test in: {why}"))
+    let _rule = rule().map_err(|why| format!("no administrator's rule lets the test in: {why}"))?;
+    asks()
 }
 
 /// The other hosts have their own programs reach a container's as other computers do.
 #[cfg(not(windows))]
-fn as_another_computer() -> Result<impl Sized, String> {
-    Ok(())
+fn as_another_computer<T>(asks: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    asks()
 }
 
 /// What a container's server for datagrams answers a program of the host's at `at`. It may not be there
@@ -316,9 +349,8 @@ proxy=$(dpkg --listfiles docker.io | grep '/docker-proxy$')
 echo $! > proxy.pid
 "#,
     )?;
-    let _let_in = as_another_computer()?;
     let at = |port| round_trip((Ipv4Addr::LOCALHOST, port).into());
-    let (straight, through) = (at(3060), at(3061));
+    let (straight, through) = as_another_computer(|| Ok((at(3060), at(3061))))?;
     println!(
         "== l_fr21 measured: a datagram of 1200 bytes to a container and back: {straight:?} by the \
          rule, {through:?} through docker-proxy"
@@ -558,7 +590,7 @@ docker rm --force whose > /dev/null
         let (gateway, log) = said.split_once('\n').unwrap_or_default();
         expect(!gateway.is_empty() && !log.contains(gateway), &said)
     });
-    checks.check("a published port for datagrams", || {
+    checks.check(&format!("a published port for datagrams{SEEN}"), || {
         shell.tries(
             120,
             r#"
@@ -570,17 +602,24 @@ docker run --detach --name datagrams --publish 3056:80/udp busybox \
             60,
             "docker inspect --format '{{.NetworkSettings.Networks.bridge.Gateway}}' datagrams",
         )?;
-        let _let_in = as_another_computer()?;
+        let addresses = [Ipv4Addr::LOCALHOST.into(), own_address()?];
         // Each has its answer from where it asked, and the container knows who it is.
-        for address in [Ipv4Addr::LOCALHOST.into(), own_address()?] {
-            let said = answers_at((address, 3056).into())?;
-            let knows = said.starts_with("asked ") && !said.contains(&format!(" {gateway}:"));
-            expect(knows, &said)?;
+        as_another_computer(|| {
+            for address in addresses {
+                let said = answers_at((address, 3056).into())?;
+                let knows = said.starts_with("asked ") && !said.contains(&format!(" {gateway}:"));
+                expect(knows, &said)?;
+            }
+            Ok(())
+        })?;
+        for address in addresses {
+            say_on_this_computer("UDP", (address, 3056).into());
         }
         shell.tries(60, "docker rm --force datagrams")?;
         Ok(())
     });
-    checks.check("a port published at one address of the computer's", || {
+    let name = format!("a port published at one address of the computer's{SEEN}");
+    checks.check(&name, || {
         let address = own_address()?;
         shell.tries(
             120,
@@ -593,9 +632,13 @@ docker run --detach --name one --publish {address}:3057:80 --publish {address}:3
 "#
             ),
         )?;
-        let _let_in = as_another_computer()?;
-        soon_at((address, 3057).into(), "one")?;
-        let answered = answers_at((address, 3057).into())?;
+        let answered = as_another_computer(|| {
+            soon_at((address, 3057).into(), "one")?;
+            answers_at((address, 3057).into())
+        })?;
+        for protocol in ["TCP", "UDP"] {
+            say_on_this_computer(protocol, (address, 3057).into());
+        }
         let said = shell.tries(
             60,
             r#"
@@ -608,7 +651,9 @@ docker rm --force one > /dev/null
         expect(!gateway.is_empty() && !log.contains(gateway), &said)?;
         expect(answered.starts_with("asked"), &answered)
     });
-    checks.check("a published port at IPv6's localhost", || {
+    // TCP there is what a program of this computer gets.
+    let name = format!("a published port at IPv6's localhost, and for datagrams{SEEN}");
+    checks.check(&name, || {
         shell.tries(
             120,
             r#"
@@ -619,8 +664,9 @@ docker run --detach --name sixth --network dsl-sixth --publish 3058:80 --publish
         )?;
         let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 3058));
         let said = soon_at(at, "sixth").and_then(|()| {
-            let _let_in = as_another_computer()?;
-            answers_at(at)
+            let said = as_another_computer(|| answers_at(at));
+            say_on_this_computer("UDP", at);
+            said
         });
         shell.tries(60, "docker rm --force sixth; docker network rm dsl-sixth")?;
         let said = said?;
