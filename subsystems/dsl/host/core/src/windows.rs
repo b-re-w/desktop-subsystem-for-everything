@@ -64,6 +64,7 @@ mod host {
     use super::desktop::{door, Desktop, Door, Event};
     use super::guests;
     use crate::channels::{self, Caller};
+    use crate::looking::{Counted, Looking};
     use crate::parts::{Given, Part, Running};
 
     /// The part of the service that shows the guests' windows.
@@ -87,7 +88,7 @@ mod host {
         }
     }
 
-    fn show(state: &Path) -> Result<Shown, String> {
+    fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
         let said = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let (door, inside) = door().map_err(|e| said("no way into the desktop", &e))?;
         let (connected, connects) = mpsc::channel();
@@ -123,7 +124,11 @@ mod host {
             .serve(Arc::new(door.clone()))
             .map_err(|e| said("the apps' pictures are not taken", &e))?;
         let stop = Stop::new();
-        let (stopped, hears) = (stop.clone(), door.clone());
+        let stopped = stop.clone();
+        let hears = Counted {
+            looking: Arc::clone(looking),
+            shows: door.clone(),
+        };
         std::thread::Builder::new()
             .name("dsl-windows".into())
             .spawn(move || {
@@ -145,7 +150,7 @@ mod host {
         }
 
         fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
-            match show(running.state) {
+            match show(running.state, &running.looking) {
                 Ok(now) => self.shown = Some(now),
                 // The rest of DSL works without a desktop, as on a server.
                 Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),

@@ -46,6 +46,12 @@ pub const REPORT_WORD: &str = "dsl.report";
 /// The kernel command line's word for disks that come and go while it runs.
 pub const DISKS_LATER_WORD: &str = "hosted_disk_later";
 
+/// The word that has the kernel drop, when it is told to let go of what it does not use, the
+/// inodes, names and disks' blocks that nothing used since it last did as well, and what the last
+/// program used once more by itself some time later. The contents of a distribution's files are the
+/// host's, and all the rest of what a program looked at would stay in the guest.
+pub const LET_GO_WORD: &str = "hosted_let_go=files";
+
 /// A distribution on the host: its id and the folders its files are in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Distribution {
@@ -156,10 +162,10 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
     }
     arguments.extend_from_slice(&start.given.arguments);
     // The end of the input is the power button: the kernel is asked to power off, and each
-    // distribution's systemd stops its units.
-    arguments.push("--power-button".to_owned());
+    // distribution's systemd stops its units. Until then its lines are the service's orders.
+    arguments.extend(["--power-button".to_owned(), "--orders".to_owned()]);
     arguments.push(start.image.display().to_string());
-    let mut line = vec![DISKS_LATER_WORD.to_owned()];
+    let mut line = vec![DISKS_LATER_WORD.to_owned(), LET_GO_WORD.to_owned()];
     line.extend_from_slice(&start.given.words);
     line.push(if start.report { REPORT_WORD } else { "quiet" }.to_owned());
     let line = line.join(" ");
@@ -274,7 +280,7 @@ mod tests {
             .contains(&r"dsl-example=\\.\pipe\dsl-example".to_owned()));
         assert_eq!(
             plan.arguments.last().unwrap(),
-            "hosted_disk_later \
+            "hosted_disk_later hosted_let_go=files \
              dsl.share=ubuntu-26.04:share-1:work dsl.nvidia=580.95.05:1 quiet"
         );
         let given: Vec<_> = plan
@@ -284,6 +290,10 @@ mod tests {
             .map(|pair| pair[1].as_str())
             .collect();
         assert_eq!(given, ["nvidia-0=/usr/lib64", "/dev/nvidiactl"]);
+        // The service gives the kernel orders, and the end of them shuts the guest down.
+        for word in ["--orders", "--power-button"] {
+            assert!(plan.arguments.contains(&word.to_owned()), "{word}");
+        }
         // The guest has all of the host's memory to use, and always runs in the container.
         assert_eq!(
             plan.arguments[..4],

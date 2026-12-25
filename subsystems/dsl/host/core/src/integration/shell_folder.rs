@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 use dsx_files::file_share::FOLDERS;
-use dsx_process::terminal::{to_guest_path, PathPlaces, SharedFolder, Sharing};
+use dsx_process::terminal::{to_guest_path, to_host_path, PathPlaces, SharedFolder, Sharing};
 
 use super::shares::{host_folders, Chosen, Shares};
 
@@ -64,7 +64,7 @@ impl Places {
     }
 
     /// The guest's path for the host's `path`, or why the guest does not see it.
-    fn guest(&self, path: &str) -> Result<String, String> {
+    pub(crate) fn guest(&self, path: &str) -> Result<String, String> {
         // The deepest first: a drive may be in another's folders, and so may a shared folder.
         let deepest = |folders: &[(String, PathBuf)], sharing: Sharing| {
             let mut folders: Vec<SharedFolder> = folders
@@ -101,6 +101,59 @@ impl Places {
         let told = guest.trim_start_matches('/');
         let (name, below) = told.split_once('/').unwrap_or((told, ""));
         Ok(format!("{name}:{below}"))
+    }
+
+    /// What a distribution sees of a Windows host with these drives.
+    #[cfg(test)]
+    pub(crate) fn with_drives(drives: &[(&str, &str)]) -> Places {
+        let one = |(name, root): &(&str, &str)| (name.to_string(), root.into());
+        Places {
+            drives: drives.iter().map(one).collect(),
+            drives_on: true,
+            seen: Vec::new(),
+            off: Vec::new(),
+            home: None,
+            separator: '\\',
+        }
+    }
+
+    /// The host's path for a place the guest names: `drives:c/a`, `share-1a2b:a`, or a whole path
+    /// of the distribution's own, which the host shows below `shown_at`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn host(&self, place: &str, shown_at: &str) -> Result<String, String> {
+        let shared = |folders: &[(String, PathBuf)]| {
+            let one = |(name, root): &(String, PathBuf)| SharedFolder {
+                name: name.clone(),
+                host: root.to_string_lossy().into_owned(),
+                sharing: Sharing::On,
+            };
+            folders.iter().map(one).collect()
+        };
+        let mut places = PathPlaces {
+            view_root: None,
+            shared_roots: vec!["/".to_owned()],
+            shared: Vec::new(),
+            separator: self.separator,
+        };
+        if place.starts_with('/') {
+            places.shared_roots.clear();
+            places.view_root = Some(shown_at.to_owned());
+            return to_host_path(place, &places);
+        }
+        let (name, below) = place
+            .split_once(':')
+            .ok_or_else(|| format!("{place} is not a whole path"))?;
+        if name == dsl_integration_protocol::shares::DRIVES {
+            // One that was turned off is not seen, whatever the guest says.
+            if self.drives_on {
+                places.shared = shared(&self.drives);
+            }
+            to_host_path(&format!("/{below}"), &places)
+        } else {
+            places.shared = shared(&self.seen);
+            to_host_path(&format!("/{name}/{below}"), &places)
+        }
+        .map_err(|_| format!("the distribution does not see {place}"))
     }
 
     /// Whether the host's folder `path`, outside the host user's home, is what a path that begins
@@ -207,6 +260,36 @@ mod tests {
             home: None,
             separator: '\\',
         }
+    }
+
+    #[test]
+    fn l_fr18_a_place_of_the_guests_is_a_path_of_the_hosts() {
+        let mut places = windows(true);
+        places.seen = folders(&[("share-1", r"E:\work")]);
+        let host = |places: &Places, place: &str| places.host(place, r"\\dsx\ubuntu");
+        for (place, there) in [
+            ("drives:c", r"C:\"),
+            ("drives:c/Users/me/a b.txt", r"C:\Users\me\a b.txt"),
+            ("share-1:", r"E:\work"),
+            ("share-1:a/b", r"E:\work\a\b"),
+            ("/", r"\\dsx\ubuntu"),
+            ("/etc/passwd", r"\\dsx\ubuntu\etc\passwd"),
+        ] {
+            assert_eq!(host(&places, place).as_deref(), Ok(there), "{place}");
+        }
+        for wrong in [
+            "drives:c/../d/x",
+            r"drives:c/a\..\b",
+            "drives:c/a:stream",
+            "drives:z/x",
+            "share-2:a",
+            "a/b",
+            "/../x",
+        ] {
+            assert!(host(&places, wrong).is_err(), "{wrong}");
+        }
+        places.drives_on = false;
+        assert!(host(&places, "drives:c/Users").is_err());
     }
 
     fn unix() -> Places {
