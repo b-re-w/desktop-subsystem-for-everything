@@ -1,0 +1,281 @@
+//! How the service hands the distributions' connections to the window manager.
+//!
+//! The guest's kernel reaches the service's places alone, and the windows are another program's,
+//! so that a graphics driver that crashes takes no distribution with it. The service gives that
+//! program the connected pipe itself, and the kernel's process beside it, and is in the way of
+//! nothing said over it.
+
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use dsx_base::background_process::{spawn, Background, BackgroundChild};
+use dsx_process::link_listener::{handed, Carries, LinkListener};
+use dsx_protocol::queue::Receiver;
+use dsx_transport::accept_wait::accept_each;
+use dsx_transport::{Closer, Connection, Listener, Stop, TransportError};
+use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE,
+};
+
+use super::names::{FROM_ARGUMENT, MANAGER, STATE_ARGUMENT};
+use crate::channels::{self, Caller};
+
+/// How long the window manager may take to start, and to be gone once it said nothing more.
+const STARTS: Duration = Duration::from_secs(30);
+const ENDS: Duration = Duration::from_secs(10);
+
+/// What is handed over, by its number in the program that gets it.
+const LENGTH: usize = 16;
+
+/// The process that connected to `pipe`, by its number `client`, held open.
+fn connected(pipe: &OwnedHandle, client: u32) -> io::Result<OwnedHandle> {
+    let rights = PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: takes no pointers.
+    let process = unsafe { OpenProcess(rights, 0, client) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: opened just now, and nobody else has it.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    // It has the pipe open still, so the number was not given to another since.
+    let null = std::ptr::null_mut;
+    // SAFETY: an open pipe, of which nothing is asked but whether it is connected.
+    if unsafe { PeekNamedPipe(pipe.as_raw_handle(), null(), 0, null(), null(), null()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(process)
+}
+
+/// `handle` as the process `to` has it from now on.
+fn give(handle: &OwnedHandle, to: RawHandle) -> io::Result<u64> {
+    let mut there = std::ptr::null_mut();
+    // SAFETY: two open handles, and a local the call writes.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle.as_raw_handle(),
+            to,
+            &mut there,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(there as u64)
+}
+
+/// The window manager that runs.
+struct Manager {
+    program: BackgroundChild,
+    link: Box<dyn Connection>,
+}
+
+impl Manager {
+    fn start(program: &Path, state: &Path, stop: &Stop) -> Result<Manager, String> {
+        let said = |what: &str, why: &dyn std::fmt::Display| format!("{what}: {why}");
+        // Of this start alone, so that no other program of the user's is taken for it.
+        let mut name = [0u8; 16];
+        getrandom::getrandom(&mut name).map_err(|why| said("no name for its place", &why))?;
+        let name = format!("window-manager.{:032x}", u128::from_ne_bytes(name));
+        let place = channels::place(state, &name);
+        let mut listener = channels::bind(&place, Carries::Frames, Caller::User)?;
+        let _stopping = stop.close_on_stop(listener.closer());
+        let mut start = Background::new(program);
+        start.args = vec![
+            STATE_ARGUMENT.to_owned(),
+            state.to_string_lossy().into_owned(),
+            FROM_ARGUMENT.to_owned(),
+            place,
+        ];
+        let program = spawn(&start).map_err(|why| said("it does not start", &why))?;
+        match listener.accept(Some(STARTS)) {
+            Ok(link) => Ok(Manager { program, link }),
+            Err(why) => {
+                let _ = program.kill();
+                Err(said("it does not answer", &why))
+            }
+        }
+    }
+
+    fn hand(&mut self, pipe: &OwnedHandle, kernel: &OwnedHandle) -> Result<(), String> {
+        let to = self.program.raw_handle();
+        let failed = |why: io::Error| why.to_string();
+        let numbers = [
+            give(pipe, to).map_err(failed)?,
+            give(kernel, to).map_err(failed)?,
+        ];
+        let frame: Vec<u8> = numbers.into_iter().flat_map(u64::to_le_bytes).collect();
+        self.link.send(&frame).map_err(|why| why.to_string())
+    }
+
+    /// It takes nothing more: it is ending, as nothing was left to show, or it crashed.
+    fn ended(mut self) {
+        self.link.close();
+        if !matches!(self.program.wait_for(Some(ENDS)), Ok(Some(_))) {
+            let _ = self.program.kill();
+        }
+    }
+}
+
+/// Hands every connection of `guests` to the window manager until `stop`, and starts that when
+/// there is none.
+pub fn hand_over(guests: &mut LinkListener, state: &Path, stop: &Stop) {
+    let say = |why: &dyn std::fmt::Display| {
+        eprintln!("dsl-hostd: a distribution's apps have no windows: {why}")
+    };
+    let program = match beside() {
+        Ok(program) => program,
+        Err(why) => return say(&why),
+    };
+    let mut manager: Option<Manager> = None;
+    let ended = accept_each(
+        guests,
+        |guests| guests.accept_pipe(),
+        stop,
+        |why| say(why),
+        |(pipe, client), _| {
+            let kernel = match connected(&pipe, client) {
+                Ok(kernel) => kernel,
+                Err(why) => return say(&why),
+            };
+            if let Some(mut runs) = manager.take() {
+                if runs.hand(&pipe, &kernel).is_ok() {
+                    manager = Some(runs);
+                    return;
+                }
+                runs.ended();
+            }
+            let started = Manager::start(&program, state, stop).and_then(|mut started| {
+                started.hand(&pipe, &kernel)?;
+                Ok(started)
+            });
+            match started {
+                Ok(started) => manager = Some(started),
+                // The guest's compositor sees its connection end, and calls again.
+                Err(why) => say(&why),
+            }
+        },
+    );
+    if let Err(why) = ended {
+        say(&why);
+    }
+}
+
+/// The window manager's program, beside this one.
+fn beside() -> Result<PathBuf, String> {
+    let own = std::env::current_exe().map_err(|why| why.to_string())?;
+    Ok(own.with_file_name(MANAGER))
+}
+
+/// The pipe and the kernel's process that the service handed to this process in `frame`.
+///
+/// # Safety
+///
+/// `frame` came from the service, which made the two handles in this process for whoever reads it.
+pub unsafe fn taken(frame: &[u8]) -> Option<(OwnedHandle, OwnedHandle)> {
+    let frame: &[u8; LENGTH] = frame.try_into().ok()?;
+    let handle = |at: usize| {
+        let mut number = [0; 8];
+        number.copy_from_slice(&frame[at..at + 8]);
+        let handle = u64::from_le_bytes(number) as usize as RawHandle;
+        // SAFETY: as the caller says.
+        (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+    };
+    let (pipe, kernel) = (handle(0), handle(8));
+    pipe.zip(kernel)
+}
+
+/// The connections that were handed to this process, as a listener gives them.
+pub struct Handed {
+    pipes: Mutex<Receiver<OwnedHandle>>,
+}
+
+impl Handed {
+    pub fn new(pipes: Receiver<OwnedHandle>) -> Handed {
+        Handed {
+            pipes: Mutex::new(pipes),
+        }
+    }
+}
+
+impl Listener for Handed {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let pipes = self.pipes.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let pipe = match timeout {
+            None => pipes.recv().map_err(|_| TransportError::Closed)?,
+            Some(timeout) => pipes.recv_timeout(timeout).map_err(|why| match why {
+                std::sync::mpsc::RecvTimeoutError::Timeout => TransportError::Timeout,
+                std::sync::mpsc::RecvTimeoutError::Disconnected => TransportError::Closed,
+            })?,
+        };
+        Ok(handed(pipe, Carries::Frames)?)
+    }
+
+    fn closer(&self) -> Closer {
+        (self.pipes.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .closer()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsHandle;
+
+    #[test]
+    fn l_fr4_a_connection_goes_on_in_the_program_it_is_handed_to() {
+        let place = format!(r"\\.\pipe\dsl-handed-{}", std::process::id());
+        let mut listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+        let mut guest = dsx_process::link_listener::connect(&place).unwrap();
+        let (pipe, client) = listener.accept_pipe().unwrap();
+        let kernel = connected(&pipe, client).unwrap();
+
+        // This process is both the service and the window manager here.
+        // SAFETY: a handle that is always there, which is duplicated.
+        let me = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(GetCurrentProcess()) }
+            .try_clone_to_owned()
+            .unwrap();
+        let numbers = [&pipe, &kernel].map(|handle| give(handle, me.as_raw_handle()).unwrap());
+        drop((pipe, kernel));
+        let frame: Vec<u8> = numbers.into_iter().flat_map(u64::to_le_bytes).collect();
+        // SAFETY: made for this just now.
+        let (pipe, kernel) = unsafe { taken(&frame) }.unwrap();
+        assert!(kernel.as_handle().try_clone_to_owned().is_ok());
+
+        let (hand, pipes) = dsx_protocol::queue::channel();
+        hand.send(pipe).unwrap();
+        let mut here = Handed::new(pipes).accept(None).unwrap();
+        guest.send(b"window").unwrap();
+        assert_eq!(here.recv(None).unwrap(), b"window");
+        here.send(b"shown").unwrap();
+        assert_eq!(guest.recv(None).unwrap(), b"shown");
+    }
+
+    #[test]
+    fn l_fr4_what_is_no_connection_is_not_taken() {
+        // SAFETY: neither names a handle.
+        assert!(unsafe { taken(&[1; 8]) }.is_none());
+        // SAFETY: as above.
+        assert!(unsafe { taken(&[0; LENGTH]) }.is_none());
+    }
+
+    #[test]
+    fn l_fr4_a_caller_that_left_is_nobody() {
+        let place = format!(r"\\.\pipe\dsl-left-{}", std::process::id());
+        let mut listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+        let guest = dsx_process::link_listener::connect(&place).unwrap();
+        let (pipe, client) = listener.accept_pipe().unwrap();
+        drop(guest);
+        assert!(connected(&pipe, client).is_err());
+    }
+}

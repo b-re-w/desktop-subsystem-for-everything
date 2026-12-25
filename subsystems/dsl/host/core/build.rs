@@ -7,4 +7,6 @@ fn main() {
     embed("dsl", &names::COMMAND);
     embed("dsl-hostd", &names::SERVICE);
     embed("dsl-open", &names::OPENER);
+    embed("dsl-wm", &names::WINDOW_MANAGER);
+    embed("dsl-app-window", &names::APP_WINDOW);
 }

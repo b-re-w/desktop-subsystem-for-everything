@@ -124,6 +124,16 @@ pub fn log(state: &Path) -> PathBuf {
     state.join("dsl.log")
 }
 
+/// What the programs that have the apps' windows said, since the first of them last started.
+pub fn windows_log(state: &Path) -> PathBuf {
+    state.join("windows.log")
+}
+
+/// Where the apps' windows were left, for the next time.
+pub fn app_windows(state: &Path) -> PathBuf {
+    state.join("app-windows")
+}
+
 /// What the user chose for one distribution: gone with it.
 pub fn settings(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("settings")

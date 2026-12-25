@@ -588,6 +588,7 @@ dependencies = [
  "dsx-proxy",
  "dsx-transport",
  "dsx-window",
+ "getrandom 0.2.17",
  "libc",
  "lzma-rust2",
  "objc2",

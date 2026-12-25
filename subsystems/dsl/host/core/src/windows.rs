@@ -3,8 +3,13 @@
 //!
 //! A compositor in each distribution hands its apps' windows over a connection of its own
 //! ([`guests`]), and this side makes them windows of the host's desktop. On a Linux host the
-//! apps' GPU buffers come beside it as they are ([`buffers`]) and go to the host's Wayland.
+//! apps' GPU buffers come beside it as they are ([`buffers`]) and go to the host's Wayland. On a
+//! Windows host the service hands the connections to a program of the user's desktop (`dsl-wm`),
+//! which reads the apps' own memory and has a program for each app's windows.
 
+#[cfg(windows)]
+#[path = "windows/app_window.mingw.rs"]
+pub mod app_window;
 #[cfg(target_os = "linux")]
 #[path = "windows/buffers.linux.rs"]
 pub mod buffers;
@@ -12,7 +17,36 @@ pub mod clips;
 #[cfg(target_os = "linux")]
 #[path = "windows/desktop.linux.rs"]
 mod desktop;
+#[cfg(windows)]
+mod drag;
 pub mod guests;
+#[cfg(windows)]
+#[path = "windows/handed.mingw.rs"]
+mod handed;
+#[cfg(windows)]
+mod input_link;
+#[cfg(windows)]
+#[path = "windows/loans.mingw.rs"]
+mod loans;
+#[cfg(windows)]
+mod memory;
+#[cfg(windows)]
+#[path = "windows/names.mingw.rs"]
+pub mod names;
+#[cfg(windows)]
+#[path = "windows/program.mingw.rs"]
+pub mod program;
+#[cfg(windows)]
+#[path = "windows/service.mingw.rs"]
+mod service;
+#[cfg(windows)]
+mod tasks;
+#[cfg(windows)]
+#[path = "windows/wm.mingw.rs"]
+pub mod wm;
+
+#[cfg(windows)]
+pub use service::Windows;
 
 #[cfg(target_os = "linux")]
 pub use host::Windows;
