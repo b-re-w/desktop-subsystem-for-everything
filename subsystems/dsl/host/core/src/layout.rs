@@ -259,9 +259,18 @@ mod tests {
         let folder = scratch.join("DSL");
         std::fs::create_dir(&folder).unwrap();
         icacls(&folder, &["/inheritance:r"]);
+        // Also where it got rights of its own as it was made, which stay without the inherited.
+        icacls(&folder, &["/deny", "*S-1-1-0:(RA)"]);
         // Listing the folder it is in would tell what it is.
         icacls(&scratch, &["/deny", "*S-1-1-0:(RD)"]);
         let made = as_an_ordinary_user(|| make_folder(&folder));
+        if made.is_ok() {
+            // Who has a right to it after all.
+            for of in [&scratch, &folder] {
+                let rights = std::process::Command::new("icacls").arg(of).output();
+                println!("{rights:?}");
+            }
+        }
         icacls(&scratch, &["/remove:d", "*S-1-1-0"]);
         icacls(&folder, &["/reset"]);
         assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
