@@ -378,7 +378,7 @@ mod tests {
     use dsl_host_core::lock::Lock;
     use dsl_host_core::running::Running;
 
-    use super::{port_words, shell_words, stop};
+    use super::{port_words, shell_words, stop, Port};
 
     #[test]
     fn lfr1_stop_also_ends_a_service_that_is_just_starting() {
