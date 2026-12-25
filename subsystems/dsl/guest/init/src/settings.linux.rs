@@ -4,11 +4,14 @@
 //! The file is the guest's. Nothing it says keeps a distribution from starting: what DSL does not
 //! have, or cannot take, is named in the log and left out.
 
-use std::os::unix::fs::FileTypeExt;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{symlink, FileTypeExt, OpenOptionsExt};
+use std::path::Path;
 
 use dsl_base_protocol::settings::{self as rules, host_name_of, FILE, MOST};
 use dsl_base_protocol::types::Settings;
-use dsl_integration::root::Root;
+use dsl_integration::root::{path_of, Root};
 use dsl_integration::tree::Tree;
 
 use crate::services::Layers;
@@ -41,6 +44,10 @@ RemainAfterExit=yes
 
 /// The names of the distribution's DNS servers, which DSL writes.
 const RESOLV: &str = "/run/systemd/resolve/";
+const RESOLV_FILES: [&str; 2] = [
+    "/run/systemd/resolve/stub-resolv.conf",
+    "/run/systemd/resolve/resolv.conf",
+];
 
 /// What the distribution `id` says of its settings itself.
 pub fn read(id: &str, layers: Layers) -> Settings {
@@ -89,6 +96,84 @@ pub fn host_name_word(settings: &Settings) -> Option<String> {
     Some(format!("systemd.hostname={name}"))
 }
 
+/// Writes `/etc/hosts` and `/etc/resolv.conf` of the distribution `id`, whose files are at `root`,
+/// over whatever is there, unless its settings leave them to the user. That is as WSL does it at
+/// each start. The host's own names need no line in `/etc/hosts`: the host answers what the
+/// distribution asks its DNS server. One that cannot be written is said, and in nobody's way.
+pub fn write_files(id: &str, root: &Path, settings: &Settings) {
+    let etc = Root::open(root).and_then(|tree| tree.at("/etc", libc::O_PATH | libc::O_DIRECTORY));
+    let done = etc.and_then(|etc| {
+        let etc = path_of(&etc);
+        if settings.hosts_file != Some(false) {
+            let text = hosts(id, &host_name_of(id, settings));
+            replace_file(&Path::new(&etc).join("hosts"), &text)?;
+        }
+        if settings.resolv_conf != Some(false) {
+            lead_to_resolv(&Path::new(&etc).join("resolv.conf"))?;
+        }
+        Ok(())
+    });
+    if let Err(why) = done {
+        eprintln!("dsl-init: {id} has other names of hosts than it should: {why}");
+    }
+}
+
+fn hosts(id: &str, name: &str) -> String {
+    format!(
+        "# DSL makes this file at each start. To keep one of your own, run on the host\n\
+         # `dsl option {id} hosts-file off`, or have in {FILE}:\n\
+         # [network]\n# generateHosts = false\n\
+         127.0.0.1\tlocalhost\n127.0.1.1\t{name}\n\
+         ::1\tip6-localhost ip6-loopback localhost\nff02::1\tip6-allnodes\n\
+         ff02::2\tip6-allrouters\n"
+    )
+}
+
+/// The name under which a file is made before it takes the place of another.
+fn beside(path: &Path) -> std::path::PathBuf {
+    path.with_extension("dsl-new")
+}
+
+/// Has the file at `path` hold `text`. A link there is replaced, not followed. One that is so
+/// already is not written, which would cost the user's disk a copy at each start.
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let is_file = fs::symlink_metadata(path).is_ok_and(|about| about.is_file());
+    if is_file && fs::read(path).is_ok_and(|there| there == text.as_bytes()) {
+        return Ok(());
+    }
+    let new = beside(path);
+    remove(&new)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&new)?
+        .write_all(text.as_bytes())?;
+    fs::rename(new, path)
+}
+
+/// Has `path` be a link to the file with the DNS servers that DSL makes, as the publisher's is.
+fn lead_to_resolv(path: &Path) -> io::Result<()> {
+    if fs::read_link(path).is_ok_and(|to| {
+        let to = to.to_string_lossy();
+        let to = to.trim_start_matches("../").trim_start_matches('/');
+        RESOLV_FILES.iter().any(|file| file[1..] == *to)
+    }) {
+        return Ok(());
+    }
+    let new = beside(path);
+    remove(&new)?;
+    symlink(format!("..{}", RESOLV_FILES[0]), &new)?;
+    fs::rename(new, path)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => Err(why),
+        _ => Ok(()),
+    }
+}
+
 /// What DSL adds to the distribution `id` for its settings. A file of the user's own at one of
 /// these places in `/etc` is seen before it.
 pub fn additions(id: &str, settings: &Settings) -> Vec<Addition> {
@@ -102,15 +187,6 @@ pub fn additions(id: &str, settings: &Settings) -> Vec<Addition> {
         file(ID, format!("{id}\n")),
         file("/etc/hostname", format!("{name}\n")),
     ];
-    if settings.hosts_file != Some(false) {
-        let text = format!(
-            "# DSL makes this file at each start. One that you write in its place stays.\n\
-             127.0.0.1\tlocalhost\n127.0.1.1\t{name}\n\
-             ::1\tip6-localhost ip6-loopback localhost\nff02::1\tip6-allnodes\n\
-             ff02::2\tip6-allrouters\n"
-        );
-        additions.push(file("/etc/hosts", text));
-    }
     let command = settings.boot_command.as_deref().unwrap_or_default();
     if !command.is_empty() {
         additions.push(file(BOOT, format!("{command}\n")));
@@ -140,7 +216,6 @@ pub fn leave_out(entries: &mut Vec<Entry>, settings: &Settings) {
 mod tests {
     use super::*;
     use crate::units;
-    use std::fs;
     use std::path::PathBuf;
 
     fn layers(name: &str) -> [PathBuf; 3] {
@@ -198,17 +273,62 @@ mod tests {
 
     #[test]
     fn l_fr19_the_files_the_user_keeps_themselves_are_not_made() {
-        let both = ["/etc/hosts", "/run/systemd/resolve/stub-resolv.conf"];
         let made = entries(&Settings::default());
-        assert!(both.iter().all(|path| has(&made, path)));
+        assert!(RESOLV_FILES.iter().all(|path| has(&made, path)));
         let off = Settings {
             hosts_file: Some(false),
             resolv_conf: Some(false),
             ..Settings::default()
         };
         let made = entries(&off);
-        assert!(!both.iter().any(|path| has(&made, path)));
+        assert!(!RESOLV_FILES.iter().any(|path| has(&made, path)));
         assert!(!has(&made, BOOT));
+
+        // What the user wrote in `/etc` stays, and nothing is made there.
+        let [place, root, _] = layers("etc");
+        let etc = root.join("etc");
+        write_files("a", &root, &off);
+        assert_eq!(fs::read_dir(&etc).unwrap().count(), 0);
+        fs::write(etc.join("hosts"), "mine").unwrap();
+        fs::write(etc.join("resolv.conf"), "mine").unwrap();
+        write_files("a", &root, &off);
+        for name in ["hosts", "resolv.conf"] {
+            assert_eq!(fs::read_to_string(etc.join(name)).unwrap(), "mine");
+        }
+        fs::remove_dir_all(place).unwrap();
+    }
+
+    #[test]
+    fn l_fr19_the_files_that_dsl_makes_take_the_place_of_the_users_at_each_start() {
+        let [place, root, _] = layers("made");
+        let etc = root.join("etc");
+        let outside = place.join("outside");
+        fs::write(&outside, "outside").unwrap();
+        // A link leads this program nowhere.
+        symlink(&outside, etc.join("hosts")).unwrap();
+        fs::write(etc.join("resolv.conf"), "mine").unwrap();
+        write_files("a-1.2", &root, &Settings::default());
+        let hosts = || fs::read_to_string(etc.join("hosts")).unwrap();
+        assert!(hosts().contains("127.0.1.1\ta-1-2\n"), "{}", hosts());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+        let link = || fs::read_link(etc.join("resolv.conf")).unwrap();
+        assert_eq!(link(), Path::new("../run/systemd/resolve/stub-resolv.conf"));
+
+        // The publisher's own link does, and a file that is right is not written again.
+        fs::remove_file(etc.join("resolv.conf")).unwrap();
+        symlink("/run/systemd/resolve/resolv.conf", etc.join("resolv.conf")).unwrap();
+        let number = |name: &str| {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(etc.join(name)).unwrap().ino()
+        };
+        let before = number("hosts");
+        write_files("a-1.2", &root, &Settings::default());
+        assert_eq!(link(), Path::new("/run/systemd/resolve/resolv.conf"));
+        assert_eq!(number("hosts"), before);
+        fs::write(etc.join("hosts"), "mine").unwrap();
+        write_files("a-1.2", &root, &Settings::default());
+        assert!(hosts().starts_with("# DSL"));
+        fs::remove_dir_all(place).unwrap();
     }
 
     #[test]

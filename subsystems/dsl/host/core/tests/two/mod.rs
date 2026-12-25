@@ -105,6 +105,22 @@ impl Two {
         }
     }
 
+    /// Writes `text` to the file `path` of `id` as its root.
+    fn write(&self, id: &str, path: &str, text: &str) {
+        let mut dsl = program(&self.shell.programs, "dsl")
+            .arg("--state")
+            .arg(&self.shell.state)
+            .args(["shell", "-d", id, "-u", "root", "--", "tee", path])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = dsl.stdin.take().unwrap();
+        input.write_all(text.as_bytes()).unwrap();
+        drop(input);
+        assert!(dsl.wait().unwrap().success());
+    }
+
     /// Has a service of `id`'s answer at `port` until that one is off.
     fn serve(&self, id: &str, port: u16) {
         let server = format!(
@@ -298,30 +314,11 @@ fn l_fr19_each_has_settings_of_its_own(two: &Two, first: &str, second: &str) {
     let file = "[user]\ndefault=a b\n[network]\nhostname=of-the-file\ngenerateHosts=false\n\
                 [wsl2]\nmemory=4GB\n[automount]\nenabled=true\n\
                 [boot]\ncommand=id -u > /root/did\n";
-    let words = [
-        "shell",
-        "-d",
-        second,
-        "-u",
-        "root",
-        "--",
-        "tee",
-        "/etc/wsl.conf",
-    ];
-    let mut dsl = program(&two.shell.programs, "dsl")
-        .arg("--state")
-        .arg(&two.shell.state)
-        .args(words)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    dsl.stdin
-        .take()
-        .unwrap()
-        .write_all(file.as_bytes())
-        .unwrap();
-    assert!(dsl.wait().unwrap().success());
+    two.write(second, "/etc/wsl.conf", file);
+    // One is the user's own from here on, and the other DSL's again at the next start.
+    const HOSTS: &str = "127.0.0.1 localhost of-the-user\n";
+    two.write(second, "/etc/hosts", HOSTS);
+    two.write(first, "/etc/hosts", HOSTS);
     two.must(&["share", second, "drives", "off"]);
     two.must(&["option", first, "host-name", "chosen"]);
     let own = two.say(second, "hostname");
@@ -344,7 +341,8 @@ fn l_fr19_each_has_settings_of_its_own(two: &Two, first: &str, second: &str) {
         !root("findmnt /mnt").status.success(),
         "the file turned the drives on"
     );
-    assert!(!root("grep DSL /etc/hosts").status.success(), "it is DSL's");
+    assert_eq!(root("cat /etc/hosts").stdout, HOSTS.as_bytes());
+    assert!(!two.say(first, "cat /etc/hosts").contains("of-the-user"));
     until("the command did not run", || {
         root("cat /root/did").stdout.ends_with(b"0\n")
     });

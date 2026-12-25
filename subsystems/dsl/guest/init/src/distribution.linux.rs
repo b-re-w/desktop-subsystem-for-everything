@@ -304,6 +304,8 @@ impl Distribution<'_> {
             ),
         )?;
 
+        settings::write_files(self.id, &root, &settings);
+
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;
         mount("tmpfs", &run, "tmpfs", memory, "mode=0755")?;
