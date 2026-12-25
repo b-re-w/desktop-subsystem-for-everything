@@ -3,6 +3,7 @@
 #
 #   build-package.sh --version <x.y.z[-dev.n]> --out <folder> --programs <folder>
 #                    --kernel <vmlinux> --first-files <cpio> --licenses <folder of notices.py>
+#                    [--settings <DSX Settings.app>]
 #
 # It installs:
 #
@@ -10,6 +11,8 @@
 #   /usr/local/lib/dsl/packaging/     what the package runs, and uninstall.sh
 #   /usr/local/bin/dsl                the command
 #   /usr/local/share/doc/dsl/         the licences
+#   /Applications/DSX Settings.app    with --settings: a link to the settings app beside the
+#                                     programs
 #
 # Everything a user has is in that user's ~/Library/Application Support/DSL.
 #
@@ -19,7 +22,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-version= out= programs= kernel= first_files= licenses=
+version= out= programs= kernel= first_files= licenses= settings=
 
 die() { echo "build-package.sh: $*" >&2; exit 1; }
 
@@ -32,6 +35,7 @@ while [[ $# -gt 0 ]]; do
         --kernel) kernel="$2" ;;
         --first-files) first_files="$2" ;;
         --licenses) licenses="$2" ;;
+        --settings) settings="$2" ;;
         *) die "unknown option $1" ;;
     esac
     shift 2
@@ -73,6 +77,14 @@ for program in dsl-kernel dsl-process; do
     codesign --force "$stamp" --options runtime --entitlements "$here/dsl.entitlements" \
         --sign "$identity" "$stage/lib/dsl/bin/$program"
 done
+
+if [[ -n "$settings" ]]; then
+    [[ -s "$settings/Contents/Info.plist" ]] || die "the package would be without the settings app"
+    ditto "$settings" "$stage/lib/dsl/bin/DSX Settings.app"
+    codesign --force "$stamp" --options runtime --sign "$identity" "$stage/lib/dsl/bin/DSX Settings.app"
+    mkdir -p "$work/root/Applications"
+    ln -s "/usr/local/lib/dsl/bin/DSX Settings.app" "$work/root/Applications/DSX Settings.app"
+fi
 
 # --- The package, in the installer's screens.
 pkgbuild --root "$work/root" --install-location / --ownership recommended --scripts "$here/scripts" \

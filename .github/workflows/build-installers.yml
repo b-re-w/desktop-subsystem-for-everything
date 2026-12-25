@@ -105,12 +105,23 @@ jobs:
       - name: Install WiX 5
         run: dotnet tool install --global wix --version 5.0.2
 
+      # From the change on that brings the settings app, it is in every setup.exe.
+      - name: Build the settings app
+        if: hashFiles('apps/settings/windows/DsxSettings/DsxSettings.csproj') != ''
+        run: |
+          foreach ($version in $env:VERSION, $env:NEXT | Where-Object { $_ }) {
+            dotnet build apps/settings/windows/DsxSettings/DsxSettings.csproj -c Release -p:Platform=${{ matrix.arch }} `
+              "-p:Version=$($version -replace '-dev', '')" -p:InformationalVersion=$version -o .scratch/settings-$version
+            if ($LASTEXITCODE -ne 0) { throw 'the settings app did not build' }
+          }
+
       - name: Build setup.exe
         run: |
           $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=DSL test build' `
             -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
           foreach ($version in $env:VERSION, $env:NEXT | Where-Object { $_ }) {
-            subsystems/dsl/host/packaging/windows/build.ps1 -Version $version -Arch ${{ matrix.arch }} `
+            $settings = if (Test-Path .scratch/settings-$version) { @{ Settings = ".scratch/settings-$version" } } else { @{} }
+            subsystems/dsl/host/packaging/windows/build.ps1 @settings -Version $version -Arch ${{ matrix.arch }} `
               -Kernel .scratch/guest/kernel/vmlinux -FirstFiles .scratch/guest/dsl-first-files.cpio `
               -Cuda .scratch/guest/cuda -Certificate $certificate.Thumbprint
           }
@@ -148,9 +159,40 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  # The app needs the GTK of Ubuntu 24.04, newer than that of the computer the packages are made
+  # on, so it is built apart. From the change on that brings it, it is in every package.
+  settings-linux:
+    name: Build the settings app (Linux, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the settings app
+        if: hashFiles('apps/settings/linux/Cargo.toml') != ''
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q libgtk-4-dev libadwaita-1-dev
+          cd apps/settings/linux && cargo build --release
+
+      - name: Upload the settings app
+        if: hashFiles('apps/settings/linux/Cargo.toml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-settings-linux-${{ matrix.arch }}
+          path: apps/settings/linux/target/release/dsx-settings
+          if-no-files-found: error
+          retention-days: 1
+
   linux:
     name: Build the packages (Linux, ${{ matrix.arch }})
-    needs: guest
+    needs: [guest, settings-linux]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -195,14 +237,22 @@ jobs:
           python3 subsystems/dsl/host/packaging/licenses/notices.py .scratch/licenses \
             --host ${{ matrix.machine }}-unknown-linux-gnu --guest ${{ matrix.machine }}-unknown-linux-musl
 
+      - name: Download the settings app
+        if: hashFiles('apps/settings/linux/Cargo.toml') != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-settings-linux-${{ matrix.arch }}
+          path: .scratch/settings
+
       - name: Build the packages
         run: |
+          settings=(); [ ! -e .scratch/settings/dsx-settings ] || settings=(--settings .scratch/settings/dsx-settings)
           for version in $VERSION $NEXT; do
             programs="$PWD/.scratch/programs-$version"
             bash .github/scripts/installer/build-programs.sh "$version" "$programs"
             bash subsystems/dsl/host/packaging/linux/build-packages.sh --version "$version" --arch ${{ matrix.arch }} \
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
-              --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses
+              --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses "${settings[@]}"
           done
 
       # A package with a part missing has to fail here, not on a user's computer.
@@ -284,7 +334,12 @@ jobs:
           for version in $VERSION $NEXT; do
             programs="$PWD/.scratch/programs-$version"
             bash .github/scripts/installer/build-programs.sh "$version" "$programs"
-            bash subsystems/dsl/host/packaging/macos/build-package.sh --version "$version" \
+            settings=()
+            if [ -e apps/settings/macos/packaging/build-app.sh ]; then
+              bash apps/settings/macos/packaging/build-app.sh "${version%%-*}" ".scratch/settings-$version"
+              settings=(--settings ".scratch/settings-$version/DSX Settings.app")
+            fi
+            bash subsystems/dsl/host/packaging/macos/build-package.sh --version "$version" ${settings[@]+"${settings[@]}"} \
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
               --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses
           done

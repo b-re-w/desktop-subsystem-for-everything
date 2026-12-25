@@ -3,7 +3,7 @@
 #
 #   build-packages.sh --version <x.y.z[-dev.n]> --arch amd64|arm64 --out <folder>
 #                     --programs <folder> --kernel <vmlinux> --first-files <cpio>
-#                     --licenses <folder of notices.py>
+#                     --licenses <folder of notices.py> [--settings <dsx-settings>]
 #
 # Both install the same:
 #
@@ -19,7 +19,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 package=desktop-subsystem-for-linux
-version= arch= out= programs= kernel= first_files= licenses=
+version= arch= out= programs= kernel= first_files= licenses= settings=
 
 die() { echo "build-packages.sh: $*" >&2; exit 1; }
 
@@ -33,6 +33,7 @@ while [[ $# -gt 0 ]]; do
         --kernel) kernel="$2" ;;
         --first-files) first_files="$2" ;;
         --licenses) licenses="$2" ;;
+        --settings) settings="$2" ;;
         *) die "unknown option $1" ;;
     esac
     shift 2
@@ -71,6 +72,16 @@ for text in NOTICE.txt LICENSE.txt gpl-2.0.txt crates.txt guest-libraries.txt; d
     install -m 0644 "$licenses/$text" "$stage/usr/share/doc/$package/"
 done
 install -m 0644 "$licenses/NOTICE.txt" "$stage/usr/share/doc/$package/copyright"
+
+# The settings app, with its entry of the menu. It needs GTK, which a computer without a desktop
+# does not get for it.
+settings_needs= settings_files=
+if [[ -n "$settings" ]]; then
+    [[ -s "$settings" ]] || die "the package would be without the settings app"
+    bash "$here/settings-app.sh" "$settings" "$stage"
+    settings_needs=", libgtk-4-1, libadwaita-1-0"
+    settings_files="$(cd "$stage" && find usr/share/applications usr/share/icons -type f | sed 's|^|/|')"
+fi
 
 # The C library the programs were linked with is the oldest they start with.
 glibc="$(objdump -T "$stage"/usr/lib/dsl/bin/{dsl,dsl-hostd,dsl-open,dsl-kernel,dsx-process-guard} \
@@ -111,7 +122,7 @@ install -d "$deb/DEBIAN"
     echo "Maintainer: thisisthepy <noreply@github.com>"
     echo "Installed-Size: $(du -sk "$stage" | cut -f1)"
     echo "Depends: libc6 (>= $glibc), libgcc-s1, libcap2-bin, util-linux"
-    echo "Recommends: systemd, libpipewire-0.3-0 | libpipewire-0.3-0t64 | libpulse0, desktop-file-utils"
+    echo "Recommends: systemd, libpipewire-0.3-0 | libpipewire-0.3-0t64 | libpulse0, desktop-file-utils$settings_needs"
     echo "Section: otherosfs"
     echo "Priority: optional"
     echo "Homepage: $homepage"
@@ -150,7 +161,9 @@ Requires:       libgcc
 Requires:       libcap
 Requires:       util-linux
 Recommends:     pipewire-libs
-AutoReqProv:    no
+${settings:+Recommends:     gtk4
+Recommends:     libadwaita
+}AutoReqProv:    no
 # The programs are as Cargo built them.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
@@ -191,6 +204,7 @@ fi
 %dir /etc/apparmor.d
 %config(noreplace) /etc/apparmor.d/dsl-container
 %doc /usr/share/doc/$package
+$settings_files
 END
 } > "$top/SPECS/dsl.spec"
 rpmbuild --define "_topdir $top" --target "$rpm_arch" -bb "$top/SPECS/dsl.spec"

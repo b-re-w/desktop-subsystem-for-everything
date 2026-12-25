@@ -12,7 +12,7 @@ fi
 /usr/local/lib/dsl/packaging/every-user.sh stop
 /usr/local/lib/dsl/packaging/every-user.sh leave
 pkgutil --forget org.thisisthepy.dsl >/dev/null || true
-rm -f /usr/local/bin/dsl
+rm -f /usr/local/bin/dsl "/Applications/DSX Settings.app"
 rm -rf /usr/local/share/doc/dsl /usr/local/lib/dsl
 rm -f /var/run/dsl-updating
 echo "DSL is removed"
