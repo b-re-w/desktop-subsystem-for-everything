@@ -38,6 +38,7 @@ use dsl_host_core::distros::{self, Processor};
 use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
 use dsl_host_core::integration::shell_folder::{Folder, Places};
 use dsl_host_core::integration::{self, opener};
+use dsl_host_core::lock::Lock;
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::{self, Service};
 use dsl_host_core::{command_line, install, layout, places};
@@ -212,14 +213,19 @@ fn start(state: &Path) -> Result<(), String> {
 }
 
 fn stop(state: &Path) -> Result<(), String> {
+    if !state.is_dir() {
+        return Ok(());
+    }
+    // A service that is just starting takes no connection yet, and would run on: whoever starts
+    // it holds this until it does.
+    let starting = layout::starting(state);
+    let alone = Lock::wait(&starting).map_err(|why| format!("{}: {why}", starting.display()))?;
     if let Some(mut service) = Service::connect(state)? {
         service.stop()?;
         // It closes the connection as it ends.
         service.watch(|_| false)?;
     }
-    if !state.is_dir() {
-        return Ok(());
-    }
+    drop(alone);
     // What the service leaves for its last act is done once another could start.
     Running::wait(state)
         .map(drop)
@@ -252,7 +258,48 @@ fn status(state: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_words;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    use dsl_host_core::layout;
+    use dsl_host_core::lock::Lock;
+    use dsl_host_core::running::Running;
+
+    use super::{shell_words, stop};
+
+    #[test]
+    fn lfr1_stop_also_ends_a_service_that_is_just_starting() {
+        let state = std::env::temp_dir().join(format!("dsl-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
+        // What another `dsl` does: it holds this until the service it starts takes requests.
+        let starting = Lock::wait(&layout::starting(&state)).unwrap();
+        let ended = AtomicBool::new(false);
+        let (says, asked) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| {
+                says.send(()).unwrap();
+                stop(&state).map(|()| ended.load(Ordering::SeqCst))
+            });
+            asked.recv().unwrap();
+            let service = Running::wait(&state).unwrap();
+            drop(starting);
+            ended.store(true, Ordering::SeqCst);
+            drop(service);
+            assert_eq!(
+                stopping.join().unwrap(),
+                Ok(true),
+                "stop did not wait for the service"
+            );
+        });
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn lfr1_stop_without_any_state_has_nothing_to_do() {
+        let state = std::env::temp_dir().join(format!("dsl-none-{}", std::process::id()));
+        assert_eq!(stop(&state), Ok(()));
+        assert!(!state.exists());
+    }
 
     #[test]
     fn lfr12_cd_and_the_command_are_told_apart() {
