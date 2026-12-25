@@ -165,6 +165,47 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
+    /// Does `what` with this thread's use of an administrator's right to read and write every
+    /// file, whatever its rules say, switched off. A user without that right loses nothing.
+    #[cfg(windows)]
+    fn held_to_the_rules<T>(what: impl FnOnce() -> T) -> T {
+        use windows_sys::Win32::Foundation::{CloseHandle, LUID};
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, ImpersonateSelf, LookupPrivilegeValueW, RevertToSelf,
+            SecurityImpersonation, LUID_AND_ATTRIBUTES, SE_BACKUP_NAME, SE_RESTORE_NAME,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+        // SAFETY: plain calls on this thread's own token, which is closed once. The thread is the
+        // process's user again after `what`.
+        unsafe {
+            assert_ne!(ImpersonateSelf(SecurityImpersonation), 0);
+            let mut token = std::ptr::null_mut();
+            let opened =
+                OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, 1, &mut token);
+            assert_ne!(opened, 0);
+            for name in [SE_BACKUP_NAME, SE_RESTORE_NAME] {
+                let mut right = LUID::default();
+                assert_ne!(LookupPrivilegeValueW(std::ptr::null(), name, &mut right), 0);
+                let off = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: right,
+                        Attributes: 0,
+                    }],
+                };
+                let none = std::ptr::null_mut();
+                let done = AdjustTokenPrivileges(token, 0, &off, 0, none, std::ptr::null_mut());
+                assert_ne!(done, 0);
+            }
+            CloseHandle(token);
+            let done = what();
+            assert_ne!(RevertToSelf(), 0);
+            done
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn x_nfr5_a_folder_that_this_user_may_not_look_into_is_told_as_that() {
@@ -176,12 +217,16 @@ mod tests {
         let scratch = scratch("closed");
         let folder = scratch.join("DSL");
         std::fs::create_dir(&folder).unwrap();
-        icacls(&folder, &["/inheritance:r"]);
+        icacls(&folder, &["/inheritance:r", "/deny", "*S-1-1-0:(RA)"]);
         // Listing the folder it is in would tell what it is.
         icacls(&scratch, &["/deny", "*S-1-1-0:(RD)"]);
-        let made = make_folder(&folder);
+        let (seen, made) =
+            held_to_the_rules(|| (std::fs::metadata(&folder).err(), make_folder(&folder)));
         icacls(&scratch, &["/remove:d", "*S-1-1-0"]);
         icacls(&folder, &["/reset"]);
+        // An administrator too, once held to the rules.
+        let seen = seen.expect("the folder's rules let this user look into it all the same");
+        assert_eq!(seen.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         std::fs::remove_dir_all(&scratch).unwrap();
     }
