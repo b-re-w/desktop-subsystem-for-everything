@@ -2,6 +2,8 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -10,7 +12,13 @@ use dsl_setup_actions::pinned::Pinned;
 use dsl_setup_actions::registry::{Key, USER};
 use dsl_setup_actions::stopping::{self, Answer, Asks, Over, QUESTION};
 use dsl_setup_actions::{firewall, profiles, virtualization};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES,
+};
+use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::Registry::REG_OPTION_VOLATILE;
+use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("dsl-setup-{name}-{}", std::process::id()));
@@ -211,6 +219,64 @@ fn x_fr11_a_folder_that_files_are_removed_from_cannot_be_replaced_meanwhile() {
     assert!(held.remove(r"..\Local").is_err());
     drop(held);
     std::fs::remove_dir_all(&profile).unwrap();
+}
+
+/// Makes the empty folder `folder` itself a junction to `to`, as its owner may.
+fn turn_into_junction(folder: &Path, to: &Path) -> std::io::Result<()> {
+    let target: Vec<u16> = format!(r"\??\{}", to.display()).encode_utf16().collect();
+    let length = target.len() as u16 * 2;
+    // Where the target and the name to show are, then both, each with a NUL.
+    let mut data: Vec<u16> = vec![0, length, length + 2, 0];
+    data.extend(target);
+    data.extend([0, 0]);
+    let mut link = IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes().to_vec();
+    link.extend((data.len() as u16 * 2).to_le_bytes());
+    link.extend([0, 0]);
+    link.extend(data.iter().flat_map(|unit| unit.to_le_bytes()));
+    let open = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)?;
+    let mut returned = 0;
+    // SAFETY: an open handle, and a buffer of the length given.
+    let made = unsafe {
+        DeviceIoControl(
+            open.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            link.as_ptr().cast(),
+            link.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    match made {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn x_fr11_an_empty_folder_that_files_are_removed_from_cannot_become_a_link_meanwhile() {
+    let (profile, others) = (folder("emptied"), folder("others-emptied"));
+    let state = profile.join("DSL");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(others.join("dsl.log"), "not the user's").unwrap();
+    let held = Pinned::open(&profile, Path::new("DSL")).unwrap().unwrap();
+    assert_eq!(held.names().unwrap(), Vec::<String>::new());
+    assert!(turn_into_junction(&state, &others).is_err());
+    held.remove("dsl.log").unwrap();
+    assert!(others.join("dsl.log").exists());
+    drop(held);
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+    // Without the hold it is possible, so the attempt above was a real one.
+    turn_into_junction(&state, &others).unwrap();
+    assert!(state.join("dsl.log").exists());
+    std::fs::remove_dir(&state).unwrap();
+    for folder in [profile, others] {
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }
 
 #[test]
