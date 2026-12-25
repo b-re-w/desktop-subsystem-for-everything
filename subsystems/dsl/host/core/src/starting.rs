@@ -11,7 +11,7 @@ use dsx_api::client::{Client, ClientError, UNTIL_CLOSED};
 use dsx_api::status::StatusNews;
 use dsx_process::link_listener::{connect, Carries};
 use dsx_protocol::host_api::types::{
-    envelope::Body, request, response, GuestPort, SetGuestPort, WatchGuestPorts,
+    envelope::Body, request, GuestPort, SetGuestPort, WatchGuestPorts,
 };
 use dsx_protocol::host_api::{decode, HandshakeError};
 use dsx_transport::{Connection, Connector, Listener, TransportError};
@@ -315,8 +315,9 @@ pub fn over() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsx_process::session::SessionState;
     use dsx_protocol::host_api::types::{
-        Done, Envelope, Error, ErrorCode, Request, Response, Role,
+        response, Done, Envelope, Error, ErrorCode, Request, Response, Role,
     };
     use dsx_protocol::host_api::{encode, local_hello, send, service_accept};
     use dsx_transport::memory::{connection_pair, MemoryConnection};

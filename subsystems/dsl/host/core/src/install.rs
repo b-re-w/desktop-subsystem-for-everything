@@ -224,7 +224,7 @@ pub(crate) fn add(
     }
     // The distribution is there whether or not the terminal program lists it.
     if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
-        host.say(&why);
+        eprintln!("dsl: {why}");
     }
     Ok(())
 }
