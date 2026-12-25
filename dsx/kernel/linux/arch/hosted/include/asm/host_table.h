@@ -1134,6 +1134,18 @@ struct hosted_host {
 	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * A socket of the host's for packets that the guest forwards for others: a container's, which has no
+	 * socket here. `what` is one of HOSTED_FORWARD_*: a TCP connection to `to`, or a socket that sends
+	 * datagrams or echo requests to any address of the kind `to` is. The process of the guest thread
+	 * `thread`, any one there is, makes it as for socket_connect. Nothing waits: the number is returned
+	 * at once, and link_state says HOSTED_LINK_MADE once the socket is there, or connected, and
+	 * HOSTED_LINK_ENDED without that when there is none, with link_error as for socket_connect. The number
+	 * is used as those of socket_connect, datagram_open and echo_open, with 0 for the thread of a call
+	 * that takes one. The socket is the kernel's process's from then on, whatever becomes of the process
+	 * that made it, until link_close. A negative error number at once where `to` is the host's own.
+	 */
+	long (*forward_open)(unsigned long thread, const struct hosted_address *to, unsigned long what);
 };
 
 #endif

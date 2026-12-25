@@ -868,7 +868,14 @@ fn socket_adopt(thread: u64, process: u64, link: u64) -> i64 {
         return -ESRCH;
     };
     links
-        .adopt(link, process, |datagrams| spaces.sockets(thread, datagrams))
+        .adopt(link, process, |datagrams| {
+            let kind = SocketKind {
+                ipv6: false,
+                datagrams,
+                echoes: false,
+            };
+            spaces.sockets(thread, kind)
+        })
         .map_or(-ESRCH, |()| 0)
 }
 }
@@ -925,7 +932,7 @@ impl Takes {
     /// How the process makes sockets after the call.
     fn later(&self) -> Option<Later> {
         let thread = self.thread.checked_sub(1)?;
-        spaces()?.sockets(thread, self.datagrams).ok()
+        spaces()?.sockets(thread, self.kind(false)).ok()
     }
 
     /// How the process makes sockets for the call and after it.
@@ -1581,6 +1588,37 @@ fn socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64 
     }
 }
 }
+
+kernel_abi! {
+/// What the guest forwards to `to`: a connection, or a socket for datagrams or for echo requests to
+/// anyone.
+fn forward_open(thread: u64, to: *const Address, what: u64) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns.
+    let to = unsafe { (*to).get() };
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    let kind = SocketKind {
+        ipv6: to.is_ipv6(),
+        datagrams: what == FORWARD_DATAGRAMS,
+        echoes: what == FORWARD_ECHOES,
+    };
+    let Ok(later) = spaces.sockets(thread, kind) else {
+        return NO_SOCKET;
+    };
+    match what {
+        FORWARD_DATAGRAMS => links.datagrams_later(kind.ipv6, &later) as i64,
+        FORWARD_ECHOES => links.echoes_later(kind.ipv6, &later) as i64,
+        _ => (links.connect_later(to, &later))
+            .map_or_else(|error| -i64::from(error), |link| link as i64),
+    }
+}
+}
+
+/// What [`forward_open`] is asked for, beside a connection (`HOSTED_FORWARD_*`).
+const FORWARD_DATAGRAMS: u64 = 1;
+const FORWARD_ECHOES: u64 = 2;
 
 kernel_abi! {
 /// This side's address. -ENOTCONN while there is none.

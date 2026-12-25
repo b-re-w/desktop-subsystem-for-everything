@@ -258,6 +258,11 @@ struct hosted_network {
 #define HOSTED_SOCKET_COUNT4	4
 #define HOSTED_SOCKET_COUNT6	16
 
+/* What a socket is for that forwards what others send (forward_open). */
+#define HOSTED_FORWARD_CONNECTION	0UL
+#define HOSTED_FORWARD_DATAGRAMS	1UL
+#define HOSTED_FORWARD_ECHOES		2UL
+
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
 #define HOSTED_SOCKET_KEEPALIVE	2UL	/* HOSTED_KEEPALIVE(), or 0 for never */

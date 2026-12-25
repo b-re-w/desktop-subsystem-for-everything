@@ -821,15 +821,28 @@ impl Datagrams {
         at: SocketAddr,
         wanted: Wanted,
     ) -> Result<u64, i32> {
+        let number = links.number();
+        self.open_as(number, links, socket, at, wanted)?;
+        Ok(number)
+    }
+
+    /// As [`Self::open`], for a number that the kernel has already.
+    pub(crate) fn open_as(
+        &self,
+        number: u64,
+        links: &Arc<Shared>,
+        socket: usize,
+        at: SocketAddr,
+        wanted: Wanted,
+    ) -> Result<(), i32> {
         let weak = Arc::downgrade(links);
-        let (place, _) = Place::new(links.number(), &weak, socket, at, wanted, None)?;
+        let (place, _) = Place::new(number, &weak, socket, at, wanted, None)?;
         if let Some(guard) = &self.guard {
             let first = guard.first_group(at.is_ipv6());
             place.socket.set(Setting::Group(first));
         }
-        let number = place.number;
         self.places().insert(number, Held::One(place));
-        Ok(number)
+        Ok(())
     }
 
     /// As [`Self::open`], with a socket that `now` makes at each address for `at`, which stands for
