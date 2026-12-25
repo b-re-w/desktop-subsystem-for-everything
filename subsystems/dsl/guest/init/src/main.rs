@@ -29,6 +29,9 @@ mod distribution;
 #[path = "init.linux.rs"]
 mod init;
 #[cfg(target_os = "linux")]
+#[path = "services.linux.rs"]
+mod services;
+#[cfg(target_os = "linux")]
 #[path = "shell.linux.rs"]
 mod shell;
 #[cfg(target_os = "linux")]

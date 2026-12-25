@@ -13,8 +13,13 @@
 //! when D-Bus or a socket calls for them and stop when nobody uses them. A desktop shell, file
 //! indexers, calendar and contact servers and display settings daemons are not started, because
 //! the host does that work. Jobs that a distribution runs on timers start while nobody uses the
-//! host ([`HOST_IDLE_JOBS`]), not on timers of their own. Servers that wait on
-//! a port (sshd) run only once the user turns them on, through socket activation.
+//! host ([`HOST_IDLE_JOBS`]), not on timers of their own.
+//!
+//! What the user turned on, by hand or by installing its package, starts as soon as all of that is
+//! up, and nothing waits for it ([`services`]). What the distribution's image has turned on is off
+//! until the user turns it on: the guest's first program tells the two apart and hides the
+//! image's (`guest/init/src/services.linux.rs`). A mask below is for what may not run even then, or
+//! what something else than its being turned on would start.
 //!
 //! The other parts of DSL (its windows, its joins with the host, CUDA) add their own units and
 //! files the same way, as [`Addition`]s: a unit goes under `/run` and is started with the
@@ -44,6 +49,8 @@ pub enum Entry {
     },
     /// A symbolic link to `target` outside `/run`, in that layer too.
     OverlaidLink { path: String, target: String },
+    /// Nothing, where the publisher has a file: that layer says that there is none.
+    Hidden { path: String },
 }
 
 /// Whom a unit is for.
@@ -219,16 +226,7 @@ pub const MASKED_SYSTEM: &[&str] = &[
     "upower.service",
     "thermald.service",
     "bluetooth.service",
-    "cups-browsed.service",
-    "avahi-daemon.service",
-    "avahi-daemon.socket",
-    "whoopsie.service",
     "apport.service",
-    "kerneloops.service",
-    "unattended-upgrades.service",
-    // A server waiting on a port runs only when the user turns it on.
-    "ssh.service",
-    "ssh.socket",
 ];
 
 /// User units that are masked: the desktop shell, indexers, calendar and contacts, and the
@@ -321,10 +319,65 @@ fn jobs() -> [Addition; 2] {
     })
 }
 
+/// The file that is there once a distribution is up.
+pub const UP: &str = "/run/dsl/up";
+
+/// Starts what the user turned on. systemd is told by the kernel when [`UP`] comes there. What
+/// systemd starts with has ended by then, so a service that takes long, or never comes up, holds
+/// up nothing.
+const SERVICES_PATH: &str = "\
+[Unit]
+Description=Waits until the distribution is up
+[Path]
+PathExists=/run/dsl/up
+Unit=dsl-services.target
+";
+
+/// The units that start `turned_on`, the names of the units the user turned on. They are named in
+/// a unit's text and not by links, which `systemctl` would take for the user's own.
+pub fn services<'a>(turned_on: impl IntoIterator<Item = &'a str>) -> Vec<Addition> {
+    let wants: String = turned_on
+        .into_iter()
+        .map(|name| format!("Wants={name}\n"))
+        .collect();
+    if wants.is_empty() {
+        return Vec::new();
+    }
+    let target = format!("[Unit]\nDescription=What the user turned on\n{wants}");
+    [
+        ("dsl-services.path", SERVICES_PATH.to_owned(), true),
+        ("dsl-services.target", target, false),
+    ]
+    .map(|(name, text, started)| Addition::Unit {
+        scope: Scope::System,
+        name: name.to_owned(),
+        text,
+        started,
+    })
+    .into()
+}
+
+/// The keys of the distribution's SSH server. An image has none, and the program that makes them
+/// at the first start of a rented computer does not run here.
+const SSH_KEYS: &str = "\
+[Unit]
+Description=Makes the keys of the SSH server
+ConditionPathExistsGlob=!/etc/ssh/ssh_host_*_key
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+";
+
+const SSH_NEEDS_KEYS: &str = "\
+[Unit]
+Wants=dsl-ssh-keys.service
+After=dsl-ssh-keys.service
+";
+
 /// Everything under `/run` for one distribution. `nameservers` are the host's DNS servers,
 /// which the distribution's `/etc/resolv.conf` reaches through systemd-resolved's own path,
 /// so it needs no resolver running.
-pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> Vec<Entry> {
+pub fn entries(nameservers: &[String], additions: &[Addition]) -> Vec<Entry> {
     let mut entries = vec![
         Entry::File {
             path: format!("/run/systemd/system/{TARGET}"),
@@ -339,11 +392,16 @@ pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> 
             text: FSTAB.into(),
             mode: 0o644,
         },
+        Entry::File {
+            path: "/run/systemd/system/dsl-ssh-keys.service".to_owned(),
+            text: SSH_KEYS.to_owned(),
+        },
+        Entry::File {
+            path: "/run/systemd/system/ssh.service.d/dsl.conf".to_owned(),
+            text: SSH_NEEDS_KEYS.to_owned(),
+        },
     ];
     for unit in MASKED_SYSTEM {
-        if ssh_on && unit.starts_with("ssh.socket") {
-            continue;
-        }
         entries.push(Entry::Mask {
             path: format!("/run/systemd/system/{unit}"),
         });
@@ -379,6 +437,10 @@ pub fn entries(nameservers: &[String], ssh_on: bool, additions: &[Addition]) -> 
 
 /// The arguments systemd starts with in a distribution: it is the namespace's first process and
 /// starts [`TARGET`] alone. `shown` has it say on the console what it starts.
+///
+/// At what it takes for the first start of a computer systemd turns on every unit that the
+/// distribution would have on, which would then pass for the user's. DSL's is none: the image was
+/// installed already.
 pub fn systemd_arguments(shown: bool) -> Vec<String> {
     vec![
         "/sbin/init".to_owned(),
@@ -386,6 +448,7 @@ pub fn systemd_arguments(shown: bool) -> Vec<String> {
         "--system".to_owned(),
         "--log-target=journal-or-kmsg".to_owned(),
         format!("--show-status={shown}"),
+        "systemd.condition-first-boot=no".to_owned(),
     ]
 }
 
@@ -408,7 +471,7 @@ mod tests {
         let arguments = systemd_arguments(false);
         assert_eq!(arguments[0], "/sbin/init");
         assert!(arguments.contains(&format!("--unit={TARGET}")));
-        let entries = entries(&[], false, &[]);
+        let entries = entries(&[], &[]);
         let Entry::File { text, .. } = &entries[0] else {
             panic!()
         };
@@ -421,14 +484,14 @@ mod tests {
 
     #[test]
     fn l_nfr1_everything_but_the_table_of_file_systems_is_under_run() {
-        for entry in entries(&["192.0.2.1".into()], false, &[]) {
+        for entry in entries(&["192.0.2.1".into()], &[]) {
             let path = match &entry {
                 Entry::File { path, .. } | Entry::Mask { path } | Entry::Link { path, .. } => path,
                 Entry::Overlaid { path, .. } => {
                     assert_eq!(path, "/etc/fstab", "a file of the publisher's is hidden");
                     continue;
                 }
-                Entry::OverlaidLink { path, .. } => {
+                Entry::OverlaidLink { path, .. } | Entry::Hidden { path } => {
                     panic!("{path} is not DSL's own")
                 }
             };
@@ -438,7 +501,7 @@ mod tests {
 
     #[test]
     fn l_fr3_the_table_of_file_systems_names_no_disk_the_distribution_does_not_have() {
-        let entries = entries(&[], false, &[]);
+        let entries = entries(&[], &[]);
         let table = entries.iter().find_map(|entry| match entry {
             Entry::Overlaid { path, text, .. } if path == "/etc/fstab" => Some(text),
             _ => None,
@@ -451,7 +514,7 @@ mod tests {
 
     #[test]
     fn l_nfr1_desktop_shell_indexers_and_timers_do_not_start() {
-        let entries = entries(&[], false, &[]);
+        let entries = entries(&[], &[]);
         let masked = masked(&entries);
         for name in [
             "tracker-miner-fs-3.service",
@@ -460,7 +523,6 @@ mod tests {
             "apt-daily.timer",
             "man-db.timer",
             "fstrim.timer",
-            "ssh.socket",
         ] {
             assert!(masked.iter().any(|path| path.ends_with(name)), "{name}");
         }
@@ -474,7 +536,7 @@ mod tests {
     fn l_nfr1_the_jobs_wait_for_the_host_without_a_process() {
         assert!(JOBS_PATH.contains(&format!("DirectoryNotEmpty={JOBS}\n")));
         assert!(JOBS_SERVICE.contains(&format!("WorkingDirectory={JOBS}\n")));
-        let entries = entries(&[], false, &[]);
+        let entries = entries(&[], &[]);
         let wanted = |name: &str| {
             let link = format!("/run/systemd/system/{TARGET}.wants/{name}");
             let mut entries = entries.iter();
@@ -484,11 +546,41 @@ mod tests {
     }
 
     #[test]
-    fn l_nfr1_sshd_runs_by_socket_once_the_user_turns_it_on() {
-        let entries = entries(&[], true, &[]);
+    fn l_fr3_the_user_can_turn_on_the_images_servers() {
+        let entries = entries(&[], &[]);
         let masked = masked(&entries);
-        assert!(!masked.iter().any(|path| path.ends_with("ssh.socket")));
-        assert!(masked.iter().any(|path| path.ends_with("ssh.service")));
+        // `systemctl enable` refuses a unit that is masked.
+        for name in ["ssh.service", "ssh.socket", "unattended-upgrades.service"] {
+            assert!(!masked.iter().any(|path| path.ends_with(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn l_fr3_what_the_user_turned_on_starts_once_the_distribution_is_up() {
+        assert!(services([]).is_empty());
+        let units = services(["atd.service", "mine@a.timer"]);
+        let unit = |wanted: &str| {
+            units.iter().find_map(|unit| match unit {
+                Addition::Unit {
+                    name,
+                    text,
+                    started,
+                    ..
+                } if name == wanted => Some((text.as_str(), *started)),
+                _ => None,
+            })
+        };
+        let (target, started) = unit("dsl-services.target").unwrap();
+        assert!(target.ends_with("Wants=atd.service\nWants=mine@a.timer\n"));
+        assert!(!started, "the distribution would not be up before them");
+        let (path, started) = unit("dsl-services.path").unwrap();
+        assert!(path.contains(&format!("PathExists={UP}\n")) && started);
+    }
+
+    #[test]
+    fn l_fr3_no_start_is_a_computers_first() {
+        let word = "systemd.condition-first-boot=no";
+        assert!(systemd_arguments(false).iter().any(|it| it == word));
     }
 
     #[test]
@@ -504,7 +596,7 @@ mod tests {
             text: "[Service]\nExecStart=/bin/true\n".into(),
             started: true,
         };
-        let entries = entries(&[], false, &[unit]);
+        let entries = entries(&[], &[unit]);
         assert!(entries.contains(&Entry::Link {
             path: format!("/run/systemd/system/{TARGET}.wants/dsl-example.service"),
             target: "/run/systemd/system/dsl-example.service".into(),
@@ -518,7 +610,7 @@ mod tests {
             target: "/run/dsl/parts/cuda/libcuda.so.1".into(),
         };
         assert!(matches!(
-            entries(&[], false, &[link]).last(),
+            entries(&[], &[link]).last(),
             Some(Entry::OverlaidLink { path, .. }) if path.ends_with("libcuda.so.1")
         ));
     }
@@ -530,7 +622,7 @@ mod tests {
             bytes: vec![0x7f, b'E', b'L', b'F'],
             mode: 0o755,
         };
-        let entries = entries(&[], false, &[file]);
+        let entries = entries(&[], &[file]);
         assert!(matches!(
             entries.last(),
             Some(Entry::Overlaid { path, mode: 0o755, .. }) if path.ends_with("libexample.so.1")
