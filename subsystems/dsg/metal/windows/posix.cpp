@@ -131,7 +131,9 @@ void* dlsym(void* handle, const char* symbol) {
     return address;
 }
 
-int dlclose(void* handle) { return FreeLibrary(static_cast<HMODULE>(handle)) ? 0 : -1; }
+// The library stays loaded, as POSIX allows. LLVM leaves Windows a function to call when a thread or the
+// process ends, and a process that ends after LLVM was unloaded crashes in it.
+int dlclose(void*) { return 0; }
 
 const char* dlerror() {
     if (loadError == 0) {
