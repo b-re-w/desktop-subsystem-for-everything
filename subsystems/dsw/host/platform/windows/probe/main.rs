@@ -72,6 +72,8 @@ mod inside {
         match done {
             Ok(()) => 0,
             Err(why) => {
+                // Nothing of an app stays that could not be installed, so the log gets it too.
+                eprintln!("{}: {why}", own.display());
                 let _ = fs::write(ANSWER, why);
                 1
             }
@@ -86,7 +88,17 @@ mod inside {
         }
         let program = Path::new(FOLDER).join("probe.exe");
         fs::create_dir(FOLDER).map_err(|why| said("making the folder", why))?;
-        fs::copy(own, &program).map_err(|why| said("copying the program", why))?;
+        fs::copy(own, &program).map_err(|why| {
+            // Which side of it was refused.
+            let read = fs::read(own).map(|bytes| bytes.len());
+            let write = fs::write(&program, "");
+            format!(
+                "copying {} to {}: {why}; reading the one alone: {read:?}; writing the other: \
+                 {write:?}",
+                own.display(),
+                program.display()
+            )
+        })?;
         fs::write(r"C:\Windows\dsw-probe.ini", "probe").map_err(|why| said("the system", why))?;
         for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
             write_value(root)?;
