@@ -37,6 +37,7 @@
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`ports`]: the distributions' ports at the host's `localhost`.
 //! - [`power`]: starts and ends each distribution while the others go on.
+//! - [`programs`]: the programs of a Windows host that the distributions run.
 //! - [`running`]: one service and one kernel for each user at a time.
 //! - [`service`]: the service's answers to DSL's other programs.
 //! - [`session`]: what the service knows of the user's guest.
@@ -94,6 +95,7 @@ pub mod place;
 pub mod places;
 pub mod ports;
 pub mod power;
+pub mod programs;
 pub mod running;
 pub mod service;
 pub mod session;

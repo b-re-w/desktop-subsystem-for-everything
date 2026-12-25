@@ -517,6 +517,16 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them
 
+      - name: Run programs of Windows from Ubuntu
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows_programs::l_fr18_a_program_of_windows_runs_from_the_shell
+
+      - name: Give programs of Windows the terminal of Ubuntu's shell
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows_programs::l_fr18_a_program_of_windows_has_the_shells_terminal
+
       - name: Run Docker in Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl

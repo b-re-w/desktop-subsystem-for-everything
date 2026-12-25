@@ -22,6 +22,8 @@ mod tarballs;
 mod terminal;
 mod two;
 mod user_files;
+#[cfg(windows)]
+mod windows_programs;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
 const ALWAYS: [&str; 3] = ["systemd", "systemd-journal", "dbus-daemon"];

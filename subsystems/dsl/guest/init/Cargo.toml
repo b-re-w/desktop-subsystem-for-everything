@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 # The units and threads that join each distribution with the host.
 dsl-integration = { path = "../integration" }
+# The programs of a Windows host that the distributions run.
+dsl-run = { path = "../run" }
+dsl-run-protocol = { path = "../../protocol/run" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Tells DSL's service on the host which distributions are up.

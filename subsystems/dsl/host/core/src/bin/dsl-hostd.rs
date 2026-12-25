@@ -135,6 +135,10 @@ impl Arguments {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = dsl_host_core::programs::in_console() {
+        return code;
+    }
     let mut held = None;
     let waiting = Arc::new(Waiting::default());
     let done = Arguments::read().and_then(|arguments| {

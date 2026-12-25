@@ -24,6 +24,7 @@ use crate::exports::Exports;
 use crate::held::Held;
 use crate::integration::is_sandbox;
 use crate::looking::{Looking, Looks};
+use crate::programs::Programs;
 use crate::session::{KeptOff, Session};
 use crate::shells::Shells;
 use crate::{install, own_settings};
@@ -64,6 +65,7 @@ pub struct Power {
     joined: OnceLock<Joined>,
     held: OnceLock<Held>,
     exports: Arc<Exports>,
+    programs: Arc<Programs>,
     now: Mutex<Now>,
     /// The guest came or went.
     changed: Condvar,
@@ -86,6 +88,7 @@ impl Power {
             joined: OnceLock::new(),
             held: OnceLock::new(),
             exports: Arc::default(),
+            programs: Arc::new(Programs::new(state)),
             now: Mutex::new(Now {
                 wanted: first.iter().map(|id| (id.clone(), false)).collect(),
                 ..Now::default()
@@ -108,6 +111,11 @@ impl Power {
     /// Passes the tarballs on that the guest writes.
     pub fn exports(&self) -> &Arc<Exports> {
         &self.exports
+    }
+
+    /// Knows which distribution asks for a program of the host's.
+    pub fn programs(&self) -> &Arc<Programs> {
+        &self.programs
     }
 
     /// Goes by the list of the installed distributions as it is now.
@@ -153,12 +161,23 @@ impl Power {
             return self.ended(id, &format!("cannot start: {why}"));
         }
         let shares = self.joined.get().map(|joined| (joined.shares)(id));
+        // An export runs nothing.
+        let programs = if export {
+            Ok(None)
+        } else {
+            self.programs.starts(id)
+        };
+        let windows_programs = programs.unwrap_or_else(|why| {
+            eprintln!("dsl-hostd: {id} runs no programs of Windows: {why}");
+            None
+        });
         let start = StartDistribution {
             id: id.to_owned(),
             chosen: Some(own_settings::chosen(&self.state, id)),
             sandbox: is_sandbox(),
             shares: shares.unwrap_or_default(),
             export,
+            windows_programs,
         };
         self.shells.tell_guest(Body::StartDistribution(start));
     }
@@ -428,6 +447,19 @@ mod tests {
         // With what the user chose for that one.
         assert_eq!(start.chosen.unwrap().host_name.as_deref(), Some("work"));
         assert!(power.start("c").is_err());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr18_each_start_has_a_key_of_its_own_for_programs_of_windows() {
+        let (power, mut guest, state) = power("programs");
+        power.guest_is_there();
+        power.start("b").unwrap();
+        let [a, b] = [started(&mut guest), started(&mut guest)].map(|start| start.windows_programs);
+        assert_eq!((a.is_some(), b.is_some()), (cfg!(windows), cfg!(windows)));
+        if let (Some(a), Some(b)) = (a, b) {
+            assert_ne!(a.key, b.key);
+        }
         std::fs::remove_dir_all(state).unwrap();
     }
 

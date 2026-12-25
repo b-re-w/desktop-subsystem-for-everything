@@ -121,6 +121,17 @@ message StartDistribution {
   // Nothing of it runs: the guest writes all of its files to a tarball over a link of the host's
   // (files.rs), and says DistributionEnded once it is done with them.
   bool export = 5;
+  // From a host of Windows alone: what the distribution needs to run its programs.
+  WindowsPrograms windows_programs = 6;
+}
+
+message WindowsPrograms {
+  // By this the host knows which distribution asks. It is another one at each start. The guest's
+  // first program keeps it in its memory and gives it to nobody, not to the distribution either.
+  bytes key = 1;
+  // The folders of the host's PATH as the distribution has them, with a colon between them. Its
+  // own file may do without them.
+  string path = 2;
 }
 
 // What a distribution's `/etc/wsl.conf` says of these settings, read as it starts.

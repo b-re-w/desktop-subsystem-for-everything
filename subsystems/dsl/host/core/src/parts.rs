@@ -7,6 +7,7 @@
 //!   and the input method;
 //! - `integration` (`src/integration/`): the start menu, sound and file sharing;
 //! - `ports` (`src/ports.rs`): the distributions' ports at the host's `localhost`;
+//! - `programs` (`src/programs.rs`, Windows): the host's programs that the distributions run;
 //! - `cuda` (`subsystems/dsl/host/cuda/`): the CUDA driver API on the host's GPU.
 //!
 //! A part names the programs of the host the guest reaches ([`Part::links`]), which the kernel
@@ -105,6 +106,8 @@ pub fn parts() -> Vec<Box<dyn Part>> {
         Box::new(crate::windows::Windows::default()),
         Box::new(crate::integration::Integration::default()),
         Box::new(crate::ports::Channels::default()),
+        #[cfg(windows)]
+        Box::new(crate::programs::Links::default()),
         #[cfg(any(windows, target_os = "linux"))]
         Box::new(crate::cuda::Cuda::default()),
     ]
