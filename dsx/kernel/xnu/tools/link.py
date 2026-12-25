@@ -14,6 +14,10 @@ Read from the environment:
   DSX_XNU_MACOS       the version of macOS the kernel is of
   DSX_XNU_UNDEFINED   "list" to go on when a symbol that nothing defines is not in undefined.txt
 
+The kernel's exported symbols list aliases (_vm_allocate is _vm_allocate_external), and some of the
+kernel's own code calls a function by such a name. The makefiles give the list, and the names
+that are asked for are made from it.
+
 Apple does not publish every object the kernel is linked with, and a machine layer that is
 being written lacks others. undefined.txt names the functions that nothing defines. Each gets a
 body that says its name and ends the kernel. A name that is missing there is an error, so that
@@ -60,7 +64,7 @@ PROTECTIONS = [
 
 
 def parse(arguments):
-    objects, output, symbolsets = [], None, None
+    objects, output, symbolsets, aliases = [], None, None, None
     rest = iter(arguments)
     for argument in rest:
         if argument == "-filelist":
@@ -71,11 +75,13 @@ def parse(arguments):
             next(rest)
         elif argument.startswith("-Wl,-sectcreate,__LINKINFO,__symbolsets,"):
             symbolsets = argument.rsplit(",", 1)[1]
+        elif argument.startswith("-Wl,-alias_list,"):
+            aliases = argument.rsplit(",", 1)[1]
         elif not argument.startswith("-") and argument.endswith(".o"):
             objects.append(argument)
-    if not output or not symbolsets:
+    if not output or not symbolsets or not aliases:
         sys.exit("link.py: this is not a link of the kernel")
-    return objects, output, symbolsets
+    return objects, output, symbolsets, aliases
 
 
 def symbols(llvm, listed):
@@ -109,7 +115,7 @@ def stub(name):
 
 
 def main():
-    objects, output, symbolsets = parse(sys.argv[1:])
+    objects, output, symbolsets, aliases = parse(sys.argv[1:])
     objects += os.environ.get("DSX_XNU_OBJECTS", "").split()
     llvm = pathlib.Path(os.environ["DSX_XNU_LLVM"])
     macos = os.environ["DSX_XNU_MACOS"]
@@ -117,6 +123,12 @@ def main():
     listed = f"{output}.objects"
     pathlib.Path(listed).write_text("".join(f"{path}\n" for path in objects))
     defined, wanted = symbols(llvm, listed)
+    # A line is what a name stands for, and the name.
+    named = [line.split() for line in pathlib.Path(aliases).read_text().splitlines() if line]
+    named = [
+        (symbol, name) for symbol, name in named if name in wanted - defined and symbol in defined
+    ]
+    defined |= {name for _, name in named}
     undefined = sorted(
         name for name in wanted - defined if not name.startswith(MADE_BY_LINKER)
     )
@@ -151,6 +163,8 @@ def main():
         command += ["-sectalign", segment, section, "0x1000"]
     for renamed in RENAMED_SECTIONS:
         command += ["-rename_section", *renamed]
+    for symbol, name in named:
+        command += ["-alias", symbol, name]
     for segment, protection in PROTECTIONS:
         command += ["-segprot", segment, protection, protection]
     command += ["-sectcreate", "__PRELINK_TEXT", "__text", empty]
