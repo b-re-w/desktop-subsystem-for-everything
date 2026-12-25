@@ -13,6 +13,9 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use dsl_base_protocol::files::{LIMIT_IS, LIMIT_LINK, LIMIT_NONE};
+use dsx_transport::host_link;
+
 use crate::carry;
 use crate::services;
 use crate::sys::{self, c_path, fail, mount};
@@ -83,7 +86,10 @@ impl User<'_> {
         }
         mount(&disk, &names, "ext4", FLAGS, EXT4)?;
         // The host's files hold what the guest's do and nothing else, and so there is one cache of them.
-        let contents = format!("contents={HOST_FOLDER}{}/{CONTENTS},plain", self.id);
+        let mut contents = format!("contents={HOST_FOLDER}{}/{CONTENTS},plain", self.id);
+        if let Some((limit, used)) = limit(self.id)? {
+            contents += &format!(",limit={limit},used={used}");
+        }
         let source = names.to_string_lossy();
         let mounted = mount(&source, self.data, "hosted_data", FLAGS, &contents);
         // That has a mount of its own of the ext4, which nobody else has a use for.
@@ -196,6 +202,31 @@ impl User<'_> {
         in_host_folder(self.id, self.place, |folder| {
             fs::File::create(folder.join(CARRIED))?.sync_all()
         })
+    }
+}
+
+/// The most that the files of the distribution `id` may take, when the user set a limit, and what they
+/// take now, as the host counts it. Nothing writes to them until they are mounted.
+fn limit(id: &str) -> io::Result<Option<(u64, u64)>> {
+    // Whoever exports a distribution writes nothing to it, and gives no such link.
+    let Some(link) = host_link::link(LIMIT_LINK)? else {
+        return Ok(None);
+    };
+    let failed = |why: String| io::Error::other(format!("the limit of {id}: {why}"));
+    let mut host = host_link::framed(link);
+    let told = host
+        .send(id.as_bytes())
+        .and_then(|()| host.recv(None))
+        .map_err(|why| failed(why.to_string()))?;
+    let text = String::from_utf8_lossy(told.get(1..).unwrap_or_default()).into_owned();
+    let numbers = |text: &str| {
+        let (limit, used) = text.split_once(' ')?;
+        Some((limit.parse().ok()?, used.parse().ok()?))
+    };
+    match told.first() {
+        Some(&LIMIT_NONE) => Ok(None),
+        Some(&LIMIT_IS) => numbers(&text).ok_or_else(|| failed(text)).map(Some),
+        _ => Err(failed(text)),
     }
 }
 

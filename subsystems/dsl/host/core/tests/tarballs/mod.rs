@@ -1,4 +1,8 @@
-//! A distribution that goes to a tarball and comes back.
+//! A distribution that goes to a tarball and comes back, to another folder, and under a limit.
+
+use std::path::{Path, PathBuf};
+
+use dsl_host_core::{kernel, layout};
 
 use crate::{given, program, shell, Shell};
 
@@ -163,4 +167,69 @@ fn l_fr14_a_distribution_is_made_of_a_file_that_the_user_has() {
     assert!(made.success());
     shell.id = "mine".to_owned();
     assert_eq!(shell.must(&["cat", "/proc/1/comm"]).trim(), "systemd");
+}
+
+/// Another drive where the runner has one, and another folder elsewhere.
+fn elsewhere(shell: &Shell) -> PathBuf {
+    let name = format!("dsl-moved-{}", std::process::id());
+    if cfg!(windows) {
+        Path::new(r"C:\").join(name)
+    } else {
+        shell.state.with_extension(name)
+    }
+}
+
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit() {
+    let shell = shell("moved");
+    shell.say_faults();
+    write_files(&shell);
+    let before = look(&shell);
+    let to = elsewhere(&shell);
+    let to_text = to.to_str().unwrap();
+    assert!(!dsl(&shell, &["move", &shell.id, to_text]).status.success());
+    assert!(!to.exists());
+    shell.power_off();
+    must(&shell, &["move", &shell.id, to_text]);
+    assert!(!layout::own_place(&shell.state, &shell.id).exists());
+    assert!(to.join(layout::FILES).join(kernel::NAMES_FILE).is_file());
+    same(&before, &look(&shell));
+
+    // Its files now, and 200 MB more.
+    let used = |shell: &Shell| -> Vec<u64> {
+        let said = shell.must(&["df", "--block-size=1", "--output=size,used,avail", "/"]);
+        let last = said.lines().last().unwrap().split_whitespace();
+        last.map(|number| number.parse().unwrap()).collect()
+    };
+    shell.power_off();
+    must(&shell, &["limit", &shell.id, "400MB"]);
+    let begin = used(&shell);
+    assert_eq!(begin[0], 400 << 20);
+    shell.script(
+        "set -e
+cd /srv
+! dd if=/dev/zero of=much bs=1M count=500 2> why
+grep 'No space left' why
+rm much
+dd if=/dev/zero of=some bs=1M count=100 conv=fsync",
+    );
+    let with = used(&shell);
+    assert!(
+        with[1].abs_diff(begin[1] + (100 << 20)) < 16 << 20,
+        "{begin:?} and {with:?}"
+    );
+    // The host's own count at the next start says the same.
+    shell.power_off();
+    let again = used(&shell);
+    assert!(
+        again[1].abs_diff(with[1]) < 16 << 20,
+        "{with:?} and {again:?}"
+    );
+    shell.power_off();
+    must(&shell, &["limit", &shell.id, "none"]);
+    assert!(used(&shell)[0] > 400 << 20);
+    shell.power_off();
+    must(&shell, &["remove", &shell.id]);
+    assert!(!to.exists());
 }

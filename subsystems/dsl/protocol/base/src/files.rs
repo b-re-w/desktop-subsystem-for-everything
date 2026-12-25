@@ -14,3 +14,13 @@ pub const EXPORT_BYTES: u8 = 0;
 pub const EXPORT_DONE: u8 = 1;
 /// No more comes, and the text says why.
 pub const EXPORT_FAILED: u8 = 2;
+
+/// The link over which the first program asks for the most that a distribution's files may take: a frame
+/// with its id. The first byte of the answer says what it is.
+pub const LIMIT_LINK: &str = "dsl-limit";
+/// They may take what the host's drive has.
+pub const LIMIT_NONE: u8 = 0;
+/// The limit and what they take now, two numbers of bytes as text with a space between.
+pub const LIMIT_IS: u8 = 1;
+/// The host cannot say, and the text says why.
+pub const LIMIT_UNKNOWN: u8 = 2;

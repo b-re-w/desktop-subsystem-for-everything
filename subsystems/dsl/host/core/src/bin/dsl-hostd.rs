@@ -37,7 +37,8 @@ use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
-    choosing, data_files, install, layout, leaving, log, places, running, service, session_end,
+    choosing, data_files, install, layout, leaving, limit, log, places, running, service,
+    session_end,
 };
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
@@ -263,8 +264,10 @@ fn run_guest(
         .take(Shells::listen(state)?)
         .map_err(|why| why.to_string())?;
     let given = parts::prepare(&mut parts, &about)?;
+    let (limits, limits_end) = limit::serve(state)?;
     let mut links = vec![Control::link(state), Shells::link(state)];
     links.extend(parts::links(&parts));
+    links.push(limits);
     let container = dsl_host_core::container::name()
         .map_err(|why| format!("this user's container has no name: {why}"))?;
     let plan = kernel::plan(&Start {
@@ -330,6 +333,7 @@ fn run_guest(
     for part in &mut parts {
         part.stopped();
     }
+    limits_end.close();
     let said = errors.and_then(|errors| errors.join().ok());
     let why = why_ended(
         status.code(),

@@ -1,5 +1,5 @@
 //! What the `dsl` command does with the files of distributions: installs one, writes one to a tarball and
-//! makes one of it, and takes one to another folder.
+//! makes one of it, takes one to another folder, and limits its size.
 
 use std::fs::File;
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -7,13 +7,13 @@ use std::path::Path;
 
 use crate::distros::{self, Processor};
 use crate::export::{self, Compress};
-use crate::install::{self, Computer, Source};
+use crate::install::{self, size, Computer, Source};
 use crate::running::Running;
-use crate::{import, layout};
+use crate::{import, layout, limit};
 
 pub const USAGE: &str = "dsl install [--from-file <file>] [--location <folder>] [<id>] | \
      dsl export <id> <file>|- [--gzip|--xz] | dsl import [--location <folder>] <name> <file>|- | \
-     dsl move <id> <folder>";
+     dsl move <id> <folder> | dsl limit <id> [<size>|none]";
 
 /// Does what `words` say, or gives `None` when they are of no command here. `stop` stops DSL.
 pub fn run(
@@ -38,6 +38,8 @@ pub fn run(
             give_out(state, id, file, compress, stop)
         }
         ["move", id, folder] => install::relocate(state, id, Path::new(folder), &mut Computer),
+        ["limit", id] => show_limit(state, id),
+        ["limit", id, most] => set_limit(state, id, most),
         _ => return None,
     })
 }
@@ -165,6 +167,28 @@ fn give_out(
     }
     export::export(state, id, to, &mut output, compress)?;
     output.flush().map_err(|why| why.to_string())
+}
+
+fn show_limit(state: &Path, id: &str) -> Result<(), String> {
+    check_installed(state, id)?;
+    let at = |why| format!("{}: {why}", layout::limit(state, id).display());
+    match limit::read(state, id).map_err(at)? {
+        Some(limit) => println!("{limit} ({})", size(limit)),
+        None => println!("none"),
+    }
+    Ok(())
+}
+
+fn set_limit(state: &Path, id: &str, most: &str) -> Result<(), String> {
+    check_installed(state, id)?;
+    let limit = match most {
+        "none" => None,
+        most => Some(limit::parse(most)?),
+    };
+    limit::write(state, id, limit)
+        .map_err(|why| format!("{}: {why}", layout::limit(state, id).display()))?;
+    eprintln!("dsl: this holds from the next start of {id} on");
+    Ok(())
 }
 
 #[cfg(test)]

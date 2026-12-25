@@ -22,6 +22,7 @@
 //! - [`kernel`]: how the one kernel process starts, with every distribution.
 //! - [`layout`]: what is where in the folder of a user's state.
 //! - [`leaving`]: what DSL takes back from a user when it is removed from the computer.
+//! - [`limit`]: the most that a distribution may take of the host's drive.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - `moving`: copies a distribution to another drive.
@@ -66,6 +67,7 @@ pub mod integration;
 pub mod kernel;
 pub mod layout;
 pub mod leaving;
+pub mod limit;
 pub mod lock;
 pub mod log;
 mod moving;

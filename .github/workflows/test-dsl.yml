@@ -461,6 +461,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_a_distribution_is_made_of_a_file_that_the_user_has
 
+      - name: Move Ubuntu to another folder and limit its size
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit
+
       - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl

@@ -13,6 +13,8 @@
 //! dsl import [--location <folder>] <name> <file>|-
 //!                          makes a distribution of such a tarball, or of one that WSL exported
 //! dsl move <id> <folder>   takes a distribution to another folder or drive
+//! dsl limit <id> [<size>|none]
+//!                          shows or sets the most that its files may take, such as 50GB
 //! dsl start [<id>]         starts a distribution, or the default one, and ends once it is up
 //! dsl stop [<id>] [--force]
 //!                          shuts one down, or the default one, and ends once it is off; the

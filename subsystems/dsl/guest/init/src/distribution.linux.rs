@@ -586,7 +586,13 @@ fn make_devices(dev: &Path, id: &str) -> io::Result<()> {
 /// another distribution, whose files the host's programs would then find to be this one's.
 fn is_for_others(device: &str, id: &str) -> bool {
     device.strip_prefix("host-").is_some_and(|name| {
-        [dsl_base_protocol::LINK, dsl_base_protocol::SHELL_LINK, LINK].contains(&name)
+        [
+            dsl_base_protocol::LINK,
+            dsl_base_protocol::SHELL_LINK,
+            dsl_base_protocol::files::LIMIT_LINK,
+            LINK,
+        ]
+        .contains(&name)
             || name.strip_prefix(FILES_LINK).is_some_and(|of| of != id)
     })
 }
