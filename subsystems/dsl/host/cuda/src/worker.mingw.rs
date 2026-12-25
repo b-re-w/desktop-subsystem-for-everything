@@ -9,14 +9,15 @@
 //! that waited for the kernel ([`Program::printed`]). This process's own lines go to the standard
 //! error it was started with.
 
-use crate::pipe::{first_of, wide, Pipe, Under};
 use crate::serve::{serve, Library as Calls, Order};
 use crate::service::{CUDA_LIBRARY, HEAD, LINE, NVML_LIBRARY};
+use crate::ROOM;
 use crate::{cuda, nvml, word_at, Memory, Program};
 use dsl_cuda_calls::generate::{ERRORS, OUTPUT};
 use dsl_cuda_calls::ring::{Bell, Region, REGION};
 use dsl_cuda_calls::{variables, Ask, Hello, Library, LineKind, LONGEST_ENVIRONMENT, TAKEN};
 use dsx_memory::{Borrowed, Lent};
+use dsx_process::pipe::{first_of, wide, Pipe, Under};
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
@@ -61,7 +62,7 @@ impl Printed {
     /// Has everything of this process's that writes to standard file `number` write here.
     fn new(number: c_int) -> io::Result<Self> {
         let name = format!(r"\\.\pipe\dsl-cuda-{}-printed-{number}", std::process::id());
-        let (pipe, theirs) = Pipe::pair(&name)?;
+        let (pipe, theirs) = Pipe::pair(&name, ROOM)?;
         let which = if number == 1 {
             STD_OUTPUT_HANDLE
         } else {

@@ -23,6 +23,8 @@ dsl-cuda-calls = { path = "../../guest/cuda/calls" }
 [target.'cfg(windows)'.dependencies]
 dsx-base = { path = "../../../../dsx/base" }
 dsx-memory = { path = "../../../../dsx/memory" }
+# The pipes between the service, a program of the guest and its worker.
+dsx-process = { path = "../../../../dsx/process" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

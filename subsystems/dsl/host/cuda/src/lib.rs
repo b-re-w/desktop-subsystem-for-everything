@@ -23,9 +23,11 @@ pub mod handles;
 pub mod nvml;
 pub mod serve;
 
+/// The room a pipe between these processes keeps for bytes on their way. What a call carries goes
+/// through memory that both sides have, so little is ever on its way here.
 #[cfg(windows)]
-#[path = "pipe.mingw.rs"]
-mod pipe;
+const ROOM: u32 = 4096;
+
 #[cfg(windows)]
 #[path = "service.mingw.rs"]
 pub mod service;
