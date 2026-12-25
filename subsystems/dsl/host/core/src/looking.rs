@@ -59,9 +59,9 @@ impl Looking {
     }
 
     /// Somebody asks for a shell, which counts until what this gives is dropped, however it ends.
-    pub fn shell(&self) -> OpenShell<'_> {
+    pub fn shell(self: &Arc<Self>) -> Looks {
         self.change(|now| now.shells += 1);
-        OpenShell(self)
+        Looks(Arc::clone(self))
     }
 
     fn hear(&self, event: &GuestEvent) {
@@ -87,10 +87,10 @@ impl Looking {
     }
 }
 
-/// A shell that is open.
-pub struct OpenShell<'a>(&'a Looking);
+/// A shell that is asked for or open.
+pub struct Looks(Arc<Looking>);
 
-impl Drop for OpenShell<'_> {
+impl Drop for Looks {
     fn drop(&mut self) {
         self.0.change(|now| now.shells -= 1);
     }

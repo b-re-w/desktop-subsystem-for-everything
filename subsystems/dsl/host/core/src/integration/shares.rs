@@ -20,7 +20,7 @@ use dsx_files::file_share::{ShareHost, FOLDERS};
 use dsx_files::folder::{Offered, EVERY_DRIVE};
 
 use super::{lock, say};
-use crate::layout;
+use crate::{layout, own_settings};
 
 /// The word the drives are chosen by.
 pub const ALL_DRIVES: &str = "drives";
@@ -35,6 +35,8 @@ pub struct Chosen {
     pub known: BTreeMap<String, bool>,
     /// The user's own folders of the host.
     pub folders: Vec<PathBuf>,
+    /// Whether the distribution's own file turns the drives off, which counts until they are chosen.
+    drives_first_off: bool,
 }
 
 impl Chosen {
@@ -68,12 +70,14 @@ impl Chosen {
     /// What the user chose for the distribution `id`.
     pub fn read(state: &Path, id: &str) -> Chosen {
         let text = std::fs::read_to_string(layout::settings(state, id)).unwrap_or_default();
-        Chosen::parse(&text)
+        let mut chosen = Chosen::parse(&text);
+        chosen.drives_first_off = own_settings::first(state, id).drives == Some(false);
+        chosen
     }
 
     pub fn write(&self, state: &Path, id: &str) -> io::Result<()> {
         let path = layout::settings(state, id);
-        dsx_files::file_write::replace_in_new_folder(&path, self.to_text().as_bytes(), "new")
+        dsx_files::file_write::replace_on_disk(&path, self.to_text().as_bytes(), "new")
     }
 
     fn add(&mut self, path: &Path) {
@@ -108,7 +112,8 @@ impl Chosen {
 
     /// Whether `name` (the drives or a standard folder) is seen.
     pub fn is_on(&self, name: &str, sandbox: bool) -> bool {
-        self.known.get(name).copied().unwrap_or(!sandbox)
+        let first = !sandbox && !(self.drives_first_off && name == ALL_DRIVES);
+        self.known.get(name).copied().unwrap_or(first)
     }
 }
 
@@ -140,7 +145,7 @@ pub struct Shares {
 
 impl Shares {
     /// What a distribution sees now for which the user chose this.
-    fn now(chosen: &Chosen) -> Shares {
+    pub(super) fn now(chosen: &Chosen) -> Shares {
         let host = host_folders();
         let find = |name: &str| host.as_ref().and_then(|host| host.folder(name));
         Shares::of(chosen, super::is_sandbox(), &find)
@@ -172,6 +177,17 @@ impl Shares {
             drives: chosen.is_on(ALL_DRIVES, sandbox),
             folders,
         }
+    }
+
+    /// Whether the drives are seen.
+    pub(super) fn drives(&self) -> bool {
+        self.drives
+    }
+
+    /// The name the kernel mounts each folder it sees by, and where that folder is.
+    pub(super) fn mounted(&self) -> impl Iterator<Item = (&str, &Path)> + '_ {
+        let folders = self.folders.iter();
+        folders.map(|folder| (folder.name.as_str(), folder.path.as_path()))
     }
 
     /// The host's file or folder `path` as the guest is told of it: the name the kernel mounts
@@ -242,7 +258,7 @@ impl Shares {
 }
 
 /// The user's standard folders on this host.
-fn host_folders() -> Option<Box<dyn ShareHost>> {
+pub(super) fn host_folders() -> Option<Box<dyn ShareHost>> {
     #[cfg(windows)]
     {
         let sid = dsx_base::user::current_user_sid().ok()?;
@@ -304,12 +320,11 @@ impl Sharing {
         Arc::clone(&self.offered)
     }
 
-    /// The words of the kernel's command line that tell the guest of it.
-    pub fn words(&self) -> Vec<String> {
+    /// The words that tell the guest what the distribution `id` sees as it starts.
+    pub fn words(&self, id: &str) -> Vec<String> {
         let seen = lock(&self.seen);
-        seen.iter()
-            .flat_map(|(id, shares)| shares.words(id))
-            .collect()
+        let words = seen.get(id).map(|shares| shares.words(id));
+        words.into_iter().flatten().collect()
     }
 
     /// The host's file `path` as `distribution` is told of it ([`Shares::told`]).
@@ -334,14 +349,46 @@ impl Sharing {
         on: bool,
         tell: impl FnOnce(Vec<String>, Vec<String>) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.switch_with(distribution, what, on, &Shares::now, tell)
+        self.switch_with(distribution, Some((what, on)), &Shares::now, tell)
+    }
+
+    /// These are the distributions from now on. One that is new is off, and so is one that is gone.
+    pub fn set_installed(&self, distributions: &[String]) {
+        let _one_at_a_time = lock(&self.switching);
+        let before = lock(&self.seen).clone();
+        let seen = |id: &String| {
+            let shares = before.get(id).cloned();
+            shares.unwrap_or_else(|| Shares::now(&Chosen::read(&self.state, id)))
+        };
+        let after: AllShares = (distributions.iter())
+            .map(|id| (id.clone(), seen(id)))
+            .collect();
+        let (had, has) = (taken(&before), taken(&after));
+        for (name, path) in has.iter().filter(|(name, _)| !had.contains_key(*name)) {
+            if let Err(why) = self.offered.add(name, path) {
+                say(&format!("{} is not shared: {why}", path.display()));
+            }
+        }
+        for name in had.keys().filter(|name| !has.contains_key(*name)) {
+            self.offered.remove(name);
+        }
+        *lock(&self.seen) = after;
+    }
+
+    /// Has `distribution` see what its settings say by now. Its own file, which may turn the drives
+    /// off, is read as it starts. `tell` is as in [`Sharing::switch`].
+    pub fn read_again(
+        &self,
+        distribution: &str,
+        tell: impl FnOnce(Vec<String>, Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.switch_with(distribution, None, &Shares::now, tell)
     }
 
     fn switch_with(
         &self,
         distribution: &str,
-        what: &str,
-        on: bool,
+        what: Option<(&str, bool)>,
         now: &dyn Fn(&Chosen) -> Shares,
         tell: impl FnOnce(Vec<String>, Vec<String>) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -351,7 +398,9 @@ impl Sharing {
             .ok_or_else(|| format!("{distribution} is not installed"))?
             .words(distribution);
         let mut chosen = Chosen::read(&self.state, distribution);
-        chosen.set(what, on)?;
+        if let Some((what, on)) = what {
+            chosen.set(what, on)?;
+        }
         let shares = now(&chosen);
         let is = shares.words(distribution);
         let mut after = before.clone();
@@ -368,6 +417,9 @@ impl Sharing {
             added.push(name);
         }
         let done = done.and_then(|()| {
+            if what.is_none() {
+                return Ok(());
+            }
             let settings = layout::settings(&self.state, distribution);
             (chosen.write(&self.state, distribution))
                 .map_err(|e| format!("{}: {e}", settings.display()))
@@ -471,7 +523,7 @@ mod tests {
         let now = |chosen: &Chosen| Shares::of(chosen, true, &|_| None);
         let switch = |id: &str, on| {
             let mut told = (Vec::new(), Vec::new());
-            let done = sharing.switch_with(id, path, on, &now, |removed, added| {
+            let done = sharing.switch_with(id, Some((path, on)), &now, |removed, added| {
                 told = (removed, added);
                 Ok(())
             });
@@ -480,7 +532,8 @@ mod tests {
         let name = || taken(&lock(&sharing.seen)).into_keys().next();
         let (removed, added) = switch("a", true).unwrap();
         assert_eq!((removed.len(), added.len()), (0, 1));
-        assert_eq!(sharing.words(), added);
+        assert_eq!(sharing.words("a"), added);
+        assert!(sharing.words("b").is_empty());
         assert!(sharing.told("a", &work.join("x")).is_some());
         assert_eq!(sharing.told("b", &work.join("x")), None);
         let shared = name().unwrap();
@@ -510,5 +563,47 @@ mod tests {
         let drives = || vec![("c".to_owned(), root.clone())];
         let told = shares.told_with(&root.join("a b").join("c.txt"), &drives);
         assert_eq!(told.as_deref(), Some("drives:c/a b/c.txt"));
+    }
+
+    #[test]
+    fn l_fr19_a_file_of_the_guests_turns_the_drives_off_for_its_distribution_alone() {
+        let state = folder("e");
+        let now = |chosen: &Chosen| Shares {
+            drives: chosen.is_on(ALL_DRIVES, false),
+            folders: Vec::new(),
+        };
+        let sees = |id: &str| (id.to_owned(), now(&Chosen::read(&state, id)));
+        let sharing = Sharing {
+            state: state.clone(),
+            offered: Arc::new(Offered::new()),
+            seen: Mutex::new([sees("a"), sees("b")].into()),
+            switching: Mutex::default(),
+        };
+        let says = |drives| {
+            let read = own_settings::Settings {
+                drives,
+                ..Default::default()
+            };
+            own_settings::keep_first(&state, "a", &read).unwrap();
+            let mut told = None;
+            let done = sharing.switch_with("a", None, &now, |removed, added| {
+                told = Some((removed.len(), added.len()));
+                Ok(())
+            });
+            done.map(|()| told).unwrap()
+        };
+        assert_eq!(says(Some(true)), None);
+        assert_eq!(says(Some(false)), Some((1, 0)));
+        assert!(sharing.words("a").is_empty());
+        assert_eq!(sharing.words("b").len(), 1);
+        // What the user chooses on the host counts first, on and off.
+        let choose = |on| sharing.switch_with("a", Some((ALL_DRIVES, on)), &now, |_, _| Ok(()));
+        choose(true).unwrap();
+        assert_eq!(says(Some(false)), None);
+        assert_eq!(sharing.words("a").len(), 1);
+        choose(false).unwrap();
+        assert_eq!(says(Some(true)), None);
+        assert!(sharing.words("a").is_empty());
+        std::fs::remove_dir_all(state).unwrap();
     }
 }

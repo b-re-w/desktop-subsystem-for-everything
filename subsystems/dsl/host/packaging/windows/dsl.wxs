@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The DSL package (MSI), which build.ps1 builds and setup.exe installs.
+
+  It puts DSL's programs in one folder for every user of the computer, on the system PATH. DSL
+  has no Windows service: each user's own runs with their first distribution, from this folder,
+  and everything it keeps is in that user's profile (%LOCALAPPDATA%\DSL).
+
+  Before a file is replaced or removed, every signed-in user's distributions are shut down, and
+  no DSL starts until the installation is done. A removal takes away what the package installed
+  and what DSL made in every user's profile, except their distributions
+  (%LOCALAPPDATA%\DSL\distros and the list of them), which a DSL installed later has again.
+
+  Build variables (-d): Version, ProductName, Arch (x64 or arm64), SourceDir (the folder with
+  everything the package installs, each part checked by build.ps1), Actions (the library with the
+  package's own actions) and, when there is a settings app, Settings=1: it is in
+  SourceDir\settings.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+    <Package Name="$(ProductName)"
+             Manufacturer="ThisIsThePy"
+             Version="$(Version)"
+             UpgradeCode="e50dc79e-bcc4-4448-9ae4-a532e5e0167b"
+             Scope="perMachine"
+             InstallerVersion="500"
+             Compressed="yes">
+        <!-- A package of the same version installs over the one already there too, as a repair
+             would, rather than beside it. -->
+        <MajorUpgrade Schedule="afterInstallExecute"
+                      AllowSameVersionUpgrades="yes"
+                      DowngradeErrorMessage="A newer Desktop Subsystem for Linux is already installed." />
+        <Property Id="ARPCOMMENTS" Value="Desktop Subsystem for Linux is an independent open source project, not affiliated with or endorsed by Microsoft or Canonical. Linux is a registered trademark of Linus Torvalds. Ubuntu is a registered trademark of Canonical Ltd." />
+        <Property Id="ARPURLINFOABOUT" Value="https://github.com/thisisthepy/desktop-subsystem-for-everything" />
+        <Media Id="1" Cabinet="dsl.cab" EmbedCab="yes" CompressionLevel="high" />
+
+        <!-- The causes of the hypervisor being off that the user agreed to turn on, or 1 for both
+             in an unattended installation. Without it nothing of Windows is changed. -->
+        <Property Id="DSL_ENABLE_VIRTUALIZATION" Secure="yes" />
+        <!-- Setup never restarts the computer itself. A restart it needs is only recommended:
+             setup.exe asks, and msiexec ends with 3010. -->
+        <Property Id="REBOOT" Value="ReallySuppress" />
+        <!-- StopDsl ends DSL's programs, which first shut Linux down. Windows Installer would end
+             them itself before that, without a shutdown. -->
+        <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+        <!-- Every installation, upgrade and repair replaces every file of the package, whatever
+             the versions say: the programs only work with the ones they were built with. -->
+        <Property Id="REINSTALLMODE" Value="amus" />
+        <!-- REINSTALL=ALL for another build of the installed version would ask for features this
+             product does not have yet, and install nothing. -->
+        <SetProperty Id="REINSTALL" Value="[DSL_NO_VALUE]" Before="CostFinalize" Sequence="both"
+                     Condition="NOT Installed AND REINSTALL" />
+        <!-- Whether an earlier installation made the firewall's rules. -->
+        <Property Id="FIREWALLRULESMADE" Secure="yes">
+            <RegistrySearch Id="FirewallRulesMade" Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="FirewallRules" Type="raw" Bitness="always64" />
+        </Property>
+        <?if $(Arch) = arm64 ?>
+        <Property Id="NATIVEARCH">
+            <RegistrySearch Id="NativeArch" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment" Name="PROCESSOR_ARCHITECTURE" Type="raw" Bitness="always64" />
+        </Property>
+        <Launch Condition="Installed OR NATIVEARCH = &quot;ARM64&quot;"
+                Message="This is the ARM64 package of Desktop Subsystem for Linux, and this PC does not have an ARM64 processor. Install the x64 package instead." />
+        <?endif?>
+
+        <!-- The folder keeps the rights that Program Files gives it: only an administrator may
+             change it, and the container DSL's kernel runs in may read it, as every container
+             may. It is not to be chosen: elsewhere it would have neither. -->
+        <StandardDirectory Id="ProgramFiles64Folder">
+            <Directory Id="INSTALLFOLDER" Name="DSL">
+                <?ifdef Settings ?>
+                <Directory Id="SETTINGSFOLDER" Name="settings" />
+                <?endif?>
+            </Directory>
+        </StandardDirectory>
+
+        <ComponentGroup Id="Programs" Directory="INSTALLFOLDER">
+            <Files Include="$(SourceDir)\**">
+                <Exclude Files="$(SourceDir)\dsl.exe" />
+                <Exclude Files="$(SourceDir)\dsl-process.exe" />
+                <?ifdef Settings ?>
+                <Exclude Files="$(SourceDir)\settings\DsxSettings.exe" />
+                <?endif?>
+            </Files>
+            <Component Id="DslExe" Guid="*">
+                <File Id="DslExe" Source="$(SourceDir)\dsl.exe" KeyPath="yes" />
+                <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+            </Component>
+            <Component Id="ProcessExe" Guid="*">
+                <File Id="ProcessExe" Source="$(SourceDir)\dsl-process.exe" KeyPath="yes" />
+            </Component>
+            <Component Id="Installed" Guid="b3916764-dd0a-4bd5-a261-c49282e9a19e">
+                <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+                <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="Version" Type="string" Value="[ProductVersion]" />
+            </Component>
+        </ComponentGroup>
+
+        <?ifdef Settings ?>
+        <!-- The settings app of every operating system DSX has, with the one entry of the start
+             menu. It is asked to close, as it holds its files. -->
+        <util:CloseApplication Id="CloseSettingsApp"
+                               Target="DsxSettings.exe"
+                               CloseMessage="yes"
+                               PromptToContinue="no"
+                               RebootPrompt="no" />
+        <ComponentGroup Id="SettingsApp" Directory="SETTINGSFOLDER">
+            <Component Id="SettingsExe" Guid="*">
+                <File Id="SettingsExe" Source="$(SourceDir)\settings\DsxSettings.exe" KeyPath="yes" />
+            </Component>
+            <Component Id="SettingsShortcut" Guid="8cc12253-bafc-49ed-a9f0-203161effd3a">
+                <Shortcut Id="SettingsShortcut"
+                          Directory="ProgramMenuFolder"
+                          Name="DSX Settings"
+                          Description="Your Linux distributions and their settings"
+                          Target="[#SettingsExe]"
+                          WorkingDirectory="SETTINGSFOLDER" />
+                <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="SettingsShortcut" Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+        </ComponentGroup>
+        <!-- The app's native image, so that it does not compile itself each time it starts. It
+             starts without one too, so no failure of NGen fails the installation. A rollback of a
+             first installation, and a removal, take the image away before the file. -->
+        <?define Ngen = ""[WindowsFolder]Microsoft.NET\Framework64\v4.0.30319\ngen.exe"" ?>
+        <SetProperty Id="NgenInstall" Sequence="execute" Before="NgenInstall" Value="$(Ngen) install &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenRollback" Sequence="execute" Before="NgenRollback" Value="$(Ngen) uninstall &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenUninstall" Sequence="execute" Before="NgenUninstall" Value="$(Ngen) uninstall &quot;[#SettingsExe]&quot; /nologo" />
+        <CustomAction Id="NgenInstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenRollback" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenUninstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <?endif?>
+
+        <!-- The package's own actions, each run from the package and as the system. One of them
+             that has to be the installation's last word is a commit action: it runs once nothing
+             can be undone any more. Windows Installer runs none of those with rollback disabled,
+             so each has a second one ("...Now") for that case. -->
+        <Binary Id="Actions" SourceFile="$(Actions)" />
+        <SetProperty Id="StopDsl" Value="[INSTALLFOLDER]" Sequence="execute" Before="StopDsl" />
+        <SetProperty Id="SetFirewallRules" Value="[INSTALLFOLDER]" Sequence="execute" Before="SetFirewallRules" />
+        <SetProperty Id="UndoFirewallRules" Value="[INSTALLFOLDER]" Sequence="execute" Before="UndoFirewallRules" />
+        <SetProperty Id="RemoveFirewallRules" Value="[INSTALLFOLDER]" Sequence="execute" Before="RemoveFirewallRules" />
+        <SetProperty Id="RemoveFirewallRulesNow" Value="[INSTALLFOLDER]" Sequence="execute" Before="RemoveFirewallRulesNow" />
+        <SetProperty Id="TurnVirtualizationOn" Value="[DSL_ENABLE_VIRTUALIZATION]" Sequence="execute" Before="TurnVirtualizationOn" />
+        <SetProperty Id="TurnVirtualizationOnNow" Value="[DSL_ENABLE_VIRTUALIZATION]" Sequence="execute" Before="TurnVirtualizationOnNow" />
+        <!-- Shuts every user's distributions down. The one action that may end the installation:
+             the user cancelled it rather than have a distribution ended. -->
+        <CustomAction Id="StopDsl" BinaryRef="Actions" DllEntry="StopDsl" Execute="deferred" Impersonate="no" Return="check" />
+        <CustomAction Id="GoOnAfterRollback" BinaryRef="Actions" DllEntry="GoOn" Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="GoOn" BinaryRef="Actions" DllEntry="GoOn" Execute="commit" Impersonate="no" Return="ignore" />
+        <CustomAction Id="GoOnNow" BinaryRef="Actions" DllEntry="GoOn" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="SetFirewallRules" BinaryRef="Actions" DllEntry="SetFirewallRules" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="UndoFirewallRules" BinaryRef="Actions" DllEntry="UndoFirewallRules" Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="RemoveFirewallRules" BinaryRef="Actions" DllEntry="RemoveFirewallRules" Execute="commit" Impersonate="no" Return="ignore" />
+        <CustomAction Id="RemoveFirewallRulesNow" BinaryRef="Actions" DllEntry="RemoveFirewallRules" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="RemoveUsersData" BinaryRef="Actions" DllEntry="RemoveUsersData" Execute="commit" Impersonate="no" Return="ignore" />
+        <CustomAction Id="RemoveUsersDataNow" BinaryRef="Actions" DllEntry="RemoveUsersData" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="ForgetDsl" BinaryRef="Actions" DllEntry="ForgetDsl" Execute="commit" Impersonate="no" Return="ignore" />
+        <CustomAction Id="ForgetDslNow" BinaryRef="Actions" DllEntry="ForgetDsl" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="TurnVirtualizationOn" BinaryRef="Actions" DllEntry="TurnVirtualizationOn" Execute="commit" Impersonate="no" Return="ignore" />
+        <CustomAction Id="TurnVirtualizationOnNow" BinaryRef="Actions" DllEntry="TurnVirtualizationOn" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="SayRestart" BinaryRef="Actions" DllEntry="SayRestart" Execute="immediate" Return="ignore" />
+
+        <!-- Nothing of this runs while a newer version removes this one: the newer one did it.
+             A real removal is of the whole product, and neither a repair nor a reinstallation. -->
+        <?define Removal = "REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?DslExe=3 AND $DslExe=2" ?>
+        <?define Installs = "$DslExe=3 AND NOT UPGRADINGPRODUCTCODE" ?>
+        <InstallExecuteSequence>
+            <Custom Action="GoOnAfterRollback" Before="StopDsl" Condition="NOT UPGRADINGPRODUCTCODE" />
+            <Custom Action="StopDsl" Before="RemoveFiles" Condition="NOT UPGRADINGPRODUCTCODE" />
+
+            <Custom Action="UndoFirewallRules" After="InstallFiles" Condition="$(Installs) AND NOT FIREWALLRULESMADE" />
+            <Custom Action="SetFirewallRules" After="UndoFirewallRules" Condition="$(Installs)" />
+            <Custom Action="TurnVirtualizationOn" After="WriteRegistryValues" Condition="$(Installs) AND DSL_ENABLE_VIRTUALIZATION AND DSL_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT RollbackDisabled" />
+            <Custom Action="TurnVirtualizationOnNow" After="TurnVirtualizationOn" Condition="$(Installs) AND DSL_ENABLE_VIRTUALIZATION AND DSL_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND RollbackDisabled" />
+
+            <Custom Action="RemoveFirewallRules" After="RemoveExistingProducts" Condition="$(Removal) AND NOT RollbackDisabled" />
+            <Custom Action="RemoveFirewallRulesNow" After="RemoveFirewallRules" Condition="$(Removal) AND RollbackDisabled" />
+            <Custom Action="RemoveUsersData" After="RemoveFirewallRulesNow" Condition="$(Removal) AND NOT RollbackDisabled" />
+            <Custom Action="RemoveUsersDataNow" After="RemoveUsersData" Condition="$(Removal) AND RollbackDisabled" />
+            <Custom Action="ForgetDsl" After="RemoveUsersDataNow" Condition="$(Removal) AND NOT RollbackDisabled" />
+            <Custom Action="ForgetDslNow" After="ForgetDsl" Condition="$(Removal) AND RollbackDisabled" />
+            <Custom Action="GoOn" After="ForgetDslNow" Condition="NOT UPGRADINGPRODUCTCODE AND NOT RollbackDisabled AND NOT ($(Removal))" />
+            <Custom Action="GoOnNow" After="GoOn" Condition="NOT UPGRADINGPRODUCTCODE AND RollbackDisabled AND NOT ($(Removal))" />
+            <?ifdef Settings ?>
+            <Custom Action="NgenRollback" After="InstallFiles" Condition="$SettingsExe=3 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+            <Custom Action="NgenInstall" After="NgenRollback" Condition="$SettingsExe=3" />
+            <Custom Action="NgenUninstall" Before="RemoveFiles" Condition="$(Removal)" />
+            <?endif?>
+            <Custom Action="SayRestart" After="InstallFinalize" Condition="$(Installs)" />
+        </InstallExecuteSequence>
+
+        <Feature Id="Main" Title="Desktop Subsystem for Linux" Level="1">
+            <ComponentGroupRef Id="Programs" />
+            <?ifdef Settings ?>
+            <ComponentGroupRef Id="SettingsApp" />
+            <?endif?>
+        </Feature>
+    </Package>
+</Wix>

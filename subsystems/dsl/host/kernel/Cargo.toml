@@ -1,0 +1,26 @@
+[package]
+name = "dsl-host-kernel"
+version = "0.1.0"
+description = "The distributions' kernel as a program of the host, and the host process of each of their processes"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The kernel's process: it runs DSL's kernel and starts `dsl-process`, beside it, for each process
+# of a distribution.
+[[bin]]
+name = "dsl-kernel"
+path = "src/bin/dsl-kernel.rs"
+
+# The host process of one process of a distribution. On Linux it is built static
+# (`cargo rustc --bin dsl-process -- -C target-feature=+crt-static`).
+[[bin]]
+name = "dsl-process"
+path = "src/bin/dsl-process.rs"
+
+[dependencies]
+dsx-process = { path = "../../../../dsx/process" }
+
+[build-dependencies]
+dsl-exe-resources = { path = "../packaging/windows/resources" }

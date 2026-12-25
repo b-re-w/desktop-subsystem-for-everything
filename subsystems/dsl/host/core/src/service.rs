@@ -1,22 +1,28 @@
 //! The service's answers to DSL's own programs, in the core's local API: how the guest is, to
-//! stop it, every change of it, and a shell in it.
+//! stop it, every change of it, a shell in it, and the distributions' ports at the host's
+//! `localhost`.
 //!
 //! The service lives as long as the guest it runs, so nothing of DSL is left in the computer's
 //! memory while DSL is stopped. Whoever wants DSL starts the service ([`crate::starting`]).
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsl_base_protocol::types::OpenShell;
 use dsx_protocol::host_api::types::{
-    envelope::Body, request, response, Done, Envelope, Error, ErrorCode, Request, Response, Role,
+    self, envelope::Body, request, response, Done, Envelope, Error, ErrorCode, Request, Response,
+    Role,
 };
 use dsx_protocol::host_api::{decode, local_hello, send, service_accept};
-use dsx_transport::accept_wait::{Held, Release};
-use dsx_transport::{Connection, Listener, TransportError};
+use dsx_transport::accept_wait::accept_until_stopped;
+use dsx_transport::{Connection, Listener, Stop, TransportError};
 
-use crate::looking::Looking;
+use crate::looking::Looks;
+use crate::ports::Ports;
+use crate::power::Power;
 use crate::session::Session;
-use crate::shells::{self, Shells};
+use crate::{choosing, shells};
 
 /// How long a program that connected may take for its first message.
 const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -27,42 +33,42 @@ pub fn build() -> String {
 }
 
 /// Answers every program that connects to `listener`, each on a thread that sleeps until it says
-/// something. `stop` shuts the guest down.
+/// something, until `over` is set. `stop` shuts the guest down.
 pub fn serve(
     mut listener: impl Listener,
+    over: &Stop,
     session: &Arc<Session>,
-    shells: &Arc<Shells>,
-    looking: &Arc<Looking>,
+    power: &Arc<Power>,
+    state: &Path,
+    ports: &Arc<Ports>,
     stop: &Arc<dyn Fn() + Send + Sync>,
 ) {
-    let held = Held::new();
-    loop {
-        let mark = held.mark();
-        match listener.accept(None) {
-            Ok(connection) => {
-                let (session, shells) = (Arc::clone(session), Arc::clone(shells));
-                let (looking, stop) = (Arc::clone(looking), Arc::clone(stop));
-                let hold = held.hold();
-                let answering = std::thread::Builder::new()
-                    .name("dsl-host-api".into())
-                    .spawn(move || {
-                        let _hold = hold;
-                        // A program that leaves is no failure of the service's.
-                        let _ = answer(connection, &session, &shells, &looking, &*stop);
-                    });
-                if let Err(why) = answering {
-                    eprintln!("dsl-hostd: a program could not be answered: {why}");
-                }
-            }
-            Err(TransportError::Closed) => return,
-            Err(why) => {
+    let ended = accept_until_stopped(
+        &mut listener,
+        over,
+        |why| {
+            if *why != TransportError::Closed {
                 eprintln!("dsl-hostd: a program could not connect: {why}");
-                // The host has no room for more connections until one of them ends.
-                if !matches!(held.wait_for_release(mark), Release::Released) {
-                    return;
-                }
             }
-        }
+        },
+        |connection, hold| {
+            let (session, power) = (Arc::clone(session), Arc::clone(power));
+            let (ports, stop) = (Arc::clone(ports), Arc::clone(stop));
+            let state = state.to_owned();
+            let answering = std::thread::Builder::new()
+                .name("dsl-host-api".into())
+                .spawn(move || {
+                    let _hold = hold;
+                    // A program that leaves is no failure of the service's.
+                    let _ = answer(connection, &session, &power, &state, &ports, &*stop);
+                });
+            if let Err(why) = answering {
+                eprintln!("dsl-hostd: a program could not be answered: {why}");
+            }
+        },
+    );
+    if let Err(why) = ended {
+        eprintln!("dsl-hostd: no more programs are answered: {why}");
     }
 }
 
@@ -70,8 +76,9 @@ pub fn serve(
 fn answer(
     mut connection: Box<dyn Connection>,
     session: &Session,
-    shells: &Shells,
-    looking: &Looking,
+    power: &Power,
+    state: &Path,
+    ports: &Ports,
     stop: &(dyn Fn() + Send + Sync),
 ) -> Result<(), TransportError> {
     let hello = local_hello(Role::Service, &build());
@@ -89,7 +96,7 @@ fn answer(
             return Ok(());
         };
         let status = || response::Body::Status(session.status().to_wire());
-        let (mut watch, mut shell) = (None, None);
+        let (mut watch, mut shell, mut ports_watch) = (None, None, None);
         let body = match body {
             // Whoever reached the service has a guest that runs.
             Some(request::Body::GetStatus(_) | request::Body::StartSession(_)) => status(),
@@ -104,15 +111,22 @@ fn answer(
                     None => error(ErrorCode::Unavailable, "this connection takes no watch"),
                 }
             }
-            Some(request::Body::OpenShell(asked)) => {
-                // From before it opens: one that ends meanwhile was not the last.
-                let looks = looking.shell();
-                match shells.open(asked) {
-                    Ok(opened) => {
-                        shell = Some((opened, looks));
-                        response::Body::Done(Done {})
-                    }
-                    Err(why) => error(ErrorCode::Unavailable, &why),
+            Some(request::Body::OpenShell(asked)) => match open_in_default(asked, power, state) {
+                Ok(opened) => {
+                    shell = Some(opened);
+                    response::Body::Done(Done {})
+                }
+                Err(why) => error(ErrorCode::Unavailable, &why),
+            },
+            Some(request::Body::SetGuestPort(asked)) => match ports.set(&asked) {
+                Ok(()) => response::Body::Done(Done {}),
+                Err(why) => error(ErrorCode::InvalidSetting, &why),
+            },
+            Some(request::Body::WatchGuestPorts(_)) => {
+                ports_watch = connection.try_clone_sender();
+                match ports_watch {
+                    Some(_) => response::Body::Done(Done {}),
+                    None => error(ErrorCode::Unavailable, "this connection takes no watch"),
                 }
             }
             _ => error(
@@ -131,7 +145,34 @@ fn answer(
         if let Some(watch) = watch {
             session.watch(watch)?;
         }
+        if let Some(watch) = ports_watch {
+            let number = ports.watch(watch)?;
+            // The connection is for them alone from here on, until the program leaves.
+            while connection.recv(None).is_ok() {}
+            ports.unwatch(number);
+            return Ok(());
+        }
     }
+}
+
+/// The core's local API knows of no distributions: a shell that is asked for with it opens in the
+/// default one.
+fn open_in_default(
+    asked: types::OpenShell,
+    power: &Power,
+    state: &Path,
+) -> Result<(Box<dyn Connection>, Looks), String> {
+    power.shell(OpenShell {
+        distribution: choosing::named(state, None)?,
+        // One line already, as the user's shell takes it.
+        command: asked.command.join(" "),
+        rows: asked.rows,
+        cols: asked.cols,
+        pty: asked.pty,
+        folder: asked.folder,
+        folder_or_home: asked.folder_or_home,
+        ..OpenShell::default()
+    })
 }
 
 fn error(code: ErrorCode, detail: &str) -> response::Body {
@@ -139,63 +180,4 @@ fn error(code: ErrorCode, detail: &str) -> response::Body {
         code: code as i32,
         detail: detail.to_owned(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::looking::tests::counting;
-    use dsl_base_protocol::Body as Told;
-    use dsx_protocol::host_api::client_connect;
-    use dsx_protocol::host_api::types::OpenShell;
-    use dsx_transport::memory::connection_pair;
-    use std::sync::atomic::Ordering;
-
-    #[test]
-    fn l_nfr1_a_shell_counts_from_when_it_is_asked_for_until_it_ends() {
-        let session = Arc::new(Session::new(&["a".into()]));
-        session.up("a");
-        let shells = Arc::new(Shells::new(Arc::clone(&session), "a".into()));
-        let (service, mut init) = connection_pair();
-        shells.guest_is_there(service.try_clone_sender());
-        let (looking, asked) = counting();
-        // A terminal asks for a shell: its side, whoever answers it, and the shell's number.
-        let mut ask = || {
-            let (mut terminal, ours) = connection_pair();
-            let (session, shells) = (Arc::clone(&session), Arc::clone(&shells));
-            let looking = Arc::clone(&looking);
-            let answering = std::thread::spawn(move || {
-                let _ = answer(Box::new(ours), &session, &shells, &looking, &|| ());
-            });
-            let hello = local_hello(Role::Client, "test");
-            client_connect(&mut terminal, &hello, HANDSHAKE).unwrap();
-            let open = Request {
-                id: 1,
-                body: Some(request::Body::OpenShell(OpenShell::default())),
-            };
-            send(&mut terminal, Body::Request(open)).unwrap();
-            let Ok(Told::OpenShell(told)) = dsl_base_protocol::decode(&init.recv(None).unwrap())
-            else {
-                panic!("the guest was asked for something else");
-            };
-            (terminal, answering, told.shell)
-        };
-        let (mut first, first_answers, number) = ask();
-        let (ours, _first_shell) = connection_pair();
-        shells.opened(number, Ok(Box::new(ours)));
-        first.recv(None).unwrap();
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "a shell is open");
-
-        // The first ends while another opens.
-        let (mut second, second_answers, number) = ask();
-        first.close();
-        first_answers.join().unwrap();
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "a shell opens");
-        // One that did not open is over as well.
-        shells.opened(number, Err("no room".into()));
-        second.recv(None).unwrap();
-        second.close();
-        second_answers.join().unwrap();
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-    }
 }

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  setup.exe: the DSL package behind this project's own setup screens (setup-ui\).
+
+  Build variables (-d): Version, ProductName, MsiPath, SetupUiDir (the built setup-ui\ program),
+  WinFspMsi and WinFspVersion (WinFsp's official package and its version, as winfsp.json pins
+  them) and Arch (x64 or arm64, the platform of the package it carries).
+-->
+<?if $(Arch) = arm64 ?>
+<!-- NativeMachine is the computer's own processor (0xAA64 is ARM64), not the one setup.exe
+     may be emulated as. -->
+<?define BundleCondition = "NativeMachine = 43620" ?>
+<?define WinFspDll = "winfsp-a64.dll" ?>
+<?else?>
+<?define BundleCondition = "VersionNT64" ?>
+<?define WinFspDll = "winfsp-x64.dll" ?>
+<?endif?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+    <Bundle Name="$(ProductName)"
+            Manufacturer="ThisIsThePy"
+            Version="$(Version)"
+            UpgradeCode="5ed01100-3ae3-4588-98de-77f4edef8615"
+            IconSourceFile="setup-ui\assets\logo.ico"
+            Condition="$(BundleCondition)">
+        <BootstrapperApplication SourceFile="$(SetupUiDir)\DslSetup.exe">
+            <Payload SourceFile="$(SetupUiDir)\DslSetup.exe.config" />
+            <Payload SourceFile="$(SetupUiDir)\mbanative.dll" />
+            <Payload SourceFile="$(SetupUiDir)\WixToolset.BootstrapperApplicationApi.dll" />
+        </BootstrapperApplication>
+
+        <!-- The setup screens set it to the causes the user agreed to turn on. An unattended
+             installation changes nothing of Windows unless the command line says 1. -->
+        <Variable Name="DSL_ENABLE_VIRTUALIZATION" Type="string" Value="0" bal:Overridable="yes" />
+        <!-- `dsl update` runs setup with its progress alone and sets this to 1: an update that
+             failed then says so, where any other passive installation closes. -->
+        <Variable Name="DSL_SHOW_FAILURE" Type="string" Value="0" bal:Overridable="yes" />
+        <Variable Name="PackageArchitecture" Type="string" Value="$(Arch)" />
+
+        <!-- WinFsp, which shows the distributions' files at \\dsx. A computer that has it at this
+             version or a newer one keeps its own. It is never removed with DSL (Permanent): other
+             programs may use it and register nowhere that they do, and its own entry in the
+             installed programs removes it. -->
+        <util:RegistrySearch Id="WinFspFolder" Root="HKLM" Key="SOFTWARE\WinFsp" Value="InstallDir"
+                             Bitness="always32" Variable="WinFspFolder" />
+        <util:FileSearch Id="WinFspDllVersion" After="WinFspFolder" Condition="WinFspFolder"
+                         Path="[WinFspFolder]bin\$(WinFspDll)" Result="version" Variable="WinFspDllVersion" />
+
+        <Chain>
+            <MsiPackage Id="WinFsp" SourceFile="$(WinFspMsi)" Permanent="yes" Visible="yes" Vital="yes"
+                        InstallCondition="NOT WinFspDllVersion OR WinFspDllVersion &lt; v$(WinFspVersion)" />
+            <MsiPackage Id="DslPackage" SourceFile="$(MsiPath)" Visible="no">
+                <MsiProperty Name="DSL_ENABLE_VIRTUALIZATION" Value="[DSL_ENABLE_VIRTUALIZATION]" />
+            </MsiPackage>
+        </Chain>
+    </Bundle>
+</Wix>

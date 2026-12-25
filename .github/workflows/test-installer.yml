@@ -1,0 +1,552 @@
+# DSL's installers, installed, used, updated and removed on clean computers. Started by hand;
+# nothing starts it on a push. The Installer build (build-installers.yml) makes them, for this run
+# and the same way as for a release.
+name: Installer test
+
+on:
+  workflow_dispatch:
+  # Another workflow runs it as one of its jobs.
+  workflow_call:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: installer-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The distribution of the second user, whose image the build already downloaded.
+  DISTRIBUTION: ubuntu-24.04
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      next: true
+
+  windows:
+    name: Install, use, update and remove DSL (Windows, x64)
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download setup.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-windows-x64
+          path: .scratch/now
+
+      - name: Download the next version's setup.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-windows-x64-next
+          path: .scratch/next
+
+      - name: Download the image of the second user's distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-image-x86_64
+          path: .scratch/image
+
+      - name: Note how the computer is before DSL
+        run: |
+          . .github/scripts/installer/installed.ps1
+          New-Item -ItemType Directory logs, screens | Out-Null
+          "[wsl2]`r`nmemory=8GB`r`nprocessors=4`r`n" | Set-Content -NoNewline "$env:USERPROFILE\.wslconfig"
+          Get-Computer | ConvertTo-Json | Set-Content .scratch/before.json
+          "SETUP=$((Get-Item .scratch/now/setup-*.exe).FullName)" >> $env:GITHUB_ENV
+          "NEXT=$((Get-Item .scratch/next/setup-*.exe).FullName)" >> $env:GITHUB_ENV
+
+      - name: x_fr11_setup_installs_quietly
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Invoke-Setup $env:SETUP '/quiet', '/norestart' install
+          Get-ChildItem $Programs -Recurse -File | ForEach-Object { "{0,12} {1}" -f $_.Length, $_.FullName }
+          $before = Get-Content .scratch/before.json | ConvertFrom-Json -AsHashtable
+          # Only the path is another: DSL's folder is after what was there.
+          if ((Get-SystemPath).TrimEnd('\') -ne "$($before.Path.TrimEnd(';'));$Programs") { throw "the path is $(Get-SystemPath)" }
+          $before.Remove('Path')
+          Assert-SameComputer $before
+          Assert-OneDslEntry
+
+      - name: x_fr11_the_programs_are_for_every_user_to_run_and_for_none_to_change
+        run: |
+          . .github/scripts/installer/installed.ps1
+          foreach ($place in @(Get-Item $Programs) + @(Get-ChildItem $Programs -Recurse)) {
+            $acl = Get-Acl $place.FullName
+            if ($acl.Access | Where-Object { -not $_.IsInherited }) { throw "$($place.FullName) has rights of its own: $($acl.Sddl)" }
+          }
+          foreach ($file in Get-ChildItem $Programs -Recurse -Include *.exe, *.dll) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.SignerCertificate.Subject -ne 'CN=DSL test build') { throw "$($file.Name) is not signed" }
+          }
+
+      - name: x_fr13_every_program_says_what_it_is
+        run: |
+          . .github/scripts/installer/installed.ps1
+          foreach ($program in Get-ChildItem $Programs -Recurse -Filter *.exe) {
+            $says = $program.VersionInfo
+            '{0,-20} {1} | {2} | {3} | {4}' -f $program.Name, $says.FileDescription, $says.ProductName, $says.CompanyName, $says.ProductVersion
+            if (-not $says.FileDescription -or -not $says.ProductName -or $says.CompanyName -ne 'ThisIsThePy' -or -not $says.ProductVersion) { throw "$($program.Name) lacks a name, a product, its publisher or a version" }
+            if ("$($program.Name) $($says.FileDescription) $($says.ProductName)" -match 'Windows|Darwin') { throw "$($program.Name) is named with another company's mark" }
+            if ((Get-IconCount $program.FullName) -eq 0) { throw "$($program.Name) has no icon" }
+          }
+
+      - name: x_fr11_other_computers_reach_a_distribution_on_a_private_network_only
+        run: |
+          . .github/scripts/installer/installed.ps1
+          $rules = @(Get-DslFirewallRules | ForEach-Object { "$($_.Profile) $($_.Action)" } | Sort-Object)
+          "$rules"
+          if ("$rules" -ne 'Domain Block Private Allow Public Block') { throw "the firewall has: $rules" }
+
+      - name: l_fr2_the_first_user_adds_ubuntu_and_opens_a_shell
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Update-Path
+          Invoke-Dsl install
+          Invoke-Dsl shell '--' cat /etc/os-release
+          Invoke-Dsl shell --cd '~' '--' sh -c 'echo kept > note && sync && pwd'
+          Get-DslProcesses | Format-Table ProcessId, Name, WorkingSetSize
+
+      - name: l_fr6_the_terminal_has_a_profile_for_the_distribution
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Assert-TerminalProfiles $env:USERPROFILE 1
+
+      - name: x_fr11_an_ordinary_user_has_a_distribution_of_their_own
+        run: |
+          . .github/scripts/installer/installed.ps1
+          $word = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'aA1!'
+          "::add-mask::$word"
+          $secret = ConvertTo-SecureString $word -AsPlainText -Force
+          New-LocalUser dsl-second -Password $secret | Out-Null
+          Add-LocalGroupMember Users dsl-second -ErrorAction SilentlyContinue
+          $user = [pscredential]::new("$env:COMPUTERNAME\dsl-second", $secret)
+          Export-Clixml -InputObject $user .scratch/second.xml
+          Copy-Item .scratch/image/image "$env:PUBLIC\dsl-image"
+          Invoke-As $user "$Programs\dsl.exe" 'install', '--image', "$env:PUBLIC\dsl-image", $env:DISTRIBUTION
+          Invoke-As $user "$Programs\dsl.exe" 'shell', '--cd', '~', '--', 'sh', '-c', '"echo kept > note; sync; id -un"'
+          $services = @(Get-DslProcesses | Where-Object Name -eq 'dsl-hostd.exe')
+          if ($services.Count -ne 2) { throw "$($services.Count) users' services run, not two" }
+          Assert-TerminalProfiles "$env:SystemDrive\Users\dsl-second" 1
+
+      - name: x_fr11_a_profile_has_no_program
+        run: |
+          $programs = Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL" -Recurse -Force -Include *.exe, *.dll -ErrorAction SilentlyContinue
+          if ($programs) { throw "a profile has $($programs.FullName -join ', ')" }
+
+      - name: x_fr11_an_update_shuts_linux_down_and_keeps_the_distributions
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Update-Path
+          $user = Import-Clixml .scratch/second.xml
+          $old = @(Get-DslProcesses).ProcessId
+          Invoke-Setup $env:NEXT '/quiet', '/norestart' update
+          $left = @(Get-DslProcesses | Where-Object { $_.ProcessId -in $old })
+          if ($left) { throw "the update left $($left.Name) running" }
+          Assert-OneDslEntry
+          if ((Get-Item $Key).GetValueNames() -contains 'Updating') { throw 'DSL is still held as if it were being updated' }
+          Assert-ShutDown $env:USERPROFILE
+          Assert-ShutDown "$env:SystemDrive\Users\dsl-second"
+          # The state says why the service last ended: a guest that was cut off left a reason.
+          "the first user's DSL is $(Invoke-Dsl status)"
+          if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the first user lost a file' }
+          if ((Invoke-As $user "$Programs\dsl.exe" 'shell', '--cd', '~', '--', 'cat', 'note') -notcontains 'kept') { throw 'the second user lost a file' }
+
+      - name: x_fr11_a_repair_puts_a_missing_file_back
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Update-Path
+          Invoke-Dsl stop '--all'
+          (Import-Clixml .scratch/second.xml) | ForEach-Object { Invoke-As $_ "$Programs\dsl.exe" 'stop', '--all' }
+          Remove-Item "$Programs\cuda\libcuda.so.1"
+          Invoke-Setup $env:NEXT '/repair', '/quiet', '/norestart' repair
+          if (-not (Test-Path "$Programs\cuda\libcuda.so.1")) { throw 'the repair did not put the file back' }
+          if (@(Get-DslFirewallRules).Count -ne 3) { throw 'the firewall does not have its three rules' }
+
+      - name: x_fr11_a_removal_leaves_the_distributions_alone_and_nothing_else
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Update-Path
+          # Both run while they are removed.
+          Invoke-Dsl start
+          Invoke-As (Import-Clixml .scratch/second.xml) "$Programs\dsl.exe" 'start'
+          $entry = Get-DslEntries
+          if ($entry.QuietUninstallString -notmatch '^"([^"]+)" (.+)$') { throw "the entry removes with $($entry.QuietUninstallString)" }
+          Invoke-Setup $Matches[1] ($Matches[2] -split ' ') remove
+          Assert-SameComputer (Get-Content .scratch/before.json | ConvertFrom-Json -AsHashtable)
+          $left = @(
+            $Programs, $Key, "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DSX Settings.lnk", 'HKCU:\Software\DSL' |
+              Where-Object { Test-Path $_ }
+            Get-DslKeys | ForEach-Object PSPath
+            Get-DslProcesses | ForEach-Object Name
+            Get-DslFirewallRules | ForEach-Object DisplayName
+            Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -Force | Where-Object Name -notin distros, installed | ForEach-Object FullName
+            Get-ChildItem "$env:ProgramData\Package Cache" -Recurse -Include setup-*.exe, dsl-*.msi -ErrorAction SilentlyContinue | ForEach-Object FullName
+            Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Microsoft\Windows Terminal\Fragments\DSL" -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
+            Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Packages\dsl*" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
+          )
+          if ($left) { throw "the removal left $($left -join ', ')" }
+          foreach ($name in $env:USERNAME, 'dsl-second') {
+            if (-not (Test-Path "$env:SystemDrive\Users\$name\AppData\Local\DSL\distros\*")) { throw "$name lost the distributions" }
+          }
+          # Other programs may use WinFsp, and its own entry removes it.
+          if (-not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\WinFsp')) { throw 'the removal took WinFsp away' }
+
+      # `dsl update` runs setup, which shows how far it is and ends every program of DSL's, that
+      # one too.
+      - name: l_fr17_dsl_updates_itself_with_what_the_project_signed_and_nothing_else
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Invoke-Setup $env:SETUP '/quiet', '/norestart' install-again
+          Update-Path
+          New-Item -ItemType Directory C:\dsl-update | Out-Null
+          Copy-Item .scratch/next/* C:\dsl-update
+          $next = (Get-Content C:\dsl-update\program-prerelease-windows-x64.json | ConvertFrom-Json).version
+          if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the distribution of before the removal is not there' }
+          Assert-TerminalProfiles $env:USERPROFILE 1
+
+          $signature = 'C:\dsl-update\program-prerelease-windows-x64.json.sig'
+          $signed = Get-Content -Raw $signature
+          Set-Content -NoNewline $signature ('00' * 64)
+          $said = $null | & dsl update --stop 2>&1
+          if ($LASTEXITCODE -eq 0 -or "$said" -notmatch 'sign') { throw "a list that nobody signed: $said" }
+          Set-Content -NoNewline $signature $signed
+
+          $said = Invoke-Dsl update --check
+          if ("$said" -notmatch [regex]::Escape($next)) { throw "dsl update --check says $said, not $next" }
+          $said = $null | & dsl update 2>&1
+          if ($LASTEXITCODE -eq 0 -or "$said" -notmatch 'dsl update --stop') { throw "with a distribution running, dsl update says $said" }
+          $packages = Invoke-Dsl shell '--' dpkg-query -W
+
+          Invoke-Dsl update --stop
+          Get-Process "setup-$next-*" -ErrorAction SilentlyContinue | Wait-Process -Timeout 600
+          Copy-Item "$env:LOCALAPPDATA\DSL\update*.log" logs -ErrorAction SilentlyContinue
+          $said = Invoke-Dsl --version
+          $said
+          if ($said -notcontains "DSL $next") { throw "after the update dsl --version says $said" }
+          Assert-OneDslEntry
+          Assert-ShutDown $env:USERPROFILE
+          if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the update lost a file' }
+          if (Compare-Object $packages (Invoke-Dsl shell '--' dpkg-query -W)) { throw 'the update changed the packages of the distribution' }
+          if (Test-Path "$env:LOCALAPPDATA\DSL\update") { throw 'the setup file is still there' }
+          Assert-TerminalProfiles $env:USERPROFILE 1
+          Invoke-Setup $env:NEXT '/uninstall', '/quiet', '/norestart' remove-again
+          Assert-TerminalProfiles $env:USERPROFILE 0
+
+      - name: x_fr11_setups_screens_install_and_remove_dsl
+        run: |
+          . .github/scripts/installer/installed.ps1
+          . .github/scripts/installer/setup-ui.ps1
+          Close-PrivacyExperience
+          foreach ($theme in 'dark', 'light') {
+            Set-AppTheme -Dark:($theme -eq 'dark')
+            $setup = Start-Process $env:NEXT -ArgumentList '/log', "$PWD\logs\screens-$theme.log" -PassThru
+            $null = $setup.Handle
+            # The first start on a fresh runner can take minutes.
+            Wait-SetupControl InstallButton -Enabled -Seconds 300 | Out-Null
+            Save-SetupScreen "$PWD\screens\$theme-install.png"
+            if ($theme -eq 'light') { break }
+            Invoke-SetupButton CancelButton
+            $code = Wait-SetupExit $setup
+            if ($code -ne 1602) { throw "closing setup.exe from its first screen gave $code, not 1602" }
+          }
+          Invoke-SetupButton InstallButton
+          Wait-SetupControl DoneButton -Enabled -Seconds 600 | Out-Null
+          Save-SetupScreen "$PWD\screens\light-installed.png"
+          Invoke-SetupButton DoneButton
+          Wait-SetupExit $setup | Out-Null
+          Update-Path
+          # The distribution of before the removal is there again.
+          if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the distribution of before the removal is not there' }
+
+          $setup = Start-Process $env:NEXT -ArgumentList '/log', "$PWD\logs\screens-remove.log" -PassThru
+          $null = $setup.Handle
+          Wait-SetupControl UninstallButton -Enabled -Seconds 120 | Out-Null
+          Save-SetupScreen "$PWD\screens\light-maintenance.png"
+          Invoke-SetupButton UninstallButton
+          Wait-SetupControl DoneButton -Enabled -Seconds 600 | Out-Null
+          Save-SetupScreen "$PWD\screens\light-removed.png"
+          Invoke-SetupButton DoneButton
+          Wait-SetupExit $setup | Out-Null
+          if (Test-Path $Programs) { throw 'the removal left the programs' }
+
+      - name: Collect DSL's logs
+        if: always()
+        run: |
+          Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -File -Force -Include *.log, ended -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName "logs\$($_.Directory.Parent.Parent.Parent.Name)-$($_.Name)" }
+
+      - name: Keep the logs and the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-test-windows-x64
+          path: |
+            logs
+            screens
+          retention-days: 7
+
+  linux:
+    name: Install, use, update and remove DSL (Linux, x86_64)
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the packages
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-linux-amd64
+          path: now
+
+      - name: Download the next version's packages
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-linux-amd64-next
+          path: next
+
+      - name: Download the image of the second user's distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-image-x86_64
+          path: image
+
+      # DSL runs as the runner's user, who gets a service manager as at a desktop.
+      - name: Note how the computer is before DSL
+        run: |
+          . .github/scripts/installer/installed.sh
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q --no-install-recommends libcap2-bin util-linux
+          sudo useradd --create-home dsl-second
+          for user in "$USER" dsl-second; do
+            sudo loginctl enable-linger "$user"
+            sudo systemctl start "user@$(id -u "$user").service"
+          done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          files > before.txt
+
+      # Linux hands the memory of a program that falls to this one, outside any container.
+      - name: Keep what a program that falls leaves
+        run: |
+          mkdir "$RUNNER_TEMP/cores"
+          printf '#!/bin/sh\nexec cat > "%s/cores/$1.$2"\n' "$RUNNER_TEMP" > "$RUNNER_TEMP/keep-core"
+          chmod 0755 "$RUNNER_TEMP/keep-core"
+          sudo sysctl -w "kernel.core_pattern=|$RUNNER_TEMP/keep-core %e %p"
+
+      - name: x_fr11_the_deb_installs
+        run: |
+          . .github/scripts/installer/installed.sh
+          dpkg-deb --info now/*.deb
+          dpkg-deb --contents now/*.deb
+          sudo apt-get install -y -q --no-install-recommends ./now/*.deb
+          check_rights
+          getcap "$programs"/* | tee caps
+          [ "$(wc -l < caps)" = 1 ] && grep -q dsx-process-guard caps || fail "the privileges are $(cat caps)"
+          sudo grep -q '^dsl-container ' /sys/kernel/security/apparmor/profiles || fail "AppArmor has no profile of DSL's"
+          dsl list
+
+      - name: l_fr2_the_first_user_adds_ubuntu_and_opens_a_shell
+        run: |
+          . .github/scripts/installer/installed.sh
+          dsl install
+          dsl shell -- cat /etc/os-release
+          dsl shell --cd '~' -- sh -c 'echo kept > note && sync && pwd'
+          processes
+
+      - name: x_fr11_an_ordinary_user_has_a_distribution_of_their_own
+        run: |
+          . .github/scripts/installer/installed.sh
+          sudo install -m 0644 image/image /tmp/dsl-image
+          as_second dsl install --image /tmp/dsl-image "$DISTRIBUTION"
+          sudo rm /tmp/dsl-image
+          as_second dsl shell --cd '~' -- sh -c 'echo kept > note; sync; id -un'
+          [ "$(processes | grep -c '/dsl-hostd$')" = 2 ] || fail "not two users' services run"
+
+      - name: l_fr17_an_update_is_the_projects_and_shuts_nothing_down_unasked
+        run: |
+          . .github/scripts/installer/installed.sh
+          check_offered next
+          if dsl update < /dev/null 2> why; then fail "an update shut distributions down unasked"; fi
+          grep -F 'dsl update --stop' why || fail "with distributions running, dsl update says $(cat why)"
+          dsl shell -- dpkg-query -W > packages.txt
+          [ -s packages.txt ] || fail "the distribution lists no packages"
+
+      - name: x_fr11_an_update_shuts_linux_down_and_keeps_the_distributions
+        run: |
+          . .github/scripts/installer/installed.sh
+          before="$(processes | cut -d' ' -f1 | sort)"
+          at_a_terminal dsl update --stop
+          updated next
+          left="$(comm -12 <(echo "$before") <(processes | cut -d' ' -f1 | sort))"
+          [ -z "$left" ] || fail "the update left the processes $left"
+          test ! -e /var/run/dsl-updating || fail "DSL is still held as if it were being updated"
+          check_shut_down "$HOME"
+          check_shut_down /home/dsl-second
+          dsl shell --cd '~' -- cat note | grep -q kept || fail "the first user lost a file"
+          dsl shell -- dpkg-query -W | diff packages.txt - || fail "the update changed the packages of the distribution"
+          as_second dsl shell --cd '~' -- cat note | grep -q kept || fail "the second user lost a file"
+
+      - name: x_fr11_a_removal_leaves_the_distributions_alone_and_nothing_else
+        run: |
+          . .github/scripts/installer/installed.sh
+          # Both run while they are removed.
+          dsl start
+          as_second dsl start
+          sudo apt-get purge -y -q desktop-subsystem-for-linux
+          [ -z "$(processes)" ] || fail "still running: $(processes)"
+          ! sudo grep -q '^dsl-container ' /sys/kernel/security/apparmor/profiles || fail "AppArmor still has DSL's profile"
+          test ! -e /var/run/dsl-updating || fail "the removal left its own mark"
+          files > after.txt
+          diff before.txt after.txt || fail "the removal left files"
+          first="$(ls "$HOME/$state/distros")"
+          check_home "$HOME" "$first"
+          check_home /home/dsl-second "$DISTRIBUTION"
+
+      # The same programs from the .rpm, installed as a user installs a file they downloaded: dnf
+      # takes one without a signature, and `rpm` alone does not. What the package recommends is
+      # there before, as it is on a desktop. A container has no service manager and no right to
+      # make another one inside it, so no distribution starts here.
+      - name: x_fr11_the_rpm_installs_updates_and_leaves_nothing
+        run: |
+          cp image/image next/image
+          docker run --rm -v "$PWD:/test:ro" fedora:latest bash -euxc '
+            dnf install -y -q diffutils findutils libcap util-linux $(rpm -qp --recommends /test/now/*.rpm)
+            find /usr /etc /opt -xdev -not -path "*/__pycache__*" | sort > /tmp/before
+            rpm -qpi /test/now/*.rpm
+            dnf install -y /test/now/*.rpm
+            getcap /usr/lib/dsl/bin/dsx-process-guard | grep cap_net_admin
+            dsl list
+            dsl install --image /test/next/image '"$DISTRIBUTION"'
+            cp -r /test/next /tmp/dsl-update
+            dsl update
+            dsl --version | grep -Fx "DSL $(sed "s/.*\"version\":\"\([^\"]*\)\".*/\1/" /tmp/dsl-update/program-prerelease-linux-x64-rpm.json)"
+            test ! -e /var/run/dsl-updating
+            dsl list | grep "^\* '"$DISTRIBUTION"'"
+            dnf remove -y desktop-subsystem-for-linux
+            find /usr /etc /opt -xdev -not -path "*/__pycache__*" | sort > /tmp/after
+            diff /tmp/before /tmp/after
+            test "$(ls -A /root/.local/share/dsl | sort | tr "\n" " ")" = "distros installed "'
+
+      - name: Collect DSL's logs
+        if: always()
+        run: |
+          mkdir -p logs
+          for home in "$HOME" /home/dsl-second; do
+            sudo cp "$home/.local/share/dsl/dsl.log" "logs/$(basename "$home").log" 2>/dev/null || true
+          done
+          sudo journalctl --dmesg --no-pager > logs/kernel.log || true
+          grep -iE 'segfault|general protection|trap |apparmor="?DENIED|oom' logs/kernel.log || true
+          if [ -n "$(ls "$RUNNER_TEMP/cores")" ]; then
+            command -v gdb >/dev/null || sudo apt-get install -y -q --no-install-recommends gdb
+            dpkg-deb -x now/*.deb "$RUNNER_TEMP/programs"
+            for core in "$RUNNER_TEMP/cores"/*; do
+              name="$(basename "$core")"
+              sudo gdb -batch -ex 'info registers' -ex 'x/8i $pc' -ex 'x/16gx $sp' -ex 'thread apply all backtrace 20' \
+                -ex 'info proc mappings' "$RUNNER_TEMP/programs/usr/lib/dsl/bin/${name%.*}" "$core" > "logs/core-$name.txt" 2>&1 || true
+              head -n 60 "logs/core-$name.txt"
+            done
+          fi
+          sudo chown -R "$USER" logs
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-test-linux
+          path: logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # On macOS a guest needs the computer's hypervisor, which GitHub's Macs do not give, and on Linux on
+  # ARM64 the DSL test is what starts one. So here DSL is installed, a distribution is added as a
+  # user adds one, and both versions and the removal go over it.
+  unstarted:
+    name: Install, update and remove DSL (${{ matrix.name }})
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux, ARM64", os: ubuntu-24.04-arm, artifact: dsl-linux-arm64 }
+          - { name: "macOS, ARM64", os: macos-latest, artifact: dsl-macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the package
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: now
+
+      - name: Download the next version's package
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-next
+          path: next
+
+      - name: Download the publisher's image
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-image-arm64
+          path: image
+
+      - name: x_fr11_the_package_installs_updates_and_leaves_nothing
+        shell: bash
+        run: |
+          . .github/scripts/installer/installed.sh
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash .github/scripts/ci/apt-update.sh -q
+            sudo apt-get install -y -q --no-install-recommends libcap2-bin util-linux
+          fi
+          files > before.txt
+          if [ "$RUNNER_OS" = macOS ]; then sudo installer -pkg now/*.pkg -target /
+          else sudo apt-get install -y -q --no-install-recommends ./now/*.deb; fi
+          check_rights
+          dsl list
+          dsl install --image image/image "$DISTRIBUTION"
+          check_offered next
+          at_a_terminal dsl update
+          updated next
+          test ! -e /var/run/dsl-updating || fail "DSL is still held as if it were being updated"
+          dsl list | grep "^\* $DISTRIBUTION" || fail "the update lost the distribution"
+          if [ "$RUNNER_OS" = macOS ]; then
+            pkgutil --pkg-info org.thisisthepy.dsl
+            for program in "$programs"/dsl*; do
+              case "$program" in *.cpio) continue ;; esac
+              codesign --verify --strict --verbose "$program"
+            done
+            for program in dsl dsl-hostd dsl-kernel dsl-process; do
+              otool -P "$programs/$program" | grep -A1 CFBundleName | tail -n 1
+              otool -P "$programs/$program" | grep -q 'for Linux' || fail "$program has no name"
+            done
+            # A folder the package made goes with it, unless something else is in it by now.
+            other=/usr/local/share/doc/dsl-installer-test
+            sudo touch "$other"
+            sudo /usr/local/lib/dsl/packaging/uninstall.sh
+            [ -e "$other" ] || fail "the removal took a file of another program"
+            sudo rm "$other"
+            grep -qx /usr/local/share/doc before.txt || sudo rmdir /usr/local/share/doc
+            ! pkgutil --pkg-info org.thisisthepy.dsl 2>/dev/null || fail "macOS still lists DSL as installed"
+          else
+            sudo apt-get purge -y -q desktop-subsystem-for-linux
+          fi
+          [ -z "$(processes)" ] || fail "still running: $(processes)"
+          files > after.txt
+          diff before.txt after.txt || fail "the removal left files"
+          check_home "$HOME" "$DISTRIBUTION"

@@ -7,6 +7,9 @@
  * (kernel/pass.c). Each is nothing where it does not.
  */
 
+#include <linux/types.h>
+
+struct cgroup;
 struct mm_struct;
 struct pt_regs;
 struct task_struct;
@@ -84,10 +87,81 @@ void hosted_guest_away(void);
 /* As hosted_guest_away, but the thread is taken back only for a signal, as a call that sleeps is. */
 void hosted_guest_away_interruptible(void);
 /*
- * The current thread ran for `own` nanoseconds in its own code and for `host` in the host's kernel
- * while it was let go: they are counted as its time (kernel/ran.c).
+ * The time of a thread that was let go (kernel/ran.c). From hosted_going_away() on the current task
+ * waits for its thread, and does nothing else until hosted_ran_away() says that the thread ran for
+ * `own` nanoseconds in its own code and for `host` in the host's kernel meanwhile: they are counted
+ * as its time.
  */
+void hosted_going_away(void);
 void hosted_ran_away(u64 own, u64 host);
+/*
+ * Counts what such threads ran until now, for whoever is about to read a time: that of `task`, those
+ * of its process, or those of every process, and with `within` only those in that cgroup. Nothing is
+ * done where no thread is let go. `task` is held, or the caller is in an RCU section. They may ask
+ * the host for each thread, so nothing that another task spins for is held.
+ */
+void hosted_look_thread(struct task_struct *task);
+void hosted_look_process(struct task_struct *task);
+void hosted_look_all(struct cgroup *within);
+/* What was counted so on processor `cpu` since the start, in nanoseconds. */
+u64 hosted_ran_on(int cpu);
+/* Before the pressure of the whole guest is read: what let-go threads did is work (kernel/pressure.c). */
+#ifdef CONFIG_PSI
+void hosted_look_pressure(void);
+#else
+static inline void hosted_look_pressure(void) { }
+#endif
+
+/*
+ * Limits on processor time of processes whose threads the host lets go (kernel/limits.c). For a
+ * process with none each is a look at what Linux keeps of its limits.
+ */
+/* Before the current thread runs its code, with interrupts on. */
+void hosted_limits_prepare(void);
+/*
+ * Just before it does, with interrupts off: the host rings in time. True when there is something
+ * to do first, a signal or what hosted_limits_prepare() does.
+ */
+bool hosted_limits_enter(void);
+/* Whether the current thread, or its process, has a limit on what it runs. */
+bool hosted_limited(void);
+/* `task` ran for `ran` while it was let go, which was counted. Under its runqueue's lock. */
+void hosted_limits_ran(struct task_struct *task, u64 ran);
+/* The same was counted of the current thread, and a limit may be reached. */
+void hosted_limits_due(void);
+/* The current thread is back, and its time is counted. */
+void hosted_limits_back(void);
+/* From the tick, and from the interrupt that says that the host rang. */
+void hosted_limits_tick(void);
+void hosted_limits_rung(void);
+/*
+ * `task` is to look at its limits again before it runs its code: its thread is taken back if it was
+ * let go.
+ */
+void hosted_limits_call_back(struct task_struct *task);
+
+/* What cgroups may use of the processors (kernel/quota.c). */
+struct rq;
+#ifdef CONFIG_CFS_BANDWIDTH
+/* Whether a cgroup of the current task may not use all there is. */
+bool hosted_quota(void);
+/* The current thread ran for `ran` while it was let go. Under the lock of its runqueue, `rq`. */
+void hosted_quota_ran(struct rq *rq, u64 ran);
+#else
+static inline bool hosted_quota(void) { return false; }
+static inline void hosted_quota_ran(struct rq *rq, u64 ran) { }
+#endif
+/*
+ * Just before the host may let the current thread go, with interrupts off: the host rings in time for
+ * its cgroups' share. False when hosted_quota_prepare(), with interrupts on, is to come first.
+ */
+bool hosted_quota_enter(void);
+void hosted_quota_prepare(void);
+/* Whether `clock` is one of processor time: not one of a device's, which is negative too. */
+bool hosted_is_cpu_clock(clockid_t clock);
+/* The current task's process ends, or goes on with another program: the host rings no more. */
+void hosted_limits_end(void);
+
 struct futex_vector;
 /* The same, and also once a wake found one of the `count` futexes the task is queued on. */
 void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count);

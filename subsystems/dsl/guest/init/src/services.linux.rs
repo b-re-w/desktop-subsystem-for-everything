@@ -1,0 +1,715 @@
+//! Which services the user turned on, as opposed to those the distribution's image came with.
+//!
+//! A unit is turned on by a link to it in the folder of what a target starts
+//! (`multi-user.target.wants`), whether `systemctl enable` makes the link or a package that is
+//! installed. The image's links are on the publisher's disk, which nobody writes, and all that was
+//! made since is on the user's disk. So the disk a link is on says whose it is, and nothing has to
+//! be recorded.
+//!
+//! The image's links to what a computer starts are hidden from the distribution. What they name is
+//! off in DSL, `systemctl` says so, and one that the user turns on gets a link as any other does:
+//! `systemctl enable` makes none where there is one. A package that is updated turns nothing on
+//! that is off.
+//!
+//! Something else than being turned on for a start can start a few of the image's units too
+//! ([`KEPT_DOWN`]): what DSL starts itself, a device, or any program that looks for the service on
+//! D-Bus. Each of these ways is closed by itself, and only until the user turns the unit on. The
+//! unit is never masked, so `systemctl enable` and `systemctl start` have it as on any computer.
+//!
+//! systemd's own rules hold for the rest: what a service needs comes with it, a masked one does
+//! not start, and one that was turned off has no link.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::FileTypeExt;
+use std::path::{Path, PathBuf};
+
+use crate::units::{Entry, Scope, HOST_IDLE_JOBS};
+
+/// Where a unit can be turned on, the user's own place first.
+const FOLDERS: [&str; 3] = [
+    "etc/systemd/system",
+    "usr/local/lib/systemd/system",
+    "usr/lib/systemd/system",
+];
+
+/// The targets a computer reaches as it starts, which DSL does not start: its services would come
+/// with them. What is turned on for another target or unit starts with that, by systemd.
+const STARTS: [&str; 10] = [
+    "default.target",
+    "graphical.target",
+    "multi-user.target",
+    "basic.target",
+    "sockets.target",
+    "timers.target",
+    "paths.target",
+    "remote-fs.target",
+    "getty.target",
+    "cloud-init.target",
+];
+
+/// The targets DSL starts too, before a distribution is up. A service the user turned on for one
+/// of them would hold up everything if it did not come up, so it starts with the others.
+const EARLY: [&str; 3] = ["sysinit.target", "local-fs.target", "swap.target"];
+
+const KINDS: [&str; 2] = ["wants", "requires"];
+
+/// The units that something would start though the user did not turn them on, and that DSL leaves
+/// down until then: the host does what they do, or they wait for what never comes.
+const KEPT_DOWN: [(Scope, &[&str]); 2] = [
+    (
+        Scope::System,
+        &[
+            // `sysinit.target` starts these, and DSL starts that. Names are the host's to find, and
+            // so is the time.
+            "systemd-resolved.service",
+            "systemd-timesyncd.service",
+            // Disks to put together, which the host keeps.
+            "multipathd.service",
+            "lvm2-monitor.service",
+            "iscsid.service",
+            "open-iscsi.service",
+            // The files a computer shuts down from, which systemd uses only outside a container.
+            "finalrd.service",
+            // Consoles nobody types on: `dsl shell` opens its own terminal.
+            "console-setup.service",
+            "keyboard-setup.service",
+            "setvtrgb.service",
+            // Whatever comes after the network starts these, and with them who sets up a card.
+            "systemd-networkd-wait-online.service",
+            "NetworkManager-wait-online.service",
+            // Programs look for these on D-Bus, many as they open a file: networks, disks, users,
+            // colours and power, all of which are the host's.
+            "systemd-networkd.service",
+            "NetworkManager.service",
+            "NetworkManager-dispatcher.service",
+            "ModemManager.service",
+            "wpa_supplicant.service",
+            "udisks2.service",
+            "accounts-daemon.service",
+            "colord.service",
+            "power-profiles-daemon.service",
+            "upower.service",
+            "thermald.service",
+            // A device starts it too.
+            "bluetooth.service",
+            // A server on a port, which the user has to ask for.
+            "avahi-daemon.service",
+        ],
+    ),
+    (
+        Scope::User,
+        &[
+            // Indexers, which read every file of the user's once a file manager is opened.
+            "tracker-miner-fs-3.service",
+            "tracker-extract-3.service",
+            "tracker-miner-rss-3.service",
+            "localsearch-3.service",
+            "localsearch-control-3.service",
+            // The servers of a desktop's calendar and contacts.
+            "evolution-source-registry.service",
+            "evolution-calendar-factory.service",
+            "evolution-addressbook-factory.service",
+            // It waits for a telephone.
+            "zorin-connect.service",
+        ],
+    ),
+];
+
+/// The unit that a display manager is turned on as, in place of a link in a target's folder:
+/// `graphical.target` names it.
+const DISPLAY_MANAGER: &str = "display-manager.service";
+
+/// The user's changes to a distribution, and the publisher's files.
+#[derive(Clone, Copy)]
+pub struct Layers<'a> {
+    pub user: &'a Path,
+    pub image: &'a Path,
+}
+
+impl Layers<'_> {
+    /// Whether a link of the user's turns on `unit`, for whatever it is to start with.
+    fn asked_for(&self, scope: Scope, unit: &str) -> bool {
+        let mut places = vec![self.user.join("etc").join(folder_of(scope))];
+        if scope == Scope::User {
+            let homes = fs::read_dir(self.user.join("home")).into_iter().flatten();
+            let homes = homes.flatten().map(|home| home.path());
+            let homes = homes.chain([self.user.join("root")]);
+            places.extend(homes.map(|home| home.join(".config/systemd/user")));
+        }
+        let asks = |place: &PathBuf| {
+            let mut wanted = wanted_folders(place).into_iter();
+            wanted.any(|wanted| place.join(wanted).join(unit).is_symlink())
+        };
+        places.iter().any(asks)
+    }
+
+    /// Whether the distribution has a file at `path`.
+    fn has(&self, path: &str) -> bool {
+        match fs::symlink_metadata(self.user.join(path)) {
+            // How the overlay file system keeps that a file was deleted.
+            Ok(about) => !about.file_type().is_char_device(),
+            Err(_) => fs::symlink_metadata(self.image.join(path)).is_ok(),
+        }
+    }
+}
+
+/// The names of the units that the user turned on.
+pub fn turned_on(layers: Layers) -> BTreeSet<String> {
+    let mut units = BTreeSet::new();
+    for folder in FOLDERS {
+        for (target, kind) in pairs(&STARTS) {
+            let wanted = format!("{folder}/{target}.{kind}");
+            let own = links(&layers.user.join(&wanted))
+                .into_iter()
+                .filter(|name| {
+                    // A package of the image's that was updated writes its own files anew.
+                    folder == FOLDERS[0] || !layers.image.join(&wanted).join(name).is_symlink()
+                });
+            units.extend(own);
+        }
+    }
+    units.extend(early(layers.user).into_iter().map(|(_, name)| name));
+    units.extend(by_scripts(layers));
+    let display = fs::read_link(layers.user.join(FOLDERS[0]).join(DISPLAY_MANAGER));
+    if display.is_ok_and(|unit| unit != Path::new("/dev/null")) {
+        units.insert(DISPLAY_MANAGER.to_owned());
+    }
+    // Who keeps a user's services without a session is systemd's keeper of logins, which starts
+    // those users' as it starts itself.
+    let lingering = fs::read_dir(layers.user.join("var/lib/systemd/linger"));
+    if lingering.is_ok_and(|mut users| {
+        users.any(|user| user.is_ok_and(|user| user.file_type().is_ok_and(|kind| kind.is_file())))
+    }) {
+        units.insert("systemd-logind.service".to_owned());
+    }
+    units.retain(|name| is_unit(name) && !is_jobs_timer(name));
+    units
+}
+
+/// Whether `path`, from the distribution's root, is a link or a file by which something is turned on, and
+/// `user`, the user's files, has it. Its publisher's own are none of the user's doing.
+pub fn is_turned_on(user: &Path, path: &Path) -> bool {
+    turns_on(path)
+        && fs::symlink_metadata(user.join(path))
+            .is_ok_and(|about| about.is_symlink() || about.is_file())
+}
+
+/// Whether a link or a file at `path` is of those that [`turned_on`] and [`Layers::asked_for`] look at.
+pub fn turns_on(path: &Path) -> bool {
+    let names: Option<Vec<&str>> = path.iter().map(|name| name.to_str()).collect();
+    let is_wanted = |name: &str| {
+        let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+        kind.is_some_and(|kind| KINDS.contains(&kind))
+    };
+    match names.as_deref() {
+        Some(["etc", "systemd", "system", DISPLAY_MANAGER]) => true,
+        Some(["var", "lib", "systemd", "linger", _]) => true,
+        Some(["etc", level, script]) => {
+            let number = level
+                .strip_prefix("rc")
+                .and_then(|it| it.strip_suffix(".d"));
+            matches!(number, Some("2" | "3" | "4" | "5")) && script.starts_with('S')
+        }
+        Some([folder @ .., wanted, _]) if is_wanted(wanted) => {
+            let folder = folder.join("/");
+            let is_home = |home: &str| {
+                home == "root"
+                    || home
+                        .strip_prefix("home/")
+                        .is_some_and(|name| !name.contains('/'))
+            };
+            FOLDERS.contains(&folder.as_str())
+                || folder == "etc/systemd/user"
+                || folder
+                    .strip_suffix("/.config/systemd/user")
+                    .is_some_and(is_home)
+        }
+        _ => false,
+    }
+}
+
+/// Keeps down what the image has turned on, and [`KEPT_DOWN`], until the user turns it on.
+pub fn kept_down(layers: Layers) -> Vec<Entry> {
+    let image = layers.image;
+    let folder = FOLDERS[0];
+    let mut hidden: BTreeSet<String> = BTreeSet::new();
+    for (target, kind) in pairs(&STARTS) {
+        let wanted = format!("{folder}/{target}.{kind}");
+        // The timer of a job that waits for the host stays in sight: DSL starts no timer by it, and
+        // it is what the user turns off.
+        let names = links(&image.join(&wanted)).into_iter();
+        let names = names.filter(|name| !is_jobs_timer(name));
+        hidden.extend(names.map(|name| format!("{wanted}/{name}")));
+    }
+    let display = format!("{folder}/{DISPLAY_MANAGER}");
+    if image.join(&display).is_symlink() {
+        hidden.insert(display);
+    }
+    // `systemctl enable` makes the link by which D-Bus finds a service, too.
+    for name in links(&image.join(folder)) {
+        let unit = fs::read_link(image.join(folder).join(&name)).unwrap_or_default();
+        let unit = unit.file_name().and_then(|unit| unit.to_str());
+        if name.starts_with("dbus-") && unit.is_some_and(|unit| KEPT_DOWN[0].1.contains(&unit)) {
+            hidden.insert(format!("{folder}/{name}"));
+        }
+    }
+    let mut entries = Vec::new();
+    for (scope, units) in KEPT_DOWN {
+        let units_folder = folder_of(scope);
+        for base in ["etc", "usr/lib"] {
+            let place = format!("{base}/{units_folder}");
+            for wanted in wanted_folders(&image.join(&place)) {
+                for name in links(&image.join(&place).join(&wanted)) {
+                    if !units.contains(&name.as_str()) {
+                        continue;
+                    }
+                    let path = format!("{place}/{wanted}/{name}");
+                    // Its package was updated, so the link is on the user's disk, but not theirs.
+                    // This one is read before it, and after one that the user makes.
+                    if base != "etc" && layers.user.join(&path).is_symlink() {
+                        let path = format!("/run/{units_folder}/{wanted}/{name}");
+                        entries.push(Entry::Mask { path });
+                    } else {
+                        hidden.insert(path);
+                    }
+                }
+            }
+        }
+        entries.extend(not_called(layers, scope, units));
+    }
+    let hidden = hidden.into_iter().map(|path| Entry::Hidden {
+        path: format!("/{path}"),
+    });
+    entries.extend(hidden);
+    entries
+}
+
+/// Has D-Bus answer that there is none of the services in `units` that it would start by the
+/// unit's own name, unless the user turned the unit on. One that runs is found as ever. D-Bus
+/// reads this folder before the one packages write to, and takes the first file of a name.
+fn not_called(layers: Layers, scope: Scope, units: &[&str]) -> Vec<Entry> {
+    let folder = match scope {
+        Scope::System => "share/dbus-1/system-services",
+        Scope::User => "share/dbus-1/services",
+    };
+    let mut files = BTreeSet::new();
+    let mut entries = Vec::new();
+    for layer in [layers.user, layers.image] {
+        let place = layer.join("usr").join(folder);
+        for file in fs::read_dir(&place).into_iter().flatten().flatten() {
+            let Ok(file) = file.file_name().into_string() else {
+                continue;
+            };
+            // What the user's disk has of a name is what is there.
+            if !files.insert(file.clone()) {
+                continue;
+            }
+            let text = fs::read_to_string(place.join(&file)).unwrap_or_default();
+            let value = |key: &str| {
+                let mut lines = text.lines();
+                lines.find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))
+            };
+            let (Some(name), Some(unit)) = (value("Name"), value("SystemdService")) else {
+                continue;
+            };
+            if units.contains(&unit) && !layers.asked_for(scope, unit) {
+                let text = format!(
+                    "# DSL keeps {unit} down until you turn it on with systemctl.\n\
+                     [D-BUS Service]\n\
+                     Name={name}\n\
+                     Exec=/bin/false\n\
+                     User=root\n\
+                     SystemdService=dsl-kept-down.service\n"
+                );
+                entries.push(Entry::Overlaid {
+                    path: format!("/usr/local/{folder}/{file}"),
+                    text: text.into(),
+                    mode: 0o644,
+                });
+            }
+        }
+    }
+    entries
+}
+
+/// Has systemd leave out, of what it starts before the distribution is up, the services that the
+/// user turned on. This folder comes before the user's, and an empty file in it stands for none.
+pub fn moved(user: &Path) -> Vec<Entry> {
+    let moved = early(user).into_iter().filter(|(_, name)| is_unit(name));
+    moved
+        .map(|(wanted, name)| Entry::Mask {
+            path: format!("/run/systemd/system.control/{wanted}/{name}"),
+        })
+        .collect()
+}
+
+/// The services the user turned on for the targets of [`EARLY`], each with the folder of its link.
+/// Other units stay there: a file system is mounted before anybody looks for its files.
+fn early(user: &Path) -> Vec<(String, String)> {
+    let wanted = pairs(&EARLY).map(|(target, kind)| format!("{target}.{kind}"));
+    wanted
+        .flat_map(|wanted| {
+            let names = links(&user.join(FOLDERS[0]).join(&wanted)).into_iter();
+            let names = names.filter(|name| name.ends_with(".service"));
+            names.map(move |name| (wanted.clone(), name))
+        })
+        .collect()
+}
+
+/// The services that packages turned on the old way, by scripts in the folders of the run levels.
+/// systemd makes a unit of a script only where there is none of its name.
+fn by_scripts(layers: Layers) -> Vec<String> {
+    let scripts = (2..=5).flat_map(|level| links(&layers.user.join(format!("etc/rc{level}.d"))));
+    let names = scripts.filter_map(|script| {
+        let name = script.strip_prefix('S')?;
+        let name = name.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        let name = name.strip_suffix(".sh").unwrap_or(name);
+        (!name.is_empty()).then(|| format!("{name}.service"))
+    });
+    names
+        .filter(|name| {
+            let mut places = FOLDERS.iter().map(|folder| format!("{folder}/{name}"));
+            !places.any(|place| layers.has(&place))
+        })
+        .collect()
+}
+
+fn pairs<'a>(targets: &'a [&'a str]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let pairs = targets
+        .iter()
+        .map(|target| KINDS.map(|kind| (*target, kind)));
+    pairs.flatten()
+}
+
+/// Where the units of `scope` are, in each place that has units.
+fn folder_of(scope: Scope) -> &'static str {
+    match scope {
+        Scope::System => "systemd/system",
+        Scope::User => "systemd/user",
+    }
+}
+
+/// The names of the folders in `place` that say what a unit starts.
+fn wanted_folders(place: &Path) -> Vec<String> {
+    let entries = fs::read_dir(place).into_iter().flatten().flatten();
+    let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+    let ends = |name: &String| {
+        let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+        kind.is_some_and(|kind| KINDS.contains(&kind))
+    };
+    names.filter(ends).collect()
+}
+
+/// Whether `name` is the timer of a job that runs while the host is idle ([`HOST_IDLE_JOBS`]).
+fn is_jobs_timer(name: &str) -> bool {
+    let job = name.strip_suffix(".timer");
+    job.is_some_and(|name| HOST_IDLE_JOBS.iter().any(|job| job.name == name))
+}
+
+/// The names of the links in `folder`.
+fn links(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
+
+/// Whether systemd takes `name` for a unit's: it is written into a unit's text. One that lacks the
+/// instance it is of cannot start.
+fn is_unit(name: &str) -> bool {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || ":-_.\\@".contains(c);
+    name.len() < 256
+        && name.chars().all(is_allowed)
+        && !name.contains("@.")
+        && name
+            .rsplit_once('.')
+            .is_some_and(|(name, kind)| !name.is_empty() && !kind.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    #[test]
+    fn l_fr14_only_links_that_turn_something_on_are_made_the_users_again() {
+        for path in [
+            "etc/systemd/system/multi-user.target.wants/db.service",
+            "etc/systemd/system/a.service.requires/b.service",
+            "etc/systemd/user/default.target.wants/x.service",
+            "home/lisa/.config/systemd/user/default.target.wants/x.service",
+            "root/.config/systemd/user/default.target.wants/x.service",
+            "etc/systemd/system/display-manager.service",
+            "etc/rc2.d/S01old",
+            "var/lib/systemd/linger/lisa",
+        ] {
+            assert!(turns_on(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/etc/systemd/system/multi-user.target.wants/db.service",
+            "etc/systemd/system/../../shadow.wants/x",
+            "etc/passwd",
+            "etc/systemd/system/db.service",
+            "etc/rc2.d/K01old",
+            "home/a/b/.config/systemd/user/default.target.wants/x.service",
+        ] {
+            assert!(!turns_on(Path::new(path)), "{path}");
+        }
+    }
+
+    /// The two disks of a distribution, by the links on each.
+    struct Disks(PathBuf);
+
+    impl Disks {
+        fn new(name: &str, image: &[&str], user: &[&str]) -> Disks {
+            let base = std::env::temp_dir().join(format!("dsl-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            for (disk, paths) in [("image", image), ("user", user)] {
+                fs::create_dir_all(base.join(disk)).unwrap();
+                for path in paths {
+                    let place = base.join(disk).join(path);
+                    fs::create_dir_all(place.parent().unwrap()).unwrap();
+                    // Where it leads is not in the namespace that looks.
+                    symlink("/usr/lib/systemd/system/nowhere", place).unwrap();
+                }
+            }
+            Disks(base)
+        }
+
+        fn with<T>(&self, look: impl FnOnce(Layers) -> T) -> T {
+            look(Layers {
+                user: &self.0.join("user"),
+                image: &self.0.join("image"),
+            })
+        }
+
+        fn turned_on(&self) -> Vec<String> {
+            self.with(turned_on).into_iter().collect()
+        }
+
+        /// What is hidden, and then what else is put there.
+        fn kept_down(&self) -> (Vec<String>, Vec<Entry>) {
+            let (mut hidden, mut others) = (Vec::new(), Vec::new());
+            for entry in self.with(kept_down) {
+                match entry {
+                    Entry::Hidden { path } => hidden.push(path),
+                    other => others.push(other),
+                }
+            }
+            (hidden, others)
+        }
+
+        /// Makes `place` a link to `/usr/lib/systemd/system/{unit}`.
+        fn link(&self, place: &str, unit: &str) {
+            let place = self.0.join(place);
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            symlink(format!("/usr/lib/systemd/system/{unit}"), place).unwrap();
+        }
+
+        /// Writes the file by which D-Bus starts `unit` for the name `name`.
+        fn called(&self, place: &str, name: &str, unit: &str) {
+            let folder = self.0.join(place);
+            fs::create_dir_all(&folder).unwrap();
+            let text =
+                format!("[D-BUS Service]\nName={name}\nExec=/bin/false\nSystemdService={unit}\n");
+            fs::write(folder.join(format!("{name}.service")), text).unwrap();
+        }
+    }
+
+    impl Drop for Disks {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn l_fr3_only_what_was_turned_on_after_the_image_was_made_starts() {
+        let disks = Disks::new(
+            "turned-on",
+            &[
+                "etc/systemd/system/multi-user.target.wants/rsyslog.service",
+                "etc/systemd/system/multi-user.target.wants/cron.service",
+                "etc/systemd/system/timers.target.wants/man-db.timer",
+                "usr/lib/systemd/system/multi-user.target.wants/getty.target",
+            ],
+            &[
+                "etc/systemd/system/multi-user.target.wants/postgresql.service",
+                // One of the image's, which the user turned on.
+                "etc/systemd/system/multi-user.target.wants/cron.service",
+                "etc/systemd/system/sockets.target.wants/ssh.socket",
+                "etc/systemd/system/timers.target.wants/certbot.timer",
+                // A job that waits for the host, which was off and is on again.
+                "etc/systemd/system/timers.target.wants/man-db.timer",
+                "etc/systemd/system/graphical.target.requires/tunnel@home.service",
+                // Its package was updated, and one with a link of its own was installed.
+                "usr/lib/systemd/system/multi-user.target.wants/getty.target",
+                "usr/lib/systemd/system/multi-user.target.wants/added.service",
+                // Not for a start of the computer.
+                "etc/systemd/system/suspend.target.wants/before-sleep.service",
+                "etc/systemd/system/multi-user.target.wants/not a unit.service",
+                "etc/systemd/system/multi-user.target.wants/no-instance@.service",
+            ],
+        );
+        assert_eq!(
+            disks.turned_on(),
+            [
+                "added.service",
+                "certbot.timer",
+                "cron.service",
+                "postgresql.service",
+                "ssh.socket",
+                "tunnel@home.service",
+            ]
+        );
+    }
+
+    #[test]
+    fn l_fr3_what_the_image_turned_on_is_hidden_and_what_it_needs_early_is_not() {
+        let disks = Disks::new(
+            "kept-down",
+            &[
+                "etc/systemd/system/multi-user.target.wants/cron.service",
+                "etc/systemd/system/sockets.target.wants/ssh.socket",
+                "etc/systemd/system/sysinit.target.wants/apparmor.service",
+                "etc/systemd/system/sysinit.target.wants/systemd-resolved.service",
+                "etc/systemd/system/timers.target.wants/man-db.timer",
+                "etc/systemd/system/network-online.target.wants/NetworkManager-wait-online.service",
+                "etc/systemd/system/bluetooth.target.wants/bluetooth.service",
+                "etc/systemd/user/default.target.wants/tracker-miner-fs-3.service",
+                "etc/systemd/user/sockets.target.wants/gpg-agent.socket",
+                "usr/lib/systemd/system/sysinit.target.wants/systemd-sysctl.service",
+            ],
+            &[],
+        );
+        disks.link(
+            "image/etc/systemd/system/dbus-org.freedesktop.Avahi.service",
+            "avahi-daemon.service",
+        );
+        disks.link("image/etc/systemd/system/syslog.service", "rsyslog.service");
+        let (hidden, others) = disks.kept_down();
+        assert_eq!(
+            hidden,
+            [
+                "/etc/systemd/system/bluetooth.target.wants/bluetooth.service",
+                "/etc/systemd/system/dbus-org.freedesktop.Avahi.service",
+                "/etc/systemd/system/multi-user.target.wants/cron.service",
+                "/etc/systemd/system/network-online.target.wants/NetworkManager-wait-online.service",
+                "/etc/systemd/system/sockets.target.wants/ssh.socket",
+                "/etc/systemd/system/sysinit.target.wants/systemd-resolved.service",
+                "/etc/systemd/user/default.target.wants/tracker-miner-fs-3.service",
+            ]
+        );
+        assert_eq!(others, []);
+        assert!(disks.turned_on().is_empty());
+    }
+
+    #[test]
+    fn l_fr3_d_bus_starts_only_the_services_that_the_user_turned_on() {
+        const SYSTEM: &str = "usr/share/dbus-1/system-services";
+        const USER: &str = "usr/share/dbus-1/services";
+        let disks = Disks::new("called", &[], &[]);
+        let calls = [
+            (SYSTEM, "org.freedesktop.UDisks2", "udisks2.service"),
+            (SYSTEM, "org.freedesktop.PolicyKit1", "polkit.service"),
+            (USER, "org.example.Files", "tracker-miner-fs-3.service"),
+        ];
+        for (folder, name, unit) in calls {
+            disks.called(&format!("image/{folder}"), name, unit);
+        }
+        // A package was updated.
+        let disk = "org.freedesktop.UDisks2";
+        disks.called(&format!("user/{SYSTEM}"), disk, "udisks2.service");
+        let stopped = || {
+            let paths = disks.kept_down().1.into_iter().map(|entry| match entry {
+                Entry::Overlaid { path, text, .. } => {
+                    let text = String::from_utf8(text).unwrap();
+                    assert!(text.contains("\nSystemdService=dsl-kept-down.service\n"));
+                    path
+                }
+                other => panic!("{other:?}"),
+            });
+            paths.collect::<Vec<_>>()
+        };
+        let disk = "/usr/local/share/dbus-1/system-services/org.freedesktop.UDisks2.service";
+        let files = "/usr/local/share/dbus-1/services/org.example.Files.service";
+        assert_eq!(stopped(), [disk, files]);
+        disks.link(
+            "user/etc/systemd/system/graphical.target.wants/udisks2.service",
+            "udisks2.service",
+        );
+        assert_eq!(stopped(), [files]);
+        disks.link(
+            "user/home/me/.config/systemd/user/default.target.wants/tracker-miner-fs-3.service",
+            "tracker-miner-fs-3.service",
+        );
+        assert!(stopped().is_empty());
+    }
+
+    #[test]
+    fn l_fr3_an_updated_package_does_not_turn_on_what_dsl_keeps_down() {
+        let link = "usr/lib/systemd/user/default.target.wants/localsearch-3.service";
+        let disks = Disks::new("updated", &[link], &[link]);
+        let mask = Entry::Mask {
+            path: "/run/systemd/user/default.target.wants/localsearch-3.service".into(),
+        };
+        assert_eq!(disks.kept_down(), (vec![], vec![mask]));
+    }
+
+    #[test]
+    fn l_fr3_a_display_manager_starts_when_the_user_turned_it_on() {
+        let place = "etc/systemd/system/display-manager.service";
+        let disks = Disks::new("display", &[place], &[]);
+        assert_eq!(disks.kept_down().0, [format!("/{place}")]);
+        assert!(disks.turned_on().is_empty());
+        disks.link(&format!("user/{place}"), "gdm.service");
+        assert_eq!(disks.turned_on(), ["display-manager.service"]);
+    }
+
+    #[test]
+    fn l_fr3_a_service_that_would_hold_up_the_start_comes_after_it() {
+        let disks = Disks::new(
+            "early",
+            &["etc/systemd/system/sysinit.target.wants/apparmor.service"],
+            &[
+                "etc/systemd/system/sysinit.target.wants/haveged.service",
+                "etc/systemd/system/local-fs.target.wants/srv.mount",
+            ],
+        );
+        assert_eq!(disks.turned_on(), ["haveged.service"]);
+        assert_eq!(
+            moved(&disks.0.join("user")),
+            [Entry::Mask {
+                path: "/run/systemd/system.control/sysinit.target.wants/haveged.service".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn l_fr3_a_service_with_a_script_alone_starts_and_one_with_a_unit_goes_by_that() {
+        let disks = Disks::new(
+            "scripts",
+            &["usr/lib/systemd/system/cron.service"],
+            &[
+                "etc/rc2.d/S01old-server",
+                "etc/rc3.d/S01old-server",
+                "etc/rc2.d/S20other.sh",
+                "etc/rc2.d/K01turned-off",
+                "etc/rc2.d/S01cron",
+            ],
+        );
+        assert_eq!(disks.turned_on(), ["old-server.service", "other.service"]);
+    }
+
+    #[test]
+    fn l_fr3_a_user_whose_services_run_without_a_session_has_them() {
+        let disks = Disks::new("linger", &[], &[]);
+        let folder = disks.0.join("user/var/lib/systemd/linger");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(disks.turned_on().is_empty());
+        fs::write(folder.join("me"), "").unwrap();
+        assert_eq!(disks.turned_on(), ["systemd-logind.service"]);
+    }
+}

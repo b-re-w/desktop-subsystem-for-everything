@@ -18,10 +18,18 @@ message Envelope {
     ShellNotOpened shell_not_opened = 12;
     // The first and only message of this definition on a shell's own connection.
     ShellOpened shell_opened = 13;
+    SettingsRead settings_read = 14;
+    MemoryUse memory_use = 15;
+    DisksRemoved disks_removed = 16;
 
     // Host to guest, from 20 on.
     OpenShell open_shell = 20;
     HostIdle host_idle = 21;
+    StartDistribution start_distribution = 22;
+    StopDistribution stop_distribution = 23;
+    AskMemory ask_memory = 24;
+    PowerOff power_off = 25;
+    RemoveDisks remove_disks = 26;
   }
 }
 
@@ -63,6 +71,14 @@ message OpenShell {
   uint32 cols = 5;
   // Whether the shell has a terminal of its own.
   bool pty = 6;
+  // The folder the shell starts in, and what a folder that is not there does, as the local API
+  // says them.
+  string folder = 7;
+  bool folder_or_home = 8;
+  // Whose shell it is, by the name the distribution has them by. Without one there the shell does
+  // not start, or with `user_or_root` it is root's and says why.
+  string user = 9;
+  bool user_or_root = 10;
 }
 
 // This connection carries the shell from here on, in the shell messages of the core's local API.
@@ -72,5 +88,86 @@ message ShellOpened {
 
 message ShellNotOpened {
   uint64 shell = 1;
+  string failure = 2;
+}
+
+// The settings of one distribution. One that is not here was not set, which is not the same as
+// one that is off (settings.rs says what each is then).
+message Settings {
+  optional string default_user = 1;
+  // Run once as root when the distribution is up.
+  optional string boot_command = 2;
+  optional string host_name = 3;
+  // Whether DSL makes `/etc/hosts` and `/etc/resolv.conf`.
+  optional bool hosts_file = 4;
+  optional bool resolv_conf = 5;
+  // What of the host the distribution reaches: a file of the guest's can only turn these off.
+  optional bool drives = 6;
+  optional bool windows_programs = 7;
+  optional bool windows_path = 8;
+}
+
+// The guest is to start a distribution that does not run. It answers with SettingsRead, and then
+// with DistributionUp or DistributionEnded.
+message StartDistribution {
+  string id = 1;
+  // What the user chose on the host, which wins over the distribution's own file.
+  Settings chosen = 2;
+  // Whether the guest and the host are the same system: nothing of the host is then seen that the
+  // user did not turn on.
+  bool sandbox = 3;
+  // What it sees of the host's folders, each as a word (shares.rs of the integration).
+  repeated string shares = 4;
+  // Nothing of it runs: the guest writes all of its files to a tarball over a link of the host's
+  // (files.rs), and says DistributionEnded once it is done with them.
+  bool export = 5;
+}
+
+// What a distribution's `/etc/wsl.conf` says of these settings, read as it starts.
+message SettingsRead {
+  string id = 1;
+  Settings first = 2;
+}
+
+// The guest is to end one distribution. It answers with DistributionEnded.
+message StopDistribution {
+  string id = 1;
+  // Without asking its systemd to shut it down.
+  bool force = 2;
+}
+
+// The guest answers with one MemoryUse, of the distributions that run.
+message AskMemory {
+  uint64 request = 1;
+}
+
+message MemoryUse {
+  uint64 request = 1;
+  repeated DistributionMemory distributions = 2;
+}
+
+// The memory of a distribution's programs, in KiB. What several processes share is counted once,
+// a part of it for each of them; private_kb and shared_kb together are all of it, and so are
+// anonymous_kb and file_kb.
+message DistributionMemory {
+  string id = 1;
+  uint64 private_kb = 2;
+  uint64 shared_kb = 3;
+  uint64 anonymous_kb = 4;
+  uint64 file_kb = 5;
+}
+
+// No distribution runs and none is to start: the guest powers off.
+message PowerOff {}
+
+// The host needs the files of a distribution that does not run: the guest closes its disks, and
+// answers with DisksRemoved. The next start opens them again, wherever they are then.
+message RemoveDisks {
+  string id = 1;
+}
+
+message DisksRemoved {
+  string id = 1;
+  // Why a disk stays. Empty when all of them are closed, or none was open.
   string failure = 2;
 }

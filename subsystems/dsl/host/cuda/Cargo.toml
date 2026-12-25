@@ -38,6 +38,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
+dsl-exe-resources = { path = "../packaging/windows/resources" }
 dsl-cuda-calls = { path = "../../guest/cuda/calls" }
 
 [dev-dependencies]

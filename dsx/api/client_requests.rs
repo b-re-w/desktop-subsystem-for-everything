@@ -273,6 +273,7 @@ impl<S: Subsystem> Client<S> {
             TaskRequest::CaptionGeometry { bands } => self.set_caption_geometry(bands),
             TaskRequest::WindowsShown { shown } => self.set_windows_shown(*shown),
             TaskRequest::TasksShown { task_ids } => self.set_tasks_shown(task_ids),
+            TaskRequest::GraphicsWaits { process_ids } => self.set_graphics_waits(process_ids),
             TaskRequest::DisplayVsync {
                 since_vblank,
                 period,
@@ -286,6 +287,14 @@ impl<S: Subsystem> Client<S> {
                 request_id,
                 accepted,
             } => self.answer_pin_shortcut(*request_id, *accepted),
+            // No subsystem of this API has a guest that follows its windows; the windows of one
+            // that has none never say where they are or which is active.
+            TaskRequest::WindowPlaced { .. } | TaskRequest::ActiveWindow { .. } => {
+                Err(ClientError::Service {
+                    code: types::ErrorCode::UnknownRequest,
+                    detail: format!("{} does not follow its windows", S::GUEST_MODEL.name),
+                })
+            }
         }
     }
 

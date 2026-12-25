@@ -122,6 +122,13 @@ pub fn offered_pin(id: &str, processor: Processor) -> Result<Pin, Refused> {
         .ok_or_else(|| Refused::Unknown(id.to_owned()))
 }
 
+/// The distribution whose publisher's image has this sum, for a processor.
+pub fn pin_of_sum(sha256: &str, processor: Processor) -> Option<Pin> {
+    pins()
+        .into_iter()
+        .find(|pin| pin.sha256 == sha256 && pin.processor == processor.name())
+}
+
 /// What DSL offers on a processor: a distribution with no image for it is not offered there.
 pub fn offered_on(processor: Processor) -> Vec<Offered> {
     OFFERED
@@ -199,10 +206,20 @@ impl Installed {
 
     /// Adds the distribution of an image.
     pub fn add_pinned(&mut self, pin: &Pin) -> Result<(), Refused> {
-        if self.contains(&pin.id) {
-            return Err(Refused::AlreadyInstalled(pin.id.clone()));
+        self.add_own(&pin.id)
+    }
+
+    /// Adds a distribution of the user's own. Names that differ only in large and small letters are one,
+    /// as they are one folder on most hosts.
+    pub fn add_own(&mut self, name: &str) -> Result<(), Refused> {
+        if self
+            .ids
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+        {
+            return Err(Refused::AlreadyInstalled(name.to_owned()));
         }
-        self.ids.push(pin.id.clone());
+        self.ids.push(name.to_owned());
         Ok(())
     }
 

@@ -81,12 +81,12 @@ impl Sound {
         known.apply();
     }
 
-    /// The kernel's process, which plays the sound.
-    pub fn serve_player(&self, connection: Box<dyn Connection>) {
+    /// The kernel's process, which plays the sound. The apps' icons are in the folder `state`.
+    pub fn serve_player(&self, connection: Box<dyn Connection>, state: &Path) {
         let watch = lock(&self.0).hub.watch();
+        let state = state.to_owned();
+        let icon = move |package: &str, _: &str| super::menu::host::mixer_icon(&state, package);
         let set = |change: &VolumeChange| self.set(change);
-        // No icon of an app is named, so the mixer shows the player's own.
-        let icon = |_: &str, _: &str| None;
         serve_player(connection, BUILD, watch, is_app_name, &icon, &set, &say);
     }
 

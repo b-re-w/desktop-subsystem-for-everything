@@ -53,7 +53,7 @@ impl Cuda {
         }
         let started = std::env::current_exe().and_then(|own| {
             let worker = own.with_file_name(format!("dsl-cuda{}", std::env::consts::EXE_SUFFIX));
-            Service::start(crate::kernel::CONTAINER, &worker)
+            Service::start(&crate::container::name()?, &worker)
         });
         match started {
             Ok(service) => self.service = Some(service),
