@@ -1,11 +1,18 @@
 // The connection between DSL's compositor in the guest and DSL's window manager on the host:
 // which windows the guest's apps have, what the user does in them, and what crosses between
-// the clipboards. Frames never travel here. Where the host's renderer draws for the guest (Windows
-// and macOS) they go through the graphics stream, one display for each window, as on every
-// subsystem. On a Linux host the apps draw on the GPU themselves, and their buffers go to the
-// host's Wayland as they are, through a link of their own.
+// the clipboards. Pixels never travel here. What an app draws with the CPU on a Windows host is
+// memory the window manager reads where it is: the guest lends it the pages of each buffer
+// (LentBuffer), and a MemoryFrame says which of them make the window. Where the host's renderer
+// draws for the guest, frames go through the graphics stream, one display for each window, as on
+// every subsystem. On a Linux host the apps draw on the GPU themselves, and their buffers go to
+// the host's Wayland as they are, through a link of their own.
 //
-// That link carries BufferMessages, each after its length (four bytes, the lowest first): the
+// Lent pages reach the window manager in an order that no connection keeps, so the guest lends one
+// buffer at a time: LentBuffer, then the pages by the kernel (HOSTED_LINK_LEND with the key of
+// MemoryLoans), and the next only after the answer, LentBufferTaken. A frame may name buffers that
+// are still to come; it is shown once the host has them all.
+//
+// The buffers' link carries BufferMessages, each after its length (four bytes, the lowest first): the
 // compositor's Hello, then a WindowImage with the buffer itself, once for each image, and a
 // WindowFrame for each frame after it. Nothing goes back on it.
 //
@@ -42,6 +49,9 @@ message Envelope {
     dsa.control.v1.ImeCursor ime_cursor = 16;
     dsa.control.v1.ImeEditor ime_editor = 17;
     dsa.control.v1.PointerCapture pointer_capture = 18;
+    LentBuffer lent_buffer = 19;
+    LentBufferGone lent_buffer_gone = 20;
+    MemoryFrame memory_frame = 21;
 
     // Host to guest.
     WindowConfigure window_configure = 30;
@@ -58,6 +68,9 @@ message Envelope {
     dsa.control.v1.RequestTaskFrame request_frame = 41;
     BufferReleased buffer_released = 42;
     BufferFormats buffer_formats = 43;
+    MemoryLoans memory_loans = 44;
+    LentBufferTaken lent_buffer_taken = 45;
+    MemoryFrameTaken memory_frame_taken = 46;
 
     // Both ways: the clipboard and drags.
     ClipOffer clip_offer = 60;
@@ -464,4 +477,86 @@ message DragOver {
   float y = 3;
   // What the source allows, bit n for DragAction n.
   uint32 actions = 4;
+}
+
+// Host to guest, before its first window, where the window manager reads what the apps draw with
+// the CPU in their own memory. It listens for the pages already.
+message MemoryLoans {
+  // The key each buffer is lent with.
+  uint64 key_high = 1;
+  uint64 key_low = 2;
+}
+
+// Guest to host: the pages of an app's buffer are lent next.
+message LentBuffer {
+  // Names the buffer in frames. Never 0, and not used again while the connection lasts.
+  uint32 image = 1;
+  // The pages, as the kernel lends them.
+  uint64 address = 2;
+  uint64 length = 3;
+  // Where the buffer's first pixel is in them, and the bytes from one row to the next.
+  uint64 offset = 4;
+  uint32 stride = 5;
+  uint32 width = 6;
+  uint32 height = 7;
+  // A DRM format of 16 or 32 bits a pixel.
+  uint32 fourcc = 8;
+}
+
+// Host to guest: the pages of this buffer arrived, or the window manager does without them.
+message LentBufferTaken {
+  uint32 image = 1;
+}
+
+// Guest to host: the app's buffer is no more. The host lets go of its pages once no frame that
+// waits is made of it.
+message LentBufferGone {
+  uint32 image = 1;
+  // The pages were not lent, so none arrive for the LentBuffer that said they would.
+  bool never_lent = 2;
+}
+
+// Guest to host: a window's next frame, its surfaces laid over each other from the back.
+message MemoryFrame {
+  uint32 display_id = 1;
+  // Counted up by the guest for each display.
+  uint64 frame = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  repeated MemoryLayer layers = 5;
+  // Where it differs from the frame before; unset for everywhere.
+  dsa.control.v1.Rect changed = 6;
+}
+
+message MemoryLayer {
+  // The buffer; 0 for a surface of one color.
+  uint32 image = 1;
+  // With no buffer: the color, as premultiplied red, green, blue and alpha, the first in the
+  // lowest byte.
+  uint32 color = 2;
+  // The part of the buffer shown, in its pixels.
+  float left = 3;
+  float top = 4;
+  float right = 5;
+  float bottom = 6;
+  // Where it goes in the frame.
+  dsa.control.v1.Rect place = 7;
+  // Nothing below it shows through.
+  bool opaque = 8;
+  // How the buffer is turned, as gfxstream's composer numbers it: 0 not at all, 1 flipped across,
+  // 2 flipped down, 3 by a half, 4 by a quarter, 5 and 6 flipped and by a quarter, 7 by three
+  // quarters.
+  uint32 turn = 9;
+  // Tells the surface apart from the window's others, from frame to frame.
+  uint32 surface = 10;
+  // Where the buffer differs from the one the surface had in the frame before, in its pixels;
+  // unset for nowhere.
+  dsa.control.v1.Rect changed = 11;
+}
+
+// Host to guest: the pixels of this frame, and of those before it, were read, or are not needed
+// any more. The app may draw into their buffers again.
+message MemoryFrameTaken {
+  uint32 display_id = 1;
+  uint64 frame = 2;
 }
