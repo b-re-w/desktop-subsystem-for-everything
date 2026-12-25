@@ -31,6 +31,56 @@
 #include <type_traits>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <dbghelp.h>
+
+// Linux keeps a core of a crash; here the crash says itself where it was.
+static LONG WINAPI sayWhere(EXCEPTION_POINTERS* exception) {
+    fflush(stdout);
+    fprintf(stderr, "scene: exception %08lx\n", exception->ExceptionRecord->ExceptionCode);
+    const HANDLE process = GetCurrentProcess();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+    SymInitialize(process, nullptr, TRUE);
+    CONTEXT context = *exception->ContextRecord;
+    STACKFRAME64 frame {};
+    frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
+#ifdef _M_ARM64
+    const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+    frame.AddrPC.Offset = context.Pc;
+    frame.AddrFrame.Offset = context.Fp;
+    frame.AddrStack.Offset = context.Sp;
+#else
+    const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+    frame.AddrPC.Offset = context.Rip;
+    frame.AddrFrame.Offset = context.Rbp;
+    frame.AddrStack.Offset = context.Rsp;
+#endif
+    for (int i = 0; i < 40; ++i) {
+        if (!StackWalk64(machine, process, GetCurrentThread(), &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr) || !frame.AddrPC.Offset) {
+            break;
+        }
+        IMAGEHLP_MODULE64 module {};
+        module.SizeOfStruct = sizeof(module);
+        SymGetModuleInfo64(process, frame.AddrPC.Offset, &module);
+        alignas(SYMBOL_INFO) char space[sizeof(SYMBOL_INFO) + 256] {};
+        auto* symbol = reinterpret_cast<SYMBOL_INFO*>(space);
+        symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+        symbol->MaxNameLen = 255;
+        DWORD64 into = 0;
+        SymFromAddr(process, frame.AddrPC.Offset, &into, symbol);
+        IMAGEHLP_LINE64 line {};
+        line.SizeOfStruct = sizeof(line);
+        DWORD column = 0;
+        SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line);
+        fprintf(stderr, "  %s!%s+0x%llx %s:%lu\n", module.ModuleName, symbol->Name, static_cast<unsigned long long>(into), line.FileName ? line.FileName : "", line.LineNumber);
+    }
+    fflush(stderr);
+    TerminateProcess(process, 3);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 // ---- the Vulkan calls that can fail, with one of them failing
 
 namespace {
@@ -318,6 +368,9 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: scene <library> [calls | fail <function> <n> | refuse <function>]\n");
         return 2;
     }
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(sayWhere);
+#endif
     std::ifstream file(argv[1], std::ios::binary);
     std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     const std::string mode = argc > 2 ? argv[2] : "";

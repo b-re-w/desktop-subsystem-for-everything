@@ -89,6 +89,13 @@ Title: `iridium: read and write integers that are not aligned`
 > UndefinedBehaviorSanitizer stops at the first one. It copies the bytes now, which the compiler turns
 > into the same load.
 
+### 0006, no bytes from an empty vector
+
+Title: `iridium: do not copy from the null pointer of an empty vector`
+
+> A module without functions, as an empty library gives, has empty sections, and `writeRaw()` passed
+> their null `data()` to `memcpy()`. No byte was copied, but the pointer has to be valid all the same.
+
 ## Licences
 
 Read in the files themselves, at the revision above.
