@@ -6,7 +6,8 @@
 #     its disk with the publisher's image
 #   boot (Linux and Windows, x86_64) installs and starts that Ubuntu with dsl: systemd comes up as
 #     the first process, only what an app needs runs, and it powers off by itself, twice; then
-#     `dsl shell` opens shells in it, and `apt` reaches the network and installs packages
+#     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
+#     services the user turned on start again with it
 #
 # ARM64 is built and not started: Linux on ARM64 has no guest processes in the core yet, and no
 # ARM64 runner of Windows or macOS has a hypervisor for a compartment.
@@ -427,10 +428,25 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names
 
+      - name: Reach a server in Ubuntu at the host's localhost
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost
+
+      - name: Turn a port of Ubuntu off and move it
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr20_a_distributions_port_is_listed_turned_off_and_moved
+
       - name: Install packages in Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run
+
+      - name: Start the services the user turned on in Ubuntu
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.

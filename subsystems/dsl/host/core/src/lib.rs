@@ -19,10 +19,12 @@
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
 //! - [`places`]: where DSL keeps a user's state on this host.
+//! - [`ports`]: the distributions' ports at the host's `localhost`.
 //! - [`running`]: one service and one kernel for each user at a time.
 //! - [`service`]: the service's answers to DSL's other programs.
 //! - [`session`]: what the service knows of the user's guest.
 //! - [`session_end`]: the user signs out, which shuts the guest down.
+//! - [`settings`]: what the settings app shows of DSL.
 //! - [`shells`]: the shells of the host's terminals in the guest.
 //! - [`starting`]: reaching the service, and starting it when it does not run.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
@@ -53,10 +55,12 @@ pub mod parts;
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]
 pub mod places;
+pub mod ports;
 pub mod running;
 pub mod service;
 pub mod session;
 pub mod session_end;
+pub mod settings;
 pub mod shells;
 pub mod starting;
 pub mod units;

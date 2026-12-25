@@ -6,7 +6,7 @@
 // distribution's apps, now and whenever they change, and the host asks it to open them. The
 // other is between an entry of the host's start menu and DSL's service, on the host: the entry
 // says Hello and sends one OpenApp, whose files are the host's own paths, and is told how it went.
-// The `dsl` command asks the service there too, with a ShareFolder.
+// The `dsl` command asks the service there too, with a ShareFolder or a WatchDistributions.
 //
 // Envelope fields 1 to 3 and every field of Hello and HelloAnswer keep their numbers and types.
 syntax = "proto3";
@@ -36,6 +36,10 @@ message Envelope {
     ShareFolder share_folder = 23;
     // Host to guest.
     ChangeShares change_shares = 24;
+    // The `dsl` command to the service.
+    WatchDistributions watch_distributions = 25;
+    // The service to the `dsl` command.
+    Distributions distributions = 26;
   }
 }
 
@@ -156,4 +160,27 @@ message ChangeShares {
   repeated string removed = 3;
   // These are mounted, after the others are gone.
   repeated string added = 4;
+}
+
+// The sender is to hear how each distribution is: the connection then carries Distributions
+// alone, now and at every change.
+message WatchDistributions {}
+
+message Distributions {
+  repeated Distribution distributions = 1;
+}
+
+message Distribution {
+  string id = 1;
+  DistributionState state = 2;
+  // Why it did not start or ended by itself; empty otherwise.
+  string problem = 3;
+}
+
+enum DistributionState {
+  DISTRIBUTION_STATE_UNSPECIFIED = 0;
+  DISTRIBUTION_STATE_STARTING = 1;
+  DISTRIBUTION_STATE_RUNNING = 2;
+  DISTRIBUTION_STATE_STOPPING = 3;
+  DISTRIBUTION_STATE_STOPPED = 4;
 }

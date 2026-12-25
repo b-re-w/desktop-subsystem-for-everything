@@ -23,6 +23,7 @@ use dsl_integration::shares::Shares;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
 use crate::jobs::Place;
+use crate::services::{self, Layers};
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
 
@@ -134,14 +135,25 @@ impl Distribution<'_> {
             fs::create_dir_all(data.join(folder))?;
         }
         mount("tmpfs", &added, "tmpfs", libc::MS_NODEV, "mode=0755")?;
+        let mut additions = crate::parts::additions();
+        let user = data.join("files");
+        let layers = Layers {
+            user: &user,
+            image: &system,
+        };
+        let turned_on = services::turned_on(layers);
+        additions.extend(units::services(turned_on.iter().map(String::as_str)));
         // The host says which DNS servers it has once the guest runs.
-        let entries = units::entries(&[], false, &crate::parts::additions());
+        let mut entries = units::entries(&[], &additions);
+        entries.extend(services::kept_down(layers));
+        entries.extend(services::moved(&user));
         for entry in &entries {
             match entry {
                 Entry::Overlaid { path, text, mode } => add(&added, &system, path, text, *mode)?,
                 Entry::OverlaidLink { path, target } => {
                     link(&place_of(&added, &system, path)?, target)?
                 }
+                Entry::Hidden { path } => hide(&place_of(&added, &system, path)?)?,
                 _ => {}
             }
         }
@@ -174,7 +186,7 @@ impl Distribution<'_> {
                 Entry::File { path, text } => fs::write(below(&root, path)?, text)?,
                 Entry::Mask { path } => link(&below(&root, path)?, "/dev/null")?,
                 Entry::Link { path, target } => link(&below(&root, path)?, target)?,
-                Entry::Overlaid { .. } | Entry::OverlaidLink { .. } => {}
+                Entry::Overlaid { .. } | Entry::OverlaidLink { .. } | Entry::Hidden { .. } => {}
             }
         }
         Ok(root)
@@ -466,6 +478,15 @@ fn link(path: &Path, target: &str) -> io::Result<()> {
         _ => {}
     }
     std::os::unix::fs::symlink(target, path)
+}
+
+/// Has the layers above `path`'s show no file there, as the overlay file system says it.
+fn hide(path: &Path) -> io::Result<()> {
+    // SAFETY: a NUL-terminated path.
+    match unsafe { libc::mknod(c_path(path).as_ptr(), libc::S_IFCHR, 0) } {
+        0 => Ok(()),
+        _ => Err(fail(&format!("hiding {}", path.display()))),
+    }
 }
 
 /// Puts a file DSL adds into its layer.

@@ -14,6 +14,8 @@
 //! installing/<id>/                   a distribution that is being installed
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/data/data.img         all that the user and the distribution changed
+//! distros/<id>/settings              which folders and drives of the host it sees
+//! distros/<id>/ports                 which of its ports the user changed
 //! ```
 //!
 //! What DSL ships is one copy for every user of the computer, beside its programs:
@@ -125,6 +127,11 @@ pub fn log(state: &Path) -> PathBuf {
 /// What the user chose for one distribution: gone with it.
 pub fn settings(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("settings")
+}
+
+/// What the user chose for that distribution's ports at the host's localhost.
+pub fn ports(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("ports")
 }
 
 /// The apps' icons, and which entries of the host's start menu are DSL's.

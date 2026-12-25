@@ -182,6 +182,25 @@ mod tests {
         ]
     }
 
+    /// With `--localhost` every port is open until the service says which are, one that the user
+    /// turned off too.
+    #[test]
+    fn l_fr20_no_port_is_at_localhost_before_the_service_says_which_are() {
+        let plan = plan(&Start {
+            program: Path::new("dsl-kernel"),
+            image: Path::new("vmlinux"),
+            first_files: Path::new("dsl-first-files.cpio"),
+            container: "dsl",
+            memory_mb: 1024,
+            report: false,
+            distributions: &distributions(),
+            links: &[],
+            given: &Given::default(),
+        })
+        .unwrap();
+        assert!(!plan.arguments.iter().any(|given| given == "--localhost"));
+    }
+
     #[test]
     fn l_fr1_two_distributions_run_on_one_kernel_process() {
         let distributions = distributions();

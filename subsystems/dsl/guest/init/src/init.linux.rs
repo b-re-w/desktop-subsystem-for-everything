@@ -17,6 +17,7 @@ use crate::distribution::{self, Distribution};
 use crate::jobs;
 use crate::shell;
 use crate::sys::{self, fail};
+use crate::units;
 
 /// The signal at which systemd, as the first process of a container, powers off: `SIGRTMIN+4` as
 /// the distribution's C library counts (glibc, whose first is 34). The one this program is linked
@@ -339,6 +340,11 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
                 }
                 Err(error) => eprintln!("dsl-init: {} did not say what it runs: {error}", one.id),
             }
+        }
+        // What the user turned on starts now.
+        let place = Distribution::root(&one.id).join(units::UP.trim_start_matches('/'));
+        if let Err(error) = std::fs::write(place, "") {
+            eprintln!("dsl-init: {}'s services do not start: {error}", one.id);
         }
     }
 }

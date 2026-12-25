@@ -32,6 +32,8 @@ dsx-memory = { path = "../../../../dsx/memory" }
 dsl-integration-protocol = { path = "../../protocol/integration" }
 # The messages of the guests' compositors.
 dsl-windows-protocol = { path = "../../protocol/windows" }
+# What the user chose for the guest's ports, and the list the settings show.
+dsx-api = { path = "../../../../dsx/api" }
 dsx-base = { path = "../../../../dsx/base" }
 # How much room a disk of the host has, and the folders both sides see.
 dsx-files = { path = "../../../../dsx/files" }
@@ -42,6 +44,8 @@ dsx-transport = { path = "../../../../dsx/protocol/transport" }
 # The proxy the host's settings name, for downloads.
 dsx-proxy = { path = "../../../../dsx/hal/proxy" }
 prost = "0.14"
+# What the settings app reads.
+serde_json = "1"
 # Draws the apps' icons that are SVG drawings, for hosts whose icons are pictures. Without the
 # fonts, which would read every font of the host: an icon has its letters as shapes.
 resvg = { version = "0.45", default-features = false, features = ["raster-images"] }

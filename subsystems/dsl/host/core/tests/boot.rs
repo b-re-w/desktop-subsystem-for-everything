@@ -10,7 +10,7 @@
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
 //!   name of a socket is at most 107 bytes. Without it, a folder of the build's.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -188,13 +188,45 @@ impl Shell {
             .stdin(Stdio::null())
             .output()
             .unwrap();
+        Self::show(&format!("{command:?}"), &done);
+        done
+    }
+
+    fn show(command: &str, done: &Output) {
         println!(
-            "{command:?}: {}\n{}{}",
+            "{command}: {}\n{}{}",
             done.status,
             String::from_utf8_lossy(&done.stdout),
             String::from_utf8_lossy(&done.stderr)
         );
-        done
+    }
+
+    /// Has a shell of the distribution run `script`, which must succeed. It comes over the
+    /// shell's input: what is after `dsl shell --` is read by the user's shell first, which puts
+    /// its own values in place of each `$` in it. On Windows nobody quotes that against it.
+    fn script(&self, script: &str) {
+        let mut dsl = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .args(["shell", "--cd", "~", "--", "sh"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The shell has read all of it before it runs any, and its programs read none of it.
+        let input = format!("{{\n{script}\n}} < /dev/null\n");
+        dsl.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let done = dsl.wait_with_output().unwrap();
+        Self::show(script, &done);
+        if !done.status.success() {
+            self.look_around();
+            panic!("the script ended with {}", done.status);
+        }
     }
 
     /// Runs a command that must succeed. When it does not, everything that may say why is shown:
@@ -261,13 +293,35 @@ impl Shell {
     }
 }
 
-impl Drop for Shell {
-    /// Shuts the distribution down, which ends DSL, and says what DSL said meanwhile.
-    fn drop(&mut self) {
+impl Shell {
+    /// Shuts the distribution down, which ends DSL. The next command starts both.
+    fn power_off(&self) {
         self.run(&["systemctl", "poweroff"]);
         if let Ok(Some(mut service)) = starting::Service::connect(&self.state) {
             let _ = service.watch(|_| false);
         }
+    }
+
+    /// Returns once `unit` is in the state `state`, which it reaches by itself.
+    fn wait_for_unit(&self, unit: &str, state: &str) {
+        self.script(&format!(
+            "timeout 60 sh -c 'until [ \"$(systemctl is-active {unit})\" = {state} ]; do sleep 0.1; done'"
+        ));
+    }
+
+    /// The states of `units`, in their order.
+    fn states(&self, units: &[&str]) -> Vec<String> {
+        // It ends with an error when one of them does not run.
+        let done = self.run(&[&["systemctl", "is-active"], units].concat());
+        let said = String::from_utf8_lossy(&done.stdout);
+        said.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for Shell {
+    /// Shuts the distribution down, and says what DSL said meanwhile.
+    fn drop(&mut self) {
+        self.power_off();
         let log = std::fs::read(layout::log(&self.state)).unwrap_or_default();
         println!("== dsl.log\n{}", String::from_utf8_lossy(&log));
         println!("== {}", starting::last_end(&self.state));
@@ -426,6 +480,265 @@ fn x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names() {
     shell.update();
 }
 
+/// What a user develops in the distribution opens at `localhost` in the host's browser, also a server
+/// that listens there alone, as those of developers' tools do. The servers are a service of the
+/// distribution's systemd, which says it started once they listen.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
+    use std::io::Read;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    // A program of the host has a port that the distribution's server wants too.
+    let taken = SocketAddr::from((Ipv4Addr::LOCALHOST, 3005));
+    let host = TcpListener::bind(taken).unwrap();
+    // And one that only the host has a server at.
+    let hosts = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 3006)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, 3006)),
+    ]
+    .map(|at| TcpListener::bind(at).unwrap());
+
+    let shell = shell("localhost");
+    shell.say_faults();
+    // Those at localhost alone have the same ports the second time, as when a developer starts a
+    // server again at once.
+    for (every, killed) in [(3010, false), (3020, true)] {
+        let server = format!(
+            "import os, socket, threading; \
+             new = socket.create_server; six = socket.AF_INET6; \
+             places = [new(('0.0.0.0', {every})), new(('::', {}), family=six), \
+             new(('::', {}), family=six, dualstack_ipv6=True), \
+             new(('127.0.0.1', 3003)), new(('::1', 3004), family=six), new(('127.0.0.1', 3005))]; \
+             os.fork() and os._exit(0); \
+             [threading.Thread(target=lambda place=place: \
+             [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]).start() \
+             for place in places]",
+            every + 1,
+            every + 2
+        );
+        shell.must(&[
+            "systemd-run",
+            "--unit=dsl-test-server",
+            "--service-type=forking",
+            "python3",
+            "-c",
+            &server,
+        ]);
+        let places = [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, every)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, every + 1)),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, every + 2)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, every + 2)),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 3003)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 3004)),
+        ];
+        // The distribution's own list has each server once, where it listens.
+        let listens = shell.must(&["ss", "--no-header", "--listening", "--tcp", "--numeric"]);
+        let mut listens: Vec<&str> = (listens.lines())
+            .filter_map(|line| line.split_whitespace().nth(3))
+            .filter(|at| {
+                let port = at.rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+                port.is_some_and(|port: u16| (3000..3030).contains(&port))
+            })
+            .collect();
+        listens.sort_unstable();
+        let mut expected = [
+            format!("0.0.0.0:{every}"),
+            format!("[::]:{}", every + 1),
+            format!("*:{}", every + 2),
+            "127.0.0.1:3003".into(),
+            "[::1]:3004".into(),
+            "127.0.0.1:3005".into(),
+        ];
+        expected.sort_unstable();
+        assert_eq!(listens, expected);
+        for at in places {
+            let mut reached = TcpStream::connect_timeout(&at, LIMIT)
+                .unwrap_or_else(|why| panic!("the server at {at} was not reached: {why}"));
+            reached.set_read_timeout(Some(LIMIT)).unwrap();
+            let mut said = String::new();
+            reached.read_to_string(&mut said).unwrap();
+            assert_eq!(said, "inside", "what {at} said");
+        }
+        // The port the host's program has is still that program's on the host, and the server's
+        // in the distribution.
+        let asks = "import socket; print(socket.create_connection(('127.0.0.1', 3005)).recv(9))";
+        assert_eq!(shell.must(&["python3", "-c", asks]).trim(), "b'inside'");
+        let reached = TcpStream::connect_timeout(&taken, LIMIT).unwrap();
+        let (_, whose) = host.accept().unwrap();
+        assert_eq!(whose, reached.local_addr().unwrap());
+
+        // The other way is shut: no program of the distribution reaches the host's servers.
+        for hosts in &hosts {
+            let at = hosts.local_addr().unwrap();
+            let asks = format!(
+                "import socket; s = socket.socket(socket.{}); s.settimeout(5); \
+                 print(s.connect_ex(('{}', {})) != 0)",
+                if at.is_ipv4() { "AF_INET" } else { "AF_INET6" },
+                at.ip(),
+                at.port()
+            );
+            assert_eq!(shell.must(&["python3", "-c", &asks]).trim(), "True", "{at}");
+            hosts.set_nonblocking(true).unwrap();
+            let nobody = hosts.accept().map(|_| ()).unwrap_err();
+            assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock, "{at}");
+        }
+
+        if killed {
+            // It has no time to close anything itself.
+            let kill = [
+                "systemctl",
+                "kill",
+                "--signal=KILL",
+                "dsl-test-server.service",
+            ];
+            shell.must(&kill);
+        }
+        // This returns once no process of it is left.
+        shell.must(&["systemctl", "stop", "dsl-test-server.service"]);
+        for at in places {
+            let reached = TcpStream::connect_timeout(&at, LIMIT);
+            assert!(reached.is_err(), "{at} is still there after the server");
+        }
+    }
+}
+
+/// What `dsl settings --json --watch` says, which is what the settings app shows.
+struct Watch {
+    program: std::process::Child,
+    lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
+}
+
+impl Watch {
+    fn new(shell: &Shell) -> Watch {
+        let mut program = program(&shell.programs, "dsl")
+            .arg("--state")
+            .arg(&shell.state)
+            .args(["settings", "--json", "--watch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(program.stdout.take().unwrap()).lines();
+        Watch { program, lines }
+    }
+
+    /// Returns once the one distribution's `port` is as `is` asks. It gets `null` for a port that
+    /// is not listed.
+    fn until(&mut self, port: u16, what: &str, is: impl Fn(&serde_json::Value) -> bool) {
+        for line in self.lines.by_ref() {
+            let said: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let ports = said["instances"][0]["ports"].as_array().unwrap();
+            let row = ports.iter().find(|row| row["port"] == port);
+            println!("port {port}: {row:?}");
+            if is(row.unwrap_or(&serde_json::Value::Null)) {
+                return;
+            }
+        }
+        panic!("the settings ended before port {port} was {what}");
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // It ends with its input.
+        drop(self.program.stdin.take());
+        let _ = self.program.wait();
+    }
+}
+
+/// The ports of a distribution as the settings app has them: listed while a server runs, turned
+/// off and on, and given another number, which it keeps when the distribution was off.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr20_a_distributions_port_is_listed_turned_off_and_moved() {
+    use std::io::Read;
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    const LIMIT: Duration = Duration::from_secs(60);
+    const PORT: u16 = 3040;
+    const MOVED: u16 = 3041;
+
+    let shell = shell("ports");
+    let dsl = |words: &[&str]| {
+        let done = program(&shell.programs, "dsl")
+            .arg("--state")
+            .arg(&shell.state)
+            .args(words)
+            .status()
+            .unwrap();
+        assert!(done.success(), "{words:?} ended with {done}");
+    };
+    let turn = |how: &[&str]| dsl(&[&["port", &shell.id, &PORT.to_string()], how].concat());
+    let serve = || {
+        let server = format!(
+            "import os, socket; place = socket.create_server(('127.0.0.1', {PORT})); \
+             os.fork() and os._exit(0); \
+             [place.accept()[0].sendall(b'inside') for _ in iter(int, 1)]"
+        );
+        shell.must(&[
+            "systemd-run",
+            "--unit=dsl-test-server",
+            "--service-type=forking",
+            "python3",
+            "-c",
+            &server,
+        ]);
+    };
+    let answers = |port: u16| {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let Ok(mut reached) = TcpStream::connect_timeout(&at, LIMIT) else {
+            return false;
+        };
+        reached.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut said = String::new();
+        reached.read_to_string(&mut said).is_ok() && said == "inside"
+    };
+    // The command ends when the service has the choice, and the kernel's process hears of it after
+    // that, which nothing tells the host's programs.
+    let becomes = |port: u16, open: bool| {
+        let end = Instant::now() + LIMIT;
+        while answers(port) != open {
+            assert!(Instant::now() < end, "{port} did not become open={open}");
+        }
+    };
+
+    shell.say_faults();
+    let mut watch = Watch::new(&shell);
+    watch.until(PORT, "absent", |row| row.is_null());
+    serve();
+    watch.until(PORT, "listed", |row| {
+        row["listening"] == true && row["open"] == true && row["host_port"] == PORT
+    });
+    becomes(PORT, true);
+
+    turn(&["off"]);
+    watch.until(PORT, "off", |row| row["open"] == false);
+    becomes(PORT, false);
+    turn(&["on"]);
+    watch.until(PORT, "on", |row| row["open"] == true);
+    becomes(PORT, true);
+
+    let moved = |row: &serde_json::Value| row["open"] == true && row["host_port"] == MOVED;
+    turn(&["on", &MOVED.to_string()]);
+    watch.until(PORT, "moved", moved);
+    becomes(MOVED, true);
+    becomes(PORT, false);
+
+    drop(watch);
+    dsl(&["stop"]);
+    assert!(!answers(MOVED), "a distribution that is off has a server");
+    // The shell starts DSL again.
+    serve();
+    let mut watch = Watch::new(&shell);
+    watch.until(PORT, "moved again", |row| {
+        moved(row) && row["listening"] == true
+    });
+    becomes(MOVED, true);
+    assert!(!answers(PORT), "the port has its first number too");
+}
+
 /// As a user installs a program: `at` has a service, whose files its maintainer script gives to
 /// another user before it has systemd start it, and `hello` is a program alone, installed from a
 /// shell that a user types in.
@@ -462,9 +775,131 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     window.type_in("exit\r");
     assert_eq!(window.end(), 0);
 
+    // The user installed it, so it runs again after the distribution was off.
+    shell.power_off();
+    shell.wait_for_unit("atd.service", "active");
+
     // It goes away as it came, and no package is left half done.
     shell.must(&["apt-get", "purge", "--yes", "at", "hello"]);
     assert_eq!(shell.must(&["dpkg", "--audit"]), "");
+}
+
+/// Of what a distribution could run, only what its user turned on starts with it, and nobody waits
+/// for that.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them() {
+    // On in Ubuntu's image, and never touched here.
+    const IMAGES: [&str; 5] = [
+        "rsyslog.service",
+        "unattended-upgrades.service",
+        "finalrd.service",
+        "man-db.timer",
+        "multi-user.target",
+    ];
+    // On there too, and turned on here. Some would start with what an app needs, or as soon as a
+    // program looks for them on D-Bus.
+    const TURNED_ON: [&str; 5] = [
+        "ssh.service",
+        "cron.service",
+        "systemd-resolved.service",
+        "systemd-networkd.service",
+        "udisks2.service",
+    ];
+    let shell = shell("services");
+    // How long a shell takes that has to start the distribution first.
+    let opens = || {
+        let begin = Instant::now();
+        shell.must(&["true"]);
+        begin.elapsed()
+    };
+    opens();
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
+    assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
+    // The image has them on, and they are off in DSL, which the distribution says too.
+    for unit in TURNED_ON {
+        let enabled = shell.run(&["systemctl", "is-enabled", unit]);
+        let enabled = String::from_utf8_lossy(&enabled.stdout).into_owned();
+        assert_eq!(enabled.trim(), "disabled", "{unit}");
+    }
+    // A program that looks for the keeper of disks does not start it, and the user can.
+    let disks = "org.freedesktop.UDisks2";
+    let look = ["busctl", "introspect", disks, "/org/freedesktop/UDisks2"];
+    assert!(!shell.run(&look).status.success());
+    assert_eq!(shell.states(&["udisks2.service"]), ["inactive"]);
+    shell.must(&["systemctl", "start", "udisks2.service"]);
+    shell.must(&look);
+    // The timer of a job that waits for the host is the job's switch, and never ends itself.
+    let next = ["show", "--value", "--property=NextElapseUSecRealtime"];
+    let next = [&["systemctl"], &next[..], &["man-db.timer"]].concat();
+    shell.must(&["systemctl", "start", "man-db.timer"]);
+    let next = shell.must(&next);
+    assert!(matches!(next.trim(), "" | "n/a" | "0"), "{next}");
+    let is_enabled = ["systemctl", "is-enabled", "man-db.timer"];
+    assert_eq!(shell.must(&is_enabled).trim(), "enabled");
+    shell.must(&["systemctl", "disable", "--now", "man-db.timer"]);
+    assert!(!shell.run(&is_enabled).status.success());
+    shell.power_off();
+    let without = opens();
+
+    let units = r#"
+set -e
+cd /etc/systemd/system
+unit() { printf '%b' "$2" > "$1.service"; }
+on='[Install]\nWantedBy=multi-user.target'
+unit needed '[Service]\nExecStart=/bin/sleep infinity\n'
+unit mine "[Unit]\nRequires=needed.service\nAfter=needed.service\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
+unit fails "[Service]\nExecStart=/bin/false\n$on\n"
+unit hangs "[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n$on\n"
+# One that a computer would wait for before anything else.
+unit early "[Unit]\nDefaultDependencies=no\nBefore=sysinit.target\n[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=sysinit.target\n"
+# The runner may have a server of its own at the usual port, which is the host's here too.
+echo 'Port 22022' > /etc/ssh/sshd_config.d/test.conf
+# It waits for a network that no card of the guest's brings.
+unit online "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
+systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd-networkd udisks2
+"#;
+    shell.script(units);
+    shell.power_off();
+    let with = opens();
+    println!("a shell opened in {without:?} without services, and in {with:?} with them");
+    shell.wait_for_unit("hangs.service", "activating");
+    shell.wait_for_unit("early.service", "activating");
+    shell.wait_for_unit("fails.service", "failed");
+    let own = ["mine.service", "needed.service", "online.service"];
+    for unit in own.into_iter().chain(TURNED_ON) {
+        shell.wait_for_unit(unit, "active");
+    }
+    shell.must(&look);
+    // Names are still found, now by the distribution's own resolver, which asks the host.
+    shell.must(&["resolvectl", "query", "archive.ubuntu.com"]);
+    shell.must(&["getent", "ahosts", "archive.ubuntu.com"]);
+    // Two that will never be up did not keep the shell from opening, nor do they now.
+    assert_eq!(
+        shell.states(&["hangs.service", "early.service"]),
+        ["activating"; 2]
+    );
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
+    // What the user turned off stays off.
+    assert!(!shell.run(&is_enabled).status.success());
+
+    let off = "systemctl disable mine hangs early online ssh systemd-resolved systemd-networkd \
+               udisks2 && systemctl mask cron";
+    shell.must(&["sh", "-c", off]);
+    shell.power_off();
+    // One is still on, and by its end the others would have begun.
+    shell.wait_for_unit("fails.service", "failed");
+    let off = [
+        "mine.service",
+        "needed.service",
+        "hangs.service",
+        "early.service",
+        "online.service",
+        "ssh.socket",
+    ];
+    assert_eq!(shell.states(&off), ["inactive"; 6]);
+    assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
+    assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
 }
 
 /// Where the distribution has the host's folder `folder`, which `share` of the test made, while it

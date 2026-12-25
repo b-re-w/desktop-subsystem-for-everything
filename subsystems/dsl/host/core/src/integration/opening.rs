@@ -2,7 +2,7 @@
 //! apps there are and opens what it is asked to, and the entries of the host's start menu, which
 //! ask for an app. An entry waits until the guest has started and its app was opened; it is told
 //! the reason when it was not. The `dsl` command asks where they do, for a folder of the host's to
-//! be shared or not.
+//! be shared or not, and hears there how each distribution is.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -17,6 +17,7 @@ use dsx_transport::{Connection, FrameSender};
 use super::menu::Menu;
 use super::shares::Sharing;
 use super::{lock, say, BUILD};
+use crate::session::Session;
 
 #[derive(Default)]
 struct Guest {
@@ -32,15 +33,17 @@ struct Guest {
 pub struct Opening {
     menu: Mutex<Menu>,
     shares: Arc<Sharing>,
+    session: Arc<Session>,
     guest: Mutex<Guest>,
     came: Condvar,
 }
 
 impl Opening {
-    pub fn new(menu: Menu, shares: Arc<Sharing>) -> Opening {
+    pub fn new(menu: Menu, shares: Arc<Sharing>, session: Arc<Session>) -> Opening {
         Opening {
             menu: Mutex::new(menu),
             shares,
+            session,
             guest: Mutex::default(),
             came: Condvar::new(),
         }
@@ -97,11 +100,24 @@ impl Opening {
         let (request, done) = match decode(&frame) {
             Ok(Some(Body::OpenApp(asked))) => (asked.request, self.open(asked)),
             Ok(Some(Body::ShareFolder(asked))) => (asked.request, self.share(asked)),
+            Ok(Some(Body::WatchDistributions(_))) => return self.tell_distributions(connection),
             Ok(_) => return,
             Err(why) => return say(&format!("an entry is not understood: {why}")),
         };
         let error = done.err().unwrap_or_default();
         let _ = send(&mut *connection, Body::Opened(Opened { request, error }));
+    }
+
+    /// Tells the program at the other end how each distribution is until it leaves.
+    fn tell_distributions(&self, mut connection: Box<dyn Connection>) {
+        let Some(sender) = connection.try_clone_sender() else {
+            return say("whoever watches the distributions cannot be told");
+        };
+        if let Ok(number) = self.session.watch_distributions(sender) {
+            // It says nothing more: this ends when it leaves.
+            while connection.recv(None).is_ok() {}
+            self.session.unwatch_distributions(number);
+        }
     }
 
     fn open(&self, mut asked: OpenApp) -> Result<(), String> {
@@ -214,8 +230,13 @@ mod tests {
             chosen.set(what, false).unwrap();
         }
         chosen.write(&state, "ubuntu").unwrap();
-        let shares = Arc::new(Sharing::new(&state, &["ubuntu".to_owned()]));
-        (Arc::new(Opening::new(Menu::nowhere(), shares)), state)
+        let installed = ["ubuntu".to_owned()];
+        let shares = Arc::new(Sharing::new(&state, &installed));
+        let session = Arc::new(Session::new(&installed));
+        (
+            Arc::new(Opening::new(Menu::nowhere(), shares, session)),
+            state,
+        )
     }
 
     /// Asks as an entry does, and gives the answer.
@@ -311,6 +332,33 @@ mod tests {
         assert_eq!((removed.len(), added.len()), (0, 1));
         assert_eq!(switched(false), (added, Vec::new()));
         drop(guest);
+        serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn x_fr20_a_program_hears_how_the_distributions_are_until_it_leaves() {
+        let (opening, state) = opening("watched");
+        let (mut ours, theirs) = connection_pair();
+        let serving = {
+            let opening = Arc::clone(&opening);
+            std::thread::spawn(move || opening.serve_entry(Box::new(theirs)))
+        };
+        greet(&mut ours, "dsl").unwrap();
+        let watch = dsl_integration_protocol::WatchDistributions {};
+        send(&mut ours, Body::WatchDistributions(watch)).unwrap();
+        let mut running = || match decode(&ours.recv(None).unwrap()).unwrap() {
+            Some(Body::Distributions(told)) => {
+                let one = &told.distributions[0];
+                assert_eq!(one.id, "ubuntu");
+                one.state() == dsl_integration_protocol::DistributionState::Running
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(!running());
+        opening.session.up("ubuntu");
+        assert!(running());
+        drop(ours);
         serving.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
     }
