@@ -5,11 +5,15 @@
 #include <servers/bootstrap.h>
 #include <stddef.h>
 #include <vproc_priv.h>
+#include <xpc/private.h>
 
 void _libxpc_initializer(void) {}
 void xpc_atfork_prepare(void) {}
 void xpc_atfork_parent(void) {}
 void xpc_atfork_child(void) {}
+
+// Nothing puts an app into a sandbox here.
+bool _xpc_runtime_is_app_sandboxed(void) { return false; }
 
 // Whether launchd started this process is 0, "no", which is what *out holds already.
 vproc_err_t vproc_swap_integer(vproc_t vp, vproc_gsk_t key, int64_t *in, int64_t *out)

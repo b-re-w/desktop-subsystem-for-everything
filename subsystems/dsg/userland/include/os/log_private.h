@@ -5,10 +5,14 @@
  * message to the log and gives back its text. There is no log here, so only the text is made: it
  * reaches the kernel as the reason of the process's end, and the crash note.
  */
+/* The last three are for os/assumes.h itself, which uses their names and does not say so. */
 #include <os/log.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <mach/kern_return.h>
+#include <mach/port.h>
+#include <string.h>
 
 #define OS_LOG_F_SEND 0x1
 #define OS_LOG_F_COMPOSE 0x2

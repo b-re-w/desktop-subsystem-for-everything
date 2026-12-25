@@ -2,6 +2,7 @@
 // What macOS's libsystem_m has beside openlibm's functions: the questions about a number, whose
 // answers have macOS's own values, the old names math.h still declares, and the functions the
 // compiler calls by itself.
+#include <fenv.h>
 #include <math.h>
 
 #undef finite
@@ -38,6 +39,19 @@ double __inf(void) { return __builtin_inf(); }
 long double __infl(void) { return __builtin_infl(); }
 float __nan(void) { return __builtin_nanf(""); }
 int __math_errhandling(void) { return MATH_ERREXCEPT; }
+
+// openlibm has these two in files that its assembler for x86_64 replaces, or under another name.
+long double nexttowardl(long double x, long double y) { return nextafterl(x, y); }
+// rint() without its sign that the result is not exact.
+long double nearbyintl(long double x)
+{
+	fenv_t before;
+
+	fegetenv(&before);
+	x = rintl(x);
+	fesetenv(&before);
+	return x;
+}
 
 double drem(double x, double y) { return remainder(x, y); }
 double gamma(double x) { return lgamma(x); }

@@ -50,4 +50,5 @@ uint32_t notify_suspend(int token) { NOT_THERE; }
 uint32_t notify_resume(int token) { NOT_THERE; }
 uint32_t notify_set_state(int token, uint64_t state64) { NOT_THERE; }
 uint32_t notify_get_state(int token, uint64_t *state64) { NOT_THERE; }
+uint32_t notify_monitor_file(int token, char *path, int flags) { NOT_THERE; }
 bool notify_is_valid_token(int token) { return false; }
