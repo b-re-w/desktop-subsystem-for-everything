@@ -7,19 +7,19 @@
 //! the pinned one.
 
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
 use dsx_base::own_folder;
 use sha2::{Digest, Sha256};
 
 use crate::choosing;
-use crate::distros::{Installed, Pin};
+use crate::distros::{Installed, Pin, Refused};
 use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::menu;
 use crate::lock::Lock;
 use crate::running::Running;
-use crate::{data_files, layout, wsl};
+use crate::{data_files, layout, place, wsl};
 
 /// What an install asks of the host.
 pub trait Host {
@@ -54,63 +54,82 @@ pub fn read_installed(state: &Path) -> Installed {
 
 fn write_installed(state: &Path, installed: &Installed) -> Result<(), String> {
     let path = layout::installed(state);
-    let fresh = path.with_extension("new");
-    let write = || {
-        let mut file = File::create(&fresh)?;
-        file.write_all(installed.to_text().as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&fresh, &path)
-    };
-    write().map_err(|why| format!("{}: {why}", path.display()))
+    place::replace(&path, installed.to_text().as_bytes())
+        .map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// Holds the user's distributions for a change: one at a time.
-fn change(state: &Path) -> Result<Lock, String> {
+pub(crate) fn change(state: &Path) -> Result<Lock, String> {
     if !wsl::may_write(state) {
         return Err(format!("{} is a place of WSL's", state.display()));
     }
     layout::make_folder(state).map_err(|why| format!("{}: {why}", state.display()))?;
     let path = layout::changing(state);
-    Lock::take(&path)
+    let held = Lock::take(&path)
         .map_err(|why| format!("{}: {why}", path.display()))?
-        .ok_or_else(|| "another `dsl` is installing or removing a distribution".to_owned())
+        .ok_or_else(|| {
+            "another `dsl` is installing, moving or removing a distribution".to_owned()
+        })?;
+    place::tidy(state)?;
+    Ok(held)
 }
 
-/// Installs the distribution of `pin`, from `image` when the user has its image already.
+/// What a new distribution is made from, and where.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Source<'a> {
+    /// Its publisher's image, when the user has it already.
+    pub image: Option<&'a Path>,
+    /// The folder the user chose for it.
+    pub location: Option<&'a Path>,
+}
+
+/// Installs the distribution of `pin`.
 pub fn install(
     state: &Path,
     pin: &Pin,
-    image: Option<&Path>,
+    from: Source<'_>,
     host: &mut dyn Host,
 ) -> Result<(), String> {
     let _change = change(state)?;
     let mut installed = read_installed(state);
     installed.add_pinned(pin).map_err(|why| why.to_string())?;
+    let location = from.location.map(|folder| place::chosen(state, folder));
+    let location = location.transpose()?;
     let work = layout::installing(state, &pin.id);
     let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
     layout::make_folder(&work).map_err(|why| at(&work, why))?;
 
     let downloaded = work.join("image");
-    let had = match image {
+    let had = match from.image {
         Some(_) => pin.download,
         None => std::fs::metadata(&downloaded).map_or(0, |file| file.len()),
     };
-    let needed = pin.disk + pin.download.saturating_sub(had);
-    let room = host.room(&work).map_err(|why| at(&work, why))?;
-    if room < needed {
-        return Err(format!(
-            "{} needs {} of free space where {} is, and there is {}",
-            pin.id,
-            size(needed),
-            state.display(),
-            size(room)
-        ));
+    let missing = pin.download.saturating_sub(had);
+    let has_room = |folder: &Path, needed: u64| {
+        let room = host.room(folder).map_err(|why| at(folder, why))?;
+        match room < needed {
+            true => Err(format!(
+                "{} needs {} of free space where {} is, and there is {}",
+                pin.id,
+                size(needed),
+                folder.display(),
+                size(room)
+            )),
+            false => Ok(()),
+        }
+    };
+    match &location {
+        Some(location) => {
+            has_room(&work, missing)?;
+            has_room(there(location), pin.disk)?;
+        }
+        None => has_room(&work, pin.disk + missing)?,
     }
-    if image.is_none() {
+    if from.image.is_none() {
         host.say(&format!("downloading {} ({})", pin.id, size(pin.download)));
         host.fetch(pin, &downloaded)?;
     }
-    let image = image.unwrap_or(&downloaded);
+    let image = from.image.unwrap_or(&downloaded);
     let sum = sum_of(image).map_err(|why| at(image, why))?;
     if sum != pin.sha256 {
         if image == downloaded {
@@ -124,42 +143,109 @@ pub fn install(
     }
 
     host.say(&format!("making the disk of {}", pin.id));
-    let new = work.join("new");
-    // What an install that was cut off here left.
-    clear(&new)?;
-    let made = own_folder::make(&new).and_then(|()| make(pin, image, &new));
-    if made.is_err() {
-        let _ = std::fs::remove_dir_all(&new);
-    }
-    made.map_err(|why| format!("the disk of {} could not be made: {why}", pin.id))?;
+    let fill = |new: &Path| make(pin, image, new);
+    add(state, &installed, &pin.id, location.as_deref(), fill)
+}
 
-    let place = layout::distribution(state, &pin.id);
-    // It is not installed, so what is there was being removed, or was not installed to the end.
-    clear(&place)?;
-    let parent = place.parent().expect("a distribution is in a folder");
-    layout::make_folder(parent).map_err(|why| at(parent, why))?;
-    std::fs::rename(&new, &place).map_err(|why| at(&place, why))?;
-    write_installed(state, &installed)?;
+/// The nearest folder of `folder`'s that is there.
+pub(crate) fn there(folder: &Path) -> &Path {
+    let mut all = folder.ancestors();
+    all.find(|folder| folder.is_dir()).unwrap_or(folder)
+}
+
+/// Adds the distribution `id`, whose folder `fill` fills, at its place in the state or at `location`. It
+/// is there whole or not at all. `installed` has it already.
+pub(crate) fn add(
+    state: &Path,
+    installed: &Installed,
+    id: &str,
+    location: Option<&Path>,
+    fill: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
+    let work = layout::installing(state, id);
+    let made = match location {
+        None => {
+            layout::make_folder(&work).map_err(|why| at(&work, why))?;
+            let new = work.join("new");
+            // What an install that was cut off here left.
+            clear(&new)?;
+            let made = own_folder::make(&new).and_then(|()| fill(&new));
+            if made.is_err() {
+                let _ = std::fs::remove_dir_all(&new);
+            }
+            made.map_err(|why| format!("the disk of {id} could not be made: {why}"))?;
+            let place = layout::own_place(state, id);
+            // It is not installed, so what is there was being removed, or was not installed to the
+            // end.
+            clear(&place)?;
+            let parent = place.parent().expect("a distribution is in a folder");
+            layout::make_folder(parent).map_err(|why| at(parent, why))?;
+            std::fs::rename(&new, &place).map_err(|why| at(&place, why))
+        }
+        Some(folder) => {
+            clear(&layout::own_place(state, id))?;
+            place::begin(state, id, folder).map_err(|why| at(folder, why))?;
+            let made = place::make_empty(folder).and_then(|()| fill(folder));
+            made.and_then(|()| place::settle(state, id, folder))
+                .map_err(|why| {
+                    let left = place::clear(folder).and_then(|()| place::forget(state, id));
+                    let left = left.err().map(|why| format!("; {why}")).unwrap_or_default();
+                    format!("the disk of {id} could not be made: {why}{left}")
+                })
+        }
+    };
+    made?;
+    write_installed(state, installed)?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }
 
-/// Removes a distribution and its disks. `running` holds the user's DSL still meanwhile: a kernel
-/// that runs has the disks open.
+/// Holds the user's DSL still: a kernel that runs has the files of every distribution open. `what` is
+/// what cannot be done meanwhile.
+pub(crate) fn hold_still(state: &Path, what: &str) -> Result<Running, String> {
+    Running::take(state)
+        .map_err(|why| format!("{}: {why}", layout::running(state).display()))?
+        .ok_or_else(|| {
+            format!("DSL is running, and a distribution is {what} only while it is not: `dsl stop --all`")
+        })
+}
+
+/// Removes a distribution and its disks.
 pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     let _change = change(state)?;
-    let _still = Running::take(state)
-        .map_err(|why| format!("{}: {why}", layout::running(state).display()))?
-        .ok_or(
-            "DSL is running, and a distribution is removed only while it is not: `dsl stop --all`",
-        )?;
+    let _still = hold_still(state, "removed")?;
     let mut installed = read_installed(state);
     installed.remove(id).map_err(|why| why.to_string())?;
+    let folder = layout::distribution(state, id);
     // First it is no longer installed, so it never starts from a folder that is half removed.
     write_installed(state, &installed)?;
     choosing::forget(state, id)?;
-    clear(&layout::distribution(state, id))?;
+    if folder == layout::own_place(state, id) {
+        clear(&folder)?;
+    } else {
+        // Other files that the user put there stay.
+        place::clear(&folder)?;
+        if folder.exists() {
+            eprintln!(
+                "dsl: {} has files that are not DSL's, and stays",
+                folder.display()
+            );
+        }
+    }
+    place::forget(state, id)?;
     menu::clear(state, installed.ids())
+}
+
+/// Takes a distribution to another folder, which may be on another drive.
+pub fn relocate(state: &Path, id: &str, to: &Path, host: &mut dyn Host) -> Result<(), String> {
+    let _change = change(state)?;
+    let _still = hold_still(state, "moved")?;
+    if !read_installed(state).contains(id) {
+        return Err(Refused::NotInstalled(id.to_owned()).to_string());
+    }
+    let to = place::chosen(state, to)?;
+    place::take(state, id, &to, host)
 }
 
 fn clear(folder: &Path) -> Result<(), String> {
@@ -201,7 +287,7 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
     data_files::make(&new.join(layout::FILES))
 }
 
-fn sum_of(path: &Path) -> io::Result<String> {
+pub(crate) fn sum_of(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut sum = Sha256::new();
     let mut bytes = vec![0; 1 << 20];
@@ -218,7 +304,7 @@ fn sum_of(path: &Path) -> io::Result<String> {
         .collect())
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         0..=999_999_999 => format!("{} MB", bytes.div_ceil(1_000_000)),
         _ => format!("{:.1} GB", bytes as f64 / 1e9),
@@ -228,6 +314,7 @@ fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::path::PathBuf;
 
     /// A computer whose downloads are these bytes.
@@ -289,13 +376,13 @@ mod tests {
             room: 1 << 40,
             fetched: 0,
         };
-        install(&state, &pin, None, &mut host).unwrap();
+        install(&state, &pin, Source::default(), &mut host).unwrap();
         assert!(read_installed(&state).contains(&pin.id));
         let disk = std::fs::read(layout::system_disk(&state, &pin.id)).unwrap();
         assert_eq!(erofs::read::all(&disk).len(), 1);
         assert_eq!(data_files::ready(&state, &pin.id).unwrap(), None);
         assert!(!layout::installing(&state, &pin.id).exists());
-        assert!(install(&state, &pin, None, &mut host).is_err());
+        assert!(install(&state, &pin, Source::default(), &mut host).is_err());
 
         remove(&state, &pin.id).unwrap();
         assert!(read_installed(&state).ids().is_empty());
@@ -315,7 +402,7 @@ mod tests {
             room: 1 << 40,
             fetched: 0,
         };
-        let why = install(&state, &pin, None, &mut host).unwrap_err();
+        let why = install(&state, &pin, Source::default(), &mut host).unwrap_err();
         assert!(why.contains("SHA-256"), "{why}");
         assert!(read_installed(&state).ids().is_empty());
         assert!(!layout::distribution(&state, &pin.id).exists());
@@ -323,7 +410,7 @@ mod tests {
 
         // The next try fetches it anew and installs.
         host.image = whole;
-        install(&state, &pin, None, &mut host).unwrap();
+        install(&state, &pin, Source::default(), &mut host).unwrap();
         assert_eq!(host.fetched, 2);
         std::fs::remove_dir_all(&state).unwrap();
     }
@@ -337,7 +424,7 @@ mod tests {
             room: 1 << 40,
             fetched: 0,
         };
-        assert!(install(&state, &pin(&image), None, &mut host).is_err());
+        assert!(install(&state, &pin(&image), Source::default(), &mut host).is_err());
         assert!(read_installed(&state).ids().is_empty());
         assert!(!layout::distribution(&state, "ubuntu-24.04").exists());
         std::fs::remove_dir_all(&state).unwrap();
@@ -354,9 +441,44 @@ mod tests {
             room,
             fetched: 0,
         };
-        let why = install(&state, &pin, None, &mut host).unwrap_err();
+        let why = install(&state, &pin, Source::default(), &mut host).unwrap_err();
         assert!(why.contains("free space"), "{why}");
         assert_eq!(host.fetched, 0);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn l_fr15_a_distribution_is_made_in_the_folder_the_user_chose_and_goes_from_there() {
+        let state = state("location");
+        let there = state.with_extension("chosen");
+        let _ = std::fs::remove_dir_all(&there);
+        let image = image();
+        let pin = pin(&image);
+        let from = Source {
+            image: None,
+            location: Some(&there),
+        };
+        let mut host = Fake {
+            image: b"broken".to_vec(),
+            room: 1 << 40,
+            fetched: 0,
+        };
+        assert!(install(&state, &pin, from, &mut host).is_err());
+        assert!(!there.exists() && !layout::place(&state, &pin.id).exists());
+        host.image = image;
+        install(&state, &pin, from, &mut host).unwrap();
+        assert_eq!(layout::distribution(&state, &pin.id), there);
+        assert!(there.join(layout::SYSTEM).is_dir());
+        assert!(!layout::own_place(&state, &pin.id).exists());
+
+        let next = state.with_extension("next");
+        relocate(&state, &pin.id, &next, &mut host).unwrap();
+        assert!(!there.exists() && next.join(layout::FILES).is_dir());
+        std::fs::write(next.join("letter"), "the user's").unwrap();
+        remove(&state, &pin.id).unwrap();
+        assert!(next.join("letter").exists() && !next.join(layout::FILES).exists());
+        assert!(!layout::place(&state, &pin.id).exists());
+        std::fs::remove_dir_all(&next).unwrap();
         std::fs::remove_dir_all(&state).unwrap();
     }
 
@@ -368,7 +490,7 @@ mod tests {
         install(
             &state,
             &pin,
-            None,
+            Source::default(),
             &mut Fake {
                 image,
                 room: 1 << 40,

@@ -3,9 +3,12 @@
 //! ```text
 //! dsl list                 the installed distributions, and the ones that can be added
 //! dsl install [<id>]       adds a distribution, or the default one
-//! dsl install --image <file> <id>
+//! dsl install --from-file <file> [<id>]
 //!                          adds it from its publisher's image, which was downloaded already
+//! dsl install --location <folder> [<id>]
+//!                          keeps it in that folder, a new or an empty one, on any drive
 //! dsl remove <id>          removes a distribution and its disks, the default one too
+//! dsl move <id> <folder>   takes a distribution to another folder or drive
 //! dsl start [<id>]         starts a distribution, or the default one, and ends once it is up
 //! dsl stop [<id>] [--force]
 //!                          shuts one down, or the default one, and ends once it is off; the
@@ -62,7 +65,7 @@ use dsl_host_core::integration::{self, opener};
 use dsl_host_core::lock::Lock;
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
-use dsl_host_core::{choosing, install, layout, places, ports, settings};
+use dsl_host_core::{choosing, file_commands, install, layout, places, ports, settings};
 use dsx_files::file_share::FOLDERS;
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api::types::SetGuestPort;
@@ -86,9 +89,6 @@ fn main() -> ExitCode {
     let result = match (named.or_else(places::state), words) {
         (None, _) => Err("this user has no folder for DSL's state".to_owned()),
         (Some(state), ["list"]) => list(&state),
-        (Some(state), ["install"]) => default_id().and_then(|id| add(&state, id, None)),
-        (Some(state), ["install", id]) => add(&state, id, None),
-        (Some(state), ["install", "--image", image, id]) => add(&state, id, Some(Path::new(image))),
         (Some(state), ["remove", id]) => install::remove(&state, id),
         (Some(state), ["start"]) => commands::start(&state, None),
         (Some(state), ["start", id]) => commands::start(&state, Some(id)),
@@ -136,16 +136,18 @@ fn main() -> ExitCode {
         (Some(state), ["settings", "--json", "--watch"]) => {
             settings::watch(&state, std::io::stdin(), &mut std::io::stdout())
         }
-        _ => Err(
-            "usage: dsl list | dsl install [--image <file>] [<id>] | dsl remove <id> | \
+        (Some(state), words) => file_commands::run(&state, words).unwrap_or_else(|| {
+            Err(format!(
+                "usage: {} | dsl list | dsl remove <id> | \
              dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [--json] | \
              dsl shell [-d <id>] [-u <user>] [--cd <folder>] [-- <command>] | \
              dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port> on|off [<host port>]] | \
-             dsl settings"
-                .to_owned(),
-        ),
+             dsl settings",
+                file_commands::USAGE
+            ))
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -190,20 +192,6 @@ fn list(state: &Path) -> Result<(), String> {
         println!("{mark} {:<16} {}{note}", offered.id, offered.name);
     }
     Ok(())
-}
-
-/// The distribution a new install has.
-fn default_id() -> Result<&'static str, String> {
-    distros::offered_on(Processor::host())
-        .into_iter()
-        .find(|offered| offered.default)
-        .map(|offered| offered.id)
-        .ok_or_else(|| "DSL has no distribution for this computer".to_owned())
-}
-
-fn add(state: &Path, id: &str, image: Option<&Path>) -> Result<(), String> {
-    let pin = distros::offered_pin(id, Processor::host()).map_err(|why| why.to_string())?;
-    install::install(state, &pin, image, &mut install::Computer)
 }
 
 /// Says what a question gave.

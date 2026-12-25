@@ -12,6 +12,7 @@
 //! - [`disk_use`]: how much of the host's disk a distribution takes.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`fetch`]: downloads a publisher's image.
+//! - [`file_commands`]: the words of the `dsl` command for these files.
 //! - [`idle`]: when nobody uses the host, as the host says it.
 //! - [`image`]: makes a distribution's disk from its publisher's image, on any host.
 //! - [`install`]: installs and removes distributions, whole or not at all.
@@ -21,8 +22,10 @@
 //! - [`leaving`]: what DSL takes back from a user when it is removed from the computer.
 //! - [`lock`]: a file that one process at a time holds.
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
+//! - `moving`: copies a distribution to another drive.
 //! - [`own_settings`]: the settings of each distribution, as WSL has them in `/etc/wsl.conf`.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
+//! - [`place`]: the folder of each distribution, which the user may choose.
 //! - [`places`]: where DSL keeps a user's state on this host.
 //! - [`ports`]: the distributions' ports at the host's `localhost`.
 //! - [`power`]: starts and ends each distribution while the others go on.
@@ -51,6 +54,7 @@ pub mod data_files;
 pub mod disk_use;
 pub mod distros;
 pub mod fetch;
+pub mod file_commands;
 pub mod idle;
 pub mod image;
 pub mod install;
@@ -60,8 +64,10 @@ pub mod layout;
 pub mod leaving;
 pub mod lock;
 pub mod log;
+mod moving;
 pub mod own_settings;
 pub mod parts;
+pub mod place;
 #[cfg_attr(windows, path = "places.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "places.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "places.macos.rs")]

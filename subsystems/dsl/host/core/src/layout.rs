@@ -16,6 +16,12 @@
 //! distros/<id>/files/names.img       the names, owners and modes of all that changed (ext4)
 //! distros/<id>/files/contents/       what each of those files holds, a file of the host for each
 //! distros/<id>/data/data.img         both of these in one, from an earlier DSL
+//! distros/<id>/limit                 the most its files may take of the host, when there is a most
+//! distros/<id>/settings              which folders and drives of the host it sees
+//! distros/<id>/options               its other settings that the user chose
+//! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
+//! distros/<id>/ports                 which of its ports the user changed
+//! distros/<id>.place                 where all of that is instead, when the user chose another folder
 //! ```
 //!
 //! What DSL ships is one copy for every user of the computer, beside its programs:
@@ -29,12 +35,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::kernel::{NAMES_FILE, SYSTEM_FILE};
+use crate::place;
 
 /// The folders of the publisher's files and of what changed, in a distribution's own.
 pub const SYSTEM: &str = "system";
 pub const FILES: &str = "files";
 /// Where an earlier DSL kept what changed.
 pub const OLD_DATA: &str = "data";
+
+/// All that DSL keeps in a distribution's folder, which may be one that the user chose.
+pub const OF_A_DISTRIBUTION: [&str; 8] = [
+    SYSTEM,
+    FILES,
+    OLD_DATA,
+    "limit",
+    "settings",
+    "ports",
+    "options",
+    "first-values",
+];
+
+/// The end of the name of the file that says where a distribution is.
+pub const PLACE: &str = ".place";
 
 /// Makes `folder` and those it is in, unless they are there. One that is there and that this
 /// user may not look into is told as that.
@@ -90,9 +112,24 @@ pub fn distributions(state: &Path) -> PathBuf {
     state.join("distros")
 }
 
-/// The folder of all that is a distribution's.
+/// The folder of all that is a distribution's, wherever the user has it.
 pub fn distribution(state: &Path, id: &str) -> PathBuf {
+    place::of(state, id)
+}
+
+/// Where that folder is when the user chose none.
+pub fn own_place(state: &Path, id: &str) -> PathBuf {
     distributions(state).join(id)
+}
+
+/// The file that says where it is when the user did ([`crate::place`]).
+pub fn place(state: &Path, id: &str) -> PathBuf {
+    distributions(state).join(format!("{id}{PLACE}"))
+}
+
+/// The most that a distribution's files may take, in bytes ([`crate::limit`]).
+pub fn limit(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("limit")
 }
 
 /// The folder the kernel reads a distribution's user space from.
