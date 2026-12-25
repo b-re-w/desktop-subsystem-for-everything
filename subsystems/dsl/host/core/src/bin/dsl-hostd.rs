@@ -17,7 +17,6 @@
 //! `dsl-hostd [--state <folder>] --leave` starts nothing: a package that removes DSL runs it as
 //! each user, for what DSL made outside the distributions to go (`dsl_host_core::leaving`).
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, Command, ExitCode, Stdio};
@@ -166,8 +165,7 @@ fn run(arguments: &Arguments, waiting: &Arc<Waiting>) -> Result<ExitCode, String
     };
     if is_service {
         let path = layout::log(state);
-        let file = File::create(&path).map_err(at(&path))?;
-        log::say_to(file).map_err(at(&path))?;
+        log::open(&path).and_then(log::say_to).map_err(at(&path))?;
     }
     let ended = layout::ended(state);
     // In one piece, so that whoever follows the folder hears that DSL starts or ended.
