@@ -62,3 +62,29 @@ check_home() {
     [ -z "$left" ] || fail "the removal left $left in $1"
     sudo test -d "$1/$state/distros/$2" || fail "$1 lost $2"
 }
+
+# at_a_terminal <command>...: runs a command as a terminal does, where sudo can ask.
+at_a_terminal() {
+    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$@"
+}
+
+# The version of the list of releases in a folder.
+listed_version() { sed 's/.*"version":"\([^"]*\)".*/\1/' "$(ls "$1"/program-*.json | head -n 1)"; }
+
+# check_offered <folder>: puts a newer DSL and its list where the installed one looks for them. DSL
+# finds it, and takes no list that the project did not sign.
+check_offered() {
+    local list version; version="$(listed_version "$1")"
+    cp -r "$1" /tmp/dsl-update
+    for list in /tmp/dsl-update/program-*.json; do
+        cp "$list.sig" "$list.kept"
+        printf '%0128d' 0 > "$list.sig"
+    done
+    if dsl update --stop < /dev/null 2> why; then fail "DSL took a list that nobody signed"; fi
+    grep -F sign why || fail "of a list that nobody signed, dsl update says $(cat why)"
+    for list in /tmp/dsl-update/program-*.json; do mv "$list.kept" "$list.sig"; done
+    dsl update --check | grep -F "DSL $version is available" || fail "dsl update --check does not offer $version"
+}
+
+# updated <folder>: the DSL of that folder is installed, and says so.
+updated() { dsl --version | tee /dev/stderr | grep -Fx "DSL $(listed_version "$1")" || fail "DSL was not updated"; }

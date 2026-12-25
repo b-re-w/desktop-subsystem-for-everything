@@ -139,3 +139,13 @@ function Invoke-Dsl {
     if ($LASTEXITCODE -ne 0) { throw "dsl $args ended with ${LASTEXITCODE}: $text" }
     $text
 }
+
+# How many distributions Windows Terminal lists for a user.
+function Assert-TerminalProfiles([string]$UserFolder, [int]$Count) {
+    $folder = "$UserFolder\AppData\Local\Microsoft\Windows Terminal\Fragments\DSL"
+    $profiles = @(Get-Content "$folder\*.json" -ErrorAction SilentlyContinue | ConvertFrom-Json | ForEach-Object profiles)
+    $profiles | Format-List | Out-Host
+    if ($profiles.Count -ne $Count) { throw "$folder has $($profiles.Count) profiles, not $Count" }
+    if ($profiles | Where-Object { $_.name -notlike '* (DSL)' -or $_.commandline -notlike '*dsl.exe* shell -d *' }) { throw 'a profile is not one of DSL' }
+    if ($Count -eq 0 -and (Test-Path $folder)) { throw "$folder is still there" }
+}

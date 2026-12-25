@@ -117,6 +117,11 @@ jobs:
           Invoke-Dsl shell --cd '~' '--' sh -c 'echo kept > note && sync && pwd'
           Get-DslProcesses | Format-Table ProcessId, Name, WorkingSetSize
 
+      - name: l_fr6_the_terminal_has_a_profile_for_the_distribution
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Assert-TerminalProfiles $env:USERPROFILE 1
+
       - name: x_fr11_an_ordinary_user_has_a_distribution_of_their_own
         run: |
           . .github/scripts/installer/installed.ps1
@@ -132,6 +137,7 @@ jobs:
           Invoke-As $user "$Programs\dsl.exe" 'shell', '--cd', '~', '--', 'sh', '-c', '"echo kept > note; sync; id -un"'
           $services = @(Get-DslProcesses | Where-Object Name -eq 'dsl-hostd.exe')
           if ($services.Count -ne 2) { throw "$($services.Count) users' services run, not two" }
+          Assert-TerminalProfiles "$env:SystemDrive\Users\dsl-second" 1
 
       - name: x_fr11_a_profile_has_no_program
         run: |
@@ -186,6 +192,7 @@ jobs:
             Get-DslFirewallRules | ForEach-Object DisplayName
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -Force | Where-Object Name -notin distros, installed | ForEach-Object FullName
             Get-ChildItem "$env:ProgramData\Package Cache" -Recurse -Include setup-*.exe, dsl-*.msi -ErrorAction SilentlyContinue | ForEach-Object FullName
+            Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Microsoft\Windows Terminal\Fragments\DSL" -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Packages\dsl*" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
           )
           if ($left) { throw "the removal left $($left -join ', ')" }
@@ -194,6 +201,46 @@ jobs:
           }
           # Other programs may use WinFsp, and its own entry removes it.
           if (-not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\WinFsp')) { throw 'the removal took WinFsp away' }
+
+      # `dsl update` runs setup, which shows how far it is and ends every program of DSL's, that
+      # one too.
+      - name: l_fr17_dsl_updates_itself_with_what_the_project_signed_and_nothing_else
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Invoke-Setup $env:SETUP '/quiet', '/norestart' install-again
+          Update-Path
+          New-Item -ItemType Directory C:\dsl-update | Out-Null
+          Copy-Item .scratch/next/* C:\dsl-update
+          $next = (Get-Content C:\dsl-update\program-prerelease-windows-x64.json | ConvertFrom-Json).version
+          if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the distribution of before the removal is not there' }
+          Assert-TerminalProfiles $env:USERPROFILE 1
+
+          $signature = 'C:\dsl-update\program-prerelease-windows-x64.json.sig'
+          $signed = Get-Content -Raw $signature
+          Set-Content -NoNewline $signature ('00' * 64)
+          $said = $null | & dsl update --stop 2>&1
+          if ($LASTEXITCODE -eq 0 -or "$said" -notmatch 'sign') { throw "a list that nobody signed: $said" }
+          Set-Content -NoNewline $signature $signed
+
+          $said = Invoke-Dsl update --check
+          if ("$said" -notmatch [regex]::Escape($next)) { throw "dsl update --check says $said, not $next" }
+          $said = $null | & dsl update 2>&1
+          if ($LASTEXITCODE -eq 0 -or "$said" -notmatch 'dsl update --stop') { throw "with a distribution running, dsl update says $said" }
+          Invoke-Dsl shell '--' true
+
+          Invoke-Dsl update --stop
+          Get-Process "setup-$next-*" -ErrorAction SilentlyContinue | Wait-Process -Timeout 600
+          Copy-Item "$env:LOCALAPPDATA\DSL\update*.log" logs -ErrorAction SilentlyContinue
+          $said = Invoke-Dsl --version
+          $said
+          if ($said -notcontains "DSL $next") { throw "after the update dsl --version says $said" }
+          Assert-OneDslEntry
+          Assert-ShutDown $env:USERPROFILE
+          if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the update lost a file' }
+          if (Test-Path "$env:LOCALAPPDATA\DSL\update") { throw 'the setup file is still there' }
+          Assert-TerminalProfiles $env:USERPROFILE 1
+          Invoke-Setup $env:NEXT '/uninstall', '/quiet', '/norestart' remove-again
+          Assert-TerminalProfiles $env:USERPROFILE 0
 
       - name: x_fr11_setups_screens_install_and_remove_dsl
         run: |
@@ -327,11 +374,20 @@ jobs:
           as_second dsl shell --cd '~' -- sh -c 'echo kept > note; sync; id -un'
           [ "$(processes | grep -c '/dsl-hostd$')" = 2 ] || fail "not two users' services run"
 
+      - name: l_fr17_an_update_is_the_projects_and_shuts_nothing_down_unasked
+        run: |
+          . .github/scripts/installer/installed.sh
+          check_offered next
+          if dsl update < /dev/null 2> why; then fail "an update shut distributions down unasked"; fi
+          grep -F 'dsl update --stop' why || fail "with distributions running, dsl update says $(cat why)"
+          dsl shell -- true
+
       - name: x_fr11_an_update_shuts_linux_down_and_keeps_the_distributions
         run: |
           . .github/scripts/installer/installed.sh
           before="$(processes | cut -d' ' -f1 | sort)"
-          sudo apt-get install -y -q --no-install-recommends ./next/*.deb
+          at_a_terminal dsl update --stop
+          updated next
           left="$(comm -12 <(echo "$before") <(processes | cut -d' ' -f1 | sort))"
           [ -z "$left" ] || fail "the update left the processes $left"
           test ! -e /var/run/dsl-updating || fail "DSL is still held as if it were being updated"
@@ -371,7 +427,9 @@ jobs:
             getcap /usr/lib/dsl/bin/dsx-process-guard | grep cap_net_admin
             dsl list
             dsl install --image /test/next/image '"$DISTRIBUTION"'
-            dnf install -y /test/next/*.rpm
+            cp -r /test/next /tmp/dsl-update
+            dsl update
+            dsl --version | grep -Fx "DSL $(sed "s/.*\"version\":\"\([^\"]*\)\".*/\1/" /tmp/dsl-update/program-prerelease-linux-x64-rpm.json)"
             test ! -e /var/run/dsl-updating
             dsl list | grep "^\* '"$DISTRIBUTION"'"
             dnf remove -y desktop-subsystem-for-linux
@@ -449,20 +507,19 @@ jobs:
         shell: bash
         run: |
           . .github/scripts/installer/installed.sh
-          put() {
-            if [ "$RUNNER_OS" = macOS ]; then sudo installer -pkg "$1"/*.pkg -target /
-            else sudo apt-get install -y -q --no-install-recommends "./$1"/*.deb; fi
-          }
           if [ "$RUNNER_OS" = Linux ]; then
             bash .github/scripts/ci/apt-update.sh -q
             sudo apt-get install -y -q --no-install-recommends libcap2-bin util-linux
           fi
           files > before.txt
-          put now
+          if [ "$RUNNER_OS" = macOS ]; then sudo installer -pkg now/*.pkg -target /
+          else sudo apt-get install -y -q --no-install-recommends ./now/*.deb; fi
           check_rights
           dsl list
           dsl install --image image/image "$DISTRIBUTION"
-          put next
+          check_offered next
+          at_a_terminal dsl update
+          updated next
           test ! -e /var/run/dsl-updating || fail "DSL is still held as if it were being updated"
           dsl list | grep "^\* $DISTRIBUTION" || fail "the update lost the distribution"
           if [ "$RUNNER_OS" = macOS ]; then
