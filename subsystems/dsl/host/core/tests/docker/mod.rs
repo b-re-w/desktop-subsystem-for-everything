@@ -6,7 +6,7 @@
 //! fetch many.
 
 use std::io::{Read as _, Write as _};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 use super::{shell, Shell};
@@ -107,6 +107,54 @@ fn is_shut(port: u16) -> Result<(), String> {
         Err(why) => Err(format!("{at} was not refused at once: {why}")),
         Ok(_) => Err(format!("{at} answers")),
     }
+}
+
+/// That no container gets to a service of the host's own, at the address the computer has on its
+/// network. It is refused, and does not wait for an answer.
+fn is_kept_from(shell: &Shell, network: &str) -> Result<(), String> {
+    let own = || -> std::io::Result<TcpListener> {
+        let from = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        from.connect("192.0.2.1:9")?; // it sends nothing
+        let service = TcpListener::bind((from.local_addr()?.ip(), 0))?;
+        service.set_nonblocking(true)?;
+        Ok(service)
+    };
+    let service = own().map_err(|why| format!("the host has no such service: {why}"))?;
+    let at = service.local_addr().map_err(|why| why.to_string())?;
+    let (address, port) = (at.ip(), at.port());
+    let begin = Instant::now();
+    let said = shell.tries(
+        60,
+        &format!(
+            "docker run --rm --network {network} busybox \
+             sh -c 'nc -w 30 {address} {port} < /dev/null && echo reached || echo shut'"
+        ),
+    )?;
+    expect(said == "shut", &said)?;
+    if let Ok((_, who)) = service.accept() {
+        return Err(format!("{who} reached {at}"));
+    }
+    let took = begin.elapsed();
+    expect(
+        took < Duration::from_secs(25),
+        &format!("shut after {took:?}"),
+    )
+}
+
+/// Runs `inside` in a container, whose output `is` to be right, where `outside` works in the
+/// distribution itself: a computer that runs tests may not have such a way to the internet.
+fn as_outside(
+    shell: &Shell,
+    outside: &str,
+    inside: &str,
+    is: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    if let Err(why) = shell.tries(60, outside) {
+        println!("== l_fr21 not checked: the distribution has no such way out itself: {why}");
+        return Ok(());
+    }
+    let said = shell.tries(90, inside)?;
+    expect(is(&said), &said)
 }
 
 /// Installs Docker as its users do.
@@ -323,6 +371,27 @@ docker run --detach --name unpublished busybox sh -c "$(says unpublished 3051)"
         soon_at_localhost(3050, "published")?;
         soon_at_localhost(3052, "local")
     });
+    checks.check("a container knows who comes to its published port", || {
+        shell.tries(
+            120,
+            r#"
+docker run --detach --name whose --publish 3055:80 busybox \
+    sh -c 'mkdir /www && echo whose > /www/index.html && exec httpd -f -v -p 80 -h /www'
+"#,
+        )?;
+        soon_at_localhost(3055, "whose")?;
+        // Docker's own program between them would come from the network's own address.
+        let said = shell.tries(
+            60,
+            r#"
+docker inspect --format '{{.NetworkSettings.Networks.bridge.Gateway}}' whose
+until docker logs whose 2>&1 | grep response:200; do sleep 0.1; done
+docker rm --force whose > /dev/null
+"#,
+        )?;
+        let (gateway, log) = said.split_once('\n').unwrap_or_default();
+        expect(!gateway.is_empty() && !log.contains(gateway), &said)
+    });
     checks.check("a port that is not published is not there", || {
         // The server answers in the distribution, at the container's own address and no other.
         let said = shell.tries(
@@ -404,7 +473,79 @@ docker run --rm busybox sh -c "wget -q -T 5 -O - http://$address/ || echo shut"
             let said = shell.tries(60, &format!("{run} wget -q -T 20 -O - {page} | head -n 1"))?;
             expect(said == "Origin: Ubuntu", &said)
         });
+        checks.check(
+            &format!("many bytes of the internet, from {network}"),
+            || {
+                // As many come as the server said, and each as it was.
+                let said = shell.tries(
+                    180,
+                    &format!(
+                        r#"{run} sh -c '
+    from=http://archive.ubuntu.com/ubuntu/dists/noble
+    file=main/binary-amd64/Packages.gz
+    wget -q -T 20 -O /release $from/Release
+    wget -q -T 60 -O /file $from/$file
+    sum=$(sha256sum /file | cut -d " " -f 1)
+    grep -q "^ $sum .* $file$" /release && echo whole'"#
+                    ),
+                )?;
+                expect(said == "whole", &said)
+            },
+        );
+        checks.check(&format!("the host's own services, from {network}"), || {
+            is_kept_from(&shell, network)
+        });
     }
+    checks.check("datagrams to the internet and back", || {
+        as_outside(
+            &shell,
+            r#"
+bash -c 'exec 3<> /dev/udp/ntp.ubuntu.com/123
+printf "\x1b%047d" 0 | tr 0 "\000" >&3
+[ "$(timeout 10 head -c 48 <&3 | wc -c)" = 48 ]'
+"#,
+            "docker run --rm --network dsl-out busybox timeout 30 ntpd -n -d -q -w -p ntp.ubuntu.com 2>&1",
+            |said| said.contains("reply from"),
+        )
+    });
+    checks.check("ping, and who is on the way", || {
+        as_outside(
+            &shell,
+            "ping -c 1 -W 10 1.1.1.1",
+            r#"
+docker run --rm --network dsl-out busybox ping -c 2 -W 10 1.1.1.1
+docker run --rm --network dsl-out busybox ping -c 1 -W 5 -t 2 1.1.1.1 || true
+"#,
+            |said| said.contains("2 packets received"),
+        )
+    });
+    checks.check("IPv6", || {
+        as_outside(
+            &shell,
+            "curl --silent --head --max-time 20 'http://[2606:4700:4700::1111]/'",
+            r#"
+docker network create --ipv6 --subnet fd00:d51::/64 dsl-six > /dev/null
+docker run --rm --network dsl-six busybox sh -c \
+    "printf 'HEAD / HTTP/1.0\r\n\r\n' | nc -w 20 2606:4700:4700::1111 80"
+"#,
+            |said| said.starts_with("HTTP/"),
+        )
+    });
+    let _ = shell.tries(60, "docker network rm dsl-six");
+    checks.check("a network that is internal has no way out", || {
+        let said = shell.tries(
+            120,
+            r#"
+docker network create --internal dsl-in > /dev/null
+in="docker run --rm --network dsl-in busybox"
+$in sh -c 'nc -w 5 1.1.1.1 80 < /dev/null && echo out || echo shut'
+$in sh -c 'nslookup -type=a archive.ubuntu.com > /dev/null 2>&1 && echo named || echo unnamed'
+"#,
+        );
+        shell.tries(60, "docker network rm dsl-in")?;
+        let said = said?;
+        expect(said == "shut\nunnamed", &said)
+    });
     let _ = shell.tries(60, "docker network rm dsl-out");
     checks.check("a build fetches from the internet", || {
         let said = shell.tries(

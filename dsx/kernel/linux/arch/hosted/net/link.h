@@ -8,6 +8,7 @@
  */
 
 #include <linux/net.h>
+#include <net/flow.h>
 #include <net/sock.h>
 
 #include <asm/host.h>
@@ -54,6 +55,13 @@ int hosted_link_wait(struct sock *sk, unsigned long link, long *timeo, unsigned 
  */
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to);
+
+/*
+ * Whether no rule of the guest's own forbids a way that the guest has no route for. Without rules of its
+ * own it is.
+ */
+bool hosted_rules_leave4(struct net *net, struct flowi4 *flow);
+bool hosted_rules_leave6(struct net *net, struct flowi6 *flow);
 
 /*
  * The address the socket is bound to, as the host is to have it. Whether others than the guest's

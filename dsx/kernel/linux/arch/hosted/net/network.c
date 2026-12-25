@@ -838,6 +838,22 @@ struct net_device *hosted_network_device(const void *bytes, bool ipv6)
 	return it ? xa_load(&devices, it->index) : NULL;
 }
 
+bool hosted_network_address(struct in6_addr *address, bool ipv6)
+{
+	const struct networks *list;
+	unsigned int i;
+
+	guard(rcu)();
+	list = rcu_dereference(networks);
+	for (i = 0; list && i < list->count; i++) {
+		if (list->each[i].ipv6 != ipv6)
+			continue;
+		memcpy(address, list->each[i].bytes, sizeof(*address));
+		return true;
+	}
+	return false;
+}
+
 unsigned int hosted_network_at(__be32 address)
 {
 	const struct networks *list;

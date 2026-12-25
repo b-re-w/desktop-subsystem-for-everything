@@ -52,6 +52,7 @@
 #include <asm/host.h>
 #include <asm/ioctls.h>
 
+#include "forward.h"
 #include "link.h"
 #include "names.h"
 #include "network.h"
@@ -143,6 +144,39 @@ static bool no_rule_here(struct fib_rules_ops *rules, struct flowi *flow,
 }
 #endif
 
+bool hosted_rules_leave4(struct net *net, struct flowi4 *flow)
+{
+#ifdef CONFIG_IP_MULTIPLE_TABLES
+	struct fib_result found;
+	struct fib_lookup_arg arg = {
+		.result = &found,
+		.flags = FIB_LOOKUP_NOREF,
+	};
+
+	if (READ_ONCE(net->ipv4.fib_has_custom_rules))
+		return no_rule_here(net->ipv4.rules_ops, flowi4_to_flowi(flow), &arg);
+#endif
+	return true;
+}
+
+bool hosted_rules_leave6(struct net *net, struct flowi6 *flow)
+{
+#ifdef CONFIG_IPV6_MULTIPLE_TABLES
+	struct fib6_result reached = {};
+	int any = 0;
+	struct fib_lookup_arg arg = {
+		.lookup_ptr = fib6_table_lookup,
+		.lookup_data = &any,
+		.result = &reached,
+		.flags = FIB_LOOKUP_NOREF,
+	};
+
+	if (READ_ONCE(net->ipv6.fib6_has_custom_rules))
+		return no_rule_here(net->ipv6.fib6_rules_ops, flowi6_to_flowi(flow), &arg);
+#endif
+	return true;
+}
+
 static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 {
 	struct net *net = sock_net(sk);
@@ -170,31 +204,15 @@ static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 	if (!to->ipv6) {
 		memcpy(&v4.daddr, to->bytes, sizeof(v4.daddr));
 #ifdef CONFIG_IP_MULTIPLE_TABLES
-		if (READ_ONCE(net->ipv4.fib_has_custom_rules)) {
-			struct fib_lookup_arg arg = {
-				.result = &found,
-				.flags = FIB_LOOKUP_NOREF,
-			};
-
-			return no_rule_here(net->ipv4.rules_ops, flowi4_to_flowi(&v4), &arg);
-		}
+		if (READ_ONCE(net->ipv4.fib_has_custom_rules))
+			return hosted_rules_leave4(net, &v4);
 #endif
 		return fib_lookup(net, &v4, &found, 0) == -ENETUNREACH;
 	}
 	memcpy(&v6.daddr, to->bytes, sizeof(v6.daddr));
 #ifdef CONFIG_IPV6_MULTIPLE_TABLES
-	if (READ_ONCE(net->ipv6.fib6_has_custom_rules)) {
-		struct fib6_result reached = {};
-		int any = 0;
-		struct fib_lookup_arg arg = {
-			.lookup_ptr = fib6_table_lookup,
-			.lookup_data = &any,
-			.result = &reached,
-			.flags = FIB_LOOKUP_NOREF,
-		};
-
-		return no_rule_here(net->ipv6.fib6_rules_ops, flowi6_to_flowi(&v6), &arg);
-	}
+	if (READ_ONCE(net->ipv6.fib6_has_custom_rules))
+		return hosted_rules_leave6(net, &v6);
 #endif
 	way = ip6_route_output(net, sk, &v6);
 	error = way->error;
@@ -821,6 +839,11 @@ static int accept_outside(struct socket *sock, struct socket *newsock)
 			error = hosted_socket_get(NULL, link);
 			if (error)
 				return error;
+			link = -ECONNABORTED;
+			continue;
+		}
+		/* Who comes to a port that a rule leads on from is not for the program that has it. */
+		if (link >= 0 && hosted_tcp_takes(sock->sk, link, &from)) {
 			link = -ECONNABORTED;
 			continue;
 		}
