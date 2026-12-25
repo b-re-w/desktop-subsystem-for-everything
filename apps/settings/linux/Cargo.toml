@@ -1,0 +1,30 @@
+# DSX Settings for Linux, a workspace of its own: only it needs GTK, so the shared core and the
+# subsystems build without it.
+[workspace]
+
+[package]
+name = "dsx-settings"
+version = "0.1.0"
+description = "DSX Settings for Linux: the installed systems, their ports at localhost and their shared folders, in the style of GNOME Settings"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "dsx_settings"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dsx-settings"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The window. Only Linux builds it; everything else builds and tests on every host.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.9", features = ["v4_12"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_4"] }
+libc = "0.2"
