@@ -6,7 +6,7 @@
 //! fetch many.
 
 use std::io::{Read as _, Write as _};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 use super::{shell, Shell};
@@ -70,9 +70,71 @@ impl Shell {
     }
 }
 
+/// The address the computer has on its network.
+fn own_address() -> Result<IpAddr, String> {
+    let own = || -> std::io::Result<IpAddr> {
+        let from = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        from.connect("192.0.2.1:9")?; // it sends nothing
+        Ok(from.local_addr()?.ip())
+    };
+    own().map_err(|why| format!("this computer is on no network: {why}"))
+}
+
+/// What a container's server for datagrams answers a program of the host's at `at`. It may not be there
+/// yet, and nobody says so of a datagram.
+fn answers_at(at: SocketAddr) -> Result<String, String> {
+    let any = match at {
+        SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::UNSPECIFIED),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let asks = || -> std::io::Result<String> {
+        let socket = UdpSocket::bind((any, 0))?;
+        // Only what comes from there is an answer.
+        socket.connect(at)?;
+        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        socket.send(b"asked")?;
+        let mut said = [0; 200];
+        let length = socket.recv(&mut said)?;
+        Ok(String::from_utf8_lossy(&said[..length]).trim().to_owned())
+    };
+    let end = Instant::now() + LIMIT;
+    loop {
+        match asks() {
+            Ok(said) => return Ok(said),
+            Err(why) if Instant::now() > end => return Err(format!("{at}: {why}")),
+            Err(_) => {}
+        }
+    }
+}
+
+/// How long a datagram takes to a container and back, one after another.
+fn round_trip(at: SocketAddr) -> Result<Duration, String> {
+    const TIMES: u32 = 2000;
+    answers_at(at)?;
+    let trips = || -> std::io::Result<Duration> {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        socket.connect(at)?;
+        socket.set_read_timeout(Some(LIMIT))?;
+        let mut bytes = [7; 1200];
+        socket.send(&bytes)?;
+        socket.recv(&mut bytes)?;
+        let begin = Instant::now();
+        for _ in 0..TIMES {
+            socket.send(&bytes)?;
+            socket.recv(&mut bytes)?;
+        }
+        Ok(begin.elapsed() / TIMES)
+    };
+    trips().map_err(|why| format!("{at}: {why}"))
+}
+
 /// What a web server of a container says to a program of the host at `localhost`.
 fn at_localhost(port: u16) -> Result<String, String> {
-    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    says_at((Ipv4Addr::LOCALHOST, port).into())
+}
+
+/// What a web server of a container says to a program of the host.
+fn says_at(at: SocketAddr) -> Result<String, String> {
     let asks = || -> std::io::Result<String> {
         let mut server = TcpStream::connect_timeout(&at, LIMIT)?;
         server.set_read_timeout(Some(LIMIT))?;
@@ -87,9 +149,13 @@ fn at_localhost(port: u16) -> Result<String, String> {
 /// The same from a server that has just been started: its port is Docker's from the beginning, and
 /// what is behind it may not listen yet.
 fn soon_at_localhost(port: u16, wanted: &str) -> Result<(), String> {
+    soon_at((Ipv4Addr::LOCALHOST, port).into(), wanted)
+}
+
+fn soon_at(at: SocketAddr, wanted: &str) -> Result<(), String> {
     let end = Instant::now() + LIMIT;
     loop {
-        let said = at_localhost(port);
+        let said = says_at(at);
         if said.as_ref().is_ok_and(|said| said.contains(wanted)) {
             return Ok(());
         }
@@ -111,18 +177,18 @@ fn is_shut(port: u16) -> Result<(), String> {
 }
 
 /// That no container gets to a service of the host's own, at the address the computer has on its
-/// network. It is refused, and does not wait for an answer.
+/// network. It is refused, and does not wait for an answer. Nor does the computer answer an echo
+/// request.
 fn is_kept_from(shell: &Shell, network: &str) -> Result<(), String> {
+    let address = own_address()?;
     let own = || -> std::io::Result<TcpListener> {
-        let from = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-        from.connect("192.0.2.1:9")?; // it sends nothing
-        let service = TcpListener::bind((from.local_addr()?.ip(), 0))?;
+        let service = TcpListener::bind((address, 0))?;
         service.set_nonblocking(true)?;
         Ok(service)
     };
     let service = own().map_err(|why| format!("the host has no such service: {why}"))?;
     let at = service.local_addr().map_err(|why| why.to_string())?;
-    let (address, port) = (at.ip(), at.port());
+    let port = at.port();
     let begin = Instant::now();
     let said = shell.tries(
         60,
@@ -139,7 +205,15 @@ fn is_kept_from(shell: &Shell, network: &str) -> Result<(), String> {
     expect(
         took < Duration::from_secs(25),
         &format!("shut after {took:?}"),
-    )
+    )?;
+    let said = shell.tries(
+        60,
+        &format!(
+            "docker run --rm --network {network} busybox \
+             sh -c 'ping -c 1 -W 5 {address} > /dev/null && echo answered || echo shut'"
+        ),
+    )?;
+    expect(said == "shut", &format!("an echo request: {said}"))
 }
 
 /// Runs `inside` in a container, whose output `is` to be right, where `outside` works in the
@@ -207,6 +281,34 @@ fn l_fr21_what_a_container_starts_is_counted_from_the_kernels_trace() {
  runc-12 [001] ..... 1.2: sched_process_exec: filename=/usr/bin/runc pid=12 old_pid=12
 ";
     assert_eq!(programs_of(trace), (vec!["/usr/bin/runc"], 1, 1));
+}
+
+/// Says how long a datagram takes to a published port and back, as it goes and through Docker's own
+/// program for such ports, which it would go through without a rule that leads on.
+fn measure_datagrams(shell: &Shell) -> Result<(), String> {
+    shell.tries(
+        120,
+        r#"
+docker run --detach --name echoes --publish 3060:80/udp busybox udpsvd 0 80 cat > /dev/null
+address=$(docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' echoes)
+proxy=$(dpkg --listfiles docker.io | grep '/docker-proxy$')
+"$proxy" -proto udp -host-ip 0.0.0.0 -host-port 3061 -container-ip "$address" -container-port 80 \
+    < /dev/null > /dev/null 2>&1 3> /dev/null &
+echo $! > proxy.pid
+"#,
+    )?;
+    let at = |port| round_trip((Ipv4Addr::LOCALHOST, port).into());
+    let (straight, through) = (at(3060), at(3061));
+    println!(
+        "== l_fr21 measured: a datagram of 1200 bytes to a container and back: {straight:?} by the \
+         rule, {through:?} through docker-proxy"
+    );
+    shell.tries(
+        60,
+        "kill $(cat proxy.pid) || true; docker rm --force echoes > /dev/null",
+    )?;
+    straight?;
+    through.map(|_| ())
 }
 
 /// Says how long a container takes to run and to end, and what is started for it.
@@ -433,6 +535,69 @@ docker rm --force whose > /dev/null
         )?;
         let (gateway, log) = said.split_once('\n').unwrap_or_default();
         expect(!gateway.is_empty() && !log.contains(gateway), &said)
+    });
+    checks.check("a published port for datagrams", || {
+        shell.tries(
+            120,
+            r#"
+docker run --detach --name datagrams --publish 3056:80/udp busybox \
+    udpsvd 0 80 sh -c 'echo "$(dd bs=2000 count=1 2> /dev/null) $UDPREMOTEADDR"'
+"#,
+        )?;
+        let gateway = shell.tries(
+            60,
+            "docker inspect --format '{{.NetworkSettings.Networks.bridge.Gateway}}' datagrams",
+        )?;
+        // Each has its answer from where it asked, and the container knows who it is.
+        for address in [Ipv4Addr::LOCALHOST.into(), own_address()?] {
+            let said = answers_at((address, 3056).into())?;
+            let knows = said.starts_with("asked ") && !said.contains(&format!(" {gateway}:"));
+            expect(knows, &said)?;
+        }
+        shell.tries(60, "docker rm --force datagrams")?;
+        Ok(())
+    });
+    checks.check("a port published at one address of the computer's", || {
+        let address = own_address()?;
+        shell.tries(
+            120,
+            &format!(
+                r#"
+docker run --detach --name one --publish {address}:3057:80 --publish {address}:3057:80/udp busybox sh -c '
+    mkdir /www && echo one > /www/index.html
+    udpsvd 0 80 sh -c "dd bs=2000 count=1 2> /dev/null; echo \ \$UDPREMOTEADDR" &
+    exec httpd -f -v -p 80 -h /www'
+"#
+            ),
+        )?;
+        soon_at((address, 3057).into(), "one")?;
+        let answered = answers_at((address, 3057).into())?;
+        let said = shell.tries(
+            60,
+            r#"
+docker inspect --format '{{.NetworkSettings.Networks.bridge.Gateway}}' one
+until docker logs one 2>&1 | grep response:200; do sleep 0.1; done
+docker rm --force one > /dev/null
+"#,
+        )?;
+        let (gateway, log) = said.split_once('\n').unwrap_or_default();
+        expect(!gateway.is_empty() && !log.contains(gateway), &said)?;
+        expect(answered.starts_with("asked"), &answered)
+    });
+    checks.check("a published port at IPv6's localhost", || {
+        shell.tries(
+            120,
+            r#"
+docker network create --ipv6 --subnet fd00:d52::/64 dsl-sixth > /dev/null
+docker run --detach --name sixth --network dsl-sixth --publish 3058:80 --publish 3058:80/udp busybox \
+    sh -c "udpsvd :: 80 cat & $(says sixth)"
+"#,
+        )?;
+        let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 3058));
+        let said = soon_at(at, "sixth").and_then(|()| answers_at(at));
+        shell.tries(60, "docker rm --force sixth; docker network rm dsl-sixth")?;
+        let said = said?;
+        expect(said == "asked", &said)
     });
     checks.check("a port that is not published is not there", || {
         // The server answers in the distribution, at the container's own address and no other.
@@ -774,6 +939,7 @@ docker compose run --rm asks | grep composed
     });
 
     checks.check("how long a container takes", || measure(&shell));
+    checks.check("how long a datagram takes", || measure_datagrams(&shell));
 
     checks.check(
         "a container that is to run always is back with the distribution",

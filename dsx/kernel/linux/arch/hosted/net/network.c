@@ -889,6 +889,9 @@ bool hosted_network_address(struct in6_addr *address, bool ipv6)
 	for (i = 0; list && i < list->count; i++) {
 		if (list->each[i].ipv6 != ipv6)
 			continue;
+		if (ipv6 && (ipv6_addr_type((const struct in6_addr *)list->each[i].bytes) &
+			     IPV6_ADDR_LINKLOCAL))
+			continue;
 		memcpy(address, list->each[i].bytes, sizeof(*address));
 		return true;
 	}

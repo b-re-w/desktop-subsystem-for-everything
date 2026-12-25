@@ -49,7 +49,7 @@ struct net_device *hosted_network_device(const void *bytes, bool ipv6);
 
 /*
  * The address by which the computer is known on the network it would rather reach the internet by, in
- * the first bytes. Whether it has one of that kind.
+ * the first bytes. Whether it has one of that kind, which means something on every network.
  */
 bool hosted_network_address(struct in6_addr *address, bool ipv6);
 

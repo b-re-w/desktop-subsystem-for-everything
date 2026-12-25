@@ -68,6 +68,11 @@ struct hosted_flow {
 	bool answered;
 };
 
+/* How many bytes of a flow wait for the host at most, as for a socket (net.core.wmem_default). */
+#define HOSTED_HELD_MOST	(208 * 1024)
+/* What of a held datagram was sent, when it is several in one. */
+#define HOSTED_SENT_OF(skb)	(*(unsigned int *)(skb)->cb)
+
 static inline unsigned int hosted_head_length(const struct hosted_ends *ends)
 {
 	return ends->ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
@@ -104,6 +109,39 @@ void hosted_flow_end(struct hosted_flow *flow);
  * computer `itself` that sent it, from the guest's own loopback. Bottom halves off.
  */
 void hosted_forward_enters(struct sk_buff *skb, bool ipv6, bool itself);
+
+/*
+ * Who came from `from` to a port that the guest's socket `sk` has, as rules are to see it. false: no
+ * rule is to be asked. Such a rule may lead on to a container. Under rcu_read_lock().
+ */
+bool hosted_forward_comes(const struct sock *sk, const struct hosted_address *from, u8 protocol,
+			  struct hosted_ends *ends);
+
+/* Whether the guest forwards anything, so that a rule can lead a packet on. */
+bool hosted_forwards(bool ipv6);
+
+/*
+ * The datagram that came as `ends` says, once the rules for what comes in have seen it. One that they
+ * lead on to somewhere else has the way there as its dst, and hosted_forward_goes() has it go. NULL: they
+ * took it away, or it is lost. An error: nobody was asked. Bottom halves off.
+ */
+struct sk_buff *hosted_forward_datagram(const struct hosted_ends *ends, bool itself,
+					const void *bytes, unsigned int length);
+void hosted_forward_goes(struct sk_buff *skb);
+
+/*
+ * Sends the datagrams in the packet, which go together, over the host's socket `link` to `to`.
+ * HOSTED_SENT_OF() says how much went before, and 0 at first.
+ */
+int hosted_forward_send(unsigned long link, struct sk_buff *skb, const struct hosted_address *to);
+/* The other side of `ends`, as the host has it. */
+struct hosted_address hosted_forward_there(const struct hosted_ends *ends);
+
+/*
+ * A container's answer to a datagram that came to a port of the guest's: it leaves by the socket that
+ * has the port (datagram.c). All of it lies together, and it is gone afterwards.
+ */
+void hosted_datagram_answers(struct sk_buff *skb, const struct hosted_ends *ends);
 
 /*
  * Whether a rule of the guest's has a connection from `ends->there` to `ends->here`, one of the guest's own

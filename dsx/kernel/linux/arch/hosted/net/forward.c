@@ -21,7 +21,9 @@
  *
  * It is the same the other way round: who comes to a port of the computer's that a container published
  * comes to that container as packets, by the rule that Docker or the like made for the port, and has
- * its own address there (hosted_tcp_takes()).
+ * its own address there (hosted_tcp_takes()). A datagram to such a port has no connection that would
+ * have to end here: it goes on as it came, and the answer leaves by the socket that has the port
+ * (datagram.c).
  *
  * A flow of datagrams has no end that anybody says, so it ends after it was quiet, as an entry of the
  * kernel's own connection tracking does.
@@ -71,16 +73,11 @@
 /* The longest datagram there is, and how many one flow takes at a time. */
 #define LONGEST		65535
 #define AT_A_TIME	64
-/* How many bytes of a flow wait for the host at most, as for a socket (net.core.wmem_default). */
-#define HELD_MOST	(208 * 1024)
 /* As many flows as the kernel follows at most, which is more than a host gives ports. */
 #define FLOWS_MOST	65536
 /* When a flow is over, as connection tracking has it: one nobody answered, and one with answers. */
 #define QUIET		(30 * HZ)
 #define QUIET_ANSWERED	(120 * HZ)
-
-/* What of a held datagram was sent, when it is several in one. */
-#define SENT_OF(skb)	(*(unsigned int *)(skb)->cb)
 
 static const struct rhashtable_params flow_params = {
 	.head_offset		= offsetof(struct hosted_flow, node),
@@ -391,12 +388,130 @@ void hosted_forward_sum(struct sk_buff *skb, bool ipv6, u8 protocol, unsigned in
 	skb->csum_offset = at;
 }
 
+bool hosted_forwards(bool ipv6)
+{
+	return ipv6 ? READ_ONCE(init_net.ipv6.devconf_all->forwarding) :
+		      IPV4_DEVCONF_ALL_RO(&init_net, FORWARDING);
+}
+
+/*
+ * The guest's address that somebody came to, for the rules: the socket's, or for one that is at all of
+ * them any that other computers could know.
+ */
+static bool find_here(const struct sock *sk, struct hosted_ends *ends)
+{
+	struct net_device *device;
+
+	if (ends->ipv6) {
+		ends->here = sk->sk_v6_rcv_saddr;
+		return !ipv6_addr_any(&ends->here) ||
+		       !ipv6_dev_get_saddr(&init_net, NULL, &ends->there, 0, &ends->here);
+	}
+	ends->here.s6_addr32[0] = inet_sk(sk)->inet_rcv_saddr;
+	if (ends->here.s6_addr32[0])
+		return true;
+	device = outside(false);
+	if (!device)
+		return false;
+	ends->here.s6_addr32[0] = inet_select_addr(device, 0, RT_SCOPE_UNIVERSE);
+	return ends->here.s6_addr32[0];
+}
+
+bool hosted_forward_comes(const struct sock *sk, const struct hosted_address *from, u8 protocol,
+			  struct hosted_ends *ends)
+{
+	*ends = (struct hosted_ends){
+		.here_port = htons(inet_sk(sk)->inet_num),
+		.there_port = htons(from->port),
+		.protocol = protocol,
+		.ipv6 = from->ipv6,
+	};
+	if (!net_eq(sock_net(sk), &init_net))
+		return false;
+	/*
+	 * A program of this computer comes from an address that means something else to a container, which
+	 * would answer itself. It has the computer's own there.
+	 */
+	if (hosted_is_loopback(from)) {
+		if (!hosted_network_address(&ends->there, ends->ipv6))
+			return false;
+	} else {
+		memcpy(&ends->there, from->bytes, ends->ipv6 ? sizeof(ends->there) : sizeof(__be32));
+		/* So does one that is known on its own network only. */
+		if (ends->ipv6 && (ipv6_addr_type(&ends->there) & IPV6_ADDR_LINKLOCAL))
+			return false;
+	}
+	return find_here(sk, ends);
+}
+
+/* Where the rules lead the packet on to that came as `ends` says, or NULL when it stays. */
+static struct dst_entry *way_on(const struct sk_buff *skb, const struct hosted_ends *ends)
+{
+	bool other = ends->ipv6 ? !ipv6_addr_equal(&ipv6_hdr(skb)->daddr, &ends->here) :
+				  ip_hdr(skb)->daddr != ends->here.s6_addr32[0];
+
+	return other && skb->dev ? way_in(&init_net, skb) : NULL;
+}
+
+/* A datagram from the other side of `ends`. */
+static struct sk_buff *datagram(const struct hosted_ends *ends, const void *bytes,
+				unsigned int length)
+{
+	struct sk_buff *skb = hosted_forward_answer(ends, NULL, IPPROTO_UDP, 64,
+						    sizeof(struct udphdr) + length);
+	struct udphdr *udp;
+
+	if (!skb)
+		return NULL;
+	udp = udp_hdr(skb);
+	udp->source = ends->there_port;
+	udp->dest = ends->here_port;
+	udp->len = htons(sizeof(*udp) + length);
+	memcpy(udp + 1, bytes, length);
+	hosted_forward_sum(skb, ends->ipv6, IPPROTO_UDP, offsetof(struct udphdr, check));
+	skb->ignore_df = ends->ipv6;
+	return skb;
+}
+
+struct sk_buff *hosted_forward_datagram(const struct hosted_ends *ends, bool itself,
+					const void *bytes, unsigned int length)
+{
+	struct sk_buff *skb = datagram(ends, bytes, length);
+	struct dst_entry *way;
+
+	if (!skb)
+		return NULL;
+	guard(rcu)();
+	if (!came_in(skb, ends->ipv6, itself)) {
+		kfree_skb(skb);
+		return ERR_PTR(-ENETDOWN);
+	}
+	if (nf_hook(ends->ipv6 ? NFPROTO_IPV6 : NFPROTO_IPV4, NF_INET_PRE_ROUTING, &init_net, NULL,
+		    skb, skb->dev, NULL, enters) != 1)
+		return NULL;
+	way = way_on(skb, ends);
+	if (way)
+		skb_dst_set(skb, way);
+	else
+		nf_reset_ct(skb);
+	return skb;
+}
+
+void hosted_forward_goes(struct sk_buff *skb)
+{
+	guard(rcu)();
+	if (skb->protocol == htons(ETH_P_IPV6))
+		ip6_forward(skb);
+	else
+		ip_forward(skb);
+}
+
 bool hosted_forward_leads(const struct hosted_ends *ends, bool itself)
 {
 	struct dst_entry *way = NULL;
 	struct sk_buff *skb;
 	struct tcphdr *tcp;
-	bool ipv6 = ends->ipv6, other;
+	bool ipv6 = ends->ipv6;
 
 	/* The rules are asked with a first packet, which goes nowhere. */
 	skb = hosted_forward_answer(ends, NULL, IPPROTO_TCP, 64, sizeof(*tcp));
@@ -416,12 +531,8 @@ bool hosted_forward_leads(const struct hosted_ends *ends, bool itself)
 	    nf_hook(ipv6 ? NFPROTO_IPV6 : NFPROTO_IPV4, NF_INET_PRE_ROUTING, &init_net, NULL, skb,
 		    skb->dev, NULL, enters) != 1)
 		skb = NULL;
-	if (skb && skb->dev) {
-		other = ipv6 ? !ipv6_addr_equal(&ipv6_hdr(skb)->daddr, &ends->here) :
-			       ip_hdr(skb)->daddr != ends->here.s6_addr32[0];
-		if (other)
-			way = way_in(&init_net, skb);
-	}
+	if (skb)
+		way = way_on(skb, ends);
 	local_bh_enable();
 	dst_release(way);
 	kfree_skb(skb);
@@ -655,7 +766,7 @@ static int make_room(void)
 	return 0;
 }
 
-static struct hosted_address address_of(const struct hosted_ends *ends)
+struct hosted_address hosted_forward_there(const struct hosted_ends *ends)
 {
 	struct hosted_address to = {
 		.port = ntohs(ends->there_port),
@@ -669,7 +780,7 @@ static struct hosted_address address_of(const struct hosted_ends *ends)
 /* Asks for the host's socket. What is held stays so until it is there. */
 static long open_link(struct hosted_flow *flow, unsigned long thread)
 {
-	struct hosted_address to = address_of(&flow->key);
+	struct hosted_address to = hosted_forward_there(&flow->key);
 
 	switch (flow->key.protocol) {
 	case IPPROTO_TCP:
@@ -832,24 +943,22 @@ static void ends_of(const struct sk_buff *skb, const struct hosted_flow *flow,
 		ends->there_port = udp_hdr(skb)->dest;
 }
 
-/* Sends what is in the packet, which may be several datagrams that go together. */
-static int send_datagrams(struct hosted_flow *flow, struct sk_buff *skb,
-			  const struct hosted_address *to)
+int hosted_forward_send(unsigned long link, struct sk_buff *skb, const struct hosted_address *to)
 {
-	unsigned int length = skb->len - BODY(skb), piece = length, done = SENT_OF(skb);
+	unsigned int length = skb->len - BODY(skb), piece = length, done = HOSTED_SENT_OF(skb);
 	const u8 *bytes = skb->data + BODY(skb);
 	int error;
 
 	if (skb_is_gso(skb))
 		piece = skb_shinfo(skb)->gso_size ?: length;
 	do {
-		error = hosted_host->datagram_send(0, flow->link, to, bytes + done,
+		error = hosted_host->datagram_send(0, link, to, bytes + done,
 						   min(piece, length - done));
 		if (error)
 			break;
 		done += min(piece, length - done);
 	} while (done < length);
-	SENT_OF(skb) = done;
+	HOSTED_SENT_OF(skb) = done;
 	return error;
 }
 
@@ -858,7 +967,7 @@ static int send_echo(struct hosted_flow *flow, struct sk_buff *skb, const struct
 	struct hosted_echo echo = {
 		.peer = *to,
 		.sequence = ntohs(icmp_hdr(skb)->un.echo.sequence),
-		.room = 2 * HELD_MOST,
+		.room = 2 * HOSTED_HELD_MOST,
 	};
 
 	echo.peer.port = 0;
@@ -885,9 +994,9 @@ static int send_out(struct hosted_flow *flow, struct sk_buff *skb)
 	int error;
 
 	ends_of(skb, flow, &ends);
-	to = address_of(&ends);
+	to = hosted_forward_there(&ends);
 	if (ends.protocol == IPPROTO_UDP) {
-		error = send_datagrams(flow, skb, &to);
+		error = hosted_forward_send(flow->link, skb, &to);
 	} else {
 		error = send_echo(flow, skb, &to);
 		/* Requests that nobody answered keep all the room there is. */
@@ -905,7 +1014,7 @@ static int send_out(struct hosted_flow *flow, struct sk_buff *skb)
 /* Whether another packet waits, or is lost for want of room, as it is on any device. Lock held. */
 static bool hold(struct hosted_flow *flow, struct sk_buff *skb)
 {
-	if (flow->held_bytes + skb->len > HELD_MOST)
+	if (flow->held_bytes + skb->len > HOSTED_HELD_MOST)
 		return false;
 	skb_dst_drop(skb);
 	nf_reset_ct(skb);
@@ -948,7 +1057,7 @@ static void leaves_to_anyone(struct sk_buff *skb, const struct hosted_ends *ends
 
 	memset(&key.there, 0, sizeof(key.there));
 	key.there_port = 0;
-	SENT_OF(skb) = 0;
+	HOSTED_SENT_OF(skb) = 0;
 again:
 	flow = hosted_flow_begin(&key, &skb);
 	if (!flow)
@@ -977,27 +1086,16 @@ drop:
 }
 
 /* A datagram that came from `from`, whose bytes are in `room`. */
-static struct sk_buff *datagram(const struct hosted_flow *flow, const struct hosted_address *from,
-				unsigned int length)
+static struct sk_buff *came_from(const struct hosted_flow *flow, const struct hosted_address *from,
+				 unsigned int length)
 {
 	struct hosted_ends ends = flow->key;
-	struct sk_buff *skb;
-	struct udphdr *udp;
 
 	if (from->ipv6 != ends.ipv6)
 		return NULL;
 	memcpy(&ends.there, from->bytes, sizeof(ends.there));
-	skb = hosted_forward_answer(&ends, NULL, IPPROTO_UDP, 64, sizeof(*udp) + length);
-	if (!skb)
-		return NULL;
-	udp = udp_hdr(skb);
-	udp->source = htons(from->port);
-	udp->dest = ends.here_port;
-	udp->len = htons(sizeof(*udp) + length);
-	memcpy(udp + 1, room, length);
-	hosted_forward_sum(skb, ends.ipv6, IPPROTO_UDP, offsetof(struct udphdr, check));
-	skb->ignore_df = ends.ipv6;
-	return skb;
+	ends.there_port = htons(from->port);
+	return datagram(&ends, room, length);
 }
 
 /* The answer to an echo request, whose bytes are in `room`. */
@@ -1077,7 +1175,7 @@ static bool take_next(struct hosted_flow *flow)
 	else
 		length = hosted_host->echo_receive(flow->link, &echo, room, LONGEST);
 	if (length >= 0 && datagrams)
-		skb = datagram(flow, &from, length);
+		skb = came_from(flow, &from, length);
 	else if (length >= 0 && echo.type == (flow->key.ipv6 ? ICMPV6_ECHO_REPLY : ICMP_ECHOREPLY))
 		skb = echo_answer(flow, &echo, length);
 	spin_unlock_bh(&room_lock);
@@ -1169,23 +1267,10 @@ static void drop_asks(struct asks *asks)
 static void name_answered(void *who, const void *answer, size_t length)
 {
 	struct asks *asks = who;
-	struct sk_buff *skb = NULL;
-	struct udphdr *udp;
+	struct sk_buff *skb = answer ? datagram(&asks->ends, answer, length) : NULL;
 
-	if (answer)
-		skb = hosted_forward_answer(&asks->ends, NULL, IPPROTO_UDP, 64,
-					    sizeof(*udp) + length);
-	if (skb) {
-		udp = udp_hdr(skb);
-		udp->source = asks->ends.there_port;
-		udp->dest = asks->ends.here_port;
-		udp->len = htons(sizeof(*udp) + length);
-		memcpy(udp + 1, answer, length);
-		hosted_forward_sum(skb, asks->ends.ipv6, IPPROTO_UDP,
-				   offsetof(struct udphdr, check));
-		skb->ignore_df = asks->ends.ipv6;
+	if (skb)
 		hosted_forward_enters(skb, asks->ends.ipv6, false);
-	}
 	drop_asks(asks);
 }
 
@@ -1238,6 +1323,18 @@ static bool is_whole(struct sk_buff *skb, const struct hosted_ends *ends)
 				  ends->protocol, sum);
 }
 
+/* Whether the packet answers one that came from outside, and none of a container's own. */
+static bool is_answer(const struct sk_buff *skb)
+{
+#if IS_ENABLED(CONFIG_NF_CONNTRACK)
+	enum ip_conntrack_info info;
+
+	return nf_ct_get(skb, &info) && CTINFO2DIR(info) == IP_CT_DIR_REPLY;
+#else
+	return false;
+#endif
+}
+
 /* What the packet carries begins at skb_transport_header(), and is `ends->protocol`'s. */
 static void carry(struct sk_buff *skb, struct hosted_ends *ends)
 {
@@ -1272,7 +1369,9 @@ static void carry(struct sk_buff *skb, struct hosted_ends *ends)
 			goto drop;
 		ends->here_port = udp_hdr(skb)->source;
 		ends->there_port = udp_hdr(skb)->dest;
-		if (ends->there_port == htons(HOSTED_NAMES_PORT))
+		if (is_answer(skb))
+			hosted_datagram_answers(skb, ends);
+		else if (ends->there_port == htons(HOSTED_NAMES_PORT))
 			leaves_for_names(skb, ends);
 		else
 			leaves_to_anyone(skb, ends);

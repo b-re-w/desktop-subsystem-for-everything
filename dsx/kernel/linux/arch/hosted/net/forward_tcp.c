@@ -727,57 +727,19 @@ static struct socket *new_end(const struct hosted_ends *ends, bool itself)
 	return sock;
 }
 
-/*
- * The guest's address that the connection is to, for the rules: where the socket listens, or for one
- * that listens at all of them any that other computers could know.
- */
-static bool find_here(const struct sock *listener, struct hosted_ends *ends)
-{
-	struct net_device *device;
-
-	if (ends->ipv6) {
-		ends->here = listener->sk_v6_rcv_saddr;
-		return !ipv6_addr_any(&ends->here) ||
-		       !ipv6_dev_get_saddr(&init_net, NULL, &ends->there, 0, &ends->here);
-	}
-	ends->here.s6_addr32[0] = inet_sk(listener)->inet_rcv_saddr;
-	if (ends->here.s6_addr32[0])
-		return true;
-	device = hosted_network_device(&ends->here, false);
-	if (!device)
-		return false;
-	ends->here.s6_addr32[0] = inet_select_addr(device, 0, RT_SCOPE_UNIVERSE);
-	return ends->here.s6_addr32[0];
-}
-
 bool hosted_tcp_takes(struct sock *listener, unsigned long link, const struct hosted_address *from)
 {
-	struct hosted_ends ends = {
-		.here_port = htons(inet_sk(listener)->inet_num),
-		.there_port = htons(from->port),
-		.protocol = IPPROTO_TCP,
-		.ipv6 = from->ipv6,
-	};
-	bool itself = hosted_is_loopback(from);
+	bool itself = hosted_is_loopback(from), comes;
 	struct sockaddr_storage at;
+	struct hosted_ends ends;
 	struct hosted_flow *flow;
 	struct socket *sock;
 	int length, error;
 
-	if (!net_eq(sock_net(listener), &init_net))
-		return false;
-	/*
-	 * A program of this computer comes from an address that means something else to a container, which
-	 * would answer itself. It has the computer's own there.
-	 */
-	if (itself) {
-		if (!hosted_network_address(&ends.there, ends.ipv6))
-			return false;
-	} else {
-		memcpy(&ends.there, from->bytes, ends.ipv6 ? sizeof(ends.there) : sizeof(__be32));
-	}
-	if (!find_here(listener, &ends) || !hosted_forward_leads(&ends, itself) ||
-	    hosted_tcp_ready())
+	rcu_read_lock();
+	comes = hosted_forward_comes(listener, from, IPPROTO_TCP, &ends);
+	rcu_read_unlock();
+	if (!comes || !hosted_forward_leads(&ends, itself) || hosted_tcp_ready())
 		return false;
 	sock = new_end(&ends, itself);
 	if (IS_ERR(sock))
