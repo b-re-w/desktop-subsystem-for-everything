@@ -6,6 +6,7 @@
 #![cfg(windows)]
 
 mod package;
+mod stuck;
 
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -49,11 +50,14 @@ fn built_for(target: &str, variable: &str) -> PathBuf {
 struct Test {
     folder: PathBuf,
     sandbox: Sandbox<Windows>,
+    /// Dropped last, so the clearing up is watched too.
+    _watch: stuck::Watch,
 }
 
 impl Test {
     fn new() -> Test {
         static COUNT: AtomicU32 = AtomicU32::new(0);
+        let watch = stuck::Watch::new();
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("DSW-Test-{}-{count}", std::process::id());
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
@@ -77,6 +81,7 @@ impl Test {
                 show,
             }),
             folder,
+            _watch: watch,
         }
     }
 
