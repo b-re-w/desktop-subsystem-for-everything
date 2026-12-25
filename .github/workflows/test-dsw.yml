@@ -1,8 +1,8 @@
 # DSW's sandbox on a Windows host. Started by hand; nothing starts it on a push.
 #
 # On each processor it checks the format and the lints, builds what is shipped with build.ps1, and
-# runs every test. The tests install a program of our own in containers of their own, 64-bit and
-# 32-bit, and remove it again. What they printed is kept with the build.
+# runs every test. The tests install a program of our own in containers of their own, for each kind
+# of program the computer runs, and remove it again. What they printed is kept with the build.
 name: DSW test
 
 on:
@@ -28,8 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, others: i686-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, others: "i686-pc-windows-msvc,x86_64-pc-windows-msvc" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -42,7 +42,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},i686-pc-windows-msvc
+          targets: ${{ matrix.target }},${{ matrix.others }}
           components: rustfmt, clippy
 
       - name: Show the host
@@ -82,19 +82,21 @@ jobs:
             if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
           }
 
-      - name: Build the library and the probe for both sizes
+      - name: Build the library and the probe for every kind of program
         if: ${{ !cancelled() }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
-          cargo build --locked -p dsw-inside --target i686-pc-windows-msvc --manifest-path $env:MANIFEST
-          cargo build --locked -p dsw-probe --target i686-pc-windows-msvc --manifest-path $env:MANIFEST
+          foreach ($target in '${{ matrix.others }}'.Split(',')) {
+            cargo build --locked -p dsw-inside -p dsw-probe --target $target --manifest-path $env:MANIFEST
+          }
 
       - name: Run the tests
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         env:
           DSW_TEST_NARROW: ${{ github.workspace }}/subsystems/dsw/target/i686-pc-windows-msvc/debug
+          DSW_TEST_X64: ${{ github.workspace }}/subsystems/dsw/target/x86_64-pc-windows-msvc/debug
         run: |
           cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- --include-ignored --nocapture --test-threads=1 *>&1 |
             Tee-Object .scratch/logs/tests.txt

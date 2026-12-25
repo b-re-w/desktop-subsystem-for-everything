@@ -1,9 +1,11 @@
-//! Compiles Detours from the source `fetch.ps1` put into `.scratch/detours`.
+//! Compiles Detours from the source `fetch.ps1` put into `.scratch/detours`, and `src/put_in.cpp`
+//! with it.
 
 use std::path::Path;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/put_in.cpp");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -23,7 +25,9 @@ fn main() {
         .define("_WIN32_WINNT", "0x0A00")
         .flag_if_supported("/Zc:threadSafeInit-")
         .flag_if_supported("/Gy")
-        .warnings(false);
+        .include(&source)
+        .warnings(false)
+        .file("src/put_in.cpp");
     for file in [
         "creatwth",
         "detours",

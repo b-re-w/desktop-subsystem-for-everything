@@ -20,7 +20,8 @@ use crate::launch::{Job, Launch};
 use crate::offered::Counter;
 use crate::store::{self, Folders, Records};
 
-/// The name of the library for programs of this program's size. The one for 32 bits is beside it.
+/// The name of the library for programs of this computer's processor. Those for the other kinds of
+/// programs are beside it.
 pub const LIBRARY: &str = "dsw-inside64.dll";
 
 pub struct Windows {

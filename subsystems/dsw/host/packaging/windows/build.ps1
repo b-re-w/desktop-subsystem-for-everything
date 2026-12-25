@@ -1,10 +1,15 @@
 # Builds what the sandbox is made of into one folder: `dsw.exe`, and the library its apps' programs
-# are given, for programs of this computer's 64 bits and for those of 32. Detours finds the one that fits a program by the
-# two digits in the name, so both are needed: many installers are programs of 32 bits.
+# are given, once for each kind of program the computer runs. The one that fits a program is found
+# by the end of its name, so all are needed: many installers are programs of 32 bits.
+#
+#   dsw-inside64.dll    programs of the computer's own processor
+#   dsw-inside32.dll    programs of 32 bits
+#   dsw-insidex64.dll   programs of x64, on an ARM64 computer alone
 #
 #   pwsh subsystems/dsw/host/packaging/windows/build.ps1 -Out <folder>
 #
 # It needs the compiler for the 32-bit library once: rustup target add i686-pc-windows-msvc
+# On ARM64 it needs the one for x64 as well: rustup target add x86_64-pc-windows-msvc
 #
 # Every app of the sandbox reads the libraries, so the folder they are installed to must let app
 # containers read: `Program Files` does.
@@ -29,15 +34,18 @@ $before = $env:RUSTFLAGS
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 try {
     $builds = @(
-        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-host'; Bits = 64 }
-        @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside'; Bits = 32 }
+        @{ Target = $wide; Crates = '-p', 'dsw-inside', '-p', 'dsw-host'; End = '64' }
+        @{ Target = 'i686-pc-windows-msvc'; Crates = '-p', 'dsw-inside'; End = '32' }
     )
+    if ($processor -eq 'Arm64') {
+        $builds += @{ Target = 'x86_64-pc-windows-msvc'; Crates = '-p', 'dsw-inside'; End = 'x64' }
+    }
     foreach ($build in $builds) {
         $target = $build.Target
         cargo build --release --locked --manifest-path (Join-Path $dsw 'Cargo.toml') --target $target @($build.Crates)
         if ($LASTEXITCODE -ne 0) { throw "building for $target failed" }
         $built = Join-Path $dsw "target/$target/release"
-        Copy-Item (Join-Path $built 'dsw_inside.dll') (Join-Path $Out "dsw-inside$($build.Bits).dll")
+        Copy-Item (Join-Path $built 'dsw_inside.dll') (Join-Path $Out "dsw-inside$($build.End).dll")
     }
     foreach ($program in 'dsw.exe', 'dsw-open.exe') {
         Copy-Item (Join-Path $dsw "target/$wide/release/$program") $Out

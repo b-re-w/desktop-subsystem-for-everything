@@ -32,13 +32,15 @@ fn built(name: &str) -> PathBuf {
     path
 }
 
-/// Where the 32-bit library and probe were built, for the test of programs of that size.
-fn narrow() -> PathBuf {
-    let folder = std::env::var_os("DSW_TEST_NARROW");
-    folder.map(PathBuf::from).expect(
-        "DSW_TEST_NARROW must name the folder dsw-inside and dsw-probe were built to for \
-         i686-pc-windows-msvc",
-    )
+/// Where the library and the probe were built for programs of another kind than the computer's own:
+/// what `cargo build -p dsw-inside -p dsw-probe --target <target>` made.
+fn built_for(target: &str, variable: &str) -> PathBuf {
+    let folder = std::env::var_os(variable);
+    folder.map(PathBuf::from).unwrap_or_else(|| {
+        panic!(
+            "{variable} must name the folder dsw-inside and dsw-probe were built to for {target}"
+        )
+    })
 }
 
 /// A sandbox of its own for one test.
@@ -370,26 +372,42 @@ fn w_fr11_an_app_sees_the_system_and_not_the_hosts_apps() {
     }
 }
 
-#[test]
-#[ignore = "needs the 32-bit library and probe, which DSW_TEST_NARROW names"]
-fn w_fr11_programs_of_32_bits_are_shut_in_as_well() {
+/// Installs and runs the probe that lies in `built`, which needs the library with this `end`.
+fn is_shut_in(built: &Path, end: &str) {
     let test = Test::new();
-    let narrow = narrow();
-    let library = test.sandbox.0.programs.join("dsw-inside32.dll");
-    fs::copy(narrow.join("dsw_inside.dll"), library).unwrap();
+    let library = LIBRARY.replace("64.dll", end);
+    fs::copy(
+        built.join("dsw_inside.dll"),
+        test.sandbox.0.programs.join(library),
+    )
+    .unwrap();
     let file = test.folder.join("Probe Setup.exe");
-    fs::copy(narrow.join("dsw-probe.exe"), &file).unwrap();
+    fs::copy(built.join("dsw-probe.exe"), &file).unwrap();
     let app = test.install_from(&file);
     assert_eq!(test.ask(&app, "installed"), "missing: []");
     assert_eq!(test.ask(&app, "child"), "missing: []");
-    assert!(!has_key(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\WOW6432Node\DSW Probe"
-    ));
+    for key in [r"SOFTWARE\DSW Probe", r"SOFTWARE\WOW6432Node\DSW Probe"] {
+        assert!(!has_key(HKEY_LOCAL_MACHINE, key));
+    }
     let secret = test.folder.join("secret.txt");
     fs::write(&secret, "secret").unwrap();
     let read = format!("read \"{}\"", secret.display());
     assert_eq!(test.ask(&app, &read), "NotFound");
+}
+
+#[test]
+#[ignore = "needs the 32-bit library and probe, which DSW_TEST_NARROW names"]
+fn w_fr11_programs_of_32_bits_are_shut_in_as_well() {
+    let built = built_for("i686-pc-windows-msvc", "DSW_TEST_NARROW");
+    is_shut_in(&built, "32.dll");
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "needs the library and probe of x64, which DSW_TEST_X64 names"]
+fn w_fr11_programs_of_x64_are_shut_in_on_arm64_as_well() {
+    let built = built_for("x86_64-pc-windows-msvc", "DSW_TEST_X64");
+    is_shut_in(&built, "x64.dll");
 }
 
 #[test]
