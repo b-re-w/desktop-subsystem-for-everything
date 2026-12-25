@@ -25,6 +25,7 @@ use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
 use dsl_host_core::kernel::{self, Distribution, Start, CONTAINER};
 use dsl_host_core::parts::{self, Running};
+use dsl_host_core::ports::Ports;
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
@@ -213,11 +214,13 @@ fn run_guest(
             session.wait_until_stopped();
         });
     }
+    let ports = Arc::new(Ports::new(state, installed.ids()));
     let about = Running {
         distributions: installed.ids(),
         state,
         stop: Arc::clone(&stop),
         session: Arc::clone(&session),
+        ports: Arc::clone(&ports),
     };
     let mut parts = parts::parts();
     let control = Control::listen(state)?;
@@ -251,7 +254,7 @@ fn run_guest(
         let place = channels::place(state, channels::SERVICE);
         let started = move |how: Result<(), String>| {
             // From here on the parts, the guest and the service all take connections.
-            match how.and_then(|()| answering.start(&place, &asked, &opens, &stop)) {
+            match how.and_then(|()| answering.start(&place, &asked, &opens, &ports, &stop)) {
                 Ok(()) => waiting.tell(Ok(())),
                 Err(why) => {
                     eprintln!("dsl-hostd: {why}");
@@ -337,15 +340,16 @@ impl Answering {
         place: &str,
         session: &Arc<Session>,
         shells: &Arc<Shells>,
+        ports: &Arc<Ports>,
         stop: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let listener = channels::bind(place, Carries::Frames, Caller::User)?;
         let closer = listener.closer();
         let (session, shells) = (Arc::clone(session), Arc::clone(shells));
-        let stop = Arc::clone(stop);
+        let (ports, stop) = (Arc::clone(ports), Arc::clone(stop));
         let thread = std::thread::Builder::new()
             .name("dsl-service".into())
-            .spawn(move || service::serve(listener, &session, &shells, &stop))
+            .spawn(move || service::serve(listener, &session, &shells, &ports, &stop))
             .map_err(|why| why.to_string())?;
         *lock(&self.0) = Some((closer, thread));
         Ok(())

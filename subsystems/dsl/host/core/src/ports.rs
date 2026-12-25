@@ -1,0 +1,506 @@
+//! Which ports of each distribution the host's programs reach at the host's `localhost`.
+//!
+//! A port is open until the user closes it, and has the same number on the host until the user
+//! gives it another. What was chosen is kept in the distribution's folder of the state, by the
+//! port, and goes with the distribution. The kernel's process opens and closes the ports: this
+//! service tells it the rule when it connects and at each change, and hears from it where the
+//! distributions' programs listen. Nothing here waits on a timer.
+//!
+//! This is the host's way to the distributions' servers alone. A distribution's program is offered
+//! no way to those of the host's `localhost`, and cannot change a choice: only the user's programs
+//! outside the kernel's container reach the service's place ([`crate::service`]).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use dsx_api::guest_ports::{asked, rows, rule, Choice, Choices, Listener, Whose};
+use dsx_process::link_listener::{Carries, LinkListener};
+use dsx_protocol::host_api::types::{
+    envelope::Body, Envelope, GuestPort, GuestPorts, ListeningPort, LocalhostPorts, SetGuestPort,
+};
+use dsx_protocol::{kernel_memory, listening_ports};
+use dsx_transport::{Closer, Connection, FrameSender, Listener as _, TransportError};
+
+use crate::channels::{self, Caller};
+use crate::layout;
+use crate::parts::{Given, Part, Running};
+
+/// What a port is until the user says otherwise.
+pub const OPEN_BY_DEFAULT: bool = true;
+
+fn say(what: &str) {
+    eprintln!("dsl-hostd: {what}");
+}
+
+fn build() -> String {
+    crate::service::build()
+}
+
+/// A line for each port: its number, `on` or `off`, and the host's port when it is another.
+fn to_text(choices: &Choices, id: &str) -> String {
+    let line = |(port, choice): (u16, Choice)| {
+        let on = if choice.open { "on" } else { "off" };
+        match choice.host_port {
+            Some(host_port) => format!("{port} {on} {host_port}\n"),
+            None => format!("{port} {on}\n"),
+        }
+    };
+    choices.of(id).map(line).collect()
+}
+
+/// What `text` says for `id`. A line this build does not know is left out.
+fn parse(text: &str, id: &str, choices: &mut Choices) {
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        let (port, on, host_port) = match words.as_slice() {
+            [port, on] => (port, on, None),
+            [port, on, host_port] => (port, on, Some(host_port)),
+            _ => continue,
+        };
+        let number = |word: &str| word.parse().ok().filter(|port| *port != 0);
+        let (Some(port), Some(open)) = (number(port), on_or_off(on)) else {
+            continue;
+        };
+        let host_port = host_port.and_then(|port| number(port));
+        let host_port = host_port.filter(|other| *other != port);
+        choices.set(id, port, Choice { open, host_port }, OPEN_BY_DEFAULT);
+    }
+}
+
+/// `on` or `off`, as the command and the file have it.
+pub fn on_or_off(word: &str) -> Option<bool> {
+    match word {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// What the user chose for these distributions.
+pub fn read(state: &Path, ids: &[String]) -> Choices {
+    let mut choices = Choices::default();
+    for id in ids {
+        let text = std::fs::read_to_string(layout::ports(state, id)).unwrap_or_default();
+        parse(&text, id, &mut choices);
+    }
+    choices
+}
+
+/// Keeps what `set` asks for its distribution. The service does it while it runs
+/// ([`Ports::set`]), so that it takes effect at once.
+pub fn keep(state: &Path, set: &SetGuestPort) -> Result<(), String> {
+    let (port, choice) = asked(set)?;
+    let mut choices = read(state, std::slice::from_ref(&set.owner));
+    choices.set(&set.owner, port, choice, OPEN_BY_DEFAULT);
+    write(state, &set.owner, &choices)
+}
+
+fn write(state: &Path, id: &str, choices: &Choices) -> Result<(), String> {
+    let path = layout::ports(state, id);
+    dsx_files::file_write::replace_in_new_folder(&path, to_text(choices, id).as_bytes(), "new")
+        .map_err(|why: io::Error| format!("{}: {why}", path.display()))
+}
+
+/// The changed ports of these distributions while no program of theirs runs.
+pub fn at_rest(state: &Path, ids: &[String]) -> Vec<GuestPort> {
+    rows([], &read(state, ids), OPEN_BY_DEFAULT, |_| String::new())
+}
+
+/// The ports of the distributions while DSL runs.
+pub struct Ports {
+    state: PathBuf,
+    distributions: Vec<String>,
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+struct Now {
+    choices: Choices,
+    listening: Vec<ListeningPort>,
+    /// Tells the kernel's process the rule, once that is there.
+    kernel: Option<Box<dyn FrameSender>>,
+    watches: BTreeMap<u64, Box<dyn FrameSender>>,
+    last_watch: u64,
+}
+
+impl Now {
+    fn rule(&self) -> LocalhostPorts {
+        let chosen = (self.choices.iter())
+            .map(|(id, port, choice)| (Whose::Group(id.to_owned()), port, choice));
+        rule(chosen, OPEN_BY_DEFAULT)
+    }
+
+    fn tell_kernel(&mut self) {
+        let rule = self.rule();
+        if let Some(kernel) = &mut self.kernel {
+            if let Err(why) = kernel_memory::tell_localhost_ports(&mut **kernel, rule) {
+                say(&format!("the ports at localhost stay as they were: {why}"));
+                self.kernel = None;
+            }
+        }
+    }
+}
+
+fn frame(ports: Vec<GuestPort>) -> Vec<u8> {
+    dsx_protocol::host_api::encode(&Envelope {
+        body: Some(Body::GuestPorts(GuestPorts { ports })),
+    })
+}
+
+impl Ports {
+    pub fn new(state: &Path, distributions: &[String]) -> Ports {
+        Ports {
+            state: state.to_owned(),
+            distributions: distributions.to_vec(),
+            now: Mutex::new(Now {
+                choices: read(state, distributions),
+                ..Now::default()
+            }),
+        }
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every port of the distributions: where their programs listen, and what the user changed.
+    fn rows(&self, now: &Now) -> Vec<GuestPort> {
+        let listeners = (now.listening.iter())
+            // What is in no distribution is DSL's own.
+            .filter(|one| self.distributions.contains(&one.group))
+            .filter_map(|one| {
+                Some(Listener {
+                    port: u16::try_from(one.port).ok()?,
+                    owner: one.group.clone(),
+                    name: one.program.clone(),
+                    at_localhost: one.at_localhost,
+                    taken: one.localhost_taken,
+                })
+            });
+        rows(listeners, &now.choices, OPEN_BY_DEFAULT, |_| String::new())
+    }
+
+    /// Makes `change`, and tells each watch when the ports are not as they were.
+    fn change<T>(&self, change: impl FnOnce(&mut Now) -> T) -> T {
+        let mut now = self.now();
+        let before = self.rows(&now);
+        let done = change(&mut now);
+        let ports = self.rows(&now);
+        if ports != before {
+            let frame = frame(ports);
+            now.watches.retain(|_, watch| watch.send(&frame).is_ok());
+        }
+        done
+    }
+
+    /// Opens or closes a port at once, and keeps it so.
+    pub fn set(&self, set: &SetGuestPort) -> Result<(), String> {
+        if !self.distributions.contains(&set.owner) {
+            return Err(format!("{} is not installed", set.owner));
+        }
+        let (port, choice) = asked(set)?;
+        self.change(|now| {
+            let mut choices = now.choices.clone();
+            choices.set(&set.owner, port, choice, OPEN_BY_DEFAULT);
+            write(&self.state, &set.owner, &choices)?;
+            now.choices = choices;
+            now.tell_kernel();
+            Ok(())
+        })
+    }
+
+    /// Tells `watch` every port, now and at every change, until [`Ports::unwatch`] is given the
+    /// number this returns.
+    pub fn watch(&self, mut watch: Box<dyn FrameSender>) -> Result<u64, TransportError> {
+        let mut now = self.now();
+        watch.send(&frame(self.rows(&now)))?;
+        now.last_watch += 1;
+        let number = now.last_watch;
+        now.watches.insert(number, watch);
+        Ok(number)
+    }
+
+    pub fn unwatch(&self, number: u64) {
+        self.now().watches.remove(&number);
+    }
+
+    /// The kernel's process says where the guest's programs listen, until it ends.
+    fn hear(&self, connection: Box<dyn Connection>) {
+        let mut heard = |listening| self.change(|now| now.listening = listening);
+        listening_ports::hear(connection, &build(), &mut heard, &say);
+        heard(Vec::new());
+    }
+
+    /// The kernel's process is told the rule, now and at each change, until it ends.
+    fn tell(&self, mut connection: Box<dyn Connection>) {
+        if let Err(why) = kernel_memory::accept(&mut *connection, &build()) {
+            return say(&format!(
+                "the kernel is not told the ports at localhost: {why}"
+            ));
+        }
+        let Some(sender) = connection.try_clone_sender() else {
+            return say("the kernel's connection for the ports is of one way");
+        };
+        {
+            let mut now = self.now();
+            now.kernel = Some(sender);
+            now.tell_kernel();
+        }
+        // It says nothing: this ends with the kernel's process.
+        while connection.recv(None).is_ok() {}
+        self.now().kernel = None;
+    }
+}
+
+/// The two channels of the kernel's process for its ports.
+#[derive(Default)]
+pub struct Channels(Vec<Closer>);
+
+impl Channels {
+    fn listen(
+        &mut self,
+        place: &str,
+        serve: impl Fn(Box<dyn Connection>) + Send + 'static,
+    ) -> Result<(), String> {
+        let mut listener: LinkListener = channels::bind(place, Carries::Frames, Caller::Guest)?;
+        self.0.push(listener.closer());
+        // The kernel's process connects once, as it starts.
+        let run = move || {
+            while let Ok(connection) = listener.accept(None) {
+                serve(connection);
+            }
+        };
+        std::thread::Builder::new()
+            .name("ports".into())
+            .spawn(run)
+            .map(drop)
+            .map_err(|why| why.to_string())
+    }
+}
+
+impl Part for Channels {
+    fn name(&self) -> &'static str {
+        "ports"
+    }
+
+    fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
+        let (heard, rule) = ("listening-ports", "localhost-ports");
+        let (heard, rule) = (
+            channels::link(running.state, heard),
+            channels::link(running.state, rule),
+        );
+        let ports = Arc::clone(&running.ports);
+        self.listen(&heard, move |connection| ports.hear(connection))?;
+        let ports = Arc::clone(&running.ports);
+        self.listen(&rule, move |connection| ports.tell(connection))?;
+        Ok(Given {
+            arguments: ["--listening-ports", &heard, "--kernel-memory", &rule]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Given::default()
+        })
+    }
+
+    fn stopped(&mut self) {
+        for closer in self.0.drain(..) {
+            closer.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsx_protocol::host_api::{client_connect, decode, local_hello, types::Role};
+    use dsx_transport::memory::connection_pair;
+
+    const UBUNTU: &str = "ubuntu-24.04";
+    const ZORIN: &str = "zorin-18-core";
+
+    fn state(name: &str) -> PathBuf {
+        let state = std::env::temp_dir().join(format!("dsl-ports-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        state
+    }
+
+    fn two() -> Vec<String> {
+        [UBUNTU, ZORIN].map(str::to_owned).to_vec()
+    }
+
+    fn set(owner: &str, port: u32, open: bool, host_port: u32) -> SetGuestPort {
+        SetGuestPort {
+            owner: owner.into(),
+            port,
+            open,
+            host_port,
+        }
+    }
+
+    fn listens(group: &str, port: u32, program: &str) -> ListeningPort {
+        ListeningPort {
+            port,
+            group: group.into(),
+            program: program.into(),
+            at_localhost: true,
+            ..ListeningPort::default()
+        }
+    }
+
+    /// The kernel's end of a channel: it says the handshake, as its process does.
+    fn kernel(serve: impl FnOnce(Box<dyn Connection>) + Send + 'static) -> Box<dyn Connection> {
+        let (mut ours, theirs) = connection_pair();
+        std::thread::spawn(move || serve(Box::new(theirs)));
+        let hello = local_hello(Role::Client, "kernel");
+        client_connect(&mut ours, &hello, std::time::Duration::from_secs(10)).unwrap();
+        Box::new(ours)
+    }
+
+    fn rule_of(connection: &mut Box<dyn Connection>) -> LocalhostPorts {
+        match decode(&connection.recv(None).unwrap()).unwrap().body {
+            Some(Body::LocalhostPorts(rule)) => rule,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn rows_of(connection: &mut dyn Connection) -> Vec<GuestPort> {
+        match decode(&connection.recv(None).unwrap()).unwrap().body {
+            Some(Body::GuestPorts(told)) => told.ports,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn l_fr20_a_ports_choice_reaches_the_kernel_at_once_and_is_kept() {
+        let state = state("kept");
+        let ports = Arc::new(Ports::new(&state, &two()));
+        let telling = Arc::clone(&ports);
+        let mut kernel = kernel(move |connection| telling.tell(connection));
+        let rule = rule_of(&mut kernel);
+        assert!(rule.open_by_default && rule.ports.is_empty());
+
+        ports.set(&set(UBUNTU, 8000, false, 0)).unwrap();
+        let rule = rule_of(&mut kernel);
+        assert!(rule.open_by_default);
+        assert_eq!(rule.ports.len(), 1);
+        assert_eq!(
+            (rule.ports[0].group.as_str(), rule.ports[0].port),
+            (UBUNTU, 8000)
+        );
+        assert!(!rule.ports[0].open);
+
+        ports.set(&set(UBUNTU, 8000, true, 9000)).unwrap();
+        let rule = rule_of(&mut kernel);
+        assert_eq!((rule.ports[0].open, rule.ports[0].host_port), (true, 9000));
+
+        // DSL starts again: the other number is still the port's.
+        let again = Ports::new(&state, &two());
+        assert_eq!(again.now().rule(), rule);
+        // As it was at first nothing is kept for it.
+        again.set(&set(UBUNTU, 8000, true, 0)).unwrap();
+        assert!(read(&state, &two()).is_empty());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr20_one_distributions_ports_are_not_the_others() {
+        let state = state("apart");
+        let ports = Ports::new(&state, &two());
+        ports.set(&set(UBUNTU, 3000, false, 0)).unwrap();
+        ports.set(&set(ZORIN, 3000, true, 3001)).unwrap();
+        ports.change(|now| {
+            now.listening = vec![listens(UBUNTU, 3000, "node"), listens(ZORIN, 3000, "node")];
+        });
+        let of = |id: &str| {
+            let all = ports.rows(&ports.now());
+            let mut own = all.into_iter().filter(|row| row.owner == id);
+            let row = own.next().unwrap();
+            assert!(own.next().is_none());
+            (row.open, row.host_port)
+        };
+        assert_eq!(of(UBUNTU), (false, 3000));
+        assert_eq!(of(ZORIN), (true, 3001));
+
+        // One that is removed takes its choices with it.
+        std::fs::remove_dir_all(layout::distribution(&state, UBUNTU)).unwrap();
+        let rest = at_rest(&state, &two());
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].owner, ZORIN);
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr20_a_port_is_listed_while_its_server_runs_and_after_that_when_it_was_changed() {
+        let state = state("listed");
+        let ports = Arc::new(Ports::new(&state, &two()));
+        let (mut ours, theirs) = connection_pair();
+        let number = ports.watch(theirs.try_clone_sender().unwrap()).unwrap();
+        assert!(rows_of(&mut ours).is_empty());
+
+        // The kernel's own programs are in no distribution, and not shown.
+        let hearing = Arc::clone(&ports);
+        let mut kernel = kernel(move |connection| hearing.hear(connection));
+        let mut says = |ports: Vec<ListeningPort>| {
+            let body =
+                Body::ListeningPorts(dsx_protocol::host_api::types::ListeningPorts { ports });
+            let envelope = Envelope { body: Some(body) };
+            let frame = dsx_protocol::host_api::encode(&envelope);
+            kernel.send(&frame).unwrap();
+        };
+        says(vec![
+            listens(UBUNTU, 8000, "python3"),
+            listens("", 22, "init"),
+        ]);
+        let rows = rows_of(&mut ours);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].port, rows[0].name.as_str()), (8000, "python3"));
+        assert!(rows[0].listening && rows[0].open && !rows[0].taken);
+
+        // A program of the host has the port.
+        let taken = ListeningPort {
+            localhost_taken: true,
+            ..listens(UBUNTU, 8000, "python3")
+        };
+        says(vec![taken]);
+        assert!(rows_of(&mut ours)[0].taken);
+
+        ports.set(&set(UBUNTU, 8000, false, 0)).unwrap();
+        assert!(!rows_of(&mut ours)[0].open);
+        says(Vec::new());
+        let rows = rows_of(&mut ours);
+        assert!(!rows[0].listening && !rows[0].open && rows[0].changeable);
+        // Changed back it has nothing to be listed for.
+        ports.set(&set(UBUNTU, 8000, true, 0)).unwrap();
+        assert!(rows_of(&mut ours).is_empty());
+
+        ports.unwatch(number);
+        assert!(ports.now().watches.is_empty());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr20_a_port_that_is_none_or_of_nobody_is_refused() {
+        let state = state("refused");
+        let ports = Ports::new(&state, &two());
+        assert!(ports.set(&set("debian", 80, false, 0)).is_err());
+        assert!(ports.set(&set(UBUNTU, 0, false, 0)).is_err());
+        assert!(ports.set(&set(UBUNTU, 70_000, false, 0)).is_err());
+        assert!(ports.set(&set(UBUNTU, 80, true, 70_000)).is_err());
+        assert!(!layout::ports(&state, UBUNTU).exists());
+    }
+
+    #[test]
+    fn l_fr20_what_the_file_has_is_what_was_chosen() {
+        let state = state("file");
+        keep(&state, &set(UBUNTU, 8000, true, 9000)).unwrap();
+        keep(&state, &set(UBUNTU, 80, false, 0)).unwrap();
+        let path = layout::ports(&state, UBUNTU);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "80 off\n8000 on 9000\n");
+        // A line of a later build, or one that is spoilt, is left out.
+        std::fs::write(&path, format!("{text}x on\n1 maybe\n0 off\n")).unwrap();
+        assert_eq!(read(&state, &two()).of(UBUNTU).count(), 2);
+        std::fs::remove_dir_all(state).unwrap();
+    }
+}
