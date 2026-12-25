@@ -436,7 +436,11 @@ impl Launch<'_> {
         let mut capabilities = self.capabilities.list();
         let container = [SECURITY_CAPABILITIES {
             AppContainerSid: self.container.sid(),
-            Capabilities: capabilities.as_mut_ptr(),
+            Capabilities: if capabilities.is_empty() {
+                null_mut()
+            } else {
+                capabilities.as_mut_ptr()
+            },
             CapabilityCount: capabilities.len() as u32,
             Reserved: 0,
         }];
@@ -520,5 +524,115 @@ mod tests {
         let all: Vec<&str> = text.split('\0').filter(|line| !line.is_empty()).collect();
         assert!(all.contains(&"__COMPAT_LAYER=RUNASINVOKER"));
         assert!(all.iter().any(|line| line.starts_with("USERPROFILE=")));
+    }
+
+    /// Starts a program of the system's that never runs, with some of what an app is started with.
+    fn starts(
+        container: Option<&[SECURITY_CAPABILITIES]>,
+        jobs: &[HANDLE],
+        streams: &[HANDLE],
+        variables: Option<&[u16]>,
+        folder: Option<&str>,
+    ) -> Result<(), String> {
+        let system = std::env::var("SystemRoot").unwrap();
+        let program = wide(&format!(r"{system}\System32\cmd.exe"));
+        let folder = folder.map(wide);
+        let mut attributes = Attributes::new(3)?;
+        let mut start = STARTUPINFOEXW::default();
+        start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        let mut made = PROCESS_INFORMATION::default();
+        // SAFETY: as in `Launch::start`; the process is ended before it runs.
+        unsafe {
+            if let Some(container) = container {
+                attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, container)?;
+            }
+            if !jobs.is_empty() {
+                attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs)?;
+            }
+            if let [input, output, mistakes] = *streams {
+                attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, streams)?;
+                start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                start.StartupInfo.hStdInput = input;
+                start.StartupInfo.hStdOutput = output;
+                start.StartupInfo.hStdError = mistakes;
+            }
+            start.lpAttributeList = attributes.pointer();
+            let started = CreateProcessW(
+                program.as_ptr(),
+                null_mut(),
+                null(),
+                null(),
+                i32::from(!streams.is_empty()),
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                variables.map_or(null(), |all| all.as_ptr().cast()),
+                folder.as_ref().map_or(null(), |folder| folder.as_ptr()),
+                &start.StartupInfo,
+                &mut made,
+            );
+            if started == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let (process, _thread) = (OwnedHandle(made.hProcess), OwnedHandle(made.hThread));
+            TerminateProcess(process.0, 0);
+        }
+        Ok(())
+    }
+
+    /// Each part is tried alone and then with the others, so that a host that refuses one says which.
+    #[test]
+    fn w_fr11_the_host_takes_every_part_of_an_apps_start() {
+        let name = format!("DSW-Test-{}.start", std::process::id());
+        let container = Container::make(&name).unwrap();
+        let inside = [SECURITY_CAPABILITIES {
+            AppContainerSid: container.sid(),
+            Capabilities: null_mut(),
+            CapabilityCount: 0,
+            Reserved: 0,
+        }];
+        let (app, run) = (Job::new(Some(&name)).unwrap(), Job::new(None).unwrap());
+        let jobs = [app.handle(), run.handle()];
+        let kept = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(stream);
+        let streams: Vec<HANDLE> = kept.iter().flatten().map(|stream| stream.0).collect();
+        // A test may be run without one of the three.
+        let streams = if streams.len() == 3 {
+            &streams[..]
+        } else {
+            &[]
+        };
+        let own = variables().unwrap();
+        let folder = container.folder().unwrap();
+        let folder = folder.to_str();
+        let tries = [
+            ("nothing", starts(None, &[], &[], None, None)),
+            ("the variables", starts(None, &[], &[], Some(&own), None)),
+            ("the folder", starts(None, &[], &[], None, folder)),
+            ("the streams", starts(None, &[], streams, None, None)),
+            ("one job", starts(None, &jobs[..1], &[], None, None)),
+            ("both jobs", starts(None, &jobs, &[], None, None)),
+            ("the container", starts(Some(&inside), &[], &[], None, None)),
+            (
+                "the container and one job",
+                starts(Some(&inside), &jobs[..1], &[], None, None),
+            ),
+            (
+                "the container and both jobs",
+                starts(Some(&inside), &jobs, &[], None, None),
+            ),
+            (
+                "the container and the variables",
+                starts(Some(&inside), &[], &[], Some(&own), None),
+            ),
+            (
+                "the container and the streams",
+                starts(Some(&inside), &[], streams, None, None),
+            ),
+            (
+                "everything",
+                starts(Some(&inside), &jobs, streams, Some(&own), folder),
+            ),
+        ];
+        container.remove().unwrap();
+        let refused: Vec<_> = tries.iter().filter(|(_, done)| done.is_err()).collect();
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 }
