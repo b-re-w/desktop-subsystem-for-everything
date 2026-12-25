@@ -1,5 +1,6 @@
 Take cryptography that can be handed on
 Apple's corecrypto may not be. build.sh deletes its folders and puts headers of the project's own where the kernel looks for them, and what the kernel calls is linked beside its own objects.
+ipc_space.h had its lock types through a header of corecrypto, and includes them itself now.
 
 diff --git a/osfmk/conf/Makefile.template b/osfmk/conf/Makefile.template
 index e23dabed5098..0f667b0944ec 100644
@@ -84,6 +85,18 @@ index 61475bcb7ff6..9253b32bba92 100644
  osfmk/hosted/hosted_console.c	optional config_hosted
  osfmk/hosted/hosted_interrupts.c	optional config_hosted
  osfmk/hosted/hosted_trustcache.c	optional config_hosted
+diff --git a/osfmk/ipc/ipc_space.h b/osfmk/ipc/ipc_space.h
+index daaf3ceeeaf5..9c5e8731c57f 100644
+--- a/osfmk/ipc/ipc_space.h
++++ b/osfmk/ipc/ipc_space.h
+@@ -81,6 +81,7 @@
+ 
+ #ifdef MACH_KERNEL_PRIVATE
+ #include <ptrauth.h>
++#include <kern/locks.h>
+ #include <kern/smr.h>
+ #include <ipc/ipc_entry.h>
+ #include <ipc/ipc_types.h>
 diff --git a/san/coverage/kcov-denylist-x86_64 b/san/coverage/kcov-denylist-x86_64
 index 9fb8ffd94063..7782102c28ef 100644
 --- a/san/coverage/kcov-denylist-x86_64
