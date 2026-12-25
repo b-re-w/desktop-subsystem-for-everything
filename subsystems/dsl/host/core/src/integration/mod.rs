@@ -57,7 +57,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Serves each connection to `place` on a thread of its own, until the closer is used.
-fn listen(
+pub(crate) fn listen(
     place: &str,
     carries: Carries,
     caller: Caller,

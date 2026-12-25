@@ -10,9 +10,10 @@ use dsl_base_protocol::files::{LIMIT_IS, LIMIT_LINK, LIMIT_NONE, LIMIT_UNKNOWN};
 use dsx_files::file_write::replace_on_disk;
 use dsx_files::folder::held;
 use dsx_process::link_listener::Carries;
-use dsx_transport::{Closer, Connection, Listener};
+use dsx_transport::{Closer, Connection};
 
 use crate::channels::{self, Caller};
+use crate::integration::listen;
 use crate::kernel::CONTENTS_FOLDER;
 use crate::{install, layout};
 
@@ -62,25 +63,15 @@ pub fn parse(text: &str) -> Result<u64, String> {
 /// closer is used. Gives the link for the kernel's program.
 pub fn serve(state: &Path) -> Result<((String, String), Closer), String> {
     let place = channels::link(state, LIMIT_LINK);
-    let mut listener = channels::bind(&place, Carries::Frames, Caller::Guest)?;
-    let closer = listener.closer();
     let state = state.to_owned();
-    let answering = move || {
-        while let Ok(guest) = listener.accept(None) {
-            let state = state.clone();
-            // Many files take a while to count, and another distribution may start meanwhile.
-            let answer = std::thread::Builder::new()
-                .name("dsl-limit".into())
-                .spawn(move || answer(&state, guest));
-            if let Err(why) = answer {
-                eprintln!("dsl: a distribution is not told its limit, and does not start: {why}");
-            }
-        }
-    };
-    std::thread::Builder::new()
-        .name("dsl-limits".into())
-        .spawn(answering)
-        .map_err(|why| why.to_string())?;
+    // Many files take a while to count, and another distribution may start meanwhile.
+    let closer = listen(
+        &place,
+        Carries::Frames,
+        Caller::Guest,
+        "limits",
+        move |guest| answer(&state, guest),
+    )?;
     Ok(((LIMIT_LINK.to_owned(), place), closer))
 }
 
