@@ -42,6 +42,9 @@ pub struct Share {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Port {
     pub port: u16,
+    /// Whether it is of UDP; of TCP otherwise, and where nothing is said of it.
+    #[serde(default)]
+    pub udp: bool,
     pub program: String,
     pub listening: bool,
     pub open: bool,
@@ -68,7 +71,7 @@ impl Instance {
 
     /// The words that open or close a port. The host's port stays the one chosen.
     pub fn open(&self, port: &Port, on: bool) -> Vec<String> {
-        words(&["port", &self.id, &port.port.to_string(), on_or_off(on)])
+        words(&["port", &self.id, &port.word(), on_or_off(on)])
     }
 
     /// The words that give a port the number that was typed on the host; `None` when it has that
@@ -88,7 +91,7 @@ impl Instance {
             Some(number) => Ok(Some(words(&[
                 "port",
                 &self.id,
-                &port.port.to_string(),
+                &port.word(),
                 on_or_off(port.open),
                 &number.to_string(),
             ]))),
@@ -98,7 +101,18 @@ impl Instance {
 
 impl Port {
     pub fn title(&self, texts: &Texts) -> String {
-        texts.fill("Port_Name", &[&self.port.to_string()])
+        let protocol = if self.udp { "UDP" } else { "TCP" };
+        texts.fill("Port_Name", &[&format!("{} ({protocol})", self.port)])
+    }
+
+    /// The word a subsystem's program knows it by.
+    fn word(&self) -> String {
+        format!("{}{}", self.port, if self.udp { "/udp" } else { "" })
+    }
+
+    /// What tells it from the others of its system.
+    pub fn id(&self) -> (u16, bool) {
+        (self.port, self.udp)
     }
 
     /// Who listens, and that another program of the host has the port.

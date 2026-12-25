@@ -22,7 +22,7 @@ struct InstancePage: View {
                 if instance.ports.isEmpty {
                     Words(texts["Ports_Empty"]).foregroundStyle(.secondary)
                 }
-                ForEach(instance.ports, id: \.port) { port in
+                ForEach(instance.ports, id: \.word) { port in
                     PortRow(item: item, port: port)
                 }
             } header: {

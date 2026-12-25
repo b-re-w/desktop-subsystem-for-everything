@@ -52,9 +52,10 @@ public class SettingsModelTests
         ports,
     };
 
-    private static object Port(int port, string program = "python3", bool open = true, int? host = null, bool taken = false) => new
+    private static object Port(int port, string program = "python3", bool open = true, int? host = null, bool taken = false, bool udp = false) => new
     {
         port,
+        udp,
         program,
         listening = program.Length > 0,
         open,
@@ -132,6 +133,24 @@ public class SettingsModelTests
         await port.SetHostPortAsync("3000");
 
         Assert.Equal(new[] { "port zorin 3000 off", "port zorin 3000 on 3001" }, program.Asked);
+    }
+
+    [Fact]
+    public async Task l_fr20_a_port_of_udp_has_its_own_row_beside_the_one_of_tcp()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("ubuntu", "running", false, Port(53), Port(53, udp: true)));
+        var ports = model.Instances[0].Ports;
+
+        Assert.Equal(new[] { "Port 53 (TCP)", "Port 53 (UDP)" }, ports.Select(port => port.Title));
+        await ports[1].SetOpenAsync(false);
+        await ports[1].SetHostPortAsync("5353");
+        await ports[0].SetOpenAsync(false);
+
+        Assert.Equal(new[] { "port ubuntu 53/udp off", "port ubuntu 53/udp on 5353", "port ubuntu 53 off" }, program.Asked);
+        // A program that says nothing of it has ports of TCP.
+        const string old = """{"port":53,"program":"","listening":false,"open":true,"host_port":53,"taken":false,"changeable":true}""";
+        Assert.False(JsonSerializer.Deserialize<Port>(old)!.Udp);
     }
 
     [Theory]

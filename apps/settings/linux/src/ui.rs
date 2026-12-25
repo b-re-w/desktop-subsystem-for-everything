@@ -402,7 +402,7 @@ struct Page {
     state: adw::PreferencesGroup,
     ports: adw::PreferencesGroup,
     no_ports: adw::ActionRow,
-    port_rows: RefCell<BTreeMap<u16, Rc<PortRow>>>,
+    port_rows: RefCell<BTreeMap<(u16, bool), Rc<PortRow>>>,
     folders: adw::PreferencesGroup,
     share_rows: RefCell<BTreeMap<String, Rc<ShareRow>>>,
     folder_rows: RefCell<BTreeMap<String, adw::ActionRow>>,
@@ -469,14 +469,14 @@ impl Page {
     fn show_ports(&self, app: &Rc<App>, instance: &Instance) {
         let mut rows = self.port_rows.borrow_mut();
         rows.retain(|port, row| {
-            let stays = instance.ports.iter().any(|one| one.port == *port);
+            let stays = instance.ports.iter().any(|one| one.id() == *port);
             if !stays {
                 self.ports.remove(&row.row);
             }
             stays
         });
         for port in &instance.ports {
-            let row = rows.entry(port.port).or_insert_with(|| {
+            let row = rows.entry(port.id()).or_insert_with(|| {
                 let row = PortRow::new(app, &self.key, port);
                 self.ports.add(&row.row);
                 row
@@ -568,7 +568,7 @@ impl PortRow {
             .text(port.host_port.to_string())
             .build();
         name(&entry, &app.texts.fill("Item_Name", &[&host, &title]));
-        let number = port.port;
+        let id = port.id();
         let (switch, turned) = {
             let (weak, key) = (Rc::downgrade(app), key.clone());
             switch(&title, move |on| {
@@ -576,7 +576,7 @@ impl PortRow {
                 let Some(instance) = now(&app, &key) else {
                     return;
                 };
-                if let Some(port) = instance.ports.iter().find(|one| one.port == number) {
+                if let Some(port) = instance.ports.iter().find(|one| one.id() == id) {
                     app.change(key.0, instance.open(port, on));
                 }
             })
@@ -616,7 +616,7 @@ impl PortRow {
         };
         // A row that goes away or cannot be changed any more loses the focus too.
         let port = self.shown.borrow().clone();
-        let now = instance.ports.iter().find(|one| one.port == port.port);
+        let now = instance.ports.iter().find(|one| one.id() == port.id());
         if !now.is_some_and(|now| now.changeable) {
             return;
         }

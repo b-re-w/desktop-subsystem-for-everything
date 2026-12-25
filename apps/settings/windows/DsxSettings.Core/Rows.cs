@@ -118,7 +118,7 @@ public sealed class InstanceRow : Row<Instance>
 
     protected override void Updated()
     {
-        Ports.Show(Value.Ports, port => port.Number, port => new PortRow(this, _text, port));
+        Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));
     }
@@ -156,7 +156,7 @@ public sealed class PortRow : Row<Port>
     private string Format(string key, object value) =>
         string.Format(CultureInfo.InvariantCulture, _text.Get(key), value);
 
-    public string Title => Format("Port_Name", Value.Number);
+    public string Title => Format("Port_Name", $"{Value.Number} ({(Value.Udp ? "UDP" : "TCP")})");
     public string ProgramText => Value.Listening ? Format("Port_Listening", Value.Program) : _text.Get("Port_Idle");
     public bool IsOpen => Value.Open;
     public string HostPort => Value.HostPort.ToString(CultureInfo.InvariantCulture);
@@ -168,7 +168,7 @@ public sealed class PortRow : Row<Port>
     /// <summary>Opens or closes the port. The host's port stays the one chosen.</summary>
     public async Task SetOpenAsync(bool open)
     {
-        if (!await _owner.DoAsync("port", Value.Number.ToString(CultureInfo.InvariantCulture), open ? "on" : "off"))
+        if (!await _owner.DoAsync("port", Value.Word, open ? "on" : "off"))
         {
             Changed();
         }
@@ -189,8 +189,8 @@ public sealed class PortRow : Row<Port>
             Changed();
             return;
         }
-        if (!await _owner.DoAsync("port", Value.Number.ToString(CultureInfo.InvariantCulture),
-                Value.Open ? "on" : "off", port.ToString(CultureInfo.InvariantCulture)))
+        if (!await _owner.DoAsync("port", Value.Word, Value.Open ? "on" : "off",
+                port.ToString(CultureInfo.InvariantCulture)))
         {
             Changed();
         }
