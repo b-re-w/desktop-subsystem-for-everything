@@ -1,0 +1,43 @@
+Do without mDNSResponder and notifyd
+
+Licence: Apple Public Source License 2.0, as the files it changes.
+
+diff --git a/lookup.subproj/file_module.c b/lookup.subproj/file_module.c
+index 8d86abb..45de551 100644
+--- a/lookup.subproj/file_module.c
++++ b/lookup.subproj/file_module.c
+@@ -2495,8 +2495,8 @@ si_module_static_file(void)
+ 			int i;
+ 			for (i = 0; i < VALIDATION_COUNT; i++) pp->notify_token[i] = -1;
+ 
+-			/* hardwired for now, but we may want to make this configurable someday */
+-			pp->validation_notify_mask = VALIDATION_MASK_HOSTS | VALIDATION_MASK_SERVICES | VALIDATION_MASK_PROTOCOLS;
++			/* nothing says that a file changed without a notification service: ask the file */
++			pp->validation_notify_mask = 0;
+ 		}
+ 
+ 		si.private = pp;
+diff --git a/lookup.subproj/search_module.c b/lookup.subproj/search_module.c
+index dece1ee..3ab5113 100644
+--- a/lookup.subproj/search_module.c
++++ b/lookup.subproj/search_module.c
+@@ -982,7 +982,6 @@ si_module_static_search(void)
+ #ifdef DS_AVAILABLE
+ 			"ds",
+ #endif
+-			"mdns",
+ 			"file",
+ 		};
+ 
+diff --git a/lookup.subproj/si_module.c b/lookup.subproj/si_module.c
+index dd09f20..829d5f3 100644
+--- a/lookup.subproj/si_module.c
++++ b/lookup.subproj/si_module.c
+@@ -197,7 +197,6 @@ si_module_with_name(const char *name)
+ #ifdef DS_AVAILABLE
+ 		{ "ds", si_module_static_ds, NULL },
+ #endif
+-		{ "mdns", si_module_static_mdns, NULL },
+ #ifdef DARWIN_DIRECTORY_AVAILABLE
+ 		{ "darwin_directory", si_module_static_darwin_directory, NULL },
+ #endif

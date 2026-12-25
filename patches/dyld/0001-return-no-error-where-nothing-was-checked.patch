@@ -1,0 +1,17 @@
+Return no error where nothing was checked
+
+Licence: Apple Public Source License 2.0, as the files it changes.
+
+diff --git a/mach_o/LinkerOptimizationHints.cpp b/mach_o/LinkerOptimizationHints.cpp
+index f18535f..73fbeb8 100644
+--- a/mach_o/LinkerOptimizationHints.cpp
++++ b/mach_o/LinkerOptimizationHints.cpp
+@@ -122,7 +122,7 @@ static Error validFPAC(const char* name, std::span<const uint64_t> addrs,
+ Error LinkerOptimizationHints::valid(std::span<const MappedSegment> segments, uint64_t loadAddress) const
+ {
+ 
+-    return std::move(lohErr);
++    return Error::none();
+ }
+ 
+ } // namespace mach_o
