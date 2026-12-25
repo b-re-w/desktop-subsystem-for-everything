@@ -10,11 +10,16 @@
 //! - The host's programs reach the guest's as other computers do. A socket for datagrams may
 //!   answer the last few of them it heard from ([`Peers`]), and no other port of the host's.
 //! - A datagram to a group is not given to the host's own members ([`Guard::group`]).
+//! - An echo request of ICMP to the host goes no further either, as it has no port that could be
+//!   the resolver's.
 //!
-//! On Windows the app container has the host refuse these, and on Linux programs in the host's
-//! kernel do, which `dsx-process` attaches to the container. The sandbox of macOS cannot name
+//! On Windows the app container has the host keep these from itself, and on Linux programs in the
+//! host's kernel do, which `dsx-process` attaches to the container. The sandbox of macOS cannot name
 //! the host's addresses, so there the kernel's process, which makes every connection of the
-//! guest's and sends every datagram, asks this before each.
+//! guest's and sends every datagram, asks this before each. Windows tells nobody that it kept a
+//! connection from the host, and who made it would wait until it gives up, so the kernel's process
+//! asks this before each connection there too. No host keeps echo requests from itself, so it asks
+//! before each of them on every host ([`Keeps`]).
 
 use crate::links::Group;
 use std::collections::BTreeSet;
@@ -32,6 +37,27 @@ pub const REFUSED: i32 = 1;
 
 /// Asks the host for every address it has.
 pub type Ask = fn() -> io::Result<Vec<IpAddr>>;
+
+/// What the kernel's process keeps from the host itself, with how the host is asked for its own
+/// addresses.
+#[derive(Clone, Copy)]
+pub enum Keeps {
+    /// Connections, datagrams and echo requests: the host does none of it.
+    Everything(Ask),
+    /// Connections and echo requests. The host keeps the rest itself, and connections too, of which
+    /// it says nothing.
+    Connections(Ask),
+    /// Echo requests. The host keeps the rest itself.
+    Echoes(Ask),
+}
+
+impl Keeps {
+    pub(crate) fn ask(self) -> Ask {
+        match self {
+            Self::Everything(ask) | Self::Connections(ask) | Self::Echoes(ask) => ask,
+        }
+    }
+}
 
 /// `address` as it is compared: an IPv4 address within IPv6 is that IPv4 address, and one that
 /// only means something on a network has no number of the network in it, which macOS writes
@@ -155,6 +181,15 @@ impl Guard {
         }
     }
 
+    /// Whether an echo request may go to `to`. If not, the kernel's error number for it.
+    pub fn check_echo(&self, to: IpAddr) -> Result<(), i32> {
+        if self.is_host(plain(to)) {
+            Err(REFUSED)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Keeps `from`, which a socket had a datagram from, where it is a program of the host's.
     pub fn heard(&self, from: SocketAddr, peers: &mut Peers) {
         let address = plain(from.ip());
@@ -224,6 +259,7 @@ mod tests {
                 assert_eq!(guard.check(at(host, port), &nobody), Err(REFUSED), "{host}");
             }
             assert_eq!(guard.check(at(host, RESOLVER), &nobody), Ok(()), "{host}");
+            assert_eq!(guard.check_echo(host.parse().unwrap()), Err(REFUSED));
         }
     }
 
@@ -241,6 +277,7 @@ mod tests {
             "ff02::fb",
         ] {
             assert_eq!(guard.check(at(other, 22), &nobody), Ok(()), "{other}");
+            assert_eq!(guard.check_echo(other.parse().unwrap()), Ok(()), "{other}");
         }
     }
 

@@ -906,6 +906,16 @@ impl Listens {
         }
     }
 
+    /// Whether a program of the guest's listens at `to`, by that address or for all.
+    pub(crate) fn at(&self, to: SocketAddr) -> bool {
+        self.places().values().any(|it| {
+            let here = it.here();
+            here.port() == to.port()
+                && (here.ip().is_unspecified() || here.ip() == to.ip())
+                && it.listens()
+        })
+    }
+
     fn place(&self, number: u64) -> Option<Held> {
         self.places().get(&number).cloned()
     }

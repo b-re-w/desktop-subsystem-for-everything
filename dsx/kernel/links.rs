@@ -1304,8 +1304,12 @@ pub struct Links {
     locate: Option<Locate>,
     shared: Arc<Shared>,
     datagrams: Arc<Datagrams>,
-    /// Keeps the guest from the host's own services, where this process does.
+    /// Keeps the guest's connections from the host's own services, where this process does.
     guard: Option<Guard>,
+    /// The host keeps those connections as well, but for the ones to the guest's own listeners.
+    host_keeps: bool,
+    /// Keeps the guest's echo requests from the host itself, where this process runs in a container.
+    echo_guard: Option<Guard>,
     echoes: Arc<Echoes>,
     listens: Arc<Listens>,
     /// Whether each of `programs` is there, by the same place.
@@ -1357,6 +1361,8 @@ impl Links {
             shared,
             datagrams: Arc::default(),
             guard: None,
+            host_keeps: false,
+            echo_guard: None,
             echoes: Arc::default(),
             listens: Arc::default(),
             presences,
@@ -1407,14 +1413,44 @@ impl Links {
         self
     }
 
-    /// With `guard` asked before each connection and each datagram: what is to go to the host's
-    /// own services is refused, and nothing of it reaches the host.
+    /// With `guard` asked before each echo request: one to the host itself is refused, and the host
+    /// hears nothing of it.
+    pub fn with_echo_guard(mut self, guard: Guard) -> Self {
+        self.echo_guard = Some(guard);
+        self
+    }
+
+    /// With `guard` asked before each connection and each echo request: one to the host's own
+    /// services is refused at once, and nothing of it reaches the host. The host has to refuse such
+    /// a connection itself, and this only says so: where the guest listens at the port, the host is
+    /// asked, which knows whose of its programs would be reached.
+    pub fn with_connection_guard(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard.clone());
+        self.host_keeps = true;
+        self.with_echo_guard(guard)
+    }
+
+    /// With `guard` asked before each connection, each datagram and each echo request: what is to
+    /// go to the host's own services is refused, and nothing of it reaches the host.
     pub fn with_guard(mut self, guard: Guard) -> Self {
         if let Some(datagrams) = Arc::get_mut(&mut self.datagrams) {
             datagrams.guard = Some(guard.clone());
         }
-        self.guard = Some(guard);
-        self
+        self.guard = Some(guard.clone());
+        self.with_echo_guard(guard)
+    }
+
+    /// Whether the guest may connect to `to`. If not, the kernel's error number for it.
+    fn may_connect(&self, to: SocketAddr) -> Result<(), i32> {
+        // It heard from nobody: it makes one connection, and has made none.
+        match &self.guard {
+            Some(guard) => (guard.check(to, &Peers::default())).or_else(|refused| {
+                (self.host_keeps && self.listens.at(to))
+                    .then_some(())
+                    .ok_or(refused)
+            }),
+            None => Ok(()),
+        }
     }
 
     /// With `seek` called, on any thread, when [`Links::wanted`] has something that the kernel does
@@ -1552,12 +1588,9 @@ impl Links {
         from: Option<SocketAddr>,
         to: SocketAddr,
     ) -> Result<u64, i32> {
-        if let Some(guard) = &self.guard {
-            // It heard from nobody: it makes one connection, and has made none.
-            if let Err(refused) = guard.check(to, &Peers::default()) {
-                sockets::close(socket);
-                return Err(refused);
-            }
+        if let Err(refused) = self.may_connect(to) {
+            sockets::close(socket);
+            return Err(refused);
         }
         let link = self.begin();
         sockets::connect(&link, socket, from, to)
@@ -1571,9 +1604,7 @@ impl Links {
     /// number is there at once. The state says [`ENDED`] without [`MADE`] also when no socket was
     /// made, and [`Links::error`] is 0 then, as nobody was asked.
     pub fn connect_later(&self, to: SocketAddr, later: &Later) -> Result<u64, i32> {
-        if let Some(guard) = &self.guard {
-            guard.check(to, &Peers::default())?;
-        }
+        self.may_connect(to)?;
         let link = self.begin();
         let number = link.number;
         later(
@@ -1958,6 +1989,9 @@ impl Links {
         bytes: &[u8],
         open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
     ) -> Result<(), i32> {
+        if let Some(guard) = &self.echo_guard {
+            guard.check_echo(request.to.ip())?;
+        }
         self.echoes.send(link, request, bytes, open)
     }
 

@@ -4,10 +4,11 @@
 
 use dsx_kernel::apart::{Done, Later};
 use dsx_kernel::datagrams::AGAIN;
+use dsx_kernel::echoes::{Asker, Request, OPTIONS};
 use dsx_kernel::guard::{Guard, Own, REFUSED};
 use dsx_kernel::links::{Links, BROKEN, BYTES, ENDED, MADE, SPACE};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +42,11 @@ fn socket(datagrams: bool) -> usize {
     let socket = unsafe { libc::socket(libc::AF_INET, kind, 0) };
     assert_ne!(socket, -1);
     socket as usize
+}
+
+/// Whoever sends an echo request finds nobody to send it.
+fn nobody() -> Result<Box<dyn Asker>, i32> {
+    Err(101)
 }
 
 struct Guest {
@@ -210,4 +216,78 @@ fn l_fr21_the_hosts_own_services_stay_closed_to_what_is_forwarded() {
     guest.wait(link, SPACE);
     let host = "192.168.1.20:445".parse().unwrap();
     assert_eq!(guest.links.send(link, Some(host), b"who"), Err(REFUSED));
+}
+
+/// A host that keeps connections from itself without a word has them refused here at once, but for
+/// those to where the guest listens itself, which are for the host to decide.
+#[test]
+fn l_fr21_a_connection_to_the_host_itself_is_refused_at_once() {
+    let own = || Ok(vec![Ipv4Addr::new(192, 168, 1, 20).into()]);
+    let mut guest = Guest::new();
+    guest.links = guest
+        .links
+        .with_connection_guard(Guard::new(Arc::new(Own::new(own))));
+    let listener = guest
+        .links
+        .bind(socket(false), "127.0.0.1:0".parse().unwrap(), false)
+        .unwrap();
+    let here = guest.links.here(listener).unwrap();
+    for host in ["127.0.0.1:80", "192.168.1.20:445", "[::1]:80"] {
+        let host: SocketAddr = host.parse().unwrap();
+        let said = guest.links.connect_later(host, &guest.later);
+        assert_eq!(said, Err(REFUSED), "{host}");
+    }
+    let to_itself = || guest.links.connect_later(here, &guest.later);
+    // It has the port, and does not listen yet.
+    assert_eq!(to_itself(), Err(REFUSED));
+    let next = (guest.links.takes_sockets_for_listens()).then(|| socket(false));
+    guest.links.listen(listener, next, 1).unwrap();
+    assert!(to_itself().is_ok());
+    // Another computer's program is nobody's to keep.
+    let other = "192.0.2.1:80".parse().unwrap();
+    assert!(guest.links.connect_later(other, &guest.later).is_ok());
+}
+
+/// A host that keeps connections and datagrams from itself does not keep echo requests: those are
+/// refused here, whoever's they are.
+#[test]
+fn l_fr21_no_echo_request_goes_to_the_host_itself() {
+    let own = || {
+        Ok(vec![
+            Ipv4Addr::new(192, 168, 1, 20).into(),
+            "2001:db8::20".parse().unwrap(),
+        ])
+    };
+    let mut guest = Guest::new();
+    guest.links = guest
+        .links
+        .with_echo_guard(Guard::new(Arc::new(Own::new(own))));
+    let send = |to: &str| {
+        let to: IpAddr = to.parse().unwrap();
+        let request = Request {
+            to: (to, 0).into(),
+            sequence: 1,
+            hops: 64,
+            tos: 0,
+            whole: false,
+            options: [0; OPTIONS],
+            options_length: 0,
+            room: 212_992,
+        };
+        let link = guest.links.echoes_later(to.is_ipv6(), &guest.later);
+        let said = guest.links.echo(link, &request, b"who", &mut nobody);
+        guest.links.close(link);
+        said
+    };
+    for host in ["127.0.0.1", "192.168.1.20", "::1", "2001:db8::20"] {
+        assert_eq!(send(host), Err(REFUSED), "{host}");
+    }
+    // Another computer's is only not there yet: no process made what sends it.
+    for other in ["192.0.2.1", "2001:db8::21"] {
+        assert_ne!(send(other), Err(REFUSED), "{other}");
+    }
+    // What this process does not keep is for the host to refuse.
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = server.local_addr().unwrap();
+    assert!(guest.links.connect_later(to, &guest.later).is_ok());
 }

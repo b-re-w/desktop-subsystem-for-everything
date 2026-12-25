@@ -105,10 +105,9 @@ pub struct Options {
     /// The host's programs in this process that the guest can connect to, after `links`: its
     /// devices, which this process uses itself.
     pub served: Vec<Served>,
-    /// How the host is asked for its own addresses, where this process is what keeps the guest
-    /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
-    /// nothing is to.
-    pub own_addresses: Option<crate::guard::Ask>,
+    /// What this process keeps the guest from of the host itself ([`crate::guard`]). `None` where
+    /// nothing is to be kept.
+    pub keeps: Option<crate::guard::Keeps>,
     /// Told where the guest's programs listen for connections, each time that changes
     /// ([`Links::with_listening`]). `None` when nobody asks.
     pub listening: Option<crate::listens::Told>,
@@ -4213,10 +4212,15 @@ fn run_from(
     .with_served(&options.served, gather(&memory))
     .with_lending(lend(&memory))
     .with_loans(locate(&memory));
-    let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
-    let links = match &own {
-        Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
-        None => links,
+    let own = (options.keeps).map(|it| Arc::new(crate::guard::Own::new(it.ask())));
+    let guard = own.clone().map(crate::guard::Guard::new);
+    let links = match (options.keeps, guard) {
+        (Some(crate::guard::Keeps::Everything(_)), Some(guard)) => links.with_guard(guard),
+        (Some(crate::guard::Keeps::Connections(_)), Some(guard)) => {
+            links.with_connection_guard(guard)
+        }
+        (Some(crate::guard::Keeps::Echoes(_)), Some(guard)) => links.with_echo_guard(guard),
+        _ => links,
     };
     let links = match options.listening {
         Some(told) => links.with_listening(told),
