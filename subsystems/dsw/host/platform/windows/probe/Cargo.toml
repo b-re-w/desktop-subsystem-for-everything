@@ -23,6 +23,8 @@ test = false
 # It is built for 32 bits as well, which the parts of the core that run guests are not. So it makes
 # its shortcut as any installer does.
 [target.'cfg(windows)'.dependencies]
+# What the host refuses while a package is opened.
+dsw-detours = { path = "../detours" }
 dsx-base = { path = "../../../../../../dsx/base" }
 windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
@@ -32,7 +34,11 @@ windows = { version = "0.62", features = [
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Services",
     "Win32_System_Threading",
