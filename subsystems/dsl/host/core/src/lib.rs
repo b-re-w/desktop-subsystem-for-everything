@@ -27,6 +27,7 @@
 //! - [`settings`]: what the settings app shows of DSL.
 //! - [`shells`]: the shells of the host's terminals in the guest.
 //! - [`starting`]: reaching the service, and starting it when it does not run.
+//! - [`terminal_profiles`]: a profile for each distribution in the host's terminal program.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
 //! - [`updating`]: whether setup is replacing or removing DSL.
 //! - [`windows`]: the distributions' app windows as windows of the host.
@@ -63,6 +64,7 @@ pub mod session_end;
 pub mod settings;
 pub mod shells;
 pub mod starting;
+pub mod terminal_profiles;
 pub mod units;
 pub mod updating;
 pub mod windows;

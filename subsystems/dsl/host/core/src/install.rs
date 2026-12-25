@@ -17,7 +17,7 @@ use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::menu;
 use crate::lock::Lock;
 use crate::running::Running;
-use crate::{blank_disk, layout, wsl};
+use crate::{blank_disk, layout, terminal_profiles, wsl};
 
 /// What an install asks of the host.
 pub trait Host {
@@ -143,6 +143,10 @@ pub fn install(
     std::fs::rename(&new, &place).map_err(|why| at(&place, why))?;
     write_installed(state, &installed)?;
     let _ = std::fs::remove_dir_all(&work);
+    // The distribution is there whether or not the terminal program lists it.
+    if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
+        host.say(&why);
+    }
     Ok(())
 }
 
@@ -158,7 +162,8 @@ pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     // First it is no longer installed, so it never starts from a folder that is half removed.
     write_installed(state, &installed)?;
     clear(&layout::distribution(state, id))?;
-    menu::clear(state, installed.ids())
+    menu::clear(state, installed.ids())?;
+    terminal_profiles::follow(state, installed.ids())
 }
 
 fn clear(folder: &Path) -> Result<(), String> {
@@ -202,7 +207,8 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
     blank_disk::make(&data.join(crate::kernel::DATA_FILE), blank_disk::LARGEST)
 }
 
-fn sum_of(path: &Path) -> io::Result<String> {
+/// The SHA-256 of a file, in lower-case hexadecimal.
+pub(crate) fn sum_of(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut sum = Sha256::new();
     let mut bytes = vec![0; 1 << 20];

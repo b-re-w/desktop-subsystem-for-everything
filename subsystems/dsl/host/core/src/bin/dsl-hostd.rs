@@ -32,7 +32,9 @@ use dsl_host_core::ports::Ports;
 use dsl_host_core::session::{why_ended, Session};
 use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
-use dsl_host_core::{install, layout, leaving, log, places, running, service, session_end};
+use dsl_host_core::{
+    install, layout, leaving, log, places, running, service, session_end, terminal_profiles,
+};
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::link_listener::Carries;
@@ -204,6 +206,11 @@ fn run_guest(
             data: layout::data(state, id),
         })
         .collect();
+
+    // What setup could not do for this user as it replaced DSL, or installed it again.
+    if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
+        eprintln!("dsl-hostd: {why}");
+    }
 
     let session = Arc::new(Session::new(installed.ids()));
     let button = Arc::new(PowerButton::default());
