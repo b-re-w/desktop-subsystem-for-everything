@@ -544,6 +544,7 @@ fn kernel_memory(
 /// kept between questions.
 fn answer_kernel_memory(
     place: String,
+    connect: devices::ConnectService,
     build: String,
     memory: impl Fn() -> dsx_protocol::host_api::types::KernelMemory + Send + 'static,
 ) {
@@ -551,7 +552,7 @@ fn answer_kernel_memory(
     let spawned = std::thread::Builder::new()
         .name("kernel memory".into())
         .stack_size(256 << 10)
-        .spawn(move || match host::connect_service(&place) {
+        .spawn(move || match connect(&place) {
             Ok(connection) => {
                 dsx_protocol::kernel_memory::answer(connection, &build, &memory, &log)
             }
@@ -570,7 +571,11 @@ fn answer_kernel_memory(
 /// Tells the service at `place` where the guest's programs listen for connections: what the
 /// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
 /// so it only leaves the news for a thread that sleeps until there is any.
-fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::listens::Told> {
+fn tell_listening_ports(
+    place: String,
+    connect: devices::ConnectService,
+    build: String,
+) -> Option<dsx_kernel::listens::Told> {
     use dsx_protocol::listening_ports::{tell, Latest};
     let latest = Latest::default();
     let news = latest.clone();
@@ -578,7 +583,7 @@ fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::list
     let spawned = std::thread::Builder::new()
         .name("kernel listening ports".into())
         .stack_size(256 << 10)
-        .spawn(move || match host::connect_service(&place) {
+        .spawn(move || match connect(&place) {
             Ok(connection) => tell(connection, &build, &news, &log),
             Err(why) => log(&format!(
                 "listening ports: the service cannot be reached, so it does not show where the \
@@ -771,8 +776,9 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     folders.append(&mut system);
     let devices = devices::Devices::new();
     let build = format!("{} {}", program.name, program.version);
+    let connect = host::service_connector(&names);
     let listening = (names.listening_ports.clone())
-        .and_then(|place| tell_listening_ports(place, build.clone()));
+        .and_then(|place| tell_listening_ports(place, connect.clone(), build.clone()));
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -834,7 +840,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         })
         .ok();
     if let Some(place) = memory_place {
-        answer_kernel_memory(place, build, move || kernel_memory(guests));
+        answer_kernel_memory(place, connect, build, move || kernel_memory(guests));
     }
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]

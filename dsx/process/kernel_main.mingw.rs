@@ -12,6 +12,10 @@
 //! `--kernel-memory` is the pipe of the host's service that asks what the guest's memory is, when
 //! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
 //! where the guest's programs listen for connections.
+//!
+//! Those pipes have to be the host's own service's, which is LocalSystem's. A subsystem whose
+//! service is a program of the user's names that user with `--service-user <SID>`: the pipes then
+//! have to be made by a program of that user with the rights the user's programs have.
 
 use crate::contain::Container;
 use crate::devices::{self, Names};
@@ -26,13 +30,14 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--app-audio",
     "--listening-ports",
     "--kernel-memory",
+    "--service-user",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
-                              [--kernel-memory <place>]";
+                              [--kernel-memory <place>] [--service-user <SID>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
 pub fn child_answer(given: &[OsString]) -> Option<String> {
@@ -42,9 +47,9 @@ pub fn child_answer(given: &[OsString]) -> Option<String> {
 /// Nothing to set before the process's threads.
 pub fn prepare() {}
 
-/// A connection to the host's service at `place`, in the protocol's frames.
-pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
-    crate::service_pipe::connect(place)
+/// What connects to the service at a place, in the protocol's frames.
+pub fn service_connector(names: &Names) -> devices::ConnectService {
+    names.service_connector()
 }
 
 /// The names before any option.
@@ -56,6 +61,7 @@ pub fn names() -> Names {
         app_audio: None,
         listening_ports: None,
         kernel_memory: None,
+        service_user: None,
     }
 }
 
@@ -68,6 +74,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-identity" => names.sound_identity = value,
         "--listening-ports" => names.listening_ports = Some(value),
         "--kernel-memory" => names.kernel_memory = Some(value),
+        "--service-user" => names.service_user = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -91,6 +98,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     if let Some(place) = &names.kernel_memory {
         given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
+    if let Some(user) = &names.service_user {
+        given.extend(["--service-user".to_owned(), user.clone()]);
     }
     given
 }

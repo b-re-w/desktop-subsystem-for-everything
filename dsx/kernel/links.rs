@@ -30,12 +30,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
 pub(crate) mod host;
-/// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
-#[cfg(windows)]
-pub use host::open_own;
 /// Says, for a program of the host, that it listens again ([`listens_name`]).
 #[cfg(windows)]
 pub use host::{listening_again, Inside};
+/// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
+#[cfg(windows)]
+pub use host::{open_made_by, open_own};
 #[cfg(unix)]
 #[path = "links.posix.rs"]
 pub(crate) mod host;
