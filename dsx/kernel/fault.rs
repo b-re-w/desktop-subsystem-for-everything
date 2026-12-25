@@ -343,10 +343,20 @@ impl Drop for Last {
 /// The frame before the one at `frame` on a stack of the kernel's, and the place in the kernel's
 /// code that called the function whose frame it is. `None` where no frame of the kernel's is.
 fn caller(frame: u64) -> Option<(u64, u64)> {
-    crate::interrupt::stack_end(frame)?;
-    let place = crate::interrupt::word(frame.checked_add(8)?)?;
-    let next = crate::interrupt::word(frame)?;
+    let place = stack_word(frame.checked_add(8)?)?;
+    let next = stack_word(frame)?;
     returns_to(place).then_some((next, place))
+}
+
+/// The word at `at` of a kernel stack, wherever a register or another word says that is: a kernel that
+/// maps its stacks has nothing between them, and none is there after a stack has run over.
+fn stack_word(at: u64) -> Option<u64> {
+    crate::interrupt::stack_end(at)?;
+    let pages = [at, at.checked_add(7)?].map(|byte| byte / dsx_memory::PAGE * dsx_memory::PAGE);
+    if !pages.into_iter().all(host::is_there) {
+        return None;
+    }
+    crate::interrupt::word(at)
 }
 
 /// Whether `at` may be where a function of the kernel's goes back to. No call comes right before
@@ -464,7 +474,7 @@ fn note(
     MADE.store(made, Ordering::Release);
     ADDRESS.store(address.unwrap_or(0), Ordering::Release);
     HAS_ADDRESS.store(address.is_some(), Ordering::Release);
-    let top = crate::interrupt::word(stack);
+    let top = stack_word(stack);
     STACK.store(stack, Ordering::Release);
     TOP.store(top.unwrap_or(0), Ordering::Release);
     HAS_TOP.store(top.is_some(), Ordering::Release);
