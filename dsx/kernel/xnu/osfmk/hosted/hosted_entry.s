@@ -124,12 +124,24 @@ EXT(hosted_on_interrupt_stack):
  * The host knows the labels. From hosted_interrupt_on, where the processor takes interrupts again,
  * the stack pointer is at the record, and another interrupt starts this again with that record.
  * From hosted_interrupt_out the record is given back, and another makes a new one.
+ *
+ * hosted_fault_entry is where it goes on when the kernel's own code touched an address of the
+ * kernel's that has no memory yet. The host has done the same, and hosted_fault() gets the record,
+ * the address and whether it was a write. The way back is an interrupt's.
  */
+	.globl	EXT(hosted_fault_entry)
 	.globl	EXT(hosted_interrupt_entry)
 	.globl	EXT(hosted_interrupt_on)
 	.globl	EXT(hosted_interrupt_out)
 	.globl	EXT(hosted_interrupt_flags)
 	.globl	EXT(hosted_interrupt_return)
+	.align	4, 0x90
+EXT(hosted_fault_entry):
+	cld
+	subq	$512, %rsp
+	fxsave64	(%rsp)
+	call	EXT(hosted_fault)
+	jmp	interrupt_done
 	.align	4, 0x90
 EXT(hosted_interrupt_entry):
 	cld
@@ -138,6 +150,7 @@ EXT(hosted_interrupt_entry):
 	subq	$512, %rsp
 	fxsave64	(%rsp)
 	call	EXT(hosted_interrupt)
+interrupt_done:
 	fxrstor64	(%rsp)
 	addq	$512, %rsp
 	LOAD_STACK(%rax)

@@ -184,12 +184,15 @@ jobs:
           says "dsx: views now" output.txt
           says "dsx: physical memory" output.txt
           says "dsx: pieces of 64 KiB" output.txt
+          # Pageable memory of the kernel's comes when its own code touches it.
+          says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right" output.txt
           # The kernel writes to a program's memory and reads it through the program's page tables.
           says "dsx: a program's memory was written and read, 8 of 8 steps right" output.txt
           # The BSD side starts, the first program's file is the root, and the kernel goes to load it.
+          # It writes to pageable memory of its own then, and the host hands it the faults of its code.
           says "BSD root: md0" output.txt
           says "load_init_program: attempting to load" output.txt
-          says "dsx: not written yet: a fault of the kernel's own code" output.txt
+          says "dsx: not written yet: the code of a program" output.txt
           says "dsx: a wait of 10 ms took" output.txt
           # Every processor the kernel has ran its first thread and answered a call, and there are two.
           processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"

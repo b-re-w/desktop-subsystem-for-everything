@@ -8,9 +8,9 @@
  * through. The tables say what the program itself may do: a page it cannot write is not written for
  * it either.
  *
- * The kernel's own side of a copy may be memory it pages out. No page fault of the kernel's comes by
- * itself here, so such a page is brought before it is touched, and hosted_try_copy() stops where one
- * went away again.
+ * The kernel's own side of a copy may be memory it pages out. The copy holds that lock, so a page
+ * fault cannot be answered while it runs: such a page is brought before it is touched, and
+ * hosted_try_copy() stops where one went away again.
  */
 #include <mach/mach_types.h>
 #include <mach/mach_vm.h>
@@ -306,9 +306,38 @@ use_a_map(vm_map_t map, char *own)
 	return right;
 }
 
+/*
+ * Memory that the kernel pages out, touched by its own code as any of its functions does: nothing is
+ * there before, and the host has the kernel bring it (hosted_fault()).
+ */
+static void
+touch_report(void)
+{
+	volatile uint64_t *own;
+	vm_offset_t at = 0;
+	unsigned int right = 0;
+
+	if (kmem_alloc(kernel_map, &at, 2 * PAGE_SIZE, KMA_PAGEABLE | KMA_DATA_SHARED,
+	    VM_KERN_MEMORY_OSFMK) != KERN_SUCCESS) {
+		return;
+	}
+	own = (volatile uint64_t *)at;
+	right += !kernel_there(at, false) && own[0] == 0;
+	own[PAGE_SIZE / sizeof(*own)] = at;
+	right += own[PAGE_SIZE / sizeof(*own)] == at;
+	/* The first page was only read until now. */
+	own[1] = at;
+	right += own[1] == at && own[0] == 0;
+	printf("dsx: the kernel's own code touched memory that was not there, %u of 3 steps right\n",
+	    right);
+	kmem_free(kernel_map, at, 2 * PAGE_SIZE);
+}
+
 void
 hosted_copy_report(void)
 {
+	touch_report();
+
 	pmap_t pmap = pmap_create_options(get_task_ledger(kernel_task), 0, PMAP_CREATE_64BIT);
 	vm_map_switch_context_t before;
 	vm_offset_t own = 0;

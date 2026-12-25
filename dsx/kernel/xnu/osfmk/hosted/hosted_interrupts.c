@@ -21,9 +21,11 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <i386/cpu_data.h>
+#include <i386/eflags.h>
 #include <i386/lapic.h>
 #include <i386/machine_routines.h>
 #include <i386/seg.h>
+#include <i386/trap.h>
 #include <i386/trap_internal.h>
 #include <stddef.h>
 
@@ -59,6 +61,8 @@ extern void hosted_interrupt_out(void);
 extern void hosted_interrupt_flags(void);
 extern void hosted_interrupt_return(void);
 extern void hosted_interrupt(const struct hosted_interrupted *was);
+extern void hosted_fault_entry(void);
+extern void hosted_fault(const struct hosted_interrupted *was, uint64_t address, uint64_t written);
 
 static inline bool
 waits(void)
@@ -203,9 +207,45 @@ hosted_interrupt(const struct hosted_interrupted *was)
 	} while (waits() || preemption_is_due());
 }
 
+/*
+ * From hosted_fault_entry. The kernel's own code, which had interrupts on, touched `address`, where
+ * the host shows nothing. Interrupts are off, and are turned on there. What a real machine's page
+ * fault does is done: the kernel brings the page, goes on where the code says that it can do without
+ * it, or panics.
+ */
+void
+hosted_fault(const struct hosted_interrupted *was, uint64_t address, uint64_t written)
+{
+	x86_saved_state_t state = {
+		.flavor = x86_SAVED_STATE64,
+		.ss_64 = {
+			.rdi = was->rdi, .rsi = was->rsi, .rdx = was->rdx, .r10 = was->r10,
+			.r8 = was->r8, .r9 = was->r9, .cr2 = address, .r15 = was->r15,
+			.r14 = was->r14, .r13 = was->r13, .r12 = was->r12, .r11 = was->r11,
+			.rbp = was->rbp, .rbx = was->rbx, .rcx = was->rcx, .rax = was->rax,
+			.isf = {
+				.trapno = T_PAGE_FAULT, .err = written ? T_PF_WRITE : 0,
+				.rip = was->rip, .cs = KERNEL64_CS, .rflags = was->rflags | EFL_IF,
+				.rsp = was->rsp, .ss = KERNEL64_SS,
+			},
+		},
+	};
+
+	/* It turns interrupts on for what may wait. */
+	kernel_trap(&state, NULL);
+	if (state.ss_64.isf.rip != was->rip) {
+		/* The way back takes the address from where a call would have left it. */
+		((uint64_t *)was->rsp)[-1] = state.ss_64.isf.rip;
+	}
+	if (ml_get_interrupts_enabled()) {
+		set_interrupts_on(false);
+	}
+}
+
 void
 hosted_interrupts_start(void)
 {
+	hosted_table->fault_entry((unsigned long)hosted_fault_entry);
 	hosted_table->interrupt_entry((unsigned long)hosted_interrupt_entry,
 	    (unsigned long)hosted_interrupt_on, (unsigned long)hosted_interrupt_out,
 	    (unsigned long)hosted_interrupt_flags, (unsigned long)hosted_interrupt_return);

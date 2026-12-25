@@ -17,9 +17,8 @@ Windows and on Linux. What follows is written and has not run yet: the physical 
 own memory, its time and timers, its interrupts, every processor the host has, and free memory going
 back to the host, the memory of programs and copies from and to it, and the start of the BSD side
 with a first program as the root. The kernel is to start its scheduler, IOKit and the BSD side, go to
-load that program (`--first-files`), stop there, say so and end with code 64. It stops because it
-writes to pageable memory of its own then, and the host does not hand it the faults of its own code
-yet. Without a first program it panics where it would start the BSD side.
+load that program (`--first-files`), stop where the program's own code would run, say so and end with
+code 64. Without a first program it panics where it would start the BSD side.
 
 Before the BSD side it prints what it has of the host's memory, that its first thread ran on each
 processor, how long a wait of 10 ms took, that a loop that calls nothing was left for another thread,
@@ -27,8 +26,8 @@ and that a program's memory was written and read. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
 (`subsystems/dsg/host/kernel`).
 
-Not written: a program's own code and its system calls, a program's memory in its own process, the
-faults of the kernel's own code, and ARM64.
+Not written: a program's own code and its system calls, a program's memory in its own process, and
+ARM64.
 
 ## Contents
 
@@ -65,6 +64,9 @@ faults of the kernel's own code, and ARM64.
   interrupt flag is at the end of the stack that runs, where the host reads it, and the image says in
   a note where that is. A thread may go on at another processor after any instruction, so the
   thread, the preemption level and the processor's number are there too.
+- **Faults of the kernel's own code.** Where the kernel touches pageable memory of its own that is not
+  there, the host has the processor go on at `hosted_fault_entry`, as at an interrupt, and what
+  follows is a PC's page fault. With interrupts off it ends the kernel, as a PC's kernel panics.
 - **Time.** It is counted in nanoseconds since the start, from the processor's counter while the
   host vouches for it and from the host's clock otherwise. What reads the counter itself on a PC
   gets nanoseconds too. A processor's timer is one of the host's.
