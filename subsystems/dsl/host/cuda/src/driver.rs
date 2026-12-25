@@ -45,6 +45,13 @@ const FOLDERS: [&str; 9] = [
     "usr/local/lib",
     "run/opengl-driver/lib",
 ];
+/// The folder of the libraries for the processor this one is not. A computer that runs programs of
+/// both has the other's too, which no program here can load.
+const OTHER_PROCESSORS: &str = if cfg!(target_arch = "aarch64") {
+    "x86_64-linux-gnu"
+} else {
+    "aarch64-linux-gnu"
+};
 const PROGRAM_FOLDERS: [&str; 3] = ["usr/bin", "opt/bin", "run/current-system/sw/bin"];
 
 /// The prefix of the names the guest's kernel has the folders by.
@@ -124,7 +131,9 @@ fn library_folders(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
         folders.map(str::to_owned).collect::<Vec<_>>()
     });
     let usual = FOLDERS.into_iter().map(str::to_owned);
-    told.chain(usual).map(|folder| root.join(folder))
+    told.chain(usual)
+        .filter(|folder| !folder.split('/').any(|part| part == OTHER_PROCESSORS))
+        .map(|folder| root.join(folder))
 }
 
 impl Driver {
@@ -280,6 +289,30 @@ mod tests {
         ]
         .map(|node| root.join("dev").join(node));
         assert_eq!(nodes(&root), expected);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lfr8_a_library_for_another_processor_is_not_the_drivers() {
+        let root = host("processor", "580.95.05");
+        // The host's loader is told of both processors' folders, the other's first.
+        for (path, text) in [
+            (
+                "etc/ld.so.conf.d/nvidia.conf".to_owned(),
+                format!("/usr/lib/{OTHER_PROCESSORS}\n/opt/nvidia/lib\n"),
+            ),
+            (
+                format!("usr/lib/{OTHER_PROCESSORS}/libcuda.so.580.95.05"),
+                String::new(),
+            ),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let driver = find(&root).unwrap();
+        let own = root.join("opt/nvidia/lib").canonicalize().unwrap();
+        assert_eq!(driver.folders[0], own);
         fs::remove_dir_all(root).unwrap();
     }
 
