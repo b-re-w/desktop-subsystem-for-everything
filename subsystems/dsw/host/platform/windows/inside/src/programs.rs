@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Shell::SHELLEXECUTEINFOW;
 use crate::files::attributes_at;
 use crate::hook::{in_front, Hook};
 use crate::refused::{refuse, Refused};
-use crate::{told, NARROW};
+use crate::{copies, told, NARROW};
 
 /// The letters up to the zero at the end; `None` for a null pointer or what is no text.
 ///
@@ -102,15 +102,18 @@ fn named_by(line: &str) -> Option<String> {
 }
 
 /// Where the kernel finds the file or folder at `path`, when that is not where the path says. The
-/// loader of a new process looks for its files before this library is there to tell it.
-fn actual(told: &Told, path: &str) -> Option<String> {
-    match told.file(&told.seen(path), NARROW) {
+/// loader of a new process looks for its files before this library is there to tell it. `offered`
+/// answers for what is in a folder the user opened, which the kernel does not let it into.
+fn actual(told: &Told, path: &str, offered: fn(&Told, &str) -> Option<String>) -> Option<String> {
+    let path = told.seen(path);
+    match told.file(&path, NARROW) {
         Place::Own(own) => Some(own),
         Place::System(own) => {
             // SAFETY: a program is started long after the kernel's functions were taken.
             unsafe { attributes_at(&own) }.is_ok().then_some(own)
         }
-        Place::Host | Place::Offered => None,
+        Place::Offered => offered(told, &path),
+        Place::Host => None,
     }
 }
 
@@ -141,14 +144,14 @@ unsafe fn start(
         // A program that is not found is left to the host, which says so in its own way.
         let there = named
             .as_deref()
-            .and_then(|path| actual(told, path))
+            .and_then(|path| actual(told, path, copies::of_program))
             .map(|path| wide(&path));
         let program = there.as_ref().map_or(program, |path| path.as_ptr());
         let folder_there = match text(folder) {
             Some(folder) => full(&folder),
             None => full("."),
         }
-        .and_then(|path| actual(told, &path))
+        .and_then(|path| actual(told, &path, copies::of_folder))
         .map(|path| wide(&path));
         let folder = folder_there.as_ref().map_or(folder, |path| path.as_ptr());
 

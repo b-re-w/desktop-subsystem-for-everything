@@ -8,6 +8,7 @@
 //!
 //! - [`nt`]: the kernel's structures and numbers that are needed here.
 //! - [`hook`]: being in front of a function, and the way on to it.
+//! - [`copies`]: starting programs of the folders the user opened to the app.
 //! - [`files`]: files, by name.
 //! - [`folders`]: a folder of the system together with what the app put there.
 //! - [`offered`]: files of the folders the user opened to the app.
@@ -20,6 +21,7 @@
 // The names of the functions this library is in front of are the host's.
 #![allow(non_snake_case)]
 
+mod copies;
 mod files;
 mod folders;
 mod hook;

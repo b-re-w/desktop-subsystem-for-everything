@@ -39,6 +39,7 @@ use windows_sys::Win32::System::IO::{
 };
 
 use crate::container::{Capabilities, Container};
+use crate::copies::Copies;
 use crate::keys::Notes;
 use crate::{failed, wide};
 
@@ -172,20 +173,22 @@ pub struct Launch<'a> {
     pub arguments: &'a str,
     pub folder: &'a str,
     pub notes: &'a Notes,
+    /// Where programs of the folders the user opened are started from, when any is open.
+    pub copies: Option<&'a Copies>,
 }
 
 /// Where the kernel finds what the app calls `path`.
-fn actual(told: &Told, path: &str) -> Result<String, String> {
-    Ok(match told.file(path, false) {
-        Place::Own(own) => own,
-        Place::System(own) if std::path::Path::new(&own).exists() => own,
-        Place::System(_) | Place::Host => path.to_owned(),
-        Place::Offered => {
-            return Err(format!(
-                "{path} is in a folder that is open to the app, and a program runs only from the \
-                 app's own files"
-            ))
-        }
+fn actual(
+    told: &Told,
+    path: &str,
+    offered: impl FnOnce(&Copies) -> Result<String, String>,
+    copies: Option<&Copies>,
+) -> Result<String, String> {
+    Ok(match (told.file(path, false), copies) {
+        (Place::Own(own), _) => own,
+        (Place::System(own), _) if std::path::Path::new(&own).exists() => own,
+        (Place::Offered, Some(copies)) => offered(copies)?,
+        _ => path.to_owned(),
     })
 }
 
@@ -391,12 +394,15 @@ impl Launch<'_> {
     }
 
     fn start(&self, job: &Job) -> Result<OwnedHandle, String> {
-        let program = wide(&actual(self.told, self.path)?);
+        let copy = |copies: &Copies| copies.of_program(self.path);
+        let program = wide(&actual(self.told, self.path, copy, self.copies)?);
         let folder = match self.folder {
             "" => self.path.rsplit_once('\\').map_or("", |(folder, _)| folder),
             folder => folder,
         };
-        let folder = wide(&actual(self.told, &join(folder, ""))?);
+        let folder = join(folder, "");
+        let copy = |copies: &Copies| copies.of_folder(&folder);
+        let folder = wide(&actual(self.told, &folder, copy, self.copies)?);
         let mut line = wide(format!("\"{}\" {}", self.path, self.arguments).trim_end());
         let variables = variables()?;
 

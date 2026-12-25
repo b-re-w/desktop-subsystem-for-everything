@@ -91,6 +91,10 @@ impl Test {
 
     /// Has the installed probe do `arguments`, and gives its answer.
     fn ask(&self, app: &App, arguments: &str) -> String {
+        self.ask_program(app, &app.programs[0], arguments)
+    }
+
+    fn ask_program(&self, app: &App, program: &Program, arguments: &str) -> String {
         let file = self
             .container(&app.id)
             .folder()
@@ -105,7 +109,7 @@ impl Test {
                 id: &app.id,
                 program: &Program {
                     arguments: arguments.into(),
-                    ..app.programs[0].clone()
+                    ..program.clone()
                 },
                 permissions: &app.permissions,
                 installs: false,
@@ -222,6 +226,39 @@ fn w_fr11_a_host_folder_is_closed_until_the_user_opens_it() {
         })
         .unwrap();
     assert_eq!(test.ask(&app, &read), "NotFound");
+}
+
+#[test]
+fn w_fr11_a_program_of_an_opened_folder_runs_in_the_sandbox() {
+    let test = Test::new();
+    let app = test.install();
+    let folder = test.folder.join("tools");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("note.txt"), "note").unwrap();
+    let program = folder.join("tool.exe");
+    fs::copy(env!("CARGO_BIN_EXE_dsw-probe"), &program).unwrap();
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+    test.sandbox
+        .permit(app.id.as_str(), |may, kept| {
+            may.open(&path(&folder), false, kept)
+        })
+        .unwrap();
+    let tool = Program {
+        path: path(&program),
+        ..Program::default()
+    };
+    // Started by the host's program, by a program inside, and by itself.
+    let beside = "beside note.txt";
+    assert_eq!(test.ask_program(&app, &tool, beside), "note note");
+    let start = format!("start \"{}\" {beside}", tool.path);
+    assert_eq!(test.ask(&app, &start), "note note");
+    assert_eq!(test.ask_program(&app, &tool, &start), "note note");
+    // It is in the container all the same.
+    fs::write(test.folder.join("secret.txt"), "secret").unwrap();
+    let read = format!("read \"{}\"", test.folder.join("secret.txt").display());
+    assert_eq!(test.ask_program(&app, &tool, &read), "NotFound");
+    let copies = test.container(&app.id).folder().unwrap().join("R");
+    assert!(!copies.exists());
 }
 
 #[test]

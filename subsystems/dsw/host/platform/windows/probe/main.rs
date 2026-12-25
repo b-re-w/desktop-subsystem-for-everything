@@ -170,18 +170,17 @@ mod inside {
         let said = match words {
             ["installed"] => installed(),
             // The same from a program this one starts.
-            ["child"] => {
-                let program = Path::new(FOLDER).join("probe.exe");
-                return match std::process::Command::new(program)
-                    .arg("installed")
-                    .status()
-                {
-                    Ok(status) => status.code().unwrap_or(1),
-                    Err(why) => {
-                        let _ = fs::write(ANSWER, format!("starting the child: {why}"));
-                        1
-                    }
-                };
+            ["child"] => return start(&Path::new(FOLDER).join("probe.exe"), &["installed"]),
+            ["start", program, arguments @ ..] => return start(Path::new(program), arguments),
+            // What a program finds beside itself, and where it starts.
+            ["beside", name] => {
+                let own = std::env::current_exe().unwrap_or_default();
+                let text = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+                format!(
+                    "{} {}",
+                    text(own.with_file_name(name)),
+                    text(PathBuf::from(name))
+                )
             }
             ["read", path] => match fs::read_to_string(path) {
                 Ok(text) => text,
@@ -211,6 +210,21 @@ mod inside {
         match fs::write(ANSWER, said) {
             Ok(()) => 0,
             Err(_) => 1,
+        }
+    }
+
+    /// Has another program answer.
+    fn start(program: &Path, arguments: &[&str]) -> i32 {
+        let mut command = std::process::Command::new(program);
+        if let Some(folder) = program.parent() {
+            command.current_dir(folder);
+        }
+        match command.args(arguments).status() {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(why) => {
+                let _ = fs::write(ANSWER, format!("starting {}: {why}", program.display()));
+                1
+            }
         }
     }
 

@@ -73,9 +73,14 @@ impl Told {
     }
 
     /// The path a program inside sees the file at `path` under: a file in the app's folder is on
-    /// the app's drive. Any other path stays as it is.
+    /// the app's drive, and the copy of a program is where it was copied from. Any other path stays
+    /// as it is.
     pub fn seen(&self, path: &str) -> String {
-        let Some(rest) = below(path, &self.files) else {
+        let of_copy = || {
+            let rest = (!self.copies.is_empty()).then(|| below(path, &self.copies))??;
+            Some(rest.split_once('\\')?.1)
+        };
+        let Some(rest) = below(path, &self.files).or_else(of_copy) else {
             return path.to_owned();
         };
         let (drive, rest) = rest.split_once('\\').unwrap_or((rest, ""));
@@ -168,6 +173,9 @@ mod tests {
         let path = own(r"C\Program Files\App\app.exe");
         assert_eq!(told.seen(&path), r"C:\Program Files\App\app.exe");
         assert_eq!(told.seen(&own("C")), r"C:\");
+        let copy = join(&told.copies, &crate::copies::place(3, r"E:\Work\app.exe"));
+        assert_eq!(told.seen(&copy), r"E:\Work\app.exe");
+        assert_eq!(told.seen(&told.copies), told.copies);
         assert_eq!(told.seen(r"C:\Windows"), r"C:\Windows");
         assert_eq!(
             told.on_a_drive(r"\Device\HarddiskVolume3\Windows\Fonts")

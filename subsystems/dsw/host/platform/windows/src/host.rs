@@ -13,6 +13,7 @@ use dsx_base::user::current_user_sid;
 use dsx_base::user_folders::{own_folder, UserFolder};
 
 use crate::container::{Capabilities, Container};
+use crate::copies::Copies;
 use crate::keys::{self, Notes};
 use crate::launch::{Job, Launch};
 use crate::offered::Counter;
@@ -127,18 +128,31 @@ impl Platform for Windows {
 
     fn run(&self, run: Run) -> Result<Ended, String> {
         static RUNS: AtomicU32 = AtomicU32::new(0);
-        let id = run.id;
+        let Run {
+            id,
+            program,
+            permissions,
+            installs,
+        } = run;
         let container = Container::of(&self.container(id))?;
         let mut told = self.told(id, &container, &Folders::find()?)?;
-        let capabilities = Capabilities::of(run.permissions)?;
+        let capabilities = Capabilities::of(permissions)?;
         // Dropped last: whatever else fails, the programs end with it.
         let app = Job::new(Some(&self.job(id)))?;
         let number = RUNS.fetch_add(1, Ordering::Relaxed);
-        let notes = format!(r"Notes\{}-{number}", std::process::id());
+        let run = format!("{}-{number}", std::process::id());
+        let notes = format!(r"Notes\{run}");
         told.notes = format!(r"{}\{notes}", told.keys);
         let notes = Notes::new(format!(r"{}\{notes}", self.key(id)))?;
-        told.installing = run.installs;
-        told.folders = run.permissions.folders.clone();
+        told.installing = installs;
+        told.folders = permissions.folders.clone();
+        let copies = if told.folders.is_empty() {
+            None
+        } else {
+            let copies = Copies::new(&told, &run)?;
+            told.copies = copies.path().to_owned();
+            Some(copies)
+        };
         let counter = if told.folders.is_empty() {
             None
         } else {
@@ -160,10 +174,11 @@ impl Platform for Windows {
             capabilities: &capabilities,
             app: &app,
             told: &told,
-            path: &run.program.path,
-            arguments: &run.program.arguments,
-            folder: &run.program.folder,
+            path: &program.path,
+            arguments: &program.arguments,
+            folder: &program.folder,
             notes: &notes,
+            copies: copies.as_ref(),
         }
         .run();
         drop(counter);

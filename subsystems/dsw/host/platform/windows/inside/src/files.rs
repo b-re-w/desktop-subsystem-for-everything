@@ -227,9 +227,54 @@ pub unsafe fn attributes_at(path: &str) -> Result<u32, Status> {
     }
 }
 
-/// Makes the folders above `own`, a path below the app's drives.
-pub unsafe fn make_folders(told: &Told, own: &str) {
-    let mut end = told.files.len();
+/// Opens the file at `path` to look at it, by the kernel and under this very name.
+///
+/// # Safety
+///
+/// Called once the kernel's functions were taken.
+pub unsafe fn open_to_look(path: &str) -> Result<File, Status> {
+    let (mut handle, mut outcome) = (std::ptr::null_mut(), Outcome::NONE);
+    // SAFETY: all pointers outlive the call, and the handle is the file's from then on.
+    unsafe {
+        let status = Request::look(&mut handle, std::ptr::null(), &mut outcome).at(path);
+        if done(status) {
+            Ok(File::from_raw_handle(handle))
+        } else {
+            Err(status)
+        }
+    }
+}
+
+/// Makes the file at `path` or empties it, under this very name, and keeps everybody else out of it
+/// while it is open.
+///
+/// # Safety
+///
+/// As for [`open_to_look`].
+pub unsafe fn new_file(path: &str) -> Result<File, Status> {
+    let (mut handle, mut outcome) = (std::ptr::null_mut(), Outcome::NONE);
+    // SAFETY: as there.
+    unsafe {
+        let request = Request {
+            access: rights::GENERIC_WRITE | SYNCHRONIZE,
+            attributes: NORMAL,
+            share: 0,
+            disposition: OVERWRITE_OR_CREATE,
+            options: WAITS,
+            ..Request::look(&mut handle, std::ptr::null(), &mut outcome)
+        };
+        let status = request.at(path);
+        if done(status) {
+            Ok(File::from_raw_handle(handle))
+        } else {
+            Err(status)
+        }
+    }
+}
+
+/// Makes the folders above `own`, a path below the folder `top`, which is there.
+pub unsafe fn make_folders(top: &str, own: &str) {
+    let mut end = top.len();
     while let Some(next) = own.get(end + 1..).and_then(|rest| rest.find('\\')) {
         end += 1 + next;
         let mut handle = std::ptr::null_mut();
@@ -282,7 +327,7 @@ unsafe fn open_of_system(
             Ok(_) => match request.disposition {
                 CREATE => nt::NAME_COLLISION,
                 SUPERSEDE | OVERWRITE | OVERWRITE_OR_CREATE => {
-                    make_folders(told, own);
+                    make_folders(&told.files, own);
                     Request {
                         disposition: OVERWRITE_OR_CREATE,
                         ..*request
@@ -291,7 +336,7 @@ unsafe fn open_of_system(
                 }
                 _ if !changes => request.of_kernel(host),
                 _ => {
-                    make_folders(told, own);
+                    make_folders(&told.files, own);
                     match copy(host, own) {
                         Ok(()) => request.at(own),
                         Err(status) => status,
@@ -304,7 +349,7 @@ unsafe fn open_of_system(
                 // A file is made in a folder that is there, of the host or of the app.
                 let folder = path.rsplit_once('\\').map_or(path, |(folder, _)| folder);
                 if matches!(attributes_at(folder), Ok(kind) if kind & IS_FOLDER != 0) {
-                    make_folders(told, own);
+                    make_folders(&told.files, own);
                 }
                 request.at(own)
             }
@@ -328,7 +373,7 @@ unsafe fn copy(asked: *const Object, own: &str) -> Result<(), Status> {
     // SAFETY: each handle that was opened is owned by one file from then on.
     unsafe {
         let (mut handle, mut outcome) = (std::ptr::null_mut(), Outcome::NONE);
-        let mut request = Request {
+        let request = Request {
             access: GENERIC_READ | SYNCHRONIZE,
             options: WAITS,
             ..Request::look(&mut handle, asked, &mut outcome)
@@ -338,15 +383,7 @@ unsafe fn copy(asked: *const Object, own: &str) -> Result<(), Status> {
             return Err(status);
         }
         let mut from = File::from_raw_handle(handle);
-        request.access = rights::GENERIC_WRITE | SYNCHRONIZE;
-        request.attributes = NORMAL;
-        request.disposition = OVERWRITE_OR_CREATE;
-        request.asked = std::ptr::null();
-        let status = request.at(own);
-        if !done(status) {
-            return Err(status);
-        }
-        let mut to = File::from_raw_handle(handle);
+        let mut to = new_file(own)?;
         std::io::copy(&mut from, &mut to).map_or(Err(nt::ACCESS_DENIED), |_| Ok(()))
     }
 }
@@ -475,7 +512,7 @@ unsafe fn rename(
             (_, Place::Host) => return as_asked(),
             (_, Place::Own(own)) => own,
             (_, Place::System(own)) => {
-                make_folders(told, &own);
+                make_folders(&told.files, &own);
                 own
             }
         };

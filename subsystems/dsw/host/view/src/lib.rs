@@ -9,13 +9,17 @@
 //! These rules are not what keeps the app in: the container the host's kernel puts it in does. A
 //! program that gets round them is refused there.
 //!
+//! - [`copies`]: starting a program of a folder that was opened to the app.
 //! - [`files`]: which file a path stands for.
+//! - [`image`]: which libraries a program is loaded with.
 //! - [`keys`]: which key of the registry a path stands for.
 //! - [`told`]: what a program inside is told at its start.
 //! - [`wire`]: how a program inside asks for a file of a folder that was opened to it.
 //! - [`paths`]: comparing paths as the host's file system does.
 
+pub mod copies;
 pub mod files;
+pub mod image;
 pub mod keys;
 pub mod paths;
 pub mod told;

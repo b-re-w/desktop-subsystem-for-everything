@@ -5,6 +5,8 @@
 //! was opened with; the open file is then given to the program that asked. The user's files and
 //! folders get no rule for the app, so nothing on them has to be undone.
 
+use std::fs::File;
+use std::os::windows::io::FromRawHandle;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -15,20 +17,20 @@ use dsw_view::wire::{access, allowed, Answer, Ask, LONGEST, OPEN};
 use dsx_base::user::OwnedHandle;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    NtCreateFile, NtSetInformationFile, FILE_DIRECTORY_FILE, FILE_OPEN_IF,
+    NtCreateFile, NtSetInformationFile, FILE_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OVERWRITE_IF,
     FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, ERROR_PIPE_BUSY,
     ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, STATUS_ACCESS_DENIED, STATUS_NAME_TOO_LONG,
-    UNICODE_STRING,
+    STATUS_SHARING_VIOLATION, STATUS_USER_MAPPED_FILE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFinalPathNameByHandleW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-    SYNCHRONIZE,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Pipes::{
@@ -129,6 +131,50 @@ impl Folder {
         (status, outcome.Information as u32, file)
     }
 
+    /// Opens the folder `rest` below this one, for as long as nobody else removes or moves it or
+    /// one above it. Fails when somebody else has it so.
+    pub fn held(&self, rest: &str) -> Result<Folder, String> {
+        let how = How {
+            access: FILE_LIST_DIRECTORY | FILE_TRAVERSE | access::DELETE | SYNCHRONIZE,
+            share: FILE_SHARE_READ | FILE_SHARE_WRITE,
+            options: FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            ..How::LOOK
+        };
+        let (status, _, folder) = self.file(rest, &how);
+        folder
+            .map(Folder)
+            .ok_or_else(|| format!("holding the app's folder {rest}: status {status:#x}"))
+    }
+
+    /// Opens the file `rest` below this folder to look at it.
+    pub fn look(&self, rest: &str) -> Option<File> {
+        self.file(rest, &How::LOOK).2.map(as_file)
+    }
+
+    /// Makes the file `rest` below this folder or empties it, and keeps everybody else out of it
+    /// while it is open. `None` when a program that runs has it.
+    pub fn new_file(&self, rest: &str) -> Result<Option<File>, i32> {
+        let how = How {
+            access: FILE_GENERIC_WRITE,
+            share: 0,
+            disposition: FILE_OVERWRITE_IF,
+            ..How::LOOK
+        };
+        match self.file(rest, &how) {
+            (_, _, Some(file)) => Ok(Some(as_file(file))),
+            (STATUS_SHARING_VIOLATION | STATUS_USER_MAPPED_FILE, ..) => Ok(None),
+            (status, ..) => Err(status),
+        }
+    }
+
+    /// Makes the folder `rest` below this one and those on the way that are not there.
+    pub fn make_all(&self, rest: &str) -> Result<(), String> {
+        rest.match_indices('\\')
+            .map(|(at, _)| at)
+            .chain([rest.len()])
+            .try_for_each(|end| self.make(&rest[..end]))
+    }
+
     /// Makes the folder `rest` below this one, when it is not there.
     pub fn make(&self, rest: &str) -> Result<(), String> {
         let how = How {
@@ -156,10 +202,63 @@ struct How {
     options: u32,
 }
 
-struct Offered {
+impl How {
+    /// To look at what is there.
+    const LOOK: How = How {
+        access: FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        attributes: FILE_ATTRIBUTE_NORMAL,
+        share: SHARED,
+        disposition: OPEN,
+        options: FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+}
+
+/// A folder the user opened to the app.
+pub struct Offered {
     path: String,
     writes: bool,
     folder: Folder,
+}
+
+impl Offered {
+    pub fn open(folders: &[(String, bool)]) -> Result<Vec<Offered>, String> {
+        folders
+            .iter()
+            .map(|(path, writes)| {
+                Ok(Offered {
+                    path: path.clone(),
+                    writes: *writes,
+                    folder: Folder::open(path)?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The folder of `folders` that `path` is in, and the rest of the path below it.
+fn place<'a, 'b>(folders: &'a [Offered], path: &'b str) -> Option<(&'a Offered, &'b str)> {
+    folders
+        .iter()
+        .filter_map(|offered| Some((offered, below(path, &offered.path)?)))
+        // The innermost one the user opened says what may be done there.
+        .min_by_key(|(_, rest)| rest.len())
+        .filter(|(_, rest)| !rest.split('\\').any(|name| name == "." || name == ".."))
+}
+
+/// Opens the file `path` to read it, when it is in one of `folders`.
+pub fn read(folders: &[Offered], path: &str) -> Option<File> {
+    let (offered, rest) = place(folders, path)?;
+    let how = How {
+        access: FILE_GENERIC_READ,
+        ..How::LOOK
+    };
+    offered.folder.file(rest, &how).2.map(as_file)
+}
+
+fn as_file(file: OwnedHandle) -> File {
+    let file = std::mem::ManuallyDrop::new(file);
+    // SAFETY: the handle is the file's alone from here on.
+    unsafe { File::from_raw_handle(file.0) }
 }
 
 /// What answers the programs of one run.
@@ -183,18 +282,6 @@ fn refused(status: i32) -> Answer {
 }
 
 impl Desk {
-    /// The folder `path` is in, and the rest of the path below it.
-    fn place<'a>(&self, path: &'a str) -> Option<(&Offered, &'a str)> {
-        let found = self
-            .folders
-            .iter()
-            .filter_map(|offered| Some((offered, below(path, &offered.path)?)));
-        // The innermost one the user opened says what may be done there.
-        found
-            .min_by_key(|(_, rest)| rest.len())
-            .filter(|(_, rest)| !rest.split('\\').any(|name| name == "." || name == ".."))
-    }
-
     fn answer(&self, ask: Ask, asking: &OwnedHandle) -> Answer {
         match ask {
             Ask::Open {
@@ -205,7 +292,7 @@ impl Desk {
                 disposition,
                 options,
             } => {
-                let Some((offered, rest)) = self.place(&path) else {
+                let Some((offered, rest)) = place(&self.folders, &path) else {
                     return refused(STATUS_ACCESS_DENIED);
                 };
                 let Some(mut access) = allowed(access, disposition, options, offered.writes) else {
@@ -247,7 +334,7 @@ impl Desk {
         link: bool,
         asking: &OwnedHandle,
     ) -> Option<Answer> {
-        let (offered, rest) = self.place(path)?;
+        let (offered, rest) = place(&self.folders, path)?;
         let file = copied(asking.0, file as usize as HANDLE, unsafe {
             // SAFETY: the call takes nothing.
             GetCurrentProcess()
@@ -382,16 +469,7 @@ impl Counter {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        let folders = folders
-            .iter()
-            .map(|(path, writes)| {
-                Ok(Offered {
-                    path: path.clone(),
-                    writes: *writes,
-                    folder: Folder::open(path)?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
+        let folders = Offered::open(folders)?;
         let mut counter = Counter {
             pipe,
             desk: Arc::new(Desk {

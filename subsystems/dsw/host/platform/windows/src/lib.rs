@@ -9,6 +9,7 @@
 //! - [`container`]: the container and what it may use.
 //! - [`keys`]: the app's keys, and what its programs report through them.
 //! - [`store`]: the app's files, and what is written down of each app.
+//! - [`copies`]: starting a program of a folder the user opened to the app.
 //! - [`launch`]: running a program inside, and hearing when it and all it started are gone.
 //! - [`offered`]: opening files of the folders the user opened to the app.
 //! - [`notice`]: the dialog for an app that cannot run here.
@@ -16,6 +17,7 @@
 #![cfg(windows)]
 
 pub mod container;
+pub mod copies;
 pub mod host;
 pub mod keys;
 pub mod launch;

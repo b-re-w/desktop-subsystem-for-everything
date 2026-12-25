@@ -23,6 +23,9 @@ pub struct Told {
     pub library: String,
     /// The pipe the host's program opens offered files at; empty when no folder is offered.
     pub pipe: String,
+    /// The folder of this run for copies of programs that are in offered folders
+    /// ([`crate::copies`]); empty when no folder is offered.
+    pub copies: String,
     /// The folders the user opened to the app, and whether it may write there.
     pub folders: Vec<(String, bool)>,
     /// Each drive's letter, and the kernel's name for its device.
@@ -51,6 +54,7 @@ impl Told {
         line("programs", &self.programs);
         line("library", &self.library);
         line("pipe", &self.pipe);
+        line("copies", &self.copies);
         for (folder, writes) in &self.folders {
             line(if *writes { "writes" } else { "reads" }, folder);
         }
@@ -79,6 +83,7 @@ impl Told {
                 "programs" => told.programs = value,
                 "library" => told.library = value,
                 "pipe" => told.pipe = value,
+                "copies" => told.copies = value,
                 "writes" => told.folders.push((value, true)),
                 "reads" => told.folders.push((value, false)),
                 "drive" => {
@@ -119,6 +124,7 @@ pub(crate) mod tests {
             programs: r"C:\Program Files\DSW".into(),
             library: r"C:\Program Files\DSW\dsw-inside64.dll".into(),
             pipe: r"\\.\pipe\dsw.1".into(),
+            copies: r"C:\Users\me\AppData\Local\Packages\dsw.app\AC\R\1-0".into(),
             folders: vec![(r"E:\Photos".into(), false), (r"E:\Work".into(), true)],
             drives: vec![
                 ('C', r"\Device\HarddiskVolume3".into()),

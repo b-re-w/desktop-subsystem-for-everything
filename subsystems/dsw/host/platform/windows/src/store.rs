@@ -174,6 +174,18 @@ pub fn make(told: &Told, folders: &Folders) -> Result<(), String> {
     Ok(())
 }
 
+/// The host's folder of all containers, which no app may change, and the path of this one's below
+/// it. What this program does in an app's folder it does from there, so that no link the app put on
+/// the way leads it out.
+pub fn container_folder(told: &Told) -> Result<(Folder, &str), String> {
+    let mut parts = told.profile.rmatch_indices('\\');
+    let end = parts.nth(1).map_or(0, |(at, _)| at);
+    Ok((
+        Folder::open(&told.profile[..end])?,
+        &told.profile[end + 1..],
+    ))
+}
+
 /// Makes the folders above those the user opened, so that the app finds its way to them. The app may
 /// have run before and put a link in the way: this program follows none, since it may write where
 /// the app may not.
@@ -182,18 +194,16 @@ pub fn show_offered(told: &Told) -> Result<(), String> {
         folders: Vec::new(),
         ..told.clone()
     };
-    let files = Folder::open(&told.files)?;
+    let (all, own_folder) = container_folder(told)?;
     for (folder, _) in &told.folders {
         let Some(own) = own_path(&hidden, folder) else {
             continue;
         };
         let own = own.to_string_lossy();
-        let Some(rest) = below(&own, &told.files) else {
+        let Some(rest) = below(&own, &told.profile) else {
             continue;
         };
-        for (at, _) in rest.match_indices('\\').chain([(rest.len(), "")]) {
-            files.make(&rest[..at])?;
-        }
+        all.make_all(&join(own_folder, rest))?;
     }
     Ok(())
 }
