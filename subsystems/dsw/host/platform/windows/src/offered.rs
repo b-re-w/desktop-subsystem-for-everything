@@ -5,6 +5,7 @@
 //! was opened with; the open file is then given to the program that asked. The user's files and
 //! folders get no rule for the app, so nothing on them has to be undone.
 
+use std::ffi::c_void;
 use std::fs::File;
 use std::os::windows::io::FromRawHandle;
 use std::ptr::{null, null_mut};
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use dsw_view::paths::below;
-use dsw_view::wire::{access, allowed, Answer, Ask, LONGEST, OPEN};
+use dsw_view::wire::{access, allowed, Answer, Ask, COPIES, EXTENDED, LONGEST, OPEN};
 use dsx_base::user::OwnedHandle;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -109,6 +110,17 @@ impl Folder {
     fn file(&self, rest: &str, how: &How) -> (i32, u32, Option<OwnedHandle>) {
         let mut file = null_mut();
         let mut outcome = IO_STATUS_BLOCK::default();
+        let extended = Extended {
+            flags: how.extended,
+            attributes: null(),
+            length: 0,
+        };
+        let (more, length, options) = if how.extended == 0 {
+            (null(), 0, how.options)
+        } else {
+            let length = size_of::<Extended>() as u32;
+            ((&raw const extended).cast(), length, how.options | EXTENDED)
+        };
         let status = self.named(rest, |object| {
             // SAFETY: all pointers outlive the call.
             unsafe {
@@ -121,9 +133,9 @@ impl Folder {
                     how.attributes,
                     how.share,
                     how.disposition,
-                    how.options,
-                    null(),
-                    0,
+                    options,
+                    more,
+                    length,
                 )
             }
         });
@@ -179,10 +191,9 @@ impl Folder {
     pub fn make(&self, rest: &str) -> Result<(), String> {
         let how = How {
             access: FILE_LIST_DIRECTORY | SYNCHRONIZE,
-            attributes: FILE_ATTRIBUTE_NORMAL,
-            share: SHARED,
             disposition: FILE_OPEN_IF,
             options: FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            ..How::LOOK
         };
         match self.file(rest, &how) {
             (_, _, Some(_)) => Ok(()),
@@ -193,6 +204,15 @@ impl Folder {
     }
 }
 
+/// `EXTENDED_CREATE_INFORMATION`: more about how a file is opened.
+#[repr(C)]
+struct Extended {
+    flags: u64,
+    /// The file's extended attributes, and how long they are.
+    attributes: *const c_void,
+    length: u32,
+}
+
 /// How a file is opened, in the kernel's own numbers.
 struct How {
     access: u32,
@@ -200,6 +220,8 @@ struct How {
     share: u32,
     disposition: u32,
     options: u32,
+    /// What [`Extended`] says; 0 for nothing.
+    extended: u64,
 }
 
 impl How {
@@ -210,6 +232,7 @@ impl How {
         share: SHARED,
         disposition: OPEN,
         options: FILE_SYNCHRONOUS_IO_NONALERT,
+        extended: 0,
     };
 }
 
@@ -291,6 +314,7 @@ impl Desk {
                 share,
                 disposition,
                 options,
+                extended,
             } => {
                 let Some((offered, rest)) = place(&self.folders, &path) else {
                     return refused(STATUS_ACCESS_DENIED);
@@ -307,7 +331,9 @@ impl Desk {
                     attributes,
                     share,
                     disposition,
-                    options,
+                    options: options & !EXTENDED,
+                    // The rest is not for a program inside to say.
+                    extended: extended & COPIES,
                 };
                 let (status, information, file) = offered.folder.file(rest, &how);
                 match file {
@@ -357,9 +383,8 @@ impl Desk {
         let how = How {
             access: FILE_TRAVERSE | SYNCHRONIZE,
             attributes: 0,
-            share: SHARED,
-            disposition: OPEN,
             options: FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            ..How::LOOK
         };
         let (status, _, folder) = offered.folder.file(above, &how);
         let Some(folder) = folder else {

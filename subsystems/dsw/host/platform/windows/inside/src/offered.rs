@@ -3,7 +3,7 @@
 //! goes straight to the kernel from there.
 
 use dsw_view::told::Told;
-use dsw_view::wire::{Answer, Ask};
+use dsw_view::wire::{Answer, Ask, EXTENDED};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Pipes::{CallNamedPipeW, NMPWAIT_WAIT_FOREVER};
 
@@ -59,6 +59,15 @@ unsafe fn say(outcome: *mut Outcome, answer: &Answer) {
 ///
 /// The request's pointers are the caller's, as the kernel asks them to be.
 pub unsafe fn open(told: &Told, request: &Request, path: &str) -> Status {
+    let has_more = request.options & EXTENDED != 0
+        && !request.extended.is_null()
+        && request.extended_length as usize >= size_of::<u64>();
+    let extended = if has_more {
+        // SAFETY: the caller's structure, which is as long as it says and begins with this.
+        unsafe { request.extended.cast::<u64>().read_unaligned() }
+    } else {
+        0
+    };
     let answer = ask(
         told,
         &Ask::Open {
@@ -68,6 +77,7 @@ pub unsafe fn open(told: &Told, request: &Request, path: &str) -> Status {
             share: request.share,
             disposition: request.disposition,
             options: request.options,
+            extended,
         },
     );
     // SAFETY: the caller's promise.

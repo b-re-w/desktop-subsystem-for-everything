@@ -222,6 +222,12 @@ mod inside {
             ["rename", from, to] => {
                 format!("{:?}", fs::rename(from, to).map_err(|why| why.kind()))
             }
+            ["copy", from, to] => {
+                format!(
+                    "{:?}",
+                    fs::copy(from, to).map(drop).map_err(|why| why.kind())
+                )
+            }
             ["list", path] => match fs::read_dir(path) {
                 Ok(entries) => {
                     let mut names: Vec<String> = entries

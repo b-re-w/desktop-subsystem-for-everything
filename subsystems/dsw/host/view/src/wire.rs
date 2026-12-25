@@ -45,6 +45,14 @@ const DELETE_ON_CLOSE: u32 = 0x1000;
 /// To name the file by its number, which says nothing of the folder it is in.
 const BY_NUMBER: u32 = 0x2000;
 
+/// More about how a file is opened comes in a structure of its own
+/// (`FILE_CONTAINS_EXTENDED_CREATE_INFORMATION`), which begins with a number of 64 bits. Without the
+/// structure the kernel refuses this option.
+pub const EXTENDED: u32 = 0x1000_0000;
+/// Of that number: the file is opened to be copied, and is what is copied or the copy
+/// (`EX_CREATE_FLAG_FILE_SOURCE_OPEN_FOR_COPY`, `EX_CREATE_FLAG_FILE_DEST_OPEN_FOR_COPY`).
+pub const COPIES: u64 = 0x1 | 0x2;
+
 /// What a program inside asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
@@ -56,6 +64,8 @@ pub enum Ask {
         share: u32,
         disposition: u32,
         options: u32,
+        /// What the structure behind [`EXTENDED`] begins with; 0 without one.
+        extended: u64,
     },
     /// To give the open file `file` of the asking process the name `path`, or with `link` that
     /// name too.
@@ -81,7 +91,7 @@ pub const LONGEST: usize = 128 << 10;
 
 impl Ask {
     pub fn bytes(&self) -> Vec<u8> {
-        let (numbers, file, path) = match self {
+        let (numbers, long, path) = match self {
             Ask::Open {
                 path,
                 access,
@@ -89,9 +99,10 @@ impl Ask {
                 share,
                 disposition,
                 options,
+                extended,
             } => (
                 [0, *access, *attributes, *share, *disposition, *options],
-                0,
+                *extended,
                 path,
             ),
             Ask::Rename {
@@ -105,7 +116,7 @@ impl Ask {
         for number in numbers {
             bytes.extend_from_slice(&number.to_le_bytes());
         }
-        bytes.extend_from_slice(&file.to_le_bytes());
+        bytes.extend_from_slice(&long.to_le_bytes());
         bytes.extend_from_slice(path.as_bytes());
         bytes
     }
@@ -115,6 +126,7 @@ impl Ask {
         let (head, path) = bytes.split_at_checked(32)?;
         let number =
             |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        let long = u64::from(number(24)) | u64::from(number(28)) << 32;
         let path = std::str::from_utf8(path).ok()?.to_owned();
         match number(0) {
             0 => Some(Ask::Open {
@@ -124,9 +136,10 @@ impl Ask {
                 share: number(12),
                 disposition: number(16),
                 options: number(20),
+                extended: long,
             }),
             1 => Some(Ask::Rename {
-                file: u64::from(number(24)) | u64::from(number(28)) << 32,
+                file: long,
                 path,
                 flags: number(4),
                 link: number(8) != 0,
@@ -193,7 +206,8 @@ mod tests {
             attributes: 0x80,
             share: 7,
             disposition: OPEN,
-            options: 0x60,
+            options: 0x60 | EXTENDED,
+            extended: COPIES,
         };
         let rename = Ask::Rename {
             file: 0x1_0000_0002,

@@ -255,6 +255,17 @@ fn w_fr11_a_host_folder_is_closed_until_the_user_opens_it() {
     let newer = Path::new(&folder).join("newer.txt");
     assert_eq!(fs::read_to_string(newer).unwrap(), "written");
 
+    // The system copies a file in a way of its own, in both directions.
+    for (from, to) in [
+        (format!(r"{folder}\newer.txt"), r"C:\copy.txt".to_owned()),
+        (r"C:\copy.txt".to_owned(), format!(r"{folder}\copy.txt")),
+    ] {
+        let copy = format!("copy \"{from}\" \"{to}\"");
+        assert_eq!(test.ask(&app, &copy), "Ok(())", "{copy}");
+    }
+    let copy = Path::new(&folder).join("copy.txt");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "written");
+
     test.sandbox
         .permit(id, |may, _| {
             assert!(may.close(&folder));
