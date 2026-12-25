@@ -23,6 +23,7 @@
 #include <kern/thread.h>
 #include <vm/pmap.h>
 #include <i386/machine_routines.h>
+#include <i386/misc_protos.h>
 #include <i386/pmap_internal.h>
 #include <string.h>
 
