@@ -314,10 +314,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-exe-resources"
+version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
+
+[[package]]
 name = "dsw-host"
 version = "0.1.0"
 dependencies = [
  "dsw-detours",
+ "dsw-exe-resources",
  "dsw-host-core",
  "dsw-view",
  "dsx-base",
@@ -367,6 +375,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"

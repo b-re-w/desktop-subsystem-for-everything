@@ -1,10 +1,13 @@
-//! Asks for the dialogs of the sixth version of the common controls: the notice has buttons with
-//! words of its own, which older ones do not.
+//! Gives the programs their names, version and icon, and asks for the dialogs of the sixth version
+//! of the common controls: the notice has buttons with words of its own, which older ones do not.
+
+use dsw_exe_resources::{embed, names};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        for bin in ["dsw", "dsw-open"] {
+    for (bin, name) in [("dsw", names::COMMAND), ("dsw-open", names::OPENER)] {
+        embed(bin, &name);
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             println!("cargo:rustc-link-arg-bin={bin}=/MANIFEST:EMBED");
             println!(
                 "cargo:rustc-link-arg-bin={bin}=/MANIFESTDEPENDENCY:type='win32' \

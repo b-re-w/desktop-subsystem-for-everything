@@ -76,6 +76,11 @@ jobs:
           foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
             if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
           }
+          foreach ($file in 'dsw.exe', 'dsw-open.exe') {
+            $says = (Get-Item ".scratch/dsw/$file").VersionInfo
+            "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"
+            if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
+          }
 
       - name: Build the library and the probe for both sizes
         if: ${{ !cancelled() }}
