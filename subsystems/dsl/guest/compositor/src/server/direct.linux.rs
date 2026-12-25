@@ -21,6 +21,8 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{
     Bind, Color32F, Frame, ImportDma, ImportMem, Offscreen, Renderer,
 };
+use smithay::reexports::wayland_server::backend::ObjectId;
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::utils::{Buffer as BufferSpace, Physical, Rectangle, Size, Transform};
 
 use super::link::{dial, give};
@@ -255,6 +257,15 @@ impl Screen for Direct {
         self.images.insert(image, Picture { texture, buffer });
         Ok(())
     }
+
+    fn reads(&mut self, _buffer: &WlBuffer) -> Option<u32> {
+        None
+    }
+
+    // The host's desktop reads nothing the apps drew with the CPU, so none of these is about it.
+    fn buffer_gone(&mut self, _buffer: &ObjectId) {}
+    fn lent(&mut self, _image: u32) {}
+    fn read(&mut self, _display: u32, _frame: u64) {}
 
     fn close(&mut self, image: u32) -> io::Result<()> {
         self.images.remove(&image);

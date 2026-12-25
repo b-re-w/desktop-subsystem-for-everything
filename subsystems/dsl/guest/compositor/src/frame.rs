@@ -165,6 +165,7 @@ impl History {
                 opaque: layer.opaque,
             });
             composed.push(ComposeLayer {
+                surface: layer.surface,
                 image: layer.image,
                 place,
                 crop,
@@ -174,6 +175,7 @@ impl History {
                     Blend::Premultiplied
                 },
                 turn: layer.turn,
+                changed: layer.changed,
             });
             kept.push(layer);
         }

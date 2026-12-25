@@ -11,6 +11,8 @@ pub mod frames;
 pub mod input;
 #[path = "server/link.linux.rs"]
 pub mod link;
+#[path = "server/memory.linux.rs"]
+pub mod memory;
 #[path = "server/pen.linux.rs"]
 pub mod pen;
 #[path = "server/pictures.linux.rs"]
@@ -82,7 +84,7 @@ use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::XWaylandClientData;
 
 use self::frames::{buffer_image, KeptSurfaces, SHM_FORMATS};
-use self::link::{Host, LinkEvent};
+use self::link::{Host, Key, LinkEvent};
 use self::pictures::{Pictures, Screen};
 use self::windows::Window;
 use crate::clock::Clock;
@@ -120,6 +122,8 @@ pub struct State {
 
     /// The host's window manager, while one answers.
     pub host: Option<Host>,
+    /// It reads the apps' own memory, which it is lent with this.
+    pub loans: Option<Key>,
     pub pictures: Option<Pictures>,
     pub kept: KeptSurfaces,
     /// The apps' GPU buffers, with the images they are.
@@ -213,6 +217,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         signal: events.get_signal(),
         display: dh.clone(),
         host: None,
+        loans: None,
         pictures: None,
         kept: HashMap::new(),
         buffers: HashMap::new(),
@@ -321,7 +326,7 @@ fn systemd_ready() {
 impl State {
     /// Sends to the host, when there is one.
     pub fn tell(&mut self, body: Body) {
-        if let Some(host) = &mut self.host {
+        if let Some(host) = &self.host {
             host.send(body);
         }
     }
@@ -334,6 +339,7 @@ impl State {
         match event {
             LinkEvent::Up(host) => {
                 self.host = Some(host);
+                self.loans = None;
                 self.apps.told_nobody();
                 self.input_restarted();
                 self.clips_restarted();
@@ -347,6 +353,9 @@ impl State {
             }
             LinkEvent::Down => {
                 self.host = None;
+                if self.loans.take().is_some() {
+                    self.lose_graphics();
+                }
                 self.input_restarted();
                 self.clips_restarted();
             }
@@ -380,6 +389,16 @@ impl State {
                 self.buffer_released(released.display_id, released.image)
             }
             Body::BufferFormats(told) => self.host_shows(told),
+            Body::MemoryLoans(loans) => {
+                self.loans = Some([loans.key_high, loans.key_low]);
+                self.open_graphics();
+            }
+            Body::LentBufferTaken(taken) => {
+                if let Some(pictures) = self.pictures.as_mut() {
+                    pictures.screen.lent(taken.image);
+                }
+            }
+            Body::MemoryFrameTaken(taken) => self.frame_read(taken.display_id, taken.frame),
             Body::ClipOffer(offer) => self.host_offers(offer),
             Body::ClipRead(read) => self.host_reads(read),
             Body::ClipData(data) => self.host_data(data),
@@ -412,6 +431,10 @@ impl State {
         let formats = screen.formats();
         if let Some(global) = self.dmabuf_global.take() {
             self.dmabuf.destroy_global::<State>(&self.display, global);
+        }
+        if formats.is_empty() {
+            // An app that finds no GPU buffers draws into shared memory.
+            return;
         }
         self.dmabuf_global = Some(match screen.device() {
             Some(device) => match DmabufFeedbackBuilder::new(device, formats.clone()).build() {
@@ -498,6 +521,9 @@ impl State {
 
     /// The GPU buffer the apps' image `image` is, closed when no buffer is it any more.
     fn forget_buffer(&mut self, buffer: &WlBuffer) {
+        if let Some(pictures) = self.pictures.as_mut() {
+            pictures.screen.buffer_gone(&buffer.id());
+        }
         if let Some((image, _)) = self.buffers.remove(&buffer.id()) {
             if let Some(pictures) = self.pictures.as_mut() {
                 pictures.close(image);

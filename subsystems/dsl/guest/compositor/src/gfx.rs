@@ -179,6 +179,8 @@ pub enum Turn {
 /// One layer of a window's frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComposeLayer {
+    /// The surface it is, which a frame may show from another image than the one before.
+    pub surface: u32,
     pub image: u32,
     /// Where it goes in the frame.
     pub place: Rect,
@@ -186,6 +188,8 @@ pub struct ComposeLayer {
     pub crop: [f32; 4],
     pub blend: Blend,
     pub turn: Turn,
+    /// Where the image differs from the surface's last one, in its pixels; `None` for nowhere.
+    pub changed: Option<Rect>,
 }
 
 /// What the renderer reads to compose a frame: `layers`, back to front, into `target`, with
@@ -535,11 +539,13 @@ mod tests {
     #[test]
     fn lfr4_a_composition_names_its_layers_and_what_changed() {
         let layer = ComposeLayer {
+            surface: 1,
             image: 5,
             place: Rect::sized(10, 20),
             crop: [0.0, 0.0, 10.0, 20.0],
             blend: Blend::Premultiplied,
             turn: Turn::None,
+            changed: None,
         };
         let request = compose_request(3, &[layer, layer], Some(Rect::sized(4, 4)));
         assert_eq!(request.len(), 16 + 2 * 56 + 20);
