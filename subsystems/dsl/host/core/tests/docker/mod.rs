@@ -113,7 +113,7 @@ fn say_on_this_computer(protocol: &str, at: SocketAddr) {
 }
 
 /// Runs `asks`, in which the test is to the distribution what another computer is. Windows drops what one
-/// of its own programs sends to a program in a container at any address of the computer's. DSL has TCP's
+/// of its own programs sends to a program in a container at any address of the computer's. DSL has
 /// `localhost` go around that and nothing else, so no program of the same computer sees how the rest is
 /// published, unless an administrator lets it in, as this does.
 #[cfg(windows)]
@@ -350,7 +350,7 @@ echo $! > proxy.pid
 "#,
     )?;
     let at = |port| round_trip((Ipv4Addr::LOCALHOST, port).into());
-    let (straight, through) = as_another_computer(|| Ok((at(3060), at(3061))))?;
+    let (straight, through) = (at(3060), at(3061));
     println!(
         "== l_fr21 measured: a datagram of 1200 bytes to a container and back: {straight:?} by the \
          rule, {through:?} through docker-proxy"
@@ -642,7 +642,7 @@ docker rm --force whose > /dev/null
         let (gateway, log) = said.split_once('\n').unwrap_or_default();
         expect(!gateway.is_empty() && !log.contains(gateway), &said)
     });
-    checks.check(&format!("a published port for datagrams{SEEN}"), || {
+    checks.check("a published port for datagrams", || {
         shell.tries(
             120,
             r#"
@@ -654,24 +654,20 @@ docker run --detach --name datagrams --publish 3056:80/udp busybox \
             60,
             "docker inspect --format '{{.NetworkSettings.Networks.bridge.Gateway}}' datagrams",
         )?;
-        let addresses = [Ipv4Addr::LOCALHOST.into(), own_address()?];
         // Each has its answer from where it asked, and the container knows who it is.
-        as_another_computer(|| {
-            for address in addresses {
-                let said = answers_at((address, 3056).into())?;
-                let knows = said.starts_with("asked ") && !said.contains(&format!(" {gateway}:"));
-                expect(knows, &said)?;
-            }
-            Ok(())
-        })?;
-        for address in addresses {
-            say_on_this_computer("UDP", (address, 3056).into());
-        }
+        let answers = |address: IpAddr| {
+            let said = answers_at((address, 3056).into())?;
+            let knows = said.starts_with("asked ") && !said.contains(&format!(" {gateway}:"));
+            expect(knows, &said)
+        };
+        answers(Ipv4Addr::LOCALHOST.into())?;
+        let own = own_address()?;
+        as_another_computer(|| answers(own))?;
+        say_on_this_computer("UDP", (own, 3056).into());
         shell.tries(60, "docker rm --force datagrams")?;
         Ok(())
     });
-    let name = format!("many programs at one published port for datagrams{SEEN}");
-    checks.check(&name, || {
+    checks.check("many programs at one published port for datagrams", || {
         // A server of names, which answers everybody from one socket. All ask it before any reads its
         // answer.
         const PROGRAMS: u16 = 100;
@@ -703,7 +699,7 @@ docker run --detach --name datagrams --publish 3056:80/udp busybox \
                         && said[..length].ends_with(&[192, 0, 2, 7])
                 })
         };
-        let without = as_another_computer(|| {
+        let without = || {
             let end = Instant::now() + LIMIT;
             while !asks(0).is_ok_and(|socket| answered(0, &socket, Duration::from_secs(1))) {
                 expect(Instant::now() < end, &format!("{at} answers nobody"))?;
@@ -723,8 +719,9 @@ docker run --detach --name datagrams --publish 3056:80/udp busybox \
                     without.push(*number);
                 }
             }
-            Ok(without)
-        });
+            Ok::<_, String>(without)
+        };
+        let without = without();
         shell.tries(60, "docker logs many; docker rm --force many")?;
         let without = without?;
         expect(
@@ -765,9 +762,7 @@ docker rm --force one > /dev/null
         expect(!gateway.is_empty() && !log.contains(gateway), &said)?;
         expect(answered.starts_with("asked"), &answered)
     });
-    // TCP there is what a program of this computer gets.
-    let name = format!("a published port at IPv6's localhost, and for datagrams{SEEN}");
-    checks.check(&name, || {
+    checks.check("a published port at IPv6's localhost, and for datagrams", || {
         shell.tries(
             120,
             r#"
@@ -777,11 +772,7 @@ docker run --detach --name sixth --network dsl-sixth --publish 3058:80 --publish
 "#,
         )?;
         let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 3058));
-        let said = soon_at(at, "sixth").and_then(|()| {
-            let said = as_another_computer(|| answers_at(at));
-            say_on_this_computer("UDP", at);
-            said
-        });
+        let said = soon_at(at, "sixth").and_then(|()| answers_at(at));
         shell.tries(60, "docker rm --force sixth; docker network rm dsl-sixth")?;
         let said = said?;
         expect(said == "asked", &said)
@@ -1143,9 +1134,7 @@ docker compose run --rm asks | grep composed
             none_takes_long(&shell)
         });
     }
-    checks.check(&format!("how long a datagram takes{SEEN}"), || {
-        measure_datagrams(&shell)
-    });
+    checks.check("how long a datagram takes", || measure_datagrams(&shell));
 
     checks.check(
         "a container that is to run always is back with the distribution",

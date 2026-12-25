@@ -616,14 +616,12 @@ fn x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost() {
             assert!(reached.is_err(), "{at} is still there after the server");
         }
     }
-    if cfg!(not(windows)) {
-        datagrams_at_localhost(&shell);
-    }
+    datagrams_at_localhost(&shell);
 }
 
 /// A server for datagrams answers a program at the host's `localhost`, both as one that serves many
 /// and as one that is for that program from then on, and a program at the distribution's own. It
-/// reaches no other program of the host. Windows lets no such datagram in.
+/// reaches no other program of the host.
 fn datagrams_at_localhost(shell: &Shell) {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
     const LIMIT: Duration = Duration::from_secs(60);
