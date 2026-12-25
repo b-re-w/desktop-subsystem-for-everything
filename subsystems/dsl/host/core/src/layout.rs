@@ -182,6 +182,59 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
+    /// Does `what` without the right to open every file whatever its access list says. An
+    /// administrator has it, and in some sessions, such as a CI runner's, it is on.
+    #[cfg(windows)]
+    fn as_an_ordinary_user<T>(what: impl FnOnce() -> T) -> T {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::LUID;
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, ImpersonateSelf, LookupPrivilegeValueW, RevertToSelf,
+            SecurityImpersonation, LUID_AND_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+            TOKEN_QUERY,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+        // SAFETY: a token of this thread's own, closed below, and nothing else of the process.
+        let token = unsafe {
+            assert_ne!(ImpersonateSelf(SecurityImpersonation), 0);
+            let mut token = std::ptr::null_mut();
+            let rights = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+            assert_ne!(
+                OpenThreadToken(GetCurrentThread(), rights, 1, &mut token),
+                0
+            );
+            OwnedHandle::from_raw_handle(token)
+        };
+        for name in ["SeBackupPrivilege", "SeRestorePrivilege"] {
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let mut privilege = LUID::default();
+            // SAFETY: NUL-terminated text, an open token and one privilege, which is turned off.
+            // A user who does not have it has nothing to turn off.
+            unsafe {
+                assert_ne!(
+                    LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut privilege),
+                    0
+                );
+                let off = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: privilege,
+                        Attributes: 0,
+                    }],
+                };
+                let (none, no_length) = (std::ptr::null_mut(), std::ptr::null_mut());
+                let turned =
+                    AdjustTokenPrivileges(token.as_raw_handle(), 0, &off, 0, none, no_length);
+                assert_ne!(turned, 0);
+            }
+        }
+        let done = what();
+        // SAFETY: ends what ImpersonateSelf began on this thread.
+        assert_ne!(unsafe { RevertToSelf() }, 0);
+        done
+    }
+
     #[cfg(windows)]
     #[test]
     fn x_nfr5_a_folder_that_this_user_may_not_look_into_is_told_as_that() {
@@ -196,7 +249,7 @@ mod tests {
         icacls(&folder, &["/inheritance:r"]);
         // Listing the folder it is in would tell what it is.
         icacls(&scratch, &["/deny", "*S-1-1-0:(RD)"]);
-        let made = make_folder(&folder);
+        let made = as_an_ordinary_user(|| make_folder(&folder));
         icacls(&scratch, &["/remove:d", "*S-1-1-0"]);
         icacls(&folder, &["/reset"]);
         assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);

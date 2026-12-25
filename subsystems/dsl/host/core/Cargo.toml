@@ -96,3 +96,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# A test that gives up an administrator's right to look into every folder.
+windows-sys = { version = "0.61", features = ["Win32_Security"] }
