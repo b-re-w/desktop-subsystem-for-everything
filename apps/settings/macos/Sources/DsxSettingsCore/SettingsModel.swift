@@ -20,6 +20,8 @@ public final class SettingsModel: ObservableObject {
     public let texts: Texts
     /// Every system, each kind's together.
     @Published public private(set) var items: [Item] = []
+    /// The version of each subsystem that said it, and its update.
+    @Published public private(set) var updates: [Update] = []
     /// Every subsystem said what it has.
     @Published public private(set) var known = false
     /// What keeps the list from being whole, or nil.
@@ -35,13 +37,14 @@ public final class SettingsModel: ObservableObject {
         var following: Task<Void, Never>?
         var report: Report?
         var missing: String?
+        var update: Update
     }
 
     private var sources: [Source]
 
     public init(texts: Texts, subsystems: [(Kind, Subsystem)]) {
         self.texts = texts
-        sources = subsystems.map { Source(kind: $0.0, subsystem: $0.1) }
+        sources = subsystems.map { Source(kind: $0.0, subsystem: $0.1, update: Update(kind: $0.0)) }
     }
 
     /// Follows each subsystem whose program does not run.
@@ -75,6 +78,7 @@ public final class SettingsModel: ObservableObject {
         // A line that is no report changes nothing of what is shown.
         guard !Task.isCancelled, let report = Report.parse(line) else { return }
         sources[index].report = report
+        sources[index].update.told(report)
         sources[index].missing = nil
         show()
     }
@@ -89,6 +93,7 @@ public final class SettingsModel: ObservableObject {
         items = sources.flatMap { source in
             (source.report?.instances ?? []).map { Item(kind: source.kind, instance: $0) }
         }
+        updates = sources.filter { $0.report != nil }.map(\.update)
         known = sources.allSatisfy { $0.report != nil }
         if let missing = sources.lazy.compactMap(\.missing).first {
             notice = texts.fill("Notice", texts["Missing_Title"], missing)
@@ -100,6 +105,24 @@ public final class SettingsModel: ObservableObject {
     }
 
     public func item(_ id: Item.ID?) -> Item? { items.first { $0.id == id } }
+
+    public func makeDefault(_ item: Item) async {
+        await change(item, item.instance.makeDefault())
+    }
+
+    public func setUpUser(of item: Item) async {
+        await change(item, item.instance.setUpUser())
+    }
+
+    public func turn(_ setting: Setting, of item: Item, _ on: Bool) async {
+        await change(item, item.instance.turn(setting, on))
+    }
+
+    public func set(_ setting: Setting, of item: Item, to typed: String) async {
+        if let words = item.instance.set(setting, to: typed) {
+            await change(item, words)
+        }
+    }
 
     public func open(_ port: GuestPort, of item: Item, _ on: Bool) async {
         await change(item, item.instance.open(port, on))
@@ -117,6 +140,22 @@ public final class SettingsModel: ObservableObject {
 
     public func share(_ what: String, with item: Item, _ on: Bool) async {
         await change(item, item.instance.share(what, on))
+    }
+
+    /// Does what the button of a subsystem's version says.
+    public func update(_ kind: Kind) async {
+        guard let index = sources.firstIndex(where: { $0.kind == kind }),
+            let words = sources[index].update.press()
+        else { return }
+        show()
+        do {
+            let printed = try await sources[index].subsystem.run(words)
+            sources[index].update.done(.success(printed))
+        } catch {
+            let failure = error as? Failure ?? Failure(error.localizedDescription)
+            sources[index].update.done(.failure(failure))
+        }
+        show()
     }
 
     /// Has the system's program make a change, which it tells as any other.

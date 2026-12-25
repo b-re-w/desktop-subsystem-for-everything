@@ -56,6 +56,12 @@ pub enum Kind<'a> {
         size: u64,
         data: &'a mut dyn Read,
     },
+    /// A file with holes. `data` has only `parts`, in their order: where each begins and how long it is.
+    Holes {
+        size: u64,
+        parts: &'a [(u64, u64)],
+        data: &'a mut dyn Read,
+    },
     /// A symbolic link to this.
     Link(&'a [u8]),
     /// Another name of the file at this path, which came before.
@@ -151,7 +157,8 @@ impl<W: Write + Seek> Writer<W> {
         let mut leads = Vec::new();
         let (bits, size, place) = match kind {
             Kind::Folder => (FOLDER, 0, 0),
-            Kind::File { size, data } => (0o100_000, size, self.data(size, data)?),
+            Kind::File { size, data } => (0o100_000, size, self.data(size, &[(0, size)], data)?),
+            Kind::Holes { size, parts, data } => (0o100_000, size, self.data(size, parts, data)?),
             Kind::Link(target) => {
                 if target.is_empty() || target.len() >= BLOCK {
                     return Err(wrong(format!("{} is a link to no path", show(path))));
@@ -182,6 +189,57 @@ impl<W: Write + Seek> Writer<W> {
         }
         self.inodes[folder].entries.insert(name, new);
         Ok(())
+    }
+
+    /// What was said of the folder at `path`, or `None` when nothing is there.
+    pub fn folder_at(&self, path: &[u8]) -> io::Result<Option<About>> {
+        let mut at = 0;
+        for name in parts(path)? {
+            match self.inodes[at].entries.get(&name) {
+                Some(&next) => at = next,
+                None => return Ok(None),
+            }
+        }
+        match self.inodes[at].mode & 0o170_000 {
+            FOLDER => Ok(Some(self.inodes[at].about.clone())),
+            _ => Err(wrong(format!("{} is no folder", show(path)))),
+        }
+    }
+
+    /// Adds the file at `path` to `other` at `name`, as a file of its own. `written` reads what this
+    /// disk is written to.
+    pub fn copy_to(
+        &mut self,
+        path: &[u8],
+        written: &mut (impl Read + Seek),
+        other: &mut Self,
+        name: &[u8],
+    ) -> io::Result<()> {
+        self.out.flush()?;
+        let inode = &self.inodes[self.find(path)?];
+        let (size, place) = (inode.size, inode.place);
+        let (major, minor) = (place >> 8 & 0xfff, place & 0xff | place >> 12 & !0xff);
+        written.seek(SeekFrom::Start(u64::from(place) * BLOCK as u64))?;
+        // A hole at its end may not be written yet.
+        let mut data = written.chain(io::repeat(0));
+        let kind = match inode.mode & 0o170_000 {
+            0o100_000 => Kind::File {
+                size,
+                data: &mut data,
+            },
+            0o120_000 => Kind::Link(&inode.target),
+            0o020_000 => Kind::Character(major, minor),
+            0o060_000 => Kind::Block(major, minor),
+            0o010_000 => Kind::Pipe,
+            0o140_000 => Kind::Socket,
+            _ => {
+                return Err(wrong(format!(
+                    "{} is a second name of a folder",
+                    show(name)
+                )))
+            }
+        };
+        other.add(name, inode.about.clone(), kind)
     }
 
     fn describe(&mut self, inode: usize, bits: u16, about: About) {
@@ -245,25 +303,88 @@ impl<W: Write + Seek> Writer<W> {
         })
     }
 
-    /// Writes a file's data in blocks of its own, and gives the first.
-    fn data(&mut self, size: u64, data: &mut dyn Read) -> io::Result<u32> {
+    /// Whether a program with this disk as its root finds a file at `path`, through links too.
+    pub fn has(&self, path: &[u8]) -> bool {
+        self.at(path).is_some()
+    }
+
+    /// The names in the folder that such a program finds at `path`.
+    pub fn names(&self, path: &[u8]) -> Vec<String> {
+        let folder = self.at(path).map(|at| &self.inodes[at].entries);
+        let names = folder.into_iter().flat_map(BTreeMap::keys);
+        names.map(|name| show(name)).collect()
+    }
+
+    fn at(&self, path: &[u8]) -> Option<usize> {
+        let split = |path: &[u8]| -> Vec<Vec<u8>> {
+            let names = path.split(|byte| *byte == b'/').rev();
+            names.map(<[u8]>::to_vec).collect()
+        };
+        let (mut left, mut at, mut links) = (split(path), 0, 0);
+        while let Some(name) = left.pop() {
+            let next = match name.as_slice() {
+                b"" | b"." => continue,
+                b".." => Some(self.inodes[at].parent),
+                name => self.inodes[at].entries.get(name).copied(),
+            };
+            let next = next?;
+            let target = &self.inodes[next].target;
+            if target.is_empty() {
+                at = next;
+                continue;
+            }
+            links += 1;
+            if links > 40 {
+                return None;
+            }
+            if target[0] == b'/' {
+                at = 0;
+            }
+            left.extend(split(target));
+        }
+        Some(at)
+    }
+
+    /// Writes the parts of a file in blocks of its own, and gives the first. What is between them is not
+    /// written.
+    fn data(&mut self, size: u64, parts: &[(u64, u64)], data: &mut dyn Read) -> io::Result<u32> {
         if size == 0 {
             return Ok(0);
         }
         let first = self.next()?;
-        let copied = io::copy(&mut data.take(size), &mut self.out)?;
-        if copied != size {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "a file ends before its size",
-            ));
+        // Before anything of it is written: a size that no disk has is in a broken image.
+        if self.blocks + size.div_ceil(BLOCK as u64) > u64::from(u32::MAX) {
+            return Err(too_large());
         }
+        let mut written = 0;
+        for &(at, length) in parts {
+            if at < written || at.checked_add(length).is_none_or(|end| end > size) {
+                return Err(wrong("a part of a file is not in it"));
+            }
+            self.pass(at - written)?;
+            if io::copy(&mut data.take(length), &mut self.out)? != length {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "a file ends before its size",
+                ));
+            }
+            written = at + length;
+        }
+        self.pass(size - written)?;
         self.pad(size)?;
         Ok(first)
     }
 
+    /// Leaves out so many bytes, which are zeros.
+    fn pass(&mut self, bytes: u64) -> io::Result<()> {
+        match bytes {
+            0 => Ok(()),
+            _ => (self.out).seek(SeekFrom::Current(bytes as i64)).map(drop),
+        }
+    }
+
     fn next(&self) -> io::Result<u32> {
-        u32::try_from(self.blocks).map_err(|_| wrong("the image is too large for a disk"))
+        u32::try_from(self.blocks).map_err(|_| too_large())
     }
 
     /// Fills up the last block after `written` bytes were written from the start of one.
@@ -309,8 +430,7 @@ impl<W: Write + Seek> Writer<W> {
             }
             let bytes = self.listing(at, &numbers);
             self.inodes[at].size = bytes.len() as u64;
-            self.inodes[at].place =
-                u32::try_from(next).map_err(|_| wrong("the image is too large for a disk"))?;
+            self.inodes[at].place = u32::try_from(next).map_err(|_| too_large())?;
             next += bytes.len().div_ceil(BLOCK) as u64;
             folders.push(at);
         }
@@ -417,6 +537,10 @@ impl<W: Write + Seek> Writer<W> {
     }
 }
 
+fn too_large() -> io::Error {
+    wrong("the image is too large for a disk")
+}
+
 /// How a folder's entry says what a file of this mode is.
 fn kind_of(mode: u16) -> u8 {
     match mode & 0o170_000 {
@@ -466,7 +590,7 @@ fn pack(attributes: &[(Vec<u8>, Vec<u8>)]) -> io::Result<Vec<u8>> {
 }
 
 /// The names of a path, which begins at the root whatever it looks like.
-fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+pub(super) fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     path.split(|byte| *byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
         .map(|name| {

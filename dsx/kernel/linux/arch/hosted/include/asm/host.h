@@ -54,6 +54,12 @@ struct hosted_left {
  * guest_run, or lets it go with that, before it asks anything of the thread.
  */
 #define HOSTED_LEFT_RUNS_ON	8UL
+/*
+ * The kernel's code that ran for the thread in its compartment left it in the middle of a call, with
+ * its registers in the thread's struct hosted_door. `detail` is not 0 when its interrupts were on: the
+ * host turned them off.
+ */
+#define HOSTED_LEFT_INSIDE	9UL
 
 /*
  * How guest_run runs the thread: with the registers given, and with the processor near it until it
@@ -122,6 +128,8 @@ struct hosted_about {
 #define HOSTED_WRITE	2UL
 /* With both: read and written past the host's cache, in whole sectors at their places. */
 #define HOSTED_DIRECT	4UL
+/* With both: the file is this kernel's alone, as every one that is HOSTED_DIRECT is. */
+#define HOSTED_OWN	8UL
 #define HOSTED_END	(~0UL)
 /* A time that is to stay as it is (file_set_times). */
 #define HOSTED_STAYS	LONG_MIN
@@ -152,6 +160,16 @@ struct hosted_owner {
 #define HOSTED_PAGE_LOST	(~1UL)
 /* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
 #define HOSTED_PAGE_HELD	1UL
+/* Another: the process may have the page, its own, in the kernel's memory. The host marks it. */
+#define HOSTED_PAGE_DOUBLE	2UL
+/*
+ * Two more of them. The kernel's page holds nothing: the host has no memory behind it, and it reads as
+ * zeros. And it held nothing when the kernel took it for something: whoever has the page and knows that
+ * nobody wrote there since may take it for one that holds nothing. A page with neither may hold
+ * something.
+ */
+#define HOSTED_PAGE_EMPTY	4UL
+#define HOSTED_PAGE_UNWRITTEN	8UL
 /* What page_owners_there says of a part that is not there, of whose pages each may be held so. */
 #define HOSTED_OWNERS_HELD	3
 
@@ -242,6 +260,7 @@ struct hosted_network {
 #define HOSTED_DATAGRAM_EXACT	1	/* with that port, or not at all */
 #define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
 #define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
+#define HOSTED_DATAGRAM_SERVES	8	/* the program chose the port, for others to know it */
 
 /*
  * A call that takes a socket of the program's process says -(HOSTED_SOCKET_WANTED + its kind) while
@@ -257,6 +276,11 @@ struct hosted_network {
  */
 #define HOSTED_SOCKET_COUNT4	4
 #define HOSTED_SOCKET_COUNT6	16
+
+/* What a socket is for that forwards what others send (forward_open). */
+#define HOSTED_FORWARD_CONNECTION	0UL
+#define HOSTED_FORWARD_DATAGRAMS	1UL
+#define HOSTED_FORWARD_ECHOES		2UL
 
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
@@ -282,6 +306,8 @@ struct hosted_network {
 #define HOSTED_GROUPS_HERE	(1UL << 40)
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
+#define HOSTED_ASKS_TICK	1	/* the word of timer_asks for a tick's length */
+#define HOSTED_ASKS_FIRST	8	/* processor 0's word of timer_asks */
 
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U
@@ -311,6 +337,8 @@ struct hosted_network {
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
 #define HOSTED_IRQ_PRESSURE	512UL
+/* The one of them that no program made: the host's memory began to be short (mm/shortage.c). */
+#define HOSTED_PRESSURE_SHORT	0UL
 /* An object of the host's GPU is ready (device_news). Only the first processor gets it. */
 #define HOSTED_IRQ_DEVICE	1024UL
 /* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
@@ -327,6 +355,8 @@ struct hosted_network {
 #define HOSTED_IRQ_LET_GO	65536UL
 /* Queues of closed spaces are the kernel's again (queues_free). Only the first processor gets it. */
 #define HOSTED_IRQ_QUEUE	131072UL
+/* The host knows more of its programs (space_program). Only the first processor gets it. */
+#define HOSTED_IRQ_PROGRAM	524288UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and
@@ -412,6 +442,15 @@ static inline void hosted_network_interrupt(void)
 void hosted_pressure_interrupt(void);
 #else
 static inline void hosted_pressure_interrupt(void)
+{
+}
+#endif
+
+/* The host's memory began to be short, which it says once each time (mm/shortage.c). */
+#ifdef CONFIG_PAGE_REPORTING
+void hosted_shortage(void);
+#else
+static inline void hosted_shortage(void)
 {
 }
 #endif

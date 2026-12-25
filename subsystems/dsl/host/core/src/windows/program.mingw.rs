@@ -1,6 +1,5 @@
 //! What the two programs of the windows have in common: their arguments and their log.
 
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -8,7 +7,8 @@ use dsx_window::compositor::window_hosts::{argument, package_argument, PACKAGE_A
 
 use super::names::STATE_ARGUMENT;
 use super::tasks::GUEST;
-use crate::{layout, log};
+use crate::layout;
+use crate::log::{self, UntilWritten};
 
 /// The value of the argument `name`.
 pub fn value(arguments: &[String], name: &str) -> Result<String, String> {
@@ -22,13 +22,14 @@ pub fn app(arguments: &[String]) -> Result<String, String> {
 }
 
 /// Has what this program says go to the log of the windows. The first program of them begins it
-/// anew, and each adds to its end.
-fn say_in_log(state: &Path, begins: bool) -> std::io::Result<()> {
+/// anew, and has what it said in it once what this gives is dropped; each other adds to its end.
+fn say_in_log(state: &Path, begins: bool) -> std::io::Result<Option<UntilWritten>> {
     let path = layout::windows_log(state);
     if begins {
-        File::create(&path)?;
+        log::say_to(&path).map(Some)
+    } else {
+        log::say_beside(&path).map(|()| None)
     }
-    log::say_to(OpenOptions::new().append(true).create(true).open(path)?)
 }
 
 /// Runs the program `name`: `work` is given the state's folder and every argument.
@@ -38,18 +39,22 @@ pub fn run(
     work: impl FnOnce(&Path, &[String]) -> Result<(), String>,
 ) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Until why it failed is said too.
+    let mut written = None;
     let done = value(&arguments, STATE_ARGUMENT).and_then(|state| {
         let state = PathBuf::from(state);
-        say_in_log(&state, begins_log).map_err(|why| why.to_string())?;
+        written = say_in_log(&state, begins_log).map_err(|why| why.to_string())?;
         work(&state, &arguments)
     });
-    match done {
+    let code = match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("{name}: {why}");
             ExitCode::FAILURE
         }
-    }
+    };
+    drop(written);
+    code
 }
 
 #[cfg(test)]

@@ -12,11 +12,12 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use dsl_base_protocol::{decode, encode, types, Body, SHELL_LINK};
+use dsl_base_protocol::types::OpenShell;
+use dsl_base_protocol::{decode, encode, Body, SHELL_LINK};
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api;
-use dsx_protocol::host_api::types::{envelope, OpenShell, ShellExited};
+use dsx_protocol::host_api::types::{envelope, ShellExited};
 use dsx_transport::{Connection, FrameSender, Listener, TransportError};
 
 use crate::channels::{self, Caller};
@@ -40,16 +41,13 @@ struct Now {
 /// The shells of this service's guest.
 pub struct Shells {
     session: Arc<Session>,
-    /// The distribution a shell opens in.
-    distribution: String,
     now: Mutex<Now>,
 }
 
 impl Shells {
-    pub fn new(session: Arc<Session>, distribution: String) -> Shells {
+    pub fn new(session: Arc<Session>) -> Shells {
         Shells {
             session,
-            distribution,
             now: Mutex::default(),
         }
     }
@@ -119,35 +117,27 @@ impl Shells {
         }
     }
 
-    /// Opens a shell once its distribution is up, and gives the connection that carries it.
-    pub fn open(&self, asked: OpenShell) -> Opened {
-        self.session.wait_until_up(&self.distribution)?;
-        let gone = || format!("{} is shut down", self.distribution);
+    /// Opens a shell once its distribution is up, and gives the connection that carries it. The
+    /// number it is asked for by is chosen here.
+    pub fn open(&self, mut asked: OpenShell) -> Opened {
+        self.session.wait_until_up(&asked.distribution)?;
+        let gone = format!("{} is shut down", asked.distribution);
         let answer = {
             let mut now = self.now();
             now.last += 1;
             let shell = now.last;
             let (answers, answer) = channel();
             now.awaited.insert(shell, answers);
-            let ask = encode(Body::OpenShell(types::OpenShell {
-                shell,
-                distribution: self.distribution.clone(),
-                // One line already, from DSL's own command.
-                command: asked.command.join(" "),
-                rows: asked.rows,
-                cols: asked.cols,
-                pty: asked.pty,
-                folder: asked.folder,
-                folder_or_home: asked.folder_or_home,
-            }));
+            asked.shell = shell;
+            let ask = encode(Body::OpenShell(asked));
             let asked = now.guest.as_mut().map(|guest| guest.send(&ask));
             if !matches!(asked, Some(Ok(()))) {
                 now.awaited.remove(&shell);
-                return Err(gone());
+                return Err(gone);
             }
             answer
         };
-        answer.recv().map_err(|_| gone())?
+        answer.recv().map_err(|_| gone)?
     }
 }
 
@@ -211,7 +201,8 @@ mod tests {
 
     fn asked() -> OpenShell {
         OpenShell {
-            command: vec!["true".into()],
+            distribution: "a".into(),
+            command: "true".into(),
             folder: "/srv".into(),
             ..OpenShell::default()
         }
@@ -219,8 +210,8 @@ mod tests {
 
     #[test]
     fn l_fr6_the_guest_answers_for_the_shell_it_was_asked_for() {
-        let session = Arc::new(Session::new(&["a".into()]));
-        let shells = Arc::new(Shells::new(Arc::clone(&session), "a".into()));
+        let session = Arc::new(Session::new(&["a".into()], &["a".into()]));
+        let shells = Arc::new(Shells::new(Arc::clone(&session)));
         let (service, mut guest) = connection_pair();
         shells.guest_is_there(service.try_clone_sender());
         let open = |shells: &Arc<Shells>| {

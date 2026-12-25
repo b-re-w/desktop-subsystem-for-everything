@@ -18,6 +18,13 @@ struct SettingsWindow: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(model.updates, id: \.kind) { UpdateRow(update: $0) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         } detail: {
             VStack(spacing: 0) {
@@ -64,6 +71,27 @@ private struct ItemRow: View {
     }
 }
 
+/// A subsystem's version, and the button that updates it.
+private struct UpdateRow: View {
+    @EnvironmentObject private var model: SettingsModel
+    let update: Update
+
+    var body: some View {
+        let texts = model.texts
+        let text = update.text(texts)
+        let button = update.button(texts)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: update.title)
+            if !text.isEmpty { Words(text).font(.callout).foregroundStyle(.secondary) }
+            Button(button) { Task { await model.update(update.kind) } }
+                .disabled(update.isBusy)
+                .accessibilityLabel(texts.fill("Item_Name", button, update.title))
+        }
+        // The focus stays on the button, so VoiceOver is told.
+        .onChange(of: text) { if !$0.isEmpty { say($0) } }
+    }
+}
+
 private struct NoSystem: View {
     @EnvironmentObject private var model: SettingsModel
 
@@ -105,14 +133,16 @@ private struct Banner: View {
         .onAppear { say(text) }
         .onChange(of: text) { say($0) }
     }
+}
 
-    private func say(_ words: String) {
-        let element: NSResponder = NSApp.mainWindow ?? NSApp
-        NSAccessibility.post(
-            element: element, notification: .announcementRequested,
-            userInfo: [
-                .announcement: words,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ])
-    }
+/// Has VoiceOver say something that took no focus.
+@MainActor
+private func say(_ words: String) {
+    let element: NSResponder = NSApp.mainWindow ?? NSApp
+    NSAccessibility.post(
+        element: element, notification: .announcementRequested,
+        userInfo: [
+            .announcement: words,
+            .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
 }

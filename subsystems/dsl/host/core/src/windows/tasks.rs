@@ -74,6 +74,9 @@ pub const GUEST: GuestModel = GuestModel {
         forced_density: false,
     },
     follows_windows: true,
+    fractional_scales: true,
+    apps_own_buffers: true,
+    gives_icons: true,
     types_itself: true,
     apps_decide_to_close: true,
     menu: GuestMenu {

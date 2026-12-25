@@ -19,7 +19,7 @@ use dsx_window::app_window::splash::ProgramIcons;
 use dsx_window::app_window::window::UiSetup;
 use dsx_window::app_window::AppWindowLooks;
 use dsx_window::compositor::fluent::read_theme;
-use dsx_window::compositor::log::use_log_names;
+use dsx_window::compositor::log::{use_log_names, CompositorLogger};
 use dsx_window::compositor::present::WindowLooks;
 use dsx_window::compositor::window_tasks::WindowTasks;
 use dsx_window::input::InputEvent;
@@ -117,6 +117,11 @@ pub fn run(state: &Path, app: String) -> Result<(), String> {
             eprintln!("dsl-app-window: {why}");
         }
     }
+    // The app may run for days, so its windows' lines are in the part of the log that is bounded.
+    let logger = CompositorLogger::open(layout::windows_log(state))
+        .map_err(|why| eprintln!("dsl-app-window: {why}"))
+        .ok()
+        .map(Arc::new);
     let input = names::input(state);
     let places = PlacesIn {
         dir: layout::app_windows(state),
@@ -134,14 +139,14 @@ pub fn run(state: &Path, app: String) -> Result<(), String> {
         build: "dsl-app-window",
         guest: GUEST.name,
         names: &WINDOW_NAMES,
-        logger: None,
+        logger: logger.clone(),
         serve_input: Box::new(move |events, tasks| send_input(&input, events, &tasks)),
         ui: Box::new(move |links: UiLinks| UiSetup {
             report: links.report,
             input: links.input,
             surfaces: links.surfaces,
             presenters: links.presenters,
-            logger: None,
+            logger,
             listing: Arc::default(),
             listed: None,
             first_window: None,

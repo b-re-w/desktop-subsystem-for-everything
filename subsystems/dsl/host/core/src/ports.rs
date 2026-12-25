@@ -1,6 +1,6 @@
 //! Which ports of each distribution the host's programs reach at the host's `localhost`.
 //!
-//! A port is open until the user closes it, and has the same number on the host until the user
+//! A port is of TCP or of UDP, and is open until the user closes it, and has the same number on the host until the user
 //! gives it another. What was chosen is kept in the distribution's folder of the state, by the
 //! port, and goes with the distribution. The kernel's process opens and closes the ports: this
 //! service tells it the rule when it connects and at each change, and hears from it where the
@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dsx_api::guest_ports::{asked, rows, rule, Choice, Choices, Listener, Whose};
+use dsx_api::guest_ports::{asked, rows, rule, Choice, Choices, Listener, Port, Whose};
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_protocol::host_api::types::{
     envelope::Body, Envelope, GuestPort, GuestPorts, ListeningPort, LocalhostPorts, SetGuestPort,
@@ -38,9 +38,10 @@ fn build() -> String {
     crate::service::build()
 }
 
-/// A line for each port: its number, `on` or `off`, and the host's port when it is another.
+/// A line for each port: its number, with `/udp` for one of UDP, `on` or `off`, and the host's port when
+/// it is another.
 fn to_text(choices: &Choices, id: &str) -> String {
-    let line = |(port, choice): (u16, Choice)| {
+    let line = |(port, choice): (Port, Choice)| {
         let on = if choice.open { "on" } else { "off" };
         match choice.host_port {
             Some(host_port) => format!("{port} {on} {host_port}\n"),
@@ -59,12 +60,11 @@ fn parse(text: &str, id: &str, choices: &mut Choices) {
             [port, on, host_port] => (port, on, Some(host_port)),
             _ => continue,
         };
-        let number = |word: &str| word.parse().ok().filter(|port| *port != 0);
-        let (Some(port), Some(open)) = (number(port), on_or_off(on)) else {
+        let (Ok(port), Some(open)) = (port.parse::<Port>(), on_or_off(on)) else {
             continue;
         };
-        let host_port = host_port.and_then(|port| number(port));
-        let host_port = host_port.filter(|other| *other != port);
+        let host_port = host_port.and_then(|port| port.parse().ok());
+        let host_port = host_port.filter(|other| ![0, port.number].contains(other));
         choices.set(id, port, Choice { open, host_port }, OPEN_BY_DEFAULT);
     }
 }
@@ -99,7 +99,7 @@ pub fn keep(state: &Path, set: &SetGuestPort) -> Result<(), String> {
 
 fn write(state: &Path, id: &str, choices: &Choices) -> Result<(), String> {
     let path = layout::ports(state, id);
-    dsx_files::file_write::replace_in_new_folder(&path, to_text(choices, id).as_bytes(), "new")
+    dsx_files::file_write::replace_on_disk(&path, to_text(choices, id).as_bytes(), "new")
         .map_err(|why: io::Error| format!("{}: {why}", path.display()))
 }
 
@@ -111,12 +111,12 @@ pub fn at_rest(state: &Path, ids: &[String]) -> Vec<GuestPort> {
 /// The ports of the distributions while DSL runs.
 pub struct Ports {
     state: PathBuf,
-    distributions: Vec<String>,
     now: Mutex<Now>,
 }
 
 #[derive(Default)]
 struct Now {
+    distributions: Vec<String>,
     choices: Choices,
     listening: Vec<ListeningPort>,
     /// Tells the kernel's process the rule, once that is there.
@@ -153,8 +153,8 @@ impl Ports {
     pub fn new(state: &Path, distributions: &[String]) -> Ports {
         Ports {
             state: state.to_owned(),
-            distributions: distributions.to_vec(),
             now: Mutex::new(Now {
+                distributions: distributions.to_vec(),
                 choices: read(state, distributions),
                 ..Now::default()
             }),
@@ -165,14 +165,24 @@ impl Ports {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// These are the distributions from now on.
+    pub fn set_installed(&self, distributions: &[String]) {
+        self.change(|now| {
+            now.distributions = distributions.to_vec();
+            now.choices = read(&self.state, distributions);
+            now.tell_kernel();
+        });
+    }
+
     /// Every port of the distributions: where their programs listen, and what the user changed.
     fn rows(&self, now: &Now) -> Vec<GuestPort> {
         let listeners = (now.listening.iter())
             // What is in no distribution is DSL's own.
-            .filter(|one| self.distributions.contains(&one.group))
+            .filter(|one| now.distributions.contains(&one.group))
             .filter_map(|one| {
                 Some(Listener {
                     port: u16::try_from(one.port).ok()?,
+                    udp: one.udp,
                     owner: one.group.clone(),
                     name: one.program.clone(),
                     at_localhost: one.at_localhost,
@@ -197,11 +207,11 @@ impl Ports {
 
     /// Opens or closes a port at once, and keeps it so.
     pub fn set(&self, set: &SetGuestPort) -> Result<(), String> {
-        if !self.distributions.contains(&set.owner) {
-            return Err(format!("{} is not installed", set.owner));
-        }
         let (port, choice) = asked(set)?;
         self.change(|now| {
+            if !now.distributions.contains(&set.owner) {
+                return Err(format!("{} is not installed", set.owner));
+            }
             let mut choices = now.choices.clone();
             choices.set(&set.owner, port, choice, OPEN_BY_DEFAULT);
             write(&self.state, &set.owner, &choices)?;
@@ -335,6 +345,7 @@ mod tests {
             port,
             open,
             host_port,
+            udp: false,
         }
     }
 
@@ -498,9 +509,19 @@ mod tests {
         let path = layout::ports(&state, UBUNTU);
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "80 off\n8000 on 9000\n");
+        // One of UDP by the same number is another.
+        let udp = SetGuestPort {
+            udp: true,
+            ..set(UBUNTU, 80, true, 5080)
+        };
+        keep(&state, &udp).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "80 off\n80/udp on 5080\n8000 on 9000\n");
         // A line of a later build, or one that is spoilt, is left out.
-        std::fs::write(&path, format!("{text}x on\n1 maybe\n0 off\n")).unwrap();
-        assert_eq!(read(&state, &two()).of(UBUNTU).count(), 2);
+        std::fs::write(&path, format!("{text}x on\n1 maybe\n0 off\n1/x off\n")).unwrap();
+        let kept = read(&state, &two());
+        assert_eq!(kept.of(UBUNTU).count(), 3);
+        assert_eq!(kept.get(UBUNTU, 80).map(|it| it.open), Some(false));
         std::fs::remove_dir_all(state).unwrap();
     }
 }

@@ -84,6 +84,8 @@ pub fn start_line(
         changes_pages,
         own_at: host_at,
         barriers,
+        pool_at: 0,
+        kernel: [0; crate::start::KERNEL],
         platform: Vec::new(),
     }
 }
@@ -744,6 +746,11 @@ impl crate::guests::Process for Guest {
     }
 
     #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        self.control.passes()
+    }
+
+    #[cfg(feature = "settle-dump")]
     fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
         self.control.settle_noting(long, note)
     }
@@ -839,7 +846,7 @@ impl crate::guests::Process for Guest {
         self.peer.write(address, bytes)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
+    fn give_file(&self, file: u32, _write: bool) -> Result<u32> {
         Guest::give_file(self, file)
     }
 

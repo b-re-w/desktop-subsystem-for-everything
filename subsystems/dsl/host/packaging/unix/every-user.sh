@@ -56,14 +56,26 @@ state_of() {
     fi
 }
 
+# What ends all of a service's distributions: a service that is told which one to start with is of
+# a DSL whose `dsl stop` ends one. Before that it ended all of them, and knew no `--all`.
+stop_words() {
+    if [ "$(uname)" = Darwin ]; then
+        ps -o args= -ww -p "$1" | grep -q ' --tell .* --start '
+    else
+        tr '\0' '\n' < "/proc/$1/cmdline" | grep -qx -e --start
+    fi && echo "stop --all" || echo stop
+}
+
 stop() {
     : > "$held"
     services | while read -r process user; do
         state="$(state_of "$process")"
         [ -n "$state" ] || continue
+        words="$(stop_words "$process")"
         # It ends once the distributions are shut down and the service is gone. macOS has no
         # `timeout`, so a second process ends the wait there as well.
-        as "$user" "$programs/dsl" --state "$state" stop < /dev/null &
+        # shellcheck disable=SC2086 # Two words when there are two.
+        as "$user" "$programs/dsl" --state "$state" $words < /dev/null &
         asked=$!
         ( sleep "$shutdown" & pause=$!; trap 'kill "$pause" 2>/dev/null; exit' TERM; wait "$pause"
           kill "$asked" 2>/dev/null ) &
