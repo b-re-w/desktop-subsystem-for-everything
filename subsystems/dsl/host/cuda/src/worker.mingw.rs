@@ -214,13 +214,16 @@ impl Program for This {
     }
 }
 
-impl Bell for Pipe {
+/// The connection of one of the program's threads, as what wakes it and is waited on.
+struct Line<'a>(&'a Pipe);
+
+impl Bell for Line<'_> {
     fn ring(&self) -> io::Result<()> {
-        (&mut &*self).write_all(&[1])
+        (&mut &*self.0).write_all(&[1])
     }
 
     fn wait(&self) -> io::Result<()> {
-        (&mut &*self).read_exact(&mut [0])
+        (&mut &*self.0).read_exact(&mut [0])
     }
 }
 
@@ -427,7 +430,7 @@ impl This {
             Some(Loaded::Nvml(process)) => Box::new(nvml::State::new(process)),
             None => return,
         };
-        if let Err(error) = serve(region, pipe, &self.order, &*self, &mut *state) {
+        if let Err(error) = serve(region, &Line(pipe), &self.order, &*self, &mut *state) {
             // Its connection ends, and nothing else does.
             self.say(&format!("a thread's calls ended: {error}"));
         }
