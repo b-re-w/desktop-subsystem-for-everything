@@ -2,14 +2,18 @@
 
 use dsx_settings::report::{Instance, Report};
 use dsx_settings::texts::{languages, markup, resolve, table, Texts};
+use dsx_settings::update::Update;
 
 /// Two distributions, as `dsl settings --json` says them.
-const TWO: &str = r#"{"unreachable":false,"instances":[
- {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",
+const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
+ {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"default":true,"state":"running","problem":"",
+  "options":[{"name":"default-user","switch":false,"value":"ana","chosen":true},
+             {"name":"boot-command","switch":false,"value":"date","chosen":true},
+             {"name":"hosts-file","switch":true,"value":"on","chosen":false}],
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
            {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}]},
- {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"state":"stopped","problem":"",
+ {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,"state":"stopped","problem":"","options":[],
   "shares":[],"folders":[],"ports":[]}]}"#;
 
 fn two() -> (Instance, Instance, Texts) {
@@ -39,6 +43,43 @@ fn x_fr20_sharing_a_folder_is_asked_of_that_distribution_alone() {
         zorin.share("/srv/my files", true),
         ["share", "zorin-18-core", "/srv/my files", "on"]
     );
+}
+
+#[test]
+fn l_fr10_l_fr19_a_setting_is_asked_of_its_distribution_alone() {
+    let (ubuntu, zorin, texts) = two();
+    assert_eq!((ubuntu.default, zorin.default), (true, false));
+    assert_eq!(zorin.make_default(), ["set-default", "zorin-18-core"]);
+    let [user, command, hosts] = &ubuntu.options[..] else {
+        panic!("{:?}", ubuntu.options);
+    };
+    assert_eq!(user.title(&texts), "Default user");
+    let set = |setting, typed| ubuntu.set(setting, typed);
+    let asked = |name: &str, value: &str| {
+        let words = ["option", "ubuntu-24.04", name, value];
+        Some(words.map(str::to_owned).to_vec())
+    };
+    assert_eq!(set(user, " bo "), asked("default-user", "bo"));
+    assert_eq!(set(user, "ana"), None);
+    assert_eq!(set(user, ""), asked("default-user", "--reset"));
+    // No command is a choice too.
+    assert_eq!(set(command, ""), asked("boot-command", ""));
+    let turned = ubuntu.turn(&hosts.name, false);
+    assert_eq!(turned, ["option", "ubuntu-24.04", "hosts-file", "off"]);
+}
+
+#[test]
+fn l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up() {
+    let (ubuntu, zorin, _) = two();
+    assert!(!ubuntu.options[0].needs_user());
+    let mut user = ubuntu.options[0].clone();
+    user.value.clear();
+    assert!(user.needs_user());
+    // An empty command is a choice, and no user.
+    let mut command = ubuntu.options[1].clone();
+    command.value.clear();
+    assert!(!command.needs_user());
+    assert_eq!(zorin.set_up_user(), ["set-up-user", "zorin-18-core"]);
 }
 
 #[test]
@@ -72,6 +113,50 @@ fn l_fr20_a_row_says_who_listens_and_that_the_hosts_port_is_taken() {
     let idle = ubuntu.ports[1].text(&texts);
     assert!(idle.starts_with("No server is using it now\n"), "{idle}");
     assert!(idle.contains("port 9000"), "{idle}");
+}
+
+#[test]
+fn l_fr17_the_app_checks_and_updates_only_when_it_is_asked() {
+    let texts = Texts::new("en");
+    let mut report = Report::parse(TWO).unwrap();
+    let mut update = Update::default();
+    update.told(&report);
+    assert_eq!(update.title("dsl"), "DSL 0.1.0");
+    assert_eq!(update.text(&texts), "");
+    assert_eq!(update.button(&texts), "Check for updates");
+    assert_eq!(update.press().unwrap(), ["update", "--check", "--json"]);
+    // One press is one check.
+    assert!(update.is_busy());
+    assert_eq!(update.press(), None);
+    update.done(Ok(r#"{"version":"0.1.0","newer":"0.2.0"}"#.to_owned()));
+    assert!(update
+        .text(&texts)
+        .starts_with("Version 0.2.0 is available."));
+
+    // Ubuntu runs, so the button says that it is shut down.
+    assert!(update.text(&texts).contains("shuts down"));
+    assert_eq!(update.button(&texts), "Shut down and update");
+    for instance in &mut report.instances {
+        instance.state = "stopped".to_owned();
+    }
+    let mut stopped = update.clone();
+    stopped.told(&report);
+    assert_eq!(stopped.button(&texts), "Update");
+    assert_eq!(stopped.press().unwrap(), ["update"]);
+    assert_eq!(update.press().unwrap(), ["update", "--stop"]);
+    update.done(Err("no approval".to_owned()));
+    assert_eq!(
+        update.text(&texts),
+        "The update was not installed: no approval"
+    );
+
+    report.version = "0.2.0".to_owned();
+    update.told(&report);
+    assert_eq!(update.title("dsl"), "DSL 0.2.0");
+    assert_eq!(update.text(&texts), "");
+    update.press();
+    update.done(Ok(r#"{"version":"0.2.0","newer":null}"#.to_owned()));
+    assert_eq!(update.text(&texts), "This is the newest version.");
 }
 
 #[test]

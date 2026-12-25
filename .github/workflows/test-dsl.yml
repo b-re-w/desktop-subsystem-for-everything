@@ -4,13 +4,16 @@
 #     of dsl.config is in the configuration it was built with
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
 #     its disk with the publisher's image
-#   boot (Linux and Windows, x86_64) installs and starts that Ubuntu with dsl: systemd comes up as
-#     the first process, only what an app needs runs, and it powers off by itself, twice; then
+#   boot (Linux on x86_64 and arm64, Windows on x86_64) installs and starts that Ubuntu with dsl:
+#     systemd comes up as the first process, only what an app needs runs, and it powers off by
+#     itself, twice; then
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
-#     services the user turned on start again with it
+#     services the user turned on start again with it; and a second Ubuntu runs beside it, which
+#     starts, ends and is set up by itself
 #
-# ARM64 is built and not started: Linux on ARM64 has no guest processes in the core yet, and no
-# ARM64 runner of Windows or macOS has a hypervisor for a compartment.
+# On Windows and macOS a distribution's processes run in compartments, which need the computer's
+# hypervisor. GitHub's ARM64 computers of both have none, so ARM64 is started on Linux alone,
+# where a process needs no compartment.
 name: DSL test
 
 on:
@@ -45,6 +48,8 @@ permissions:
 
 env:
   DISTRIBUTION: ubuntu-24.04
+  # Another one beside it.
+  SECOND: ubuntu-26.04
 
 jobs:
   kernel:
@@ -294,8 +299,9 @@ jobs:
         include:
           - { os: windows-latest, arch: x86_64 }
           - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -376,6 +382,17 @@ jobs:
         working-directory: subsystems/dsl
         run: cargo test -p dsl-host-core --test boot --no-run
 
+      # What a failure is read with: the host's processor, its kernel and page size, and its room,
+      # of which each test's distribution takes more than a gigabyte.
+      - name: Say what computer this is
+        if: runner.os == 'Linux'
+        run: |
+          uname -a
+          getconf PAGESIZE
+          lscpu
+          free -m
+          df -h "$HOME" "$GITHUB_WORKSPACE"
+
       # DSL's state is in a folder with a short name, as a user's is: the name of a socket on
       # Linux is at most 107 bytes. One that is still running after ten minutes is stopped, and
       # on Windows says first where each of its threads is.
@@ -389,6 +406,7 @@ jobs:
             echo "DSL_TEST_PROGRAMS=$root/.scratch/dsl-boot/programs"
             echo "DSL_TEST_IMAGE=$root/.scratch/dsl-boot/image/image"
             echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
+            echo "DSL_TEST_SECOND=$SECOND"
             echo "DSL_TEST_STATE=$state"
           } >> "$GITHUB_ENV"
           cat > .scratch/dsl-boot/told.sh <<'END'
@@ -404,8 +422,8 @@ jobs:
           exit "$code"
           END
           cat > .scratch/dsl-boot/test.sh <<'END'
-          timed=(timeout 600)
-          if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
+          timed=(timeout "${2:-600}")
+          if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh "${2:-600}"); fi
           bash "${0%/*}/told.sh" "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture "$1"
           END
 
@@ -422,6 +440,36 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named
+
+      - name: Find what Ubuntu writes among the host's files
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_x_fr6_what_the_user_writes_is_in_files_of_the_host_and_its_room_comes_back
+
+      - name: Open an Ubuntu that has the disk of DSL's first builds
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_a_distribution_with_the_old_disk_opens_with_all_its_files
+
+      - name: Encrypt a disk in a file with Ubuntu's own tools
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file
+
+      - name: Export Ubuntu and import it under another name
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_an_exported_distribution_is_the_same_under_another_name
+
+      - name: Make a distribution of a file that the user has
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_a_distribution_is_made_of_a_file_that_the_user_has
+
+      - name: Move Ubuntu to another folder and limit its size
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit
 
       - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
@@ -447,6 +495,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them
+
+      # It downloads the second one from its publisher, as for a user.
+      - name: Run two distributions side by side
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh two::l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way 1800
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.

@@ -2,7 +2,8 @@
 //! the host's folders, and its ports at the host's `localhost`. `dsl settings --json` says it once,
 //! and with `--watch` again at each change, one line of JSON each time.
 //!
-//! The app changes something with a command (`dsl share`, `dsl port`), and hears of it here like
+//! The app changes something with a command (`dsl share`, `dsl port`, `dsl option`,
+//! `dsl set-default`), and hears of it here like
 //! of any other change. Nothing here starts DSL or looks on a timer: the host says when a file of
 //! the state is replaced ([`FolderWatch`]), and the service when a distribution or a port changed.
 //! The kernel's disks are in folders below the ones watched, so what a distribution writes wakes
@@ -11,6 +12,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread::JoinHandle;
 
 use dsl_integration_protocol::{Distribution, DistributionState};
 use dsx_files::file_share::FOLDERS;
@@ -18,12 +20,13 @@ use dsx_files::folder_watch::FolderWatch;
 use dsx_protocol::host_api::types::GuestPort;
 use serde_json::{json, Value};
 
+use crate::choosing::default_id;
 use crate::distros::display_name;
 use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::lock::Lock;
 use crate::starting::Service;
-use crate::{install, layout, ports};
+use crate::{first_user, install, layout, own_settings, ports, versions};
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -38,7 +41,7 @@ struct Now {
     ports: Option<Vec<GuestPort>>,
 }
 
-fn word(state: DistributionState) -> &'static str {
+pub(crate) fn word(state: DistributionState) -> &'static str {
     match state {
         DistributionState::Starting => "starting",
         DistributionState::Running => "running",
@@ -54,11 +57,13 @@ fn all(state: &Path, now: &Now) -> Value {
         Some(ports) => ports.clone(),
         None => ports::at_rest(state, &ids),
     };
+    let default = default_id(state);
     let one = |id: &String| {
         let known = now.distributions.iter().flatten().find(|one| one.id == *id);
         let how = match known {
             Some(one) => word(one.state()),
-            None if now.starting => "starting",
+            // The one that is started first, as far as anybody can tell yet.
+            None if now.starting && default.as_ref() == Some(id) => "starting",
             None => "stopped",
         };
         let chosen = Chosen::read(state, id);
@@ -82,18 +87,35 @@ fn all(state: &Path, now: &Now) -> Value {
                 })
             })
             .collect();
+        let (picked, values) = (
+            own_settings::chosen(state, id),
+            first_user::shown_settings(state, id),
+        );
+        let options: Vec<Value> = own_settings::shown()
+            .map(|setting| {
+                json!({
+                    "name": setting.name(),
+                    "switch": setting.is_switch(),
+                    "value": values.get(setting).unwrap_or_default(),
+                    "chosen": picked.get(setting).is_some(),
+                })
+            })
+            .collect();
         json!({
             "id": id,
             "name": display_name(id),
             "sandbox": is_sandbox(),
+            "default": default.as_ref() == Some(id),
             "state": how,
             "problem": known.map(|one| one.problem.as_str()).unwrap_or_default(),
+            "options": options,
             "shares": shares,
             "folders": folders,
             "ports": ports,
         })
     };
     json!({
+        "version": versions::DSL,
         "unreachable": now.unreachable,
         "instances": ids.iter().map(one).collect::<Vec<_>>(),
     })
@@ -144,9 +166,20 @@ enum News {
 /// the program that reads the lines is gone however that ended.
 pub fn watch(
     state: &Path,
-    mut input: impl Read + Send + 'static,
+    input: impl Read + Send + 'static,
     out: &mut dyn Write,
 ) -> Result<(), String> {
+    // This program ends with the watch, and what still follows a service that runs ends with it.
+    tell_changes(state, input, out).map(drop)
+}
+
+/// [`watch`], with the thread that follows the service. It ends by itself once the service does,
+/// or at once when none runs.
+fn tell_changes(
+    state: &Path,
+    mut input: impl Read + Send + 'static,
+    out: &mut dyn Write,
+) -> Result<JoinHandle<()>, String> {
     let (tell, news) = channel();
     let over = tell.clone();
     thread("input", move || {
@@ -156,7 +189,7 @@ pub fn watch(
     })?;
     let (wake, woken) = channel();
     let (place, telling) = (state.to_owned(), tell.clone());
-    thread("service", move || follow(&place, &woken, &telling))?;
+    let following = thread("service", move || follow(&place, &woken, &telling))?;
     let mut watched: Option<(Vec<PathBuf>, FolderWatch)> = None;
     let mut look = move || -> Result<(), String> {
         // A distribution's own folder comes and goes with it.
@@ -183,7 +216,7 @@ pub fn watch(
     while let Ok(first) = news.recv() {
         for one in std::iter::once(first).chain(news.try_iter()) {
             match one {
-                News::Over => return Ok(()),
+                News::Over => return Ok(following),
                 News::Files => {
                     look()?;
                     let _ = wake.send(());
@@ -207,19 +240,18 @@ pub fn watch(
             let written = writeln!(out, "{line}").and_then(|()| out.flush());
             // Nobody reads any more.
             if written.is_err() {
-                return Ok(());
+                return Ok(following);
             }
             last = line;
         }
     }
-    Ok(())
+    Ok(following)
 }
 
-fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
+fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name(name.into())
         .spawn(run)
-        .map(drop)
         .map_err(|why| why.to_string())
 }
 
@@ -356,6 +388,45 @@ mod tests {
     }
 
     #[test]
+    fn l_fr19_a_setting_is_shown_as_it_is_wherever_it_was_changed() {
+        let state = two("options");
+        let shown = |id: &str, name: &str| {
+            let all = all(&state, &Now::default());
+            let options = instance(&all, id)["options"].as_array().unwrap().clone();
+            let one = options.into_iter().find(|one| one["name"] == name).unwrap();
+            (one["value"].clone(), one["chosen"].clone())
+        };
+        let user = "default-user";
+        // Nobody yet: the app offers to set them up.
+        assert_eq!(shown(UBUNTU, user), (json!(""), json!(false)));
+        let read = own_settings::Settings {
+            default_user: Some("ana".into()),
+            ..Default::default()
+        };
+        own_settings::keep_first(&state, UBUNTU, &read).unwrap();
+        assert_eq!(shown(UBUNTU, user), (json!("ana"), json!(false)));
+        crate::commands::set_default_user(&state, UBUNTU, "bo").unwrap();
+        assert_eq!(shown(UBUNTU, user), (json!("bo"), json!(true)));
+        assert_eq!(shown(ZORIN, user), (json!(""), json!(false)));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr10_the_default_distribution_is_shown_and_changes_with_the_choice() {
+        let state = two("default");
+        let defaults = || {
+            let all = all(&state, &Now::default());
+            [UBUNTU, ZORIN].map(|id| instance(&all, id)["default"] == true)
+        };
+        assert_eq!(defaults(), [true, false]);
+        crate::choosing::set_default(&state, ZORIN).unwrap();
+        assert_eq!(defaults(), [false, true]);
+        install::remove(&state, ZORIN).unwrap();
+        assert_eq!(crate::choosing::default_id(&state).as_deref(), Some(UBUNTU));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
     fn x_fr20_a_removed_distribution_is_gone_with_its_values_alone() {
         let state = two("removed");
         let set = |id: &str| SetGuestPort {
@@ -442,7 +513,7 @@ mod tests {
         let input = Input(Arc::new(Mutex::new(input)));
         let place = state.clone();
         let watching =
-            std::thread::spawn(move || watch(&place, input, &mut Lines(tells, Vec::new())));
+            std::thread::spawn(move || tell_changes(&place, input, &mut Lines(tells, Vec::new())));
         let mut heard = told.recv().unwrap();
         assert_eq!(instance(&heard, UBUNTU)["state"], "stopped");
         assert_eq!(instance(&heard, UBUNTU)["ports"], json!([]));
@@ -466,11 +537,13 @@ mod tests {
             heard = told.recv().unwrap();
         }
         drop(open);
-        watching.join().unwrap().unwrap();
+        let following = watching.join().unwrap().unwrap();
         // The lines end with it, and nothing is told after that.
         assert!(told
             .iter()
             .all(|line| line["instances"].as_array().unwrap().len() == 1));
+        // It looks into the folder until it ends.
+        following.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
     }
 }

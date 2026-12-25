@@ -1,114 +1,57 @@
-//! Downloads a publisher's image with the host's own `curl`, which Windows and macOS have and a
-//! Linux package of DSL asks for. It checks who it speaks to with the host's certificates, goes
-//! through the proxy the host's settings name for the address, and goes on where a download that
-//! was cut off ended.
+//! Downloads a publisher's image, and what DSL updates itself from, with the shared core's reading
+//! of the web, in DSL's name and over https alone.
 
-use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
 
-use dsx_proxy::{host, Way};
+use dsx_api::web::{Policy, Web};
 
 use crate::distros::Pin;
 
-/// Downloads the image of `pin` to `to`. Whoever calls this checks the image's sum.
+/// Reads an address, or a file, which only a build of DSL for a test names.
+pub fn web() -> Web {
+    Web::new(format!("DSL/{}", crate::versions::DSL)).with_policy(Policy {
+        https_only: true,
+        ..Policy::DOWNLOAD
+    })
+}
+
+/// Downloads the image of `pin` to `to`, going on with what is there already. Whoever calls this
+/// checks the image's sum.
 pub fn fetch(pin: &Pin, to: &Path) -> Result<(), String> {
-    let have = std::fs::metadata(to).map_or(0, |file| file.len());
-    if have == pin.download {
-        return Ok(());
-    }
-    if have > pin.download {
-        std::fs::remove_file(to).map_err(|why| format!("{}: {why}", to.display()))?;
-    }
-    let curl = program();
-    let mut last = String::new();
-    // The host names every way there it knows, the first choice first.
-    for way in host::ways(&pin.url) {
-        let status = Command::new(&curl)
-            .args(arguments(pin, &way))
-            .arg("--output")
-            .arg(to)
-            .arg(&pin.url)
-            .stdin(std::process::Stdio::null())
-            .status();
-        match status {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => {
-                last = format!(
-                    "{} could not be downloaded: curl ended with {status}",
-                    pin.url
-                )
-            }
-            Err(why) if why.kind() == io::ErrorKind::NotFound => {
-                return Err("curl is not installed, so DSL cannot download a distribution".into())
-            }
-            Err(why) => return Err(format!("{}: {why}", curl.display())),
+    let mut screen = std::io::stderr();
+    // Only a person reads how far it is.
+    let is_read = screen.is_terminal();
+    let mut told = None;
+    let result = web().resume(&pin.url, to, pin.download, &mut |have| {
+        let percent = have.saturating_mul(100) / pin.download.max(1);
+        if is_read && told != Some(percent) {
+            told = Some(percent);
+            let _ = write!(screen, "\rdsl: {percent}%");
         }
+    });
+    if told.is_some() {
+        eprintln!();
     }
-    Err(last)
-}
-
-/// The curl of the host itself where it has one, not one that is first on the user's path.
-fn program() -> PathBuf {
-    if cfg!(windows) {
-        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        PathBuf::from(windows).join("System32").join("curl.exe")
-    } else if cfg!(target_os = "macos") {
-        "/usr/bin/curl".into()
-    } else {
-        "curl".into()
-    }
-}
-
-fn arguments(pin: &Pin, way: &Way) -> Vec<String> {
-    // No settings file of the user's, as the first of all.
-    let mut words: Vec<String> = [
-        "--disable",
-        "--fail",
-        "--location",
-        "--proto",
-        "=https",
-        "--progress-bar",
-        "--retry",
-        "3",
-        "--continue-at",
-        "-",
-        "--max-filesize",
-    ]
-    .map(str::to_owned)
-    .into();
-    words.push(pin.download.to_string());
-    match way {
-        Way::Direct => words.extend(["--noproxy", "*"].map(str::to_owned)),
-        // The host's user is asked by a proxy that wants to know them, as by its other programs.
-        Way::Http(name, port) => words.extend([
-            "--proxy".to_owned(),
-            format!("http://{name}:{port}"),
-            "--proxy-anyauth".to_owned(),
-            "--proxy-user".to_owned(),
-            ":".to_owned(),
-        ]),
-        Way::Socks(name, port) => {
-            words.extend(["--proxy".to_owned(), format!("socks5h://{name}:{port}")]);
-        }
-    }
-    words
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::distros::{pin, Processor};
+    use dsx_api::update::download::Fetch;
 
     #[test]
-    fn a_download_goes_the_way_the_host_says_and_only_over_https() {
-        let pin = pin("ubuntu-24.04", Processor::X86_64).unwrap();
-        let direct = arguments(&pin, &Way::Direct);
-        assert!(direct.windows(2).any(|pair| pair == ["--proto", "=https"]));
-        assert!(direct.windows(2).any(|pair| pair == ["--noproxy", "*"]));
-        let through = arguments(&pin, &Way::Http("proxy.example".into(), 8080));
-        assert!(through.contains(&"http://proxy.example:8080".to_owned()));
-        assert!(through.contains(&pin.download.to_string()));
+    fn l_fr17_what_dsl_downloads_comes_over_https_alone() {
+        let mut out = Vec::new();
+        let why = web().fetch("http://dsl.invalid/list", &mut out);
+        assert!(why.unwrap_err().contains("not an https address"));
+        let path = std::env::temp_dir().join(format!("dsl-plain-{}", std::process::id()));
+        let mut pin = pin("ubuntu-24.04", Processor::X86_64).unwrap();
+        pin.url = "http://dsl.invalid/image".into();
+        assert!(fetch(&pin, &path).unwrap_err().contains("https"));
+        assert!(!path.exists());
     }
 
     #[test]

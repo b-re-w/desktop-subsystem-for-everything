@@ -7,14 +7,16 @@ import XCTest
 private final class FakeSubsystem: Subsystem, @unchecked Sendable {
     let lines: [String]
     var refusal: String?
+    var answer = ""
     private(set) var asked: [[String]] = []
     private(set) var followed = 0
 
     init(_ lines: [String]) { self.lines = lines }
 
-    func run(_ words: [String]) async throws {
+    func run(_ words: [String]) async throws -> String {
         asked.append(words)
         if let refusal { throw Failure(refusal) }
+        return answer
     }
 
     /// It says its lines and ends.
@@ -36,15 +38,18 @@ final class SettingsTests: XCTestCase {
     private let texts = Texts(folder: SettingsTests.folder, language: "en")
 
     private static let two = """
-        {"unreachable":false,"instances":[\
-        {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"state":"running","problem":"",\
+        {"version":"0.1.0","unreachable":false,"instances":[\
+        {"id":"ubuntu-24.04","name":"Ubuntu 24.04","sandbox":false,"default":true,"state":"running","problem":"",\
+        "options":[{"name":"default-user","switch":false,"value":"ana","chosen":true},\
+        {"name":"boot-command","switch":false,"value":"date","chosen":true},\
+        {"name":"hosts-file","switch":true,"value":"on","chosen":false}],\
         "shares":[{"name":"Documents","on":true}],"folders":["/Users/me/work"],\
         "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
         "taken":false,"changeable":true},\
         {"port":8000,"program":"","listening":false,"open":false,"host_port":9000,\
         "taken":true,"changeable":true}]},\
-        {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"state":"stopped",\
-        "problem":"","shares":[],"folders":[],"ports":[]}]}
+        {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,\
+        "state":"stopped","problem":"","options":[],"shares":[],"folders":[],"ports":[]}]}
         """
 
     private func model(_ subsystem: FakeSubsystem) async -> SettingsModel {
@@ -65,6 +70,44 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(model.items[0].instance.ports.count, 2)
         XCTAssertTrue(model.items[1].instance.ports.isEmpty)
         XCTAssertNil(model.notice)
+    }
+
+    func test_l_fr10_l_fr19_a_setting_is_asked_of_its_distribution_alone() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let (ubuntu, zorin) = (model.items[0], model.items[1])
+        XCTAssertEqual(model.items.map(\.instance.default), [true, false])
+        await model.makeDefault(zorin)
+        let options = ubuntu.instance.options
+        XCTAssertEqual(options[0].title(texts), "Default user")
+        await model.set(options[0], of: ubuntu, to: " bo ")
+        await model.set(options[0], of: ubuntu, to: "ana")
+        await model.set(options[0], of: ubuntu, to: "")
+        // No command is a choice too.
+        await model.set(options[1], of: ubuntu, to: "")
+        await model.turn(options[2], of: ubuntu, false)
+        XCTAssertEqual(subsystem.asked, [
+            ["set-default", "zorin-18-core"],
+            ["option", "ubuntu-24.04", "default-user", "bo"],
+            ["option", "ubuntu-24.04", "default-user", "--reset"],
+            ["option", "ubuntu-24.04", "boot-command", ""],
+            ["option", "ubuntu-24.04", "hosts-file", "off"],
+        ])
+    }
+
+    func test_l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let options = model.items[0].instance.options
+        XCTAssertFalse(options[0].needsUser)
+        var (user, command) = (options[0], options[1])
+        user.value = ""
+        command.value = ""
+        XCTAssertTrue(user.needsUser)
+        // An empty command is a choice, and no user.
+        XCTAssertFalse(command.needsUser)
+        await model.setUpUser(of: model.items[1])
+        XCTAssertEqual(subsystem.asked, [["set-up-user", "zorin-18-core"]])
     }
 
     func test_l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() async {
@@ -110,6 +153,45 @@ final class SettingsTests: XCTestCase {
         subsystem.refusal = nil
         await model.share("Documents", with: model.items[0], false)
         XCTAssertNil(model.refused)
+    }
+
+    func test_l_fr17_the_app_checks_and_updates_only_when_it_is_asked() async throws {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let dsl = Kind.all[0]
+        XCTAssertEqual(model.updates.map(\.title), ["DSL 0.1.0"])
+        XCTAssertEqual(model.updates[0].text(texts), "")
+        XCTAssertEqual(model.updates[0].button(texts), "Check for updates")
+        XCTAssertTrue(subsystem.asked.isEmpty)
+
+        subsystem.answer = #"{"version":"0.1.0","newer":"0.2.0"}"#
+        await model.update(dsl)
+        XCTAssertTrue(model.updates[0].text(texts).hasPrefix("Version 0.2.0 is available."))
+        // Ubuntu runs, so the button says that it is shut down.
+        XCTAssertTrue(model.updates[0].text(texts).contains("shuts down"))
+        XCTAssertEqual(model.updates[0].button(texts), "Shut down and update")
+        subsystem.refusal = "no approval"
+        await model.update(dsl)
+        XCTAssertEqual(model.updates[0].text(texts), "The update was not installed: no approval")
+        XCTAssertEqual(subsystem.asked, [["update", "--check", "--json"], ["update", "--stop"]])
+
+        // Nothing runs, and later the new version tells itself.
+        var update = Update(kind: dsl)
+        var report = try XCTUnwrap(Report.parse(Self.two))
+        for index in report.instances.indices { report.instances[index].state = "stopped" }
+        update.told(report)
+        XCTAssertEqual(update.press(), ["update", "--check", "--json"])
+        XCTAssertNil(update.press())
+        update.done(.success(subsystem.answer))
+        XCTAssertEqual(update.button(texts), "Update")
+        XCTAssertEqual(update.press(), ["update"])
+        report.version = "0.2.0"
+        update.told(report)
+        XCTAssertEqual(update.title, "DSL 0.2.0")
+        XCTAssertEqual(update.text(texts), "")
+        _ = update.press()
+        update.done(.success(#"{"version":"0.2.0","newer":null}"#))
+        XCTAssertEqual(update.text(texts), "This is the newest version.")
     }
 
     func test_x_fr20_every_language_has_every_text_with_its_places() {
