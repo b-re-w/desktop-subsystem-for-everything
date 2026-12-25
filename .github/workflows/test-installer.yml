@@ -476,7 +476,13 @@ jobs:
               otool -P "$programs/$program" | grep -A1 CFBundleName | tail -n 1
               otool -P "$programs/$program" | grep -q 'for Linux' || fail "$program has no name"
             done
+            # A folder the package made goes with it, unless something else is in it by now.
+            other=/usr/local/share/doc/dsl-installer-test
+            sudo touch "$other"
             sudo /usr/local/lib/dsl/packaging/uninstall.sh
+            [ -e "$other" ] || fail "the removal took a file of another program"
+            sudo rm "$other"
+            grep -qx /usr/local/share/doc before.txt || sudo rmdir /usr/local/share/doc
             ! pkgutil --pkg-info org.thisisthepy.dsl 2>/dev/null || fail "macOS still lists DSL as installed"
           else
             sudo apt-get purge -y -q desktop-subsystem-for-linux
