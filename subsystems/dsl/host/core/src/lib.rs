@@ -24,6 +24,7 @@
 //! - [`shells`]: the shells of the host's terminals in the guest.
 //! - [`starting`]: reaching the service, and starting it when it does not run.
 //! - [`units`]: what DSL puts into a running distribution without changing its files.
+//! - [`updating`]: whether setup is replacing or removing DSL.
 //! - [`windows`]: the distributions' app windows as windows of the host.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
@@ -55,5 +56,6 @@ pub mod session_end;
 pub mod shells;
 pub mod starting;
 pub mod units;
+pub mod updating;
 pub mod windows;
 pub mod wsl;

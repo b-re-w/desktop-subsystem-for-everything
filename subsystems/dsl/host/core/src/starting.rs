@@ -21,7 +21,7 @@ use crate::channels::Caller;
 use crate::integration::shell_folder::Folder;
 use crate::lock::Lock;
 use crate::session::Status;
-use crate::{channels, layout};
+use crate::{channels, layout, updating};
 
 #[cfg(target_os = "linux")]
 #[path = "launch.linux.rs"]
@@ -233,6 +233,7 @@ pub fn last_end(state: &Path) -> String {
 
 /// Starts the service, and waits until it takes requests or says why not.
 fn start(state: &Path, programs: Option<&Path>) -> Result<(), String> {
+    updating::check()?;
     let own;
     let programs = match programs {
         Some(programs) => programs,
