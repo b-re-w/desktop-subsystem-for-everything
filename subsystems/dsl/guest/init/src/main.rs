@@ -46,7 +46,10 @@ mod sys;
 fn main() {
     match std::env::args().next() {
         Some(name) if name.ends_with("/poweroff") => init::power_off(),
-        _ => init::main(),
+        _ => match (std::env::args().nth(1), std::env::args().nth(2)) {
+            (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
+            _ => init::main(),
+        },
     }
 }
 

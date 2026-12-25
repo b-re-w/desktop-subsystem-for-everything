@@ -19,7 +19,7 @@ use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
 use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
 
-use crate::distribution::{self, Distribution};
+use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
 use crate::shell;
 use crate::sys::{self, fail};
@@ -79,6 +79,14 @@ impl Running {
         // SAFETY: a signal to a child of this process that was not waited for yet.
         unsafe { libc::kill(systemd, signal) };
     }
+}
+
+/// A distribution that starts as soon as its disks are mounted.
+struct Beginning {
+    start: StartDistribution,
+    mounting: Mounting,
+    /// Whether it was asked to end meanwhile.
+    asked: bool,
 }
 
 /// DSL's service on the host, as long as it listens.
@@ -211,6 +219,7 @@ fn run() -> io::Result<()> {
         watch: watch::start()
             .inspect_err(|why| eprintln!("dsl-init: the host is not told of any app: {why}"))
             .ok(),
+        beginning: BTreeMap::new(),
         running: BTreeMap::new(),
         shells: BTreeMap::new(),
         is_idle: false,
@@ -219,7 +228,7 @@ fn run() -> io::Result<()> {
     };
     if !guest.host.listens() {
         for id in guest.line.distributions.clone() {
-            guest.start(StartDistribution {
+            guest.begin(StartDistribution {
                 id,
                 ..StartDistribution::default()
             });
@@ -227,7 +236,7 @@ fn run() -> io::Result<()> {
     }
     // A distribution that nobody asked to end may end too: each one's systemd stops as at the
     // power button.
-    while !guest.running.is_empty() || (guest.host.listens() && !guest.is_ending) {
+    while guest.has_any() || (guest.host.listens() && !guest.is_ending) {
         guest.wait()?;
     }
     Ok(())
@@ -239,6 +248,8 @@ struct Guest {
     line: CommandLine,
     signals: sys::Signals,
     watch: Option<watch::Watch>,
+    /// The distributions that do not run yet, each by the process that mounts its disks.
+    beginning: BTreeMap<libc::pid_t, Beginning>,
     /// The distributions, each by its systemd.
     running: BTreeMap<libc::pid_t, Running>,
     /// The processes that open a shell, until each is in its distribution.
@@ -252,6 +263,11 @@ struct Guest {
 }
 
 impl Guest {
+    /// Whether a distribution runs, or is about to.
+    fn has_any(&self) -> bool {
+        !self.running.is_empty() || !self.beginning.is_empty()
+    }
+
     /// Waits until something happens, and does what is to be done then.
     fn wait(&mut self) -> io::Result<()> {
         let mut waits = vec![wait_for(self.signals.fd()), wait_for(self.host.fd())];
@@ -292,6 +308,9 @@ impl Guest {
                 for (pid, one) in &mut self.running {
                     one.end(*pid, false);
                 }
+                for one in self.beginning.values_mut() {
+                    one.asked = true;
+                }
             }
         }
         // One signal may stand for the ends of several children.
@@ -304,12 +323,17 @@ impl Guest {
     /// Does what the host asks for.
     fn asked(&mut self, asked: Body) {
         match asked {
-            Body::StartDistribution(start) => self.start(start),
+            Body::StartDistribution(start) => self.begin(start),
             Body::StopDistribution(stop) => {
                 // One that ended meanwhile was said already.
                 let one = self.running.iter_mut().find(|(_, one)| one.id == stop.id);
                 if let Some((systemd, one)) = one {
                     one.end(*systemd, stop.force);
+                }
+                // The process that mounts its disks is left to finish: a file system that is made
+                // halfway could never be used again. Nothing starts after it.
+                for one in self.beginning.values_mut() {
+                    one.asked |= one.start.id == stop.id;
                 }
             }
             Body::OpenShell(asked) => {
@@ -349,10 +373,16 @@ impl Guest {
         }
     }
 
-    /// Starts a distribution, whichever others run.
-    fn start(&mut self, start: StartDistribution) {
+    /// The distributions that run or are about to.
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        let running = self.running.values().map(|one| &one.id);
+        running.chain(self.beginning.values().map(|one| &one.start.id))
+    }
+
+    /// Begins the start of a distribution, whichever others run: its disks are mounted.
+    fn begin(&mut self, start: StartDistribution) {
         let id = &start.id;
-        if self.running.values().any(|one| one.id == *id) {
+        if self.ids().any(|one| one == id) {
             return;
         }
         // Its disks are there for one that was installed when the guest started.
@@ -366,7 +396,36 @@ impl Guest {
         if let Some(why) = refused {
             return self.host.ended(id, why.to_owned());
         }
-        let others: Vec<String> = self.running.values().map(|one| one.id.clone()).collect();
+        match Mounting::begin(id) {
+            Ok(mounting) => {
+                let one = Beginning {
+                    start,
+                    mounting,
+                    asked: false,
+                };
+                self.beginning.insert(one.mounting.pid, one);
+            }
+            Err(error) => self.host.ended(id, format!("cannot start: {error}")),
+        }
+    }
+
+    /// The process that mounts a distribution's disks ended with `status`.
+    fn mounted(&mut self, one: Beginning, status: libc::c_int) {
+        let done = one.mounting.end(status);
+        let failure = match done {
+            Ok(()) if !one.asked => return self.start(one.start),
+            Ok(()) => String::new(),
+            Err(_) if one.asked => String::new(),
+            Err(why) => format!("cannot start: {why}"),
+        };
+        Distribution::clear(&one.start.id);
+        self.host.ended(&one.start.id, failure);
+    }
+
+    /// Starts a distribution whose disks are mounted.
+    fn start(&mut self, start: StartDistribution) {
+        let id = &start.id;
+        let others: Vec<String> = self.ids().cloned().collect();
         let started = Distribution {
             id,
             chosen: &start.chosen.clone().unwrap_or_default(),
@@ -415,6 +474,9 @@ impl Guest {
                 self.host.no_shell(shell, why);
             }
             return;
+        }
+        if let Some(one) = self.beginning.remove(&pid) {
+            return self.mounted(one, status);
         }
         let Some(one) = self.running.remove(&pid) else {
             return;
@@ -477,5 +539,88 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
         if let Err(error) = std::fs::write(place, "") {
             eprintln!("dsl-init: {}'s services do not start: {error}", one.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsl_base_protocol::types::{AskMemory, StopDistribution};
+    use dsx_transport::memory::{connection_pair, MemoryConnection};
+
+    /// A guest whose distribution `a` has its disks mounted still, by a process that is not there.
+    fn guest() -> (Guest, MemoryConnection) {
+        let (ours, theirs) = connection_pair();
+        let waits = std::os::unix::net::UnixStream::pair().unwrap().0;
+        let start = StartDistribution {
+            id: "a".into(),
+            ..StartDistribution::default()
+        };
+        let one = Beginning {
+            start,
+            mounting: Mounting::of(1, "no room"),
+            asked: false,
+        };
+        let guest = Guest {
+            host: Host(Some((Box::new(theirs), waits.into()))),
+            line: CommandLine {
+                distributions: vec!["a".into(), "b".into()],
+                report: false,
+            },
+            signals: sys::Signals::block(&[]).unwrap(),
+            watch: None,
+            beginning: BTreeMap::from([(1, one)]),
+            running: BTreeMap::new(),
+            shells: BTreeMap::new(),
+            is_idle: false,
+            next_job: None,
+            is_ending: false,
+        };
+        (guest, ours)
+    }
+
+    fn told(host: &mut MemoryConnection) -> Body {
+        decode(&host.recv(None).unwrap()).unwrap()
+    }
+
+    fn ended(host: &mut MemoryConnection) -> (String, String) {
+        match told(host) {
+            Body::DistributionEnded(ended) => (ended.id, ended.failure),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn l_fr13_the_host_is_answered_while_the_disks_of_a_distribution_are_mounted() {
+        let (mut guest, mut host) = guest();
+        guest.asked(Body::AskMemory(AskMemory { request: 7 }));
+        match told(&mut host) {
+            Body::MemoryUse(used) => assert_eq!((used.request, used.distributions.len()), (7, 0)),
+            other => panic!("{other:?}"),
+        }
+        // Asked for twice, it is begun once.
+        guest.begin(guest.beginning[&1].start.clone());
+        assert_eq!(guest.beginning.len(), 1);
+        guest.asked(Body::StopDistribution(StopDistribution {
+            id: "a".into(),
+            force: false,
+        }));
+        // It is off once its disks are nobody's any more, and was not started for that.
+        assert!(guest.has_any());
+        guest.ended(1, 0);
+        assert_eq!(ended(&mut host), ("a".into(), String::new()));
+        assert!(!guest.has_any());
+    }
+
+    #[test]
+    fn l_fr13_a_distribution_whose_disks_cannot_be_mounted_says_why() {
+        let (mut guest, mut host) = guest();
+        guest.ended(1, 1 << 8);
+        let (id, failure) = ended(&mut host);
+        assert_eq!(
+            (id.as_str(), failure.as_str()),
+            ("a", "cannot start: no room")
+        );
+        assert!(!guest.has_any());
     }
 }
