@@ -33,6 +33,9 @@ public struct Setting: Decodable, Equatable, Sendable {
     public var value: String
 
     public func title(_ texts: Texts) -> String { texts["Option_\(name)"] }
+
+    /// Whether this is the default user, and nobody is yet.
+    public var needsUser: Bool { name == "default-user" && value.isEmpty }
 }
 
 /// The host's drives or one of its standard folders, and whether the system sees it.
@@ -78,6 +81,9 @@ extension Instance {
 
     /// The words that make this system the one that opens when none is named.
     public func makeDefault() -> [String] { ["set-default", id] }
+
+    /// The words that open a terminal window, which asks for the default user.
+    public func setUpUser() -> [String] { ["set-up-user", id] }
 
     /// The words that turn a setting on or off.
     public func turn(_ setting: Setting, _ on: Bool) -> [String] {

@@ -28,6 +28,14 @@ public partial class InstanceView : UserControl
         }
     }
 
+    private async void OnUserSetUp(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<OptionRow>(sender) is { } option)
+        {
+            await option.SetUpUserAsync();
+        }
+    }
+
     private async void OnOptionLeft(object sender, KeyboardFocusChangedEventArgs e)
     {
         if (RowOf<OptionRow>(sender) is { } option)

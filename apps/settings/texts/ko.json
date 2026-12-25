@@ -19,6 +19,8 @@
   "Option_resolv-conf": "DSL이 /etc/resolv.conf 작성",
   "Option_windows-programs": "Windows 프로그램 실행",
   "Option_windows-path": "Windows의 PATH 추가",
+  "User_None": "아직 설정되지 않았습니다. 이 배포판을 터미널로 처음 열면 이름과 암호를 묻습니다.",
+  "User_SetUp": "설정",
   "Ports_Title": "localhost 포트",
   "Ports_Text": "이 컴퓨터의 프로그램은 localhost로 이 배포판의 서버에 연결합니다. 포트는 끄기 전까지 열려 있습니다.",
   "Ports_Empty": "이 배포판에서 포트를 사용하는 서버가 없습니다.",

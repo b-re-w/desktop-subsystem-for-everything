@@ -93,6 +93,21 @@ final class SettingsTests: XCTestCase {
         ])
     }
 
+    func test_l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let options = model.items[0].instance.options
+        XCTAssertFalse(options[0].needsUser)
+        var (user, command) = (options[0], options[1])
+        user.value = ""
+        command.value = ""
+        XCTAssertTrue(user.needsUser)
+        // An empty command is a choice, and no user.
+        XCTAssertFalse(command.needsUser)
+        await model.setUpUser(of: model.items[1])
+        XCTAssertEqual(subsystem.asked, [["set-up-user", "zorin-18-core"]])
+    }
+
     func test_l_fr20_a_ports_switch_and_number_are_asked_of_its_distribution() async {
         let subsystem = FakeSubsystem([Self.two])
         let model = await self.model(subsystem)

@@ -40,7 +40,10 @@ public class SettingsModelTests
             _told!(JsonSerializer.Serialize(new { unreachable, instances }));
     }
 
-    private static object Instance(string id, string state = "running", bool sandbox = false, params object[] ports) => new
+    private static object Instance(string id, string state = "running", bool sandbox = false, params object[] ports) =>
+        Instance("ana", id, state, sandbox, ports);
+
+    private static object Instance(string user, string id, string state, bool sandbox, object[] ports) => new
     {
         id,
         name = id.ToUpperInvariant(),
@@ -50,7 +53,7 @@ public class SettingsModelTests
         problem = "",
         options = new[]
         {
-            new { name = "default-user", @switch = false, value = "ana", chosen = true },
+            new { name = "default-user", @switch = false, value = user, chosen = true },
             new { name = "boot-command", @switch = false, value = "date", chosen = true },
             new { name = "hosts-file", @switch = true, value = "on", chosen = false },
         },
@@ -148,6 +151,23 @@ public class SettingsModelTests
             "option zorin default-user bo", "option zorin default-user --reset", "option zorin boot-command ",
             "option zorin hosts-file off",
         }, program.Asked);
+    }
+
+    [Fact]
+    public async Task l_fr11_a_distribution_without_a_default_user_offers_to_set_one_up()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("", "ubuntu", "running", false, Array.Empty<object>()), Instance("zorin"));
+
+        // An empty command is a choice, and no user.
+        Assert.Equal(new[] { true, false, false }, model.Instances[0].Options.Select(one => one.NeedsUser));
+        Assert.DoesNotContain(model.Instances[1].Options, one => one.NeedsUser);
+        await model.Instances[0].Options[0].SetUpUserAsync();
+        Assert.Equal(new[] { "set-up-user ubuntu" }, program.Asked);
+
+        // It was, in the terminal window.
+        program.Say(false, Instance("ubuntu"), Instance("zorin"));
+        Assert.False(model.Instances[0].Options[0].NeedsUser);
     }
 
     [Fact]

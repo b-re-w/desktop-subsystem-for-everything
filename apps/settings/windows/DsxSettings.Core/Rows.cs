@@ -173,6 +173,12 @@ public sealed class OptionRow : Row<Option>
     public bool IsText => !Value.IsSwitch;
     public bool IsOn => Value.Value == "on";
     public string Text => Value.IsSwitch ? "" : Value.Value;
+    /// <summary>Whether this is the default user, and nobody is yet.</summary>
+    public bool NeedsUser => Value.Name == "default-user" && Text.Length == 0;
+    public string SetUpName => AccessibleText.ItemName(_text, _text.Get("User_SetUp"), Title);
+
+    /// <summary>Opens a terminal window that asks for the default user.</summary>
+    public Task SetUpUserAsync() => _owner.DoAsync("set-up-user");
 
     /// <summary>Gives the setting the value that was typed. An empty one is what it is without a
     /// choice, except for a command, which there is then none of.</summary>

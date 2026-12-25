@@ -19,6 +19,8 @@
   "Option_resolv-conf": "DSL が /etc/resolv.conf を作成する",
   "Option_windows-programs": "Windows プログラムを実行する",
   "Option_windows-path": "Windows の PATH を追加する",
+  "User_None": "まだ設定されていません。このディストリビューションのターミナルを初めて開くと、名前とパスワードをたずねます。",
+  "User_SetUp": "設定する",
   "Ports_Title": "localhost のポート",
   "Ports_Text": "このコンピューターのプログラムは、このディストリビューションのサーバーに localhost で接続します。ポートはオフにするまで開いています。",
   "Ports_Empty": "このディストリビューションでポートを待ち受けているプログラムはありません。",

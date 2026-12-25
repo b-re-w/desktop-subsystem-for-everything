@@ -146,6 +146,13 @@ private struct TextRow: View {
             .onChange(of: typing) { if !$0 { set() } }
             .onChange(of: setting.value) { typed = $0 }
             .onChange(of: model.refusals) { _ in typed = setting.value }
+        if setting.needsUser {
+            HStack {
+                Words(model.texts["User_None"]).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button(model.texts["User_SetUp"]) { Task { await model.setUpUser(of: item) } }
+            }
+        }
     }
 
     private func set() {

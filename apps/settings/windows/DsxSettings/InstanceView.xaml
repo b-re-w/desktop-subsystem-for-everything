@@ -29,9 +29,16 @@
                 <DataTemplate>
                     <ui:CardControl>
                         <ui:CardControl.Header>
-                            <TextBlock l:Words.Text="{Binding Title, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                            <StackPanel>
+                                <TextBlock l:Words.Text="{Binding Title, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                                <TextBlock Text="{l:Text User_None}" Style="{StaticResource CardDescription}"
+                                           Visibility="{Binding NeedsUser, Mode=OneWay, Converter={StaticResource Visible}}" />
+                            </StackPanel>
                         </ui:CardControl.Header>
-                        <Grid>
+                        <StackPanel Style="{StaticResource CardControls}">
+                            <ui:Button Content="{l:Text User_SetUp}" Click="OnUserSetUp" Margin="0,0,8,0"
+                                       Visibility="{Binding NeedsUser, Mode=OneWay, Converter={StaticResource Visible}}"
+                                       AutomationProperties.Name="{Binding SetUpName}" />
                             <ui:TextBox Width="220" ClearButtonEnabled="False" Text="{Binding Text, Mode=OneWay}"
                                         Visibility="{Binding IsText, Converter={StaticResource Visible}}"
                                         LostKeyboardFocus="OnOptionLeft" KeyDown="OnOptionKey"
@@ -39,7 +46,7 @@
                             <l:SettingSwitch IsChecked="{Binding IsOn, Mode=OneWay}" Click="OnOptionSwitched"
                                              Visibility="{Binding IsSwitch, Converter={StaticResource Visible}}"
                                              AutomationProperties.Name="{Binding Title}" />
-                        </Grid>
+                        </StackPanel>
                     </ui:CardControl>
                 </DataTemplate>
             </l:RowList.ItemTemplate>

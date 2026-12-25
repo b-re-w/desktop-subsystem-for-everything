@@ -19,6 +19,8 @@
   "Option_resolv-conf": "DSL menulis /etc/resolv.conf",
   "Option_windows-programs": "Jalankan program Windows",
   "Option_windows-path": "Tambahkan PATH Windows",
+  "User_None": "Belum disiapkan. Terminal pertama distribusi ini meminta nama dan kata sandi.",
+  "User_SetUp": "Siapkan",
   "Ports_Title": "Port di localhost",
   "Ports_Text": "Program di komputer ini menjangkau server di distribusi ini melalui localhost. Port terbuka sampai Anda mematikannya.",
   "Ports_Empty": "Tidak ada program di distribusi ini yang mendengarkan di port.",
