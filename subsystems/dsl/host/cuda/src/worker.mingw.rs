@@ -9,14 +9,15 @@
 //! that waited for the kernel ([`Program::printed`]). This process's own lines go to the standard
 //! error it was started with.
 
-use crate::pipe::{first_of, wide, Pipe, Under};
 use crate::serve::{serve, Library as Calls, Order};
 use crate::service::{CUDA_LIBRARY, HEAD, LINE, NVML_LIBRARY};
+use crate::ROOM;
 use crate::{cuda, nvml, word_at, Memory, Program};
 use dsl_cuda_calls::generate::{ERRORS, OUTPUT};
 use dsl_cuda_calls::ring::{Bell, Region, REGION};
 use dsl_cuda_calls::{variables, Ask, Hello, Library, LineKind, LONGEST_ENVIRONMENT, TAKEN};
 use dsx_memory::{Borrowed, Lent};
+use dsx_process::pipe::{first_of, wide, Pipe, Under};
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
@@ -61,7 +62,7 @@ impl Printed {
     /// Has everything of this process's that writes to standard file `number` write here.
     fn new(number: c_int) -> io::Result<Self> {
         let name = format!(r"\\.\pipe\dsl-cuda-{}-printed-{number}", std::process::id());
-        let (pipe, theirs) = Pipe::pair(&name)?;
+        let (pipe, theirs) = Pipe::pair(&name, ROOM)?;
         let which = if number == 1 {
             STD_OUTPUT_HANDLE
         } else {
@@ -213,13 +214,16 @@ impl Program for This {
     }
 }
 
-impl Bell for Pipe {
+/// The connection of one of the program's threads, as what wakes it and is waited on.
+struct Line<'a>(&'a Pipe);
+
+impl Bell for Line<'_> {
     fn ring(&self) -> io::Result<()> {
-        (&mut &*self).write_all(&[1])
+        (&mut &*self.0).write_all(&[1])
     }
 
     fn wait(&self) -> io::Result<()> {
-        (&mut &*self).read_exact(&mut [0])
+        (&mut &*self.0).read_exact(&mut [0])
     }
 }
 
@@ -426,7 +430,7 @@ impl This {
             Some(Loaded::Nvml(process)) => Box::new(nvml::State::new(process)),
             None => return,
         };
-        if let Err(error) = serve(region, pipe, &self.order, &*self, &mut *state) {
+        if let Err(error) = serve(region, &Line(pipe), &self.order, &*self, &mut *state) {
             // Its connection ends, and nothing else does.
             self.say(&format!("a thread's calls ended: {error}"));
         }

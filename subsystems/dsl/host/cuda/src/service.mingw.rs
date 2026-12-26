@@ -12,10 +12,11 @@
 //! worker's process is gone altogether, and only then does the guest's kernel hear that nobody
 //! uses it any more.
 
-use crate::pipe::{event, first_of, raw, set, Allowed, Pipe, Under};
+use crate::ROOM;
 use dsl_cuda_calls::generate::Table;
 use dsl_cuda_calls::{Hello, Library, LineKind, CUDA, NVML};
 use dsx_memory::Lent;
+use dsx_process::pipe::{event, first_of, raw, set, Allowed, Pipe, Under};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -110,7 +111,7 @@ impl Service {
             workers: Mutex::default(),
             hashes: [hash(CUDA).map_err(wrong)?, hash(NVML).map_err(wrong)?],
         });
-        let first = Pipe::listen(&place, Some(&shared.allowed), true)?;
+        let first = Pipe::listen(&place, Some(&shared.allowed), true, ROOM)?;
         let stop = Arc::new(event()?);
         let thread = std::thread::Builder::new().name("cuda".into()).spawn({
             let stop = Arc::clone(&stop);
@@ -158,7 +159,7 @@ impl Shared {
             // The next is there before this one is heard, so that nobody finds none.
             let next = match connected {
                 Ok(false) => return,
-                _ => Pipe::listen(&self.place, Some(&self.allowed), false),
+                _ => Pipe::listen(&self.place, Some(&self.allowed), false, ROOM),
             };
             let next = match next {
                 Ok(next) => next,
@@ -220,8 +221,8 @@ impl Shared {
         let place = format!("{}.{first:016x}{second:016x}", self.place);
         // It listens before the program hears that it was taken, and may lend. That it is the
         // first says that no other program has the key.
-        let loans = Pipe::listen(&place, Some(&self.allowed), true)?;
-        let (output, theirs) = Pipe::pair(&format!("{place}.done"))?;
+        let loans = Pipe::listen(&place, Some(&self.allowed), true, ROOM)?;
+        let (output, theirs) = Pipe::pair(&format!("{place}.done"), ROOM)?;
         let mut child = Command::new(&self.worker)
             .stdin(Stdio::piped())
             .stdout(Stdio::from(theirs))
@@ -348,7 +349,8 @@ impl Worker {
                     };
                 }
             };
-            let pipe = std::mem::replace(&mut next, Pipe::listen(place, Some(allowed), false)?);
+            let pipe =
+                std::mem::replace(&mut next, Pipe::listen(place, Some(allowed), false, ROOM)?);
             if !came || pipe.client()? != self.lender {
                 continue;
             }

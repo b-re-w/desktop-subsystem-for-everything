@@ -614,6 +614,7 @@ dependencies = [
  "dsl-guest-nvml",
  "dsx-base",
  "dsx-memory",
+ "dsx-process",
  "windows-sys 0.61.2",
 ]
 
@@ -767,7 +768,6 @@ dependencies = [
  "dsx-base",
  "dsx-kernel",
  "dsx-memory",
- "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
  "dsx-transport",
