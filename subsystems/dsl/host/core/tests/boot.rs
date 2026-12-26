@@ -504,6 +504,9 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     );
     window.type_in("echo size-$(stty size | tr ' ' x)\r");
     window.until("size-30x100", soon);
+    // Before each prompt the shell reads its terminal's size and sets it again (`set_winsize` of GNU
+    // Readline). A size that comes between the two is lost, in any terminal, and is never told again.
+    window.until("# ", soon);
     window.resize(41, 117);
     // The size reaches the shell on its own way, so it is asked for until it is there.
     window
