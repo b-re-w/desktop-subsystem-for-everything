@@ -30,6 +30,7 @@ use std::thread::JoinHandle;
 use dsl_host_core::channels::{self, Caller};
 use dsl_host_core::control::Control;
 use dsl_host_core::held::{self, Held};
+use dsl_host_core::integration::opener;
 use dsl_host_core::kernel::{self, Start};
 use dsl_host_core::looking::Looking;
 use dsl_host_core::orders::Kernel;
@@ -46,7 +47,9 @@ use dsl_host_core::{
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::admissions::Admissions;
+use dsx_process::ending::starts_again;
 use dsx_process::link_listener::Carries;
+use dsx_process::session::SessionState;
 use dsx_transport::{Connection, Stop};
 
 #[cfg(windows)]
@@ -143,16 +146,27 @@ fn main() -> ExitCode {
     let waiting = Arc::new(Waiting::default());
     let done = Arguments::read().and_then(|arguments| {
         if arguments.leave {
-            return leaving::leave(&arguments.state).map(|()| ExitCode::SUCCESS);
+            let left = leaving::leave(&arguments.state);
+            return left.map(|()| (ExitCode::SUCCESS, Vec::new(), PathBuf::new()));
         }
         if let Some(place) = &arguments.tell {
             *lock(&waiting.0) = Some(Starter::at(place)?);
         }
         run(&arguments, &waiting, &mut held)
+            .map(|(code, again)| (code, again, arguments.state.clone()))
     });
+    if let Ok((_, again, state)) = &done {
+        if !again.is_empty() {
+            // The next service has the log and the state.
+            drop(held.take());
+            if let Err(why) = start_again(state, again) {
+                eprintln!("dsl-hostd: DSL did not start again: {why}");
+            }
+        }
+    }
     starting::over();
     match done {
-        Ok(code) => code,
+        Ok((code, ..)) => code,
         Err(why) => {
             eprintln!("dsl-hostd: {why}");
             waiting.tell(Err(&why));
@@ -169,12 +183,20 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 /// service may start, and before `dsl stop`, which waits for the same, returns.
 type UntilEnd = Option<(log::UntilWritten, running::Running)>;
 
+/// How a run of the guest ended.
+struct Ended {
+    code: ExitCode,
+    why: String,
+    /// The distributions to start again at once ([`starts_again`]).
+    again: Vec<String>,
+}
+
 /// Runs DSL. As the user's service it says all to its log, which `held` then has.
 fn run(
     arguments: &Arguments,
     waiting: &Arc<Waiting>,
     held: &mut UntilEnd,
-) -> Result<ExitCode, String> {
+) -> Result<(ExitCode, Vec<String>), String> {
     let state = arguments.state.as_path();
     layout::make_folder(state)
         .and_then(|()| channels::make_folders(state))
@@ -202,9 +224,11 @@ fn run(
     let say_ended = |why: &str| replace_in_new_folder(&ended, why.as_bytes(), "new");
     say_ended(DIED).map_err(at(&ended))?;
     let done = run_guest(arguments, waiting, running);
-    let (Ok((_, why)) | Err(why)) = &done;
+    let (Ok(Ended { why, .. }) | Err(why)) = &done;
     say_ended(why).map_err(at(&ended))?;
-    done.map(|(code, _)| code)
+    let done = done?;
+    // Without a log it is a test's or a developer's, whose input is its life.
+    Ok((done.code, if is_service { done.again } else { Vec::new() }))
 }
 
 /// Runs the guest from its start to its end, and gives why it ended.
@@ -212,7 +236,7 @@ fn run_guest(
     arguments: &Arguments,
     waiting: &Arc<Waiting>,
     running: &running::Running,
-) -> Result<(ExitCode, String), String> {
+) -> Result<Ended, String> {
     let state = arguments.state.as_path();
     let own = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
     let programs = own.parent().ok_or("this program is in no folder")?;
@@ -377,6 +401,11 @@ fn run_guest(
         &said.unwrap_or_default(),
     );
     eprintln!("dsl-hostd: {why}");
+    let was_up = session.status().state == SessionState::Active;
+    let again = match starts_again(status.code(), was_up) {
+        true => session.on(),
+        false => Vec::new(),
+    };
     session.stopped(&why);
     waiting.tell(Err(&why));
     answering.end();
@@ -385,7 +414,19 @@ fn run_guest(
         Some(code) => ExitCode::from(code.clamp(1, 255) as u8),
         None => ExitCode::FAILURE,
     };
-    Ok((code, why))
+    Ok(Ended { code, why, again })
+}
+
+/// Starts DSL again with the distributions `ids`, for nobody who waits.
+fn start_again(state: &Path, ids: &[String]) -> Result<(), String> {
+    let Some((first, others)) = ids.split_first() else {
+        return Ok(());
+    };
+    starting::ensure(state, None, first)?;
+    for id in others {
+        opener::start(state, id)?;
+    }
+    Ok(())
 }
 
 /// Has the tarball of the distribution `id` go to whoever started this service, which ends after that

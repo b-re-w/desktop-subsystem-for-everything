@@ -61,6 +61,26 @@ function Get-DslFirewallRules {
         Get-NetFirewallRule
 }
 
+# What Windows has of a program that it starts before another is ended, for every program of the computer.
+function Get-Ends {
+    $options = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+    $exits = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit'
+    foreach ($key in @(Get-ChildItem $options, $exits -ErrorAction SilentlyContinue)) {
+        foreach ($name in $key.GetValueNames()) { "$($key.PSChildName) $name $($key.GetValue($name))" }
+        if (-not $key.ValueCount) { "$($key.PSChildName) is there" }
+    }
+}
+
+# Windows starts DSL's program before a process of a distribution is ended, and waited for it when setup tried.
+function Assert-EndsTold {
+    $ends = @(Get-Ends | Where-Object { $_ -like 'dsl-process.exe *' })
+    $ends | Out-Host
+    foreach ($wanted in 'GlobalFlag 512', 'ReportingMode 1', 'IgnoreSelfExits 1', "MonitorProcess `"$Programs\dsl-notice.exe`" %e") {
+        if ($ends -notcontains "dsl-process.exe $wanted") { throw "Windows lacks: $wanted" }
+    }
+    if (-not ($ends -match 'WaitsInBuild \d+\.\d+$')) { throw 'Windows was not seen to wait before it ends a program' }
+}
+
 function Get-DslProcesses {
     Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Programs\*" }
 }
@@ -84,6 +104,7 @@ function Get-Computer {
         Path = Get-SystemPath
         Services = @(Get-CimInstance Win32_Service | ForEach-Object { $_.Name -replace '_[0-9a-f]{4,}$' } | Sort-Object -Unique)
         Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object { -not (Test-DefenderDriver $_) } | ForEach-Object Name | Sort-Object -Unique)
+        Ends = @(Get-Ends | Where-Object { $_ -notlike 'dsl-process.exe *' })
         ProgramFiles = (Get-Acl $env:ProgramFiles).Sddl
         WslConfig = (Get-FileHash "$env:USERPROFILE\.wslconfig").Hash
         WslDistributions = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |

@@ -471,7 +471,7 @@ pub fn why_ended(status: Option<i32>, how: &str, asked: bool, said: &str) -> Str
              asked for{because}"
         ),
         Some(code::CUT) => "DSL stopped, as a program outside it ended one of its programs in the \
-                            middle of the kernel's work; it starts again when it is asked for"
+                            middle of the kernel's work; it starts again"
             .to_owned(),
         _ if said.is_empty() => {
             format!("DSL crashed ({how}); it starts again when it is asked for")
@@ -661,7 +661,7 @@ mod tests {
     fn x_fr35_a_program_ended_in_the_middle_of_the_kernels_work_is_told_as_no_crash() {
         let why = told(code::CUT, "the guest has to start again");
         assert!(why.contains("a program outside it ended one of its programs"));
-        assert!(why.ends_with("it starts again when it is asked for"));
+        assert!(why.ends_with("it starts again"));
         assert!(!why.contains("crashed"));
     }
 

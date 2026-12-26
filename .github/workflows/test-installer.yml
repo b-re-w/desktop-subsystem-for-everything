@@ -108,6 +108,11 @@ jobs:
           "$rules"
           if ("$rules" -ne 'Domain Block Private Allow Public Block') { throw "the firewall has: $rules" }
 
+      - name: x_fr35_windows_tells_of_the_end_of_a_distributions_process
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Assert-EndsTold
+
       - name: l_fr2_the_first_user_adds_ubuntu_and_opens_a_shell
         run: |
           . .github/scripts/installer/installed.ps1
@@ -154,6 +159,7 @@ jobs:
           $left = @(Get-DslProcesses | Where-Object { $_.ProcessId -in $old })
           if ($left) { throw "the update left $($left.Name) running" }
           Assert-OneDslEntry
+          Assert-EndsTold
           if ((Get-Item $Key).GetValueNames() -contains 'Updating') { throw 'DSL is still held as if it were being updated' }
           Assert-ShutDown $env:USERPROFILE
           Assert-ShutDown "$env:SystemDrive\Users\dsl-second"
@@ -172,6 +178,7 @@ jobs:
           Invoke-Setup $env:NEXT '/repair', '/quiet', '/norestart' repair
           if (-not (Test-Path "$Programs\cuda\libcuda.so.1")) { throw 'the repair did not put the file back' }
           if (@(Get-DslFirewallRules).Count -ne 3) { throw 'the firewall does not have its three rules' }
+          Assert-EndsTold
 
       - name: x_fr11_a_removal_leaves_the_distributions_alone_and_nothing_else
         run: |
@@ -190,6 +197,7 @@ jobs:
             Get-DslKeys | ForEach-Object PSPath
             Get-DslProcesses | ForEach-Object Name
             Get-DslFirewallRules | ForEach-Object DisplayName
+            Get-Ends | Where-Object { $_ -like 'dsl-process.exe *' }
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -Force | Where-Object Name -notin distros, installed | ForEach-Object FullName
             Get-ChildItem "$env:ProgramData\Package Cache" -Recurse -Include setup-*.exe, dsl-*.msi -ErrorAction SilentlyContinue | ForEach-Object FullName
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Microsoft\Windows Terminal\Fragments\DSL" -Force -ErrorAction SilentlyContinue | ForEach-Object FullName
