@@ -73,9 +73,15 @@ fn l_fr18_a_program_of_windows_runs_from_the_shell() {
         let done = Command::new("whoami.exe").args(arguments).output().unwrap();
         said(&done)
     };
-    let user = shell.run(&["whoami.exe"]);
-    assert_eq!(said(&user), who(&[]));
-    let groups = said(&shell.run(&["whoami.exe", "/groups"]));
+    // By its place: Git for Windows has a program of the same name, which knows no groups and may come
+    // first in the user's `Path`.
+    let there = |argument: &str| {
+        let whoami = "cmd.exe /c '%SystemRoot%\\System32\\whoami.exe'";
+        said(&run_script(&shell, &format!("{whoami} {argument}")))
+    };
+    assert_eq!(there(""), who(&[]));
+    let groups = there("/groups");
+    assert!(groups.contains("S-1-16-"), "no level is among {groups}");
     let has_ordinary = dsx_base::user::ordinary_token().unwrap().is_some();
     if has_ordinary || !is_elevated(&who(&["/groups"])) {
         assert!(!is_elevated(&groups), "{groups}");

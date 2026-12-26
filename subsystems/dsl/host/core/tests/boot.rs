@@ -122,8 +122,12 @@ fn share(programs: &Path, state: &Path, id: &str, folder: &Path) {
 /// who opened one of those would be taken for that program.
 ///
 /// The distribution's own service says over the one there is which app a sound is of, and hears how loud
-/// the user has it. It has no part in the sound itself.
-const DEVICES_OF_THE_HOST: [&str; 1] = ["host-dsl-sound"];
+/// the user has it. It has no part in the sound itself. Where DSL shows apps in windows of Windows, the
+/// distribution's compositor hands them over the other.
+#[cfg(windows)]
+const DEVICES_OF_THE_HOST: &[&str] = &["host-dsl-sound", "host-dsl-windows"];
+#[cfg(not(windows))]
+const DEVICES_OF_THE_HOST: &[&str] = &["host-dsl-sound"];
 
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
@@ -320,7 +324,9 @@ impl Shell {
 impl Shell {
     /// Shuts the distribution down, which ends DSL. The next command starts both.
     fn power_off(&self) {
-        self.run(&["systemctl", "poweroff"]);
+        // The distribution's default user may be one who is not allowed to.
+        let root = ["-u", "root", "--cd", "~"];
+        self.run_as(None, &root, &["systemctl", "poweroff"]);
         if let Ok(Some(service)) = starting::Service::connect(&self.state) {
             let _ = service.watch(|_| false);
         }
@@ -351,6 +357,18 @@ impl Shell {
 impl Drop for Shell {
     /// Shuts the distribution down, and says what DSL said meanwhile.
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Another distribution may run as well, and what DSL said until here is what matters.
+            println!("== dsl.log as the test failed\n{}", self.log());
+            let mut dsl = program(&self.programs, "dsl");
+            let _ = dsl
+                .arg("--state")
+                .arg(&self.state)
+                .args(["stop", "--all"])
+                .status();
+            println!("== {}", starting::last_end(&self.state));
+            return;
+        }
         self.power_off();
         println!("== dsl.log\n{}", self.log());
         println!("== {}", starting::last_end(&self.state));
