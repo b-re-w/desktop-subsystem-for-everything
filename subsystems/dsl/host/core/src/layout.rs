@@ -195,6 +195,11 @@ pub fn log(state: &Path) -> PathBuf {
     state.join("dsl.log")
 }
 
+/// The same of the start before that.
+pub fn log_before(state: &Path) -> PathBuf {
+    state.join("dsl.log.1")
+}
+
 /// What the programs that have the apps' windows said, since the first of them last started.
 pub fn windows_log(state: &Path) -> PathBuf {
     state.join("windows.log")

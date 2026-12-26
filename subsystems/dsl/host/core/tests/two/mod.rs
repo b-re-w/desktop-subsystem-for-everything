@@ -374,6 +374,9 @@ fn l_fr19_each_has_settings_of_its_own(two: &Two, first: &str, second: &str) {
     two.must(&["option", first, "host-name", "chosen"]);
     let own = two.say(second, "hostname");
     assert_eq!(own, second.replace('.', "-"));
+    // Which file systems may be written to, for when what was written now is not there later.
+    let words = ["shell", "-d", second, "-u", "root", "--"];
+    two.dsl(&[&words[..], &["cat", "/proc/self/mountinfo"]].concat());
 
     two.must(&["stop", second]);
     two.must(&["stop", first]);
