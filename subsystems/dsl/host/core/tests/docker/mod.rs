@@ -92,6 +92,9 @@ fn say_what_is_reached(shell: &Shell) {
 /// that its container left without a word is known for that after a minute.
 fn say_what_was_lost(shell: &Shell) {
     shell.run(&["sh", "-c", "date; dmesg --time-format iso | grep forward:"]);
+    // Which program ended by a fault, and where.
+    let faults = "dmesg --time-format iso | grep -A 30 'fatal signal'";
+    shell.run(&["sh", "-c", faults]);
 }
 
 /// Fails with what was said when it is not as it should be.
