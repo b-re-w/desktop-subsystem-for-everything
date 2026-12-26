@@ -3,7 +3,7 @@
 //!
 //! A compositor in each distribution hands its apps' windows over a connection of its own
 //! ([`guests`]), and this side makes them windows of the host's desktop. On a Linux host the
-//! apps' GPU buffers come beside it as they are ([`buffers`]) and go to the host's Wayland. On a
+//! apps' GPU buffers come beside it as they are ([`buffer_link`]) and go to the host's Wayland. On a
 //! Windows host the service hands the connections to a program of the user's desktop (`dsl-wm`),
 //! which reads the apps' own memory and has a program for each app's windows.
 
@@ -11,13 +11,10 @@
 #[path = "windows/app_window.mingw.rs"]
 pub mod app_window;
 #[cfg(target_os = "linux")]
-#[path = "windows/buffers.linux.rs"]
-pub mod buffers;
+#[path = "windows/buffer_link.linux.rs"]
+pub mod buffer_link;
 pub mod clips;
-#[cfg(target_os = "linux")]
-#[path = "windows/desktop.linux.rs"]
-mod desktop;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod drag;
 pub mod guests;
 #[cfg(windows)]
@@ -39,8 +36,11 @@ pub mod program;
 #[cfg(windows)]
 #[path = "windows/service.mingw.rs"]
 mod service;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod tasks;
+#[cfg(target_os = "linux")]
+#[path = "windows/wayland.linux.rs"]
+mod wayland;
 #[cfg(windows)]
 #[path = "windows/wm.mingw.rs"]
 pub mod wm;
@@ -60,9 +60,9 @@ mod host {
     use dsx_process::link_listener::Carries;
     use dsx_transport::Stop;
 
-    use super::buffers::Buffers;
-    use super::desktop::{door, Desktop, Door, Event};
+    use super::buffer_link::Buffers;
     use super::guests;
+    use super::wayland::{door, Door, Event, Screen};
     use crate::channels::{self, Caller};
     use crate::looking::{Counted, Looking};
     use crate::parts::{Given, Part, Running};
@@ -90,21 +90,21 @@ mod host {
 
     fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
         let said = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
-        let (door, inside) = door().map_err(|e| said("no way into the desktop", &e))?;
+        let (door, events) = door().map_err(|e| said("no way into the desktop", &e))?;
         let (connected, connects) = mpsc::channel();
         let own = door.clone();
         std::thread::Builder::new()
             .name("dsl-desktop".into())
             .spawn(move || {
-                let desktop = match Desktop::connect(own) {
-                    Ok(desktop) => desktop,
+                let screen = match Screen::connect(&own, events) {
+                    Ok(screen) => screen,
                     Err(error) => {
                         let _ = connected.send(Err(error));
                         return;
                     }
                 };
                 let _ = connected.send(Ok(()));
-                if let Err(error) = desktop.run(&inside) {
+                if let Err(error) = screen.run() {
                     eprintln!("dsl-hostd: {error}");
                 }
             })
@@ -118,11 +118,8 @@ mod host {
         // First, as it finds out whether another service of this state has the places.
         let mut listener = channels::bind(&links[0].1, Carries::Frames, Caller::Guest)
             .map_err(|e| said("no socket for the apps' windows", &e))?;
-        let taken = Buffers::bind(Path::new(&links[1].1))
+        let taken = Buffers::take(Path::new(&links[1].1), Arc::new(door.clone()))
             .map_err(|e| said("no socket for the apps' pictures", &e))?;
-        taken
-            .serve(Arc::new(door.clone()))
-            .map_err(|e| said("the apps' pictures are not taken", &e))?;
         let stop = Stop::new();
         let stopped = stop.clone();
         let hears = Counted {

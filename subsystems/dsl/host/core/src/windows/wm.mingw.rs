@@ -704,7 +704,7 @@ impl Manager {
                 frame,
                 shown,
             } => {
-                if let Some(guest) = self.guest_of(display) {
+                if let Some(guest) = self.tasks.whose(display) {
                     self.pictures(guest, |pictures| pictures.drawn(display, frame, shown));
                 }
             }
@@ -772,7 +772,7 @@ impl Manager {
         match body {
             Body::LentBuffer(told) => self.pictures(guest, |pictures| pictures.lent(told)),
             Body::LentBufferGone(gone) => self.pictures(guest, |pictures| pictures.gone(gone)),
-            Body::MemoryFrame(frame) if self.tasks.shows(guest, frame.display_id) => {
+            Body::MemoryFrame(frame) if self.tasks.whose(frame.display_id) == Some(guest) => {
                 self.pictures(guest, |pictures| pictures.frame(frame));
             }
             Body::MemoryFrame(frame) => {
@@ -797,12 +797,6 @@ impl Manager {
                 None => eprintln!("dsl-wm: a distribution said something that is not for a host"),
             },
         }
-    }
-
-    fn guest_of(&self, display: u32) -> Option<u32> {
-        (self.peers.keys())
-            .copied()
-            .find(|guest| self.tasks.shows(*guest, display))
     }
 
     fn carry_out(&mut self, done: Vec<tasks::Do>) {
@@ -837,7 +831,7 @@ impl Manager {
     }
 
     fn opened(&mut self, display: u32) {
-        let Some(guest) = self.guest_of(display) else {
+        let Some(guest) = self.tasks.whose(display) else {
             return;
         };
         let (drawer, frames) = mpsc::channel();
@@ -870,7 +864,8 @@ impl Manager {
                     peer.guest.tell(Body::MemoryFrameTaken(taken));
                 }
                 memory::Do::Draw(frame) => {
-                    let band = self.tasks.band_of(frame.display);
+                    let window = self.tasks.place(frame.display as i32);
+                    let band = window.map_or(0, |(_, _, band)| band);
                     if let Some(drawer) = self.drawers.get(&frame.display) {
                         let _ = drawer.send((frame, band));
                     }

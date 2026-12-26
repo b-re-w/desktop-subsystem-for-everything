@@ -401,21 +401,10 @@ impl Tasks {
             .collect()
     }
 
-    /// How high the title bar is over the content of the window of `display`, in the pixels its
-    /// app draws.
-    pub fn band_of(&self, display: u32) -> u32 {
-        i32::try_from(display)
-            .ok()
-            .and_then(|number| self.windows.get(&number))
-            .map_or(0, Window::band)
-    }
-
-    /// Whether `display` is a window of `guest`.
-    pub fn shows(&self, guest: u32, display: u32) -> bool {
-        i32::try_from(display)
-            .ok()
-            .and_then(|number| self.windows.get(&number))
-            .is_some_and(|window| window.guest == guest)
+    /// The guest whose window has the frames of `display`.
+    pub fn whose(&self, display: u32) -> Option<u32> {
+        let (guest, _, _) = self.place(i32::try_from(display).ok()?)?;
+        Some(guest)
     }
 
     /// Whose the window `number` is, the guest's own number of it, and how high the host's title
@@ -1243,12 +1232,11 @@ mod tests {
         let theirs = task(&done);
         assert_ne!(theirs.task_id, ours);
         assert_eq!(theirs.package_name, "dsl.mint.org.gnome.TextEditor");
-        assert!(tasks.shows(GUEST_ID, ours as u32));
-        assert!(!tasks.shows(9, ours as u32));
+        assert_eq!(tasks.whose(ours as u32), Some(GUEST_ID));
         // The end of one takes its own windows only.
         let gone = tasks.guest_gone(9);
         assert_eq!(gone.len(), 2);
-        assert!(tasks.shows(GUEST_ID, ours as u32));
+        assert_eq!(tasks.whose(ours as u32), Some(GUEST_ID));
     }
 
     #[test]
@@ -1276,7 +1264,7 @@ mod tests {
         assert!(matches!(&done[0],
             Do::Word(of, WindowWord::OwnFrame(Some(frame)))
                 if *of == number && frame.maximize == Some(button)));
-        assert_eq!(tasks.band_of(number as u32), 0);
+        assert_eq!(tasks.place(number), Some((GUEST_ID, 1, 0)));
     }
 
     #[test]
