@@ -161,7 +161,7 @@ Windows의 GPU 구조(사용자 모드 드라이버, `dxgkrnl`, 커널 모드 �
 
 DXVK와 vkd3d-proton은 API 흉내로 쓰지 않고, 진짜 Windows의 드라이버 자리에 들어가는 DSW 드라이버의 일부로 쓴다. vkd3d-proton은 LGPL이므로 별도 DLL로 두고 소스와 함께 배포한다.
 
-**Windows 호스트 (DSW 샌드박스):** 호스트 커널을 함께 쓰므로 진짜 GPU 드라이버를 그대로 쓴다.
+Windows 호스트에서는 넘긴 명령을 호스트의 진짜 GPU 드라이버가 실행한다.
 
 #### DSW의 장치와 메모리
 
@@ -183,17 +183,7 @@ DXVK와 vkd3d-proton은 API 흉내로 쓰지 않고, 진짜 Windows의 드라이
 
 **메모리:** Windows의 메모리 관리자는 진짜이고, 그 아래 물리 메모리는 호스트 프로세스 메모리다. Windows가 비운 페이지를 커널을 고치지 않고 호스트에 돌려주는 방법은 정하지 않았다. Windows 자체의 메모리 압축은 끄고, 압축은 호스트가 한다.
 
-**Windows 호스트 (DSW 샌드박스):** 호스트 커널과 드라이버를 그대로 쓴다.
-
-#### DSW 샌드박스의 격리 (Windows 호스트)
-
-- 호스트 커널을 함께 쓴다. VM과 Windows Sandbox는 쓰지 않는다.
-- **격리 수단:** AppContainer(더 좁게는 LPAC)와 작업 개체. 호스트 파일, 레지스트리, 다른 프로세스, 네트워크, 장치(카메라, 마이크, USB)는 권한 단위로 막고 허락한 것만 열어 준다.
-- **설치 위치:** 앱이 설치하며 쓰는 파일과 레지스트리는 앱마다의 가상 파일 시스템과 가상 레지스트리에 모은다. 앱을 지우면 흔적이 남지 않는다.
-- **Windows 판:** 호스트 Windows를 그대로 쓴다. Windows 판을 DSW가 통제하는 원칙은 DSW 샌드박스에는 적용하지 않는다.
-- **창, GPU, 장치:** 호스트 것을 그대로 쓰되, 격리가 허락한 범위 안에서만 쓴다.
-
-- **샌드박스에서 돌 수 없는 앱:** 커널 드라이버나 관리자 권한이 꼭 필요한 앱(일부 안티치트, VPN 클라이언트)은 샌드박스에서 실행할 수 없다고 알리고, 같은 앱을 DSW(진짜 커널)에서 열도록 권한다.
+Windows 호스트에서도 구조가 같다. 게스트의 NT 커널이 검사하고, 이미 허용한 일의 실행은 호스트의 커널과 드라이버로 넘긴다. "DSW 샌드박스"는 Windows 위의 DSW를 부르는 이름이다. 앱이 설치하는 커널 드라이버는 게스트의 커널에 올라간다.
 
 ## 1. 전체 그림
 
@@ -278,7 +268,7 @@ window.macos.rs      macOS
 |---|---|---|---|
 | `subsystems/dsa/` | DSA | Android 게스트에만 필요한 것. DSA 저장소에 있고 이 저장소에는 없다 | D16 |
 | `subsystems/dsl/` | DSX | DSL 전용 Linux 커널의 `arch/`(DSA와 따로 둔 커널 하나, 배포판끼리는 namespace), 배포판 설치와 추가(기본 Ubuntu Server, 추천 Zorin OS Core), systemd를 최소 대상만 올리는 시작, 게스트 안의 Wayland 합성기와 XWayland가 창 표면을 복사 없이 넘기는 일, 호스트와 합치기(`.desktop` 파일을 시작 메뉴로, 클립보드, IME, 소리), `dsl shell`과 Windows Terminal 프로필, WSL과 함께 설치, 쉴 때 도는 것 줄이기, CUDA 드라이버 API 원격(Windows)과 `/dev/nvidia*` 통과(Linux) | D11, L-FR-1 ~ L-FR-8, L-NFR-1, L-NFR-2 |
-| `subsystems/dsw/` | DSX | Microsoft 배포 경로에서 받는 일, 최상위 창마다의 화면 트리를 넘기는 일과 DSW 에이전트(`SetWinEventHook`), HID 입력 드라이버와 TSF 텍스트 서비스, GPU 드라이버(WDDM 커널 모드 드라이버, Vulkan 원격, vkd3d-proton과 DXVK 바탕의 D3D), 장치 드라이버(Storport, 파일 시스템 리디렉터, NDIS, WaveRT, AVStream, ACPI 배터리, USB, 프린터), 메모리 반환, DSW 샌드박스(AppContainer, 작업 개체, 앱마다의 가상 파일 시스템과 레지스트리) | D12, D13, W-FR-1 ~ W-FR-12 |
+| `subsystems/dsw/` | DSX | Microsoft 배포 경로에서 받는 일, 최상위 창마다의 화면 트리를 넘기는 일과 DSW 에이전트(`SetWinEventHook`), HID 입력 드라이버와 TSF 텍스트 서비스, GPU 드라이버(WDDM 커널 모드 드라이버, Vulkan 원격, vkd3d-proton과 DXVK 바탕의 D3D), 장치 드라이버(Storport, 파일 시스템 리디렉터, NDIS, WaveRT, AVStream, ACPI 배터리, USB, 프린터), 메모리 반환 | D12, W-FR-1 ~ W-FR-10 |
 | `subsystems/dsg/` | DSX | 진짜 XNU를 커널 프로세스로 두는 일(BSD 시스템 콜과 Mach 트랩 모두 XNU), 프레임워크(macOS 호스트는 Apple의 진짜, Windows와 Linux 호스트는 바이너리 수준에서 같게 다시 구현한 UIKit, SwiftUI, Core Animation, CoreGraphics, CoreText, AppKit, CoreAudio, AVFoundation, VideoToolbox, launchd), `indium`과 Iridium 바탕의 Metal, iOS 앱 실행. APSL 소스는 저장소에 넣지 않는다 | D14, G-FR-1 ~ G-FR-7 |
 
 서브시스템의 장치 드라이버와 프레임워크는 그 게스트 OS 안의 자리(드라이버 자리, HAL 자리)에 들어가는 코드다. 그 아래에서 호스트 API를 부르는 일은 `dsx/hal/`이 맡는다(X-FR-7).
