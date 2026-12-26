@@ -203,7 +203,10 @@ jobs:
           # It writes to pageable memory of its own then, and the host hands it the faults of its code.
           says "BSD root: md0" output.txt
           says "load_init_program: attempting to load" output.txt
-          says "dsx: not written yet: the code of a program" output.txt
+          # The first program runs, makes its two calls and ends, which no kernel goes on after. Here each
+          # call leaves the program's compartment, as the kernel is not in it.
+          says "(signal 0, exit status 0" output.txt
+          says "dsx: programs made 0 calls in their compartments, which were left 0 times, and 2 outside of them" output.txt
           says "dsx: a wait of 10 ms took" output.txt
           # Every processor the kernel has ran its first thread and answered a call, and there are two.
           processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"
@@ -224,12 +227,12 @@ jobs:
           says "memory: the host holds for the kernel's process" errors.txt
           held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" errors.txt)"
           [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
-          [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }
+          [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
           [ "$failed" = 0 ]
 
       # The same start where the compartments of programs are to have the kernel's memory. The kernel
-      # walks its tables as a processor in one does. No compartment runs yet. A runner whose
-      # processor has too few addresses for it cannot check this, which is no pass: it says so.
+      # walks its tables as a processor in one does, and the program's calls come to it there. A runner
+      # whose processor has too few addresses for it cannot check this, which is no pass: it says so.
       - name: Start the kernel with its memory for programs' compartments
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
@@ -245,16 +248,19 @@ jobs:
           says() { grep -qF "$1" inside.txt || { echo "::error::it does not say: $1"; failed=1; }; }
           says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right"
           says "dsx: a program's memory was written and read, 9 of 9 steps right"
-          says "dsx: not written yet: the code of a program"
+          says "(signal 0, exit status 0"
           if grep "^dsx: where a compartment finds the kernel's mappings was not checked" inside.txt; then
             echo "::warning::the kernel's mappings in a compartment were NOT checked on this runner"
           else
             grep -qE "^dsx: ([1-9][0-9]*) of \1 mappings are where a compartment finds them" inside.txt ||
               { echo "::error::a compartment does not find every mapping of the kernel's"; failed=1; }
+            # Both calls came to the kernel in the compartment, and none left it to be made.
+            grep -qE "^dsx: programs made 2 calls in their compartments, which were left [0-9]+ times, and 0 outside" inside.txt ||
+              { echo "::error::the program's calls were not made in its compartment"; failed=1; }
           fi
           held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" inside-errors.txt)"
           [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
-          [ "$code" = 64 ] || { echo "::error::it ended with $code and not with 64"; failed=1; }
+          [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
           [ "$failed" = 0 ]
 
       - name: Test that the kernel's addresses cost the host nothing

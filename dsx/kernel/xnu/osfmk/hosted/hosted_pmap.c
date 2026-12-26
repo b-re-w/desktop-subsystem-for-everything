@@ -162,9 +162,9 @@ hosted_vm_init(boot_args *args)
 		}
 		image = MAX(image, pending - base + host->processors * sizeof(host->pending[0]));
 		if (host->timer_asks != NULL) {
-			/* Eight words, and two for each processor, on the pages after those. */
+			/* Eight words, and three for each processor, on the pages after those. */
 			image = MAX(image, (vm_offset_t)host->timer_asks - base +
-			    (8 + 2 * host->processors) * sizeof(host->timer_asks[0]));
+			    (HOSTED_ASKS_FIRST + 3 * host->processors) * sizeof(host->timer_asks[0]));
 		}
 		image = (image + PIECE - 1) & ~(PIECE - 1);
 	}
