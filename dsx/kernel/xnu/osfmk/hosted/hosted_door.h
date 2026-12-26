@@ -6,6 +6,7 @@
 #ifndef _HOSTED_HOSTED_DOOR_H_
 #define _HOSTED_HOSTED_DOOR_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <mach/mach_types.h>

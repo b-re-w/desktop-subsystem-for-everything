@@ -5,7 +5,6 @@
  */
 #include <mach/mach_types.h>
 #include <kern/ast.h>
-#include <kern/bits.h>
 #include <kern/debug.h>
 #include <kern/misc_protos.h>
 #include <kern/policy_internal.h>
