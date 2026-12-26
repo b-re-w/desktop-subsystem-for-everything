@@ -491,14 +491,20 @@ impl Tasks {
 
     fn described(&mut self, guest: u32, told: AppDescribed) -> Vec<Do> {
         let id = self.package(guest, &told.app_id);
-        let name = if told.name.trim().is_empty() {
-            &told.app_id
-        } else {
-            &told.name
+        // A picture may come without the name and a name without the picture: the other one stays.
+        let known = self.apps.get(&id);
+        let name = match known {
+            _ if !told.name.trim().is_empty() => app_name(&told.name, is_sandbox()),
+            Some(known) => known.name.clone(),
+            None => app_name(&told.app_id, is_sandbox()),
+        };
+        let icon_png = match known {
+            Some(known) if told.icon_png.is_empty() => known.icon_png.clone(),
+            _ => told.icon_png.to_vec(),
         };
         let app = App {
-            name: app_name(name, is_sandbox()),
-            icon_png: told.icon_png.to_vec(),
+            name,
+            icon_png,
             caption_icon_png: Vec::new(),
             id: id.clone(),
         };
@@ -1220,6 +1226,30 @@ mod tests {
                 Do::Ended(number as u32)
             ]
         );
+    }
+
+    #[test]
+    fn l_fr4_an_apps_picture_that_comes_alone_leaves_its_name() {
+        let mut tasks = started();
+        let mut describe = |name: &str, icon: &'static [u8]| {
+            let told = AppDescribed {
+                app_id: "org.example.Paint".into(),
+                name: name.into(),
+                icon_png: icon.into(),
+            };
+            match tasks
+                .said(GUEST_ID, Body::AppDescribed(told))
+                .unwrap()
+                .pop()
+            {
+                Some(Do::Change(TaskEvent::App(app))) => Some((app.name, app.icon_png)),
+                _ => None,
+            }
+        };
+        let (name, _) = describe("Paint", b"").unwrap();
+        assert_eq!(describe("", b"new"), Some((name.clone(), b"new".to_vec())));
+        let (other, icon) = describe("Paint 2", b"").unwrap();
+        assert!(other != name && icon == b"new");
     }
 
     #[test]
