@@ -154,11 +154,16 @@ jobs:
         with:
           workspaces: subsystems/dsg -> target
 
-      - name: Build DSG's program for its kernel
+      # The kernel's program starts the other one, from beside itself, for each process of the guest.
+      # On Linux that one is static, with the C library inside it.
+      - name: Build DSG's programs for its kernel and its processes
         working-directory: subsystems/dsg
         run: |
           cargo fmt --check
           cargo build --locked -p dsg-host-kernel --bin dsg-kernel --features settle-dump
+          static=()
+          if [ "$RUNNER_OS" = Linux ]; then static=(-- -C target-feature=+crt-static); fi
+          cargo rustc --locked -p dsg-host-kernel --bin dsg-process --features settle-dump "${static[@]}"
 
       - uses: actions/download-artifact@v4
         with:
