@@ -31,7 +31,8 @@ fn l_fr18_a_program_of_windows_runs_from_the_shell() {
         Some(1)
     );
     let errors = run_script(&shell, "cmd.exe /c 'echo wrong>&2' 2>&1 >/dev/null");
-    assert_eq!(said(&errors), "wrong");
+    // What DSL says of the home, which is no folder of Windows, comes the same way before it.
+    assert_eq!(said(&errors).lines().last(), Some("wrong"));
 
     // The host's PATH comes after the distribution's own, in a login shell too.
     let path = said(&run_script(&shell, "sh -lc 'echo $PATH'"));
