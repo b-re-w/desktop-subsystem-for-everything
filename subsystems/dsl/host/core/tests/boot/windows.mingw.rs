@@ -3,14 +3,16 @@
 use std::io::{BufRead, BufReader};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use dsl_host_core::layout;
 use dsl_host_core::windows::names::WINDOW_NAMES;
 use dsx_window::compositor::window_marks::{read_time, task_windows_of, MarksChanged};
+use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
@@ -94,6 +96,83 @@ fn open(shell: &Shell, app: &str) {
     assert!(ended.success(), "{app} does not open: {said}");
 }
 
+/// `time` as the journal's lines have it.
+fn stamp(time: SystemTime) -> String {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
+    dsx_base::resize_trace::utc_stamp(since.unwrap_or_default())
+}
+
+/// When the process that has the window `hwnd` started.
+fn started(hwnd: isize) -> Option<SystemTime> {
+    let (mut process, mut times) = (0, [FILETIME::default(); 4]);
+    // SAFETY: writes the locals; the handle is this function's own, and closed with what has it.
+    let read = unsafe {
+        GetWindowThreadProcessId(hwnd as _, &mut process);
+        let held = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+        if held.is_null() {
+            return None;
+        }
+        let held = OwnedHandle::from_raw_handle(held);
+        let [made, ended, kernel, user] = &mut times;
+        GetProcessTimes(held.as_raw_handle(), made, ended, kernel, user)
+    };
+    // Windows counts tenths of a microsecond from 1601, which is so many seconds before 1970.
+    const BEFORE: Duration = Duration::from_secs(11_644_473_600);
+    let made = u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime);
+    let since = Duration::from_nanos(made.checked_mul(100).filter(|_| read != 0)?);
+    Some(SystemTime::UNIX_EPOCH + since.checked_sub(BEFORE)?)
+}
+
+fn window_manager() -> isize {
+    let class: Vec<u16> = (WINDOW_NAMES.window_manager_class.encode_utf16())
+        .chain([0])
+        .collect();
+    // SAFETY: a string that ends with a zero.
+    unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) as isize }
+}
+
+/// Says what happened between an app's start and its window, on both sides and at which time, once the
+/// window is there or the test gives up. The guest's clock is the host's.
+struct Start<'a> {
+    shell: &'a Shell,
+    app: &'a str,
+    asked: SystemTime,
+    opened: Option<SystemTime>,
+}
+
+impl Drop for Start<'_> {
+    fn drop(&mut self) {
+        let now = SystemTime::now();
+        let Start { app, asked, .. } = self;
+        let took = now.duration_since(*asked).unwrap_or_default();
+        println!("== {app}: {took:.1?} from asking for it until now");
+        println!("   {} dsl-open was started", stamp(*asked));
+        if let Some(opened) = self.opened {
+            println!("   {} dsl-open said that it is open", stamp(opened));
+        }
+        let manager = Some(window_manager()).filter(|hwnd| *hwnd != 0);
+        if let Some(at) = manager.and_then(started) {
+            println!("   {} the window manager was started", stamp(at));
+        }
+        for (hwnd, _) in task_windows_of(&WINDOW_NAMES) {
+            if let Some(at) = started(hwnd) {
+                println!("   {} the program of a window was started", stamp(at));
+            }
+        }
+        println!("   {} now", stamp(now));
+        // The user's own systemd and what it starts write there too.
+        let since = asked.duration_since(SystemTime::UNIX_EPOCH);
+        let since = format!("--since=@{}", since.unwrap_or_default().as_secs());
+        let words = [
+            "journalctl",
+            "--no-pager",
+            "--utc",
+            "--output=short-iso-precise",
+        ];
+        self.shell.run(&[&words[..], &[since.as_str()]].concat());
+    }
+}
+
 struct Log<'a>(&'a Shell);
 
 impl Drop for Log<'_> {
@@ -118,8 +197,16 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     let mut known: Vec<isize> = Vec::new();
     let mut hosts = Vec::new();
     for app in ["org.codeberg.dnkl.foot.desktop", "debian-xterm.desktop"] {
+        let mut start = Start {
+            shell: &shell,
+            app,
+            asked: SystemTime::now(),
+            opened: None,
+        };
         open(&shell, app);
+        start.opened = Some(SystemTime::now());
         let windows = shown(known.len() + 1);
+        drop(start);
         if known.is_empty() {
             // The title bar was known before the window opened.
             let log = std::fs::read(layout::windows_log(&shell.state)).unwrap_or_default();
@@ -145,12 +232,7 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     // Each app has a program of its own, so one that hangs takes no other's window with it.
     assert_ne!(hosts[0].1 .0, hosts[1].1 .0);
 
-    let class: Vec<u16> = (WINDOW_NAMES.window_manager_class.encode_utf16())
-        .chain([0])
-        .collect();
-    // SAFETY: a string that ends with a zero.
-    let manager = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) } as isize;
-    let (_, manager) = process_of(manager);
+    let (_, manager) = process_of(window_manager());
     for hwnd in known {
         // SAFETY: takes no pointers.
         unsafe { PostMessageW(hwnd as _, WM_CLOSE, 0, 0) };
