@@ -927,6 +927,7 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     shell.must(&["sh", "-c", job]);
     let did = shell.must(&["timeout", "60", "cat", "/tmp/done"]);
     assert_eq!(did.trim(), "did-it");
+    an_app_opens_at_once(&shell);
 
     shell.is_roots();
     let state = shell.state.to_str().unwrap();
@@ -950,6 +951,62 @@ fn l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run() {
     // It goes away as it came, and no package is left half done.
     shell.must(&["apt-get", "purge", "--yes", "at", "hello"]);
     assert_eq!(shell.must(&["dpkg", "--audit"]), "");
+}
+
+/// An app that was asked for is said to be open once it runs. systemd gives up on a service that does not
+/// say so after a minute and a half, so what takes near that was not told.
+fn is_at_once(took: Duration) {
+    assert!(took < Duration::from_secs(30), "it took {took:.1?}");
+}
+
+/// An app of the start menu's opens, and whoever opened it hears so while it runs. It is no one's of
+/// systemd's to talk to.
+fn an_app_opens_at_once(shell: &Shell) {
+    use dsl_host_core::integration::opener::{open, Asked};
+    shell.script(
+        r#"
+set -e
+mkdir -p /usr/local/bin /usr/local/share/applications
+cat > /usr/local/bin/stays <<'END'
+#!/bin/sh
+env > /run/stays.new
+mv /run/stays.new /run/stays
+exec sleep 600
+END
+chmod +x /usr/local/bin/stays
+cat > /usr/local/share/applications/stays.desktop <<'END'
+[Desktop Entry]
+Type=Application
+Name=Stays
+Exec=/usr/local/bin/stays
+END
+"#,
+    );
+    let asked = Asked {
+        state: Some(shell.state.clone()),
+        programs: Some(shell.programs.clone()),
+        distribution: shell.id.clone(),
+        app: "stays.desktop".to_owned(),
+        ..Asked::default()
+    };
+    let begin = Instant::now();
+    let opened = open(&asked);
+    let took = begin.elapsed();
+    println!("== an app opened in {took:.1?}: {opened:?}");
+    if opened.is_err() {
+        shell.look_around();
+    }
+    opened.unwrap();
+    is_at_once(took);
+    shell.script(
+        r#"
+set -e
+timeout 60 sh -c 'until [ -e /run/stays ]; do sleep 0.1; done'
+pgrep -f 'sleep 600'
+! grep NOTIFY_SOCKET /run/stays
+pkill -f 'sleep 600'
+"#,
+    );
 }
 
 /// Of what a distribution could run, only what its user turned on starts with it, and nobody waits

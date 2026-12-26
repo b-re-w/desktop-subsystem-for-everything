@@ -204,7 +204,9 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
             opened: None,
         };
         open(&shell, app);
-        start.opened = Some(SystemTime::now());
+        let opened = SystemTime::now();
+        start.opened = Some(opened);
+        super::is_at_once(opened.duration_since(start.asked).unwrap_or_default());
         let windows = shown(known.len() + 1);
         drop(start);
         if known.is_empty() {
