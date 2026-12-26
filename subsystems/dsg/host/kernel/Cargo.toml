@@ -1,0 +1,28 @@
+[package]
+name = "dsg-host-kernel"
+version = "0.1.0"
+description = "DSG's kernel as a program of the host, and the host process of each of its processes"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The kernel's process: it runs DSG's kernel (dsx/kernel/xnu) and starts `dsg-process`, beside it,
+# for each process of the guest.
+[[bin]]
+name = "dsg-kernel"
+path = "src/bin/dsg-kernel.rs"
+
+# The host process of one process of the guest. On Linux it is built static
+# (`cargo rustc --bin dsg-process -- -C target-feature=+crt-static`).
+[[bin]]
+name = "dsg-process"
+path = "src/bin/dsg-process.rs"
+
+[features]
+# For a kernel made to be tested: the program says what the host holds for it when the kernel
+# ends. Never in a build that ships.
+settle-dump = ["dsx-process/settle-dump"]
+
+[dependencies]
+dsx-process = { path = "../../../../dsx/process" }

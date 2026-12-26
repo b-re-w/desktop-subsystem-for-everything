@@ -49,6 +49,7 @@
 #include <asm/pass.h>
 #include <asm/refused.h>
 
+#include "forward.h"
 #include "link.h"
 #include "names.h"
 #include "packet.h"
@@ -392,8 +393,10 @@ void hosted_link_interrupt(void)
 					sk->sk_state_change(sk);
 			}
 			xa_unlock(&links);
-			if (!sk)
+			if (!sk) {
 				hosted_names_came(numbers[i]);
+				hosted_forward_came(numbers[i]);
+			}
 		}
 	} while (count == ARRAY_SIZE(numbers));
 }
@@ -930,18 +933,6 @@ fail:
 int hosted_link_connect(const char *name, struct socket **made)
 {
 	return link_connect(name, 1, made);
-}
-
-bool hosted_link_present(const char *name)
-{
-	char found[LINK_NAME_MOST];
-	unsigned long index, length;
-
-	for (index = 0; (length = hosted_host->link_name(index, found, sizeof(found))); index++) {
-		if (length == strlen(name) && !memcmp(found, name, length))
-			return hosted_host->link_presence(index) & 1;
-	}
-	return false;
 }
 
 /*

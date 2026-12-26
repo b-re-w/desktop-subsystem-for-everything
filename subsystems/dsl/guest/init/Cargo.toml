@@ -14,14 +14,24 @@ path = "src/main.rs"
 [dependencies]
 # The units and threads that join each distribution with the host.
 dsl-integration = { path = "../integration" }
+# The programs of a Windows host that the distributions run.
+dsl-run = { path = "../run" }
+dsl-run-protocol = { path = "../../protocol/run" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Tells DSL's service on the host which distributions are up.
 dsl-base-protocol = { path = "../../protocol/base" }
 # The names of the devices that join a distribution with the host.
 dsl-integration-protocol = { path = "../../protocol/integration" }
+# The headers of the tarball that a distribution is exported to.
+dsx-files = { path = "../../../../dsx/files" }
 # Shells for the host's terminal, and what is said of them.
 dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-shell = { path = "../../../../dsx/process/shell" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The service and the command line, which the tests put a shell of the guest behind.
+dsl-host-core = { path = "../../host/core" }
+dsx-process = { path = "../../../../dsx/process" }

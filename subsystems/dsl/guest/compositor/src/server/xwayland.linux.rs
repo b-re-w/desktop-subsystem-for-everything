@@ -294,6 +294,8 @@ struct Server {
 pub struct X11 {
     display: Option<Display>,
     listening: Vec<RegistrationToken>,
+    /// An app connected, and the server starts once the host said how its monitors are.
+    called: bool,
     server: Option<Server>,
     pub wm: Option<X11Wm>,
     asker: Option<Asker>,
@@ -303,6 +305,13 @@ pub struct X11 {
     through: HashSet<u32>,
     /// Apps without a window that are still connected.
     leaving: Vec<RegistrationToken>,
+}
+
+impl X11 {
+    /// Whether an X11 app is there, or was a moment ago.
+    pub fn is_used(&self) -> bool {
+        self.called || self.server.is_some()
+    }
 }
 
 /// Whether the other end of a pipe is gone.
@@ -375,7 +384,7 @@ impl State {
                 self.handle.insert_source(
                     Generic::new(socket, Interest::READ, Mode::Level),
                     |_, _, state| {
-                        state.start_x11();
+                        state.x11_called();
                         Ok(PostAction::Continue)
                     },
                 )
@@ -388,24 +397,30 @@ impl State {
         }
     }
 
-    fn start_x11(&mut self) {
-        if self.x11.server.is_some() {
+    /// The first X11 app connected. It waits in the display's own queue.
+    fn x11_called(&mut self) {
+        for token in self.x11.listening.drain(..) {
+            self.handle.remove(token);
+        }
+        self.x11.called = true;
+        self.follow_apps();
+    }
+
+    /// Starts the server for the app that called.
+    pub fn start_x11(&mut self) {
+        if !std::mem::take(&mut self.x11.called) || self.x11.server.is_some() {
             return;
         }
         let started = self.spawn_x11();
         match started {
-            Ok(server) => {
-                // The apps that connect from now on are the server's.
-                for token in self.x11.listening.drain(..) {
-                    self.handle.remove(token);
-                }
-                self.x11.server = Some(server);
-            }
+            // The apps that connect from now on are the server's.
+            Ok(server) => self.x11.server = Some(server),
             Err(error) => {
                 eprintln!("dsl-compositor: the X server does not start: {error}");
                 if let Some(display) = &self.x11.display {
                     display.refuse();
                 }
+                self.wait_for_x11_app();
             }
         }
     }

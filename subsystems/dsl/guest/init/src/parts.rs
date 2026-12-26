@@ -17,6 +17,9 @@ pub fn additions() -> Vec<Addition> {
     additions.extend(windows());
     additions.extend(integration());
     additions.extend(crate::cuda::additions());
+    if host_has_programs() {
+        additions.extend(programs());
+    }
     additions
 }
 
@@ -32,6 +35,47 @@ fn windows() -> [Addition; 2] {
         Addition::File {
             path: windows::ENVIRONMENT.to_owned(),
             bytes: windows::environment().into_bytes(),
+            mode: 0o644,
+        },
+    ]
+}
+
+/// Whether the host has programs of Windows, which the distributions then run.
+pub fn host_has_programs() -> bool {
+    std::path::Path::new("/dev")
+        .join(format!("host-{}", dsl_run_protocol::LINK))
+        .exists()
+}
+
+/// The programs of a Windows host.
+fn programs() -> [Addition; 2] {
+    [
+        // systemd tells the kernel of the formats a distribution has files for, and clears the
+        // whole list first, as it does when it stops. The list is every distribution's.
+        Addition::File {
+            path: "/usr/lib/systemd/system/systemd-binfmt.service.d/50-dsl.conf".to_owned(),
+            bytes: format!(
+                "[Service]\nExecStop=\nExecStartPost=-{} {}\n",
+                dsl_run::PROGRAM,
+                dsl_run::REGISTER
+            )
+            .into_bytes(),
+            mode: 0o644,
+        },
+        // A shell that DSL did not open, or whose files set the PATH anew, has the host's too.
+        Addition::File {
+            path: "/etc/profile.d/dsl-windows-path.sh".to_owned(),
+            bytes: format!(
+                "if [ -r {0} ] && read -r dsl_path < {0} && [ -n \"$dsl_path\" ]; then\n\
+                 \x20   case \":$PATH:\" in\n\
+                 \x20       *\":$dsl_path:\"*) ;;\n\
+                 \x20       *) PATH=\"$PATH:$dsl_path\" ;;\n\
+                 \x20   esac\n\
+                 fi\n\
+                 unset dsl_path\n",
+                dsl_run_protocol::PATHS
+            )
+            .into_bytes(),
             mode: 0o644,
         },
     ]

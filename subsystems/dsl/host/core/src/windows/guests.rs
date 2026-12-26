@@ -11,7 +11,7 @@ use std::time::Duration;
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::{decode, encode, host_accept, local_hello};
 use dsx_protocol::queue::{channel, Sender};
-use dsx_transport::accept_wait::{accept_until_stopped, Hold};
+use dsx_transport::accept_wait::serve_each;
 use dsx_transport::{Closer, Connection, Listener, Stop};
 
 /// How long a compositor may take to say who it is.
@@ -47,6 +47,8 @@ impl fmt::Debug for Guest {
 /// What the compositors do and say. A guest's own events come in the order it caused them.
 #[derive(Debug)]
 pub enum GuestEvent {
+    /// One connected that is not DSL's compositor of this build, and is gone again.
+    Refused,
     Up(Guest),
     Said(u32, Body),
     Gone(u32),
@@ -59,26 +61,17 @@ pub trait Hears: Send + Sync + 'static {
 
 /// Serves every compositor that connects to `listener` until `stop`.
 pub fn serve(listener: &mut dyn Listener, stop: &Stop, hears: &Arc<dyn Hears>) {
-    let ended = accept_until_stopped(
+    let (hears, ends) = (Arc::clone(hears), stop.clone());
+    let ended = serve_each(
         listener,
+        |listener| listener.accept(None),
         stop,
-        |error| eprintln!("dsl-hostd: a distribution's windows do not connect: {error}"),
-        |connection, hold| start(connection, hold, Arc::clone(hears), stop.clone()),
+        "dsl-windows-guest",
+        |error| eprintln!("dsl: a distribution's windows do not connect: {error}"),
+        move |_hold, connection| attend(connection, &*hears, &ends),
     );
     if let Err(error) = ended {
-        eprintln!("dsl-hostd: no more windows are taken from the distributions: {error}");
-    }
-}
-
-fn start(connection: Box<dyn Connection>, hold: Hold, hears: Arc<dyn Hears>, stop: Stop) {
-    let started = std::thread::Builder::new()
-        .name("dsl-windows-guest".into())
-        .spawn(move || {
-            let _hold = hold;
-            attend(connection, &*hears, &stop);
-        });
-    if let Err(error) = started {
-        eprintln!("dsl-hostd: a distribution's windows are not served: {error}");
+        eprintln!("dsl: no more windows are taken from the distributions: {error}");
     }
 }
 
@@ -89,13 +82,15 @@ fn attend(mut connection: Box<dyn Connection>, hears: &dyn Hears, stop: &Stop) {
     let hello = match host_accept(&mut *connection, &local, HELLO) {
         Ok(hello) => hello,
         Err(error) => {
-            eprintln!("dsl-hostd: {error}");
+            eprintln!("dsl: {error}");
+            hears.hear(GuestEvent::Refused);
             return;
         }
     };
     let (Some(mut sender), Ok(closer)) = (connection.try_clone_sender(), connection.closer())
     else {
-        eprintln!("dsl-hostd: the window connection cannot be read and written at once");
+        eprintln!("dsl: the window connection cannot be read and written at once");
+        hears.hear(GuestEvent::Refused);
         return;
     };
     let _closing = stop.close_on_stop(closer.clone());
@@ -113,7 +108,8 @@ fn attend(mut connection: Box<dyn Connection>, hears: &dyn Hears, stop: &Stop) {
             }
         });
     if let Err(error) = writer {
-        eprintln!("dsl-hostd: a distribution's windows are not served: {error}");
+        eprintln!("dsl: a distribution's windows are not served: {error}");
+        hears.hear(GuestEvent::Refused);
         return;
     }
     hears.hear(GuestEvent::Up(Guest {
@@ -127,7 +123,7 @@ fn attend(mut connection: Box<dyn Connection>, hears: &dyn Hears, stop: &Stop) {
             Ok(body) => hears.hear(GuestEvent::Said(id, body)),
             Err(error) => {
                 // What follows on this connection cannot be trusted either.
-                eprintln!("dsl-hostd: a distribution's compositor is not understood: {error}");
+                eprintln!("dsl: a distribution's compositor is not understood: {error}");
                 break;
             }
         }

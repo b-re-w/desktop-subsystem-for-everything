@@ -16,6 +16,7 @@ availability_revision=149b1777f3e8c2133042d8e188f72e3adf6a7110
 availability_version=157.2
 libdispatch_url=https://github.com/apple-oss-distributions/libdispatch
 libdispatch_revision=701f4d1a24ae9c6863901bbbb22624b7d1b87321
+# The kernel's side of the threads of programs is compiled from it too (APSL 2.0).
 libpthread_url=https://github.com/apple-oss-distributions/libpthread
 libpthread_revision=1f4f5265b319111142f1bf3a27d4484ef5a98314
 
@@ -30,3 +31,9 @@ iig_revision=28010c688caab7eb5400b9c98faa5b1e538e0108
 # Three headers the kernel names and Apple does not publish, and a correction of iig (MIT).
 minidarwin_url=https://github.com/microlift/minidarwin
 minidarwin_revision=c24dc8e6cab92eee154b9604f406887f16a292df
+
+# The cryptography the kernel calls, in place of Apple's corecrypto (crypto/).
+bearssl_url=https://www.bearssl.org/git/BearSSL
+bearssl_revision=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
+monocypher_url=https://github.com/LoupVaillant/Monocypher
+monocypher_revision=ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f

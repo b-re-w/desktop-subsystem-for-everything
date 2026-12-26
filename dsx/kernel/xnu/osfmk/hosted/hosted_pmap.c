@@ -30,6 +30,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
 
 /* What the host may do with a page it shows: HOSTED_ACCESS_* of the host's table. */
@@ -40,9 +41,8 @@
 /* The host makes memory ready, and places what it shows of a file, in pieces of this size. */
 #define PIECE                   (64 * 1024UL)
 
-/* What a pointer of a zone, a map entry or a page is packed into reaches so far (31 bits of 64
- * bytes). */
-#define REACH                   (128 * GB)
+/* How far the kernel's addresses may be apart: a note of an event knows its queue by 42 bits. */
+#define REACH                   (1UL << 42)
 /* The bits of an address that a pointer with a lock in it keeps. */
 #define LOCKED_POINTER_BITS     46
 
@@ -50,14 +50,24 @@ extern pmap_paddr_t first_avail;
 
 vm_offset_t vm_min_kernel_address;
 vm_offset_t vm_max_kernel_address;
+vm_offset_t vm_pack_image;
+vm_offset_t vm_pack_window;
 
 EfiMemoryRange hosted_memory_map;
 
 /* The physical address of the first byte of the memory, which is at memory_base, and its size. */
 static pmap_paddr_t memory_first;
 static vm_size_t memory_size;
+/* The part from its beginning on that the kernel may use. Behind that are the guest's first files. */
+static vm_size_t memory_own;
 /* How much of it the image has, in whole pieces. */
 static vm_size_t image_size;
+/*
+ * Where in the memory the tables of the window are that the compartments of programs lead to, one
+ * page for each GiB, and how many there are: 0 where no compartment has the kernel.
+ */
+static vm_offset_t shared_at;
+static vm_size_t shared_count;
 
 /* One view is made or taken away at a time, between reading the tables and doing as they say. */
 SIMPLE_LOCK_DECLARE(hosted_views_lock, 0);
@@ -68,6 +78,49 @@ static struct {
 	uint64_t unmap_calls;
 	unsigned int tables;
 } counts;
+
+/*
+ * Tells the host where the tables of the window are to be, `at` bytes from the beginning of the
+ * memory. True when compartments have the kernel's memory, which then begins at the same physical
+ * address for the kernel as in each of them: so they walk the very tables the kernel writes.
+ */
+static bool
+share_tables(vm_offset_t at)
+{
+	const struct hosted_host *host = hosted_table;
+	unsigned long count = (host->vmalloc_end - host->vmalloc_start) / NBPDPT;
+	unsigned long begins;
+
+	if (!host->inside) {
+		return false;
+	}
+	if (at + ptoa(count) >= memory_own) {
+		panic("the tables of %lu GiB of addresses do not fit %#lx bytes", count, memory_own);
+	}
+	begins = host->inside_maps(host->vmalloc_start, count, at);
+	if (begins == 0) {
+		return false;
+	}
+	if ((begins ^ host->memory_base) & I386_LPGMASK) {
+		panic("the memory at %#lx begins at %#lx in a compartment, elsewhere in a large page",
+		    host->memory_base, begins);
+	}
+	memory_first = begins;
+	shared_at = at;
+	shared_count = count;
+	return true;
+}
+
+pmap_paddr_t
+hosted_shared_table(vm_map_offset_t va)
+{
+	unsigned long index = (va - hosted_table->vmalloc_start) / NBPDPT;
+
+	if (va < hosted_table->vmalloc_start || index >= shared_count) {
+		return 0;
+	}
+	return memory_first + shared_at + ptoa(index);
+}
 
 /*
  * Where everything is. Physical addresses do not begin at 0, whose page means "none", and an
@@ -87,6 +140,15 @@ hosted_vm_init(boot_args *args)
 		    &_mh_execute_header, image, base);
 	}
 	memory_size = host->memory_size;
+	memory_own = memory_size;
+	if (host->first_files_size != 0) {
+		if (host->first_files >= memory_size || host->first_files % PAGE_SIZE != 0 ||
+		    memory_size - host->first_files < round_page(host->first_files_size)) {
+			panic("the first files are at %#lx, %#lx bytes, of %#lx", host->first_files,
+			    host->first_files_size, memory_size);
+		}
+		memory_own = host->first_files & ~(PIECE - 1);
+	}
 	image = (image + PIECE - 1) & ~(PIECE - 1);
 	image_size = image;
 	/*
@@ -99,10 +161,15 @@ hosted_vm_init(boot_args *args)
 			panic("the words of waiting interrupts are at %#lx, far behind the image", pending);
 		}
 		image = MAX(image, pending - base + host->processors * sizeof(host->pending[0]));
+		if (host->timer_asks != NULL) {
+			/* Eight words, and three for each processor, on the pages after those. */
+			image = MAX(image, (vm_offset_t)host->timer_asks - base +
+			    (HOSTED_ASKS_FIRST + 3 * host->processors) * sizeof(host->timer_asks[0]));
+		}
 		image = (image + PIECE - 1) & ~(PIECE - 1);
 	}
-	if (image >= memory_size) {
-		panic("the image takes %#lx bytes of %#lx", image, memory_size);
+	if (image >= memory_own) {
+		panic("the image takes %#lx bytes of %#lx", image, memory_own);
 	}
 
 	low = MIN(base, host->vmalloc_start);
@@ -117,33 +184,50 @@ hosted_vm_init(boot_args *args)
 		    host->vmalloc_end);
 	}
 
+	/* No packed pointer is 0, and no other scheme's base is the second of these. */
+	vm_pack_image = base - PAGE_SIZE;
+	vm_pack_window = host->vmalloc_start - VM_PACK_IMAGE_REACH - PAGE_SIZE;
+	if (image + PAGE_SIZE > VM_PACK_IMAGE_REACH) {
+		panic("the image takes %#lx bytes: more than packed pointers have for globals", image);
+	}
+
 	memory_first = I386_LPGBYTES + (base & I386_LPGMASK);
+	if (share_tables(image)) {
+		image += (ptoa(shared_count) + PIECE - 1) & ~(PIECE - 1);
+	}
+	/* The physical address may be the larger of the two. The sums come out right all the same. */
 	physmap_base = base - memory_first;
 	physmap_max = physmap_base + ((memory_first + memory_size + GB - 1) & ~(GB - 1));
 
 	hosted_memory_map.Type = kEfiConventionalMemory;
 	hosted_memory_map.PhysicalStart = memory_first;
-	hosted_memory_map.NumberOfPages = atop(memory_size);
+	hosted_memory_map.NumberOfPages = atop(memory_own);
 	args->MemoryMapSize = sizeof(hosted_memory_map);
 	args->MemoryMapDescriptorSize = sizeof(hosted_memory_map);
 	args->MemoryMapDescriptorVersion = 1;
+	/* Too short for the address, which hosted_memory_map has. Nothing of this kernel reads it. */
 	args->kaddr = (uint32_t)memory_first;
 	args->ksize = (uint32_t)image;
-	args->PhysicalMemorySize = memory_size;
+	args->PhysicalMemorySize = memory_own;
 	first_avail = memory_first + image;
+	/*
+	 * A processor in a compartment may walk any of them. None is written before it leads somewhere,
+	 * and until then the host has nothing in it but a promise.
+	 */
+	hosted_memory_ready(memory_first + shared_at, ptoa(shared_count));
 
 	i386_vm_init(0, TRUE, args);
 }
 
-/* Has the host make a part of physical memory ready, before it is touched. */
-void
-hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
+/* Has the host make a part of physical memory ready, before it is touched, or returns false. */
+bool
+hosted_memory_take(pmap_paddr_t from, vm_size_t length)
 {
 	const unsigned long *ready = hosted_table->memory_ready;
 	unsigned long at, end;
 
 	if (ready == NULL || length == 0) {
-		return;
+		return true;
 	}
 	if (from < memory_first || from - memory_first + length > memory_size) {
 		panic("physical memory from %#llx, %#lx bytes, is not there", from, length);
@@ -155,9 +239,35 @@ hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
 			continue;
 		}
 		if (hosted_table->memory_commit(at * PIECE, MIN(PIECE, memory_size - at * PIECE)) == 0) {
-			panic("the host has no memory for the kernel's");
+			return false;
 		}
 	}
+	return true;
+}
+
+/* The same for memory the kernel cannot start without. */
+void
+hosted_memory_ready(pmap_paddr_t from, vm_size_t length)
+{
+	if (!hosted_memory_take(from, length)) {
+		panic("the host has no memory for the kernel's");
+	}
+}
+
+pmap_paddr_t
+hosted_first_files(vm_size_t *size)
+{
+	*size = round_page(hosted_table->first_files_size);
+	return *size == 0 ? 0 : memory_first + hosted_table->first_files;
+}
+
+unsigned long
+hosted_memory_at(pmap_paddr_t pa)
+{
+	if (pa < memory_first || pa - memory_first >= memory_size) {
+		panic("physical memory %#llx is mapped, which is not there", pa);
+	}
+	return pa - memory_first;
 }
 
 /* A page of the kernel's tables with nothing in it, as an entry that leads to it. */
@@ -195,8 +305,11 @@ image_rights(vm_offset_t va)
 		return (segment->initprot & VM_PROT_WRITE ? INTEL_PTE_WRITE : 0) |
 		       (segment->initprot & VM_PROT_EXECUTE ? 0 : INTEL_PTE_NX);
 	}
-	/* The loader's own list of addresses, which nobody reads any more. */
-	return INTEL_PTE_NX;
+	/*
+	 * The loader's own list of addresses, which nobody reads any more. It is behind the data, and the
+	 * host has one range of the image that is only read.
+	 */
+	return INTEL_PTE_WRITE | INTEL_PTE_NX;
 }
 
 /* The direct map's entry for the large page at `va`: small pages where the image has any of it. */
@@ -226,9 +339,9 @@ direct_entry(vm_offset_t va)
 }
 
 /*
- * The top of the kernel's tables, with an entry for every part of its range, since those are
- * shared with the tables of programs and must not change later; and the direct map. Called
- * before there is a thread, so no lock is taken.
+ * The top of the kernel's tables, with an entry for every part of its range, and the direct map. A
+ * program's tables have none of it: no processor walks them, and the host does not show a program
+ * the kernel. Called before there is a thread, so no lock is taken.
  */
 pml4_entry_t *
 hosted_pmap_tables(unsigned int *tables)
@@ -265,6 +378,18 @@ entry_access(pt_entry_t entry)
 	}
 	return ACCESS_READ | (entry & INTEL_PTE_WRITE ? ACCESS_WRITE : 0) |
 	       (entry & INTEL_PTE_NX ? 0 : ACCESS_EXECUTE);
+}
+
+/*
+ * The first address after `va` that may have an entry, where `va` has none for want of a table: the
+ * window is much larger than what is in it.
+ */
+static vm_map_offset_t
+next_table(vm_map_offset_t va)
+{
+	vm_map_offset_t covers = pmap_pde(kernel_pmap, va) == NULL ? GB : I386_LPGBYTES;
+
+	return (va + covers) & ~(covers - 1);
 }
 
 /* The entry of an address in the window, or NULL when no table is there. */
@@ -333,18 +458,13 @@ hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end)
 			/* A table of the kernel's stays once it is there: nothing was ever shown here. */
 			show(&run);
 			run.pages = 0;
-			va = (va + I386_LPGBYTES) & ~(vm_map_offset_t)I386_LPGMASK;
+			va = next_table(va);
 			continue;
 		}
 		entry = __c11_atomic_load((_Atomic pt_entry_t *)ptep, memory_order_acquire);
 		access = entry_access(entry);
 		if (access != 0) {
-			pmap_paddr_t pa = pte_to_pa(entry);
-
-			if (pa < memory_first || pa - memory_first >= memory_size) {
-				panic("the page at %#llx is physical memory %#llx, which is not there", va, pa);
-			}
-			at = pa - memory_first;
+			at = hosted_memory_at(pte_to_pa(entry));
 		}
 		if (run.pages != 0 && run.access == access &&
 		    (access == 0 || run.at + ptoa(run.pages) == at)) {
@@ -357,6 +477,19 @@ hosted_views_follow(vm_map_offset_t start, vm_map_offset_t end)
 	}
 	show(&run);
 	simple_unlock(&hosted_views_lock);
+}
+
+bool
+hosted_views_write(vm_map_offset_t start, vm_size_t length)
+{
+	for (vm_map_offset_t va = trunc_page_64(start); va < start + length; va += PAGE_SIZE) {
+		pt_entry_t *ptep = window_entry(va);
+
+		if (ptep == NULL || !(entry_access(*ptep) & ACCESS_WRITE)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 /*
@@ -372,6 +505,7 @@ hosted_report_memory(void)
 	pmap_paddr_t before = 0;
 	unsigned int before_access = 0;
 	vm_map_offset_t va = host->vmalloc_start;
+	struct hosted_pages_counts pieces_now;
 
 	while (va < host->vmalloc_end) {
 		pt_entry_t *ptep = window_entry(va);
@@ -379,7 +513,7 @@ hosted_report_memory(void)
 		pmap_paddr_t pa;
 
 		if (ptep == NULL) {
-			va = (va + I386_LPGBYTES) & ~(vm_map_offset_t)I386_LPGMASK;
+			va = next_table(va);
 			before_access = 0;
 			streak = 0;
 			continue;
@@ -411,6 +545,9 @@ hosted_report_memory(void)
 			ready++;
 		}
 	}
+	hosted_pages_count(&pieces_now);
+	printf("dsx: addresses %lu MiB for what the kernel maps, none of them memory by itself\n",
+	    (host->vmalloc_end - host->vmalloc_start) >> 20);
 	printf("dsx: views now %lu, of them %lu go on in memory where the one before ends, %lu whole "
 	    "pieces of 64 KiB\n", pages, follow, pieces);
 	printf("dsx: views made %llu in %llu calls, %llu calls took views away\n",
@@ -418,4 +555,68 @@ hosted_report_memory(void)
 	printf("dsx: physical memory %lu KiB, ready in the host %lu KiB, wired %u pages, free %u pages, "
 	    "page tables %u\n", memory_size / 1024, ready * PIECE / 1024, vm_page_wire_count,
 	    vm_page_free_count, inuse_ptepages_count);
+	printf("dsx: pieces of 64 KiB: %u away, %u free and not given back, %llu came, %llu went, %llu of "
+	    "records went, %u pages on the free queue\n", pieces_now.away, pieces_now.whole,
+	    pieces_now.brought, pieces_now.gone, pieces_now.records_gone, vm_page_queue_free.vmpfq_count);
+	printf("dsx: %u pieces are for programs' pages alone, with %u of them free, %llu were closed when "
+	    "nothing was in them, %llu are for anybody again\n", pieces_now.closed, vm_page_kept_count,
+	    pieces_now.emptied, pieces_now.opened);
+}
+
+/* The table an entry leads to, as the host process has it, or NULL when it leads out of the memory. */
+static const pt_entry_t *
+table_in(pt_entry_t entry)
+{
+	pmap_paddr_t at = pte_to_pa(entry) - memory_first;
+
+	return at < memory_size ? (const pt_entry_t *)(hosted_table->memory_base + at) : NULL;
+}
+
+/*
+ * From the page that the host was told, for each GiB of the window, and not from the top of the
+ * kernel's own tables: the host leads a compartment there. A mapping counts when the way ends at
+ * the very entry the kernel uses, and the entry lets the kernel alone at memory that is there.
+ */
+void
+hosted_report_inside(void)
+{
+	const struct hosted_host *host = hosted_table;
+	unsigned long mappings = 0, found = 0;
+	vm_map_offset_t va = host->vmalloc_start;
+
+	if (shared_count == 0) {
+		printf("dsx: where a compartment finds the kernel's mappings was not checked: %s\n",
+		    host->inside ? "no compartment of this host has addresses enough for the kernel" :
+		    "the kernel is not to run in compartments here");
+		return;
+	}
+	while (va < host->vmalloc_end) {
+		pt_entry_t *own = window_entry(va);
+		const pt_entry_t *table;
+		pt_entry_t entry;
+
+		if (own == NULL) {
+			va = next_table(va);
+			continue;
+		}
+		entry = os_atomic_load(own, relaxed);
+		if (entry & INTEL_PTE_VALID) {
+			mappings++;
+			table = (const pt_entry_t *)(host->memory_base + shared_at +
+			    ptoa((va - host->vmalloc_start) / NBPDPT));
+			entry = table[(va >> PDSHIFT) & (NPDPG - 1)];
+			table = (entry & INTEL_PTE_VALID) && !(entry & INTEL_PTE_PS) ? table_in(entry) : NULL;
+			if (table != NULL && &table[(va >> PTESHIFT) & (NPTEPG - 1)] == own) {
+				entry = os_atomic_load(own, relaxed);
+				/* It may have gone since it was counted. */
+				if (!(entry & INTEL_PTE_VALID) ||
+				    (!(entry & INTEL_PTE_USER) && table_in(entry) != NULL)) {
+					found++;
+				}
+			}
+		}
+		va += PAGE_SIZE;
+	}
+	printf("dsx: %lu of %lu mappings are where a compartment finds them, with the memory at %#llx\n",
+	    found, mappings, memory_first);
 }

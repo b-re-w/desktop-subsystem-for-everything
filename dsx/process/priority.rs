@@ -16,9 +16,11 @@ pub use dsx_kernel::spaces::State;
 #[cfg_attr(target_os = "macos", path = "priority.macos.rs")]
 mod host;
 
-#[cfg(windows)]
-pub(crate) use host::Ahead;
+#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+pub(crate) use host::values;
 pub(crate) use host::{give, own};
+#[cfg(windows)]
+pub(crate) use host::{low, Ahead};
 
 /// How fast the guest as a whole is to work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

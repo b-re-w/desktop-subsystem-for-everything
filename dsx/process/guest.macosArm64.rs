@@ -249,6 +249,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             // It is as it was: the process only keeps more than it has to.
             eprintln!("the guest process cannot rest: {error}");
         }
+        // Each thread that waits this long comes here once, also when others of the process work.
+        crate::stack::give_back();
     };
     let mut request = Request::Start {
         place: thread.place() as u32,
@@ -325,8 +327,11 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Renew {
                 changes_at,
                 changes_pages,
+                ..
             } => {
                 let _awake = compartment.awake()?;
+                // The new program's thread is this one.
+                thread.begin(registers::START, registers::START)?;
                 let mut memory = process
                     .memory
                     .lock()
@@ -370,6 +375,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 });
                 continue;
             }
+            // A process of this host is made anew for each program.
+            Reply::Empty => return Err("the kernel asked for an empty process".into()),
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
@@ -377,6 +384,10 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
+            // The kernel's code is in no compartment on this host.
+            Reply::Enter { .. } | Reply::GoOutside => {
+                return Err("the kernel asked for its code in the compartment".into())
+            }
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())
@@ -394,5 +405,13 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         }
         let exit = thread.run()?;
         request = registers::request(&thread, exit)?;
+        if let Request::Syscall(call) = &request {
+            crate::inputs::leave(&channel, call, |at, words| {
+                (process.memory.try_lock()).is_ok_and(|memory| memory.0.own_words(at, words))
+            });
+        }
+        if registers::wanted_whole(&request) {
+            channel.leave_frame(&registers::frame(&thread)?);
+        }
     }
 }

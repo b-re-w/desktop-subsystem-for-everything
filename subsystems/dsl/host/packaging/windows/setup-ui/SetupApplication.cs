@@ -798,6 +798,12 @@ namespace Dsl.Setup
                 return;
             }
 
+            if (this.ShowsFailure(status) && !this.autoClose)
+            {
+                this.window.ShowFailure(this.PlannedAction, this.lastError, false, promptRestart);
+                return;
+            }
+
             if (this.command.Display != Display.Full || this.autoClose || this.restartAccepted)
             {
                 this.window.Close();
@@ -939,6 +945,16 @@ namespace Dsl.Setup
 
         // ---- Helpers ----
 
+        /// <summary>
+        /// Whether setup, which shows its progress alone, stays to say why it failed: `dsl update`
+        /// ran it, and nothing else is left that could. What the user stopped needs no words.
+        /// </summary>
+        private bool ShowsFailure(int status)
+        {
+            return status < 0 && status != HresultUserExit && status != HresultCancelled
+                && this.command.Display == Display.Passive && this.ReadVariable("DSL_SHOW_FAILURE") == "1";
+        }
+
         /// <summary>Ends setup without applying anything (or after a failure before apply).</summary>
         private void Finish(int status)
         {
@@ -953,7 +969,7 @@ namespace Dsl.Setup
                 // The window was closed while the engine planned; it closes now that it stopped.
                 this.window.Close();
             }
-            else if (status < 0 && this.command.Display == Display.Full)
+            else if (status < 0 && (this.command.Display == Display.Full || this.ShowsFailure(status)))
             {
                 bool cancelled = status == HresultUserExit || status == HresultCancelled;
                 this.window.ShowFailure(this.PlannedAction, cancelled ? null : this.lastError, cancelled, false);

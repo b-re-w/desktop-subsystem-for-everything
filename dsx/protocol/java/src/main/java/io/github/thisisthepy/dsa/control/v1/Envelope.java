@@ -49,6 +49,7 @@ public  final class Envelope extends
     GUEST_MEMORY(21),
     INSTALLED_APP(22),
     INSTALLED_APPS(23),
+    UNLISTED_APP_ICON(930),
     AGENT_CONNECTED(24),
     GUEST_BOOT(25),
     CLIPBOARD_TEXT(26),
@@ -294,6 +295,7 @@ public  final class Envelope extends
     SHELL_CLOSE(923),
     SHELL_OUTPUT(924),
     SHELL_EXITED(925),
+    SHELL_INPUT_TAKEN(926),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -338,6 +340,7 @@ public  final class Envelope extends
         case 21: return GUEST_MEMORY;
         case 22: return INSTALLED_APP;
         case 23: return INSTALLED_APPS;
+        case 930: return UNLISTED_APP_ICON;
         case 24: return AGENT_CONNECTED;
         case 25: return GUEST_BOOT;
         case 26: return CLIPBOARD_TEXT;
@@ -583,6 +586,7 @@ public  final class Envelope extends
         case 923: return SHELL_CLOSE;
         case 924: return SHELL_OUTPUT;
         case 925: return SHELL_EXITED;
+        case 926: return SHELL_INPUT_TAKEN;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -2049,6 +2053,56 @@ public  final class Envelope extends
    */
   private void clearInstalledApps() {
     if (bodyCase_ == 23) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int UNLISTED_APP_ICON_FIELD_NUMBER = 930;
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  @java.lang.Override
+  public boolean hasUnlistedAppIcon() {
+    return bodyCase_ == 930;
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon getUnlistedAppIcon() {
+    if (bodyCase_ == 930) {
+       return (io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  private void setUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 930;
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  private void mergeUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+    value.getClass();
+  if (bodyCase_ == 930 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.newBuilder((io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 930;
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  private void clearUnlistedAppIcon() {
+    if (bodyCase_ == 930) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -14304,6 +14358,56 @@ public  final class Envelope extends
     }
   }
 
+  public static final int SHELL_INPUT_TAKEN_FIELD_NUMBER = 926;
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellInputTaken() {
+    return bodyCase_ == 926;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellInputTaken getShellInputTaken() {
+    if (bodyCase_ == 926) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellInputTaken) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellInputTaken.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   */
+  private void setShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 926;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   */
+  private void mergeShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
+    value.getClass();
+  if (bodyCase_ == 926 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellInputTaken.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellInputTaken.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellInputTaken) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 926;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   */
+  private void clearShellInputTaken() {
+    if (bodyCase_ == 926) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.Envelope parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -15804,6 +15908,54 @@ public  final class Envelope extends
     public Builder clearInstalledApps() {
       copyOnWrite();
       instance.clearInstalledApps();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    @java.lang.Override
+    public boolean hasUnlistedAppIcon() {
+      return instance.hasUnlistedAppIcon();
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon getUnlistedAppIcon() {
+      return instance.getUnlistedAppIcon();
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder setUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+      copyOnWrite();
+      instance.setUnlistedAppIcon(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder setUnlistedAppIcon(
+        io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.Builder builderForValue) {
+      copyOnWrite();
+      instance.setUnlistedAppIcon(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder mergeUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+      copyOnWrite();
+      instance.mergeUnlistedAppIcon(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder clearUnlistedAppIcon() {
+      copyOnWrite();
+      instance.clearUnlistedAppIcon();
       return this;
     }
 
@@ -27567,6 +27719,54 @@ public  final class Envelope extends
       return this;
     }
 
+    /**
+     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellInputTaken() {
+      return instance.hasShellInputTaken();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellInputTaken getShellInputTaken() {
+      return instance.getShellInputTaken();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+     */
+    public Builder setShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
+      copyOnWrite();
+      instance.setShellInputTaken(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+     */
+    public Builder setShellInputTaken(
+        io.github.thisisthepy.dsa.control.v1.ShellInputTaken.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellInputTaken(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+     */
+    public Builder mergeShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
+      copyOnWrite();
+      instance.mergeShellInputTaken(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+     */
+    public Builder clearShellInputTaken() {
+      copyOnWrite();
+      instance.clearShellInputTaken();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -27859,9 +28059,11 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.ShellClose.class,
             io.github.thisisthepy.dsa.control.v1.ShellOutput.class,
             io.github.thisisthepy.dsa.control.v1.ShellExited.class,
+            io.github.thisisthepy.dsa.control.v1.ShellInputTaken.class,
+            io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.class,
           };
           java.lang.String info =
-              "\u0000\u0112\u0001\u0000\u0001\u039d\u0112\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0114\u0001\u0000\u0001\u03a2\u0114\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -27900,7 +28102,7 @@ public  final class Envelope extends
               "\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342" +
               "<\u0000\u0343<\u0000\u0344<\u0000\u0384<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000" +
               "\u0388<\u0000\u0398<\u0000\u0399<\u0000\u039a<\u0000\u039b<\u0000\u039c<\u0000\u039d" +
-              "<\u0000";
+              "<\u0000\u039e<\u0000\u03a2<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

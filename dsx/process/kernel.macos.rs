@@ -70,6 +70,10 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         changes_pages,
         own_at: 0,
         barriers: 0,
+        pool_at: 0,
+        empties: false,
+        kernel: [0; crate::start::KERNEL],
+        rings: Vec::new(),
         platform: Vec::new(),
     }
 }
@@ -970,7 +974,7 @@ impl crate::guests::Process for Guest {
         Guest::own_write(self, at, bytes)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
+    fn give_file(&self, file: u32, _write: bool) -> Result<u32> {
         Guest::give_file(self, file)
     }
 

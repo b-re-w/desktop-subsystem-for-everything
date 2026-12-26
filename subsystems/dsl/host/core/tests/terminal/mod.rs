@@ -48,7 +48,8 @@ impl Terminal {
     }
 
     /// Reads until the screen was given `text`, and fails when that takes longer than `within`.
-    pub fn until(&mut self, text: &str, within: Duration) {
+    /// Gives what came before it.
+    pub fn until(&mut self, text: &str, within: Duration) -> String {
         let end = Instant::now() + within;
         while !self.text.contains(text) {
             let left = end.saturating_duration_since(Instant::now());
@@ -57,9 +58,11 @@ impl Terminal {
                 Err(why) => panic!("no {text:?} on the screen ({why}): {:?}", self.text),
             }
         }
-        let after = self.text.find(text).unwrap() + text.len();
-        println!("{}", &self.text[..after]);
-        self.text.drain(..after);
+        let at = self.text.find(text).unwrap();
+        println!("{}", &self.text[..at + text.len()]);
+        let before = self.text[..at].to_owned();
+        self.text.drain(..at + text.len());
+        before
     }
 
     /// The program's exit code, once it ended.

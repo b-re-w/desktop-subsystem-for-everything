@@ -11,6 +11,8 @@ included, and a relocation for each address in it: those the linker lists for dy
 the header itself holds, which a boot loader would have moved. The header's word that Mach-O keeps
 free says how many pages of memory the image takes, its relocations included: the kernel's
 free memory begins after them.
+
+The host reads the relocations before it enters the kernel, and nobody does after it.
 """
 
 import argparse
@@ -22,6 +24,10 @@ PAGE = 4096
 # What the start of the kernel's memory is a multiple of: the piece in which Windows gives and
 # shows memory, and more than any section asks for.
 BLOCK = 64 * 1024
+# Where the kernel's stacks are (cpu_data.h): how long each is, how far it begins after a multiple of
+# that, how far below its end the words for interrupts and for the processor are, and that the
+# stacks are among the kernel's mappings.
+STACKS = (16384, 4096, 16, 24, 1)
 
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_X86_64 = 0x01000007
@@ -32,6 +38,8 @@ LC_MAIN = 0x80000028
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_LOAD_DYLIB = 0xC
 ZERO_FILLED = (0x1, 0xC, 0x12)
+# A section that is code, or has any.
+INSTRUCTIONS = 0x80000400
 
 READ, WRITE, EXECUTE = 1, 2, 4
 
@@ -121,6 +129,7 @@ def read_kernel(data):
     header_size = 32 + commands_size
 
     segments, header_addresses, entry, moved = [], [], None, b""
+    linkedit_at = None
     at = 32
     for _ in range(commands):
         command, size = struct.unpack_from("<2I", data, at)
@@ -128,6 +137,10 @@ def read_kernel(data):
             address, memory, offset, in_file = struct.unpack_from("<4Q", data, at + 24)
             _, protection, sections = struct.unpack_from("<3I", data, at + 56)
             segment = Segment(name_at(data, at + 8), address, memory, protection, bytearray(memory))
+            if segment.name == "__LINKEDIT":
+                # Behind the data, and the linker lets nobody choose. The kernel goes by its header.
+                segment.protection = READ | WRITE
+                linkedit_at = at
             header_addresses.append(at + 24)
             if sections == 0:
                 segment.contents[:in_file] = data[offset : offset + in_file]
@@ -138,6 +151,10 @@ def read_kernel(data):
                 section_address, length = struct.unpack_from("<2Q", data, section + 32)
                 section_offset, _, _, _, flags = struct.unpack_from("<5I", data, section + 48)
                 header_addresses.append(section + 32)
+                if flags & INSTRUCTIONS and not protection & EXECUTE:
+                    raise NotAKernel(
+                        f"{segment.name},{name_at(data, section)} is code, and its segment cannot be run"
+                    )
                 if flags & 0xFF in ZERO_FILLED or not length:
                     continue
                 start = section_address - address
@@ -166,6 +183,8 @@ def read_kernel(data):
     text = next((segment for segment in segments if segment.name == "__TEXT"), None)
     if text is None or entry is None:
         raise NotAKernel("it has no __TEXT or no entry")
+    if linkedit_at is not None:
+        struct.pack_into("<2I", text.contents, linkedit_at + 56, READ | WRITE, READ | WRITE)
     places = rebases(moved, segments)
     places += [text.address + offset for offset in header_addresses]
     return segments, places, text.address + entry
@@ -183,6 +202,31 @@ def word_at(segments, address):
     raise NotAKernel(f"an address to move at {address:#x}, outside of the image")
 
 
+def check_parts(segments):
+    """Refuses an image whose code, or whose read-only data, is not in one piece.
+
+    The host tells a program's compartment where the kernel's code is and where its read-only data
+    is as one range each, from the first such segment to the last (dsx/kernel/start.rs). What lies
+    between two of them would be code or not writable there, whatever it is here.
+    """
+    segments = sorted(segments, key=lambda segment: segment.address)
+    for segment in segments:
+        if segment.protection & WRITE and segment.protection & EXECUTE:
+            raise NotAKernel(f"{segment.name} can be written and run")
+    for what, protection in (("run", EXECUTE), ("only read", 0)):
+        kinds = [segment.protection & (WRITE | EXECUTE) == protection for segment in segments]
+        if True not in kinds:
+            continue
+        first = kinds.index(True)
+        last = len(kinds) - 1 - kinds[::-1].index(True)
+        for between, kind in zip(segments[first:last], kinds[first:last]):
+            if not kind:
+                raise NotAKernel(
+                    f"{between.name} is between {segments[first].name} and {segments[last].name}, "
+                    f"which are {what}, and is not"
+                )
+
+
 def write_image(segments, places, entry):
     segments = [segment for segment in segments if segment.size]
     end = up(max(segment.address + segment.size for segment in segments), PAGE)
@@ -196,7 +240,7 @@ def write_image(segments, places, entry):
         "<8Q", 7, end + dynamic_size, 8, len(table), 9, 24, 0, 0
     )
     relocations = Segment(
-        "relocations", end, dynamic_size + len(table), READ, bytearray(dynamic + table)
+        "relocations", end, dynamic_size + len(table), READ | WRITE, bytearray(dynamic + table)
     )
     pages = up(end + relocations.size, PAGE) // PAGE
     first = next((segment for segment in segments if segment.address == 0), None)
@@ -204,8 +248,10 @@ def write_image(segments, places, entry):
         raise NotAKernel("its header is not the image's first byte")
     struct.pack_into("<I", first.contents, 28, pages)
     segments = segments + [relocations]
+    check_parts(segments)
 
     note = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", BLOCK)
+    note += struct.pack("<3I4s5Q", 4, 40, 2, b"DSX\0", *STACKS)
     count = len(segments) + 2
     headers_end = 64 + 56 * count
     out = bytearray(headers_end)

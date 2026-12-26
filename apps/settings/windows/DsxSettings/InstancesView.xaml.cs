@@ -17,4 +17,14 @@ public partial class InstancesView : UserControl
             window.Open(instance);
         }
     }
+
+    private async void OnUpdate(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: UpdateRow update })
+        {
+            await update.PressAsync();
+            // The focus stays where it was, so a screen reader is told.
+            Announce.Say(this, update.Description);
+        }
+    }
 }

@@ -1,12 +1,14 @@
 //! Where the pictures of windows are kept and laid over each other: by the host's renderer,
-//! which this program reaches over a stream, or by the GPU itself, where the host lets the
-//! guest's own drivers have it.
+//! which this program reaches over a stream, by the GPU itself, where the host lets the guest's
+//! own drivers have it, or by the host's window manager, where it reads the apps' own memory.
 
 use std::collections::HashMap;
 use std::io;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
+use smithay::reexports::wayland_server::backend::ObjectId;
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 
 use super::link::Graphics;
 use crate::gfx::{compose_request, image_format, ComposeLayer, Composed, Rect, FORMATS, GL_RGBA};
@@ -33,6 +35,15 @@ pub trait Screen {
     }
     /// The host says what buffers it shows.
     fn host_shows(&mut self, _formats: &[Format]) {}
+    /// The image an app's CPU buffer is, where the host reads the app's own memory; `None`
+    /// where the buffer's pixels are copied into images.
+    fn reads(&mut self, buffer: &WlBuffer) -> Option<u32>;
+    /// The app destroyed a buffer.
+    fn buffer_gone(&mut self, buffer: &ObjectId);
+    /// The host has the memory of `image`.
+    fn lent(&mut self, image: u32);
+    /// The host read this frame of the window's and those before it.
+    fn read(&mut self, display: u32, frame: u64);
     fn close(&mut self, image: u32) -> io::Result<()>;
     /// Puts the pixels `rows` gives into `rect` of `image`.
     fn update(&mut self, image: u32, rect: Rect, drm: u32, rows: &mut Rows) -> io::Result<()>;
@@ -96,6 +107,15 @@ impl Screen for Graphics {
         self.renderer
             .open_shared(image, (size.w.max(1) as u32, size.h.max(1) as u32), format)
     }
+
+    fn reads(&mut self, _buffer: &WlBuffer) -> Option<u32> {
+        None
+    }
+
+    // The host's renderer reads nothing of the apps', so none of these is about it.
+    fn buffer_gone(&mut self, _buffer: &ObjectId) {}
+    fn lent(&mut self, _image: u32) {}
+    fn read(&mut self, _display: u32, _frame: u64) {}
 
     fn close(&mut self, image: u32) -> io::Result<()> {
         self.renderer.close_image(image)

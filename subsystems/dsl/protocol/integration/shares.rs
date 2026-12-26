@@ -1,6 +1,5 @@
-//! How the host tells the guest which of its folders and drives each distribution sees: words of
-//! the kernel's command line, since the distributions start with them. What changes while they run
-//! comes as the same words in a message.
+//! How the host tells the guest which of its folders and drives each distribution sees: words, which
+//! come with its start. What changes while it runs comes as the same words in a message.
 
 use dsx_base::percent::decode_text;
 
@@ -12,6 +11,19 @@ pub const FOLDER: &str = "share-";
 
 const DRIVES_WORD: &str = "dsl.mnt=";
 const FOLDER_WORD: &str = "dsl.share=";
+
+/// A path as a `mountinfo` writes it, without the octal numbers that stand for its blanks.
+pub fn plain(path: &str) -> String {
+    let blanks = [
+        ("\\040", " "),
+        ("\\011", "\t"),
+        ("\\012", "\n"),
+        ("\\134", "\\"),
+    ];
+    blanks
+        .iter()
+        .fold(path.to_owned(), |text, (from, to)| text.replace(from, to))
+}
 
 /// Where a folder of the host is in the user's home.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

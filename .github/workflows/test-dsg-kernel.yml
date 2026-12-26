@@ -3,10 +3,8 @@
 #
 #   kernel (Linux, x86_64) fetches the pinned source, compiles and links the kernel, and keeps the
 #     logs, the linker's map and the list of what nothing defines, also when the build fails
-#
-# Nothing starts the kernel here now. The image is not uploaded, so Windows cannot have it: Apple's
-# corecrypto is in it, whose licence does not allow it to be handed on. It is again when the
-# project has its own implementation of what the kernel calls of it.
+#   boot (Windows and Linux, x86_64) starts the kernel with DSG's own program, as a host process,
+#     and checks its version line and that it stopped where its machine layer ends
 name: DSG kernel test
 
 on:
@@ -61,6 +59,12 @@ jobs:
       - name: Check the tool that makes the image
         run: uv run --no-project python dsx/kernel/xnu/tests/macho_to_elf_test.py
 
+      - name: Check the kernel's cryptography
+        run: |
+          bash dsx/kernel/xnu/build.sh crypto
+          uv run --no-project --with cryptography==44.0.0 \
+            python dsx/kernel/xnu/tests/crypto_test.py "$DSX_XNU_WORK"
+
       - name: Restore the compiler's cache
         id: ccache
         uses: actions/cache/restore@v4
@@ -76,6 +80,11 @@ jobs:
 
       - name: Compile and link the kernel
         run: bash dsx/kernel/xnu/build.sh kernel
+
+      - name: Make a first program for the kernel
+        run: |
+          uv run --no-project python dsx/kernel/xnu/tests/first_program.py \
+            .scratch/xnu/work/out/first-program
 
       # Most files are found in the cache when little changed: a count near zero says that ccache
       # keeps nothing of the kernel's again.
@@ -103,6 +112,18 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Upload the kernel with its licences
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-kernel-x86_64
+          path: |
+            .scratch/xnu/work/out/kernel
+            .scratch/xnu/work/out/first-program
+            .scratch/xnu/work/out/licences
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
       # Saved when the build failed too: what it compiled before the error is not compiled again
       # by the run that fixes it.
       - name: Keep the compiler's cache
@@ -111,3 +132,144 @@ jobs:
         with:
           path: .scratch/xnu/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  boot:
+    name: Start the kernel (${{ matrix.name }})
+    needs: kernel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows, x86_64", os: windows-latest, wait: "bash .github/scripts/kernel/timed.sh 60", suffix: .exe }
+          - { name: "Linux, x86_64", os: ubuntu-24.04, wait: "timeout 60", suffix: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsg -> target
+
+      # The kernel's program starts the other one, from beside itself, for each process of the guest.
+      # On Linux that one is static, with the C library inside it.
+      - name: Build DSG's programs for its kernel and its processes
+        working-directory: subsystems/dsg
+        run: |
+          cargo fmt --check
+          cargo build --locked -p dsg-host-kernel --bin dsg-kernel --features settle-dump
+          static=()
+          if [ "$RUNNER_OS" = Linux ]; then static=(-- -C target-feature=+crt-static); fi
+          cargo rustc --locked -p dsg-host-kernel --bin dsg-process --features settle-dump "${static[@]}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsg-kernel-x86_64
+          path: kernel
+
+      # The kernel has 1 GiB of memory, which the host gives as it is touched, and 512 GiB of
+      # addresses, as on a Mac: XNU sets some aside for each kind of its objects. Addresses are not
+      # memory, so what the host holds for the process has to stay far below them. A table for each
+      # of their pages alone would be 1 GiB.
+      - name: Start the kernel and read what it says
+        run: |
+          code=0
+          ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > output.txt 2> errors.txt || code=$?
+          cat output.txt errors.txt
+          echo "it ended with $code"
+          # Windows ends a process at once, without asking the kernel's handler, when it cannot
+          # write a fault on the stack of its thread. A debugger still hears of it, so the kernel
+          # starts once more under one, which says where each thread was.
+          [ "$code" != 139 ] || bash .github/scripts/kernel/last_fault.sh 120 \
+            "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel || true
+          version="$(. dsx/kernel/xnu/revision && echo "$darwin_version")"
+          failed=0
+          says() { grep -qF "$1" "$2" || { echo "::error::it does not say: $1"; failed=1; }; }
+          says "Darwin Kernel Version $version" output.txt
+          says "its heap does not keep them apart" output.txt
+          says "dsx: views now" output.txt
+          says "dsx: physical memory" output.txt
+          says "dsx: pieces of 64 KiB" output.txt
+          # A thread switch writes to the commpages with interrupts off, so they can be written by then.
+          [ "$(grep -cE "^dsx: the kernel can write to the commpage (32|64)-bit before" output.txt)" = 2 ] ||
+            { echo "::error::a thread switch may find a commpage that the kernel cannot write to"; failed=1; }
+          # Pageable memory of the kernel's comes when its own code touches it.
+          says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right" output.txt
+          # The kernel writes to a program's memory and reads it through the program's page tables.
+          says "dsx: a program's memory was written and read, 9 of 9 steps right" output.txt
+          grep -qE "^dsx: (programs' own pages: |this host has every program's pages in the kernel)" output.txt ||
+            { echo "::error::it does not say where programs' pages are"; failed=1; }
+          # The BSD side starts, the first program's file is the root, and the kernel goes to load it.
+          # It writes to pageable memory of its own then, and the host hands it the faults of its code.
+          says "BSD root: md0" output.txt
+          says "load_init_program: attempting to load" output.txt
+          # The first program runs, makes its two calls and ends, which no kernel goes on after. Here each
+          # call leaves the program's compartment, as the kernel is not in it.
+          says "(signal 0, exit status 0" output.txt
+          says "dsx: programs made 0 calls in their compartments, which were left 0 times, and 2 outside of them" output.txt
+          says "dsx: a wait of 10 ms took" output.txt
+          # Every processor the kernel has ran its first thread and answered a call, and there are two.
+          processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"
+          [ "${processors:-0}" -ge 2 ] || { echo "::error::not every processor runs, or there is only one"; failed=1; }
+          # A program's page takes no memory of the kernel's, where the host sets any aside.
+          grep -qE "^dsx: (of 64 new pages of programs' 64 take none of the kernel's memory, and of 64 the kernel had 0 before and 64 after|this host sets no memory aside for a program's page)" output.txt ||
+            { echo "::error::programs' pages take the kernel's memory"; failed=1; }
+          # With every page taken and none to be had, it goes on when the host says that it has some.
+          says "dsx: refused memory, the kernel had" output.txt
+          says "and pages came again" output.txt
+          # The wait ends when it is due, and not long after.
+          waited="$(sed -nE 's/^dsx: a wait of 10 ms took ([0-9]+) us.*/\1/p' output.txt)"
+          { [ "${waited:-0}" -ge 10000 ] && [ "$waited" -lt 1000000 ]; } ||
+            { echo "::error::a wait of 10 ms took ${waited:-no} us"; failed=1; }
+          # The host interrupts the kernel's own code, which another thread then takes the processor from.
+          says "dsx: a loop that calls nothing was left for another thread" output.txt
+          says "dsx: addresses 524288 MiB" output.txt
+          says "memory: the host holds for the kernel's process" errors.txt
+          held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" errors.txt)"
+          [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
+          [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
+          [ "$failed" = 0 ]
+
+      # The same start where the compartments of programs are to have the kernel's memory. The kernel
+      # walks its tables as a processor in one does, and the program's calls come to it there. A runner
+      # whose processor has too few addresses for it cannot check this, which is no pass: it says so.
+      - name: Start the kernel with its memory for programs' compartments
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          code=0
+          ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" --kernel-inside \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > inside.txt 2> inside-errors.txt || code=$?
+          cat inside.txt inside-errors.txt
+          echo "it ended with $code"
+          [ "$code" != 139 ] || bash .github/scripts/kernel/last_fault.sh 120 \
+            "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" --kernel-inside \
+            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel || true
+          failed=0
+          says() { grep -qF "$1" inside.txt || { echo "::error::it does not say: $1"; failed=1; }; }
+          says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right"
+          says "dsx: a program's memory was written and read, 9 of 9 steps right"
+          says "(signal 0, exit status 0"
+          if grep "^dsx: where a compartment finds the kernel's mappings was not checked" inside.txt; then
+            echo "::warning::the kernel's mappings in a compartment were NOT checked on this runner"
+          else
+            grep -qE "^dsx: ([1-9][0-9]*) of \1 mappings are where a compartment finds them" inside.txt ||
+              { echo "::error::a compartment does not find every mapping of the kernel's"; failed=1; }
+            # Both calls came to the kernel in the compartment, and none left it to be made.
+            grep -qE "^dsx: programs made 2 calls in their compartments, which were left [0-9]+ times, and 0 outside" inside.txt ||
+              { echo "::error::the program's calls were not made in its compartment"; failed=1; }
+          fi
+          held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" inside-errors.txt)"
+          [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
+          [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
+          [ "$failed" = 0 ]
+
+      - name: Test that the kernel's addresses cost the host nothing
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --manifest-path dsx/Cargo.toml -p dsx-memory \
+            --test window --test window_addresses --test window_given_back
