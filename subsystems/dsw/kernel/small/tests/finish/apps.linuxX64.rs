@@ -2,6 +2,7 @@
 //! of it.
 
 use dsw_small_kernel::guest::{Call, Guest};
+use dsx_process::first_to_go::go_before_others;
 use dsx_process::group::Weight;
 use dsx_process::priority::Level;
 use dsx_process::stand_in::{beside, hears, StandIn, Told, Went};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 /// The arguments that say what this program is to be when it is not the kernel's process.
 const APP: &str = "--app";
-const WAITS: &str = "--waits";
+const FIRST_TO_GO: &str = "--first-to-go";
 const BUSY: &str = "--busy";
 
 /// This program as something else than the kernel's process, when its arguments say so.
@@ -26,10 +27,16 @@ pub fn other_than_kernel() {
             arguments[2].parse().expect("the app's number"),
             arguments.get(3).map(Path::new),
         ),
-        Some(WAITS) => loop {
-            // SAFETY: a plain call.
-            unsafe { libc::pause() };
-        },
+        Some(FIRST_TO_GO) => {
+            go_before_others().expect("to go before the apps");
+            let mut output = std::io::stdout();
+            output.write_all(&[1]).unwrap();
+            output.flush().unwrap();
+            loop {
+                // SAFETY: a plain call.
+                unsafe { libc::pause() };
+            }
+        }
         Some(BUSY) => loop {
             std::hint::spin_loop();
         },
@@ -37,9 +44,16 @@ pub fn other_than_kernel() {
     }
 }
 
-/// A process that only waits.
-pub fn waits() -> Child {
-    again(WAITS).spawn().expect("a process that waits")
+/// A process that only waits, and that the host is to end before the apps.
+pub fn goes_first() -> Child {
+    let mut command = again(FIRST_TO_GO);
+    command.stdout(Stdio::piped());
+    let mut process = command.spawn().expect("a process that waits");
+    let mut said = [0];
+    let mut says = process.stdout.take().unwrap();
+    says.read_exact(&mut said)
+        .expect("the process that is to go first ended as it began");
+    process
 }
 
 /// A process that uses all of a processor.
@@ -180,6 +194,12 @@ impl App {
 
     pub fn grow(&self) {
         self.signal(GROW);
+    }
+
+    /// What the host counts for the app when it has no memory left.
+    pub fn score(&self) -> String {
+        let file = format!("/proc/{}/oom_score", self.process.id());
+        std::fs::read_to_string(file).unwrap_or_else(|error| error.to_string())
     }
 
     /// Waits until the app's process stands still.

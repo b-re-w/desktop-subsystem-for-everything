@@ -1,11 +1,12 @@
 //! The tests.
 
-use crate::apps::{busy, other_than_kernel, waits, App};
+use crate::apps::{busy, goes_first, other_than_kernel, App};
 use dsw_small_kernel::guest::{processor, Call, Guest, Wrong, LEN};
-use dsx_process::first_to_go::{FirstToGo, Going};
+use dsx_process::first_to_go::{go_late, FirstToGo, Going};
 use dsx_process::group::Group;
 use dsx_process::priority::Level;
 use dsx_syscall::compartment::{Compartment, End};
+use std::io::{Error, ErrorKind, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -92,6 +93,31 @@ fn group() -> PathBuf {
     std::env::var_os("DSW_TEST_GROUP")
         .expect("DSW_TEST_GROUP names a control group of this user's")
         .into()
+}
+
+/// Says in this thread's name where the test is, which asks the host for no memory. Whoever finds the
+/// test standing reads it there. The host keeps the first 15 letters.
+fn at(round: u32, what: &str) {
+    let mut name = [0u8; 16];
+    // It is cut off where the name is full.
+    let _ = write!(&mut name[..15], "{round} {what}");
+    // SAFETY: a text that ends in a zero byte.
+    unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+}
+
+/// Waits until something is heard of any child, and says of which. Whoever waits for that one hears it
+/// again.
+fn heard_of() -> u32 {
+    // SAFETY: room for what the host says, of which zero is a valid value.
+    unsafe {
+        let mut says: libc::siginfo_t = std::mem::zeroed();
+        let what = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT | libc::__WALL;
+        while libc::waitid(libc::P_ALL, 0, &mut says, what) != 0 {
+            let error = Error::last_os_error();
+            assert_eq!(error.kind(), ErrorKind::Interrupted, "{error}");
+        }
+        says.si_pid() as u32
+    }
 }
 
 /// Numbers that look random and are the same in every run.
@@ -432,45 +458,66 @@ fn no_memory() {
     guest.check().unwrap();
     println!("  the guest has {} KiB", LEN >> 10);
     let own = group().join("main");
+    let said = go_late().expect("to go as late as the host allows");
+    println!("  {said} thousandths of the host's memory are said of the apps");
     let (mut random, mut met) = (Random::new(), Met::default());
     let mut other = App::start(&guest, OTHER, None);
-    let mut child = waits();
+    let mut child = goes_first();
     let mut first = FirstToGo::new(&child, &own).expect("a process that goes first");
     const ROUNDS: u32 = 20;
     for round in 0..ROUNDS {
+        at(round, "app starts");
         let mut app = App::start(&guest, VICTIM, None);
         app.wait_on(&guest);
+        at(round, "memory goes");
         app.grow();
+        // It would wait for ever if the host had chosen another one.
+        assert_eq!(
+            heard_of(),
+            child.id(),
+            "round {round}: the host ended or stopped another process than the one that is to go \
+             first; the app is {} and its score {}",
+            app.process.id(),
+            app.score()
+        );
         assert_eq!(first.wait().unwrap(), Going::NoMemory, "round {round}");
         random.spend();
 
         // From here on nothing asks for memory until the app's is given back.
         let begun = Instant::now();
+        at(round, "app ends");
         app.kill();
         met.note(&guest, &app);
         if app.in_kernel() {
+            at(round, "work goes on");
             app.beside.go_on().unwrap();
             app.finished(&guest);
         }
+        at(round, "app goes");
         drop(app);
         met.times.push(begun.elapsed());
 
         // The next one is there before this one goes.
-        let mut next = waits();
+        at(round, "next to go");
+        let mut next = goes_first();
         std::mem::swap(&mut next, &mut child);
         let following = FirstToGo::new(&child, &own).expect("the next process that goes first");
         std::mem::replace(&mut first, following).let_go().unwrap();
+        at(round, "last one goes");
         let status = next.wait().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
 
         guest
             .check()
             .unwrap_or_else(|why| panic!("round {round}: {why}"));
+        at(round, "other goes on");
         other.wait_on(&guest);
         assert_eq!(guest.wrong(), Wrong::default(), "round {round}");
     }
     met.say(ROUNDS);
-    drop(first);
+    // It says so too when something else ends it.
     child.kill().unwrap();
+    assert_eq!(first.wait().unwrap(), Going::Otherwise);
+    first.let_go().unwrap();
     child.wait().unwrap();
 }
