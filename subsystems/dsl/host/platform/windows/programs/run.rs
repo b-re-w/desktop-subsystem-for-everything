@@ -11,15 +11,14 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ptr::null;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use dsl_run_protocol::types::{Exited, Output, Refused, RunProgram, Started, Stream, WantInput};
 use dsl_run_protocol::{decode, encode, Body, NOT_RUN, PIECE};
-use dsx_base::background_process::{pipe, start, BackgroundChild, Console, Start};
+use dsx_base::background_process::{pipe, start, BackgroundChild, Console, PipeOutput, Start};
 use dsx_base::user::ordinary_token;
 use dsx_base::user_folders::{own_folder, UserFolder};
 use dsx_process::pseudo_console::{asks_for_the_cursor, Answers, PseudoConsole};
@@ -28,7 +27,6 @@ use windows_sys::Win32::Foundation::{
     ERROR_ELEVATION_REQUIRED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WAIT_FAILED,
     WAIT_OBJECT_0,
 };
-use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
 };
@@ -54,18 +52,18 @@ impl Guest {
     }
 }
 
-/// Says once that the guest's program is gone, to a thread that waits for the program's end too.
-struct Gone(OwnedHandle);
+/// Something that happens once, for threads that wait for something else too.
+struct Once(OwnedHandle);
 
-impl Gone {
-    fn new() -> io::Result<Gone> {
+impl Once {
+    fn new() -> io::Result<Once> {
         // SAFETY: an event without a name, that stays set once it is.
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
         if event.is_null() {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: just made, and nobody else's.
-        Ok(Gone(unsafe { OwnedHandle::from_raw_handle(event) }))
+        Ok(Once(unsafe { OwnedHandle::from_raw_handle(event) }))
     }
 
     fn say(&self) {
@@ -73,7 +71,7 @@ impl Gone {
         unsafe { SetEvent(self.0.as_raw_handle()) };
     }
 
-    /// Sleeps until `child` ended, whose exit code it gives, or the guest's program is gone.
+    /// Sleeps until `child` ended, whose exit code it gives, or this happened.
     fn or_end_of(&self, child: &BackgroundChild) -> io::Result<Option<u32>> {
         let both = [child.raw_handle(), self.0.as_raw_handle()];
         // SAFETY: two open handles, which live through the call.
@@ -102,8 +100,10 @@ pub fn run(mut connection: Box<dyn Connection>, asked: &RunProgram, line: Line) 
     let opened = console
         .then(|| PseudoConsole::open(size.rows, size.cols, seen))
         .transpose();
-    let made = opened.and_then(|console| Ok((console, Pipes::make(asked)?, Gone::new()?)));
-    let (console, pipes, gone) = match made {
+    let made =
+        opened.and_then(|console| Ok((console, Pipes::make(asked)?, Once::new()?, Once::new()?)));
+    // The guest's program is gone, and the program of Windows ended.
+    let (console, pipes, gone, ended) = match made {
         Ok(made) => made,
         Err(why) => return refuse(&mut *connection, &why),
     };
@@ -116,7 +116,6 @@ pub fn run(mut connection: Box<dyn Connection>, asked: &RunProgram, line: Line) 
     let uses_console = console.is_some() && seen;
     guest.tell(Body::Started(Started { uses_console }));
 
-    let ended = AtomicBool::new(false);
     let (typed, types) = sync_channel(1);
     std::thread::scope(|threads| {
         let (guest, console, gone, ended) = (&guest, console.as_ref(), &gone, &ended);
@@ -136,7 +135,7 @@ pub fn run(mut connection: Box<dyn Connection>, asked: &RunProgram, line: Line) 
                 let reading = pipes.serve(threads, guest, ended, types);
                 let end = gone.or_end_of(&child);
                 // What the program left in the pipes goes to the guest first.
-                ended.store(true, Ordering::Release);
+                ended.say();
                 reading.finish();
                 end.map_err(|why| (why.to_string(), NOT_RUN))
             }
@@ -220,20 +219,20 @@ fn start_it(
 /// The pipes of a program: the end that reads and the end that writes of each.
 struct Pipes {
     input: Option<(File, File)>,
-    output: Option<(File, File)>,
-    error: Option<(File, File)>,
+    output: Option<(PipeOutput, File)>,
+    error: Option<(PipeOutput, File)>,
     error_with_output: bool,
 }
 
 impl Pipes {
     fn make(asked: &RunProgram) -> io::Result<Pipes> {
-        let one = |is_console: bool| (!is_console).then(pipe).transpose();
+        let read = |is_console: bool| (!is_console).then(PipeOutput::pipe).transpose();
         let error_with_output =
             asked.error_with_output && !asked.output_is_console && !asked.error_is_console;
         Ok(Pipes {
-            input: one(asked.input_is_console)?,
-            output: one(asked.output_is_console)?,
-            error: one(asked.error_is_console || error_with_output)?,
+            input: (!asked.input_is_console).then(pipe).transpose()?,
+            output: read(asked.output_is_console)?,
+            error: read(asked.error_is_console || error_with_output)?,
             error_with_output,
         })
     }
@@ -256,7 +255,7 @@ impl Pipes {
         self,
         threads: &'s Scope<'s, '_>,
         guest: &'s Arc<Guest>,
-        ended: &'s AtomicBool,
+        ended: &'s Once,
         given: Receiver<Option<Vec<u8>>>,
     ) -> Reading<'s> {
         if let Some((reads, writes)) = self.input {
@@ -288,13 +287,8 @@ struct Reading<'s> {
 }
 
 impl Reading<'_> {
-    /// Waits until all that was written before the program's end is with the guest.
-    fn finish(mut self) {
-        for writes in &mut self.writes {
-            // Nothing, written to a pipe, is read there as nothing: it wakes the reader once all
-            // that came before was read.
-            let _ = writes.write(&[]);
-        }
+    /// Waits until all that was written before the program's end, which was said, is with the guest.
+    fn finish(self) {
         for thread in self.threads {
             let _ = thread.join();
         }
@@ -313,45 +307,25 @@ fn feed(mut writes: File, guest: &Guest, given: &Receiver<Option<Vec<u8>>>) {
 }
 
 /// Carries what the program writes to `stream`.
-fn carry(mut reads: File, stream: Stream, guest: &Guest, ended: &AtomicBool) {
+fn carry(mut reads: PipeOutput, stream: Stream, guest: &Guest, ended: &Once) {
     let mut buffer = vec![0; PIECE];
     // How much there still is, once the program ended.
     let mut left: Option<usize> = None;
     while left != Some(0) {
         let room = left.map_or(PIECE, |left| left.min(PIECE));
-        match reads.read(&mut buffer[..room]) {
-            // A program may write nothing too, so only what is there then is the rest.
-            Ok(0) if left.is_none() && ended.load(Ordering::Acquire) => left = Some(there(&reads)),
-            Ok(0) => {}
-            Ok(length) => {
-                if !guest.output(stream, buffer[..length].to_vec()) {
-                    return;
-                }
-                left = left.map(|left| left - length);
-            }
-            Err(_) => return,
+        let end = left.is_none().then(|| ended.0.as_handle());
+        let Ok((length, is_end)) = reads.read_until(&mut buffer[..room], end) else {
+            return;
+        };
+        if length > 0 && !guest.output(stream, buffer[..length].to_vec()) {
+            return;
         }
+        left = match left {
+            Some(left) => Some(left - length),
+            // What the program started may write on, so only what is there now is the rest.
+            None => is_end.then(|| reads.waiting()),
+        };
     }
-}
-
-/// How many bytes wait in a pipe.
-fn there(reads: &File) -> usize {
-    let mut bytes = 0;
-    // SAFETY: an open pipe, and a value to fill. Nothing is read.
-    let known = unsafe {
-        PeekNamedPipe(
-            reads.as_raw_handle(),
-            null_mut(),
-            0,
-            null_mut(),
-            &mut bytes,
-            null_mut(),
-        )
-    };
-    if known == 0 {
-        return 0;
-    }
-    bytes as usize
 }
 
 /// Carries what the console shows. `seen` says that the guest has a terminal for it, and `answers`
