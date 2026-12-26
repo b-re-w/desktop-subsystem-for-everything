@@ -1,11 +1,10 @@
-//! What tarballs say of a file beside its path, owner and times: the keys that GNU tar and bsdtar, which
-//! WSL exports with, put into the extended headers.
+//! What tarballs say of a file beside its path, owner and times: the keys that GNU tar and bsdtar put into
+//! the extended headers.
 
 use std::io::{self, Read};
 
 use super::erofs::{show, About};
 use super::tar::{decimal, Extra, BLOCK};
-use super::tar_writer::{EXPORTED, TURNED_ON};
 use super::wrong;
 
 /// The longest list of a sparse file's parts taken, and the longest line of it.
@@ -16,9 +15,6 @@ const LONGEST_LINE: usize = 20;
 /// came from, when it was made there, and flags of file systems of BSD.
 pub fn is_left(key: &[u8]) -> bool {
     key.starts_with(b"GNU.sparse.")
-        || [TURNED_ON, EXPORTED]
-            .iter()
-            .any(|own| own.as_bytes() == key)
         || matches!(
             key,
             b"LIBARCHIVE.creationtime"
@@ -165,7 +161,7 @@ pub fn has_holes(given: &Extra) -> io::Result<Option<Holes<'_>>> {
     let size = said("GNU.sparse.realsize").filter(|_| is_known);
     let Some(size) = size else {
         return Err(wrong(
-            "the tarball leaves out the holes of a file in a way DSL does not know: \
+            "the tarball leaves out the holes of a file in a way not known here: \
              GNU tar writes the known one with --format=posix",
         ));
     };
@@ -191,7 +187,7 @@ pub fn parts(data: &mut dyn Read, size: u64) -> io::Result<Vec<(u64, u64)>> {
     };
     let count = number()?;
     if count > MOST_PARTS {
-        return Err(wrong("a file of the tarball has more holes than DSL takes"));
+        return Err(wrong("a file of the tarball has more holes than are taken"));
     }
     let mut parts = Vec::new();
     let mut end = 0;

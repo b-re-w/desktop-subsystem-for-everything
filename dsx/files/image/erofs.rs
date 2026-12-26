@@ -1,4 +1,4 @@
-//! Writes an EROFS, the file system of a distribution's user space.
+//! Writes an EROFS, the file system of a guest's files that nobody changes.
 //!
 //! It is as plain as EROFS allows, so that the pages of a file in the guest are the host's own
 //! pages of the disk: blocks of 4 KiB, nothing compressed, and every file in whole blocks of its
@@ -595,7 +595,7 @@ fn pack(attributes: &[(Vec<u8>, Vec<u8>)]) -> io::Result<Vec<u8>> {
 }
 
 /// The names of a path, which begins at the root whatever it looks like.
-pub(super) fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+pub fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     path.split(|byte| *byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
         .map(|name| {
@@ -608,15 +608,17 @@ pub(super) fn parts(path: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-pub(super) fn show(bytes: &[u8]) -> String {
+/// A path or a name for a person to read.
+pub fn show(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Reads a disk back, for the tests of what writes one: by the numbers in the disk alone.
-#[cfg(test)]
-pub(crate) mod read {
+/// Reads a disk back that [`Writer`] wrote, by the numbers in the disk alone, for the tests of whoever
+/// writes one: it panics at any other disk.
+pub mod read {
     use super::*;
 
+    /// One file. Its attributes are as the disk has them.
     #[derive(Debug, PartialEq, Eq)]
     pub struct Found {
         pub mode: u16,
