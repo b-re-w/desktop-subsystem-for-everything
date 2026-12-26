@@ -118,7 +118,7 @@ try {
     Remove-Item Env:DSL_VERSION
 }
 $own = "$dsl\target\$target\release"
-Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-cuda.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe" $stage
+Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-cuda.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe" $stage
 $actions = Join-Path $out "dsl_setup_actions.dll"
 Copy-Item "$own\dsl_setup_actions.dll" $actions
 
@@ -145,6 +145,7 @@ $parts = @(
     "dsl-cuda.exe"                  # calls the NVIDIA driver for the distributions
     "dsl-kernel.exe"                # runs the guest's kernel
     "dsl-process.exe"               # each process of a distribution
+    "dsl-notice.exe"                # is started before one of those is ended from outside
     "vmlinux"                       # the guest's kernel
     "dsl-first-files.cpio"          # the guest's first program and DSL's parts of it
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by
@@ -238,8 +239,10 @@ $common = @("-arch", $Arch, "-d", "Arch=$Arch", "-d", "Version=$packageVersion",
 Push-Location $PSScriptRoot
 try {
     $app = if ($Settings) { @("-d", "Settings=1") } else { @() }
+    # Windows starts a program as another ends only where somebody signed it, or for who tries DSL out.
+    $ends = if ($Certificate -or $Version -match '-dev\.') { 1 } else { 0 }
     Invoke-Wix "building the package" (@("build") + $common + @("-ext", $util, "-d", "SourceDir=$stage", "-d", "Actions=$actions") +
-        $app + @("dsl.wxs", "-o", $msi))
+        $app + @("-d", "Ends=$ends", "dsl.wxs", "-o", $msi))
     # What is in the package itself, not in the folder it was made from.
     $wanted = @(Get-ChildItem $stage -Recurse -File | ForEach-Object { "$([IO.Path]::GetRelativePath($stage, $_.FullName)) $($_.Length)" })
     $packaged = @(Get-PackagedFiles $msi)

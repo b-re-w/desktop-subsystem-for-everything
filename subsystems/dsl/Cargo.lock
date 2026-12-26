@@ -699,6 +699,7 @@ dependencies = [
  "dsl-integration-protocol",
  "dsx-base",
  "dsx-process",
+ "dsx-setup",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -828,6 +829,7 @@ dependencies = [
  "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
+ "dsx-setup",
  "dsx-syscall",
  "dsx-transport",
  "libc",
@@ -859,6 +861,15 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

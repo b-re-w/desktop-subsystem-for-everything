@@ -18,6 +18,7 @@ dsl-host-core = { path = "../../../core" }
 dsl-integration-protocol = { path = "../../../../protocol/integration" }
 dsx-base = { path = "../../../../../../dsx/base" }
 dsx-process = { path = "../../../../../../dsx/process" }
+dsx-setup = { path = "../../../../../../dsx/setup" }
 # The firewall's rules are COM interfaces, which windows-sys does not describe.
 windows = { version = "0.62", features = [
     "Win32_Foundation",

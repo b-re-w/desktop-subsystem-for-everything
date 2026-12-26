@@ -19,6 +19,11 @@ path = "src/bin/dsl-kernel.rs"
 name = "dsl-process"
 path = "src/bin/dsl-process.rs"
 
+# What Windows starts before a process of a distribution is ended from outside.
+[[bin]]
+name = "dsl-notice"
+path = "src/bin/dsl-notice.rs"
+
 [dependencies]
 dsx-process = { path = "../../../../dsx/process" }
 

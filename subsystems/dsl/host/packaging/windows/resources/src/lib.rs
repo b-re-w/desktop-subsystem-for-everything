@@ -137,6 +137,23 @@ pub mod names {
         "Host proses untuk Linux",
         "İşlem ana bilgisayarı (Linux için)",
     ]);
+    /// `dsl-notice.exe`: which tells a process of a distribution that it is about to be ended.
+    pub const NOTICE: Name = Name::In(&[
+        "App closing notice for Linux",
+        "Linux용 앱 종료 알림",
+        "アプリ終了通知 (Linux 用)",
+        "适用于 Linux 的应用关闭通知",
+        "適用於 Linux 的應用程式關閉通知",
+        "Aviso de cierre de aplicaciones para Linux",
+        "Avis de fermeture d'applications pour Linux",
+        "App-Schließmeldung für Linux",
+        "Aviso de encerramento de apps para Linux",
+        "Уведомление о закрытии приложений для Linux",
+        "Avviso di chiusura app per Linux",
+        "Thông báo đóng ứng dụng cho Linux",
+        "Pemberitahuan penutupan aplikasi untuk Linux",
+        "Uygulama kapanış bildirimi (Linux için)",
+    ]);
 }
 
 /// For a build script: gives the program `bin` its name, DSL's version and DSL's logo.
@@ -217,6 +234,7 @@ mod tests {
             names::GPU,
             names::KERNEL,
             names::PROCESS,
+            names::NOTICE,
         ];
         for name in every {
             let texts = match name {

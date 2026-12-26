@@ -19,6 +19,12 @@ path = "src/bin/dsg-kernel.rs"
 name = "dsg-process"
 path = "src/bin/dsg-process.rs"
 
+# What Windows starts before a process of the guest is ended from outside. DSG has no installer yet, which is
+# what will have Windows do so (`dsx_setup::endings`).
+[[bin]]
+name = "dsg-notice"
+path = "src/bin/dsg-notice.rs"
+
 [features]
 # For a kernel made to be tested: the program says what the host holds for it when the kernel
 # ends. Never in a build that ships.
