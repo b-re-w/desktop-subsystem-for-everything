@@ -2,6 +2,14 @@
 //! port, before the signal does anything (`PT_SIGEXC`). The thread that took the signal waits for the
 //! answer, and the others run on.
 //!
+//! The parent has to wait for the end of such a child twice. The host keeps who the parent was before
+//! the child was traced, also when that is the one that traces it. The first wait only gives the child
+//! back to that parent, as one that ended and that nobody has waited for yet. Without the second wait
+//! every app that ends leaves its process behind, until the user may start no more of them.
+//!
+//! The App Sandbox lets no program be traced. That is an answer to what is asked here, so it is said
+//! as one.
+//!
 //! The child here has a thread that works as a kernel's code would: it takes a lock in memory that both
 //! processes share, changes the data there in steps, and lets go. The parent ends the child at random
 //! moments, has that thread come to a place where it holds nothing, and answers only then.
@@ -209,20 +217,47 @@ fn ends(pid: libc::pid_t, by: By) {
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
 }
 
-/// Waits for the end of the child, past what the host says of a traced one that stands still.
+/// Waits for the end of the child, past what the host says of a traced one that stands still, and has
+/// the host forget it.
 fn ended(pid: libc::pid_t) -> i32 {
-    loop {
+    let wait = || {
         let mut status = 0;
         // SAFETY: room for one number.
         let answer = unsafe { libc::waitpid(pid, &mut status, 0) };
+        (answer, status)
+    };
+    let status = loop {
+        let (answer, status) = wait();
         assert_eq!(answer, pid, "{}", Error::last_os_error());
         if !libc::WIFSTOPPED(status) {
-            return status;
+            break status;
         }
+    };
+    // This process traced the child and is its parent too.
+    assert_eq!(wait(), (pid, status), "{}", Error::last_os_error());
+    let (answer, _) = wait();
+    let error = Error::last_os_error();
+    assert_eq!(
+        (answer, error.raw_os_error()),
+        (-1, Some(libc::ECHILD)),
+        "the host still has the process {pid}"
+    );
+    status
+}
+
+/// The host does not let the child be traced.
+pub struct Refused {
+    request: &'static str,
+    error: Error,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(to, "the host refuses {}: {}", self.request, self.error)
     }
 }
 
-pub fn main(rounds: u32, with_root: bool) {
+pub fn main(rounds: u32, with_root: bool) -> Result<(), Refused> {
     let mut port = Port {
         name: 0,
         message: [0; 256],
@@ -258,12 +293,14 @@ pub fn main(rounds: u32, with_root: bool) {
                 shared.ready.load(SeqCst) == 1 || shared.refused[1].load(SeqCst) != 0
             });
             let [error, request] = [0, 1].map(|at| shared.refused[at].load(SeqCst));
-            assert_eq!(
-                request,
-                0,
-                "the host refuses request {request} of a traced process: {}",
-                Error::from_raw_os_error(error)
-            );
+            if request != 0 {
+                // SAFETY: a child of this process that ends by itself.
+                unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+                return Err(Refused {
+                    request: ["PT_TRACE_ME", "PT_SIGEXC"][request as usize - 1],
+                    error: Error::from_raw_os_error(error),
+                });
+            }
             until("the first work", || shared.finished.load(SeqCst) > 0);
 
             if round == 0 && by == By::User {
@@ -335,4 +372,5 @@ pub fn main(rounds: u32, with_root: bool) {
             took[took.len() - 1]
         );
     }
+    Ok(())
 }
