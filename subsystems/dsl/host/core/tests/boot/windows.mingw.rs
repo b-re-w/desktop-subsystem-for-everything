@@ -55,10 +55,19 @@ fn shown(count: usize) -> Vec<isize> {
         if drawn == count {
             return windows;
         }
-        assert!(
-            marks.wait_until(end),
-            "{drawn} of {count} apps show something"
-        );
+        if !marks.wait_until(end) {
+            let marked = |property: &str| {
+                let windows = task_windows_of(&WINDOW_NAMES);
+                let times = windows.iter().map(|(hwnd, _)| read_time(*hwnd, property));
+                format!("{:?}", times.collect::<Vec<_>>())
+            };
+            panic!(
+                "nothing more was said of the windows: {drawn} of {count} apps had shown something. \
+                 Now they say their first frames were at {}, and on the screen at {}",
+                marked(WINDOW_NAMES.first_frame_property),
+                marked(WINDOW_NAMES.first_shown_property)
+            );
+        }
     }
 }
 
@@ -111,6 +120,15 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     for app in ["org.codeberg.dnkl.foot.desktop", "debian-xterm.desktop"] {
         open(&shell, app);
         let windows = shown(known.len() + 1);
+        if known.is_empty() {
+            // The title bar was known before the window opened.
+            let log = std::fs::read(layout::windows_log(&shell.state)).unwrap_or_default();
+            let log = String::from_utf8_lossy(&log).into_owned();
+            assert!(
+                !log.contains("the app drew a frame of another size"),
+                "{log}"
+            );
+        }
         let new = (windows.iter().copied())
             .find(|hwnd| !known.contains(hwnd))
             .unwrap();
