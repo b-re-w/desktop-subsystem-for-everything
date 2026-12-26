@@ -1,5 +1,6 @@
-//! A drag that an app of a guest began, over the windows of every guest. The host's side of it:
-//! which guest is told what, as the pointer moves and the button goes up.
+//! A drag over the windows of every guest: one that an app of a guest began, or, on a desktop that
+//! says where its own drags are, another program's of the host. The host's side of it: which guest
+//! is told what, as the pointer moves and the button goes up.
 
 use dsl_windows_protocol::types::{drag_step::Step, DragAction, DragOver};
 
@@ -12,7 +13,8 @@ pub type Place = (u32, i32, (f32, f32));
 
 #[derive(Debug)]
 pub struct Drag {
-    /// The guest whose app began it, and its number of the offer.
+    /// The guest whose app began it, and its number of the offer; no guest ([`Drag::HOSTS`]) for
+    /// one of another program.
     holder: (u32, u32),
     /// The guest it is over, and the number it knows the offer by.
     over: Option<(u32, u32)>,
@@ -21,6 +23,10 @@ pub struct Drag {
 }
 
 impl Drag {
+    /// The holder of a drag that another program of the host began.
+    #[cfg(target_os = "linux")]
+    pub const HOSTS: (u32, u32) = (0, 0);
+
     pub fn begun(holder: (u32, u32)) -> Drag {
         Drag {
             holder,
@@ -33,6 +39,11 @@ impl Drag {
     /// Nothing is left to do of it.
     pub fn is_over(&self) -> bool {
         self.ended
+    }
+
+    /// Whether the drag is over a window of `guest`, which knows the offer as `number`.
+    pub fn is_at(&self, guest: u32, number: u32) -> bool {
+        self.over == Some((guest, number))
     }
 
     fn left(&mut self) -> Vec<Told> {
@@ -108,7 +119,7 @@ impl Drag {
     /// The guest it was dropped on answers.
     pub fn said(&mut self, guest: u32, number: u32, step: &Step) -> Vec<Told> {
         match step {
-            Step::Finished(action) if self.dropped && self.over == Some((guest, number)) => {
+            Step::Finished(action) if self.dropped && self.is_at(guest, number) => {
                 let action = DragAction::try_from(*action).unwrap_or_default();
                 vec![self.finished(action)]
             }

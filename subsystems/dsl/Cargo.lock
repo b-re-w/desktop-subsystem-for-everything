@@ -599,8 +599,6 @@ dependencies = [
  "ruzstd",
  "serde_json",
  "sha2 0.11.3",
- "wayland-client",
- "wayland-protocols",
  "windows-sys 0.61.2",
  "zbus",
 ]
