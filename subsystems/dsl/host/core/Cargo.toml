@@ -74,13 +74,9 @@ flate2 = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The guests' windows on the host's desktop: its Wayland client, pure Rust, and the protocols it
-# speaks; the title bar, the keyboard's layout and the input method are the core's.
+# The guests' windows on the host's desktop.
 dsx-window = { path = "../../../../dsx/window" }
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
-# Whether the desktop is dark, which its portal says, and the login manager, which knows when
-# nobody uses the computer.
+# The login manager, which knows when nobody uses the computer.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

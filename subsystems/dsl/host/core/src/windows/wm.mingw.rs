@@ -19,14 +19,13 @@ use std::time::{Duration, Instant};
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::types::{
     clip_read::What, ClipKind, ClipOffer, ClipRead, DragStep, LentBufferTaken, MemoryFrameTaken,
-    MemoryLoans, Monitor, Monitors,
+    MemoryLoans, Monitors,
 };
 use dsl_windows_protocol::LINK;
 use dsx_base::background_process::{spawn, Background};
 use dsx_hal::clipboard::{Clip, HostClipboard, MAX_CLIPBOARD_BYTES, MAX_IMAGE_BYTES};
 use dsx_hal::clipboard_window::ClipboardWindow;
 use dsx_process::link_listener::{connect, Carries, LinkListener};
-use dsx_protocol::control::Rect;
 use dsx_protocol::queue::{Bell, Bells};
 use dsx_transport::accept_wait::accept_until_stopped;
 use dsx_transport::{FrameSender, Stop};
@@ -46,9 +45,7 @@ use dsx_window::input::seat_keys::SeatInput;
 use dsx_window::input::{InputEvent, PointerAction};
 use dsx_window::scheduling;
 use dsx_window::tasks::TaskRequest;
-use dsx_window::window_monitors::{
-    desktop_screens, monitors_may_have_changed, MonitorScreen, MonitorWindows,
-};
+use dsx_window::window_monitors::{desktop_screens, monitors_may_have_changed, MonitorWindows};
 use dsx_window::window_words::{PointerLook, WindowWord};
 use windows_sys::Win32::Foundation::{POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -437,31 +434,6 @@ fn serve_input(mut listener: LinkListener, stop: &Stop, door: &Door) {
     }
 }
 
-fn rect((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<Rect> {
-    Some(Rect {
-        left,
-        top,
-        right,
-        bottom,
-    })
-}
-
-/// The monitors as the guests are told of them.
-fn told_monitors(screens: &[MonitorScreen]) -> Monitors {
-    let monitors = screens.iter().map(|screen| Monitor {
-        name: screen.monitor.id.clone(),
-        area: rect(screen.area),
-        work_area: rect(screen.monitor.work),
-        scale_120: tasks::scale_120_of(screen.monitor.dpi),
-        refresh_mhz: screen.refresh_mhz,
-        main: screen.monitor.main,
-    });
-    Monitors {
-        monitors: monitors.collect(),
-        host_places_popups: false,
-    }
-}
-
 thread_local! {
     /// The way of the hidden windows' thread in.
     static HEARING: std::cell::RefCell<Option<Door>> = const { std::cell::RefCell::new(None) };
@@ -470,7 +442,9 @@ thread_local! {
 fn say_monitors() {
     HEARING.with(|door| {
         if let Some(door) = &*door.borrow() {
-            door.tell(Event::Monitors(told_monitors(&desktop_screens())));
+            // The guests place their menus: this host says where every window is.
+            let told = tasks::told_monitors(&desktop_screens(), false);
+            door.tell(Event::Monitors(told));
         }
     });
 }
@@ -730,7 +704,7 @@ impl Manager {
                 frame,
                 shown,
             } => {
-                if let Some(guest) = self.guest_of(display) {
+                if let Some(guest) = self.tasks.whose(display) {
                     self.pictures(guest, |pictures| pictures.drawn(display, frame, shown));
                 }
             }
@@ -798,7 +772,7 @@ impl Manager {
         match body {
             Body::LentBuffer(told) => self.pictures(guest, |pictures| pictures.lent(told)),
             Body::LentBufferGone(gone) => self.pictures(guest, |pictures| pictures.gone(gone)),
-            Body::MemoryFrame(frame) if self.tasks.shows(guest, frame.display_id) => {
+            Body::MemoryFrame(frame) if self.tasks.whose(frame.display_id) == Some(guest) => {
                 self.pictures(guest, |pictures| pictures.frame(frame));
             }
             Body::MemoryFrame(frame) => {
@@ -825,12 +799,6 @@ impl Manager {
         }
     }
 
-    fn guest_of(&self, display: u32) -> Option<u32> {
-        (self.peers.keys())
-            .copied()
-            .find(|guest| self.tasks.shows(*guest, display))
-    }
-
     fn carry_out(&mut self, done: Vec<tasks::Do>) {
         for one in done {
             match one {
@@ -843,6 +811,8 @@ impl Manager {
                     }
                     self.word(number, word);
                 }
+                // Never here: the guests place their menus.
+                tasks::Do::Place(..) => {}
                 tasks::Do::Tell(guest, body) => self.tell(guest, body),
                 tasks::Do::Opened(display) => self.opened(display),
                 tasks::Do::Ended(display) => {
@@ -861,7 +831,7 @@ impl Manager {
     }
 
     fn opened(&mut self, display: u32) {
-        let Some(guest) = self.guest_of(display) else {
+        let Some(guest) = self.tasks.whose(display) else {
             return;
         };
         let (drawer, frames) = mpsc::channel();
@@ -894,7 +864,8 @@ impl Manager {
                     peer.guest.tell(Body::MemoryFrameTaken(taken));
                 }
                 memory::Do::Draw(frame) => {
-                    let band = self.tasks.band_of(frame.display);
+                    let window = self.tasks.place(frame.display as i32);
+                    let band = window.map_or(0, |(_, _, band)| band);
                     if let Some(drawer) = self.drawers.get(&frame.display) {
                         let _ = drawer.send((frame, band));
                     }
@@ -990,7 +961,8 @@ impl Manager {
                     let told = drag.cancelled();
                     return self.drag_tells(told);
                 };
-                if let Some(look) = offer.icon.and_then(tasks::picture_look) {
+                if let Some(picture) = offer.icon.and_then(tasks::picture_of) {
+                    let look = PointerLook::Image(picture.into());
                     self.word(from, WindowWord::Pointer(look));
                 }
             }
@@ -1057,30 +1029,6 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_window::compositor::window_monitor::DesktopMonitor;
-
-    #[test]
-    fn l_fr4_the_guests_are_told_of_every_monitor() {
-        let told = told_monitors(&[MonitorScreen {
-            monitor: DesktopMonitor {
-                id: "one".into(),
-                dpi: 144,
-                main: true,
-                work: (0, 0, 2560, 1380),
-            },
-            area: (0, 0, 2560, 1440),
-            refresh_mhz: 165_000,
-        }]);
-        let one = &told.monitors[0];
-        assert_eq!(
-            (one.scale_120, one.refresh_mhz, one.main),
-            (180, 165_000, true)
-        );
-        assert_eq!(one.area, rect((0, 0, 2560, 1440)));
-        assert_eq!(one.work_area, rect((0, 0, 2560, 1380)));
-        // The guest places its menus: this host says where every window is.
-        assert!(!told.host_places_popups);
-    }
 
     #[test]
     fn l_fr5_text_crosses_the_clipboard_both_ways() {
