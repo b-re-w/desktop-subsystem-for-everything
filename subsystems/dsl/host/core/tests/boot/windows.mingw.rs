@@ -1,6 +1,8 @@
 //! The windows of a distribution's apps on the desktop of the user who runs the test.
 
+use std::io::{BufRead, BufReader};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use dsl_host_core::layout;
@@ -60,6 +62,29 @@ fn shown(count: usize) -> Vec<isize> {
     }
 }
 
+/// Opens `app` as its entry in the start menu does. `dsl-open` says why it cannot in a message that
+/// stays until somebody has read it, and nobody does here: what it says goes to its errors first, so
+/// the test ends with that.
+fn open(shell: &Shell, app: &str) {
+    let mut opener = program(&shell.programs, "dsl-open")
+        .arg("--state")
+        .arg(&shell.state)
+        .args([&shell.id, app])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let mut errors = BufReader::new(opener.stderr.take().unwrap());
+    while errors.read_line(&mut said).unwrap() > 0 {
+        if said.contains("dsl-open: ") {
+            opener.kill().unwrap();
+            break;
+        }
+    }
+    let ended = opener.wait().unwrap();
+    assert!(ended.success(), "{app} does not open: {said}");
+}
+
 struct Log<'a>(&'a Shell);
 
 impl Drop for Log<'_> {
@@ -83,14 +108,8 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
 
     let mut known: Vec<isize> = Vec::new();
     let mut hosts = Vec::new();
-    for app in ["foot.desktop", "debian-xterm.desktop"] {
-        let opened = program(&shell.programs, "dsl-open")
-            .arg("--state")
-            .arg(&shell.state)
-            .args([&shell.id, app])
-            .status()
-            .unwrap();
-        assert!(opened.success(), "{app} does not open");
+    for app in ["org.codeberg.dnkl.foot.desktop", "debian-xterm.desktop"] {
+        open(&shell, app);
         let windows = shown(known.len() + 1);
         let new = (windows.iter().copied())
             .find(|hwnd| !known.contains(hwnd))
