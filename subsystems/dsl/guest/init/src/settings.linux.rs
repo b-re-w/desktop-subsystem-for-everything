@@ -67,11 +67,16 @@ pub fn read(id: &str, layers: Layers) -> Settings {
 
 /// The text of the file, the user's before the publisher's.
 fn text(layers: Layers) -> Result<Option<String>, String> {
-    let open = [layers.user, layers.image].map(Root::open);
-    let layers: Vec<&Root> = open.iter().flatten().collect();
+    let mut open = Vec::new();
+    for layer in [layers.user, layers.image] {
+        open.push(Root::open(layer).map_err(|why| format!("{}: {why}", layer.display()))?);
+    }
+    let layers: Vec<&Root> = open.iter().collect();
     for layer in &layers {
-        let Ok(file) = layer.at(FILE, libc::O_PATH | libc::O_NOFOLLOW) else {
-            continue;
+        let file = match layer.at(FILE, libc::O_PATH | libc::O_NOFOLLOW) {
+            Ok(file) => file,
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(why) => return Err(format!("it cannot be opened: {why}")),
         };
         let kind = file.metadata().map_err(|why| why.to_string())?.file_type();
         // How the overlay file system keeps that a file was deleted.

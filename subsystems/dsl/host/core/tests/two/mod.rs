@@ -372,6 +372,15 @@ fn l_fr19_each_has_settings_of_its_own(two: &Two, first: &str, second: &str) {
     two.must(&["stop", first]);
     assert_eq!(two.say(first, "hostname"), "chosen");
     assert!(two.say(first, "getent hosts chosen").contains("127.0.1.1"));
+    // What the name comes from, which is in the test's output when it is another one.
+    for from in [
+        "stat /etc/wsl.conf /etc/hostname",
+        "cat /etc/wsl.conf /etc/hostname /proc/1/cmdline",
+    ] {
+        let words = ["shell", "-d", second, "-u", "root", "--"];
+        let line: Vec<&str> = from.split(' ').collect();
+        two.dsl(&[&words[..], &line].concat());
+    }
     assert_eq!(two.say(second, "hostname"), "of-the-file");
     // What was chosen here comes before the file, and holds for that one alone.
     assert_eq!(two.say(second, "id -un"), "ana");
