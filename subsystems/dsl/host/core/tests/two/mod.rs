@@ -240,6 +240,8 @@ fn l_fr11_each_has_a_default_user_of_its_own(two: &Two, first: &str, second: &st
         asked.until("password:", LIMIT);
         asked.type_in(PASSWORD);
     }
+    // `passwd` throws away what was typed before it is done.
+    asked.until("$ ", LIMIT);
     asked.type_in("echo i-am-$(id -un)-$((40 + 2)); exit\r");
     asked.until("i-am-ana-42", LIMIT);
     assert_eq!(asked.end(), 0);

@@ -392,8 +392,9 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     // open by then and nobody tells the kernel anything.
     let held = "held() { set -- $(cat /proc/sys/fs/inode-nr); echo $1; }; ";
     let last = "set -- $(held); find /usr > /dev/null; echo $1 $(held)";
-    let left = shell.must(&["sh", "-c", &format!("{held}{last}")]);
-    let left: Vec<u64> = left
+    // By their input: on Windows the distribution's shell would read `$(...)` in a command first.
+    let left = shell.feed(&["sh"], &format!("{held}{last}"));
+    let left: Vec<u64> = said(&left)
         .split_whitespace()
         .map(|n| n.parse().unwrap())
         .collect();
@@ -402,8 +403,11 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     };
     assert!(after > before, "{left:?}");
     let half = (before + after) / 2;
-    let gone = format!("{held}until [ $(held) -le {half} ]; do sleep 1; done");
-    shell.must(&["timeout", "60", "sh", "-c", &gone]);
+    let gone = format!(
+        "{held}waited=0; until [ $(held) -le {half} ]; do \
+         waited=$((waited + 1)); [ $waited -le 60 ] || exit 1; sleep 1; done"
+    );
+    shell.script(&gone);
 
     let devices = shell.must(&["sh", "-c", "stat --format='%n %a %U' /dev/host-dsl*"]);
     let expected: Vec<String> = DEVICES_OF_THE_HOST
