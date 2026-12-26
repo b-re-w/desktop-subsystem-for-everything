@@ -24,6 +24,10 @@ const TIMED_OUT: i32 = 0x1000_4003;
 const SOFT_SIGNAL: i64 = 0x10003;
 /// The request that has a traced process's signals come as exceptions (`sys/ptrace.h`).
 const PT_SIGEXC: libc::c_int = 12;
+/// The request that says what the thread of an exception is to have for its signal, and that the process
+/// runs again. Without it the host takes the process for one that stands still, and wakes no thread of it
+/// for the signals that come later.
+const PT_THUPDATE: libc::c_int = 13;
 
 extern "C" {
     static mach_task_self_: u32;
@@ -155,15 +159,21 @@ impl Port {
             i64::from(self.message[at]) | (i64::from(self.message[at + 1] as i32) << 32)
         };
         assert_eq!((self.message[16], code(17)), (2, SOFT_SIGNAL));
-        for name in [self.message[7], self.message[10]] {
-            // SAFETY: rights to the thread and the task that came with the message.
-            unsafe { mach_port_deallocate(mach_task_self_, name) };
-        }
+        // SAFETY: the right to the task that came with the message. The thread's goes with the answer.
+        unsafe { mach_port_deallocate(mach_task_self_, self.message[10]) };
         Some(code(19))
     }
 
-    /// Lets the process go on to what the signal does.
-    fn answer(&self) {
+    /// Lets the process `pid` go on, with `signal` in place of the one that was told, or with none.
+    fn answer(&self, pid: libc::pid_t, signal: libc::c_int) {
+        let thread = self.message[7];
+        // SAFETY: a child that this process traces, and the right to its thread from the message.
+        let updated = unsafe {
+            let updated = libc::ptrace(PT_THUPDATE, pid, thread as usize as *mut _, signal);
+            mach_port_deallocate(mach_task_self_, thread);
+            updated
+        };
+        assert_eq!(updated, 0, "{}", Error::last_os_error());
         let mut reply = [0u32; 9];
         reply[0] = self.message[0] & 0x1F;
         reply[1] = size_of_val(&reply) as u32;
@@ -265,7 +275,7 @@ pub fn main(rounds: u32, with_root: bool) {
                 until("work while a stop waits for its answer", || {
                     shared.finished.load(SeqCst) > before
                 });
-                port.answer();
+                port.answer(pid, 0);
                 let before = shared.finished.load(SeqCst);
                 until("work after a stop", || {
                     shared.finished.load(SeqCst) > before
@@ -303,7 +313,7 @@ pub fn main(rounds: u32, with_root: bool) {
                 .cells
                 .iter()
                 .all(|cell| cell.load(SeqCst) == finished));
-            port.answer();
+            port.answer(pid, libc::SIGKILL);
             let status = ended(pid);
             assert!(
                 libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL,
