@@ -302,6 +302,9 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
     // There is no guest yet, and no settings of the windows but the window manager's own.
     manager.tell_windows(ManagerEventOf::<App>::Sync(Vec::new()));
     manager.tell_windows(ManagerEventOf::<App>::AppWindows(AppWindows::default()));
+    // It says how high its title bar is with this, before any window opens. A first window would open
+    // without the title bar otherwise, and change its size twice once the app has drawn.
+    manager.tell_windows(ManagerEventOf::<App>::MonitorsChanged);
 
     let mut threads = Threads(windows);
     threads.start("dsl-wm-listed", {
