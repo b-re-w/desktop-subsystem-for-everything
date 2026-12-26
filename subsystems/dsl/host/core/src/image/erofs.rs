@@ -191,7 +191,8 @@ impl<W: Write + Seek> Writer<W> {
         Ok(())
     }
 
-    /// What was said of the folder at `path`, or `None` when nothing is there.
+    /// What the folder at `path` is like, or `None` when nothing is there. One that was made only for
+    /// what is in it, and the root, have permissions that nobody said.
     pub fn folder_at(&self, path: &[u8]) -> io::Result<Option<About>> {
         let mut at = 0;
         for name in parts(path)? {
@@ -200,8 +201,12 @@ impl<W: Write + Seek> Writer<W> {
                 None => return Ok(None),
             }
         }
-        match self.inodes[at].mode & 0o170_000 {
-            FOLDER => Ok(Some(self.inodes[at].about.clone())),
+        let inode = &self.inodes[at];
+        match inode.mode & 0o170_000 {
+            FOLDER => Ok(Some(About {
+                mode: inode.mode & 0o7777,
+                ..inode.about.clone()
+            })),
             _ => Err(wrong(format!("{} is no folder", show(path)))),
         }
     }
