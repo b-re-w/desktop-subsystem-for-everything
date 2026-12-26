@@ -474,6 +474,8 @@ impl Tasks {
                     .map(|task_id| Do::Change(TaskEvent::PointerCapture { task_id, captured }))
                     .collect()
             }
+            // The display is one that the host gave the window, so its frames are known by that already.
+            Body::WindowFrames(_) => Vec::new(),
             _ => return None,
         })
     }
@@ -1157,6 +1159,17 @@ mod tests {
         }];
         tasks.requests(vec![TaskRequest::CaptionGeometry { bands }], Instant::now());
         tasks
+    }
+
+    #[test]
+    fn l_fr4_a_window_that_draws_its_first_frame_says_nothing_new() {
+        let mut tasks = started();
+        let number = open(&mut tasks, window(7, (700, 500)));
+        let frames = control::TaskFrames {
+            task_id: 7,
+            display_id: number as u32,
+        };
+        assert_eq!(say(&mut tasks, Body::WindowFrames(frames)), []);
     }
 
     fn say(tasks: &mut Tasks, body: Body) -> Vec<Do> {
