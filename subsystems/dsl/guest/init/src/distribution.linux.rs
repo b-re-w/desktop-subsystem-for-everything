@@ -261,7 +261,18 @@ impl Distribution<'_> {
     /// Takes away what a start of `id` made and its end leaves, once nothing of it runs: another
     /// start makes it anew, and its disk is whole on the host.
     pub fn clear(id: &str) {
+        // The mounts go once nobody has them any more, which may be after this. A start before that
+        // would find the files as they are on the disk, so all that was written is there first.
+        let data = Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[2]);
+        if data.exists() {
+            if let Err(why) = user_files::sync(&data) {
+                eprintln!("dsl-init: {id} ended with files that are not on the disk: {why}");
+            }
+        }
         unmount_all(id);
+        if user_files::is_in_use(id) {
+            println!("dsl-init: somebody has the files of {id} still, as it ended");
+        }
         let group = Path::new(GROUPS).join(id);
         if let Err(why) = remove_groups(&group) {
             eprintln!("dsl-init: {} is left: {why}", group.display());
