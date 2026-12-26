@@ -4,7 +4,7 @@
  *
  * A call of a program, its touch of memory that it does not have, and an interrupt while it runs come to
  * the kernel in the program's compartment, on the thread's own kernel stack, while the processor that runs
- * the thread waits in the host (hosted_door.s). What that code needs and the compartment does not have, the
+ * the thread waits in the host (hosted_way_in.s). What that code needs and the compartment does not have, the
  * host's functions, a page of the kernel's that is not there or another thread, it goes on for in the
  * host's process: at the same instruction, on the same stack and with the same registers. So nothing here
  * is written twice. The code leaves by the touch alone, and hosted_go_outside() is such a touch on purpose.
@@ -54,7 +54,7 @@ extern void unix_syscall64(x86_saved_state_t *state) __attribute__((noreturn));
 extern void machdep_syscall64(x86_saved_state_t *state) __attribute__((noreturn));
 extern int diagCall64(x86_saved_state_t *state);
 
-/* hosted_door.s */
+/* hosted_way_in.s */
 extern void hosted_door_enter(struct hosted_registers *registers, uint64_t code, uint64_t address);
 extern void hosted_door_back(struct hosted_registers *registers);
 extern void hosted_go_on(const struct hosted_registers *registers, bool interrupts_on)

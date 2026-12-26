@@ -48,7 +48,7 @@ extern void hosted_on_interrupt_stack(void (*function)(struct taking *), struct 
 
 _Static_assert(offsetof(struct hosted_registers, r11) == 48 &&
     offsetof(struct hosted_registers, rdi) == 112 &&
-    offsetof(struct hosted_registers, rsp) == 152, "hosted_entry.s and hosted_door.s read these");
+    offsetof(struct hosted_registers, rsp) == 152, "hosted_entry.s and hosted_way_in.s read these");
 
 extern void hosted_interrupt_entry(void);
 extern void hosted_interrupt_on(void);

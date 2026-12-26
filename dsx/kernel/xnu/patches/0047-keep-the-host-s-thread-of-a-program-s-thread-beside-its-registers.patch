@@ -4,14 +4,14 @@ that the thread keeps for that. It ends with the program's thread, and one that 
 another. What sets the thread's TLS or its breakpoints says so, as the host has to be told.
 
 diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
-index 258df48d6206..f863340347d1 100644
+index 258df48d6206..a4011e7cadab 100644
 --- a/osfmk/conf/files.x86_64
 +++ b/osfmk/conf/files.x86_64
 @@ -23,6 +23,8 @@ osfmk/x86_64/boot_pt.c		standard
  osfmk/i386/mp_desc.c		standard
  osfmk/i386/gdt.c		standard
  osfmk/hosted/hosted_entry.s	optional config_hosted
-+osfmk/hosted/hosted_door.s	optional config_hosted
++osfmk/hosted/hosted_way_in.s	optional config_hosted
 +osfmk/hosted/hosted_door.c	optional config_hosted
  osfmk/hosted/hosted_start.c	optional config_hosted
  osfmk/hosted/hosted_crypto.c	optional config_hosted
