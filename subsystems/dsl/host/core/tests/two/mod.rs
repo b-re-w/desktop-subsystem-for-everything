@@ -252,7 +252,8 @@ fn l_fr11_each_has_a_default_user_of_its_own(two: &Two, first: &str, second: &st
     let before = later.until("it-is-42", LIMIT);
     assert!(!before.contains(ASKS), "{before}");
     later.type_in("sudo sh -c 'echo now-$(id -un)-$((40 + 3))'; exit\r");
-    later.until("password for ana:", LIMIT);
+    // "[sudo] password for ana:", and "[sudo: authenticate] Password:" since Ubuntu 26.04.
+    later.until("assword", LIMIT);
     later.type_in(PASSWORD);
     later.until("now-root-43", LIMIT);
     later.end();
