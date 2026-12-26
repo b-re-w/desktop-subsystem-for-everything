@@ -71,14 +71,11 @@ function Get-Ends {
     }
 }
 
-# Windows starts DSL's program before a process of a distribution is ended, and waited for it when setup tried.
-function Assert-EndsTold {
+# Nothing is started before a process of a distribution is ended, which would only hold the end up: the
+# kernel's code does not run in those processes (KERNEL_INSIDE of dsl_host_core::kernel).
+function Assert-NoEndsTold {
     $ends = @(Get-Ends | Where-Object { $_ -like 'dsl-process.exe *' })
-    $ends | Out-Host
-    foreach ($wanted in 'GlobalFlag 512', 'ReportingMode 1', 'IgnoreSelfExits 1', "MonitorProcess `"$Programs\dsl-notice.exe`" %e") {
-        if ($ends -notcontains "dsl-process.exe $wanted") { throw "Windows lacks: $wanted" }
-    }
-    if (-not ($ends -match 'WaitsInBuild \d+\.\d+$')) { throw 'Windows was not seen to wait before it ends a program' }
+    if ($ends) { throw "Windows holds up the end of a distribution's process: $($ends -join '; ')" }
 }
 
 function Get-DslProcesses {

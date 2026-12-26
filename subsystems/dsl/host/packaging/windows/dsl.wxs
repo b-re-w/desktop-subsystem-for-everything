@@ -14,8 +14,8 @@
   Build variables (-d): Version, ProductName, Arch (x64 or arm64), SourceDir (the folder with
   everything the package installs, each part checked by build.ps1), Actions (the library with the
   package's own actions) and, when there is a settings app, Settings=1: it is in
-  SourceDir\settings. Ends=1 has Windows start dsl-notice.exe before a process of a distribution is ended
-  from outside; Ends=0 takes that back, also from an earlier package.
+  SourceDir\settings. Ends=1 lets Windows start dsl-notice.exe before a process of a distribution is ended
+  from outside, which it does only where the kernel's code runs in those (dsl_setup_actions, endings.rs).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
@@ -55,9 +55,9 @@
         <Property Id="FIREWALLRULESMADE" Secure="yes">
             <RegistrySearch Id="FirewallRulesMade" Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="FirewallRules" Type="raw" Bitness="always64" />
         </Property>
-        <!-- Whether an earlier package has Windows tell of ends, which a rollback has again. -->
-        <Property Id="ENDSTOLD" Value="0" Secure="yes">
-            <RegistrySearch Id="EndsTold" Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="Ends" Type="raw" Bitness="always64" />
+        <!-- What an earlier package has Windows start before a process is ended, which a rollback has again. -->
+        <Property Id="ENDSTOLD" Secure="yes">
+            <RegistrySearch Id="EndsTold" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\dsl-process.exe" Name="MonitorProcess" Type="raw" Bitness="always64" />
         </Property>
         <?if $(Arch) = arm64 ?>
         <Property Id="NATIVEARCH">
@@ -95,7 +95,6 @@
             </Component>
             <Component Id="Installed" Guid="b3916764-dd0a-4bd5-a261-c49282e9a19e">
                 <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
-                <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="Ends" Type="string" Value="$(Ends)" />
                 <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="Version" Type="string" Value="[ProductVersion]" />
             </Component>
         </ComponentGroup>
@@ -164,9 +163,9 @@
         <CustomAction Id="RemoveFirewallRules" BinaryRef="Actions" DllEntry="RemoveFirewallRules" Execute="commit" Impersonate="no" Return="ignore" />
         <CustomAction Id="RemoveFirewallRulesNow" BinaryRef="Actions" DllEntry="RemoveFirewallRules" Execute="deferred" Impersonate="no" Return="ignore" />
         <CustomAction Id="FollowEnds" BinaryRef="Actions" DllEntry="FollowEnds" Execute="deferred" Impersonate="no" Return="ignore" />
-        <CustomAction Id="UndoEnds" BinaryRef="Actions" DllEntry="FollowEnds" Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="UndoEnds" BinaryRef="Actions" DllEntry="RestoreEnds" Execute="rollback" Impersonate="no" Return="ignore" />
         <CustomAction Id="RemoveEnds" BinaryRef="Actions" DllEntry="RemoveEnds" Execute="deferred" Impersonate="no" Return="ignore" />
-        <CustomAction Id="BackEnds" BinaryRef="Actions" DllEntry="FollowEnds" Execute="rollback" Impersonate="no" Return="ignore" />
+        <CustomAction Id="BackEnds" BinaryRef="Actions" DllEntry="RestoreEnds" Execute="rollback" Impersonate="no" Return="ignore" />
         <CustomAction Id="RemoveUsersData" BinaryRef="Actions" DllEntry="RemoveUsersData" Execute="commit" Impersonate="no" Return="ignore" />
         <CustomAction Id="RemoveUsersDataNow" BinaryRef="Actions" DllEntry="RemoveUsersData" Execute="deferred" Impersonate="no" Return="ignore" />
         <CustomAction Id="ForgetDsl" BinaryRef="Actions" DllEntry="ForgetDsl" Execute="commit" Impersonate="no" Return="ignore" />
