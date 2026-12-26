@@ -88,6 +88,10 @@ __attribute__((noreturn));
 #define VECTORS_PLAIN           512
 #define PARTS_PLAIN             3ul
 
+/* What pass_narrow is asked for: every call of the thread comes to this kernel. */
+#define NARROW_ALL              1ul
+#define NARROW_WORDS            8
+
 /* What the host's process for a program takes until that runs, about. */
 #define PROGRAM_SIZE            (4ul << 20)
 
@@ -162,6 +166,29 @@ host_thread(unsigned long space)
 	}
 }
 
+/*
+ * On a host without compartments its thread begins once it knows where its own pages are. Its calls go to
+ * the host's kernel there unless this one asks for them, and a number of a program's for this kernel would
+ * be another call to that one. So it asks for all of them.
+ */
+static bool
+give_host_pages(struct hosted_thread *hosted, vm_map_t map)
+{
+	static const unsigned long none[NARROW_WORDS];
+
+	if (!hosted_space_thread_pages(map, &hosted->host_at)) {
+		return false;
+	}
+	if (hosted->host_at == 0) {
+		return true;
+	}
+	vm_map_reference(map);
+	hosted->host_map = map;
+	hosted_table->guest_host_pages(hosted->number, hosted->host_at);
+	hosted_table->pass_narrow(hosted->number, none, NARROW_ALL, 0);
+	return true;
+}
+
 bool
 hosted_thread_open(thread_t thread)
 {
@@ -180,9 +207,20 @@ hosted_thread_open(thread_t thread)
 		thread->machine.hosted = hosted;
 	}
 	hosted_thread_close(thread);
+	if (!hosted_space_host_pages(current_map())) {
+		printf("dsx: a program has no room for the host's %lu pages\n", hosted_table->host_pages);
+		return false;
+	}
 	hosted->space = current_map()->pmap->pm_space;
 	hosted->number = host_thread(hosted->space);
 	if (hosted->number == 0) {
+		printf("dsx: the host made no thread for space %lu\n", hosted->space);
+		return false;
+	}
+	if (!give_host_pages(hosted, current_map())) {
+		printf("dsx: a program has no room for the host's %lu pages of a thread\n",
+		    hosted_table->host_thread_pages);
+		hosted_thread_close(thread);
 		return false;
 	}
 	/* It has the registers of a new one. What the kernel has for it, it gets before it runs. */
@@ -204,8 +242,18 @@ hosted_thread_close(thread_t thread)
 	struct hosted_thread *hosted = thread_hosted(thread);
 
 	if (hosted != NULL && hosted->number != 0) {
-		(void)hosted_table->guest_close(hosted->number);
+		const bool gone = hosted_table->guest_close(hosted->number) != 0;
+
 		hosted->number = 0;
+		if (hosted->host_at != 0) {
+			/* Those that the host's thread may be on still are nobody else's as long as the map is there. */
+			if (gone) {
+				hosted_space_thread_pages_gone(hosted->host_map, hosted->host_at);
+			}
+			hosted->host_at = 0;
+			vm_map_deallocate(hosted->host_map);
+			hosted->host_map = VM_MAP_NULL;
+		}
 	}
 }
 

@@ -78,6 +78,9 @@ struct hosted_thread {
 	unsigned long number;           /* the host's for the thread, 0 when it has none */
 	unsigned long space;            /* the program's memory it was opened for (pm_space) */
 	void *page;                     /* the vm_page_t that this is in */
+	/* Where the host's pages of the thread are (hosted_space_thread_pages), and a reference to their map. */
+	vm_map_offset_t host_at;
+	vm_map_t host_map;
 	uint64_t fs_base;               /* where the program's FS begins */
 	uint64_t dr6;                   /* what the processor said of the last debug exception */
 	/* FS or GS begins elsewhere than the thread left with: it cannot go on by itself. */
