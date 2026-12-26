@@ -4,7 +4,7 @@
 //! - `StopDsl`, before a file is replaced or removed: every signed-in user's DSL shuts its
 //!   distributions down and ends, and none starts until `GoOn`, or `ForgetDsl` after a removal ([`stopping`]).
 //! - `SetFirewallRules`, `UndoFirewallRules` and `RemoveFirewallRules` ([`firewall`]).
-//! - `FollowEnds` and `RemoveEnds`: what is started before a process of a distribution is ended
+//! - `FollowEnds`, `RestoreEnds` and `RemoveEnds`: what is started before a process of a distribution is ended
 //!   ([`endings`]).
 //! - `TurnVirtualizationOn`, for what the user agreed to ([`virtualization`]), and `SayRestart`,
 //!   which has Windows Installer recommend a restart where one is needed.
@@ -94,8 +94,6 @@ pub unsafe extern "system" fn RemoveFirewallRules(install: u32) -> u32 {
     })
 }
 
-/// Also the rollback of itself: it is given what was there before then.
-///
 /// # Safety
 ///
 /// As [`StopDsl`].
@@ -103,8 +101,26 @@ pub unsafe extern "system" fn RemoveFirewallRules(install: u32) -> u32 {
 pub unsafe extern "system" fn FollowEnds(install: u32) -> u32 {
     act(install, |installer| {
         let data = installer.property("CustomActionData");
-        let (folder, told) = endings::read(&data);
-        installer.log(endings::follow(folder, told)?);
+        let (folder, trusted) = endings::read(&data);
+        let kept = endings::follow(folder, trusted == "1")?;
+        installer.log(&format!(
+            "what is started before a process is ended: {kept:?}"
+        ));
+        Ok(())
+    })
+}
+
+/// The rollback of [`FollowEnds`] and of [`RemoveEnds`].
+///
+/// # Safety
+///
+/// As [`StopDsl`].
+#[no_mangle]
+pub unsafe extern "system" fn RestoreEnds(install: u32) -> u32 {
+    act(install, |installer| {
+        let data = installer.property("CustomActionData");
+        let (folder, before) = endings::read(&data);
+        endings::restore(folder, before)?;
         Ok(())
     })
 }

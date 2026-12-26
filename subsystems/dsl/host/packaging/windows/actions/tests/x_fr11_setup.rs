@@ -470,11 +470,13 @@ fn x_fr11_a_rule_is_known_by_its_program_however_it_is_written() {
 }
 
 #[test]
-fn x_fr35_the_package_says_whether_ends_are_told_of() {
+fn x_fr35_the_package_says_what_was_there_and_what_may_be() {
     let folder = Path::new(r"C:\Program Files\DSL");
     let read = dsl_setup_actions::endings::read;
-    assert_eq!(read(r"C:\Program Files\DSL\|1"), (folder, true));
-    assert_eq!(read(r"C:\Program Files\DSL\|0"), (folder, false));
-    assert_eq!(read(r"C:\Program Files\DSL\|"), (folder, false));
-    assert_eq!(read(r"C:\Program Files\DSL\"), (folder, false));
+    assert_eq!(read(r"C:\Program Files\DSL\|1"), (folder, "1"));
+    assert_eq!(read(r"C:\Program Files\DSL\|"), (folder, ""));
+    assert_eq!(read(r"C:\Program Files\DSL\"), (folder, ""));
+    let started = r#""C:\Program Files\DSL\dsl-notice.exe" %e"#;
+    let data = format!(r"C:\Program Files\DSL\|{started}");
+    assert_eq!(read(&data), (folder, started));
 }

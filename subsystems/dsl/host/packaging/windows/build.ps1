@@ -239,7 +239,7 @@ $common = @("-arch", $Arch, "-d", "Arch=$Arch", "-d", "Version=$packageVersion",
 Push-Location $PSScriptRoot
 try {
     $app = if ($Settings) { @("-d", "Settings=1") } else { @() }
-    # Windows starts a program as another ends only where somebody signed it, or for who tries DSL out.
+    # Whether Windows may start a program of DSL's as another ends: one that is signed, or of a development build.
     $ends = if ($Certificate -or $Version -match '-dev\.') { 1 } else { 0 }
     Invoke-Wix "building the package" (@("build") + $common + @("-ext", $util, "-d", "SourceDir=$stage", "-d", "Actions=$actions") +
         $app + @("-d", "Ends=$ends", "dsl.wxs", "-o", $msi))
