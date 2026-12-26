@@ -81,8 +81,9 @@ jobs:
 
       - name: Build the test
         run: |
-          cargo test --locked --release --manifest-path "$MANIFEST" --no-run
-          cp "$(find subsystems/dsw/kernel/small/target/release/deps -name 'finish-*' -executable -type f)" finish
+          cargo test --locked --release --manifest-path "$MANIFEST" --test finish --no-run \
+            --message-format=json > built.json
+          cp "$(jq -r 'select(.executable and .target.name == "finish").executable' built.json)" finish
 
       - name: Finish the work of apps that ended or stopped
         run: timeout 1200 ./finish 2>&1 | tee .scratch/logs/finish.txt
