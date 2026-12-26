@@ -1,0 +1,108 @@
+# DSG's user space: dyld, libSystem, libc++ and libobjc from published sources, for x86_64.
+# Started by hand; nothing starts it on a push.
+#
+#   userland (Linux, x86_64) fetches the pinned sources, builds every library even when one fails,
+#     and checks the files: their kind, their names, what they need and what they have
+#
+# Nothing starts the files here: the kernel they are for does not run programs yet. Only the logs and
+# the lists of names are uploaded, not the files and not the sources.
+name: DSG user space test
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: dsg-userland-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  userland:
+    name: Build the user space (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DSX_DSG_WORK: ${{ github.workspace }}/.scratch/dsg-userland/work
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/dsg-userland/ccache
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Install the tools
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang-20 lld-20 llvm-20 ccache tcsh bison flex m4 unifdef perl gawk rpcsvc-proto
+
+      - name: Check the tool that makes dyld's file
+        run: uv run --no-project python subsystems/dsg/userland/tests/macho_test.py
+
+      # Without the kernel's sources: their repository has Apple's corecrypto, which is not to be
+      # kept anywhere.
+      - name: Restore the sources
+        id: sources
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .scratch/dsg-userland/work/src/*
+            !.scratch/dsg-userland/work/src/xnu
+          key: dsg-userland-sources-${{ hashFiles('subsystems/dsg/userland/revision', 'dsx/kernel/xnu/revision') }}
+
+      - name: Restore the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/dsg-userland/ccache
+          key: dsg-userland-objects-${{ hashFiles('subsystems/dsg/userland/**', 'patches/**') }}
+          restore-keys: dsg-userland-objects-
+
+      - name: Fetch the sources
+        run: |
+          ccache --zero-stats
+          uv run --no-project python subsystems/dsg/userland/build.py fetch
+
+      - name: Keep the sources
+        if: steps.sources.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .scratch/dsg-userland/work/src/*
+            !.scratch/dsg-userland/work/src/xnu
+          key: ${{ steps.sources.outputs.cache-primary-key }}
+
+      - name: Build and check
+        run: uv run --no-project python subsystems/dsg/userland/build.py check
+
+      - name: Say what the compiler's cache did
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats --verbose
+
+      - name: Upload the logs and the lists of names
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-userland-logs-x86_64
+          path: |
+            .scratch/dsg-userland/work/out/summary.txt
+            .scratch/dsg-userland/work/out/logs/*.log
+            .scratch/dsg-userland/work/out/lists/*.txt
+            .scratch/dsg-userland/work/xnu/out/*.log
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 3
+
+      # Saved when the build failed too: what it compiled before the error is not compiled again
+      # by the run that fixes it.
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/dsg-userland/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

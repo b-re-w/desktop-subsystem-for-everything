@@ -20,6 +20,15 @@ path = "src/bin/dsl.rs"
 name = "dsl-open"
 path = "src/bin/dsl-open.rs"
 
+# The guests' windows on a Windows desktop: the window manager, and each app's windows.
+[[bin]]
+name = "dsl-wm"
+path = "src/bin/dsl-wm.rs"
+
+[[bin]]
+name = "dsl-app-window"
+path = "src/bin/dsl-app-window.rs"
+
 [build-dependencies]
 dsl-exe-resources = { path = "../packaging/windows/resources" }
 
@@ -30,6 +39,8 @@ dsl-base-protocol = { path = "../../protocol/base" }
 dsx-memory = { path = "../../../../dsx/memory" }
 # The guest's apps in the host's start menu, their sound and the files of both sides.
 dsl-integration-protocol = { path = "../../protocol/integration" }
+# The programs of a Windows host that the guest runs.
+dsl-run-protocol = { path = "../../protocol/run" }
 # The messages of the guests' compositors.
 dsl-windows-protocol = { path = "../../protocol/windows" }
 # What the user chose for the guest's ports, and the list the settings show.
@@ -41,8 +52,10 @@ dsx-hal = { path = "../../../../dsx/hal" }
 dsx-process = { path = "../../../../dsx/process" }
 dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
-# The proxy the host's settings name, for downloads.
-dsx-proxy = { path = "../../../../dsx/hal/proxy" }
+# The keys that the lists of DSL's releases are signed with. The tests make their own.
+ed25519-dalek = "2"
+# The keys by which the host knows which distribution asks for a program.
+getrandom = "0.2"
 prost = "0.14"
 # What the settings app reads.
 serde_json = "1"
@@ -54,18 +67,16 @@ resvg = { version = "0.45", default-features = false, features = ["raster-images
 sha2 = "0.11"
 lzma-rust2 = "0.27"
 ruzstd = "0.8"
+# A tarball that WSL or the user compressed.
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The guests' windows on the host's desktop: its Wayland client, pure Rust, and the protocols it
-# speaks; the title bar, the keyboard's layout and the input method are the core's.
+# The guests' windows on the host's desktop.
 dsx-window = { path = "../../../../dsx/window" }
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
-# Whether the desktop is dark, which its portal says, and the login manager, which knows when
-# nobody uses the computer.
+# The login manager, which knows when nobody uses the computer.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -77,21 +88,30 @@ objc2 = "0.6"
 dsl-host-cuda = { path = "../cuda" }
 
 [target.'cfg(windows)'.dependencies]
-# The shortcuts of the start menu, and the window that hears that the user signs out.
+# The guests' windows, the shortcuts of the start menu, and the window that hears that the user
+# signs out.
 dsx-window = { path = "../../../../dsx/window" }
+# The places only one program is told of: the window manager's, and that of the apps' pages.
+getrandom = "0.2"
 # Files that take room only for what is written to them, and files one process at a time holds.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Power",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

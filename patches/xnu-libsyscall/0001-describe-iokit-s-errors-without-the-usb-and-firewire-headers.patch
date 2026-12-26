@@ -1,0 +1,59 @@
+Describe IOKit's errors without the USB and FireWire headers
+
+Licence: Apple Public Source License 2.0, as the files it changes.
+
+diff --git a/libsyscall/mach/err_iokit.sub b/libsyscall/mach/err_iokit.sub
+index 7a10584..6d8bfcb 100644
+--- a/libsyscall/mach/err_iokit.sub
++++ b/libsyscall/mach/err_iokit.sub
+@@ -29,7 +29,9 @@
+ 
+ #include <TargetConditionals.h>
+ #include <IOKit/IOReturn.h>
+-#if !(TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
++#if !(TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR) && \
++    __has_include(<IOKit/usb/USB.h>) && __has_include(<IOKit/firewire/IOFireWireLib.h>)
++#define ERR_IOKIT_USB_AND_FIREWIRE 1
+ #include <IOKit/usb/USB.h>
+ #include <IOKit/firewire/IOFireWireLib.h>
+ #endif
+@@ -97,7 +99,7 @@ static const char * const err_codes_iokit_common[] = {
+     "(iokit/common) data was not found",				// 0x2f0
+ };
+ 
+-#if !(TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
++#if ERR_IOKIT_USB_AND_FIREWIRE
+ static const struct error_sparse_map err_codes_iokit_usb_map[] = {
+     err_code_map_entry(kIOUSBCRCErr, kIOUSBDataToggleErr),
+     err_code_map_entry(kIOUSBPIDCheckErr, kIOUSBWrongPIDErr),
+@@ -194,7 +196,9 @@ static const char * const err_codes_iokit_fw[] = {
+     "(iokit/firewire) more power may be available",			// 7d1
+     "(iokit/firewire) IOFireWire plane in registry updated",		// 7d2
+ };
++#endif /* ERR_IOKIT_USB_AND_FIREWIRE */
+ 
++#if !(TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
+ // error codes with in 0xe0020000
+ static const char * const err_codes_iokit_bluetooth[] = {
+     "(iokit/bluetooth) unknown error",					// 000
+@@ -220,7 +224,7 @@ static const struct error_subsystem err_iokit_sub[] =
+ 	err_codes_iokit_common_map,
+ 	errlib_count(err_codes_iokit_common_map),
+     },
+-#if !(TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
++#if ERR_IOKIT_USB_AND_FIREWIRE
+     /*  1 */ {
+ 	"(iokit/usb)",				// 0xe0004000
+ 	errlib_count(err_codes_iokit_usb),
+@@ -235,7 +239,10 @@ static const struct error_subsystem err_iokit_sub[] =
+ 	err_codes_iokit_fw_map,
+ 	errlib_count(err_codes_iokit_fw_map),
+     },
+-#endif /* !(TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR) */
++#else
++    /*  1 */ err_iokit_null_sub,		// 0xe0004000
++    /*  2 */ err_iokit_null_sub,		// 0xe0008000
++#endif /* ERR_IOKIT_USB_AND_FIREWIRE */
+     /*  3 */ err_iokit_null_sub,		// 0xe000c000
+     /*  4 */ { "(iokit/blkstorage)", 0 },	// 0xe0010000
+     /*  5 */ { "(iokit/graphics)",   0 },	// 0xe0014000

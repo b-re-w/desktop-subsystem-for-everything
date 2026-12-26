@@ -38,6 +38,7 @@ impl Cuda {
     #[cfg(windows)]
     fn find(&mut self) -> Given {
         use dsl_host_cuda::service::{has_driver, system_folder, Service};
+        use dsx_process::contain::Container;
         if !has_driver() {
             return Given::default();
         }
@@ -53,7 +54,8 @@ impl Cuda {
         }
         let started = std::env::current_exe().and_then(|own| {
             let worker = own.with_file_name(format!("dsl-cuda{}", std::env::consts::EXE_SUFFIX));
-            Service::start(&crate::container::name()?, &worker)
+            let container = Container::identity(&crate::container::name()?)?;
+            Service::start(&Container::kernel_of(&container)?, &worker)
         });
         match started {
             Ok(service) => self.service = Some(service),

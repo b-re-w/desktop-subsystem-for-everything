@@ -1,0 +1,225 @@
+# Whether the kernel's work of an app of DSW's is finished when the host ended the app, stopped it,
+# runs it behind all others, or has no memory left; and what a Mac lets the kernel's process know.
+# Started by hand; nothing starts it on a push.
+#
+# The kernel it runs is a few lines of our own (subsystems/dsw/kernel/small). No file of Windows is
+# fetched, read or run.
+name: DSW kernel test
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How often each test ends or stops an app
+        default: "1000"
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: dsw-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Finish the kernel's work on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      MANIFEST: subsystems/dsw/kernel/small/Cargo.toml
+      DSW_TEST_ROUNDS: ${{ inputs.rounds }}
+      DSW_TEST_GROUP: /sys/fs/cgroup/dsw
+      WHERE: .github/scripts/kernel/where.sh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Let this user use KVM and divide a control group
+        run: |
+          sudo chmod 666 /dev/kvm
+          echo "+cpu +memory" | sudo tee /sys/fs/cgroup/cgroup.subtree_control
+          sudo mkdir "$DSW_TEST_GROUP"
+          echo "+cpu +memory" | sudo tee "$DSW_TEST_GROUP/cgroup.subtree_control"
+          sudo mkdir "$DSW_TEST_GROUP/main"
+          sudo chown -R "$USER" "$DSW_TEST_GROUP"
+          mkdir -p .scratch/logs
+          { uname -a; grep -m1 'model name' /proc/cpuinfo; nproc
+            cat /proc/sys/kernel/yama/ptrace_scope /proc/sys/vm/oom_kill_allocating_task; } |
+            tee .scratch/logs/host.txt
+
+      - name: Check the format and the lints
+        run: |
+          cargo fmt --manifest-path "$MANIFEST" -- --check
+          cargo clippy --locked --all-targets --manifest-path "$MANIFEST" -- -D warnings
+
+      # The programs of the guests whose kernel is Linux open no compartment on this host.
+      - name: Check that no other guest has a compartment here
+        run: |
+          for manifest in subsystems/dsl/*/Cargo.toml subsystems/dsl/Cargo.toml; do
+            [ -f "$manifest" ] || continue
+            features=$(cargo tree --manifest-path "$manifest" --workspace -e features)
+            if grep -q compartment-on-linux <<< "$features"; then
+              echo "$manifest turns a compartment on"
+              exit 1
+            fi
+          done
+
+      - name: Test the core's parts
+        run: |
+          cargo test --locked --manifest-path dsx/Cargo.toml -p dsx-syscall -p dsx-process \
+            --features dsx-process/compartment-on-linux --lib -- xfr33
+
+      - name: Build the test
+        run: |
+          cargo test --locked --release --manifest-path "$MANIFEST" --test finish --no-run \
+            --message-format=json > built.json
+          cp "$(jq -r 'select(.executable and .target.name == "finish").executable' built.json)" finish
+
+      - name: Finish the work of apps that ended or stopped
+        run: $WHERE 1200 ./finish 2>&1 | tee .scratch/logs/finish.txt
+
+      - name: Run an app behind all others
+        if: ${{ !cancelled() }}
+        run: |
+          $WHERE 600 bash -c 'sudo sh -c "echo $$ > $DSW_TEST_GROUP/main/cgroup.procs" &&
+            exec ./finish an_app_behind' 2>&1 | tee .scratch/logs/behind.txt
+
+      # The host itself chooses what to end here, because the control group has no more memory. Only the
+      # test is in the group. It runs once as this job's programs do, and once as a program of a
+      # desktop's session does: the host has 200 said of it and does not let it go below 100.
+      - name: Let the memory run out
+        if: ${{ !cancelled() }}
+        run: |
+          echo 300M > "$DSW_TEST_GROUP/main/memory.max"
+          echo 0 > "$DSW_TEST_GROUP/main/memory.swap.max"
+          failed=0
+          run_out() {
+            echo "== $1"
+            $WHERE 300 bash -c "$2"'
+              sudo sh -c "echo $$ > $DSW_TEST_GROUP/main/cgroup.procs" &&
+              exec ./finish no_memory_left' || failed=1
+            cat "$DSW_TEST_GROUP/main/memory.events"
+          }
+          {
+            run_out "as this job's programs" 'cat /proc/$$/oom_score_adj;'
+            run_out "as a desktop's programs" \
+              'sudo sh -c "echo 100 > /proc/$$/oom_score_adj" && echo 200 > /proc/$$/oom_score_adj &&'
+            echo "== what the host says it ended"
+            sudo dmesg | grep -i 'killed process' | tail -n 50 || true
+            [ "$failed" = 0 ]
+          } 2>&1 | tee .scratch/logs/memory.txt
+
+      - name: Keep what they printed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsw-kernel-linux
+          path: .scratch/logs
+          include-hidden-files: true
+          retention-days: 7
+
+  macos:
+    name: Ask what macOS lets the kernel's process know
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      MANIFEST: subsystems/dsw/kernel/mac/Cargo.toml
+      PROBE: subsystems/dsw/kernel/mac/target/release/dsw-mac
+      ROUNDS: ${{ inputs.rounds }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build the probe
+        run: |
+          mkdir -p .scratch/logs
+          { sw_vers; uname -a; csrutil status; sysctl kern.hv_support
+            DevToolsSecurity -status || true; } 2>&1 | tee .scratch/logs/host.txt
+          cargo fmt --manifest-path "$MANIFEST" -- --check
+          cargo clippy --locked --manifest-path "$MANIFEST" -- -D warnings
+          cargo build --locked --release --manifest-path "$MANIFEST"
+
+      - name: Hear a signal before it ends the process
+        run: $PROBE heard "$ROUNDS" 2>&1 | tee .scratch/logs/heard.txt
+
+      # Which signatures and which sandbox the host refuses it to is the question, so a refusal (3) is an
+      # answer here and not a failure. Anything else that goes wrong is one.
+      - name: Ask again with a hardened runtime and in a sandbox
+        if: ${{ !cancelled() }}
+        run: |
+          entitled() {
+            printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' \
+              "<key>$1</key><true/></dict></plist>" > entitlements.plist
+          }
+          ask() {
+            echo "== $1"
+            shift
+            local answer=0
+            "$@" heard 20 no-root || answer=$?
+            case $answer in
+              0) echo "allowed" ;;
+              3) echo "refused" ;;
+              *) echo "failed: $answer"; failed=1 ;;
+            esac
+          }
+          failed=0
+          {
+            cp "$PROBE" hardened
+            codesign --force --sign - --options runtime hardened
+            ask "hardened, no entitlement" ./hardened
+            for entitlement in com.apple.security.cs.debugger com.apple.security.get-task-allow; do
+              cp "$PROBE" entitled
+              entitled "$entitlement"
+              codesign --force --sign - --options runtime --entitlements entitlements.plist entitled
+              ask "hardened, $entitlement" ./entitled
+            done
+            ask "in a sandbox" sandbox-exec -p '(version 1)(deny default)(allow process-fork)
+              (allow process-exec*)(allow file-read*)(allow file-write-data)(allow sysctl-read)
+              (allow mach-lookup)(allow signal (target same-sandbox))' "$PROBE"
+            [ "$failed" = 0 ]
+          } 2>&1 | tee .scratch/logs/policy.txt
+
+      # A process of an account that nobody logs in with, as a Mac's service manager would start it.
+      - name: Ask what another account may do to it
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            sudo dscl . -create /Users/_dswtest
+            sudo dscl . -create /Users/_dswtest UniqueID 399
+            sudo dscl . -create /Users/_dswtest PrimaryGroupID 20
+            sudo dscl . -create /Users/_dswtest UserShell /usr/bin/false
+            sudo -u _dswtest /bin/sh -c 'while :; do :; done' &
+            sleep 5
+            pid=$(pgrep -n -u _dswtest)
+            $PROBE other-account "$pid"
+            echo "its CPU time, and this shell's:"
+            ps -o user,pid,time,command -p "$pid,$$"
+            sudo kill -9 "$pid"
+          } 2>&1 | tee .scratch/logs/account.txt
+
+      - name: Keep what they printed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsw-kernel-macos
+          path: .scratch/logs
+          include-hidden-files: true
+          retention-days: 7

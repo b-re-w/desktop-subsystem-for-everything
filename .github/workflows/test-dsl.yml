@@ -8,7 +8,8 @@
 #     systemd comes up as the first process, only what an app needs runs, and it powers off by
 #     itself, twice; then
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
-#     services the user turned on start again with it
+#     services the user turned on start again with it; Docker from Ubuntu's own packages runs
+#     containers; and a second Ubuntu runs beside it, which starts, ends and is set up by itself
 #
 # On Windows and macOS a distribution's processes run in compartments, which need the computer's
 # hypervisor. GitHub's ARM64 computers of both have none, so ARM64 is started on Linux alone,
@@ -23,6 +24,11 @@ on:
         type: boolean
         required: false
         default: false
+      only:
+        description: "Of the tests on a started Ubuntu, run those with this in their name"
+        type: string
+        required: false
+        default: ""
   # Another workflow runs it as one of its jobs.
   workflow_call:
     inputs:
@@ -31,6 +37,11 @@ on:
         type: boolean
         required: false
         default: false
+      only:
+        description: "Of the tests on a started Ubuntu, run those with this in their name"
+        type: string
+        required: false
+        default: ""
       without_boot:
         description: "Only build the parts of an installer, and do not start Ubuntu"
         type: boolean
@@ -47,6 +58,8 @@ permissions:
 
 env:
   DISTRIBUTION: ubuntu-24.04
+  # Another one beside it.
+  SECOND: ubuntu-26.04
 
 jobs:
   kernel:
@@ -298,7 +311,7 @@ jobs:
           - { os: ubuntu-latest, arch: x86_64 }
           - { os: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -341,21 +354,30 @@ jobs:
 
       # The programs together in one folder, as an installation has them. On Linux the program of
       # a guest process is static, with the C library inside it.
+      # A run of one test on Linux has the kernel's process say what every thread of a host process
+      # that does not answer is in. That counts what it does, so what such a run measures has the
+      # cost of the counting in it.
       - name: Put DSL's programs together
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           programs="$PWD/.scratch/dsl-boot/programs"
           mv .scratch/dsl-boot/kernel/vmlinux "$programs/vmlinux"
-          end=; static=()
+          end=; static=() says=()
           if [ "$RUNNER_OS" = Windows ]; then end=.exe; else static=(-- -C target-feature=+crt-static); fi
           if [ "$RUNNER_OS" = Linux ]; then (cd dsx && cargo build --release -p dsx-process --bin dsx-process-guard); fi
+          if [ "$RUNNER_OS" = Linux ] && [ -n "$ONLY" ]; then says=(--features dsx-process/settle-dump); fi
           (cd subsystems/dsl
            cargo build --release -p dsl-host-core -p dsl-host-cuda --bins
-           cargo build --release -p dsl-host-kernel --bin dsl-kernel
-           cargo rustc --release -p dsl-host-kernel --bin dsl-process "${static[@]}")
+           cargo build --release -p dsl-host-kernel --bin dsl-kernel "${says[@]}"
+           cargo rustc --release -p dsl-host-kernel --bin dsl-process "${says[@]}" "${static[@]}")
           cp "subsystems/dsl/target/release/dsl-kernel$end" "subsystems/dsl/target/release/dsl-process$end" "$programs"
           if [ "$RUNNER_OS" = Linux ]; then cp dsx/target/release/dsx-process-guard "$programs"; fi
           cp "subsystems/dsl/target/release/dsl$end" "subsystems/dsl/target/release/dsl-hostd$end" "$programs"
           cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp subsystems/dsl/target/release/{dsl-open,dsl-wm,dsl-app-window}.exe "$programs"
+          fi
           ls -l "$programs"
 
       - name: Let the container make its user namespace
@@ -391,9 +413,11 @@ jobs:
           df -h "$HOME" "$GITHUB_WORKSPACE"
 
       # DSL's state is in a folder with a short name, as a user's is: the name of a socket on
-      # Linux is at most 107 bytes. One that is still running after ten minutes is stopped, and
-      # on Windows says first where each of its threads is.
+      # Linux is at most 107 bytes. One that is still running after ten minutes, or after the
+      # seconds the step names, is stopped, and on Windows says first where each of its threads is.
       - name: Say how a test on Ubuntu runs
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           root="$GITHUB_WORKSPACE" state="$HOME/dsl-test"
           if [ "$RUNNER_OS" = Windows ]; then
@@ -403,7 +427,9 @@ jobs:
             echo "DSL_TEST_PROGRAMS=$root/.scratch/dsl-boot/programs"
             echo "DSL_TEST_IMAGE=$root/.scratch/dsl-boot/image/image"
             echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
+            echo "DSL_TEST_SECOND=$SECOND"
             echo "DSL_TEST_STATE=$state"
+            echo "DSL_TEST_ONLY=$ONLY"
           } >> "$GITHUB_ENV"
           cat > .scratch/dsl-boot/told.sh <<'END'
           # Runs a test. When it fails on Linux, says what the host's kernel said meanwhile, such
@@ -418,8 +444,10 @@ jobs:
           exit "$code"
           END
           cat > .scratch/dsl-boot/test.sh <<'END'
-          timed=(timeout 600)
-          if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh 600); fi
+          if [[ "$1" != *"$DSL_TEST_ONLY"* ]]; then echo "not asked for"; exit; fi
+          limit="${2:-600}"
+          timed=(timeout "$limit")
+          if [ "$RUNNER_OS" = Windows ]; then timed=(bash ../../.github/scripts/kernel/timed.sh "$limit"); fi
           bash "${0%/*}/told.sh" "${timed[@]}" cargo test -p dsl-host-core --test boot -- --ignored --exact --nocapture "$1"
           END
 
@@ -436,6 +464,36 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named
+
+      - name: Find what Ubuntu writes among the host's files
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_x_fr6_what_the_user_writes_is_in_files_of_the_host_and_its_room_comes_back
+
+      - name: Open an Ubuntu that has the disk of DSL's first builds
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_a_distribution_with_the_old_disk_opens_with_all_its_files
+
+      - name: Encrypt a disk in a file with Ubuntu's own tools
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file
+
+      - name: Export Ubuntu and import it under another name
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_an_exported_distribution_is_the_same_under_another_name
+
+      - name: Make a distribution of a file that the user has
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_a_distribution_is_made_of_a_file_that_the_user_has
+
+      - name: Move Ubuntu to another folder and limit its size
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit
 
       - name: Reach the network from Ubuntu
         if: ${{ !cancelled() }}
@@ -457,10 +515,51 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run
 
+      - name: Open a Wayland app and an X11 app of Ubuntu
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
+
       - name: Start the services the user turned on in Ubuntu
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them
+
+      - name: Run programs of Windows from Ubuntu
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows_programs::l_fr18_a_program_of_windows_runs_from_the_shell
+
+      - name: Give programs of Windows the terminal of Ubuntu's shell
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows_programs::l_fr18_a_program_of_windows_has_the_shells_terminal
+
+      - name: Run Docker in Ubuntu
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl 2400
+
+      # What the same computer needs for it without DSL, beside what the test above measured.
+      - name: Time a container of the runner's own Docker
+        if: >-
+          ${{ !cancelled() && runner.os == 'Linux' && contains(
+          'docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl', inputs.only) }}
+        continue-on-error: true
+        run: |
+          image=mirror.gcr.io/library/busybox
+          docker pull --quiet "$image"
+          for turn in 1 2 3 4 5; do
+            begin=$(date +%s%N)
+            docker run --rm "$image" /bin/true
+            echo "docker run on the runner itself: $(( ($(date +%s%N) - begin) / 1000000 )) ms"
+          done
+
+      # It downloads the second one from its publisher, as for a user.
+      - name: Run two distributions side by side
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh two::l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way 1800
 
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.

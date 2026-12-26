@@ -1,0 +1,33 @@
+[package]
+name = "dsw-inside"
+version = "0.1.0"
+description = "The library each program of the sandbox is given, which sends its files and keys to the app's own"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dsw-view = { path = "../../../view" }
+
+[target.'cfg(windows)'.dependencies]
+dsw-detours = { path = "../detours" }
+# The name of a sandbox's app, which its windows have too.
+dsx-base = { path = "../../../../../../dsx/base" }
+# Only functions of kernel32 are linked. Each program of the sandbox loads this library, and a
+# program without windows would otherwise load the desktop's libraries with it.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+] }

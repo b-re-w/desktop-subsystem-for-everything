@@ -16,7 +16,7 @@ use crate::ROOM;
 use dsl_cuda_calls::generate::Table;
 use dsl_cuda_calls::{Hello, Library, LineKind, CUDA, NVML};
 use dsx_memory::Lent;
-use dsx_process::pipe::{event, first_of, raw, set, wide, Allowed, Pipe, Under};
+use dsx_process::pipe::{event, first_of, raw, set, Allowed, Pipe, Under};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -27,8 +27,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
-use windows_sys::Win32::Security::FreeSid;
-use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, CREATE_NO_WINDOW};
 
@@ -89,9 +87,10 @@ struct Worker {
 }
 
 impl Service {
-    /// Begins to listen for programs of the guest, whose kernel runs in the host's container of
-    /// the name `container`. `worker` is the program that is started for each.
-    pub fn start(container: &str, worker: &Path) -> io::Result<Self> {
+    /// Begins to listen for programs of the guest, whose kernel's process the host calls `kernel`
+    /// (`Container::kernel_of` of the core): that one connects for each of them. `worker` is the
+    /// program that is started for each.
+    pub fn start(kernel: &str, worker: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let place = format!(
             r"\\.\pipe\dsl-cuda-{}-{}",
@@ -99,10 +98,9 @@ impl Service {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let user = dsx_base::user::current_user_sid()?;
-        let inside = container_sid(container)?;
-        // This user, and the kernel's process, which runs in the container at low integrity.
+        // This user, and the kernel's process, which runs in a container at low integrity.
         let allowed = Allowed::new(&format!(
-            "D:P(A;;GA;;;{user})(A;;GRGW;;;{inside})S:(ML;;NW;;;LW)"
+            "D:P(A;;GA;;;{user})(A;;GRGW;;;{kernel})S:(ML;;NW;;;LW)"
         ))?;
         let hash = |calls| Table::parse(calls).map(|table| table.hash());
         let wrong = |error| io::Error::other(format!("the definition of the calls: {error}"));
@@ -138,20 +136,6 @@ impl Drop for Service {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-    }
-}
-
-fn container_sid(name: &str) -> io::Result<String> {
-    let mut sid = std::ptr::null_mut();
-    // SAFETY: the name ends with a zero. What is made is read once and freed once.
-    unsafe {
-        let made = DeriveAppContainerSidFromAppContainerName(wide(name).as_ptr(), &mut sid);
-        if made != 0 {
-            return Err(io::Error::from_raw_os_error(made));
-        }
-        let text = dsx_base::user::text_of_sid(sid);
-        FreeSid(sid);
-        text
     }
 }
 
@@ -383,5 +367,65 @@ impl Worker {
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+        SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+    /// Who may use the pipe `pipe`, as the host writes it down.
+    fn rules(pipe: &std::fs::File) -> String {
+        let (mut descriptor, mut text, mut length) = (null_mut(), null_mut(), 0);
+        // SAFETY: an open handle, places of this function's for the answers, and what the host
+        // made for them freed once after its last use.
+        unsafe {
+            let read = GetSecurityInfo(
+                pipe.as_raw_handle().cast(),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            );
+            assert_eq!(read, 0);
+            let done = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                &mut length,
+            );
+            assert_ne!(done, 0, "{}", io::Error::last_os_error());
+            let words = std::slice::from_raw_parts(text, length as usize);
+            let rules = String::from_utf16_lossy(words);
+            LocalFree(text.cast());
+            LocalFree(descriptor);
+            rules.trim_end_matches('\0').to_owned()
+        }
+    }
+
+    #[test]
+    fn l_fr8_only_this_user_and_the_kernels_process_connect() {
+        // As the core names a kernel's process.
+        let kernel = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
+        let service = Service::start(kernel, Path::new("none")).unwrap();
+        let pipe = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(service.place())
+            .unwrap();
+        let rules = rules(&pipe);
+        assert_eq!(rules.matches("(A;").count(), 2, "{rules}");
+        assert!(rules.ends_with(&format!(";;;{kernel})")), "{rules}");
     }
 }

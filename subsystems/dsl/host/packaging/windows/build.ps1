@@ -118,7 +118,7 @@ try {
     Remove-Item Env:DSL_VERSION
 }
 $own = "$dsl\target\$target\release"
-Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-cuda.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe" $stage
+Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-cuda.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe" $stage
 $actions = Join-Path $out "dsl_setup_actions.dll"
 Copy-Item "$own\dsl_setup_actions.dll" $actions
 
@@ -140,6 +140,8 @@ $parts = @(
     "dsl.exe"                       # the command, and what opens a distribution's shell
     "dsl-hostd.exe"                 # each user's service
     "dsl-open.exe"                  # opens a file of the host in a distribution's app
+    "dsl-wm.exe"                    # places the windows of the distributions' apps
+    "dsl-app-window.exe"            # has the windows of one app
     "dsl-cuda.exe"                  # calls the NVIDIA driver for the distributions
     "dsl-kernel.exe"                # runs the guest's kernel
     "dsl-process.exe"               # each process of a distribution

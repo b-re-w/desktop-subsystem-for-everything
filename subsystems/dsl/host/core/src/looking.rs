@@ -1,0 +1,242 @@
+//! Whether somebody looks at the guest: a shell is open in it, or a window of one of its apps.
+//!
+//! When the last of them ends, the guest is told once to let go of what nothing uses. Nothing in
+//! it is stopped: its services, containers and jobs go on. An open shell counts although nothing
+//! is typed in it. All of this follows what the shells and the compositors do; nothing here waits
+//! or asks. The guest keeps the files that were used just before, for a script's next command, and
+//! lets go of them by itself some time after it was last told.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use dsl_windows_protocol::types::envelope::Body;
+
+use crate::windows::guests::{GuestEvent, Hears};
+
+#[derive(Default)]
+struct Now {
+    /// The shells, and the other programs that show windows.
+    shells: usize,
+    /// Each window, by its compositor's connection and its number there.
+    windows: BTreeSet<(u32, i32)>,
+}
+
+impl Now {
+    fn is_looked_at(&self) -> bool {
+        self.shells != 0 || !self.windows.is_empty()
+    }
+}
+
+/// Who looks at the guest.
+pub struct Looking {
+    now: Mutex<Now>,
+    changed: Box<dyn Fn(bool) + Send + Sync>,
+    nobody: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Looking {
+    /// `nobody` is called each time the last one that looked is gone.
+    pub fn new(nobody: impl Fn() + Send + Sync + 'static) -> Looking {
+        Looking {
+            now: Mutex::default(),
+            changed: Box::new(|_| {}),
+            nobody: Box::new(nobody),
+        }
+    }
+
+    /// For a program that shows windows beside the service, which has to hear of it from there
+    /// ([`Looking::windows`]). `changed` is called with whether somebody looks each time that
+    /// changes, in that order. It must not wait: whoever comes to look waits for it.
+    pub fn telling(changed: impl Fn(bool) + Send + Sync + 'static) -> Looking {
+        Looking {
+            now: Mutex::default(),
+            changed: Box::new(changed),
+            nobody: Box::new(|| {}),
+        }
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Now)) {
+        let is_over = {
+            let mut now = self.now();
+            let before = now.is_looked_at();
+            change(&mut now);
+            let after = now.is_looked_at();
+            if after != before {
+                (self.changed)(after);
+            }
+            before && !after
+        };
+        // Whoever comes to look meanwhile does not wait for this.
+        if is_over {
+            (self.nobody)();
+        }
+    }
+
+    /// Somebody asks for a shell, which counts until what this gives is dropped, however it ends.
+    pub fn shell(self: &Arc<Self>) -> Looks {
+        self.change(|now| now.shells += 1);
+        Looks(Arc::clone(self))
+    }
+
+    /// Another program has windows of the guest open, until what this gives is dropped.
+    pub fn windows(self: &Arc<Self>) -> Looks {
+        self.shell()
+    }
+
+    fn hear(&self, event: &GuestEvent) {
+        match event {
+            GuestEvent::Said(guest, Body::WindowUpdated(told)) => {
+                if let Some(window) = &told.window {
+                    self.change(|now| {
+                        now.windows.insert((*guest, window.task_id));
+                    });
+                }
+            }
+            GuestEvent::Said(guest, Body::WindowRemoved(gone)) => {
+                self.change(|now| {
+                    now.windows.remove(&(*guest, gone.task_id));
+                });
+            }
+            // Its windows went with it.
+            GuestEvent::Gone(guest) => {
+                self.change(|now| now.windows.retain(|(of, _)| of != guest));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A shell that is asked for or open, or another program's windows.
+pub struct Looks(Arc<Looking>);
+
+impl Drop for Looks {
+    fn drop(&mut self) {
+        self.0.change(|now| now.shells -= 1);
+    }
+}
+
+/// Counts the windows the compositors tell of on their way to who shows them.
+pub struct Counted<H> {
+    pub looking: Arc<Looking>,
+    pub shows: H,
+}
+
+impl<H: Hears> Hears for Counted<H> {
+    fn hear(&self, event: GuestEvent) {
+        self.looking.hear(&event);
+        self.shows.hear(event);
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use dsl_windows_protocol::types::WindowUpdated;
+    use dsx_protocol::control::{TaskRemoved, TaskUpdated};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts how often the guest was asked.
+    pub fn counting() -> (Arc<Looking>, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&asked);
+        let looking = Looking::new(move || {
+            counts.fetch_add(1, Ordering::SeqCst);
+        });
+        (Arc::new(looking), asked)
+    }
+
+    pub struct Shows(pub Mutex<Vec<String>>);
+
+    impl Hears for Shows {
+        fn hear(&self, event: GuestEvent) {
+            self.0.lock().unwrap().push(format!("{event:?}"));
+        }
+    }
+
+    fn shown(looking: &Arc<Looking>) -> Counted<Shows> {
+        Counted {
+            looking: Arc::clone(looking),
+            shows: Shows(Mutex::default()),
+        }
+    }
+
+    pub fn updated(guest: u32, task_id: i32) -> GuestEvent {
+        let window = Some(TaskUpdated {
+            task_id,
+            ..TaskUpdated::default()
+        });
+        GuestEvent::Said(
+            guest,
+            Body::WindowUpdated(WindowUpdated {
+                window,
+                ..WindowUpdated::default()
+            }),
+        )
+    }
+
+    pub fn removed(guest: u32, task_id: i32) -> GuestEvent {
+        GuestEvent::Said(guest, Body::WindowRemoved(TaskRemoved { task_id }))
+    }
+
+    #[test]
+    fn l_nfr1_the_last_shells_end_asks_once_when_no_window_is_open() {
+        let (looking, asked) = counting();
+        let (first, second) = (looking.shell(), looking.shell());
+        drop(first);
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "another shell is open");
+        drop(second);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // Each time somebody looked, and never without.
+        shown(&looking).hear(GuestEvent::Gone(1));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        drop(looking.shell());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn l_nfr1_a_window_keeps_the_guest_looked_at_and_the_last_ones_end_asks_once() {
+        let (looking, asked) = counting();
+        let windows = shown(&looking);
+        let shell = looking.shell();
+        // Two distributions number their windows alike.
+        windows.hear(updated(1, 1));
+        windows.hear(updated(2, 1));
+        // It moved, or has another title.
+        windows.hear(updated(1, 1));
+        drop(shell);
+        windows.hear(removed(1, 1));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a window is open");
+        windows.hear(removed(2, 1));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        windows.hear(removed(2, 1));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // Whoever shows the windows hears all of it.
+        assert_eq!(windows.shows.0.lock().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn l_nfr1_the_windows_of_a_compositor_that_ended_are_gone() {
+        let (looking, asked) = counting();
+        let windows = shown(&looking);
+        for event in [updated(1, 1), updated(1, 2), updated(2, 1)] {
+            windows.hear(event);
+        }
+        windows.hear(GuestEvent::Gone(1));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        windows.hear(GuestEvent::Gone(2));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // A shell that is open when they go keeps it from being asked.
+        windows.hear(updated(3, 1));
+        let shell = looking.shell();
+        windows.hear(GuestEvent::Gone(3));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        drop(shell);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+}

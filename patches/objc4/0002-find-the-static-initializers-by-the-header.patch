@@ -1,0 +1,26 @@
+Find the static initializers by the header
+
+Licence: Apple Public Source License 2.0, as the file it changes.
+
+diff --git a/runtime/objc-os.mm b/runtime/objc-os.mm
+index 5b20fe3..aa680d5 100644
+--- a/runtime/objc-os.mm
++++ b/runtime/objc-os.mm
+@@ -699,10 +699,13 @@ public:
+ };
+ 
+ static const uint32_t *getLibobjcInitializerOffsets(size_t *outCount) {
+-    extern const uint32_t sectionStart  __asm("section$start$__TEXT$__init_offsets");
+-    extern const uint32_t sectionEnd  __asm("section$end$__TEXT$__init_offsets");
+-    *outCount = &sectionEnd - &sectionStart;
+-    return &sectionStart;
++    // Read from the header: a library without static initializers has no such
++    // section, and a linker need not give an address to the bounds of one.
++    unsigned long size = 0;
++    const uint8_t *start =
++        getsectiondata(libobjc_header, "__TEXT", "__init_offsets", &size);
++    *outCount = start ? size / sizeof(uint32_t) : 0;
++    return (const uint32_t *)start;
+ }
+ 
+ 
