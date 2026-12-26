@@ -160,8 +160,8 @@ jobs:
       - name: Hear a signal before it ends the process
         run: $PROBE heard "$ROUNDS" 2>&1 | tee .scratch/logs/heard.txt
 
-      # Which signatures and which sandbox the host refuses it to is the question, so a refusal is an
-      # answer here and not a failure.
+      # Which signatures and which sandbox the host refuses it to is the question, so a refusal (3) is an
+      # answer here and not a failure. Anything else that goes wrong is one.
       - name: Ask again with a hardened runtime and in a sandbox
         if: ${{ !cancelled() }}
         run: |
@@ -172,8 +172,15 @@ jobs:
           ask() {
             echo "== $1"
             shift
-            if "$@" heard 20 no-root; then echo "allowed"; else echo "refused or failed: $?"; fi
+            local answer=0
+            "$@" heard 20 no-root || answer=$?
+            case $answer in
+              0) echo "allowed" ;;
+              3) echo "refused" ;;
+              *) echo "failed: $answer"; failed=1 ;;
+            esac
           }
+          failed=0
           {
             cp "$PROBE" hardened
             codesign --force --sign - --options runtime hardened
@@ -187,6 +194,7 @@ jobs:
             ask "in a sandbox" sandbox-exec -p '(version 1)(deny default)(allow process-fork)
               (allow process-exec*)(allow file-read*)(allow file-write-data)(allow sysctl-read)
               (allow mach-lookup)(allow signal (target same-sandbox))' "$PROBE"
+            [ "$failed" = 0 ]
           } 2>&1 | tee .scratch/logs/policy.txt
 
       # A process of an account that nobody logs in with, as a Mac's service manager would start it.
