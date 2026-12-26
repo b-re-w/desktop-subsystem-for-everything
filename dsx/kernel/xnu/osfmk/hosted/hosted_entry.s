@@ -117,7 +117,7 @@ EXT(hosted_on_interrupt_stack):
  * Where a processor that runs the kernel's own code takes an interrupt. The host has stopped its
  * thread there, turned its interrupts off, and written what it was doing on its stack: the flags and
  * the address it was at right below where its stack pointer was, as a call would have left them, and
- * below those, at a multiple of 16, a struct hosted_interrupted (hosted_interrupts.c). The thread
+ * below those, at a multiple of 16, a struct hosted_registers (hosted_door.h). The thread
  * goes on here with its stack pointer at that. A register that is not given back here is one that a
  * C function keeps.
  *
