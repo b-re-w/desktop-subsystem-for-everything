@@ -936,6 +936,7 @@ impl Tasks {
                 | TaskRequest::StopApp { .. }
                 | TaskRequest::LaunchShortcut { .. }
                 | TaskRequest::AnswerPinShortcut { .. }
+                | TaskRequest::AnswerCapture(_)
                 | TaskRequest::AnswerKeys { .. } => {}
             }
         }
