@@ -347,7 +347,7 @@ impl State {
         }
     }
 
-    /// Lets the apps that wait connect, once the host answered.
+    /// Lets the apps that wait connect, X11's too, once the host answered.
     fn let_apps_in(&mut self) {
         self.follow_apps();
         if !self.answered {
