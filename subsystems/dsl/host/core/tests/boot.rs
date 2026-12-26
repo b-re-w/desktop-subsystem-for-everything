@@ -20,6 +20,7 @@ use dsl_host_core::{layout, starting};
 
 mod docker;
 mod name_times;
+mod stuck;
 mod tarballs;
 mod terminal;
 mod two;
@@ -188,7 +189,7 @@ impl Shell {
         if let Some(from) = from {
             dsl.current_dir(from);
         }
-        let done = dsl
+        let running = dsl
             .arg("--state")
             .arg(&self.state)
             .arg("shell")
@@ -196,8 +197,11 @@ impl Shell {
             .arg("--")
             .args(command)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let done = self.output(&format!("{command:?}"), running);
         Self::show(&format!("{command:?}"), &done);
         done
     }
@@ -232,7 +236,7 @@ impl Shell {
             .unwrap()
             .write_all(input.as_bytes())
             .unwrap();
-        let done = dsl.wait_with_output().unwrap();
+        let done = self.output(script, dsl);
         Self::show(script, &done);
         done
     }
