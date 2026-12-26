@@ -81,6 +81,8 @@ __attribute__((noreturn));
 /* The flags the kernel's code computes with, and those that are always set. */
 #define FLAGS_KEPT              0xcd5ul
 #define FLAGS_FIXED             0x202ul
+/* Those that a program may have, as the host's way back to one keeps them. */
+#define FLAGS_OF_PROGRAM        0x250fd5ul
 
 /* Room for all that the host has of a thread's floating point and vector registers. */
 #define VECTORS_SIZE            (4 * PAGE_SIZE)
@@ -386,6 +388,12 @@ hosted_registers_to(struct hosted_registers *to, const x86_saved_state_t *state)
 		.rip = from->isf.rip, .cs = from->isf.cs, .rflags = from->isf.rflags,
 		.rsp = from->isf.rsp, .ss = from->isf.ss,
 	};
+	/*
+	 * A processor that goes back to a program makes its flags right by itself, and this kernel counts on
+	 * that: a new thread has only the one for interrupts. The host's hypervisor runs nothing with a flag
+	 * that cannot be.
+	 */
+	to->rflags = (to->rflags & FLAGS_OF_PROGRAM) | FLAGS_FIXED;
 	if (from->isf.cs == SYSCALL_CS) {
 		/* What the instruction that ends a call leaves in them, which is also the short way back. */
 		to->rcx = to->rip;
