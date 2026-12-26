@@ -61,6 +61,31 @@ pub fn busy() -> Child {
     again(BUSY).spawn().expect("a busy process")
 }
 
+/// The processors that this program may use.
+pub fn processors() -> Vec<usize> {
+    // SAFETY: a set of this function's own, of which zero is a valid value, with its length.
+    unsafe {
+        let mut may: libc::cpu_set_t = std::mem::zeroed();
+        let answer = libc::sched_getaffinity(0, size_of_val(&may), &mut may);
+        assert_eq!(answer, 0, "{}", Error::last_os_error());
+        (0..libc::CPU_SETSIZE as usize)
+            .filter(|&processor| libc::CPU_ISSET(processor, &may))
+            .collect()
+    }
+}
+
+/// Has the first thread of `process` stay on `processor`.
+pub fn stays_on(process: &Child, processor: usize) {
+    // SAFETY: as above, and a child that was not waited for.
+    unsafe {
+        let mut only: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(processor, &mut only);
+        let pid = process.id() as libc::pid_t;
+        let answer = libc::sched_setaffinity(pid, size_of_val(&only), &only);
+        assert_eq!(answer, 0, "{}", Error::last_os_error());
+    }
+}
+
 fn again(as_what: &str) -> Command {
     let mut command = Command::new("/proc/self/exe");
     command.arg(as_what);
