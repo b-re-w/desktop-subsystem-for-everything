@@ -243,7 +243,8 @@ fn make(root: &Path, tree: &Root, name: &str, seen: Seen) -> io::Result<Made> {
         (c"source", folder),
         (c"uid", &user.uid.to_string()),
         (c"gid", &user.gid.to_string()),
-        (c"fmode", "0644"),
+        // Every file may be run, as in WSL: Windows has no such mark, and its programs are among them.
+        (c"fmode", "0755"),
         (c"dmode", "0755"),
         (c"records", &records.to_string_lossy()),
     ])?;

@@ -386,8 +386,13 @@ impl Power {
     /// A distribution ended. With the last one the guest powers off, and nobody has to press its
     /// power button.
     pub fn ended(&self, id: &str, failure: &str) {
-        self.exports.ended(id, failure);
-        if self.session.ended(id, failure) {
+        let exported = self.exports.ended(id, failure);
+        let is_last = self.session.ended(id, failure);
+        // Whoever exported it may ask for its start next, which it can have only now.
+        if let Some(exported) = exported {
+            exported.say();
+        }
+        if is_last {
             self.shells.tell_guest(Body::PowerOff(PowerOff {}));
         }
     }
