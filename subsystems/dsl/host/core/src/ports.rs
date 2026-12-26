@@ -21,7 +21,8 @@ use dsx_protocol::host_api::types::{
     envelope::Body, Envelope, GuestPort, GuestPorts, ListeningPort, LocalhostPorts, SetGuestPort,
 };
 use dsx_protocol::{kernel_memory, listening_ports};
-use dsx_transport::{Closer, Connection, FrameSender, Listener as _, TransportError};
+use dsx_transport::accept_wait::accept_until_stopped;
+use dsx_transport::{Closer, Connection, FrameSender, Stop, TransportError};
 
 use crate::channels::{self, Caller};
 use crate::layout;
@@ -275,12 +276,20 @@ impl Channels {
         serve: impl Fn(Box<dyn Connection>) + Send + 'static,
     ) -> Result<(), String> {
         let mut listener: LinkListener = channels::bind(place, Carries::Frames, Caller::Guest)?;
-        self.0.push(listener.closer());
-        // The kernel's process connects once, as it starts.
+        let stop = Stop::new();
+        let over = stop.clone();
+        self.0.push(Closer::new(move || stop.stop()));
+        // The kernel's process connects once, as it starts, so it needs no thread apart.
         let run = move || {
-            while let Ok(connection) = listener.accept(None) {
+            let lost = |why: &TransportError| {
+                if *why != TransportError::Closed {
+                    say(&format!("the kernel's ports are not heard: {why}"));
+                }
+            };
+            // A failure that ends it was said by `lost`.
+            let _ = accept_until_stopped(&mut listener, &over, lost, |connection, _hold| {
                 serve(connection);
-            }
+            });
         };
         std::thread::Builder::new()
             .name("ports".into())

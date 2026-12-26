@@ -11,7 +11,7 @@ use std::time::Duration;
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::{decode, encode, host_accept, local_hello};
 use dsx_protocol::queue::{channel, Sender};
-use dsx_transport::accept_wait::{accept_until_stopped, Hold};
+use dsx_transport::accept_wait::serve_each;
 use dsx_transport::{Closer, Connection, Listener, Stop};
 
 /// How long a compositor may take to say who it is.
@@ -61,26 +61,17 @@ pub trait Hears: Send + Sync + 'static {
 
 /// Serves every compositor that connects to `listener` until `stop`.
 pub fn serve(listener: &mut dyn Listener, stop: &Stop, hears: &Arc<dyn Hears>) {
-    let ended = accept_until_stopped(
+    let (hears, ends) = (Arc::clone(hears), stop.clone());
+    let ended = serve_each(
         listener,
+        |listener| listener.accept(None),
         stop,
+        "dsl-windows-guest",
         |error| eprintln!("dsl: a distribution's windows do not connect: {error}"),
-        |connection, hold| start(connection, hold, Arc::clone(hears), stop.clone()),
+        move |_hold, connection| attend(connection, &*hears, &ends),
     );
     if let Err(error) = ended {
         eprintln!("dsl: no more windows are taken from the distributions: {error}");
-    }
-}
-
-fn start(connection: Box<dyn Connection>, hold: Hold, hears: Arc<dyn Hears>, stop: Stop) {
-    let started = std::thread::Builder::new()
-        .name("dsl-windows-guest".into())
-        .spawn(move || {
-            let _hold = hold;
-            attend(connection, &*hears, &stop);
-        });
-    if let Err(error) = started {
-        eprintln!("dsl: a distribution's windows are not served: {error}");
     }
 }
 

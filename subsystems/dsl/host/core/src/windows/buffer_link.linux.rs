@@ -12,7 +12,8 @@ use dsl_windows_protocol::types::{buffer_message::Body, WindowFrame, WindowImage
 use dsl_windows_protocol::{check, decode_buffer_message, local_hello, LONGEST_BUFFER_MESSAGE};
 use dsx_files::passing::Passing;
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_transport::{Closer, Listener};
+use dsx_transport::accept_wait::serve_each;
+use dsx_transport::{Stop, TransportError};
 
 use crate::channels::{self, Caller};
 
@@ -34,7 +35,7 @@ pub trait Shows: Send + Sync + 'static {
 
 /// Where the guests' compositors hand their buffers in. The socket goes with it.
 pub struct Buffers {
-    ends: Closer,
+    ends: Stop,
     taking: Option<JoinHandle<()>>,
 }
 
@@ -43,10 +44,11 @@ impl Buffers {
     pub fn take(place: &Path, shows: Arc<dyn Shows>) -> Result<Buffers, String> {
         let place = place.to_string_lossy();
         let listener = channels::bind(&place, Carries::Frames, Caller::Guest)?;
-        let ends = listener.closer();
+        let ends = Stop::new();
+        let over = ends.clone();
         let taking = std::thread::Builder::new()
             .name("dsl-buffers".into())
-            .spawn(move || accept(listener, &shows))
+            .spawn(move || accept(listener, &over, shows))
             .map_err(|why| format!("{place}: {why}"))?;
         Ok(Buffers {
             ends,
@@ -57,26 +59,27 @@ impl Buffers {
 
 impl Drop for Buffers {
     fn drop(&mut self) {
-        self.ends.close();
+        self.ends.stop();
         if let Some(taking) = self.taking.take() {
             let _ = taking.join();
         }
     }
 }
 
-fn accept(mut listener: LinkListener, shows: &Arc<dyn Shows>) {
-    while let Ok(link) = listener.accept_passing() {
-        let shows = Arc::clone(shows);
-        let started = std::thread::Builder::new()
-            .name("dsl-buffers-guest".into())
-            .spawn(move || {
-                if let Err(error) = read(link, &*shows) {
-                    eprintln!("dsl-hostd: a distribution's pictures end: {error}");
-                }
-            });
-        if let Err(error) = started {
-            eprintln!("dsl-hostd: a distribution's pictures are not taken: {error}");
+fn accept(mut listener: LinkListener, over: &Stop, shows: Arc<dyn Shows>) {
+    let failed = |why: &TransportError| {
+        if *why != TransportError::Closed {
+            eprintln!("dsl-hostd: a distribution's pictures are not taken: {why}");
         }
+    };
+    let serve = move |_hold, link| {
+        if let Err(error) = read(link, &*shows) {
+            eprintln!("dsl-hostd: a distribution's pictures end: {error}");
+        }
+    };
+    let (accept, name) = (LinkListener::accept_passing, "dsl-buffers-guest");
+    if let Err(why) = serve_each(&mut listener, accept, over, name, failed, serve) {
+        eprintln!("dsl-hostd: no more pictures are taken from the distributions: {why}");
     }
 }
 
