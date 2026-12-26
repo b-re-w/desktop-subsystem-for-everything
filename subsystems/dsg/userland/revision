@@ -1,0 +1,73 @@
+# Everything this folder builds from that the kernel's folder does not name already
+# (dsx/kernel/xnu/revision), and the one place that names it. Read by build.py.
+#
+# <name>_url and <name>_revision: a repository, and the commit that is fetched from it. The
+# versions are those of macOS 26.5, whose kernel dsx/kernel/xnu builds.
+
+# Apple's published sources (APSL 2.0 unless said otherwise).
+dyld_url=https://github.com/apple-oss-distributions/dyld
+dyld_revision=fd8d0c4d52320ebf64db34f3cb280310d905c5ae
+dyld_version=1378
+Libc_url=https://github.com/apple-oss-distributions/Libc
+Libc_revision=4e34d0559e3a1b081afeb8604d9e204a1f31321d
+Libc_version=1752.120.2
+# Their commits are in dsx/kernel/xnu/revision.
+libdispatch_version=1542.100.32
+libpthread_version=539.100.4
+libmalloc_url=https://github.com/apple-oss-distributions/libmalloc
+libmalloc_revision=c49dafa25f1efe8607701ae6014a663ad2ee437f
+libmalloc_version=812.100.31
+libplatform_url=https://github.com/apple-oss-distributions/libplatform
+libplatform_revision=b7ed7cf5cf7dd12b98672435db2225a860f199d8
+libplatform_version=375.120.2
+Libsystem_url=https://github.com/apple-oss-distributions/Libsystem
+Libsystem_revision=c23b51183e46e613375dc7639fb4bf11fbf59ba8
+Libsystem_version=1356
+objc4_url=https://github.com/apple-oss-distributions/objc4
+objc4_revision=ebfe77e64331034c867285a95d3ac205203291d5
+objc4_version=951.7
+# MIT and Apache-2.0.
+libclosure_url=https://github.com/apple-oss-distributions/libclosure
+libclosure_revision=3668b0837f47be3cc1c404fb5e360f4ff178ca13
+libclosure_version=96
+cctools_url=https://github.com/apple-oss-distributions/cctools
+cctools_revision=e0d56624eca2a76c2ace4c21850df9e666de4ca5
+cctools_version=1035.1.102
+architecture_url=https://github.com/apple-oss-distributions/architecture
+architecture_revision=fe869009b9c98d9d9d6cc917dfed6fab24b0b686
+Libnotify_url=https://github.com/apple-oss-distributions/Libnotify
+Libnotify_revision=227c145bcf26ec93e18304ba81306a3014d9bd56
+Libinfo_url=https://github.com/apple-oss-distributions/Libinfo
+Libinfo_revision=39b70c515baee5b609e7e91693edbd934b6845a1
+Libinfo_version=600
+removefile_url=https://github.com/apple-oss-distributions/removefile
+removefile_revision=ff74f69107ce34faea8a8cfd831debd7de5f759d
+removefile_version=85.100.6
+copyfile_url=https://github.com/apple-oss-distributions/copyfile
+copyfile_revision=9f91eb6ced021952278816cdc76ad68da8631ccb
+copyfile_version=240
+# yp.x and yppasswd.x alone (Sun RPC's licence), which Libinfo's headers are made from.
+Librpcsvc_url=https://github.com/apple-oss-distributions/Librpcsvc
+Librpcsvc_revision=395207bb8ae130fa6a859bac39c3c45912aac3d8
+libresolv_url=https://github.com/apple-oss-distributions/libresolv
+libresolv_revision=e48cd914edc1cb14f8289b8e2dfdaac360481cd2
+libutil_url=https://github.com/apple-oss-distributions/libutil
+libutil_revision=0f4264d617b0a94d8905521fa444e2aa215f0a4d
+CarbonHeaders_url=https://github.com/apple-oss-distributions/CarbonHeaders
+CarbonHeaders_revision=214a9ae7ab3c0c78ddb50328ca226e6313c4c782
+# math.h, fenv.h, nan.h and complex.h alone. Its code is not built: most of the files for Intel
+# name no licence.
+Libm_url=https://github.com/apple-oss-distributions/Libm
+Libm_revision=17a5f9daa3f5679f7536b26f133b40cc078753c3
+
+# The C++ library, its runtime, the unwinder and the compiler's helpers (Apache-2.0 with LLVM
+# exceptions). Of the version of the compiler that builds them.
+llvm_url=https://github.com/llvm/llvm-project
+llvm_revision=87f0227cb60147a26a1eeb4fb06e3b505e9c7261
+llvm_version=20.1.8
+llvm_folders=libcxx/include libcxx/src libcxx/vendor libcxxabi/include libcxxabi/src libunwind compiler-rt/lib/builtins libc/shared libc/src libc/hdr libc/include/llvm-libc-macros libc/include/llvm-libc-types
+
+# The mathematical functions (BSD, ISC and MIT).
+openlibm_url=https://github.com/JuliaMath/openlibm
+openlibm_revision=9fbeafcd4f1b6ef6aa3946c1c8faead50f38a94d
+openlibm_version=0.8.7

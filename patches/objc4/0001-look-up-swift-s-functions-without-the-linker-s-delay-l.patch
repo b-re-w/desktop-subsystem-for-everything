@@ -1,0 +1,30 @@
+Look up Swift's functions without the linker's -delay-l
+
+Licence: Apple Public Source License 2.0, as the file it changes.
+
+diff --git a/runtime/NSObject.mm b/runtime/NSObject.mm
+index b5433ea..c2b2b01 100644
+--- a/runtime/NSObject.mm
++++ b/runtime/NSObject.mm
+@@ -110,8 +110,21 @@ static void _initializeSwiftRefcountingThenCallRelease(id objc);
+ PtrauthGlobalAtomicFunction<id(*)(id)> swiftRetain{&_initializeSwiftRefcountingThenCallRetain};
+ PtrauthGlobalAtomicFunction<void(*)(id)> swiftRelease{&_initializeSwiftRefcountingThenCallRelease};
+ 
++#if OBJC_WITHOUT_DELAY_INIT
++// The linker has no -delay-l, so the lookup it would make is made here.
++static void *_swiftFunction(const char *name) {
++    void *library = dlopen("/usr/lib/swift/libswiftCore.dylib", RTLD_LAZY | RTLD_LOCAL);
++    void *function = library ? dlsym(library, name) : nullptr;
++    if (!function)
++        _objc_fatal("cannot find %s: %s", name, dlerror());
++    return function;
++}
++#define swift_retain  ((id (*)(id))_swiftFunction("swift_retain"))
++#define swift_release ((void (*)(id))_swiftFunction("swift_release"))
++#else
+ extern "C" id swift_retain(id);
+ extern "C" void swift_release(id);
++#endif
+ 
+ ALWAYS_INLINE
+ static void _initializeSwiftRefcounting() {

@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Checks the files that were built, on any computer: nothing is started.
+
+What is looked at is what macOS's kernel and dyld read of a file: its type, its name, the libraries
+it needs and where each of its undefined names comes from, what runs before main(), and the
+signature.
+"""
+
+import pathlib
+import re
+import subprocess
+
+import macho
+from libraries import NOT_MADE, SYSTEM
+
+LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+ABOVE = ["/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib", "/usr/lib/libobjc.A.dylib"]
+# Only these run something of their own when they are loaded. libSystem's members are started by
+# libSystem, in its order. libobjc is started by libdispatch, and ends the program when it finds
+# that a compiler gave it a static initializer.
+MAY_START = {LIBSYSTEM, "/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib"}
+# What each start or program of this layer stands on.
+NEEDED = {
+    f"{SYSTEM}/libsystem_kernel.dylib": 
+        "_write _mmap _mach_msg2_trap _task_self_trap ___error _open$NOCANCEL _task_info "
+        "__kernelrpc_mach_vm_map",
+    f"{SYSTEM}/libsystem_platform.dylib": "_memmove _strlen __simple_vdprintf _setjmp",
+    f"{SYSTEM}/libsystem_pthread.dylib": "_pthread_create _pthread_mutex_lock ___pthread_init",
+    f"{SYSTEM}/libsystem_malloc.dylib": "_malloc _free _malloc_zone_malloc ___malloc_init",
+    f"{SYSTEM}/libsystem_c.dylib":
+        "_printf _fopen _nanosleep$NOCANCEL _opendir$INODE64 _regcomp "
+        "__libc_initializer _realpath$DARWIN_EXTSN",
+    f"{SYSTEM}/libdyld.dylib": "_dlopen _dlsym _dladdr __dyld_initializer __tlv_bootstrap",
+    f"{SYSTEM}/libdispatch.dylib": "_dispatch_async _dispatch_main _libdispatch_init",
+    f"{SYSTEM}/libsystem_info.dylib": "_getaddrinfo _getpwnam",
+    f"{SYSTEM}/libsystem_blocks.dylib": "__Block_copy __NSConcreteStackBlock",
+    f"{SYSTEM}/libunwind.dylib": "__Unwind_RaiseException _unw_step",
+    "/usr/lib/libobjc.A.dylib":
+        "_objc_msgSend _objc_retain _objc_release __objc_init _OBJC_CLASS_$_NSObject",
+    "/usr/lib/libc++abi.dylib": "___cxa_throw __Znwm",
+}
+
+
+class Check:
+    def __init__(self, builder, members):
+        self.b = builder
+        self.root = builder.root
+        self.members = members
+        self.wrong = []
+        self.exported = {}
+        self.files = {}
+
+    def say(self, file, what):
+        self.wrong.append(f"{file}: {what}")
+
+    def names(self, path, *options):
+        done = subprocess.run([self.b.tool("llvm-nm"), *options, str(path)], text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode:
+            self.say(path.name, done.stdout.strip()[:300])
+            return []
+        return [line.split()[-1] for line in done.stdout.splitlines()
+                if line.strip() and not line.endswith(": no symbols") and line != "no symbols"]
+
+    def exports(self, install):
+        """Every name a program gets from a library, with those it passes on of others."""
+        if install not in self.exported:
+            self.exported[install] = set()
+            file = self.files.get(install)
+            if file is not None:
+                found = set(self.names(self.root / install[1:], "-gUj"))
+                for other in file.named(macho.LC_REEXPORT_DYLIB):
+                    found |= self.exports(other)
+                self.exported[install] = found
+        return self.exported[install]
+
+    def common(self, name, file, data):
+        if not macho.signed(data):
+            self.say(name, "its signature is not of its pages")
+        if file.named(macho.LC_RPATH):
+            self.say(name, "has a search path of the computer that built it")
+        build = file.one(macho.LC_BUILD_VERSION)
+        if build is None or int.from_bytes(build[8:12], "little") != 1:
+            self.say(name, "is not for macOS")
+        for library in file.named(*macho.DEPENDENCIES):
+            if library not in self.files:
+                self.say(name, f"needs {library}, which was not built")
+        starts = [section.name for section in file.initializers()]
+        if starts and name not in MAY_START:
+            self.say(name, f"runs something of its own when it is loaded ({', '.join(starts)})")
+
+    def undefined(self, name, file, path):
+        """Each name a file needs is in a library it names."""
+        have = set()
+        for library in file.named(*macho.DEPENDENCIES):
+            have |= self.exports(library)
+        return sorted(set(self.names(path, "-uj")) - have)
+
+    def library(self, install, file):
+        if file.type != macho.MH_DYLIB:
+            self.say(install, f"is of type {file.type}, not a library")
+        if file.named(macho.LC_ID_DYLIB) != [install]:
+            self.say(install, f"is called {file.named(macho.LC_ID_DYLIB)}")
+        missing = set(NEEDED.get(install, "").split()) - self.exports(install)
+        if missing:
+            self.say(install, f"does not have {' '.join(sorted(missing))}")
+
+    def libsystem(self):
+        file = self.files.get(LIBSYSTEM)
+        if file is None:
+            return
+        passed_on = set(file.named(macho.LC_REEXPORT_DYLIB))
+        wanted = {f"{SYSTEM}/lib{name}.dylib" for name in self.members}
+        if passed_on != wanted:
+            self.say(LIBSYSTEM, f"passes on another list than its members: {passed_on ^ wanted}")
+        if not file.initializers():
+            self.say(LIBSYSTEM, "does not start its members")
+        for name in ("requiredlibs", "optionallibs"):
+            for line in (self.b.src / "Libsystem" / name).read_text().splitlines():
+                if line.split() and not set(line.split()) & (set(self.members) | set(NOT_MADE)):
+                    self.say(LIBSYSTEM, f"{line} of Apple's list is neither made nor explained")
+
+    def math(self):
+        """Every function the headers of <math.h> declare for a program is in libSystem."""
+        declared = set()
+        for header in ("math.h", "fenv.h", "complex.h"):
+            text = (self.b.sdk / "usr/include" / header).read_text(errors="replace")
+            text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+            declared |= {f"_{name}" for name in re.findall(
+                r"^\s*extern\s[^;{}()]*?\b(\w+)\s*\(", text, flags=re.M)}
+        missing = declared - self.exports(f"{SYSTEM}/libsystem_m.dylib") - self.exports(LIBSYSTEM)
+        if missing:
+            self.say("libsystem_m", f"does not have {' '.join(sorted(missing))}")
+        if len(declared) < 200:
+            self.say("libsystem_m", f"only {len(declared)} functions were found in the headers")
+
+    def dyld(self):
+        path = self.root / "usr/lib/dyld"
+        if not path.exists():
+            self.say("dyld", "was not built")
+            return
+        data = path.read_bytes()
+        file = macho.File(data)
+        self.common("dyld", file, data)
+        if file.type != macho.MH_DYLINKER:
+            self.say("dyld", f"is of type {file.type}, not the dynamic linker")
+        if file.named(macho.LC_ID_DYLINKER) != ["/usr/lib/dyld"]:
+            self.say("dyld", "does not say that it is /usr/lib/dyld")
+        if file.named(*macho.DEPENDENCIES):
+            self.say("dyld", "needs a library")
+        code = next(section for section in file.sections if section.name == "__text")
+        if not code.address <= (file.entry() or 0) < code.address + code.size:
+            self.say("dyld", "starts outside of its code")
+        if file.one(macho.LC_DYLD_CHAINED_FIXUPS) is None:
+            self.say("dyld", "has no chained fixups, with which it moves itself")
+        undefined = self.names(path, "-uj")
+        if undefined:
+            self.say("dyld", f"has undefined names: {' '.join(undefined)}")
+
+    def hello(self):
+        path = self.root / "hello"
+        if not path.exists():
+            self.say("hello", "was not built")
+            return
+        data = path.read_bytes()
+        file = macho.File(data)
+        self.common("hello", file, data)
+        if file.type != macho.MH_EXECUTE or file.one(macho.LC_MAIN) is None:
+            self.say("hello", "is not a program with a main()")
+        if file.named(macho.LC_LOAD_DYLINKER) != ["/usr/lib/dyld"]:
+            self.say("hello", "does not ask for /usr/lib/dyld")
+        if file.named(*macho.DEPENDENCIES) != [LIBSYSTEM]:
+            self.say("hello", f"needs {file.named(*macho.DEPENDENCIES)}, not libSystem alone")
+        left = self.undefined("hello", file, path)
+        if left:
+            self.say("hello", f"needs names nobody has: {' '.join(left)}")
+
+    def make(self):
+        """Checks everything, and writes what each file has and needs to out/lists."""
+        lists = self.b.out / "lists"
+        lists.mkdir(parents=True, exist_ok=True)
+        wanted = [f"{SYSTEM}/lib{name}.dylib" for name in self.members] + [LIBSYSTEM, *ABOVE]
+        contents = {}
+        for install in wanted:
+            path = self.root / install[1:]
+            if path.exists():
+                contents[install] = path.read_bytes()
+                self.files[install] = macho.File(contents[install])
+            else:
+                self.say(install, "was not built")
+        for install, file in self.files.items():
+            self.common(install, file, contents[install])
+            self.library(install, file)
+            left = self.undefined(install, file, self.root / install[1:])
+            if left:
+                self.say(install, f"needs names nobody has: {' '.join(left)}")
+            lines = ["needs:", *(f"  {name}" for name in file.named(*macho.DEPENDENCIES)),
+                     "has:", *(f"  {name}" for name in sorted(self.exports(install)))]
+            if install != LIBSYSTEM:
+                (lists / f"{pathlib.PurePath(install).stem}.txt").write_text("\n".join(lines) + "\n")
+        self.libsystem()
+        self.math()
+        self.dyld()
+        self.hello()
+        return self.wrong
