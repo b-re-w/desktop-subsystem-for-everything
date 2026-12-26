@@ -15,17 +15,21 @@ use dsl_integration_protocol::desktop_id;
 use dsl_windows_protocol::types::envelope::Body;
 use dsl_windows_protocol::types::{
     window_call::Call, AppDescribed, CursorImage, CursorShape, Edge, KeyPressed, KeyboardLayout,
-    LayoutKey, Monitors, WindowCall as Asked, WindowConfigure, WindowCursor, WindowUpdated,
+    LayoutKey, Monitor, Monitors, Popup, WindowCall as Asked, WindowConfigure, WindowCursor,
+    WindowUpdated,
 };
 use dsx_base::sandbox::app_name;
 use dsx_protocol::control;
 use dsx_window::compositor::display_model::DisplayModel;
+use dsx_window::compositor::popup_place::{PopupPlace, PopupSide};
 use dsx_window::compositor::window_hosts::HostedApp;
 use dsx_window::compositor::window_menu::{GuestItem, GuestMenu};
+use dsx_window::compositor::window_monitor::MonitorScreen;
 use dsx_window::guest_model::{AppModel, GuestModel};
 use dsx_window::ime::{EditorText, ImeCursor, ImeEditor, ImeEvent};
 use dsx_window::input::seat_keys::{SeatInput, SeatLayout};
 use dsx_window::input::{CaptureInput, InputEvent};
+use dsx_window::key_map::KeyMapModel;
 use dsx_window::tasks::{
     AppLook, Bounds, DensityCaption, FullScreenRequest, OverlayWindow, PinShortcutRequest, Task,
     TaskEvent, TaskRequest, OVERLAY_ID_BASE,
@@ -83,6 +87,14 @@ pub const GUEST: GuestModel = GuestModel {
         items: &[GuestItem::FullScreen, GuestItem::Screenshot],
         key_map: false,
     },
+};
+
+/// Linux apps take the keyboard themselves, so no key is mapped to a touch.
+pub static KEY_MAPS: KeyMapModel = KeyMapModel {
+    guest: &GUEST,
+    format: "DSL key map",
+    product: "DSL",
+    key_command: "dsl",
 };
 
 /// Whether `name` is one of [`desktop_id`]'s.
@@ -143,6 +155,9 @@ pub enum Do {
     /// For the window code.
     Change(Change),
     Word(i32, WindowWord),
+    /// Where the desktop puts the popup of this number, where the desktop places popups
+    /// ([`Monitors::host_places_popups`]).
+    Place(i32, PopupPlace),
     /// For a guest, by its number.
     Tell(u32, Body),
     /// The window of this display takes frames, or is no more.
@@ -241,21 +256,76 @@ fn edges_of(edge: i32) -> Option<WindowEdges> {
     }
 }
 
+/// The monitors as the guests are told of them. `host_places_popups` where the desktop puts popups
+/// beside their windows and tells no app where a window is.
+pub(super) fn told_monitors(screens: &[MonitorScreen], host_places_popups: bool) -> Monitors {
+    let rect = |(left, top, right, bottom)| {
+        Some(control::Rect {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    };
+    // Some desktops name no main monitor; the first is as good as any.
+    let has_main = screens.iter().any(|screen| screen.monitor.main);
+    let monitors = (screens.iter().enumerate()).map(|(at, screen)| Monitor {
+        name: screen.monitor.id.clone(),
+        area: rect(screen.area),
+        work_area: rect(screen.monitor.work),
+        scale_120: scale_120_of(screen.monitor.dpi),
+        refresh_mhz: screen.refresh_mhz,
+        main: screen.monitor.main || !has_main && at == 0,
+    });
+    Monitors {
+        monitors: monitors.collect(),
+        host_places_popups,
+    }
+}
+
+/// How an app wants its popup placed.
+fn place_of(popup: &Popup) -> PopupPlace {
+    let Some(beside) = popup.beside else {
+        return PopupPlace::at((popup.left, popup.top));
+    };
+    let side = |edge: i32| match Edge::try_from(edge).unwrap_or_default() {
+        Edge::Unspecified => PopupSide::Middle,
+        Edge::Top => PopupSide::Top,
+        Edge::Bottom => PopupSide::Bottom,
+        Edge::Left => PopupSide::Left,
+        Edge::TopLeft => PopupSide::TopLeft,
+        Edge::BottomLeft => PopupSide::BottomLeft,
+        Edge::Right => PopupSide::Right,
+        Edge::TopRight => PopupSide::TopRight,
+        Edge::BottomRight => PopupSide::BottomRight,
+    };
+    PopupPlace {
+        beside: Bounds {
+            left: beside.left,
+            top: beside.top,
+            right: beside.right,
+            bottom: beside.bottom,
+        },
+        anchor: side(popup.anchor),
+        gravity: side(popup.gravity),
+        offset: (popup.offset_x, popup.offset_y),
+        adjust: popup.adjust,
+    }
+}
+
 fn look_of(cursor: WindowCursor) -> Option<PointerLook> {
     Some(match CursorShape::try_from(cursor.shape).ok()? {
         CursorShape::Unspecified => PointerLook::default(),
         CursorShape::Hidden => PointerLook::Hidden,
-        CursorShape::Image => picture_look(cursor.image?)?,
+        CursorShape::Image => PointerLook::Image(picture_of(cursor.image?)?.into()),
         shape => PointerLook::Shape(PointerShape::from_number(shape as u32)?),
     })
 }
 
-/// A picture of an app's as the pointer.
-pub(super) fn picture_look(image: CursorImage) -> Option<PointerLook> {
+/// A picture of an app's, for the pointer or beside it.
+pub(super) fn picture_of(image: CursorImage) -> Option<PointerImage> {
     let hot = (image.hot_x, image.hot_y);
-    let rgba = image.rgba.to_vec();
-    let picture = PointerImage::new(image.width, image.height, hot, rgba)?;
-    Some(PointerLook::Image(picture.into()))
+    PointerImage::new(image.width, image.height, hot, image.rgba.to_vec())
 }
 
 pub(super) fn layout_body(layout: &SeatLayout) -> Body {
@@ -450,7 +520,32 @@ impl Tasks {
         vec![Do::Change(TaskEvent::App(app))]
     }
 
-    fn updated(&mut self, guest: u32, told: WindowUpdated) -> Vec<Do> {
+    /// Whether the desktop places the popups.
+    fn places_popups(&self) -> bool {
+        (self.monitors.as_ref()).is_some_and(|monitors| monitors.host_places_popups)
+    }
+
+    /// The window that `told` belongs to, by the guest's number. An X11 menu may name none, and a
+    /// desktop that places popups opens each from a window: then it is the one the user is in.
+    fn parent_of(&self, guest: u32, told: &WindowUpdated) -> i32 {
+        let said = told.parent_id;
+        if told.popup.is_none() || !self.places_popups() || self.number_of(guest, said).is_some() {
+            return said;
+        }
+        let id = told.window.as_ref().map(|window| window.task_id);
+        let known = (id.and_then(|id| self.number_of(guest, id)))
+            .and_then(|number| self.windows.get(&number))
+            .filter(|window| window.popup)
+            .map(|window| window.told.parent_id);
+        let active = || {
+            let window = self.windows.get(&self.active?)?;
+            (window.guest == guest).then_some(window.id)
+        };
+        known.or_else(active).unwrap_or(said)
+    }
+
+    fn updated(&mut self, guest: u32, mut told: WindowUpdated) -> Vec<Do> {
+        told.parent_id = self.parent_of(guest, &told);
         let Some(about) = &told.window else {
             return Vec::new();
         };
@@ -551,6 +646,8 @@ impl Tasks {
                 done.push(Do::Word(number, WindowWord::PopupOf(parent)));
             }
         }
+        let placed = (self.windows[&number].told.popup.as_ref()).filter(|_| self.places_popups());
+        done.extend(placed.map(|popup| Do::Place(number, place_of(popup))));
         done.extend(self.owners());
         let task = self.task(number);
         if first && !self.apps.contains_key(&task.package_name) {
@@ -1028,7 +1125,7 @@ fn delete(id: i32, before: u32, after: u32) -> Body {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsl_windows_protocol::types::Popup;
+    use dsx_window::compositor::window_monitor::DesktopMonitor;
     use dsx_window::input::{PointerAction, PointerEvent, PointerTool};
 
     const GUEST_ID: u32 = 3;
@@ -1307,6 +1404,124 @@ mod tests {
             task_ids: vec![number],
         };
         assert!(configured(&asked(&mut tasks, vec![shown])).is_empty());
+    }
+
+    /// Tasks whose desktop places popups, and its one guest's window under the user's keys.
+    fn placed() -> (Tasks, i32) {
+        let mut tasks = started();
+        tasks.monitors(told_monitors(&[], true));
+        let number = open(&mut tasks, window(1, (640, 480)));
+        let active = TaskRequest::ActiveWindow {
+            task_id: Some(number),
+        };
+        asked(&mut tasks, vec![active]);
+        (tasks, number)
+    }
+
+    #[test]
+    fn l_fr4_a_desktop_that_places_menus_is_told_how_the_app_wants_them() {
+        let (mut tasks, _) = placed();
+        let mut menu = window(2, (200, 300));
+        menu.parent_id = 1;
+        menu.popup = Some(Popup {
+            left: 40,
+            top: 10,
+            ..Default::default()
+        });
+        let place = |done: &[Do]| {
+            let at = done.iter().position(|one| matches!(one, Do::Place(..)));
+            let shown =
+                (done.iter()).position(|one| matches!(one, Do::Change(TaskEvent::Updated(_))));
+            assert!(at < shown, "the place is said before the menu is shown");
+            match at.map(|at| &done[at]) {
+                Some(Do::Place(_, place)) => *place,
+                _ => panic!("no place: {done:?}"),
+            }
+        };
+        let done = say(&mut tasks, Body::WindowUpdated(menu.clone()));
+        assert_eq!(place(&done), PopupPlace::at((40, 10)));
+        // Its other places are numbered as this desktop's are, whatever the guest's are.
+        menu.popup = Some(Popup {
+            beside: Some(control::Rect {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4,
+            }),
+            anchor: Edge::BottomLeft as i32,
+            gravity: Edge::BottomRight as i32,
+            offset_x: 5,
+            offset_y: 6,
+            adjust: 9,
+            ..Default::default()
+        });
+        let done = say(&mut tasks, Body::WindowUpdated(menu));
+        let wanted = PopupPlace {
+            beside: Bounds {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4,
+            },
+            anchor: PopupSide::BottomLeft,
+            gravity: PopupSide::BottomRight,
+            offset: (5, 6),
+            adjust: 9,
+        };
+        assert_eq!(place(&done), wanted);
+    }
+
+    #[test]
+    fn l_fr4_a_menu_of_no_window_opens_from_the_one_the_user_is_in() {
+        let (mut tasks, number) = placed();
+        let mut menu = window(2, (200, 300));
+        menu.popup = Some(Popup::default());
+        let opened = |done: &[Do]| {
+            done.iter().find_map(|one| match one {
+                Do::Word(_, WindowWord::PopupOf(parent)) => Some(*parent),
+                _ => None,
+            })
+        };
+        let done = say(&mut tasks, Body::WindowUpdated(menu.clone()));
+        assert_eq!(opened(&done), Some(number));
+        // It stays that window's when another gets the keys.
+        let other = open(&mut tasks, window(3, (640, 480)));
+        let active = TaskRequest::ActiveWindow {
+            task_id: Some(other),
+        };
+        asked(&mut tasks, vec![active]);
+        let done = say(&mut tasks, Body::WindowUpdated(menu));
+        assert_eq!(opened(&done), None);
+        assert!(task(&done).task_id > OVERLAY_ID_BASE);
+    }
+
+    #[test]
+    fn l_fr4_the_guests_are_told_of_every_monitor() {
+        let screen = |id: &str, main| MonitorScreen {
+            monitor: DesktopMonitor {
+                id: id.into(),
+                dpi: 144,
+                main,
+                work: (0, 0, 2560, 1380),
+            },
+            area: (0, 0, 2560, 1440),
+            refresh_mhz: 165_000,
+        };
+        let told = told_monitors(&[screen("one", false), screen("two", true)], false);
+        let one = &told.monitors[0];
+        assert_eq!((one.scale_120, one.refresh_mhz), (180, 165_000));
+        let bottom = |area: Option<control::Rect>| area.map(|area| (area.right, area.bottom));
+        assert_eq!(bottom(one.area), Some((2560, 1440)));
+        assert_eq!(bottom(one.work_area), Some((2560, 1380)));
+        let main = |told: &Monitors| -> Vec<bool> {
+            told.monitors.iter().map(|monitor| monitor.main).collect()
+        };
+        assert_eq!(main(&told), [false, true]);
+        assert!(!told.host_places_popups);
+        // A desktop that names no main monitor.
+        let told = told_monitors(&[screen("one", false), screen("two", false)], true);
+        assert_eq!(main(&told), [true, false]);
+        assert!(told.host_places_popups);
     }
 
     #[test]

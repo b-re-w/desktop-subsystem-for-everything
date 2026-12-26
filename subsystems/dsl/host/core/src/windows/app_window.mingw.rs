@@ -23,14 +23,13 @@ use dsx_window::compositor::log::{use_log_names, CompositorLogger};
 use dsx_window::compositor::present::WindowLooks;
 use dsx_window::compositor::window_tasks::WindowTasks;
 use dsx_window::input::InputEvent;
-use dsx_window::key_map::KeyMapModel;
 use dsx_window::scheduling;
 use dsx_window::ui_automation::TreeLooks;
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 
 use super::input_link;
 use super::names::{self, APP_WINDOW_LOG, WINDOW_NAMES};
-use super::tasks::GUEST;
+use super::tasks::{GUEST, KEY_MAPS};
 use crate::layout;
 
 /// How DSL's app windows look and what they are called.
@@ -57,14 +56,6 @@ static LOOKS: AppWindowLooks = AppWindowLooks {
     guest: &GUEST,
     product_icon: || None,
     dialog_item: "Thisisthepy.DSL.SystemDialog",
-};
-
-/// Linux apps take the keyboard themselves, so no key is mapped to a touch.
-static KEY_MAPS: KeyMapModel = KeyMapModel {
-    guest: &GUEST,
-    format: "DSL key map",
-    product: "DSL",
-    key_command: "dsl",
 };
 
 /// Reaches the window manager.
