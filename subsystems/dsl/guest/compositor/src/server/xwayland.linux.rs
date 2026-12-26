@@ -403,7 +403,8 @@ impl State {
             self.handle.remove(token);
         }
         self.x11.called = true;
-        self.follow_apps();
+        // The host answered long ago when another app is there already.
+        self.let_apps_in();
     }
 
     /// Starts the server for the app that called.

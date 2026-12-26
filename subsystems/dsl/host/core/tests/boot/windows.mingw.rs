@@ -170,6 +170,11 @@ impl Drop for Start<'_> {
             "--output=short-iso-precise",
         ];
         self.shell.run(&[&words[..], &[since.as_str()]].concat());
+        if std::thread::panicking() {
+            // Who waits, and in which of the kernel's calls.
+            let columns = "pid,ppid,stat,wchan:32,args";
+            self.shell.run(&["ps", "-e", "-o", columns]);
+        }
     }
 }
 
