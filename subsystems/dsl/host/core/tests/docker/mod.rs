@@ -85,6 +85,13 @@ fn say_what_is_reached(shell: &Shell) {
             });
         }
     });
+    say_what_was_lost(shell);
+}
+
+/// Says how far each connection of a container's came that the guest forwards and nothing came of. One
+/// that its container left without a word is known for that after a minute.
+fn say_what_was_lost(shell: &Shell) {
+    shell.run(&["sh", "-c", "date; dmesg --time-format iso | grep forward:"]);
 }
 
 /// Fails with what was said when it is not as it should be.
@@ -1195,6 +1202,7 @@ docker compose run --rm asks | grep composed
              sh -c \"$(says stays)\"",
             )?;
             soon_at_localhost(3054, "stays")?;
+            say_what_was_lost(&shell);
             shell.power_off();
             // Of a run that says how each process started there are thousands of lines.
             let log = shell.log();
