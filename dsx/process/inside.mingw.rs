@@ -1,78 +1,56 @@
-//! The kernel's own code in a guest process's compartment, on a processor for which that is not
-//! written: no thread ever enters it.
-//!
-//! On ARM64 the code would run at EL1. Its entry is the table of VBAR_EL1, the program's memory is
-//! led to by TTBR0_EL1 and the kernel's by TTBR1_EL1, and PAN, PXN and SSBS are what SMAP, SMEP and
-//! the like are here.
+//! What the kernel's code in a guest process's compartment needs of Windows.
 
-use super::{Failure, Process};
+use crate::guest::host::{Failure, Process};
 use dsx_memory::Pool;
-use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
+use dsx_syscall::Compartment;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Threading::{GetCurrentThreadId, SetEvent};
 
-/// The process's compartment.
-pub(super) fn compartment(_kernel: &[u64; crate::start::KERNEL]) -> Result<Compartment, Failure> {
-    Ok(Compartment::resting(SyscallTrap::Target)?)
-}
-
-/// The process's part of the kernel's memory. No place is reserved for it here: `_at` is 0.
+/// The process's part of the kernel's memory, at `at` where that is not 0.
 ///
 /// # Safety
 ///
-/// None: another host's needs one.
-pub(super) unsafe fn pool(
-    _at: u64,
+/// `at` is [`crate::Start::pool_at`], which nothing else uses.
+pub(crate) unsafe fn pool(
+    at: u64,
     len: u64,
-    _kernel: &[u64; crate::start::KERNEL],
+    kernel: &[u64; crate::start::KERNEL],
 ) -> std::io::Result<Pool> {
-    Pool::open(len)
-}
-
-/// Another host thread hands over what a thread was at that is gone: no thread is at the kernel's work, and
-/// what else it held of this process nobody knows.
-pub(super) fn takes_over(_process: &Process, _place: usize, _door: u64) -> Result<bool, Failure> {
-    Ok(false)
-}
-
-/// Why a thread that left its compartment asks the kernel for something, or does not.
-#[allow(dead_code)]
-pub(super) enum Next {
-    /// It left its own code.
-    Left(Exit),
-    /// It asks for the piece of the kernel's memory from this byte.
-    Piece(u64),
-    /// The kernel's process goes on with what it was at.
-    Outside,
-    /// It goes on where it is.
-    RunsOn,
-}
-
-/// One thread's way into the kernel's code, which there is none of.
-#[derive(Default)]
-pub(super) struct Inside {}
-
-impl Inside {
-    /// Before the thread runs. No code but its own hears of its touches.
-    pub(super) fn runs(&self, _process: &Process, _thread: &mut Thread) {}
-
-    /// What comes of `exit`.
-    pub(super) fn left(
-        &mut self,
-        _process: &Process,
-        _channel: &Channel,
-        _thread: &mut Thread,
-        exit: Exit,
-    ) -> Result<Next, Failure> {
-        Ok(Next::Left(exit))
+    let reach = kernel[1].max(len);
+    match at {
+        0 => Pool::open_with_window(len, reach),
+        // SAFETY: the kernel's process reserved that much there for this pool.
+        at => unsafe { Pool::open_at(at, len, reach) },
     }
+}
 
-    /// The kernel answered what no thread asks here.
-    pub(super) fn answered(
-        &mut self,
-        _process: &Process,
-        _channel: &Channel,
-        _thread: &Thread,
-        _go_on: bool,
-    ) -> Result<Next, Failure> {
-        Ok(Next::RunsOn)
+/// Attaches the piece from byte `from` of the kernel's memory, with what is near it: this host takes
+/// addresses that have no memory yet.
+///
+/// # Safety
+///
+/// The process has the piece, and nobody takes it away meanwhile.
+pub(super) unsafe fn attach(
+    compartment: &Compartment,
+    pool: &Pool,
+    from: u64,
+) -> Result<(), dsx_syscall::Error> {
+    // SAFETY: the pool has all addresses of the kernel's memory for as long as the process lives, and a
+    // piece that goes leaves its own reserved.
+    unsafe { compartment.attach_kernel_around(from, pool.address(0)) }
+}
+
+/// Wakes the kernel's processor that sleeps on `ring`, whose interrupt is in the kernel's memory.
+pub(super) fn ring(_process: &Process, ring: usize) -> Result<(), Failure> {
+    // SAFETY: the handle of an event, which the kernel's process gave this one and nothing here closes.
+    if unsafe { SetEvent(ring as HANDLE) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
     }
+    Ok(())
+}
+
+/// The host's number of the calling thread, by which the kernel's process hears of its end.
+pub(super) fn this_thread() -> u64 {
+    // SAFETY: the function only reads what this thread's number is.
+    unsafe { GetCurrentThreadId() }.into()
 }

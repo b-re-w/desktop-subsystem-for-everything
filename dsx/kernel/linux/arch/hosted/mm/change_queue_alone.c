@@ -49,6 +49,7 @@ _Static_assert(sizeof(struct hosted_change) == 32, "four words for each change")
 _Static_assert(__builtin_offsetof(struct hosted_queue, turn) == 16, "the lock is behind two counts");
 _Static_assert(__builtin_offsetof(struct hosted_queue, open) == 20, "and shares a word with this");
 _Static_assert(__builtin_offsetof(struct hosted_queue, changes) == 32, "four words before the changes");
+_Static_assert(sizeof(struct hosted_offers) == 8 + 8 * 64, "a count and a word for each place");
 _Static_assert(sizeof(struct hosted_owner) == 16, "two words for each page");
 
 bool alone_lock(unsigned int *word);
@@ -60,7 +61,7 @@ bool alone_lock(unsigned int *word)
 	return hosted_lock_seen(word);
 }
 
-#ifdef __x86_64__
+#ifndef __wasm__
 bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest)
 {
 	return hosted_owner_goes(at, space, guest);

@@ -52,10 +52,6 @@ pub const DISKS_LATER_WORD: &str = "hosted_disk_later";
 /// host's, and all the rest of what a program looked at would stay in the guest.
 pub const LET_GO_WORD: &str = "hosted_let_go=files";
 
-/// Whether the kernel's code runs in the distributions' processes, and not only in the kernel's own. Setup has
-/// Windows tell of the ends of those processes only then (`dsx_process::told_ends::keep`).
-pub const KERNEL_INSIDE: bool = false;
-
 /// A distribution on the host: its id and the folders its files are in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Distribution {
@@ -134,9 +130,6 @@ pub fn plan(start: &Start<'_>) -> Result<Plan, NotStarted> {
         "--memory".to_owned(),
         start.memory_mb.to_string(),
     ];
-    if KERNEL_INSIDE {
-        arguments.push("--kernel-inside".to_owned());
-    }
     arguments.extend(["--guest-name".to_owned(), GUEST_NAME.to_owned()]);
     arguments.extend([
         "--first-files".to_owned(),

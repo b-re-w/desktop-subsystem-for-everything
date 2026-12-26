@@ -63,8 +63,8 @@ use dsx_kernel::spaces::{
 use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::file;
 use dsx_memory::slots::Places;
-use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
-use dsx_syscall::channel::{Socket, Stayed, STATE};
+use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE, VIEW};
+use dsx_syscall::channel::{no_way, Socket, Stayed, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -109,6 +109,9 @@ pub trait Host: Send + Sync + 'static {
     fn breakpoints(&self) -> Option<(u8, u8)> {
         None
     }
+
+    /// As [`Spaces::runs_kernel`].
+    const RUNS_KERNEL: bool = false;
 
     /// As [`Spaces::kernel_inside`]. The processes started from here on are told where it is.
     fn kernel_inside(&self, _place: &spaces::KernelPlace) -> bool {
@@ -1749,6 +1752,9 @@ fn makes_ahead<H: Host>(
 }
 
 impl<H: Host> Guests<H> {
+    /// Whether the kernel's code runs in the guest's processes on this host ([`Spaces::runs_kernel`]).
+    pub const RUNS_KERNEL: bool = H::RUNS_KERNEL;
+
     /// Has the host process `process` finish the kernel's work in it and end, as somebody is about to end
     /// it. `false` when it is none of the guest's.
     pub fn leave_process(&self, process: u32) -> bool {
@@ -1996,6 +2002,12 @@ impl<H: Host> Guests<H> {
         };
         let page = at - at % PAGE;
         let slot = locked(places).slot(page);
+        // The kernel's code in the process's compartment may have given the page its slot just now.
+        let slot = slot.or_else(|| {
+            let its = self.space(space)?;
+            locked(&its).in_turn(|_| ());
+            locked(places).slot(page)
+        });
         let slot = slot.or_else(|| {
             self.applied(space);
             locked(places).slot(page)
@@ -3387,12 +3399,63 @@ impl<H: Host> Space<H> {
         // SAFETY: the queue's pages are the kernel's for as long as the space is, and this thread has
         // the lock of no queue: only `act` queues, which does it for this one.
         let turn = unsafe { lock_wait::Turn::take(Changes::turn(base)) };
+        // What that code did since comes before what is done here.
+        self.takes_over_offers(base);
         let done = act(self);
         let reads = self.queue.is_some() && self.guest.is_some() && !self.passing;
+        let open = match reads && self.late.is_empty() {
+            false => Opens::No,
+            true => self.offers(base),
+        };
         // SAFETY: as above.
-        unsafe { Changes::open(base, reads && self.late.is_empty() && self.places.is_none()) };
+        unsafe { Changes::open(base, open) };
         drop(turn);
         done
+    }
+
+    /// Notes which slots the kernel's code in the process's compartment gave new pages, of those that were
+    /// offered to it ([`Space::offers`]). For who has the queue's turn, whose first page is at `base`.
+    fn takes_over_offers(&mut self, base: *mut u8) {
+        let (Some(places), Some(queue)) = (&self.places, &self.queue) else {
+            return;
+        };
+        // SAFETY: as in `Space::in_turn`.
+        let words = unsafe { Changes::offers(base, self.queue_pages) };
+        let Some((count, words)) = words.split_first() else {
+            return;
+        };
+        let taken = count.swap(0, Ordering::AcqRel) as usize;
+        if taken != 0 {
+            let counts = (queue.written(), queue.applied());
+            let pages = words.iter().take(taken);
+            let pages = pages.map(|word| word.load(Ordering::Acquire));
+            let refused = locked(places).taken(self.queue_at, counts, pages);
+            if refused != 0 {
+                // It named what it was not given: the pages have no place that anybody goes by.
+                eprintln!(
+                    "the kernel's code in a program's compartment took {refused} places for new pages that \
+                     were not its to take"
+                );
+            }
+        }
+    }
+
+    /// Whether the kernel's code may queue changes from now on, and has new pages go where it is told here.
+    fn offers(&self, base: *mut u8) -> Opens {
+        let (Some(places), Some(queue)) = (&self.places, &self.queue) else {
+            return Opens::ByPage;
+        };
+        // SAFETY: as in `Space::in_turn`.
+        let words = unsafe { Changes::offers(base, self.queue_pages) };
+        let Some((_, words)) = words.split_first() else {
+            // The host of this process offers none.
+            return Opens::No;
+        };
+        let counts = (queue.written(), queue.applied());
+        locked(places).offer(self.queue_at, counts, words.len(), |index, slot| {
+            words[index].store(slot + 1, Ordering::Release);
+        });
+        Opens::Offered
     }
 
     /// The runs of `runs` that hold an address from `from` to `to`, each by where it begins and
@@ -3951,6 +4014,10 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
+    fn runs_kernel(&self) -> bool {
+        H::RUNS_KERNEL
+    }
+
     fn kernel_inside(&self, place: &spaces::KernelPlace) -> bool {
         let inside = self.host.kernel_inside(place);
         self.inside.store(inside, Ordering::Relaxed);
@@ -3970,9 +4037,15 @@ impl<H: Host> Spaces for Guests<H> {
         self.thread(thread).is_some_and(|(_, known)| {
             let mut known = locked(&known);
             let said = known.ask(Reply::Enter { stack, door, enter }, done);
+            if let Some(why) = said.and_then(no_way::says) {
+                // Its calls would go on outside, slower by far, and nobody would hear of it.
+                (known.guest).end(&format!(
+                    "a thread has no way into the kernel, whose code runs in this process: {why}"
+                ));
+            }
             known.inside = said
-                .and_then(|it| u32::try_from(it).ok())
-                .filter(|&it| it != 0);
+                .filter(|&it| no_way::says(it).is_none())
+                .and_then(|it| u32::try_from(it).ok());
             known.door = door;
             known.end = (known.inside).and_then(|it| known.guest.on_thread_end(it));
             known.inside.is_some()
@@ -4607,6 +4680,10 @@ impl<H: Host> Spaces for Guests<H> {
         let (guest, reads, queue, files) = {
             let mut its = locked(&its);
             its.queue = None;
+            // With those that were offered to it. Nobody reads or writes a page of its own any more.
+            if let Some(places) = &its.places {
+                locked(places).over(its.queue_at);
+            }
             let files = std::mem::take(&mut its.files);
             let (guest, reads) = (its.guest.take(), its.reads.take());
             (guest, reads, its.queue_held.clone(), files)
@@ -6932,6 +7009,49 @@ mod tests {
         space.passing = true;
         space.change(Change::Unmap { guest: 0, pages: 1 });
         assert_eq!(said(), 0);
+    }
+
+    /// Where processes keep their own pages in slots, the kernel's code in the compartment takes those that
+    /// are offered to it, and the kernel's process knows then where each page is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn x_fr33_the_kernels_code_gives_a_new_page_a_slot_that_was_offered() {
+        let (mut space, _guest) = space_with_pieces();
+        let places = Arc::new(Mutex::new(Places::new(space.memory.len())));
+        space.places = Some(places.clone());
+        space.inside = true;
+        space.queue = Some(space.new_queue());
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        let base = space.memory.address(space.queue_at);
+        // SAFETY: the queue's pages are committed, and stay as long as the space.
+        let words = unsafe { Changes::offers(base, space.queue_pages) };
+        let said = || -> Vec<u64> {
+            (words.iter())
+                .map(|word| word.load(Ordering::Acquire))
+                .collect()
+        };
+        let slots = words.len() as u64 - 1;
+        assert_eq!(
+            said(),
+            (0..=slots).collect::<Vec<_>>(),
+            "all of them, from the first"
+        );
+        // SAFETY: as above.
+        let open = unsafe { &*base.add(16).cast::<AtomicU64>() }.load(Ordering::Acquire) >> 32;
+        assert_eq!(open, Opens::Offered as u64);
+
+        // As the kernel's code does under the lock: two pages take the first two. The third is one of them
+        // again, which gets nothing.
+        for (word, at) in words[1..].iter().zip([3 * PAGE, 9 * PAGE, 3 * PAGE]) {
+            word.store(at, Ordering::Release);
+        }
+        words[0].store(3, Ordering::Release);
+        assert_eq!(locked(&places).slot(9 * PAGE), None);
+        space.in_turn(|_| ());
+        assert_eq!(locked(&places).slot(3 * PAGE), Some(0));
+        assert_eq!(locked(&places).slot(9 * PAGE), Some(1));
+        let next: Vec<u64> = std::iter::once(0).chain(4..slots + 4).collect();
+        assert_eq!(said(), next);
     }
 
     /// The kernel's page at `at`, mapped somewhere.

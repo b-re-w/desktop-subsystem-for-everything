@@ -208,10 +208,19 @@ jobs:
           # It writes to pageable memory of its own then, and the host hands it the faults of its code.
           says "BSD root: md0" output.txt
           says "load_init_program: attempting to load" output.txt
-          # The first program runs, makes its two calls and ends, which no kernel goes on after. Here each
-          # call leaves the program's compartment, as the kernel is not in it.
+          # The first program runs, makes its two calls and ends, which no kernel goes on after.
           says "(signal 0, exit status 0" output.txt
-          says "dsx: programs made 0 calls in their compartments, which were left 0 times, and 2 outside of them" output.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            # The kernel's code is in the program's compartment. It walks its tables there as the processor
+            # does, both calls came to it there, and none left the compartment to be made.
+            grep -qE "^dsx: ([1-9][0-9]*) of \1 mappings are where a compartment finds them" output.txt ||
+              { echo "::error::a compartment does not find every mapping of the kernel's"; failed=1; }
+            grep -qE "^dsx: programs made 2 calls in their compartments, which were left [0-9]+ times, and 0 outside" output.txt ||
+              { echo "::error::the program's calls were not made in its compartment"; failed=1; }
+          else
+            # A Linux host has no compartment that the kernel's code could run in.
+            says "dsx: programs made 0 calls in their compartments, which were left 0 times, and 2 outside of them" output.txt
+          fi
           says "dsx: a wait of 10 ms took" output.txt
           # Every processor the kernel has ran its first thread and answered a call, and there are two.
           processors="$(sed -nE 's/^dsx: processors ([0-9]+), the first thread ran on \1 and \1 answered a call.*/\1/p' output.txt)"
@@ -228,42 +237,13 @@ jobs:
             { echo "::error::a wait of 10 ms took ${waited:-no} us"; failed=1; }
           # The host interrupts the kernel's own code, which another thread then takes the processor from.
           says "dsx: a loop that calls nothing was left for another thread" output.txt
-          says "dsx: addresses 524288 MiB" output.txt
+          # The window that XNU asks for, and up to two GiB more where its code runs in the programs'
+          # compartments: what it maps begins and ends at a whole GiB there. They are addresses alone.
+          window="$(sed -nE 's/^dsx: addresses ([0-9]+) MiB.*/\1/p' output.txt)"
+          { [ "${window:-0}" -ge 524288 ] && [ "$window" -le 526336 ]; } ||
+            { echo "::error::the kernel maps in ${window:-no} MiB of addresses"; failed=1; }
           says "memory: the host holds for the kernel's process" errors.txt
           held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" errors.txt)"
-          [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
-          [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
-          [ "$failed" = 0 ]
-
-      # The same start where the compartments of programs are to have the kernel's memory. The kernel
-      # walks its tables as a processor in one does, and the program's calls come to it there. A runner
-      # whose processor has too few addresses for it cannot check this, which is no pass: it says so.
-      - name: Start the kernel with its memory for programs' compartments
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        run: |
-          code=0
-          ${{ matrix.wait }} "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" --kernel-inside \
-            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > inside.txt 2> inside-errors.txt || code=$?
-          cat inside.txt inside-errors.txt
-          echo "it ended with $code"
-          [ "$code" != 139 ] || bash .github/scripts/kernel/last_fault.sh 120 \
-            "subsystems/dsg/target/debug/dsg-kernel${{ matrix.suffix }}" --kernel-inside \
-            --memory 1024 --map-range 524288 --first-files kernel/first-program kernel/kernel || true
-          failed=0
-          says() { grep -qF "$1" inside.txt || { echo "::error::it does not say: $1"; failed=1; }; }
-          says "dsx: the kernel's own code touched memory that was not there, 3 of 3 steps right"
-          says "dsx: a program's memory was written and read, 9 of 9 steps right"
-          says "(signal 0, exit status 0"
-          if grep "^dsx: where a compartment finds the kernel's mappings was not checked" inside.txt; then
-            echo "::warning::the kernel's mappings in a compartment were NOT checked on this runner"
-          else
-            grep -qE "^dsx: ([1-9][0-9]*) of \1 mappings are where a compartment finds them" inside.txt ||
-              { echo "::error::a compartment does not find every mapping of the kernel's"; failed=1; }
-            # Both calls came to the kernel in the compartment, and none left it to be made.
-            grep -qE "^dsx: programs made 2 calls in their compartments, which were left [0-9]+ times, and 0 outside" inside.txt ||
-              { echo "::error::the program's calls were not made in its compartment"; failed=1; }
-          fi
-          held="$(sed -nE "s/^memory: the host holds .*(committed|page tables) ([0-9]+) .*/\2/p" inside-errors.txt)"
           [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
           [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
           [ "$failed" = 0 ]
