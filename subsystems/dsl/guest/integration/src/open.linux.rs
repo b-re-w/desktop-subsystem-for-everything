@@ -140,11 +140,12 @@ fn in_terminal(tree: &dyn Tree, line: Vec<String>) -> Result<Vec<String>, String
 }
 
 /// Starts `line` as `user`, in a session of the user's: the user's own systemd and D-Bus run
-/// from then on, as they do after a login.
+/// from then on, as they do after a login. What the app leaves running when its first process ends goes
+/// on. (systemd has no service with a login's session that says so by `KillMode=process`.)
 fn start(user: &User, folder: &str, line: &[String]) -> Result<(), String> {
     let output = Command::new("systemd-run")
         .args(["--quiet", "--collect", "--property=PAMName=login"])
-        .args(["--property=Type=exec", "--property=KillMode=process"])
+        .args(["--property=Type=exec", "--property=ExitType=cgroup"])
         .arg(format!("--uid={}", user.uid))
         .arg(format!("--working-directory={folder}"))
         .args(["--", PROGRAM, "start"])
