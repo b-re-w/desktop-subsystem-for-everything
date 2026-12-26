@@ -1,9 +1,12 @@
 //! Opens an app of the distribution, or its files, for the host. Its systemd starts this program
 //! for each request, as root, with the request on its input; it ends when the request is done.
 
+use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::UnixStream;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -22,6 +25,9 @@ use crate::root::Root;
 use crate::tree::Tree;
 use crate::units::PROGRAM;
 use crate::user::{self, User};
+
+/// Where systemd hears a service, by this variable.
+const NOTIFY: &str = "NOTIFY_SOCKET";
 
 /// Answers the request on this program's input.
 pub fn main() -> Result<(), String> {
@@ -142,10 +148,14 @@ fn in_terminal(tree: &dyn Tree, line: Vec<String>) -> Result<Vec<String>, String
 /// Starts `line` as `user`, in a session of the user's: the user's own systemd and D-Bus run
 /// from then on, as they do after a login. What the app leaves running when its first process ends goes
 /// on. (systemd has no service with a login's session that says so by `KillMode=process`.)
+///
+/// The service says itself that it has started ([`session`]). `Type=exec` has systemd find that out by
+/// the end of a pipe, which systemd before version 256 leaves open in the process that keeps the login's
+/// session: such a service never starts, and is ended after a minute and a half.
 fn start(user: &User, folder: &str, line: &[String]) -> Result<(), String> {
     let output = Command::new("systemd-run")
         .args(["--quiet", "--collect", "--property=PAMName=login"])
-        .args(["--property=Type=exec", "--property=ExitType=cgroup"])
+        .args(["--property=Type=notify", "--property=ExitType=cgroup"])
         .arg(format!("--uid={}", user.uid))
         .arg(format!("--working-directory={folder}"))
         .args(["--", PROGRAM, "start"])
@@ -159,14 +169,28 @@ fn start(user: &User, folder: &str, line: &[String]) -> Result<(), String> {
     Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
 }
 
+/// Says to the systemd that listens at `place` that this service has started.
+fn say_started(place: &OsStr) -> io::Result<()> {
+    let bytes = place.as_bytes();
+    let address = match bytes.strip_prefix(b"@") {
+        Some(name) => SocketAddr::from_abstract_name(name)?,
+        None => SocketAddr::from_pathname(place)?,
+    };
+    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address)?;
+    Ok(())
+}
+
 /// Becomes the program of `line`, with what the user's session says its programs get (where the
-/// windows go, the input method): the session's systemd keeps those values.
+/// windows go, the input method): the session's systemd keeps those values. Right before, it says that the
+/// app has started, which whoever opened it waits for.
 pub fn session(line: &[std::ffi::OsString]) -> Result<(), String> {
     let (name, arguments) = line.split_first().ok_or("there is no program to start")?;
     let mut command = Command::new(name);
-    command.args(arguments);
+    // The place is this program's to speak at, and not the app's.
+    command.args(arguments).env_remove(NOTIFY);
     let said = Command::new("systemctl")
         .args(["--user", "show-environment"])
+        .env_remove(NOTIFY)
         .stderr(Stdio::null())
         .output();
     match said {
@@ -175,7 +199,17 @@ pub fn session(line: &[std::ffi::OsString]) -> Result<(), String> {
         }
         _ => eprintln!("dsl-integration: the session does not say its programs' environment"),
     }
-    Err(format!("{}: {}", name.to_string_lossy(), command.exec()))
+    let failed = |why: io::Error| format!("{}: {why}", name.to_string_lossy());
+    let program = CString::new(name.as_bytes()).map_err(|why| failed(why.into()))?;
+    // SAFETY: a NUL-terminated path.
+    if unsafe { libc::access(program.as_ptr(), libc::X_OK) } != 0 {
+        // Said before it counts as started, so whoever opened it hears of it.
+        return Err(failed(io::Error::last_os_error()));
+    }
+    if let Some(place) = std::env::var_os(NOTIFY) {
+        say_started(&place).map_err(|why| format!("systemd is not told: {why}"))?;
+    }
+    Err(failed(command.exec()))
 }
 
 /// The names and values of `systemctl show-environment`: one on each line, a value that a shell
@@ -245,6 +279,36 @@ fn become_user(user: &User) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::tree::fake::Files;
+
+    #[test]
+    fn lfr5_an_app_says_that_it_has_started_where_systemd_listens() {
+        let name = format!("dsl-notify-{}", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        let _ = std::fs::remove_file(&path);
+        let places = [
+            (
+                UnixDatagram::bind(&path).unwrap(),
+                path.clone().into_os_string(),
+            ),
+            (
+                UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap(),
+                format!("@{name}").into(),
+            ),
+        ];
+        for (systemd, place) in places {
+            say_started(&place).unwrap();
+            let mut said = [0; 32];
+            let length = systemd.recv(&mut said).unwrap();
+            assert_eq!(&said[..length], b"READY=1");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn lfr5_a_program_that_cannot_run_is_said_before_the_app_counts_as_started() {
+        let why = session(&["/nowhere/app".into()]).unwrap_err();
+        assert!(why.starts_with("/nowhere/app: "), "{why}");
+    }
 
     #[test]
     fn lfr5_the_sessions_environment_is_read_as_systemctl_writes_it() {
