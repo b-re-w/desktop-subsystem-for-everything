@@ -20,7 +20,8 @@ use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api;
 use dsx_protocol::host_api::types::{envelope, ShellExited};
-use dsx_transport::{Connection, FrameSender, Listener, TransportError};
+use dsx_transport::accept_wait::{serve_each, Hold};
+use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 use crate::channels::{self, Caller};
 use crate::session::Session;
@@ -68,28 +69,38 @@ impl Shells {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes the guest's connections on a thread that sleeps until one comes.
+    /// Takes the guest's connections on a thread that sleeps until one comes. Each says which shell
+    /// it is for on a thread of its own, so one that says nothing holds up no other shell.
     pub fn take(self: &Arc<Self>, mut listener: impl Listener + 'static) -> io::Result<()> {
         let shells = Arc::clone(self);
-        let run = move || loop {
-            let mut connection = match listener.accept(None) {
-                Ok(connection) => connection,
-                Err(TransportError::Closed) => return,
-                Err(why) => {
+        let run = move || {
+            let accept = |listener: &mut _| Listener::accept(listener, None);
+            let failed = |why: &TransportError| {
+                if *why != TransportError::Closed {
                     eprintln!("dsl-hostd: a shell of the guest could not connect: {why}");
-                    return;
                 }
             };
-            let first = connection.recv(Some(FIRST_WORD)).ok();
-            match first.map(|frame| decode(&frame)) {
-                Some(Ok(Body::ShellOpened(opened))) => shells.opened(opened.shell, Ok(connection)),
-                _ => eprintln!("dsl-hostd: a connection of the guest is for no shell"),
+            let serve = move |hold: Hold, connection| shells.take_one(hold.with(connection));
+            let name = "dsl-shell-opens";
+            // It lasts as long as the service.
+            let over = Stop::new();
+            if let Err(why) = serve_each(&mut listener, accept, &over, name, failed, serve) {
+                eprintln!("dsl-hostd: no more shells of the guest are taken: {why}");
             }
         };
         std::thread::Builder::new()
             .name("dsl-shells".into())
             .spawn(run)
             .map(drop)
+    }
+
+    /// Gives the guest's `connection` to whoever waits for its shell.
+    fn take_one(&self, mut connection: Box<dyn Connection>) {
+        let first = connection.recv(Some(FIRST_WORD)).ok();
+        match first.map(|frame| decode(&frame)) {
+            Some(Ok(Body::ShellOpened(opened))) => self.opened(opened.shell, Ok(connection)),
+            _ => eprintln!("dsl-hostd: a connection of the guest is for no shell"),
+        }
     }
 
     /// The guest's first program can be asked for shells.
@@ -199,7 +210,9 @@ fn pass_on(from: &mut dyn Connection, to: &mut dyn FrameSender) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_transport::memory::connection_pair;
+    use dsl_base_protocol::types::ShellOpened;
+    use dsx_transport::memory::{connection_pair, pair};
+    use dsx_transport::Connector;
 
     fn asked() -> OpenShell {
         OpenShell {
@@ -247,6 +260,35 @@ mod tests {
         shells.guest_is_gone();
         assert!(waiting.join().unwrap().is_err());
         assert!(shells.open(asked()).is_err());
+    }
+
+    #[test]
+    fn l_fr6_a_connection_that_says_nothing_holds_up_no_other_shell() {
+        let session = Arc::new(Session::new(&["a".into()], &["a".into()]));
+        session.up("a");
+        let shells = Arc::new(Shells::new(session));
+        let (service, mut guest) = connection_pair();
+        shells.guest_is_there(service.try_clone_sender());
+        let (listener, mut connector) = pair();
+        shells.take(listener).unwrap();
+        let opening = {
+            let shells = Arc::clone(&shells);
+            std::thread::spawn(move || shells.open(asked()))
+        };
+        let Ok(Body::OpenShell(wanted)) = decode(&guest.recv(None).unwrap()) else {
+            panic!("the guest was asked for something else");
+        };
+        let mut silent = connector.connect(FIRST_WORD).unwrap();
+        let mut for_it = connector.connect(FIRST_WORD).unwrap();
+        let shell = wanted.shell;
+        let opened = encode(Body::ShellOpened(ShellOpened { shell }));
+        for_it.send(&opened).unwrap();
+        let mut opened = opening.join().unwrap().unwrap();
+        opened.send(b"output").unwrap();
+        assert_eq!(for_it.recv(None).unwrap(), b"output");
+        // It would have been let go after its time, had the other waited for it.
+        let said = silent.recv(Some(Duration::ZERO));
+        assert_eq!(said, Err(TransportError::Timeout));
     }
 
     #[test]

@@ -193,8 +193,9 @@ fn unpacked<'a>(mut from: impl io::BufRead + 'a) -> io::Result<Box<dyn Read + 'a
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::tar_writer::{end, header, Entry, Kind};
     use crate::install::Computer;
+    use dsl_base_protocol::files::{EXPORTED, TURNED_ON};
+    use dsx_files::image::tar_writer::{end, header, Entry, Kind};
     use std::io::Write;
     use std::path::PathBuf;
 
@@ -209,10 +210,12 @@ mod tests {
             seconds: 1,
             nanoseconds: 0,
             attributes: &[],
-            turned_on: false,
+            marks: &[],
             kind,
         };
-        entry.turned_on = path == SERVICE;
+        if path == SERVICE {
+            entry.marks = &[TURNED_ON];
+        }
         header(&entry).0
     }
 
@@ -254,7 +257,7 @@ mod tests {
     #[test]
     fn l_fr14_a_tarball_is_taken_plain_and_with_gzip_and_xz() {
         let state = state("kinds");
-        let plain = [tarball(&[]), end(true)].concat();
+        let plain = [tarball(&[]), end(&[EXPORTED])].concat();
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gzip.write_all(&plain).unwrap();
         let options = lzma_rust2::XzOptions::with_preset(1);
@@ -275,9 +278,9 @@ mod tests {
     #[test]
     fn l_fr14_an_import_that_fails_leaves_nothing_and_a_name_is_used_once() {
         let state = state("fails");
-        let whole = [tarball(&[]), end(true)].concat();
-        let out = [entry("../out", Kind::Folder), end(true)].concat();
-        let alone = [entry("usr", Kind::Folder), end(true)].concat();
+        let whole = [tarball(&[]), end(&[EXPORTED])].concat();
+        let out = [entry("../out", Kind::Folder), end(&[EXPORTED])].concat();
+        let alone = [entry("usr", Kind::Folder), end(&[EXPORTED])].concat();
         for (bytes, why) in [
             (&out[..], "../out"),
             (&whole[..whole.len() - 1024], "end"),
@@ -304,7 +307,7 @@ mod tests {
     fn l_fr14_the_services_the_user_turned_on_come_along() {
         let state = state("services");
         let link = || entry(SERVICE, Kind::Link(b"/usr/lib/systemd/system/db.service"));
-        let bytes = [tarball(&[link()]), end(true)].concat();
+        let bytes = [tarball(&[link()]), end(&[EXPORTED])].concat();
         try_import(&state, "mine", &bytes).unwrap();
         let text = std::fs::read_to_string(layout::data(&state, "mine").join(TURNED_ON_FILE));
         let wanted = format!("{SERVICE}\t/usr/lib/systemd/system/db.service\n");
@@ -327,7 +330,7 @@ mod tests {
                 seconds: 1,
                 nanoseconds: 0,
                 attributes: &[(b"trusted.overlay.origin".to_vec(), b"o".to_vec())],
-                turned_on: false,
+                marks: &[],
                 kind: Kind::File {
                     size: text.len() as u64,
                     parts: &parts,
@@ -349,7 +352,7 @@ mod tests {
                 entry("srv", Kind::Same(b"var/lib/docker/one")),
                 entry("var/lib/dockers", Kind::Folder),
             ]),
-            end(true),
+            end(&[EXPORTED]),
         ]
         .concat();
         try_import(&state, "mine", &bytes).unwrap();
@@ -384,7 +387,7 @@ mod tests {
     #[test]
     fn l_fr14_l_fr11_an_imported_distribution_asks_for_no_user() {
         let state = state("user");
-        let whole = [tarball(&[]), end(true)].concat();
+        let whole = [tarball(&[]), end(&[EXPORTED])].concat();
         let chosen = state.with_extension("chosen");
         let _ = std::fs::remove_dir_all(&chosen);
         for (name, at) in [("here", None), ("there", Some(chosen.as_path()))] {

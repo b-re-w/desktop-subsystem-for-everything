@@ -26,6 +26,12 @@ pub const EXPORT_DONE: u8 = 1;
 /// No more comes, and the text says why.
 pub const EXPORT_FAILED: u8 = 2;
 
+/// The key in the tarball that says that this file is how the user turned a service on, which a
+/// distribution's image cannot say of its own links.
+pub const TURNED_ON: &str = "DSL.turned-on";
+/// The key, for all of the tarball, that says that the links with [`TURNED_ON`] are all of those.
+pub const EXPORTED: &str = "DSL.exported";
+
 /// The link over which the first program asks for the most that a distribution's files may take: a frame
 /// with its id. The first byte of the answer says what it is.
 pub const LIMIT_LINK: &str = "dsl-limit";

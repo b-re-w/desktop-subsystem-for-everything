@@ -3,7 +3,7 @@
 
 use std::process::{Command, Stdio};
 
-use dsx_base::app_bundle::xml_escape;
+use dsx_base::app_bundle::{plist_strings, xml_escape};
 
 use super::Launch;
 use crate::layout;
@@ -12,28 +12,22 @@ use crate::layout;
 /// job before it for a moment after it ended.
 const JOBS: &str = "org.thisisthepy.dsl.hostd.";
 
-fn text(value: &str) -> String {
-    format!("<string>{}</string>", xml_escape(value))
-}
-
 /// The job as launchd reads it.
 fn job(name: &str, launch: &Launch<'_>) -> String {
     let program = launch.program.display().to_string();
-    let arguments: String = std::iter::once(&program)
-        .chain(&launch.arguments)
-        .map(|argument| text(argument))
-        .collect();
+    let arguments: Vec<&String> = std::iter::once(&program).chain(&launch.arguments).collect();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <plist version=\"1.0\"><dict>\n\
-         <key>Label</key>{}\n\
-         <key>ProgramArguments</key><array>{arguments}</array>\n\
+         <key>Label</key><string>{}</string>\n\
+         {}\
          <key>RunAtLoad</key><true/>\n\
          <key>LaunchOnlyOnce</key><true/>\n\
          <key>ProcessType</key><string>Interactive</string>\n\
          <key>ExitTimeOut</key><integer>100</integer>\n\
          </dict></plist>\n",
-        text(name)
+        xml_escape(name),
+        plist_strings("ProgramArguments", &arguments)
     )
 }
 
@@ -94,8 +88,9 @@ mod tests {
             state: std::path::Path::new("/s"),
         };
         let job = job("a", &launch);
+        assert!(job.contains("<key>Label</key><string>a</string>\n"));
         assert!(job.contains(
-            "<array><string>/Apps/A &amp; &quot;B&quot;/dsl-hostd</string><string>--state</string>"
+            "<key>ProgramArguments</key><array><string>/Apps/A &amp; &quot;B&quot;/dsl-hostd</string><string>--state</string>"
         ));
     }
 }

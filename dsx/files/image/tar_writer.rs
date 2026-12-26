@@ -1,17 +1,7 @@
 //! Writes the headers of a tarball: the form POSIX describes, with an extended header for every file,
-//! since a plain one has no nanoseconds and no attributes. GNU tar, bsdtar and WSL read it, and
-//! `tar.rs` beside this file.
-//!
-//! The guest's first program writes the tarball of a distribution with it, and has this file from here.
+//! since a plain one has no nanoseconds and no attributes. GNU tar and bsdtar read it, and [`super::tar`].
 
 const BLOCK: usize = 512;
-
-/// The key that says that this file is how the user turned a service on, which a distribution's image
-/// cannot say of its own links. Other programs leave a key out that they do not know.
-pub const TURNED_ON: &str = "DSL.turned-on";
-
-/// The key, for all of a tarball, that says that the links with [`TURNED_ON`] are all of those.
-pub const EXPORTED: &str = "DSL.exported";
 
 pub enum Kind<'a> {
     Folder,
@@ -37,7 +27,9 @@ pub struct Entry<'a> {
     pub seconds: i64,
     pub nanoseconds: u32,
     pub attributes: &'a [(Vec<u8>, Vec<u8>)],
-    pub turned_on: bool,
+    /// Keys that the caller has for itself ([`super::tar::Own`]). Other programs leave a key out that they
+    /// do not know.
+    pub marks: &'a [&'a str],
     pub kind: Kind<'a>,
 }
 
@@ -86,8 +78,8 @@ pub fn header(entry: &Entry<'_>) -> (Vec<u8>, usize) {
         key.extend(name);
         record_of(&mut extra, &key, value);
     }
-    if entry.turned_on {
-        record(&mut extra, TURNED_ON, b"1");
+    for mark in entry.marks {
+        record(&mut extra, mark, b"1");
     }
 
     let mut bytes = block(
@@ -120,12 +112,14 @@ pub fn header(entry: &Entry<'_>) -> (Vec<u8>, usize) {
     (bytes, rest as usize)
 }
 
-/// The end of a tarball: a last extended header, of no file, says that DSL wrote it when `is_own`.
-pub fn end(is_own: bool) -> Vec<u8> {
+/// The end of a tarball: a last extended header, of no file, has the keys `marks` of all of it.
+pub fn end(marks: &[&str]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    if is_own {
+    if !marks.is_empty() {
         let mut extra = Vec::new();
-        record(&mut extra, EXPORTED, b"1");
+        for mark in marks {
+            record(&mut extra, mark, b"1");
+        }
         let none = Entry {
             path: b"",
             mode: 0,
@@ -134,7 +128,7 @@ pub fn end(is_own: bool) -> Vec<u8> {
             seconds: 0,
             nanoseconds: 0,
             attributes: &[],
-            turned_on: false,
+            marks: &[],
             kind: Kind::Folder,
         };
         let length = extra.len() as u64;
