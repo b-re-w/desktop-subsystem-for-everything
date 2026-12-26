@@ -635,6 +635,7 @@ dependencies = [
  "dsl-integration-protocol",
  "dsl-run",
  "dsl-run-protocol",
+ "dsx-files",
  "dsx-process",
  "dsx-protocol",
  "dsx-shell",

@@ -14,10 +14,6 @@
 #[allow(dead_code)]
 mod units;
 
-#[cfg(target_os = "linux")]
-#[path = "../../../host/core/src/image/tar_writer.rs"]
-mod tar_writer;
-
 #[path = "../../cuda/additions.rs"]
 mod cuda;
 #[path = "../../../host/cuda/src/driver.rs"]

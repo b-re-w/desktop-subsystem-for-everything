@@ -13,14 +13,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use dsl_base_protocol::files::{EXPORT_BYTES, EXPORT_DONE, EXPORT_FAILED, EXPORT_LINK};
+use dsl_base_protocol::files::{
+    EXPORTED, EXPORT_BYTES, EXPORT_DONE, EXPORT_FAILED, EXPORT_LINK, TURNED_ON,
+};
+use dsx_files::image::tar_writer::{end, header, Entry, Kind};
 use dsx_transport::{host_link, Connection};
 
 use crate::carry::{attribute, attributes, beside, folder, forget, more_descriptors, seek};
 use crate::distribution::Distribution;
 use crate::services;
 use crate::sys::c_path;
-use crate::tar_writer::{end, header, Entry, Kind};
 
 /// How many bytes go in one frame, beside the first one.
 const CHUNK: usize = 1 << 20;
@@ -71,7 +73,7 @@ fn write(id: &str, host: &mut dyn Connection) -> io::Result<()> {
         user: layers.user,
     };
     tarball.folder(&folder(&layers.root)?, &mut Vec::new())?;
-    tarball.add(&end(true))?;
+    tarball.add(&end(&[EXPORTED]))?;
     tarball.send()
 }
 
@@ -175,6 +177,11 @@ impl Tarball<'_> {
                 attributes.push((name.into_bytes(), value));
             }
         }
+        let path_there = Path::new(OsStr::from_bytes(path));
+        let marks: &[&str] = match services::is_turned_on(&self.user, path_there) {
+            true => &[TURNED_ON],
+            false => &[],
+        };
         let (bytes, rest) = header(&Entry {
             path,
             mode: about.mode() & 0o7777,
@@ -183,7 +190,7 @@ impl Tarball<'_> {
             seconds: about.mtime(),
             nanoseconds: about.mtime_nsec() as u32,
             attributes: &attributes,
-            turned_on: services::is_turned_on(&self.user, Path::new(OsStr::from_bytes(path))),
+            marks,
             kind,
         });
         self.add(&bytes)?;

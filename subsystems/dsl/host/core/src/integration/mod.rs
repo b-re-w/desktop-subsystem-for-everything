@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use dsx_base::sandbox::System;
 use dsx_files::folder::Offered;
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_transport::accept_wait::accept_each;
+use dsx_transport::accept_wait::serve_each as serve_apart;
 use dsx_transport::{Closer, Connection, Listener, Stop, TransportError};
 
 use crate::channels::{self, Caller};
@@ -78,24 +78,14 @@ fn serve_each<C: Send + 'static>(
 ) -> Result<Closer, String> {
     let stop = Stop::new();
     let over = stop.clone();
-    let serve = Arc::new(serve);
     let run = move || {
         let lost = |why: &TransportError| {
             if *why != TransportError::Closed {
                 say(&format!("a connection for {name} is lost: {why}"));
             }
         };
-        let ended = accept_each(&mut listener, accept, &over, lost, |connection, hold| {
-            let serve = Arc::clone(&serve);
-            let one = std::thread::Builder::new().name(name.into());
-            let run = move || {
-                let _hold = hold;
-                serve(connection);
-            };
-            if let Err(why) = one.spawn(run) {
-                say(&format!("a connection for {name} is lost: {why}"));
-            }
-        });
+        let serve = move |_hold, connection| serve(connection);
+        let ended = serve_apart(&mut listener, accept, &over, name, lost, serve);
         if let Err(why) = ended {
             say(&format!("no more connections for {name} are taken: {why}"));
         }
