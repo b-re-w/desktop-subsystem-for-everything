@@ -119,6 +119,13 @@ impl Two {
         input.write_all(text.as_bytes()).unwrap();
         drop(input);
         assert!(dsl.wait().unwrap().success());
+        // Here, so that what never came is told from what was lost later.
+        let there = self.dsl(&["shell", "-d", id, "-u", "root", "--", "cat", path]);
+        assert_eq!(
+            String::from_utf8_lossy(&there.stdout),
+            text,
+            "{path} of {id}"
+        );
     }
 
     /// Has a service of `id`'s answer at `port` until that one is off.
