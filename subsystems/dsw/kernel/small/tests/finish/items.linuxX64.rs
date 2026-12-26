@@ -1,6 +1,6 @@
 //! The tests.
 
-use crate::apps::{busy, goes_first, other_than_kernel, App};
+use crate::apps::{busy, goes_first, other_than_kernel, processors, stays_on, App};
 use dsw_small_kernel::guest::{processor, Call, Guest, Wrong, LEN};
 use dsx_process::first_to_go::{go_late, FirstToGo, Going};
 use dsx_process::group::Group;
@@ -372,6 +372,10 @@ fn ended_with_the_one_beside() {
 }
 
 /// Every processor is busy, and an app that has next to nothing of them takes the same lock as another.
+///
+/// Each processor has a busy program of its own that stays there, in a group of its own as the programs
+/// of a desktop have, and the two apps stay on two of them. Where the host may move them, it puts the app
+/// that is behind on a processor alone for seconds, and then it is not behind at all.
 fn behind() {
     /// How often a kernel's clock interrupts a processor.
     const TICK: Duration = Duration::from_micros(15_600);
@@ -390,9 +394,23 @@ fn behind() {
         .unwrap()
         .ticks_per_ms()
         .unwrap();
-    let processors = std::thread::available_parallelism().unwrap().get();
-    let mut busy: Vec<_> = (0..processors).map(|_| busy()).collect();
-    println!("  {processors} processors, each with a busy program of the usual priority");
+    let processors = processors();
+    assert!(processors.len() > 1, "the two apps need a processor each");
+    let mut busy: Vec<_> = (processors.iter())
+        .map(|&processor| {
+            let group = Group::new(&above, &name(&format!("busy-{processor}"))).unwrap();
+            let process = busy();
+            stays_on(&process, processor);
+            group.take(process.id()).unwrap();
+            (process, group)
+        })
+        .collect();
+    stays_on(&app.process, processors[0]);
+    stays_on(&other.process, processors[1]);
+    println!(
+        "  {} processors, each with a busy program of the usual priority",
+        processors.len()
+    );
 
     let mut look = |level: Level, comes_forward: bool| {
         low.weight().give(level).unwrap();
@@ -411,36 +429,44 @@ fn behind() {
             }
         }
         let waited = guest.waited(OTHER) as f64 / ticks as f64;
+        let updates = guest.done(VICTIM) - before[0];
         println!(
-            "  at {level:?}, {}: {} updates of the app, {} of the other, whose longest wait for the \
+            "  at {level:?}, {}: {updates} updates of the app, {} of the other, whose longest wait for the \
              lock was {waited:.1} ms",
             match comes_forward {
                 true => "forward at every tick",
                 false => "where it is",
             },
-            guest.done(VICTIM) - before[0],
             guest.done(OTHER) - before[1],
         );
         assert!(guest.done(OTHER) > before[1], "the other app stood still");
-        waited
+        (waited, updates)
     };
     let mut middle = |level: Level, comes_forward: bool| {
-        let mut waits = [(); 5].map(|_| look(level, comes_forward));
+        let looks = [(); 5].map(|_| look(level, comes_forward));
+        let mut waits = looks.map(|(waited, _)| waited);
         waits.sort_by(f64::total_cmp);
-        waits[waits.len() / 2]
+        let mut updates = looks.map(|(_, updates)| updates);
+        updates.sort();
+        (waits[waits.len() / 2], updates[updates.len() / 2])
     };
-    let at_usual = middle(Level::Usual, false);
-    let at_lowest = middle(Level::Lowest, false);
-    let forward = middle(Level::Lowest, true);
+    let (at_usual, usually) = middle(Level::Usual, false);
+    let (at_lowest, behind) = middle(Level::Lowest, false);
+    let (forward, _) = middle(Level::Lowest, true);
     println!(
         "  in the middle: {at_usual:.1} ms, {at_lowest:.1} ms behind, {forward:.1} ms forward"
     );
-    for process in &mut busy {
+    for (process, _) in &mut busy {
         process.kill().unwrap();
         process.wait().unwrap();
     }
     guest.check().unwrap();
     assert_eq!(guest.wrong(), Wrong::default());
+    assert!(
+        behind < usually / 2,
+        "the app was not behind, so this says nothing of coming forward: {behind} updates, and \
+         {usually} at the usual priority"
+    );
     assert!(
         forward < at_lowest,
         "coming forward does not shorten the wait: {forward:.1} ms, and {at_lowest:.1} ms without it"
