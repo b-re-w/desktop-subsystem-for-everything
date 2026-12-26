@@ -359,6 +359,11 @@ impl Drop for Shell {
     fn drop(&mut self) {
         if std::thread::panicking() {
             // Another distribution may run as well, and what DSL said until here is what matters.
+            let before = std::fs::read(layout::log_before(&self.state)).unwrap_or_default();
+            println!(
+                "== dsl.log of the start before\n{}",
+                String::from_utf8_lossy(&before)
+            );
             println!("== dsl.log as the test failed\n{}", self.log());
             let mut dsl = program(&self.programs, "dsl");
             let _ = dsl
