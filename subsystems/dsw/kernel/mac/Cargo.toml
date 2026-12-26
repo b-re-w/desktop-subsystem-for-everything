@@ -1,0 +1,16 @@
+# What a Mac lets the kernel's process know and do when something ends an app's process, before a
+# kernel runs in the apps' compartments there. It is a probe that ships nothing, and a workspace of its
+# own, since only a Mac can build and run it. It needs no hypervisor.
+[workspace]
+
+[package]
+name = "dsw-mac"
+version = "0.1.0"
+description = "Asks macOS who may end an app's process, and whether its parent can have it finish first"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

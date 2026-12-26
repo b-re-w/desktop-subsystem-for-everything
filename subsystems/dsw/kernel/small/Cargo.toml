@@ -1,0 +1,27 @@
+# The way DSW runs a kernel on a Linux host, tried with a kernel of a few lines of our own: no file of
+# Windows is read or run. What it runs on is the shared core's, as the real kernel is to. It is a
+# workspace of its own, since only a Linux host can build and run its tests.
+[workspace]
+
+[package]
+name = "dsw-small-kernel"
+version = "0.1.0"
+description = "A kernel of a few lines that tries how DSW runs a kernel in every app's compartment on Linux"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
+# Its own `main`: it starts itself again as the apps, and waits for them on one thread.
+[[test]]
+name = "finish"
+harness = false
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+# The guest's memory, which the kernel's process and every app's process map.
+dsx-memory = { path = "../../../../dsx/memory" }
+# The process beside an app, the first process to go, and an app's control group.
+dsx-process = { path = "../../../../dsx/process", features = ["compartment-on-linux"] }
+# The compartment, and what an x86-64 processor needs before it runs user code.
+dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-linux"] }
+libc = "0.2"
