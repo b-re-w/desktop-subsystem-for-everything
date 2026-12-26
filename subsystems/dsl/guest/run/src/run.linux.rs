@@ -4,9 +4,9 @@
 //!
 //! The kernel gives the program's file first, then the name it was called by and its arguments.
 
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
@@ -39,7 +39,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if words.first().is_some_and(|word| word == REGISTER) {
-        return match register(PROGRAM) {
+        return match register_again() {
             Ok(()) => ExitCode::SUCCESS,
             Err(why) => {
                 eprintln!("dsl-run: programs of Windows are not known to the kernel: {why}");
@@ -57,6 +57,24 @@ pub fn main() -> ExitCode {
         NOT_RUN
     });
     leave(code)
+}
+
+/// Tells the kernel of this program again, from a distribution. The kernel keeps the file open for as
+/// long as it knows of it, and with it the mount that it was opened in. So that is a mount of its own,
+/// which is at no place: the distribution unmounts the one it sees as it ends.
+fn register_again() -> io::Result<()> {
+    const CLONE: libc::c_uint = 1;
+    let flags = CLONE | libc::O_CLOEXEC as libc::c_uint;
+    let program = CString::new(PROGRAM)?;
+    // SAFETY: a NUL-terminated path; the descriptor it gives is this function's alone.
+    let apart = unsafe {
+        let made = libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, program.as_ptr(), flags);
+        if made < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedFd::from_raw_fd(made as i32)
+    };
+    register(&format!("/proc/self/fd/{}", apart.as_raw_fd()))
 }
 
 /// The host, which several threads tell something.
