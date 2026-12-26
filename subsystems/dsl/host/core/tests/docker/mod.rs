@@ -6,7 +6,9 @@
 //! fetch many.
 
 use std::io::{Read as _, Write as _};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _, UdpSocket,
+};
 use std::time::{Duration, Instant};
 
 use super::{shell, tarballs, Shell};
@@ -42,6 +44,47 @@ impl Checks {
             }
         }
     }
+
+    /// One of the internet. When it fails, it is said who else reaches that.
+    fn internet(&mut self, shell: &Shell, name: &str, does: impl FnOnce() -> Result<(), String>) {
+        let failed = self.failed.len();
+        self.check(name, does);
+        if self.failed.len() > failed {
+            say_what_is_reached(shell);
+        }
+    }
+}
+
+/// Says which servers a program of the host reaches, and which one of the distribution's that is in
+/// no container: whether it is the host's network that does not answer, or the way out of the guest.
+fn say_what_is_reached(shell: &Shell) {
+    let named = ("archive.ubuntu.com", 80).to_socket_addrs();
+    let named = named.into_iter().flatten().filter(SocketAddr::is_ipv4);
+    let mut servers = vec![SocketAddr::from(([1, 1, 1, 1], 80))];
+    servers.extend(named);
+    std::thread::scope(|threads| {
+        for to in servers {
+            threads.spawn(move || {
+                let begin = Instant::now();
+                let made = TcpStream::connect_timeout(&to, Duration::from_secs(10));
+                let took = begin.elapsed().as_millis();
+                let from = made.and_then(|link| link.local_addr());
+                println!("== the host to {to}: {from:?} after {took} ms");
+                let ask = format!(
+                    "exec 3<> /dev/tcp/{}/{} && echo reached",
+                    to.ip(),
+                    to.port()
+                );
+                let begin = Instant::now();
+                let said = shell.run(&["timeout", "30", "bash", "-c", &ask]);
+                let took = begin.elapsed().as_millis();
+                println!(
+                    "== the distribution to {to}: {} after {took} ms",
+                    said.status
+                );
+            });
+        }
+    });
 }
 
 /// Fails with what was said when it is not as it should be.
@@ -835,7 +878,8 @@ docker run --rm busybox sh -c "wget -q -T 5 -O - http://$address/ || echo shut"
             let _ = shell.tries(60, &format!("docker network create {network}"));
         }
         let run = format!("docker run --rm --network {network} busybox");
-        checks.check(
+        checks.internet(
+            &shell,
             &format!("an address of the internet, from {network}"),
             || {
                 let asks =
@@ -844,16 +888,27 @@ docker run --rm busybox sh -c "wget -q -T 5 -O - http://$address/ || echo shut"
                 expect(said.starts_with("HTTP/"), &said)
             },
         );
-        checks.check(&format!("a name of the internet, from {network}"), || {
-            let said = shell.tries(60, &format!("{run} nslookup -type=a archive.ubuntu.com"))?;
-            expect(said.contains("Name:"), &said)
-        });
-        checks.check(&format!("a file of the internet, from {network}"), || {
-            let page = "http://archive.ubuntu.com/ubuntu/dists/noble/Release";
-            let said = shell.tries(60, &format!("{run} wget -q -T 20 -O - {page} | head -n 1"))?;
-            expect(said == "Origin: Ubuntu", &said)
-        });
-        checks.check(
+        checks.internet(
+            &shell,
+            &format!("a name of the internet, from {network}"),
+            || {
+                let said =
+                    shell.tries(60, &format!("{run} nslookup -type=a archive.ubuntu.com"))?;
+                expect(said.contains("Name:"), &said)
+            },
+        );
+        checks.internet(
+            &shell,
+            &format!("a file of the internet, from {network}"),
+            || {
+                let page = "http://archive.ubuntu.com/ubuntu/dists/noble/Release";
+                let said =
+                    shell.tries(60, &format!("{run} wget -q -T 20 -O - {page} | head -n 1"))?;
+                expect(said == "Origin: Ubuntu", &said)
+            },
+        );
+        checks.internet(
+            &shell,
             &format!("many bytes of the internet, from {network}"),
             || {
                 // As many come as the server said, and each as it was.
@@ -876,7 +931,7 @@ docker run --rm busybox sh -c "wget -q -T 5 -O - http://$address/ || echo shut"
             is_kept_from(&shell, network)
         });
     }
-    checks.check("datagrams to the internet and back", || {
+    checks.internet(&shell, "datagrams to the internet and back", || {
         as_outside(
             &shell,
             r#"
@@ -933,7 +988,7 @@ $in sh -c 'nslookup -type=a archive.ubuntu.com > /dev/null 2>&1 && echo named ||
         expect(said == "shut\nunnamed", &said)
     });
     let _ = shell.tries(60, "docker network rm dsl-out");
-    checks.check("a build fetches from the internet", || {
+    checks.internet(&shell, "a build fetches from the internet", || {
         let said = shell.tries(
             180,
             r#"
