@@ -296,8 +296,14 @@ fn space(at: &Path) -> io::Result<(u64, u64)> {
     Ok((bytes(about.f_blocks), bytes(about.f_bavail)))
 }
 
+/// Whether the kernel has the file system with the names of the files of `id` still.
+pub fn is_in_use(id: &str) -> bool {
+    let disk = disks::NAMES.path(id);
+    (disk.file_name()).is_some_and(|name| Path::new("/sys/fs/ext4").join(name).exists())
+}
+
 /// Has all that was written to the file system `at` is in on the host's disk.
-fn sync(at: &Path) -> io::Result<()> {
+pub fn sync(at: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
     let folder = fs::File::open(at)?;
