@@ -36,6 +36,7 @@ jobs:
       MANIFEST: subsystems/dsw/kernel/small/Cargo.toml
       DSW_TEST_ROUNDS: ${{ inputs.rounds }}
       DSW_TEST_GROUP: /sys/fs/cgroup/dsw
+      WHERE: .github/scripts/kernel/where.sh
     steps:
       - uses: actions/checkout@v4
 
@@ -86,23 +87,38 @@ jobs:
           cp "$(jq -r 'select(.executable and .target.name == "finish").executable' built.json)" finish
 
       - name: Finish the work of apps that ended or stopped
-        run: timeout 1200 ./finish 2>&1 | tee .scratch/logs/finish.txt
+        run: $WHERE 1200 ./finish 2>&1 | tee .scratch/logs/finish.txt
 
       - name: Run an app behind all others
         if: ${{ !cancelled() }}
         run: |
-          sudo sh -c "echo $$ > $DSW_TEST_GROUP/main/cgroup.procs"
-          timeout 600 ./finish an_app_behind 2>&1 | tee .scratch/logs/behind.txt
+          $WHERE 600 bash -c 'sudo sh -c "echo $$ > $DSW_TEST_GROUP/main/cgroup.procs" &&
+            exec ./finish an_app_behind' 2>&1 | tee .scratch/logs/behind.txt
 
-      # The host itself chooses what to end here, because the control group has no more memory.
+      # The host itself chooses what to end here, because the control group has no more memory. Only the
+      # test is in the group. It runs once as this job's programs do, and once as a program of a
+      # desktop's session does: the host has 200 said of it and does not let it go below 100.
       - name: Let the memory run out
         if: ${{ !cancelled() }}
         run: |
           echo 300M > "$DSW_TEST_GROUP/main/memory.max"
           echo 0 > "$DSW_TEST_GROUP/main/memory.swap.max"
-          sudo sh -c "echo $$ > $DSW_TEST_GROUP/main/cgroup.procs"
-          timeout 300 ./finish no_memory_left 2>&1 | tee .scratch/logs/memory.txt
-          tee -a .scratch/logs/memory.txt < "$DSW_TEST_GROUP/main/memory.events"
+          failed=0
+          run_out() {
+            echo "== $1"
+            $WHERE 300 bash -c "$2"'
+              sudo sh -c "echo $$ > $DSW_TEST_GROUP/main/cgroup.procs" &&
+              exec ./finish no_memory_left' || failed=1
+            cat "$DSW_TEST_GROUP/main/memory.events"
+          }
+          {
+            run_out "as this job's programs" 'cat /proc/$$/oom_score_adj;'
+            run_out "as a desktop's programs" \
+              'sudo sh -c "echo 100 > /proc/$$/oom_score_adj" && echo 200 > /proc/$$/oom_score_adj &&'
+            echo "== what the host says it ended"
+            sudo dmesg | grep -i 'killed process' | tail -n 50 || true
+            [ "$failed" = 0 ]
+          } 2>&1 | tee .scratch/logs/memory.txt
 
       - name: Keep what they printed
         if: ${{ !cancelled() }}
