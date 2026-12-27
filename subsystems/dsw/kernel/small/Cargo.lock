@@ -318,6 +318,7 @@ dependencies = [
  "dsx-protocol",
  "dsx-transport",
  "libc",
+ "sha2",
  "windows-sys 0.61.2",
 ]
 
