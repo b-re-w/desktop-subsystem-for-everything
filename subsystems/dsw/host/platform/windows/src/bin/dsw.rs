@@ -15,12 +15,31 @@
 //! dsw permit <id> <folder> read|write|off
 //!                          opens a folder to the app or closes it, from its next start on
 //! dsw remove <id>          ends an app and removes it
+//! dsw system               says which files the guest's system is started from, and why
+//! dsw system get           says why an image of it is needed and how large that is, and opens the page
+//!                          of its maker that gives it
+//! dsw system use <image> [<edition>]
+//!                          sees that the image is the maker's, and has the guest started from it where
+//!                          this computer's own files cannot be used; Professional without an edition
 //! ```
 
 use std::process::ExitCode;
 
+#[path = "../system.rs"]
+mod system;
+
+/// The words behind `system`, when that is what is asked for.
+fn of_system(arguments: &[String]) -> Option<&[String]> {
+    let (first, rest) = arguments.split_first()?;
+    (first == "system").then_some(rest)
+}
+
 #[cfg(not(windows))]
 fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(words) = of_system(&arguments) {
+        return system::command(words);
+    }
     eprintln!("dsw: the apps are shown by the desktop of Windows alone so far");
     ExitCode::FAILURE
 }
@@ -28,6 +47,9 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(words) = of_system(&arguments) {
+        return system::command(words);
+    }
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match command(&words) {
         Ok(code) => code,
@@ -107,4 +129,5 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
 const USAGE: &str = "usage: dsw list [--json] | \
     dsw install <installer> [with-folder] [network] [camera] [microphone] [usb] | dsw run <id> [<program>] | \
     dsw permit <id> network|camera|microphone|usb on|off | \
-    dsw permit <id> <folder> read|write|off | dsw remove <id>";
+    dsw permit <id> <folder> read|write|off | dsw remove <id> | \
+    dsw system [get | use <image> [<edition>]]";

@@ -22,6 +22,8 @@ pub mod own;
 pub mod source;
 pub mod sums;
 
+use std::path::Path;
+
 /// What this computer is, as [`source::choose`] asks for it.
 pub fn facts() -> source::Facts {
     #[cfg(windows)]
@@ -56,10 +58,25 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
                     "an image of the system is needed: {why}. `dsw system get` says how to get it"
                 )
             })?;
-            let said = format!("{} of {}", kept.edition, kept.image.display());
-            let system = image::Image::open(&kept.image).and_then(|it| it.system(&kept.edition));
-            let system = system.map_err(|why| format!("{}: {why}", kept.image.display()))?;
-            Ok((Box::new(system), said))
+            in_image(&kept.image, &kept.edition)
         }
     }
+}
+
+/// The files of the system at `path`, for whoever tries one: its folder, or an image of it.
+pub fn named(path: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
+    if path.is_file() {
+        return in_image(path, kept::EDITION);
+    }
+    let folder = folder::Installed(path.to_owned());
+    Ok((Box::new(folder), path.display().to_string()))
+}
+
+fn in_image(
+    path: &Path,
+    edition: &str,
+) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
+    let system = image::Image::open(path).and_then(|image| image.system(edition));
+    let system = system.map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok((Box::new(system), format!("{edition} of {}", path.display())))
 }

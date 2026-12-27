@@ -14,7 +14,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+use dsw_nt::hive::Hive;
 use dsw_nt::linked::Files;
+use dsw_nt::release::{self, Release};
 
 use wim::{Edition, Installed};
 
@@ -130,6 +132,15 @@ impl<B: Bytes> System<B> {
     }
 }
 
+impl<B: Bytes> System<B> {
+    /// Which release it is, by its own settings, or why DSW does not start it.
+    pub fn release(&self) -> Result<Release, String> {
+        let programs = self.read("software").map_err(|why| why.to_string())?;
+        let programs = programs.ok_or("the system has no settings")?;
+        release::of(&Hive::read(&programs)?)
+    }
+}
+
 impl<B: Bytes> Files for System<B> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         self.read(name).unwrap_or_else(|why| {
@@ -157,6 +168,10 @@ mod tests {
                 vec![
                     ("Windows/System32/ntoskrnl.exe", made::long()),
                     ("Windows/System32/config/SYSTEM", b"settings".to_vec()),
+                    (
+                        "Windows/System32/config/SOFTWARE",
+                        dsw_nt::made::software(&release::SUPPORTED[0]),
+                    ),
                     ("Windows/System32/drivers/tm.sys", b"driver".to_vec()),
                     ("Windows/System32/none.txt", Vec::new()),
                 ],
@@ -173,6 +188,7 @@ mod tests {
         assert_eq!(system.read("NTOSKRNL.exe").unwrap(), Some(made::long()));
         assert_eq!(system.file("system").unwrap(), b"settings");
         assert_eq!(system.file("tm.sys").unwrap(), b"driver");
+        assert_eq!(system.release(), Ok(release::SUPPORTED[0]));
         assert_eq!(system.file("none.txt").unwrap(), b"");
         for name in ["config", "other.dll", "../tm.sys", ""] {
             assert_eq!(system.file(name), None, "{name}");

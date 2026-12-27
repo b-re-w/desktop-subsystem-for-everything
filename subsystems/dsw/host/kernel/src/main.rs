@@ -25,7 +25,6 @@ use std::process::ExitCode;
 use dsw_nt::linked::Files;
 use dsw_nt::pe::Image;
 use dsw_nt::start::{function, prepare, Ready, KERNEL_FILE};
-use dsw_system::folder::Installed;
 use dsx_memory::Pool;
 
 /// How much memory the guest is told it has, in MiB. The host gives what is used of it alone.
@@ -104,10 +103,7 @@ fn about(files: &dyn Files) -> Result<(), String> {
 
 fn start(asked: &Asked) -> Result<(), String> {
     let (files, said): (Box<dyn Files>, _) = match &asked.system {
-        Some(folder) => (
-            Box::new(Installed(folder.clone())),
-            folder.display().to_string(),
-        ),
+        Some(path) => dsw_system::named(path)?,
         None => dsw_system::files()?,
     };
     println!("the guest's system: {said}");

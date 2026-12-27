@@ -20,6 +20,9 @@ path = "src/bin/dsw-open.rs"
 dsw-host-core = { path = "../../core" }
 dsx-base = { path = "../../../../../dsx/base" }
 serde_json = "1"
+# Which files the guest's system is started from, and the maker's page that says which images are theirs.
+dsw-system = { path = "../../../system" }
+dsx-api = { path = "../../../../../dsx/api" }
 
 [build-dependencies]
 dsw-exe-resources = { path = "../../packaging/windows/resources" }
