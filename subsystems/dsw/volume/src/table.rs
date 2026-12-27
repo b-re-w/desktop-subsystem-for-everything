@@ -12,15 +12,15 @@ use crate::index::{self, Block, Entries, Root, BLOCK};
 use crate::own;
 use crate::plan::plan;
 use crate::rows::{numbers, Numbers, Reader, Row, Rows, Source};
-use crate::tree::{Node, Times, Tree, Which, TOP};
+use crate::tree::{Extended, Node, Times, Tree, Which, TOP};
 use crate::CLUSTER;
 
 /// The number of the first of the rights. Those before have a meaning of their own.
 pub(crate) const FIRST_RIGHT: u32 = 0x100;
 
 /// What the file begins with. It changes with the form of the file, and one of another form is made again.
-pub(crate) const MARK: &[u8; 8] = b"dswdisk1";
-pub(crate) const LISTS: usize = 20;
+pub(crate) const MARK: &[u8; 8] = b"dswdisk2";
+pub(crate) const LISTS: usize = 22;
 
 pub(crate) const NONE: u32 = u32::MAX;
 /// A record that is nobody's, and the mark of one that is a further record of a file.
@@ -30,9 +30,24 @@ pub(crate) const FURTHER: u32 = 1 << 31;
 /// What the names of a folder say beside its attributes.
 const IS_FOLDER: u32 = 0x1000_0000;
 
-/// How long an entry of the list of attributes is, and how much of such a list has room in a record.
-pub(crate) const ENTRY: usize = 32;
-pub(crate) const ROOM_OF_LIST: usize = ROOM - 96 - 88 - 24;
+/// How long an entry of the list of attributes is.
+const ENTRY: usize = 32;
+
+/// How long the list of the attributes of a file with `names` is. `extended` is how long its extended ones are.
+pub(crate) fn len_of_list(names: u16, extended: usize) -> usize {
+    let others = if extended == 0 { 2 } else { 4 };
+    (usize::from(names) + others) * ENTRY
+}
+
+/// How much of such a list has room in a record.
+pub(crate) fn room_of_list(extended: usize) -> usize {
+    ROOM - 96 - 88 - 24 - extended
+}
+
+/// How long what a record says of the extended attribute `one` is.
+pub(crate) fn len_of_extended(one: &Extended) -> usize {
+    attribute::len_here("", 8) + attribute::len_here("", one.bytes().len())
+}
 
 /// How a volume is that does not come from its files.
 #[derive(Debug, Clone)]
@@ -64,6 +79,8 @@ pub(crate) struct Place {
     pub sequence: u16,
     /// The list of what is in it, for a folder, and else [`NONE`].
     pub list: u32,
+    /// Its extended attribute, or [`NONE`].
+    pub extended: u32,
 }
 
 impl Place {
@@ -78,7 +95,7 @@ impl Place {
 }
 
 impl Row for Place {
-    const LEN: usize = 80;
+    const LEN: usize = 84;
 
     fn put(&self, into: &mut Vec<u8>) {
         let times = self.times;
@@ -93,7 +110,7 @@ impl Row for Place {
             self.count,
             self.sequence
         );
-        numbers!(into, self.list);
+        numbers!(into, self.list, self.extended);
     }
 
     fn get(from: &mut Numbers<'_>) -> Self {
@@ -114,6 +131,7 @@ impl Row for Place {
             count: from.u16(),
             sequence: from.u16(),
             list: from.u32(),
+            extended: from.u32(),
         }
     }
 }
@@ -337,6 +355,9 @@ pub struct Table {
     /// What tells the files from others in its order, and which file each is.
     ids: Rows<u64>,
     of_ids: Rows<u32>,
+    /// Of each of the extended attributes, where its name and its value end, behind the first beginning, and all of them.
+    ends_of_extended: Rows<u32>,
+    extended: Rows<u8>,
 }
 
 /// Which clusters are in use, or which records, as the bits of a file, for the bytes from `at` on.
@@ -417,6 +438,8 @@ impl Table {
             owners: from.list()?,
             ids: from.list()?,
             of_ids: from.list()?,
+            ends_of_extended: from.list()?,
+            extended: from.list()?,
         })
     }
 
@@ -488,8 +511,29 @@ impl Table {
             attributes: place.attributes,
             times: place.times,
             rights: place.rights,
+            extended: (place.extended != NONE).then_some(place.extended),
             id: place.id,
         }
+    }
+
+    /// All extended attributes that a file here has.
+    pub fn all_extended(&self) -> Vec<Extended> {
+        let count = (self.ends_of_extended.count() - 1) / 2;
+        (0..count as u32)
+            .filter_map(|one| self.extended(one))
+            .collect()
+    }
+
+    fn extended(&self, number: u32) -> Option<Extended> {
+        (number != NONE).then(|| {
+            let first = number as usize * 2;
+            let [from, between, to] =
+                [0, 1, 2].map(|index| self.ends_of_extended.get(first + index) as usize);
+            Extended {
+                name: String::from_utf8_lossy(self.extended.bytes(from..between)).into_owned(),
+                value: self.extended.bytes(between..to).to_vec(),
+            }
+        })
     }
 
     /// All rights that a file here has.
@@ -616,6 +660,13 @@ impl Table {
         let further = self.further_of(index);
         let one = further.start + number;
         further.contains(&one).then(|| self.further.get(one).record)
+    }
+
+    /// How long the list of the attributes of the file `index` is.
+    pub(crate) fn len_of_list(&self, index: u32) -> usize {
+        let place = self.place(index as usize);
+        let extended = self.extended(place.extended);
+        len_of_list(place.count, extended.as_ref().map_or(0, len_of_extended))
     }
 
     /// Where the list of the attributes of the file `index` is, for one that is not in its record.
@@ -792,6 +843,7 @@ impl Table {
             one if own::IN_MORE.contains(&one) => 4 | 8,
             _ => u16::from(place.is_folder()) << 1,
         };
+        let extended = self.extended(place.extended);
         let mut attributes = vec![Self::times(&place)];
         if self.further_of(index).is_empty() {
             let names = place.names..place.names + u32::from(place.count);
@@ -799,13 +851,26 @@ impl Table {
         } else {
             attributes.push(match self.attributes_at(index) {
                 Some(at) => {
-                    let len = (u64::from(place.count) + 2) * ENTRY as u64;
+                    let len = self.len_of_list(index) as u64;
                     Attribute::elsewhere(attribute::LIST, "", Some(at), len)
                 }
                 None => Attribute::here(attribute::LIST, "", &self.attributes_of(index)),
             });
         }
         self.add_what_it_holds(index as usize, &place, &mut attributes);
+        if let Some(extended) = extended {
+            let bytes = extended.bytes();
+            let mut about = Vec::with_capacity(8);
+            // Nobody has to understand it to use the file.
+            numbers!(
+                about,
+                extended.packed_len() as u16,
+                0u16,
+                bytes.len() as u32
+            );
+            attributes.push(Attribute::here(attribute::ABOUT_EXTENDED, "", &about));
+            attributes.push(Attribute::here(attribute::EXTENDED, "", &bytes));
+        }
         attribute::record(&head, &attributes)
     }
 
@@ -844,7 +909,9 @@ impl Table {
         );
         numbers!(value, room, place.len);
         let beside = if place.is_folder() { IS_FOLDER } else { 0 };
-        numbers!(value, place.attributes | beside, 0u32);
+        let extended = self.extended(place.extended);
+        let extended = extended.map_or(0, |one| one.packed_len() as u32);
+        numbers!(value, place.attributes | beside, extended);
         value.push(text.encode_utf16().count() as u8);
         value.push(one.kind as u8);
         value.extend(crate::units(text));
@@ -873,6 +940,10 @@ impl Table {
         }
         // Behind the times and this list.
         put(attribute::DATA, own, 2);
+        if self.place(index as usize).extended != NONE {
+            put(attribute::ABOUT_EXTENDED, own, 3);
+            put(attribute::EXTENDED, own, 4);
+        }
         list
     }
 

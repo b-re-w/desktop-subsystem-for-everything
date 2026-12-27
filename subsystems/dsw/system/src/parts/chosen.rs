@@ -8,7 +8,9 @@
 //! 3. The edition's own package names others, and they name parts. What a user can turn on counts where the package
 //!    says that it is on in a new system, and what is only for another one of these where that one is on.
 //! 4. A package that names one of these as the one it belongs to counts as well: languages, and what is
-//!    delivered apart.
+//!    delivered apart. Some say that they are only there for whichever they belong to. Such a one may be named by the
+//!    edition too, so that its files are at hand, and counts where one that it belongs to is on. What a language says of
+//!    something that can be turned on does not turn it on.
 //! 5. A part brings those that it depends on.
 //! 6. Some parts are nothing but lists of others, and an update divides these anew among lists that it numbers anew. What
 //!    names the new numbers is packed into a file of the installer's own, so all lists that differ from a named one in the
@@ -163,6 +165,8 @@ struct Update {
 struct Package {
     id: Id,
     belongs_to: Vec<String>,
+    /// Where there are any, one of these is to be on: updates or packages.
+    only_for: Vec<String>,
     updates: Vec<Update>,
 }
 
@@ -216,8 +220,17 @@ fn package(told: &str) -> Result<Package, String> {
     let whole: Vec<Node> = below(root, "package").collect();
     let whole = || whole.iter().copied();
     let owners = whole().flat_map(|one| below(one, "parent")).flat_map(ids);
+    let only_for = whole()
+        .flat_map(|one| below(one, "parent"))
+        .filter(|one| {
+            let is = |name: &str, what: &str| one.attribute(name) == Some(what);
+            is("integrate", "delegate") || is("disposition", "staged")
+        })
+        .flat_map(|one| one.children())
+        .filter_map(|one| Some(one.attribute("name")?.to_lowercase()));
     Ok(Package {
         id,
+        only_for: only_for.collect(),
         belongs_to: owners.map(|owner| owner.name).collect(),
         updates: (whole().flat_map(|one| below(one, "update")))
             .map(update)
@@ -302,22 +315,38 @@ fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
         first.ok_or_else(|| format!("the system has no package of the edition {edition}"))?;
     let mut chosen = HashSet::from([first]);
     let mut waiting = vec![first];
+    // Those that are named, and are only there for others.
+    let mut held: HashSet<usize> = HashSet::new();
+    // What is there whichever the language is, by the package.
+    let neutral = packages.iter().filter(|one| one.id.language == NEUTRAL);
+    let neutral: HashSet<([String; 3], &str)> = neutral
+        .flat_map(|one| {
+            let updates = one.updates.iter();
+            updates.map(|update| (one.id.without_language(), &*update.name))
+        })
+        .collect();
+    let is_of_language = |one: &Package, update: &Update| {
+        one.id.language != NEUTRAL && neutral.contains(&(one.id.without_language(), &*update.name))
+    };
     // The names of the updates and packages that are on.
     let mut on: HashSet<&str> = HashSet::new();
-    let mut undecided: Vec<&Update> = Vec::new();
+    let mut undecided: Vec<(&Package, &Update)> = Vec::new();
     let mut parts = Vec::new();
     loop {
         while let Some(index) = waiting.pop() {
-            on.insert(&packages[index].id.name);
-            undecided.extend(packages[index].updates.iter().filter(|one| one.is_on));
+            let package = &packages[index];
+            on.insert(&package.id.name);
+            let updates = package.updates.iter().filter(|one| one.is_on);
+            undecided.extend(updates.map(|one| (package, one)));
         }
-        let (now, later): (Vec<&Update>, Vec<_>) = undecided.into_iter().partition(|one| {
+        let (now, later): (Vec<_>, Vec<_>) = undecided.into_iter().partition(|(package, one)| {
             let mut all = one.only_with.iter();
             all.all(|with| with.iter().any(|name| on.contains(&**name)))
+                && (!is_of_language(package, one) || on.contains(&*one.name))
         });
         undecided = later;
         let mut more: Vec<usize> = Vec::new();
-        for update in &now {
+        for (_, update) in &now {
             on.insert(&update.name);
             parts.extend(update.parts.iter().cloned());
             for named in &update.packages {
@@ -333,8 +362,17 @@ fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
                 owners.any(|owner| on.contains(&**owner))
             });
             more.extend(theirs.map(|(index, _)| index));
+            more.extend(held.iter().copied());
         }
-        more.retain(|index| chosen.insert(*index));
+        more.retain(|index| {
+            let only_for = &packages[*index].only_for;
+            let is_for = only_for.iter().any(|name| on.contains(&**name));
+            if !only_for.is_empty() && !is_for {
+                held.insert(*index);
+                return false;
+            }
+            chosen.insert(*index)
+        });
         if now.is_empty() && more.is_empty() {
             return Ok(parts);
         }
@@ -518,9 +556,23 @@ mod tests {
             update("Off", can_be(false) + &part("Off")),
             update("With", only("on") + &part("With")),
             update("Without", only("off") + &part("Without")),
+            update("h", format!("<package>{}</package>", any("Held"))),
+            update("k", format!("<package>{}</package>", any("Kept"))),
         ];
         add(EDITION, "1.0.0.20", "", &inside.concat());
-        add("Base", "1.0.0.3", "", &update("b", part("Base")));
+        let inside = [
+            update("b", part("Base")),
+            update("Turned", can_be(false) + &part("Turned")),
+            update("Below", only("turned") + &part("Below")),
+        ];
+        add("Base", "1.0.0.3", "", &inside.concat());
+        // What it says in a language of what is not on has no word of that.
+        add("Base", "1.0.0.3", "ko-KR", &update("Turned", String::new()));
+        // These are named, and are only there for others.
+        for (name, only_for) in [("Held", "Off"), ("Kept", "Base-Words")] {
+            let owner = owner(only_for).replace("<parent>", "<parent integrate='delegate'>");
+            add(name, "1.0.0.3", "", &(owner + &update("o", part(name))));
+        }
         let theirs = owner("Base") + &update("l", part("Language"));
         add("Base-Words", "1.0.0.3", "ko-KR", &theirs);
         let other = owner("Enterprise") + &update("e", part("Enterprise"));
@@ -559,6 +611,10 @@ mod tests {
             "Without",
             "Language",
             "Enterprise",
+            "Turned",
+            "Below",
+            "Held",
+            "Kept",
         ];
         for name in alone {
             add(name, "1.0.0.1", "neutral", "");
@@ -649,6 +705,7 @@ mod tests {
             &*long,
             "amd64_base_31bf_1.0.0.10_none_1a.manifest",
             "amd64_base_31bf_2.0.0.1_none_1a.manifest",
+            "amd64_kept_31bf_1.0.0.1_none_1a.manifest",
             "amd64_language_31bf_1.0.0.1_none_1a.manifest",
             "amd64_on_31bf_1.0.0.1_none_1a.manifest",
             "amd64_with_31bf_1.0.0.1_none_1a.manifest",

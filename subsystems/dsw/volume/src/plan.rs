@@ -11,10 +11,10 @@ use crate::index::{blocks_for, Block, BLOCK};
 use crate::own;
 use crate::rows::{Row, Writer};
 use crate::table::{
-    name_len, Form, Further, List, Listed, Name, Place, Stretch, Table, What, ENTRY, FREE, FURTHER,
-    LISTS, MARK, NONE, ROOM_OF_LIST,
+    len_of_extended, len_of_list, name_len, room_of_list, Form, Further, List, Listed, Name, Place,
+    Stretch, Table, What, FREE, FURTHER, LISTS, MARK, NONE,
 };
-use crate::tree::{Node, Times, Tree, TOP};
+use crate::tree::{Extended, Node, Times, Tree, MOST_OF_EXTENDED, TOP};
 use crate::{CLUSTER, SECTOR};
 
 /// How many names a file has at most.
@@ -49,6 +49,7 @@ struct Plan<'a> {
     by_sum: Vec<u32>,
     places_of_rights: Vec<(u64, u32)>,
     rights_len: u64,
+    extended: Vec<Extended>,
     attributes: BTreeMap<u32, u64>,
     stretches: Vec<Stretch>,
     /// How many records there is room for.
@@ -85,6 +86,7 @@ pub fn plan(tree: Tree, form: Form, before: Option<&Table>) -> Result<Vec<u8>, S
         by_sum: Vec::new(),
         places_of_rights: Vec::new(),
         rights_len: 0,
+        extended: Vec::new(),
         attributes: BTreeMap::new(),
         stretches: Vec::new(),
         records: 0,
@@ -104,6 +106,11 @@ pub fn plan(tree: Tree, form: Form, before: Option<&Table>) -> Result<Vec<u8>, S
 
 impl Plan<'_> {
     fn take_files(&mut self, tree: Tree) -> Result<(), String> {
+        let is_long = |one: &Extended| one.name.len() + one.value.len() > MOST_OF_EXTENDED;
+        if tree.extended.iter().any(is_long) {
+            return Err("an extended attribute of a file is too long".to_owned());
+        }
+        self.extended = tree.extended;
         // The same rights are there once.
         let mut known: HashMap<&[u8], u32> = HashMap::new();
         let first = own::rights();
@@ -136,12 +143,17 @@ impl Plan<'_> {
             sequence: 1,
             // Which one is found out later.
             list: if node.is_folder { 0 } else { NONE },
+            extended: node.extended.unwrap_or(NONE),
         };
+        let count_of_extended = self.extended.len();
         let mut made = tree.nodes.into_iter().map(|node| {
             let rights = numbers.get(node.rights as usize);
             let rights = *rights.ok_or("a file has rights that nobody told of")?;
-            if node.is_folder && node.len != 0 {
+            if node.is_folder && (node.len != 0 || node.extended.is_some()) {
                 return Err("a folder holds bytes".to_owned());
+            }
+            if (node.extended).is_some_and(|one| one as usize >= count_of_extended) {
+                return Err("a file has an attribute that nobody told of".to_owned());
             }
             let attributes = node.attributes & KEPT_ATTRIBUTES;
             Ok(place(Node { attributes, ..node }, rights))
@@ -288,6 +300,12 @@ impl Plan<'_> {
         Ok(())
     }
 
+    /// How long what the record of a file says of its extended attribute is.
+    fn len_of_extended(&self, place: &Place) -> usize {
+        let one = self.extended.get(place.extended as usize);
+        one.map_or(0, len_of_extended)
+    }
+
     /// Gives each file whose names have no room in its first record more of them.
     fn divide_names(&mut self) {
         /// What a file has beside its names: its times, and its bytes elsewhere.
@@ -296,7 +314,8 @@ impl Plan<'_> {
         for (of, place) in self.places.iter().enumerate() {
             let names = place.names..place.names + u32::from(place.count);
             let len = |name: u32| len_here("", name_len(self.text(name)));
-            if place.count == 1 || names.clone().map(len).sum::<usize>() + BESIDE <= ROOM {
+            let beside = BESIDE + self.len_of_extended(place);
+            if names.clone().map(len).sum::<usize>() + beside <= ROOM {
                 continue;
             }
             let mut one = |names: u32, end: u32| {
@@ -541,14 +560,21 @@ impl Plan<'_> {
             list.map_at = put(bits, what, had.map(|it| it.map_at));
         }
         for one in &self.further {
-            let len = (usize::from(self.places[one.of as usize].count) + 2) * ENTRY;
-            if len <= ROOM_OF_LIST || self.attributes.contains_key(&one.of) {
+            let place = &self.places[one.of as usize];
+            let extended = place.extended;
+            let extended = self.extended.get(extended as usize);
+            let extended = extended.map_or(0, len_of_extended);
+            let len = len_of_list(place.count, extended);
+            if len <= room_of_list(extended) || self.attributes.contains_key(&one.of) {
                 continue;
             }
             let had = self.had[one.of as usize];
             let had = before.filter(|_| had != NONE).and_then(|it| {
-                let had_len = (u64::from(it.place(had as usize).count) + 2) * ENTRY as u64;
-                same(had_len, len as u64, it.attributes_at(had)?)
+                same(
+                    it.len_of_list(had) as u64,
+                    len as u64,
+                    it.attributes_at(had)?,
+                )
             });
             let at = put(len as u64, What::Attributes(one.of), had);
             self.attributes.insert(one.of, at);
@@ -604,6 +630,12 @@ impl Plan<'_> {
         for one in &self.rights {
             ends.push(ends[ends.len() - 1] + one.len() as u32);
         }
+        let mut ends_of_extended = vec![0u32];
+        for part in (self.extended.iter()).flat_map(|one| [one.name.len(), one.value.len()]) {
+            ends_of_extended.push(ends_of_extended[ends_of_extended.len() - 1] + part as u32);
+        }
+        let extended = self.extended.into_iter();
+        let extended = extended.flat_map(|one| [one.name.into_bytes(), one.value]);
         let last = self.stretches.last().map_or(0, |one| one.at + one.count);
         let form = &self.form;
         let numbers = [
@@ -638,6 +670,8 @@ impl Plan<'_> {
         into.list(owners);
         into.list(by_id.iter().map(|(id, _)| *id));
         into.list(by_id.iter().map(|(_, index)| *index));
+        into.list(ends_of_extended);
+        into.list(extended.flatten());
         into.done()
     }
 }

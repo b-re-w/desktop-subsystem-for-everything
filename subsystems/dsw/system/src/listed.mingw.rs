@@ -16,7 +16,8 @@ use crate::journal::low;
 use crate::parts::each;
 use crate::rights::Rights;
 use dsw_volume::table::Table;
-use dsw_volume::tree::{Contents, Name, Node, Times, Tree, Which, TOP};
+use dsw_volume::tree::{Contents, Extended, Name, Node, Times, Tree, Which, MOST_OF_EXTENDED, TOP};
+use windows_sys::Wdk::Storage::FileSystem::NtQueryEaFile;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES};
 use windows_sys::Win32::Security::{
     GetKernelObjectSecurity, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
@@ -27,8 +28,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_EXTD_DIR_INFO, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    READ_CONTROL,
+    FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_STANDARD_INFO, READ_CONTROL,
 };
 
 /// The folders of the system whose files a guest's disk has.
@@ -187,6 +188,53 @@ fn rights(file: &File) -> io::Result<Vec<u8>> {
     }
 }
 
+/// What Windows wrote at a file when it installed it: which of its lists says who signed it. The kernel looks there first,
+/// and finds the signature or does not. Without it, it reads the lists one after the other, all 250 MiB of them.
+const WHERE_SIGNED: &str = "$CI.CATALOGHINT";
+
+/// Where it is said who signed `file`, if anywhere. Nothing else that somebody wrote at it is asked for.
+fn where_signed(file: &File) -> Option<Extended> {
+    /// Behind how far the next one is: its marks, how long its name and its value are, and these.
+    const HEAD: usize = 8;
+    let len = WHERE_SIGNED.len();
+    let mut asked = [0u32; 8];
+    // SAFETY: every bit pattern is a byte, and the words have no others.
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(asked.as_mut_ptr().cast::<u8>(), size_of_val(&asked))
+    };
+    bytes[4] = len as u8;
+    bytes[5..5 + len].copy_from_slice(WHERE_SIGNED.as_bytes());
+    let mut room = [0u32; (MOST_OF_EXTENDED + 16) / 4];
+    let mut told = Default::default();
+    // SAFETY: the handle is open, and each room is as long as said.
+    let status = unsafe {
+        NtQueryEaFile(
+            file.as_raw_handle(),
+            &mut told,
+            room.as_mut_ptr().cast(),
+            size_of_val(&room) as u32,
+            true,
+            asked.as_ptr().cast(),
+            // Up to the zero behind the name.
+            (5 + len + 1) as u32,
+            std::ptr::null(),
+            true,
+        )
+    };
+    // Most files that have none say so by that.
+    if status != 0 {
+        return None;
+    }
+    let room: Vec<u8> = room.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let (name, value) = (usize::from(room[5]), u16::from_le_bytes([room[6], room[7]]));
+    let from = HEAD + name + 1;
+    let value = room.get(from..from + usize::from(value))?.to_vec();
+    (!value.is_empty()).then(|| Extended {
+        name: WHERE_SIGNED.to_owned(),
+        value,
+    })
+}
+
 /// How long the rights at the beginning of `bytes` are, whose parts are named by where they are in it.
 fn len_of_rights(bytes: &[u8]) -> usize {
     let at = |place: usize| u32::from_le_bytes([0, 1, 2, 3].map(|index| bytes[place + index]));
@@ -224,6 +272,8 @@ pub fn disk_of(file: &File) -> io::Result<u64> {
 struct Known {
     /// The rights, each once.
     rights: Mutex<HashMap<Vec<u8>, u32>>,
+    /// Where files say that it is told who signed them, each once.
+    extended: Mutex<HashMap<Extended, u32>>,
     /// The files, by their numbers: one that has several names is opened once.
     files: Mutex<HashMap<u64, Node>>,
 }
@@ -234,13 +284,19 @@ fn held<T>(all: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// How the file at `path` is, with who may do what with it, which no list of a folder says.
 fn node(path: &Path, known: &Known) -> io::Result<Node> {
-    let file = open(path, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    let file = open(path, FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL)?;
     let times: FILE_BASIC_INFO = ask(&file, FileBasicInfo)?;
     let len: FILE_STANDARD_INFO = ask(&file, FileStandardInfo)?;
     let (id, rights) = (id(&file)?, rights(&file)?);
+    let is_folder = times.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let extended = (!is_folder).then(|| where_signed(&file)).flatten();
+    let extended = extended.map(|one| {
+        let mut all = held(&known.extended);
+        let next = all.len() as u32;
+        *all.entry(one).or_insert(next)
+    });
     let mut all = held(&known.rights);
     let next = all.len() as u32;
-    let is_folder = times.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     Ok(Node {
         is_folder,
         len: if is_folder { 0 } else { len.EndOfFile as u64 },
@@ -252,6 +308,7 @@ fn node(path: &Path, known: &Known) -> io::Result<Node> {
             read: times.LastAccessTime as u64,
         },
         rights: *all.entry(rights).or_insert(next),
+        extended,
         id,
     })
 }
@@ -313,6 +370,7 @@ fn names(path: &Path) -> io::Result<Vec<(String, Node)>> {
                         read: (*entry).LastAccessTime as u64,
                     },
                     rights: 0,
+                    extended: None,
                     id: low(&(*entry).FileId.Identifier),
                 };
                 ((*entry).NextEntryOffset, node, name)
@@ -424,6 +482,8 @@ pub fn list(system: &Path, folders: &[&str], before: Option<&Before<'_>>) -> io:
         // The files from there name their rights by the numbers there.
         let all = before.table.all_rights().into_iter().zip(0..);
         held(&known.rights).extend(all);
+        let all = before.table.all_extended().into_iter().zip(0..);
+        held(&known.extended).extend(all);
     }
     let was = |folder: Option<Which>, name: &str| {
         let mut all = before?.table.in_folder(folder?);
@@ -518,6 +578,11 @@ pub fn list(system: &Path, folders: &[&str], before: Option<&Before<'_>>) -> io:
     if folders.contains(&PARTS) {
         keep_systems(&mut tree, system, &packages(system)?, &mut left_out);
     }
+    let extended = known.extended.into_inner();
+    let extended = extended.unwrap_or_else(PoisonError::into_inner);
+    let mut extended: Vec<(Extended, u32)> = extended.into_iter().collect();
+    extended.sort_by_key(|(_, number)| *number);
+    tree.extended = extended.into_iter().map(|(one, _)| one).collect();
     let rights = known.rights.into_inner();
     let rights = rights.unwrap_or_else(PoisonError::into_inner);
     let mut rights: Vec<(Vec<u8>, u32)> = rights.into_iter().collect();
@@ -962,11 +1027,24 @@ mod tests {
         for (path, why) in &listed.left_out {
             println!("left out: {} {why}", path.display());
         }
+        // Nearly every program of the system says where it is told who signed it.
+        let count = listed.tree.nodes.iter().filter(|one| !one.is_folder);
+        let (count, told) = count.fold((0, 0), |(count, told), one| {
+            (count + 1, told + usize::from(one.extended.is_some()))
+        });
+        let kinds = listed.tree.extended.len();
+        println!("{told} of {count} files say where it is told who signed them, of {kinds} kinds");
+        assert!(told > 0);
         for rights in &listed.tree.rights {
             let read = Rights::read(rights).unwrap();
             assert_eq!(read.clone().without_accounts(), read);
         }
-        let table = Table::new(listed.tree, form()).unwrap();
+        // The files are more than the volume of the other tests has room for.
+        let form = Form {
+            sectors: 1 << 31,
+            ..form()
+        };
+        let table = Table::new(listed.tree, form).unwrap();
         let (mut count, mut wrong) = (0, Vec::new());
         let mut inside: HashMap<&str, usize> = HashMap::new();
         for which in 0..table.count() {

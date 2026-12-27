@@ -185,6 +185,16 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>, the
     }
 }
 
+/// Whether the kernel ended because something in it went wrong. Where nobody can tell, it is taken to be so.
+pub fn is_wrong_end(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing) -> bool {
+    let kernel = ready.linked.libraries.first();
+    let why = kernel.and_then(|kernel| {
+        let place = place_of(symbols, &kernel.sections, "KiBugCheckData")?;
+        space::read(memory, standing.tables, kernel.base + u64::from(place))
+    });
+    why != Some(0)
+}
+
 /// Where the kernel's function `name` is.
 pub fn function(ready: &Ready, symbols: &[u8], name: &str) -> Option<u64> {
     let kernel = ready.linked.libraries.first()?;
