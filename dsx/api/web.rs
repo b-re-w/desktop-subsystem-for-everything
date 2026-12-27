@@ -32,8 +32,10 @@ use crate::update::download::{Fetch, FileFetch};
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "web.linux.rs")]
 mod host;
 mod parts;
+mod reconnects;
 
 pub use parts::Remote;
+pub use reconnects::reconnects;
 
 /// How often a server may send on to another address.
 const MOST_REDIRECTS: usize = 10;
@@ -46,6 +48,10 @@ const NOT_STARTED: i32 = 2;
 
 /// curl's exit code for a step that took too long.
 const TIMED_OUT: i32 = 28;
+
+/// curl's exit codes for a server, or a proxy, that is not found or not reached, or whose connection ended:
+/// nobody refused anything.
+const AWAY: [i32; 8] = [5, 6, 7, TIMED_OUT, 35, 52, 55, 56];
 
 /// How an address is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +165,8 @@ impl Web {
         out: &mut dyn Write,
     ) -> Result<u64, String> {
         let agent = agent.unwrap_or(&self.agent);
-        let mut answer = self.ask(url, agent, policy, &What::From(0))?;
+        let answer = self.ask(url, agent, policy, &What::From(0));
+        let mut answer = answer.map_err(|refusal| refusal.why)?;
         copy(&mut answer, policy.limit, out)
     }
 
@@ -185,7 +192,8 @@ impl Web {
             if have == size {
                 return Ok(());
             }
-            let mut answer = self.ask(url, &self.agent, &self.policy, &What::From(have))?;
+            let answer = self.ask(url, &self.agent, &self.policy, &What::From(have));
+            let mut answer = answer.map_err(|refusal| refusal.why)?;
             let mut file = OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -225,7 +233,7 @@ impl Web {
         agent: &str,
         policy: &Policy,
         what: &What<'_>,
-    ) -> Result<Answer, String> {
+    ) -> Result<Answer, Refusal> {
         let mut waited = Duration::from_secs(1);
         let mut left = policy.again;
         loop {
@@ -237,7 +245,7 @@ impl Web {
                     std::thread::sleep(waited);
                     waited *= 2;
                 }
-                Err(refusal) => return Err(refusal.why),
+                Err(refusal) => return Err(refusal),
             }
         }
     }
@@ -430,6 +438,11 @@ impl Refusal {
     /// Whether a server that answers this may answer otherwise a little later.
     fn passes(status: u16) -> bool {
         matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+    }
+
+    /// Whether nobody answered, as when the computer has no connection.
+    fn is_away(&self) -> bool {
+        self.code.is_some_and(|code| AWAY.contains(&code))
     }
 
     fn last(why: String) -> Refusal {

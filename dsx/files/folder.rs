@@ -45,7 +45,7 @@ mod held;
 mod offered;
 
 pub use crate::passing::Passing;
-pub use coming::Bringing;
+pub use coming::{Bringing, Reconnects};
 pub use held::held;
 pub use offered::{Connect, Offered};
 

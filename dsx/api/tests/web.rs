@@ -326,6 +326,20 @@ fn x_fr36_parts_go_on_where_the_connection_ended() {
 }
 
 #[test]
+fn x_fr37_a_server_that_cannot_be_reached_is_told_from_one_that_refuses() {
+    // Nobody listens there any more.
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let why = Remote::new(web(), &url, 100).take(0, 5).unwrap_err();
+    assert_eq!(why.kind(), std::io::ErrorKind::NetworkUnreachable, "{why}");
+    let (url, server) = serve(vec![("404 Not Found", b"no".to_vec())]);
+    let why = Remote::new(web(), &url, 100).take(0, 5).unwrap_err();
+    assert_ne!(why.kind(), std::io::ErrorKind::NetworkUnreachable, "{why}");
+    server.join().unwrap();
+}
+
+#[test]
 fn x_fr36_a_server_that_gives_no_parts_is_told_apart() {
     let (url, server) = serve(vec![("200 OK", vec![7; 100])]);
     let why = Remote::new(web(), &url, 100).take(10, 5).unwrap_err();

@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
 use dsx_files::bytes::Bytes;
 use dsx_files::errno;
-use dsx_files::folder::{Bringing, Connect, Folders, Offered, READ};
+use dsx_files::folder::{Bringing, Connect, Folders, Offered, Reconnects, READ};
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 
@@ -44,6 +45,8 @@ impl Drop for Scratch {
 struct From {
     file: Vec<u8>,
     held: Mutex<BTreeMap<u64, bool>>,
+    /// The computer has no connection.
+    away: AtomicBool,
     changed: Condvar,
     /// How often each piece was read here.
     read: Mutex<BTreeMap<u64, usize>>,
@@ -68,6 +71,9 @@ impl From {
 
 impl Bytes for From {
     fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        if self.away.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::NetworkUnreachable.into());
+        }
         let piece = at / PIECE;
         *self.read.lock().unwrap().entry(piece).or_default() += 1;
         let mut held = self.held.lock().unwrap();
@@ -89,6 +95,8 @@ struct Both {
     offered: Arc<Offered>,
     folders: Arc<Folders>,
     open: u64,
+    by: Arc<Bringing>,
+    follows: Mutex<Receiver<Box<dyn Fn() + Send + Sync>>>,
     news: Mutex<Receiver<()>>,
 }
 
@@ -105,15 +113,20 @@ fn both(name: &str) -> Both {
     let from = Arc::new(From {
         file: whole.clone(),
         held: Mutex::default(),
+        away: AtomicBool::new(false),
         changed: Condvar::new(),
         read: Mutex::default(),
     });
     let offered = Arc::new(Offered::new());
-    offered.bring(
-        "a",
-        PATH,
-        Bringing::new(Arc::new(pieces), Arc::clone(&from) as _),
-    );
+    // The host's word on the connection is the test's to give, once somebody asked for it.
+    let (follow, follows) = channel::<Box<dyn Fn() + Send + Sync>>();
+    let follow: Mutex<Sender<_>> = Mutex::new(follow);
+    let reconnects: Reconnects = Box::new(move |tell| {
+        follow.lock().unwrap().send(tell).unwrap();
+        Ok(Box::new(()))
+    });
+    let by = Bringing::with_connection(Arc::new(pieces), Arc::clone(&from) as _, reconnects);
+    offered.bring("a", PATH, Arc::clone(&by));
     offered.lend("a", &folder).unwrap();
 
     let place = scratch.place();
@@ -144,6 +157,8 @@ fn both(name: &str) -> Both {
         offered,
         folders: Arc::new(folders),
         open,
+        by,
+        follows: Mutex::new(follows),
         news: Mutex::new(news),
     }
 }
@@ -215,6 +230,38 @@ fn x_fr36_a_piece_that_does_not_come_is_an_error_and_can_be_asked_for_again() {
     both.from.let_go(5);
     assert_eq!(both.wait(5, &mut 0), Ok(1));
     assert!(both.is_whole(5));
+}
+
+#[test]
+fn x_fr37_a_piece_waits_for_a_connection_and_comes_once_there_is_one() {
+    let both = both("away");
+    both.from.away.store(true, Ordering::SeqCst);
+    let mut asked = 0;
+    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    // Whoever has the pieces brought asks the host now, and nobody hears of an error.
+    let tell = both.follows.lock().unwrap().recv().unwrap();
+    assert_eq!(both.by.away(), 1);
+    assert!(both.news.lock().unwrap().try_recv().is_err());
+    // The connection is another, and still leads nowhere: it goes on waiting.
+    tell();
+    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    both.from.away.store(false, Ordering::SeqCst);
+    // Whether that was before the last try or after it, this is one more.
+    tell();
+    assert_eq!(both.wait(6, &mut asked), Ok(1));
+    assert!(both.is_whole(6));
+}
+
+#[test]
+fn x_fr37_a_piece_that_comes_says_that_the_connection_is_back() {
+    let both = both("back");
+    both.from.away.store(true, Ordering::SeqCst);
+    let mut asked = 0;
+    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    let _tell = both.follows.lock().unwrap().recv().unwrap();
+    both.from.away.store(false, Ordering::SeqCst);
+    assert_eq!(both.wait(9, &mut 0), Ok(1));
+    assert_eq!(both.wait(6, &mut asked), Ok(1));
 }
 
 #[test]

@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use dsx_transport::Closer;
 
 use crate::bytes::Bytes;
-use crate::pieces::{self, Here, Pieces, Sum, HEAD};
+use crate::pieces::{self, Here, Lent, Pieces, Sum, HEAD};
 
 use super::host::{self, For};
 use super::offered::lock;
@@ -438,11 +438,23 @@ fn join(connect: &Connect, folder: &str, path: &str) -> Result<(Joined, Sum, Her
     begun().map_err(|_| errno::EIO)
 }
 
+/// Has the host call `tell` when the computer's connection to the rest of the world may have come back, on any
+/// thread and as often as it likes, until what this gives is dropped, which waits for a call under way. The
+/// host calls because something happened, and never on a timer.
+pub type Reconnects =
+    Box<dyn Fn(Box<dyn Fn() + Send + Sync>) -> io::Result<Box<dyn Send>> + Send + Sync>;
+
 /// Has the pieces of a file brought when the kernel's process wants them, in the program that has the
 /// file. It is the only one that writes it.
+///
+/// A piece that nobody can be asked for, as the computer has no connection
+/// ([`ErrorKind::NetworkUnreachable`]), is no error: whoever wants it goes on waiting, and it is asked for
+/// again when the host says that the connection is another ([`Bringing::with_connection`]), when another
+/// piece comes, and when the user says so ([`Bringing::try_again`]).
 pub struct Bringing {
     pieces: Arc<Pieces>,
     from: Arc<dyn Bytes>,
+    reconnects: Option<Reconnects>,
     state: Mutex<Brings>,
 }
 
@@ -454,6 +466,10 @@ struct Brings {
     asked: BTreeSet<u64>,
     waiting: Vec<u64>,
     getting: usize,
+    /// Those that wait for a connection, which are asked for as well.
+    away: BTreeSet<u64>,
+    /// The host's word on the connection, while some wait for it.
+    follows: Option<Box<dyn Send>>,
 }
 
 impl Bringing {
@@ -462,8 +478,80 @@ impl Bringing {
         Arc::new(Self {
             pieces,
             from,
+            reconnects: None,
             state: Mutex::default(),
         })
+    }
+
+    /// As [`Bringing::new`], where pieces wait for a connection that is not there. Without this they do
+    /// not come then, which is an error for who wants them.
+    pub fn with_connection(
+        pieces: Arc<Pieces>,
+        from: Arc<dyn Bytes>,
+        reconnects: Reconnects,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            pieces,
+            from,
+            reconnects: Some(reconnects),
+            state: Mutex::default(),
+        })
+    }
+
+    /// How many pieces wait for a connection now.
+    pub fn away(&self) -> usize {
+        lock(&self.state).away.len()
+    }
+
+    /// Asks again for the pieces that wait for a connection.
+    pub fn try_again(self: &Arc<Self>) {
+        let these: Vec<u64> = {
+            let away = &mut lock(&self.state).away;
+            std::mem::take(away).into_iter().collect()
+        };
+        self.start(these);
+    }
+
+    /// `these` wait until the computer has a connection.
+    fn wait_for_connection(self: &Arc<Self>, these: &[u64], reconnects: &Reconnects) {
+        let follows = {
+            let mut state = lock(&self.state);
+            state.away.extend(these);
+            state.follows.is_some()
+        };
+        if follows {
+            return;
+        }
+        // The host may say at once how it is now: what came back since the piece was asked for counts too.
+        let of = Arc::downgrade(self);
+        let told = reconnects(Box::new(move || {
+            if let Some(of) = of.upgrade() {
+                of.try_again();
+            }
+        }));
+        match told {
+            // Another may have begun to as well.
+            Ok(follows) => drop(lock(&self.state).follows.replace(follows)),
+            Err(why) => {
+                eprintln!("nobody says when the connection is back: {why}");
+                let away = std::mem::take(&mut lock(&self.state).away);
+                away.iter()
+                    .for_each(|&piece| self.failed(piece, errno::EIO));
+            }
+        }
+    }
+
+    /// The host is no longer asked for its word on the connection when nothing waits for it.
+    fn rest(&self) {
+        let over = {
+            let mut state = lock(&self.state);
+            match state.away.is_empty() && state.getting == 0 {
+                true => state.follows.take(),
+                false => None,
+            }
+        };
+        // Without the lock: it waits for a call of the host's, which may want it.
+        drop(over);
     }
 
     /// Tells a reader what is there and what comes, on the caller's thread, until the reader's other
@@ -530,6 +618,11 @@ impl Bringing {
                 these.push(number);
             }
         }
+        self.start(these);
+    }
+
+    /// Has `these`, which are noted as asked for, got.
+    fn start(self: &Arc<Self>, mut these: Vec<u64>) {
         if these.is_empty() {
             return;
         }
@@ -563,22 +656,40 @@ impl Bringing {
     }
 
     /// Gets `these`, and then what waits meanwhile, all of it at once, until nothing does.
-    fn get(&self, mut these: Vec<u64>) {
+    fn get(self: &Arc<Self>, mut these: Vec<u64>) {
         while !these.is_empty() {
+            let (mut away, mut any_came) = (Vec::new(), false);
             self.pieces
                 .bring(&these, &*self.from, &mut |piece, came| match came {
-                    Ok(()) => self.came(piece),
+                    Ok(()) => {
+                        any_came = true;
+                        self.came(piece);
+                    }
+                    Err(why)
+                        if why.kind() == ErrorKind::NetworkUnreachable
+                            && self.reconnects.is_some() =>
+                    {
+                        away.push(piece);
+                    }
                     Err(why) => {
                         eprintln!("piece {piece} did not come: {why}");
                         self.failed(piece, errno_of(why));
                     }
                 });
+            if let (false, Some(reconnects)) = (away.is_empty(), &self.reconnects) {
+                self.wait_for_connection(&away, reconnects);
+            }
             let mut state = lock(&self.state);
             these = std::mem::take(&mut state.waiting);
+            if any_came && away.is_empty() {
+                // The connection is there: whatever waits for one is asked for too.
+                these.extend(std::mem::take(&mut state.away));
+            }
             if these.is_empty() {
                 state.getting -= 1;
             }
         }
+        self.rest();
     }
 }
 
@@ -592,13 +703,15 @@ fn errno_of(why: &io::Error) -> Errno {
 
 /// The files of the folders of one kernel's process whose content somebody brings.
 #[derive(Default)]
-pub(super) struct Brought(Vec<(String, String, Arc<Bringing>)>);
+pub(super) struct Brought(Vec<(String, String, Arc<Bringing>, Lent)>);
 
 impl Brought {
     pub(super) fn add(&mut self, folder: &str, path: &str, by: Arc<Bringing>) {
         self.0
-            .retain(|(known, file, _)| known != folder || file != path);
-        self.0.push((folder.to_owned(), path.to_owned(), by));
+            .retain(|(known, file, ..)| known != folder || file != path);
+        // The kernel's process may have it open until the folder is taken back.
+        let lent = by.pieces.lend();
+        self.0.push((folder.to_owned(), path.to_owned(), by, lent));
     }
 
     pub(super) fn remove_all(&mut self, folder: &str) {
@@ -612,15 +725,15 @@ impl Brought {
         let is_told = tells.is_some();
         let (reader, folder, path) = tells.or_else(|| read_about(WANTS, first))?;
         let found = self.0.iter();
-        let mut found = found.filter(|(known, file, _)| known == folder && file == path);
+        let mut found = found.filter(|(known, file, ..)| known == folder && file == path);
         found
             .next()
-            .map(|(.., by)| (Arc::clone(by), reader, is_told))
+            .map(|(_, _, by, _)| (Arc::clone(by), reader, is_told))
     }
 
-    /// Every reader is told nothing any more.
-    pub(super) fn end(&self) {
-        for (.., by) in &self.0 {
+    /// The kernel's process ended: nobody reads any of the files.
+    pub(super) fn end(&mut self) {
+        for (_, _, by, _) in self.0.drain(..) {
             lock(&by.state).readers.clear();
         }
     }

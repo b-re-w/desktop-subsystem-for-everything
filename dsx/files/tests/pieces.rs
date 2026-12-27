@@ -233,6 +233,26 @@ fn x_nfr11_what_the_user_chose_goes_only_when_the_user_says_so() {
 }
 
 #[test]
+fn x_nfr11_nothing_goes_of_a_file_that_a_kernel_has() {
+    let scratch = Scratch::new("lent");
+    let whole = whole();
+    let from = From::new(&whole);
+    let (file, _) = make(&scratch.file(), &whole);
+    let file = std::sync::Arc::new(file);
+    bring(&file, &[1, 2], &from);
+    let (one, other) = (file.lend(), file.lend());
+    drop(one);
+    let busy = io::ErrorKind::ResourceBusy;
+    assert_eq!(file.leave(1).unwrap_err().kind(), busy);
+    assert_eq!(file.leave_unused(&[1, 2]).unwrap_err().kind(), busy);
+    assert!(file.has(1) && file.check(1).unwrap());
+    // More of it may come.
+    assert_eq!(bring(&file, &[3], &from), [(3, None)]);
+    drop(other);
+    assert_eq!(file.leave_unused(&[1, 2]).unwrap(), 2);
+}
+
+#[test]
 fn x_fr36_no_other_list_of_pieces_is_taken() {
     let scratch = Scratch::new("list");
     let whole = whole();

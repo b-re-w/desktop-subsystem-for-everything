@@ -25,7 +25,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -230,6 +230,8 @@ impl Drop for Turn<'_> {
 }
 
 struct Note {
+    /// How many have the file lent now ([`Pieces::lend`]).
+    lent: usize,
     here: Here,
     kept: Here,
     file: File,
@@ -252,6 +254,7 @@ impl Pieces {
             file,
             sums,
             note: Mutex::new(Note {
+                lent: 0,
                 kept: here.clone(),
                 here,
                 file: note,
@@ -281,6 +284,7 @@ impl Pieces {
             file: Sparse::of(file, sums.length())?,
             sums,
             note: Mutex::new(Note {
+                lent: 0,
                 here,
                 kept,
                 file: note,
@@ -307,6 +311,13 @@ impl Pieces {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         Turn { of: self, piece }
+    }
+
+    /// The file is lent to a guest's kernel from now on until this is dropped. No piece goes meanwhile: the
+    /// kernel's programs may have it as their memory, and would find zeros there.
+    pub fn lend(self: &Arc<Self>) -> Lent {
+        self.note().lent += 1;
+        Lent(Arc::clone(self))
     }
 
     /// Which pieces are there now.
@@ -366,7 +377,7 @@ impl Pieces {
     }
 
     /// [`Pieces::leave`] for each of `these` that is there and not kept: nobody uses it, or the host's disk
-    /// is full. How many went.
+    /// is full. How many went. [`io::ErrorKind::ResourceBusy`] while the file is lent.
     pub fn leave_unused(&self, these: &[u64]) -> io::Result<u64> {
         let mut gone = 0;
         for &piece in these {
@@ -374,6 +385,7 @@ impl Pieces {
             {
                 // Asked and said in one: what the user chooses meanwhile stays.
                 let mut note = self.note();
+                note.is_not_lent()?;
                 if !note.here.has(piece) || note.kept.has(piece) {
                     continue;
                 }
@@ -389,7 +401,11 @@ impl Pieces {
     /// since that would be zeros at once, and nobody may ask for it before this returns.
     pub fn leave(&self, piece: u64) -> io::Result<()> {
         let _turn = self.turn(piece);
-        self.note().say(piece, false)?;
+        {
+            let mut note = self.note();
+            note.is_not_lent()?;
+            note.say(piece, false)?;
+        }
         self.empty(piece)
     }
 
@@ -454,7 +470,23 @@ impl Pieces {
     }
 }
 
+/// A file that is lent ([`Pieces::lend`]).
+pub struct Lent(Arc<Pieces>);
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.0.note().lent -= 1;
+    }
+}
+
 impl Note {
+    fn is_not_lent(&self) -> io::Result<()> {
+        match self.lent {
+            0 => Ok(()),
+            _ => Err(io::ErrorKind::ResourceBusy.into()),
+        }
+    }
+
     fn say(&mut self, piece: u64, is_there: bool) -> io::Result<()> {
         if !self.here.set(piece, is_there) {
             return Ok(());
