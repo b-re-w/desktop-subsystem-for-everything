@@ -291,6 +291,12 @@ fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str) {
         setup.number(name, number);
     }
     setup.text("CmdLine", END_OF_FIRST);
+    // An image that was made to be copied says that a copy is to be made one of its own first, by a program of the
+    // maker's. This system is new, and has nothing of another computer.
+    const COPIED: &str = "Respecialize";
+    if (hive.key(SETUP)).is_some_and(|key| key.number(COPIED).is_some()) {
+        setup.number(COPIED, 0);
+    }
     // What would be done before any program: it gives a copy of an installed system another identity, and this one has
     // none yet.
     const FIRST: &str = "SETUPEXECUTE";
@@ -487,24 +493,24 @@ mod tests {
         key.text("", r"X:\Windows\a.dll");
         key.text(r"x:\b", r#""x:\c" /d @X:\e,-1"#);
         key.text("Other", r"D:\f FOX:\g");
+        // A number, and letters of another language, that have the same bytes.
+        key.number("Number", u32::from_le_bytes(*b"X:\\\x03"));
+        key.text("Letters", "\u{3A58}\u{5C}");
         let mut file = all.file("SOFTWARE");
         on_the_guests_disk(&mut file).unwrap();
         let hive = Hive::read(&file).unwrap();
         let key = hive.key("A").unwrap();
         assert_eq!(key.text("").unwrap(), r"C:\Windows\a.dll");
         assert_eq!(key.text(r"C:\b").unwrap(), r#""C:\c" /d @C:\e,-1"#);
-        // A number, and letters of another language, that have the same bytes.
-        key.number("Number", u32::from_le_bytes(*b"X:\\\x03"));
-        key.text("Letters", "\u{3A58}\u{5C}");
         assert_eq!(key.text("Other").unwrap(), r"D:\f FOX:\g");
+        assert_eq!(key.number("Number"), Some(0x035C_3A58));
+        assert_eq!(key.text("Letters").unwrap(), "\u{3A58}\u{5C}");
     }
 
     #[test]
     fn w_fr8_the_libraries_that_an_image_names_are_of_the_versions_that_are_here() {
         const BELOW: &str = r"A\Winners";
         let file = |version: &str, other: &str| {
-        assert_eq!(key.number("Number"), Some(0x035C_3A58));
-        assert_eq!(key.text("Letters").unwrap(), "\u{3A58}\u{5C}");
             let mut all = Settings::default();
             for (part, version) in [("controls", version), (other, "1.0.0.1")] {
                 let key = all.key(&format!(r"{BELOW}\{part}\6.0"));
@@ -544,6 +550,13 @@ mod tests {
             assert_eq!(setup.number(name), Some(1));
         }
         assert_eq!(setup.number("OOBEInProgress"), Some(0));
+        assert_eq!(setup.number("Respecialize"), None);
+        let mut copied = Settings::default();
+        copied.key("Setup").number("Respecialize", 1);
+        let copied = settings::with(&made::system(), &copied).unwrap();
+        let copied = for_a_start(&copied).unwrap();
+        let key = Hive::read(&copied).unwrap().key("Setup").unwrap();
+        assert_eq!(key.number("Respecialize"), Some(0));
         let end = setup.text("CmdLine").unwrap();
         let ends = |name: &str| end.find(&format!(r"\Setup /v {name} /t REG_DWORD /d 0 /f"));
         assert!(ends("SystemSetupInProgress").unwrap() < ends("SetupType").unwrap());
