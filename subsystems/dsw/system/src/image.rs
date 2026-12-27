@@ -125,12 +125,14 @@ pub struct System<B: Bytes> {
 
 /// Where a start looks, as in a folder of an installed system. The settings here are the maker's own, of a
 /// system that nobody used yet.
-const PLACES: [&[&str]; 5] = [
+const PLACES: [&[&str]; 6] = [
     &["Windows", "System32"],
     &["Windows", "System32", "drivers"],
     &["Windows", "System32", "config"],
     &["Windows", "INF"],
     &["Windows", "apppatch"],
+    // What a new user begins with.
+    &["Users", "Default"],
 ];
 
 impl<B: Bytes> System<B> {

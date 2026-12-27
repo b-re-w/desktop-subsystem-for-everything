@@ -10,6 +10,9 @@
 //! 4. A package that names one of these as the one it belongs to counts as well: languages, and what is
 //!    delivered apart.
 //! 5. A part brings those that it depends on.
+//! 6. Some parts are nothing but lists of others, and an update divides these anew among lists that it numbers anew. What
+//!    names the new numbers is packed into a file of the installer's own, so all lists that differ from a named one in the
+//!    number alone count, and every version of each: together they are the same as before the update and after it.
 //!
 //! A part's file is named by what the part is, so only the files of the parts that are chosen are opened, and each
 //! once: what it needs and what it sets are read together.
@@ -334,6 +337,31 @@ fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
     }
 }
 
+/// What the name of a list of parts has before its number. `None` for any other part.
+fn list_of_parts(name: &str) -> Option<&str> {
+    let before = name.trim_end_matches(|letter: char| letter.is_ascii_digit());
+    before.ends_with("-deployment").then_some(before)
+}
+
+/// The lists whose names are `before` with a number, by the names of all `files`. `id` is one of them.
+fn lists_like(files: &HashMap<[String; 3], Vec<Alike>>, before: &str, id: &Id) -> Vec<Id> {
+    let key = if id.key.is_empty() { "none" } else { &id.key };
+    let same = files
+        .keys()
+        .filter(|[_, own, processor]| (&**own, &**processor) == (key, &*id.processor));
+    let named = same.filter_map(|[file, ..]| {
+        let rest = file.trim_end_matches(|letter: char| letter.is_ascii_digit());
+        let name = format!("{before}{}", &file[rest.len()..]);
+        // The file has a long name shortened, so it is the one that this name gives.
+        (shortened(&name, MOST_OF_A_NAME) == *file).then(|| Id {
+            name,
+            language: NEUTRAL.to_owned(),
+            ..id.clone()
+        })
+    });
+    named.collect()
+}
+
 /// The newest version of each part that is in `named` or that one of those needs, in the order of their names.
 /// `read` gives the text of a file.
 fn with_what_they_need(
@@ -346,8 +374,17 @@ fn with_what_they_need(
     let mut looked_for: HashSet<(*const Alike, String)> = HashSet::new();
     let mut parts: Vec<Part> = Vec::new();
     let mut waiting = named;
+    let mut lists: HashSet<[String; 3]> = HashSet::new();
     while !waiting.is_empty() {
         let mut wanted = Vec::new();
+        let more: Vec<Id> = (waiting.iter())
+            .filter_map(|id| Some((list_of_parts(&id.name)?, id)))
+            .filter(|(before, id)| {
+                lists.insert([before, &*id.key, &*id.processor].map(str::to_owned))
+            })
+            .flat_map(|(before, id)| lists_like(&files, before, id))
+            .collect();
+        waiting.extend(more);
         for id in waiting {
             if !asked.insert(id.clone()) {
                 continue;
@@ -364,15 +401,24 @@ fn with_what_they_need(
             }
         }
         let found = each(&wanted, |(id, alike)| {
+            let mut newest: Option<Part> = None;
             for (_, file) in &alike.versions {
                 let found = read(file).and_then(|told| part(&told, file, id));
                 let found = found.map_err(|why| format!("{file}: {why}"))?;
                 // Another one whose long name is shortened to the same may have a newer version.
-                if found.is_some() {
-                    return Ok(found);
+                newest = match (newest, found) {
+                    (Some(mut newest), Some(older)) => {
+                        newest.needs.extend(older.needs);
+                        Some(newest)
+                    }
+                    (newest, found) => newest.or(found),
+                };
+                // Of a list every version counts.
+                if newest.is_some() && list_of_parts(&id.name).is_none() {
+                    break;
                 }
             }
-            Ok(None)
+            Ok(newest)
         })?;
         let begun = parts.len();
         parts.extend(found.into_iter().flatten());
@@ -535,6 +581,51 @@ mod tests {
         assert_eq!(shortened("en-us", 8), "en-us");
         let [a, b] = LONG.map(|name| shortened(name, 40));
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn w_fr4_an_update_that_divides_the_lists_of_parts_anew_loses_none() {
+        const LIST: &str = "Microsoft-Windows-Client-Desktop-Required-Deployment";
+        let mut files: HashMap<String, String> = HashMap::new();
+        let mut add = |name: &str, version: &str, needs: &[&str]| {
+            let needs = needs.iter().map(|name| {
+                let named = any(name);
+                format!("<dependency><dependentAssembly>{named}</dependentAssembly></dependency>")
+            });
+            let needs: String = needs.collect();
+            let own = id(name, version, "neutral");
+            let short = shortened(&name.to_lowercase(), MOST_OF_A_NAME);
+            files.insert(
+                format!("amd64_{short}_31bf_{version}_none_1a.manifest"),
+                format!("<assembly>{own}{needs}</assembly>"),
+            );
+        };
+        // The first is what the installed system's packages name. The update has the second list, and no longer has
+        // everything in the first.
+        add(&format!("{LIST}04170"), "1.0.0.1", &["Smss", "Csrss"]);
+        add(&format!("{LIST}04170"), "1.0.0.9", &["Csrss"]);
+        add(&format!("{LIST}04190"), "1.0.0.9", &["Smss", "Fresh"]);
+        add(
+            "Microsoft-Windows-Other-Features-Deployment04190",
+            "1.0.0.9",
+            &["Not-On"],
+        );
+        for name in ["Csrss", "Fresh", "Not-On"] {
+            add(name, "1.0.0.9", &[]);
+        }
+        add("Smss", "1.0.0.1", &[]);
+        let named = Id {
+            name: format!("{LIST}04170").to_lowercase(),
+            key: "31bf".to_owned(),
+            processor: "amd64".to_owned(),
+            language: NEUTRAL.to_owned(),
+        };
+        let names = files.keys().cloned().collect();
+        let read = |file: &str| Ok(files[file].clone());
+        let parts = with_what_they_need(names, vec![named], &read).unwrap();
+        let parts = parts.iter().map(|one| &*one.id.name);
+        let parts: Vec<_> = parts.filter(|name| !name.contains("deployment")).collect();
+        assert_eq!(parts, ["csrss", "fresh", "smss"]);
     }
 
     #[test]

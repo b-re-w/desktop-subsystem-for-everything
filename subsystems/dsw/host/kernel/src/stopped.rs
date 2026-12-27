@@ -13,6 +13,7 @@ use dsx_syscall::x86_64::{Reg, Value};
 use crate::number;
 use crate::programs::{self, Program};
 use crate::reasons::{advice, name};
+use crate::threads;
 
 const PAGE_FAULT: u8 = 14;
 /// How many faults are told with their stacks beside the first one: of those that only a mistake makes.
@@ -493,6 +494,7 @@ pub fn told(
     let read = |at: u64| space::read(memory, standing.tables, at);
     gave_up(ready, symbols, &read);
     programs::tell(&programs);
+    threads::running(ready, symbols, memory, standing.tables);
     let asked = &ran.asked;
     println!("left the compartment so far: {:?}", ran.counts);
     if ran.interrupted > 0 {
