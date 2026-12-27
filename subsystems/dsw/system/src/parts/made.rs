@@ -98,7 +98,12 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         key.set("Autorecover MOFs", TEXTS, list.collect());
     }
     new.drivers = drivers::apart(&mut new.system);
-    // From here on every key has rights, and no longer the words that a part has for them.
+    Ok(new)
+}
+
+/// Gives every key of `new` its rights, where a part has words for them. How many kinds of words are not understood. What
+/// is added later has no rights by what is above it, so this is the last that is done.
+fn give_rights(new: &mut New) -> usize {
     let mut given = Given::default();
     for settings in [
         &mut new.system,
@@ -109,8 +114,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
     ] {
         given.to(settings);
     }
-    new.left += given.left;
-    Ok(new)
+    given.left
 }
 
 /// Rights, or how a part says them.
@@ -260,6 +264,12 @@ impl Made {
         let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
+        let left = give_rights(&mut new);
+        if left > 0 {
+            says(&format!(
+                "the rights of {left} kinds of keys are not understood"
+            ));
+        }
         // It is said last what they are of, so that a half of them is never taken for all.
         match fs::remove_file(&said) {
             Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(kept(why)),
@@ -575,7 +585,8 @@ mod tests {
     fn w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts() {
         let windows = crate::facts().windows.unwrap();
         let begun = std::time::Instant::now();
-        let new = settings(&Installed(windows.folder), &windows.edition, &|_| {}).unwrap();
+        let mut new = settings(&Installed(windows.folder), &windows.edition, &|_| {}).unwrap();
+        println!("{} kinds of rights not understood", give_rights(&mut new));
         let made = begun.elapsed();
         let len = new.system.file("SYSTEM").len() + new.software.file("SOFTWARE").len();
         let all = begun.elapsed();
