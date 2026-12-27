@@ -145,8 +145,6 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
 
     let mut extension = Filled::new(&more);
     extension.number("Size", more.len as u32)?;
-    extension.word("AcpiTable", given.tables.address)?;
-    extension.number("AcpiTableSize", given.tables.len)?;
     if extension.has("BootEntropyResult") {
         // The kernel's random numbers begin with the host's.
         let entropy = symbols.layout("_BOOT_ENTROPY_LDR_RESULT")?;
@@ -248,11 +246,7 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     let disks = space.give(&[0; 16], Holds::Heap)?;
     linked(space, disks, &[])?;
     block.word("ArcDiskInformation", disks)?;
-    if let Ok(layout) = symbols.layout("_CONFIGURATION_COMPONENT_DATA") {
-        // The firmware's own list of the computer's parts: the computer, and nothing below it.
-        let computer = space.give(&vec![0; layout.len], Holds::Heap)?;
-        block.word("ConfigurationRoot", computer)?;
-    }
+    block.word("ConfigurationRoot", parts(space, symbols, given.tables)?)?;
     let mut resources = None;
     if block.has("FirmwareInformation") {
         if let Some((told, list)) = firmware::put(space, symbols, given.tables.at)? {
@@ -296,6 +290,79 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         stack,
         processor,
     })
+}
+
+/// The parts of the computer as the firmware tells of them, a tree: the computer, and below it the ACPI
+/// tables, which are a part of it as well. The kernel finds them by the kind and the name of that part.
+/// Every Windows computer shows its own tree in the registry, below `HARDWARE\DESCRIPTION\System`.
+fn parts(space: &mut Space<'_>, symbols: &Symbols, tables: Tables) -> Result<u64> {
+    let layout = symbols.layout("_CONFIGURATION_COMPONENT_DATA")?;
+    let own = symbols.layout("_CONFIGURATION_COMPONENT")?;
+    let inside = layout.field("ComponentEntry")?;
+    // Each has the same length as the other, and names it.
+    let [computer, table] = [(); 2].map(|()| space.give(&vec![0; layout.len], Holds::Heap));
+    let (computer, table) = (computer?, table?);
+
+    // What the part has is a list of resources with one entry, of the kind that only its owner knows: where
+    // the list of the tables is in memory, how many stretches of memory there are, and those.
+    const OF_ITS_OWN: u8 = 5;
+    const ORDINARY: u32 = 1;
+    const WITH_TABLES: u32 = 3;
+    let after = tables.at + PAGE;
+    let memory = [
+        (0, tables.at, ORDINARY),
+        (tables.at, after, WITH_TABLES),
+        (after, space.memory().len() / PAGE * PAGE, ORDINARY),
+    ];
+    let mut told = Vec::new();
+    told.extend(tables.list.to_le_bytes());
+    told.extend((memory.len() as u64).to_le_bytes());
+    for (from, to, kind) in memory {
+        told.extend(from.to_le_bytes());
+        told.extend((to - from).to_le_bytes());
+        told.extend(u64::from(kind).to_le_bytes());
+    }
+    let mut has = vec![0; 28];
+    has[4] = 1;
+    has[8] = OF_ITS_OWN;
+    has[12..16].copy_from_slice(&(told.len() as u32).to_le_bytes());
+    has.extend(told);
+
+    const ADAPTER: u32 = 3;
+    const OF_SEVERAL_FUNCTIONS: u32 = 12;
+    for (at, (class, kind), name, has, links) in [
+        (
+            computer,
+            (0, 0),
+            "AT/AT COMPATIBLE",
+            Vec::new(),
+            ("Child", table),
+        ),
+        (
+            table,
+            (ADAPTER, OF_SEVERAL_FUNCTIONS),
+            "ACPI BIOS",
+            has,
+            ("Parent", computer),
+        ),
+    ] {
+        let mut part = Filled::new(&own);
+        part.number("Class", class)?;
+        part.number("Type", kind)?;
+        part.number("AffinityMask", u32::MAX)?;
+        part.number("ConfigurationDataLength", has.len() as u32)?;
+        part.number("IdentifierLength", name.len() as u32 + 1)?;
+        let name = space.give(&[name.as_bytes(), &[0]].concat(), Holds::Heap)?;
+        part.word("Identifier", name)?;
+        let mut whole = Filled::new(&layout);
+        whole.put_at(inside, &part.bytes)?;
+        whole.word(links.0, links.1)?;
+        if !has.is_empty() {
+            whole.word("ConfigurationData", space.give(&has, Holds::Heap)?)?;
+        }
+        space.change(at - KERNEL, &whole.bytes)?;
+    }
+    Ok(computer)
 }
 
 /// What the kernel says that it expects of its loader.
