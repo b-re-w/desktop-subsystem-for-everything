@@ -11,7 +11,8 @@ const PACKED: &[u8] = b"DCM\x01";
 pub fn common(unpacker: &[u8]) -> Result<Vec<u8>, String> {
     /// The kind it is kept under.
     const COMMON: u32 = 614;
-    let image = Image::read(unpacker)?;
+    // It is only looked into, so it may be of whichever processor.
+    let image = Image::of_any(unpacker)?;
     let bytes = image.laid_out();
     let found = image.resource(&bytes, COMMON);
     let found = found.ok_or("the system's library does not have what its files are like")?;

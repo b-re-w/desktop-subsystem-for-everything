@@ -336,6 +336,25 @@ pub struct Ran {
     pub interrupted: u32,
 }
 
+/// An address that leads to `at` for a processor that stands so, where the host does not tell it: one near what the
+/// registers have, or the one at which the start put it. `None` for what neither leads to.
+#[cfg(target_arch = "x86_64")]
+fn address_of(memory: &Pool, standing: &Standing, at: u64) -> Option<u64> {
+    let leads = |address: u64| {
+        let page = (address & !(PAGE - 1)) | (at % PAGE);
+        let found = crate::space::leads_from(memory, standing.tables, page);
+        (found == Some(at)).then_some(page)
+    };
+    let registers = [standing.stack, standing.result].into_iter();
+    let registers = registers.chain(standing.given).chain(standing.kept);
+    let near = registers.flat_map(|it| [it, it.wrapping_sub(PAGE), it.wrapping_add(PAGE)]);
+    near.chain([KERNEL + at]).find_map(leads)
+}
+
+/// How often one instruction of a stretch may be interrupted before it is done, until nobody looks any more.
+#[cfg(target_arch = "x86_64")]
+const AGAIN: u32 = 1000;
+
 /// How long an instruction can be.
 #[cfg(target_arch = "x86_64")]
 const LONGEST: u64 = 15;
@@ -417,6 +436,8 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
     };
     let is_watched = watch.is_some();
     let mut place = Place::Outside;
+    // Whether the host tells addresses.
+    let mut are_told = false;
     let gates = start.gates.base..=start.gates.base + u64::from(start.gates.limit);
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
@@ -517,11 +538,19 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 else {
                     continue;
                 };
+                // Where the host tells no addresses, the tables on the way look like anything else that is touched.
+                let tables = bare.standing().map_err(failed)?.tables;
+                let ways = touched.iter().map(|(_, address)| *address).chain([stands]);
+                let ways = ways
+                    .filter(|_| !are_told)
+                    .flat_map(|it| crate::space::tables_to(memory, tables, it));
+                let ways: Vec<u64> = ways.collect();
                 let within = watch.as_mut().and_then(|watch| {
                     let from = watch.from?;
                     let (end, tells) = watch.within.as_mut()?;
                     touched
                         .iter()
+                        .filter(|(touch, _)| !ways.contains(&(touch.at - touch.at % PAGE)))
                         .for_each(|(touch, address)| tells(touch, *address));
                     (from..*end).contains(&at).then_some(())
                 });
@@ -574,14 +603,23 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 else {
                     continue;
                 };
-                let tables = bare.standing().map_err(failed)?.tables;
+                let standing = bare.standing().map_err(failed)?;
+                let tables = standing.tables;
                 let leads = |address: u64| crate::space::leads_from(memory, tables, address);
+                are_told |= address.is_some();
+                let address = address.or_else(|| address_of(memory, &standing, at));
                 // Whoever is interrupted reads its gate first. Its handler may be in the page of the instruction, and
                 // is not seen to begin then. An instruction that reads a gate itself looks the same and would be
                 // sent away for ever: after so many times in a row it is taken for one.
                 const MOST: u32 = 64;
                 let is_gate = address.is_some_and(|address| gates.contains(&address));
                 let is_sent = is_gate && *sent < MOST;
+                if *sent >= AGAIN {
+                    // Its interrupts come faster than one instruction is looked at. The code goes on by itself.
+                    bare.look_at_all(false).map_err(failed)?;
+                    place = Place::Outside;
+                    continue;
+                }
                 if is_sent || runs && from != *stands {
                     // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
                     // did so far is done again when the handler is ready.
@@ -1587,8 +1625,8 @@ mod tests {
         #[cfg(windows)]
         const VECTOR: u8 = 0x40;
 
-        /// Runs a stretch of three instructions whose code is interrupted by what `arms` has the processor's
-        /// interrupt controller do, whose page is at rcx. What it ended with, which is how often the handler ran, how
+        /// Runs a stretch of four instructions. With the first the processor interrupts itself by its interrupt
+        /// controller, whose page is at rcx, and `arms` has that do more before. What it ended with, which is how often the handler ran, how
         /// often the stretch was interrupted, and what was told where that is not what it touches, once each.
         #[cfg(windows)]
         fn interrupted(arms: &[[u8; 10]]) -> (Ended, u32, Option<String>) {
@@ -1602,9 +1640,12 @@ mod tests {
             // `sti`.
             code.push(0xFB);
             let begin = code.len();
-            // The stretch: `mov rcx, [the data]`, `push rcx`, `pop rdx`. Then `cli`, `mov eax, r8d`, `ret`.
+            // The stretch: `mov dword ptr [rcx + 0x300], ...`, `mov rcx, [the data]`, `push rcx`, `pop rdx`. Then `cli`,
+            // `mov eax, r8d`, `ret`. An interrupt from before could come at once or behind the first instruction, as
+            // the processor likes.
+            code.extend([0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0]);
             code.extend([0x48, 0x8B, 0x0D]);
-            code.extend((DATA - CODE - begin as u32 - 7).to_le_bytes());
+            code.extend((DATA - CODE - begin as u32 - 17).to_le_bytes());
             code.extend([0x51, 0x5A, 0xFA, 0x44, 0x89, 0xC0, 0xC3]);
             // The handler: `inc r8d`, `mov dword ptr [r9 + 0xB0], 0`, `iretq`.
             assert!(code.len() < HANDLER);
@@ -1662,7 +1703,7 @@ mod tests {
                     steps: None,
                     from: Some(begins_at),
                     before: 0,
-                    within: Some((begins_at + 9, &mut touched)),
+                    within: Some((begins_at + 19, &mut touched)),
                     looks: None,
                 };
                 let ran = run(&memory, &ready.start, Some(watch)).unwrap();
@@ -1670,7 +1711,7 @@ mod tests {
                 ran
             });
             let stack = told.get(1).map_or(0, |(_, address, _)| *address);
-            let all = [(0, data, false), (7, stack, true), (8, stack, false)];
+            let all = [(10, data, false), (17, stack, true), (18, stack, false)];
             let other = (told != all).then(|| format!("{told:#x?} and not {all:#x?}"));
             (ran.ended, ran.interrupted, other)
         }
@@ -1679,24 +1720,21 @@ mod tests {
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
         fn w_fr1_an_interrupt_does_not_end_a_stretch_of_code_and_is_not_told() {
-            // The processor interrupts itself: `mov dword ptr [rcx + 0x300], ...`.
-            let itself = [0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0];
-            assert_eq!(interrupted(&[itself]), (Ended::Returned(1), 1, None));
+            assert_eq!(interrupted(&[]), (Ended::Returned(1), 1, None));
         }
 
         #[cfg(windows)]
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
         fn w_fr1_a_timer_that_goes_on_does_not_keep_a_stretch_of_code_from_its_end() {
-            // Its timer counts down from here at each turn of its clock, and begins anew each time. The code's time
-            // stands still while it is looked at, so the timer may not come in the stretch. The processor interrupts
-            // itself as well, so that the stretch is interrupted once at least.
-            let [a, b, c, d] = 100_000u32.to_le_bytes();
+            // Its timer counts down from here at each turn of its clock, and begins anew each time: some milliseconds, as
+            // the system's own. The code's time stands still while it is looked at, but going into it and out of it
+            // counts, and a tenth of this was too short for that where the host is a virtual machine itself.
+            let [a, b, c, d] = 1_000_000u32.to_le_bytes();
             let (ended, times, other) = interrupted(&[
                 [0xC7, 0x81, 0xE0, 3, 0, 0, 0xB, 0, 0, 0],
                 [0xC7, 0x81, 0x20, 3, 0, 0, VECTOR, 0, 2, 0],
                 [0xC7, 0x81, 0x80, 3, 0, 0, a, b, c, d],
-                [0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0],
             ]);
             // It came to its end, and all that it touches was told once, with nothing of the handler's.
             assert!(matches!(ended, Ended::Returned(1..)), "{ended:?}");

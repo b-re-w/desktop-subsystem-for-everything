@@ -35,6 +35,8 @@ pub trait Store: Sync {
     fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>>;
     /// The library of the system that unpacks them.
     fn unpacker(&self) -> io::Result<Vec<u8>>;
+    /// The file that says which editions are made of another one. `None` for a system without it.
+    fn editions(&self) -> io::Result<Option<Vec<u8>>>;
 }
 
 /// The system that is installed in a folder.
@@ -70,14 +72,26 @@ impl Store for Installed {
         let found = newest_unpacker(names(top.clone())?).ok_or(io::ErrorKind::NotFound)?;
         std::fs::read(top.join(found).join(UNPACKER))
     }
+
+    fn editions(&self) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.0.join(EDITIONS)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            file => file.map(Some),
+        }
+    }
 }
 
 pub const UNPACKER: &str = "wcp.dll";
+pub const EDITIONS: &str = "servicing/Editions/EditionMappings.xml";
 
 /// The folder of the newest version of the part that has the unpacker, among `folders`.
 pub fn newest_unpacker(folders: Vec<String>) -> Option<String> {
     let ours = folders.into_iter().filter_map(|folder| {
-        let rest = folder.strip_prefix("amd64_microsoft-windows-servicingstack_")?;
+        // What is before the name is the processor's. A system has one for its own.
+        let (processor, rest) = folder.split_once("_microsoft-windows-servicingstack_")?;
+        if !matches!(processor, "amd64" | "arm64") {
+            return None;
+        }
         let version = version(rest.split('_').nth(1)?)?;
         Some((version, folder))
     });
@@ -134,6 +148,7 @@ pub mod testing {
         pub parts: BTreeMap<String, Vec<u8>>,
         pub packages: BTreeMap<String, Vec<u8>>,
         pub unpacker: Vec<u8>,
+        pub editions: Option<Vec<u8>>,
     }
 
     impl Files {
@@ -158,6 +173,10 @@ pub mod testing {
         fn unpacker(&self) -> io::Result<Vec<u8>> {
             Ok(self.unpacker.clone())
         }
+
+        fn editions(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(self.editions.clone())
+        }
     }
 }
 
@@ -174,6 +193,9 @@ mod tests {
         folders.sort();
         let newest = newest_unpacker([folders.to_vec(), vec!["other".to_owned()]].concat());
         assert_eq!(newest, Some(folder("10.0.26100.10248")));
+        let on_arm = folder("10.0.26100.1").replace("amd64", "arm64");
+        let of_old = folder("10.0.26100.2").replace("amd64", "x86");
+        assert_eq!(newest_unpacker(vec![of_old, on_arm.clone()]), Some(on_arm));
         assert_eq!((version("1.2.3"), version("1.2.3.4.5")), (None, None));
     }
 

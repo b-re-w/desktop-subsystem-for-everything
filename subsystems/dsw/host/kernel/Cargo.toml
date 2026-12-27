@@ -13,9 +13,16 @@ publish.workspace = true
 name = "dsw-kernel"
 path = "src/main.rs"
 
+# Looks at the guest's disk without a guest.
+[[bin]]
+name = "dsw-disk"
+path = "src/disk.rs"
+
 [dependencies]
 dsw-nt = { path = "../../kernel/nt" }
 dsw-system = { path = "../../system" }
+dsw-volume = { path = "../../volume" }
+dsx-files = { path = "../../../../dsx/files" }
 dsx-memory = { path = "../../../../dsx/memory" }
 dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-linux"] }
 

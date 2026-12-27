@@ -12,18 +12,30 @@
 //! - [`sums`]: whether an image is the maker's.
 //! - [`kept`]: which image the user gave.
 //! - `signed` (Windows): whether the system's maker signed a program of this computer's system.
+//! - `disk` (Windows): the guest's disk, which is made of this computer's system once and looked after since.
+//! - `journal` (Windows): what changed on a disk of the host.
+//! - `listed` (Windows): the files of this computer's system for the guest's disk, where they are.
 //! - [`checked`]: which of them were found to be the maker's before.
 //! - [`identity`]: whether a file is still the one that was looked at.
 //! - [`parts`]: what a new system begins with, by what the parts of an installed one say.
 
 pub mod checked;
+#[cfg(windows)]
+#[path = "disk.mingw.rs"]
+pub mod disk;
 pub mod folder;
 #[cfg(windows)]
 #[path = "here.mingw.rs"]
 pub mod here;
 pub mod identity;
 pub mod image;
+#[cfg(windows)]
+#[path = "journal.mingw.rs"]
+pub mod journal;
 pub mod kept;
+#[cfg(windows)]
+#[path = "listed.mingw.rs"]
+pub mod listed;
 pub mod own;
 pub mod parts;
 #[cfg(windows)]
@@ -93,6 +105,12 @@ fn made(folder: &Path, release: Release, edition: String) -> Result<parts::made:
     Ok(parts::made::Made::new(system, release, edition, kept))
 }
 
+/// The disk of a guest that uses this computer's system, which is in `folder`.
+#[cfg(windows)]
+pub fn disk(folder: PathBuf) -> Result<disk::Disk, String> {
+    Ok(disk::Disk::new(folder, kept::folder()?.join("disk")))
+}
+
 /// Makes ahead what a guest's first start would wait for. `says` is told what goes on, a line at a time. Whether there
 /// was anything to do.
 pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
@@ -101,7 +119,12 @@ pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
             folder,
             release,
             edition,
-        } => made(&folder, release, edition)?.ready(says),
+        } => {
+            let made = made(&folder, release, edition)?.ready(says)?;
+            #[cfg(windows)]
+            let made = disk(folder)?.ready(says)? || made;
+            Ok(made)
+        }
         // An image has all of it as it is.
         source::Source::Image { .. } => Ok(false),
     }

@@ -83,13 +83,57 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
 
+      # What a test prints before it is done is a line without an end, which only a file has: a pipe shows it once the
+      # line is whole. So a run that hangs is cut off by its step, and the last step shows which test it was.
+      #
+      # One test compares with the image of the system's maker, which no runner has: it is named and left out.
       - name: Run the tests
         if: ${{ !cancelled() }}
         timeout-minutes: 15
+        shell: cmd
+        run: >-
+          cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path %MANIFEST% --
+          --include-ignored
+          --skip w_fr4_made_settings_are_those_of_the_makers_image
+          --skip w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts
+          --skip w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes
+          --nocapture --test-threads=1 > .scratch\logs\tests.txt 2>&1
+
+      - name: Make the settings of a new system of the runner's parts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: cmd
+        run: >-
+          cargo test --locked --target ${{ matrix.target }} --manifest-path %MANIFEST% -p dsw-system --
+          --ignored --nocapture w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts
+          > .scratch\logs\settings.txt 2>&1
+
+      - name: Compare the files of NTFS with those that Windows makes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: cmd
+        run: >-
+          cargo test --locked --target ${{ matrix.target }} --manifest-path %MANIFEST% -p dsw-volume --
+          --ignored --nocapture w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes
+          > .scratch\logs\ntfs.txt 2>&1
+
+      - name: Test the kernel's own compartment and a file shown as memory
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: cmd
+        run: >-
+          cargo test --locked --target ${{ matrix.target }} --manifest-path dsx/Cargo.toml
+          -p dsx-syscall -p dsx-memory --lib --
+          --include-ignored --nocapture --test-threads=1 bare:: shown_file::
+          > .scratch\logs\core.txt 2>&1
+
+      - name: Show what the tests said
+        if: always()
         run: |
-          cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- --include-ignored --nocapture --test-threads=1 *>&1 |
-            Tee-Object .scratch/logs/tests.txt
-          exit $LASTEXITCODE
+          foreach ($log in 'tests', 'settings', 'ntfs', 'core') {
+            "=== $log"
+            Get-Content ".scratch/logs/$log.txt" -ErrorAction SilentlyContinue
+          }
 
       - name: Keep the logs and the build
         if: ${{ !cancelled() }}
