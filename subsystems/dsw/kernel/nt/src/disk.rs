@@ -166,7 +166,38 @@ pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
     // A user who wants none says it so too.
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
     memory.set("PagingFiles", TEXTS, vec![0; 2]);
+    installed(&hive, &mut more, &set);
     settings::with(file, &more)
+}
+
+/// Has the system be one that is installed. Its maker's settings are those of one whose installer goes on at its first
+/// start and asks its user for what DSW knows.
+fn installed(hive: &Hive<'_>, more: &mut Settings, set: &str) {
+    const SETUP: &str = "Setup";
+    const NUMBERS: [&str; 5] = [
+        "OOBEInProgress",
+        "RestartSetup",
+        "SetupPhase",
+        "SetupType",
+        "SystemSetupInProgress",
+    ];
+    let setup = more.key(SETUP);
+    for name in NUMBERS {
+        setup.number(name, 0);
+    }
+    setup.text("CmdLine", "");
+    // What the first start does before any program: there is none of it without an installer.
+    const FIRST: &str = "SETUPEXECUTE";
+    let sessions = format!(r"{set}\Control\Session Manager");
+    let has_first = hive.key(&sessions).is_some_and(|key| {
+        let values = key.values().unwrap_or_default();
+        values
+            .iter()
+            .any(|(name, ..)| name.eq_ignore_ascii_case(FIRST))
+    });
+    if has_first {
+        more.key(&sessions).set(FIRST, TEXTS, vec![0; 2]);
+    }
 }
 
 /// The path of the set of settings that holds.
@@ -325,6 +356,7 @@ mod tests {
         assert_eq!(drivers.len(), 1);
         assert_eq!((&*drivers[0].path, drivers[0].list), (PATH, List::Boot));
         assert!(drivers[0].is_critical);
+        assert_eq!(hive.key("Setup").unwrap().number("SetupType"), Some(0));
         // What was there is there still.
         assert_eq!(hive.key("Select").unwrap().number("Current"), Some(1));
         // The kernel goes from the device's name to the package, from there to the service, and finds it.
