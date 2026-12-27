@@ -30,17 +30,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 /// The folders of the system whose files a guest's disk has.
-pub const FOLDERS: [&str; 6] = [
-    "System32",
-    "SysWOW64",
-    "WinSxS",
-    "Fonts",
-    "INF",
-    "SystemApps",
-];
+pub use crate::parts::places::FOLDERS;
+
+/// The one with all of the system's parts. Every other file of the system is one of these under another name.
+const PARTS: &str = "WinSxS";
 
 /// What in them is this computer's and its users', and no guest is given: the settings, the journals and what was done.
-const OF_THIS_COMPUTER: [&str; 12] = [
+const OF_THIS_COMPUTER: [&str; 15] = [
     r"system32\catroot2",
     r"system32\config",
     r"system32\logfiles",
@@ -51,6 +47,9 @@ const OF_THIS_COMPUTER: [&str; 12] = [
     r"system32\wdi",
     r"system32\wbem\repository",
     r"system32\microsoft\protect",
+    r"system32\winbiodatabase",
+    r"system32\spp\store",
+    r"system32\smi\store",
     r"syswow64\config",
     r"winsxs\temp",
 ];
@@ -512,6 +511,9 @@ pub fn list(system: &Path, folders: &[&str], before: Option<&Before<'_>>) -> io:
         }
         waiting = below;
     }
+    if folders.contains(&PARTS) {
+        keep_systems(&mut tree, &packages(system)?, &mut left_out);
+    }
     let rights = known.rights.into_inner();
     let rights = rights.unwrap_or_else(PoisonError::into_inner);
     let mut rights: Vec<(Vec<u8>, u32)> = rights.into_iter().collect();
@@ -522,6 +524,121 @@ pub fn list(system: &Path, folders: &[&str], before: Option<&Before<'_>>) -> io:
         left_out,
         spent,
     })
+}
+
+/// The names of the system's packages, in small letters. Each has a file by its name among those that say who signed what.
+fn packages(system: &Path) -> io::Result<HashSet<String>> {
+    let all = match std::fs::read_dir(system.join("servicing").join("Packages")) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        all => all?,
+    };
+    all.map(|one| Ok(stem(&one?.file_name().to_string_lossy())))
+        .collect()
+}
+
+/// A file's name without what is behind the last point, in small letters.
+fn stem(name: &str) -> String {
+    let name = name.to_lowercase();
+    name.rsplit_once('.')
+        .map_or(&*name, |(stem, _)| stem)
+        .to_owned()
+}
+
+/// Leaves in `tree` what is the system's own, and nothing that somebody installed on this computer: drivers of other makers
+/// with who signed them, their libraries, fonts, and what was written down here.
+///
+/// The system's files are those of its parts, by another name or as a copy that may be changed, and the lists of who
+/// signed what that its packages have. A folder goes with the last of its files.
+fn keep_systems(
+    tree: &mut Tree,
+    packages: &HashSet<String>,
+    left_out: &mut Vec<(PathBuf, String)>,
+) {
+    const LISTS: &str = "catroot";
+    let count = tree.nodes.len();
+    let (mut is_parts, mut has_lists) = (vec![false; count], vec![false; count]);
+    let mut copies: HashSet<(String, u64)> = HashSet::new();
+    // A folder is told of before what is in it.
+    for one in &tree.names {
+        let (folder, of) = (one.folder as usize, one.of as usize);
+        let node = &tree.nodes[of];
+        if node.is_folder {
+            is_parts[of] = is_parts[folder] || one.name == PARTS;
+            has_lists[of] = has_lists[folder] || one.name.eq_ignore_ascii_case(LISTS);
+        } else if is_parts[folder] {
+            is_parts[of] = true;
+            copies.insert((one.name.to_lowercase(), node.len));
+        }
+    }
+    let mut had = vec![false; count];
+    let mut has = vec![false; count];
+    let mut above = vec![TOP; count];
+    let is_kept: Vec<bool> = (tree.names.iter())
+        .map(|one| {
+            let (folder, of) = (one.folder as usize, one.of as usize);
+            had[folder] = true;
+            let node = &tree.nodes[of];
+            let is_kept = node.is_folder
+                || is_parts[of]
+                || copies.contains(&(one.name.to_lowercase(), node.len))
+                || has_lists[folder] && packages.contains(&stem(&one.name));
+            if node.is_folder {
+                above[of] = one.folder;
+            } else {
+                has[folder] |= is_kept;
+            }
+            is_kept
+        })
+        .collect();
+    // One is behind the folder that it is in, so from the last on each is done when its turn comes.
+    for of in (1..count).rev().filter(|of| tree.nodes[*of].is_folder) {
+        // One that is empty here is empty there.
+        has[of] |= !had[of];
+        has[above[of] as usize] |= has[of];
+    }
+    let names = std::mem::take(&mut tree.names).into_iter().zip(is_kept);
+    let mut out = 0;
+    tree.names = names
+        .filter(|(one, is_kept)| {
+            let of = one.of as usize;
+            // The folders that were asked for are there in any case.
+            let is_first = above[one.folder as usize] == TOP;
+            let is_kept = match tree.nodes[of].is_folder {
+                true => has[of] || is_first,
+                false => *is_kept,
+            };
+            out += usize::from(!is_kept);
+            is_kept
+        })
+        .map(|(one, _)| one)
+        .collect();
+    if out > 0 {
+        let why = format!("{out} files and folders are none of the system's own");
+        left_out.push((PathBuf::new(), why));
+    }
+    let mut is_named = vec![false; count];
+    is_named[TOP as usize] = true;
+    for one in &tree.names {
+        is_named[one.of as usize] = is_named[one.folder as usize];
+    }
+    tree.names.retain(|one| is_named[one.of as usize]);
+    let mut next = 0;
+    let numbers: Vec<Which> = (is_named.iter())
+        .map(|is_named| {
+            let number = next;
+            next += Which::from(*is_named);
+            number
+        })
+        .collect();
+    let mut index = 0;
+    tree.nodes.retain(|_| {
+        index += 1;
+        is_named[index - 1]
+    });
+    for one in &mut tree.names {
+        one.folder = numbers[one.folder as usize];
+        one.of = numbers[one.of as usize];
+    }
 }
 
 /// What the user is told when this computer's system put another file in the place of one that the guest did not read yet.
@@ -622,6 +739,60 @@ mod tests {
         }
         all.sort();
         all
+    }
+
+    #[test]
+    fn w_fr8_what_somebody_installed_on_this_computer_is_not_the_guests() {
+        let system = std::env::temp_dir().join(format!("dsw-installed-{}", std::process::id()));
+        for (path, holds) in [
+            ("WinSxS/part/a.dll", "library"),
+            ("WinSxS/part/b.xml", "words"),
+            ("WinSxS/device/device.inf", "device"),
+            ("servicing/Packages/Own~1.mum", ""),
+            // A copy that may be changed, and one that was.
+            ("System32/b.xml", "words"),
+            ("System32/other/b.xml", "others"),
+            ("System32/nvidia.dll", "of another maker"),
+            ("System32/CatRoot/{1}/Own~1.cat", "signed"),
+            ("System32/CatRoot/{1}/oem1.cat", "signed"),
+            ("System32/DriverStore/device.inf_1/device.PNF", "of here"),
+            ("System32/DriverStore/oem.inf_2/oem.inf", "oem"),
+        ] {
+            let path = system.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, holds).unwrap();
+        }
+        fs::create_dir_all(system.join("System32/empty")).unwrap();
+        for (from, to) in [
+            ("WinSxS/part/a.dll", "System32/A.dll"),
+            (
+                "WinSxS/device/device.inf",
+                "System32/DriverStore/device.inf_1/device.inf",
+            ),
+        ] {
+            fs::hard_link(system.join(from), system.join(to)).unwrap();
+        }
+        let listed = list(&system, &FOLDERS, None).unwrap();
+        let table = Table::new(listed.tree, form()).unwrap();
+        let all = paths(&table);
+        let all: Vec<_> = (all.iter())
+            .filter_map(|(path, ..)| path.strip_prefix(r"\Windows\System32\"))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                "A.dll",
+                "CatRoot",
+                r"CatRoot\{1}",
+                r"CatRoot\{1}\Own~1.cat",
+                "DriverStore",
+                r"DriverStore\device.inf_1",
+                r"DriverStore\device.inf_1\device.inf",
+                "b.xml",
+                "empty",
+            ]
+        );
+        fs::remove_dir_all(system).unwrap();
     }
 
     #[test]
