@@ -9,6 +9,7 @@
 //! - [`rows`]: how that file is read where it is.
 //! - [`letters`]: the large letter of each, for the order of names.
 //! - [`volume`]: the bytes of the volume, for any place that is read.
+//! - [`written`]: what a guest wrote, beside the bytes that its disk is made of.
 //! - [`disk`]: a disk with the volume as its one partition.
 //!
 //! What NTFS looks like on a disk is not documented by its maker. What is here is out of the public descriptions of it.
@@ -28,6 +29,7 @@ pub mod rows;
 pub mod table;
 pub mod tree;
 pub mod volume;
+pub mod written;
 
 /// The smallest part of the volume that has a number.
 pub const CLUSTER: u64 = 4096;
