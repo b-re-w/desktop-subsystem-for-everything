@@ -49,6 +49,7 @@
 //!   the HALs answers.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
 //!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
+//! - [`web_connections`]: connections to the web that the host's own library keeps from one question to the next.
 
 pub mod allowed;
 pub mod app_audio;
@@ -95,3 +96,4 @@ pub mod video_nal;
 pub mod video_pattern;
 pub mod video_restore;
 pub mod video_slots;
+pub mod web_connections;

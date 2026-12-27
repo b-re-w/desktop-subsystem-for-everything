@@ -312,6 +312,7 @@ fn x_fr36_parts_come_over_one_connection_and_each_as_it_comes() {
     // Nobody asks for what is not there.
     let past = remote.take(file.len() as u64 - 1, 2).unwrap_err();
     assert_eq!(past.kind(), std::io::ErrorKind::UnexpectedEof);
+    remote.rest();
     let asked = server.join().unwrap();
     assert_eq!(asked, ["0-69999,200000-200000,90000-99999"]);
 
@@ -327,8 +328,31 @@ fn x_fr36_parts_come_over_one_connection_and_each_as_it_comes() {
         })
         .unwrap();
     assert_eq!(count, wanted.len());
+    remote.rest();
     let asked = server.join().unwrap();
     assert_eq!(asked[1..], ["0-69999", "200000-200000", "90000-99999"]);
+}
+
+#[test]
+fn x_fr36_one_question_after_the_other_goes_over_the_connection_that_is_there() {
+    let file: Vec<u8> = (0..50_000u32).map(|at| (at / 5 % 247) as u8).collect();
+    let (url, server) = serve_parts(file.clone(), &[], 2, true);
+    let remote = Remote::new(web(), &url, file.len() as u64);
+    let read = |from: usize| {
+        let bytes = remote.take(from as u64, 5000).unwrap();
+        assert!(bytes == file[from..from + 5000], "{from}");
+    };
+    // The server takes no second connection before the first ended.
+    [0, 20_000, 10_000].into_iter().for_each(read);
+    // It does once nobody asks for a while.
+    remote.rest();
+    read(30_000);
+    remote.rest();
+    let asked = server.join().unwrap();
+    assert_eq!(
+        asked,
+        ["0-4999", "20000-24999", "10000-14999", "30000-34999"]
+    );
 }
 
 #[test]
@@ -348,6 +372,7 @@ fn x_fr36_parts_go_on_where_the_connection_ended() {
         })
         .unwrap();
     assert_eq!(count, 3);
+    remote.rest();
     let asked = server.join().unwrap();
     assert_eq!(
         asked,
@@ -358,6 +383,7 @@ fn x_fr36_parts_go_on_where_the_connection_ended() {
     let (url, server) = serve_parts(file.clone(), &[1], 1, true);
     let remote = Remote::new(web(), &url, file.len() as u64);
     assert!(remote.take(0, 10_000).is_err());
+    remote.rest();
     server.join().unwrap();
 }
 

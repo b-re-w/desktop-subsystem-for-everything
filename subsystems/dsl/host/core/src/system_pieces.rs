@@ -462,6 +462,7 @@ impl Bytes for Made {
 
     fn rest(&self) {
         *self.disk.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.from.rest();
     }
 }
 
