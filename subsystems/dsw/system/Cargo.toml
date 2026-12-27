@@ -25,6 +25,7 @@ dsx-memory = { path = "../../../dsx/memory" }
 # Whoever reads the disk reads it as any other bytes.
 dsx-files = { path = "../../../dsx/files" }
 windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",

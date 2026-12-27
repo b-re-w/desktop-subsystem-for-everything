@@ -4,7 +4,7 @@
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
 //!            [--show <place>[:<structure>]]... [--trace <depth>] [--mark <place>:<structure>[-<field>,...]]...
-//!            [--reads <place>:<structure>]...
+//!            [--reads <place>:<structure>]... [--no-disk] [--threads]
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
 //!                          in that time, then how, and ends. `--show` has it say what is
@@ -29,6 +29,8 @@
 //!                          `--touches Function+0x10~0x40` has it say every address that the kernel reads or
 //!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile and what the
 //!                          stretch calls, until it leaves the stretch. Both are places of instructions
+//!                          `--no-disk` starts it without its system disk. `--threads` has it say at the end where
+//!                          every thread of the kernel is and what it waits for
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -49,11 +51,14 @@ mod reasons;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod threads;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod trace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use dsw_nt::disk::{Disk, Own};
 use dsw_nt::linked::Files;
 use dsw_nt::pe::Image;
 use dsw_nt::start::{function, prepare, Ready, KERNEL_FILE};
@@ -64,7 +69,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--threads] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -82,6 +87,8 @@ struct Asked {
     trace: Option<u64>,
     from: Option<(String, u32)>,
     touches: Option<(String, u64, u64)>,
+    no_disk: bool,
+    threads: bool,
     add: Vec<String>,
     word: Vec<String>,
     mark: Vec<String>,
@@ -113,6 +120,8 @@ fn read(words: &[String]) -> Option<Asked> {
                 asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
             }
             "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--no-disk" => asked.no_disk = true,
+            "--threads" => asked.threads = true,
             "--touches" => {
                 let said = words.next()?;
                 let (said, time) = said.rsplit_once('#').unwrap_or((said, "1"));
@@ -165,6 +174,55 @@ fn about(files: &dyn Files) -> Result<(), String> {
     Ok(())
 }
 
+/// The driver of the disk, which this program has in itself. Empty where it was built without.
+const DRIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswdisk.sys"));
+
+/// The disk of the guest: of this computer's own system, where that is a guest's. It gets ready while the kernel does.
+#[cfg(windows)]
+fn first_disk() -> Result<Option<impl Disk>, String> {
+    if DRIVER.is_empty() {
+        println!("this program was built without a driver for the guest's disk, so there is none");
+        return Ok(None);
+    }
+    dsw_system::first_disk(|line| println!("the disk: {line}"))
+}
+
+/// Only a Windows host has files that a disk is made of yet.
+#[cfg(not(windows))]
+fn first_disk() -> Result<Option<impl Disk>, String> {
+    Ok(None::<NoDisk>)
+}
+
+#[cfg(not(windows))]
+struct NoDisk;
+
+#[cfg(not(windows))]
+impl Disk for NoDisk {
+    fn len(&self) -> u64 {
+        0
+    }
+
+    fn id(&self) -> [u8; 16] {
+        [0; 16]
+    }
+
+    fn read(&self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn write(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn keep(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn forget(&self, _: u64, _: u64) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+}
+
 fn start(asked: &Asked) -> Result<(), String> {
     let (files, said): (Box<dyn Files>, _) = match (&asked.system, &asked.settings) {
         (Some(path), None) => dsw_system::named(path)?,
@@ -180,16 +238,27 @@ fn start(asked: &Asked) -> Result<(), String> {
     let len = len.ok_or("that is more memory than there is")?;
     let memory = Pool::create(len).map_err(|why| format!("the guest's memory: {why}"))?;
     let begun = std::time::Instant::now();
+    let disk = match asked.symbols.is_some() && asked.system.is_none() && !asked.no_disk {
+        true => first_disk()?,
+        false => None,
+    };
     let ready = match (&asked.call, &asked.symbols) {
         (Some((library, name, numbers)), _) => function(&memory, &*files, library, name, numbers)?,
         (None, Some(symbols)) => {
             let read = std::fs::read(symbols);
             let read = read.map_err(|why| format!("reading {}: {why}", symbols.display()))?;
-            prepare(&memory, &*files, &read, &asked.options)?
+            let own = disk.as_ref().map(|disk| Own {
+                disk,
+                driver: DRIVER,
+            });
+            prepare(&memory, &*files, &read, &asked.options, own)?
         }
         (None, None) => return Err(USAGE.to_owned()),
     };
     println!("it was ready after {:?}", begun.elapsed());
+    for (what, long) in &ready.spent {
+        println!("  {what}: {long:?}");
+    }
     for library in &ready.linked.libraries {
         println!("{:#x} {:#x} {}", library.base, library.len, library.name);
     }
@@ -213,7 +282,13 @@ fn start(asked: &Asked) -> Result<(), String> {
         Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
         None => Vec::new(),
     };
-    run(&memory, &ready, &symbols, asked)
+    run(
+        &memory,
+        &ready,
+        &symbols,
+        asked,
+        disk.as_ref().map(|disk| disk as _),
+    )
 }
 
 /// How often a run with an end says where it stands.
@@ -260,8 +335,14 @@ fn stop_when_asked(
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<(), String> {
-    use dsw_nt::start::{run, Ended, Ran, Watch};
+fn run(
+    memory: &Pool,
+    ready: &Ready,
+    symbols: &[u8],
+    asked: &Asked,
+    disk: Option<&dyn Disk>,
+) -> Result<(), String> {
+    use dsw_nt::start::{run_from, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
     let mut stands = |ran: &Ran| {
@@ -329,7 +410,30 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         before: asked.from.as_ref().map_or(0, |(_, time)| time - 1),
         looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
-    let ran = run(memory, &ready.start, watch)?;
+    let ran = run_from(memory, &ready.start, watch, disk)?;
+    if disk.is_some() {
+        let counts = &ran.asked.disk;
+        println!(
+            "the disk was read {} times, {} KiB in all",
+            counts.reads,
+            counts.bytes / 1024
+        );
+        println!(
+            "and written {} times, {} KiB in all, and {} times it was to keep all",
+            counts.writes,
+            counts.written / 1024,
+            counts.kept
+        );
+        println!("the last of these, the latest first:");
+        for (at, len, is_write) in &counts.last {
+            let did = if *is_write { "wrote" } else { "read" };
+            let what = disk.map(|disk| disk.tells(*at)).unwrap_or_default();
+            println!("  {did} {len:#x} bytes at {at:#x}: {what}");
+        }
+        for wrong in &ran.asked.wrong {
+            println!("the disk: {wrong}");
+        }
+    }
     if let Some(trace) = &trace {
         println!("{} instructions were gone through", trace.steps);
     }
@@ -340,6 +444,9 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         }
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
+            if asked.threads {
+                threads::tell(ready, symbols, memory, standing);
+            }
             for one in &asked.show {
                 stopped::show(ready, symbols, memory, standing, one);
             }
@@ -352,7 +459,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked) -> Result<(), String> {
+fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked, _: Option<&dyn Disk>) -> Result<(), String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 

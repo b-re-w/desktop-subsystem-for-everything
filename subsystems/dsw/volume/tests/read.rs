@@ -403,9 +403,9 @@ fn check(given: &Tree, volume: &Volume<Made>) -> (Names, Vec<Vec<u8>>) {
         let all = &held[&(places[of] & 0xFFFF_FFFF)];
         let times = &all[&(0x10, String::new())];
         assert_eq!(word(times, 0), node.times.made);
-        // The top folder is hidden and of the system as well.
+        // The top folder is hidden and of the system, whatever it is made of.
         let is_top = of == TOP as usize;
-        assert_eq!(number(times, 32), if is_top { 0x26 } else { 0x20 });
+        assert_eq!(number(times, 32), if is_top { 6 } else { 0x20 });
         // Two of the three rights are the same.
         let right = number(times, 0x34);
         assert_eq!(right, [0x101, 0x102, 0x101][node.rights as usize]);

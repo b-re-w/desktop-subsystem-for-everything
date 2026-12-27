@@ -35,6 +35,34 @@ fn place(ready: &Ready, symbols: &[u8], at: u64) -> Option<String> {
     Some(said)
 }
 
+/// The place `at` in a library, and with `is_behind_call` only one that a call instruction is right before: what a stack has
+/// of the function that called.
+pub fn called_from(
+    ready: &Ready,
+    symbols: &[u8],
+    read: &dyn Fn(u64) -> Option<u64>,
+    at: u64,
+    is_behind_call: bool,
+) -> Option<String> {
+    let said = place(ready, symbols, at)?;
+    if !is_behind_call {
+        return Some(said);
+    }
+    let byte = |back: u64| {
+        let at = at.checked_sub(back)?;
+        read(at & !7).map(|word| (word >> (at % 8 * 8)) as u8)
+    };
+    // One with a distance, and those by an address in memory or in a register.
+    const NEAR: u8 = 0xE8;
+    const OTHER: u8 = 0xFF;
+    let is_call = |more: u8| more >> 3 & 7 == 2;
+    let others = [(2, 1), (3, 2), (6, 5), (7, 6)].into_iter();
+    let mut others = others.map(|(first, more)| Some((byte(first)?, byte(more)?)));
+    let is_other =
+        others.any(|two| two.is_some_and(|(first, more)| first == OTHER && is_call(more)));
+    (byte(5) == Some(NEAR) || is_other).then_some(said)
+}
+
 /// What is at the address `at`: a library, or what the start put there.
 fn region(ready: &Ready, symbols: &[u8], at: u64) -> String {
     let taken = |at: u64| {

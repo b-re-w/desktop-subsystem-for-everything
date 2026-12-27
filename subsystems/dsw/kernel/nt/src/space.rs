@@ -350,6 +350,20 @@ pub fn read(memory: &Pool, top: u64, address: u64) -> Option<u64> {
     word_in(memory, at).ok()
 }
 
+/// Fills `into` with what is at `address`, as [`read`] finds it. `None` where nothing is.
+pub fn read_all(memory: &Pool, top: u64, address: u64, into: &mut [u8]) -> Option<()> {
+    let mut done = 0;
+    while done < into.len() {
+        let now = address.checked_add(done as u64)?;
+        let len = (PAGE - now % PAGE).min((into.len() - done) as u64) as usize;
+        let at = found(memory, top, now).ok()??;
+        memory.commit(at, len as u64).ok()?;
+        memory.read(at, &mut into[done..done + len]).ok()?;
+        done += len;
+    }
+    Some(())
+}
+
 /// Writes `bytes` at `address`, as [`read`] finds it. `None`, and nothing or a part written, where nothing is.
 pub fn write(memory: &Pool, top: u64, address: u64, bytes: &[u8]) -> Option<()> {
     let mut done = 0;

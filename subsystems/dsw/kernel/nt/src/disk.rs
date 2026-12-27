@@ -1,0 +1,326 @@
+//! The guest's system disk, as far as a start has to do with it: our driver among those that begin with the kernel, what
+//! the settings say of it, and what the driver asks the kernel's process for.
+//!
+//! The driver is an ordinary one of Windows' own storage (a miniport of Storport), in `guest/disk`. It has no hardware
+//! and asks by one instruction for each request, which comes back when the request is done. What is read goes where the
+//! guest's tables say, page by page, so whole pages may later be shown there instead of copied.
+
+use crate::settings::{Settings, BYTES, TEXTS};
+use dsx_memory::Pool;
+use std::collections::VecDeque;
+
+/// The port that the driver asks by, which no device ever had.
+pub const PORT: u16 = 0xE6;
+
+// What it asks, in the first register of a function. Behind that are a place on the disk, a length, and an address.
+const ABOUT: u64 = 0;
+const READ: u64 = 1;
+const WRITE: u64 = 2;
+const KEEP: u64 = 3;
+const FORGET: u64 = 4;
+/// What is answered for one that was not done.
+const WRONG: u32 = 1;
+/// How much is copied in one go.
+const PART: u64 = 64 << 10;
+
+const SERVICE: &str = "dswdisk";
+/// The service of the file system that is on the disk.
+pub const FILE_SYSTEM: &str = "Ntfs";
+/// Its file below the folder of the system.
+pub const PATH: &str = r"System32\drivers\dswdisk.sys";
+
+/// A disk that a guest starts from.
+pub trait Disk {
+    /// How many bytes it has.
+    fn len(&self) -> u64;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// What tells it from others, as its list of partitions has it.
+    fn id(&self) -> [u8; 16];
+
+    fn read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()>;
+
+    fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Has all that was written until now be there after whatever happens to the host.
+    fn keep(&self) -> std::io::Result<()>;
+
+    /// Nobody needs these bytes any more. They read as zeros from then on.
+    fn forget(&self, at: u64, len: u64) -> std::io::Result<()>;
+
+    /// What is at `at`, in words for whoever looks into a start.
+    fn tells(&self, at: u64) -> String {
+        let _ = at;
+        String::new()
+    }
+}
+
+/// The disk of a start, and the driver for it, which is this project's own.
+#[derive(Clone, Copy)]
+pub struct Own<'a> {
+    pub disk: &'a dyn Disk,
+    pub driver: &'a [u8],
+}
+
+/// How often the disk was asked, and for how much.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub reads: u64,
+    pub bytes: u64,
+    pub writes: u64,
+    pub written: u64,
+    /// How often all was to be kept.
+    pub kept: u64,
+    /// Where the last reads and writes were, how long, and which of the two each was.
+    pub last: VecDeque<(u64, u64, bool)>,
+}
+
+/// How many of them are kept.
+const LAST: usize = 64;
+
+/// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered, and 0 when it
+/// was done. An error is for whoever runs the kernel to tell.
+pub fn answer(
+    disk: &dyn Disk,
+    memory: &Pool,
+    tables: u64,
+    given: [u64; 4],
+    counts: &mut Counts,
+) -> (u32, Option<String>) {
+    let [what, at, len, into] = given;
+    let put = |address: u64, bytes: &[u8]| {
+        let done = crate::space::write(memory, tables, address, bytes);
+        done.ok_or_else(|| format!("the disk's driver has nothing at {address:#x}"))
+    };
+    let done = match what {
+        ABOUT => {
+            let about = [&disk.len().to_le_bytes()[..], &disk.id()].concat();
+            match len == about.len() as u64 {
+                true => put(into, &about),
+                false => Err(format!("the disk's driver asks for {len} bytes about it")),
+            }
+        }
+        READ => {
+            counts.reads += 1;
+            counts.bytes += len;
+            counts.last.truncate(LAST - 1);
+            counts.last.push_front((at, len, false));
+            let mut part = vec![0; len.min(PART) as usize];
+            (0..len.div_ceil(PART)).try_for_each(|index| {
+                let from = index * PART;
+                let part = &mut part[..(len - from).min(PART) as usize];
+                let read = disk.read(at.saturating_add(from), part);
+                read.map_err(|why| format!("reading the disk at {at:#x}: {why}"))?;
+                put(into.wrapping_add(from), part)
+            })
+        }
+        WRITE => {
+            counts.writes += 1;
+            counts.written += len;
+            counts.last.truncate(LAST - 1);
+            counts.last.push_front((at, len, true));
+            let mut part = vec![0; len.min(PART) as usize];
+            (0..len.div_ceil(PART)).try_for_each(|index| {
+                let from = index * PART;
+                let part = &mut part[..(len - from).min(PART) as usize];
+                let address = into.wrapping_add(from);
+                let read = crate::space::read_all(memory, tables, address, part);
+                read.ok_or_else(|| format!("the disk's driver has nothing at {address:#x}"))?;
+                let written = disk.write(at.saturating_add(from), part);
+                written.map_err(|why| format!("writing to the disk at {at:#x}: {why}"))
+            })
+        }
+        KEEP => {
+            counts.kept += 1;
+            let kept = disk.keep();
+            kept.map_err(|why| format!("keeping what is on the disk: {why}"))
+        }
+        FORGET => {
+            let done = disk.forget(at, len);
+            done.map_err(|why| format!("forgetting a part of the disk at {at:#x}: {why}"))
+        }
+        what => Err(format!("the disk's driver asks for {what}")),
+    };
+    match done {
+        Ok(()) => (0, None),
+        Err(why) => (WRONG, Some(why)),
+    }
+}
+
+/// Adds the driver to the settings of a system: as a service that begins with the kernel, as a package of drivers, by
+/// which the kernel finds the driver of a device, and the device itself, which nothing else tells of. `set` is the path of
+/// the set of settings that holds.
+pub fn add_to_system(all: &mut Settings, set: &str) {
+    /// The kind of device: what a disk is connected to.
+    const CLASS: &str = "{4d36e97b-e325-11ce-bfc1-08002be10318}";
+    const CLASS_BYTES: [u8; 16] = [
+        0x7B, 0xE9, 0x36, 0x4D, 0x25, 0xE3, 0xCE, 0x11, 0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03,
+        0x18,
+    ];
+    const FILE: &str = "dswdisk.inf";
+    const PACKAGE: &str = "dswdisk.inf_amd64_0000000000000001";
+    const CONFIGURATION: &str = "DSWDisk";
+    const DEVICE: &str = "DSWDISK";
+    /// 28 December 2026, as the system counts time, and version 0.0.1.0.
+    const DATE: u64 = 134_428_896_000_000_000;
+    const VERSION: u64 = 1 << 16;
+
+    let texts = |some: &[&str]| -> Vec<u8> {
+        let units = some.iter().flat_map(|one| one.encode_utf16().chain([0]));
+        units.chain([0]).flat_map(u16::to_le_bytes).collect()
+    };
+    let service = all.key(&format!(r"{set}\Services\{SERVICE}"));
+    service.text("ImagePath", PATH);
+    service.text("Group", "SCSI Miniport");
+    service.text("DisplayName", "System disk of DSW");
+    // A driver of a device, which begins with the kernel, and without which nothing is to start.
+    for (name, number) in [("Type", 1), ("Start", 0), ("ErrorControl", 3)] {
+        service.number(name, number);
+    }
+    service.set("Owners", TEXTS, texts(&[FILE]));
+    /// What says of the driver that it is one of Storport's, for a device that is on no bus, and of its disk that it is
+    /// nothing one can touch.
+    fn parameters(all: &mut Settings) {
+        const VIRTUAL: u32 = 0xE;
+        all.number("BusType", VIRTUAL);
+        all.key("PnpInterface").number("0", 1);
+    }
+    parameters(service.key("Parameters"));
+
+    let drivers = all.key("DriverDatabase");
+    // For a device that has exactly this name.
+    let device = drivers.key(&format!(r"DeviceIds\Root\{DEVICE}"));
+    device.set(FILE, BYTES, vec![1, 0xFF, 0, 0]);
+    let class = drivers.key(&format!(r"DeviceIds\{CLASS}"));
+    class.set(FILE, 0, Vec::new());
+    let file = drivers.key(&format!(r"DriverInfFiles\{FILE}"));
+    file.set("", TEXTS, texts(&[PACKAGE]));
+    file.text("Active", PACKAGE);
+    file.set("Configurations", TEXTS, texts(&[CONFIGURATION]));
+    let package = drivers.key(&format!(r"DriverPackages\{PACKAGE}"));
+    let mut version = vec![0xFF, 0xFF, 9, 0, 0, 0, 0, 0];
+    version.extend(CLASS_BYTES);
+    version.extend(DATE.to_le_bytes());
+    version.extend(VERSION.to_le_bytes());
+    package.set("Version", BYTES, version);
+    package.text("", FILE);
+    package.text("Provider", "Thisisthepy");
+    // Somebody signed it whom the system does not know: neither its maker nor one that it asked to look at drivers.
+    package.number("SignerScore", 0x0F00_0000);
+    package.number("StatusFlags", 0x12);
+    let descriptor = package.key(&format!(r"Descriptors\Root\{DEVICE}"));
+    descriptor.text("Configuration", CONFIGURATION);
+    descriptor.text("Manufacturer", "Thisisthepy");
+    descriptor.text("Description", "System disk of DSW");
+    let configuration = package.key(&format!(r"Configurations\{CONFIGURATION}"));
+    configuration.text("Service", SERVICE);
+    configuration.number("ConfigScope", 0xF7F);
+    configuration.number("ConfigFlags", 0);
+    parameters(configuration.key(&format!(r"Services\{SERVICE}\Parameters")));
+
+    // As the system's maker leaves the devices that nothing finds, for the kernel to set up at the first start.
+    const TO_BE_SET_UP: u32 = 0x20;
+    let device = all.key(&format!(r"{set}\Enum\ROOT\{DEVICE}\0000"));
+    device.set("HardwareID", TEXTS, texts(&[&format!(r"ROOT\{DEVICE}")]));
+    device.number("ConfigFlags", TO_BE_SET_UP);
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// A disk whose bytes tell where they are, but for those that were written.
+    pub struct Counted(pub u64, pub RefCell<HashMap<u64, u8>>);
+
+    impl Counted {
+        pub fn new(len: u64) -> Counted {
+            Counted(len, RefCell::default())
+        }
+    }
+
+    impl Disk for Counted {
+        fn len(&self) -> u64 {
+            self.0
+        }
+
+        fn id(&self) -> [u8; 16] {
+            *b"a disk of tests!"
+        }
+
+        fn read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()> {
+            if at + into.len() as u64 > self.0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            for (index, into) in into.iter_mut().enumerate() {
+                *into = ((at + index as u64) / 512) as u8;
+            }
+            let written = self.1.borrow();
+            for (index, into) in into.iter_mut().enumerate() {
+                if let Some(byte) = written.get(&(at + index as u64)) {
+                    *into = *byte;
+                }
+            }
+            Ok(())
+        }
+
+        fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+            let all = (at..).zip(bytes.iter().copied());
+            self.1.borrow_mut().extend(all);
+            Ok(())
+        }
+
+        fn keep(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn forget(&self, at: u64, len: u64) -> std::io::Result<()> {
+            self.write(at, &vec![0; len as usize])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::{first, List};
+    use crate::hive::Hive;
+    use crate::{made, settings};
+
+    #[test]
+    fn w_fr8_the_disks_driver_begins_with_the_kernel_by_the_settings() {
+        let mut more = Settings::default();
+        add_to_system(&mut more, "ControlSet001");
+        let system = settings::with(&made::system(), &more).unwrap();
+        let hive = Hive::read(&system).unwrap();
+        let drivers = first(&hive, "ControlSet001", None);
+        assert_eq!(drivers.len(), 1);
+        assert_eq!((&*drivers[0].path, drivers[0].list), (PATH, List::Boot));
+        assert!(drivers[0].is_critical);
+        // What was there is there still.
+        assert_eq!(hive.key("Select").unwrap().number("Current"), Some(1));
+        // The kernel goes from the device's name to the package, from there to the service, and finds it.
+        let database = |path: &str| hive.key(&format!(r"DriverDatabase\{path}")).unwrap();
+        let device = hive.key(r"ControlSet001\Enum\ROOT\DSWDISK\0000").unwrap();
+        assert!(device
+            .values()
+            .unwrap()
+            .iter()
+            .any(|(name, ..)| name == "HardwareID"));
+        let files = database(r"DeviceIds\Root\DSWDISK").values().unwrap();
+        let file = &files[0].0;
+        let package = database(&format!(r"DriverInfFiles\{file}"))
+            .text("Active")
+            .unwrap();
+        let package = |path: &str| database(&format!(r"DriverPackages\{package}\{path}"));
+        let configuration = package(r"Descriptors\Root\DSWDISK")
+            .text("Configuration")
+            .unwrap();
+        let service = package(&format!(r"Configurations\{configuration}")).text("Service");
+        assert_eq!(service, Some(drivers[0].service.clone()));
+    }
+}

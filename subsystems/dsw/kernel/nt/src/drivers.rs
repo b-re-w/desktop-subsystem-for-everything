@@ -98,8 +98,9 @@ fn texts(key: Option<Key<'_>>, name: &str) -> Vec<String> {
 }
 
 /// The drivers that `settings` have begin with the kernel, in the order in which they do, by the set of settings whose
-/// path is `set`.
-pub fn first(settings: &Hive<'_>, set: &str) -> Vec<Driver> {
+/// path is `set`. The one of `file_system` is among them as well: the settings leave it for later, and a loader knows that
+/// nothing can be read from the disk before.
+pub fn first(settings: &Hive<'_>, set: &str, file_system: Option<&str>) -> Vec<Driver> {
     /// The kinds of services that are drivers: of devices, of file systems, and what knows file systems.
     const DRIVERS: u32 = 1 | 2 | 8;
     const WITH_THE_KERNEL: u32 = 0;
@@ -124,10 +125,12 @@ pub fn first(settings: &Hive<'_>, set: &str) -> Vec<Driver> {
     let mut found: Vec<((usize, usize, u32), Driver)> = Vec::new();
     for one in services {
         let is_driver = one.number("Type").is_some_and(|kind| kind & DRIVERS != 0);
-        if !is_driver || one.number("Start") != Some(WITH_THE_KERNEL) {
+        let service = one.name();
+        let is_file_system = file_system.is_some_and(|it| it.eq_ignore_ascii_case(&service));
+        let begins = one.number("Start") == Some(WITH_THE_KERNEL) || is_file_system;
+        if !is_driver || !begins {
             continue;
         }
-        let service = one.name();
         let Some(path) = below_system(&service, one.text("ImagePath").as_deref()) else {
             continue;
         };
@@ -148,7 +151,7 @@ pub fn first(settings: &Hive<'_>, set: &str) -> Vec<Driver> {
             service,
             path,
             list: List::of(&group),
-            is_critical: one.number("ErrorControl") == Some(CRITICAL),
+            is_critical: is_file_system || one.number("ErrorControl") == Some(CRITICAL),
         };
         found.push(((place, listed, tag), driver));
     }
@@ -180,7 +183,7 @@ mod tests {
 
     fn found(all: &Settings) -> Vec<Driver> {
         let file = all.file("SYSTEM");
-        first(&Hive::read(&file).unwrap(), SET)
+        first(&Hive::read(&file).unwrap(), SET, None)
     }
 
     #[test]
@@ -252,8 +255,25 @@ mod tests {
         assert!(found(&all)[0].is_critical);
         assert!(first(
             &Hive::read(&Settings::default().file("SYSTEM")).unwrap(),
-            SET
+            SET,
+            None
         )
         .is_empty());
+    }
+
+    #[test]
+    fn w_fr8_the_file_system_of_the_disk_begins_with_the_kernel_too() {
+        let mut all = Settings::default();
+        for (name, start) in [("Ntfs", 3), ("Other", 3)] {
+            let service = all.key(&format!(r"{SET}\Services\{name}"));
+            service.number("Type", 2);
+            service.number("Start", start);
+        }
+        let file = all.file("SYSTEM");
+        let hive = Hive::read(&file).unwrap();
+        assert!(first(&hive, SET, None).is_empty());
+        let found = first(&hive, SET, Some("NTFS"));
+        assert_eq!(found.len(), 1);
+        assert_eq!((&*found[0].service, found[0].is_critical), ("Ntfs", true));
     }
 }

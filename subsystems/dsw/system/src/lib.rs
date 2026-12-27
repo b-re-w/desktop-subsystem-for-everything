@@ -111,6 +111,18 @@ pub fn disk(folder: PathBuf) -> Result<disk::Disk, String> {
     Ok(disk::Disk::new(folder, kept::folder()?.join("disk")))
 }
 
+/// The disk that a guest of this computer's system starts from, which gets ready meanwhile. `None` where the guest's
+/// system is not this computer's own.
+#[cfg(windows)]
+pub fn first_disk(
+    says: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<Option<disk::First>, String> {
+    match source::choose(&facts())? {
+        source::Source::Host { folder, .. } => disk(folder)?.first(says).map(Some),
+        source::Source::Image { .. } => Ok(None),
+    }
+}
+
 /// Makes ahead what a guest's first start would wait for. `says` is told what goes on, a line at a time. Whether there
 /// was anything to do.
 pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {

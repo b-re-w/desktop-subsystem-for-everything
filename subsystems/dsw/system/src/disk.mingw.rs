@@ -11,14 +11,20 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use dsw_volume::disk::{sectors_of_volume, BEFORE};
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
 use dsw_volume::volume::Volume;
+use dsw_volume::written::{belongs_to, Start, Written};
+use dsw_volume::SECTOR;
 use dsx_files::bytes::Bytes;
 use dsx_memory::ShownFile;
+use windows_sys::Wdk::System::SystemInformation::{
+    NtQuerySystemInformation, SystemTimeOfDayInformation,
+};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
 };
@@ -31,6 +37,9 @@ use crate::parts::made::{alone, put};
 const STATE: &str = "state";
 const TABLE: &str = "table-";
 const ALONE: &str = "making";
+/// What the guest wrote, and which clusters of the disk that is.
+const DATA: &str = "written";
+const MARKS: &str = "written.marks";
 /// Raised when the same files are to give another table.
 const VERSION: u32 = 1;
 
@@ -75,7 +84,8 @@ impl State {
     }
 }
 
-type Found = Result<Volume<Held>, String>;
+/// The volume, and which state of the system it is.
+type Found = Result<(Volume<Held>, u64), String>;
 
 /// The disk of a guest that starts meanwhile. Whoever reads it first waits until it is ready.
 ///
@@ -89,6 +99,10 @@ pub struct Coming {
 impl Coming {
     /// The volume, once it is ready.
     pub fn volume(&self) -> Result<&Volume<Held>, String> {
+        self.found().map(|(volume, _)| volume)
+    }
+
+    fn found(&self) -> Result<&(Volume<Held>, u64), String> {
         let volume = self.volume.get_or_init(|| {
             let thread = self
                 .thread
@@ -111,6 +125,58 @@ impl Bytes for Coming {
     }
 }
 
+/// The whole disk, with the volume as its one partition, and what the guest wrote to it.
+pub struct First {
+    disk: Written<dsw_volume::disk::Disk<Coming>>,
+    len: u64,
+}
+
+impl First {
+    fn made_of(&self) -> &dsw_volume::disk::Disk<Coming> {
+        self.disk.base()
+    }
+
+    /// The number of the state of the system that the disk's places are of.
+    fn state(&self) -> io::Result<u64> {
+        let found = self.made_of().volume().found();
+        found.map(|(_, state)| *state).map_err(io::Error::other)
+    }
+}
+
+impl dsw_nt::disk::Disk for First {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn id(&self) -> [u8; 16] {
+        self.made_of().id
+    }
+
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        self.disk.read(at, into)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.disk.write(at, bytes, self.state()?)
+    }
+
+    fn keep(&self) -> io::Result<()> {
+        self.disk.keep()
+    }
+
+    fn forget(&self, at: u64, len: u64) -> io::Result<()> {
+        self.disk.forget(at, len, self.state()?)
+    }
+
+    fn tells(&self, at: u64) -> String {
+        let first = BEFORE * SECTOR;
+        match (at.checked_sub(first), self.made_of().volume().volume()) {
+            (Some(at), Ok(volume)) if at < volume.len() => volume.tells(at),
+            _ => "the list of partitions".to_owned(),
+        }
+    }
+}
+
 fn open_table(path: &Path) -> io::Result<Option<Table>> {
     let file = match File::open(path) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -123,6 +189,37 @@ fn open_table(path: &Path) -> io::Result<Option<Table>> {
     // file that is shown.
     let shown = unsafe { ShownFile::of(&file)? };
     Ok(Table::open(Arc::new(shown)))
+}
+
+/// What to say when another guest has the disk.
+fn in_use(why: &io::Error) -> Option<String> {
+    let is_so = why.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32);
+    is_so.then(|| "the guest's disk is in use: DSW is already running".to_owned())
+}
+
+/// What tells this start of the host from every other: when it was, whatever the clock was set to since.
+fn host_start() -> io::Result<Start> {
+    /// When it was, the time now, the zone's distance, its number, nothing, how far the clock was set, and how long it slept.
+    const WORDS: usize = 6;
+    let mut told = [0i64; WORDS];
+    // SAFETY: there is as much room as said.
+    let status = unsafe {
+        NtQuerySystemInformation(
+            SystemTimeOfDayInformation,
+            told.as_mut_ptr().cast(),
+            size_of_val(&told) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!("Windows says {status:#x}")));
+    }
+    let [when, _, _, _, set, _] = told;
+    let mut start = [0; 16];
+    start[..8].copy_from_slice(&when.wrapping_sub(set).to_le_bytes());
+    // An empty one stands for none.
+    start[15] = 1;
+    Ok(start)
 }
 
 /// How large the disk with `folder` is: the guest sees a disk as large as the one that has what it writes.
@@ -161,11 +258,102 @@ impl Disk {
 
     /// Gets the disk ready beside what the caller goes on with. `says` is told what goes on, by another thread.
     pub fn begin(self, says: impl Fn(&str) + Send + Sync + 'static) -> Coming {
-        let thread = std::thread::spawn(move || self.open(&says));
+        self.begin_from(None, says)
+    }
+
+    /// As [`Disk::begin`]. With `pinned` it is the disk as it was in that state of the system: a guest wrote to it by the
+    /// places it had then.
+    fn begin_from(
+        self,
+        pinned: Option<u64>,
+        says: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Coming {
+        let thread = std::thread::spawn(move || {
+            let begun = Instant::now();
+            let volume = self.look_or(pinned, &says);
+            says(&format!("ready after {:?}", begun.elapsed()));
+            volume
+        });
         Coming {
             thread: Mutex::new(Some(thread)),
             volume: OnceLock::new(),
         }
+    }
+
+    fn look_or(&self, pinned: Option<u64>, says: Says<'_>) -> Found {
+        let volume = |table: Table| Volume {
+            table,
+            contents: Held::new(self.system.clone()),
+        };
+        let Some(state) = pinned else {
+            let (table, _) = self.look(says)?;
+            // It is the newest one, which this has just seen to.
+            let state = State::read(&self.folder).map(|state| state.table);
+            let state = state.ok_or("the state of the disk was not kept")?;
+            return Ok((volume(table), state));
+        };
+        let table = open_table(&self.table(state)).map_err(|why| why.to_string())?;
+        let table = table.ok_or_else(|| {
+            format!("a guest wrote to its disk as it was in the state {state}, which is not there any more")
+        })?;
+        if State::read(&self.folder).is_some_and(|newest| newest.table != state) {
+            says("this computer's Windows has changed since the guest wrote to its disk: it goes on with the files as they were, and one that is another now cannot be read");
+        }
+        Ok((volume(table), state))
+    }
+
+    /// The state that the guest's writes are of, if it ever wrote.
+    fn pinned(&self) -> io::Result<Option<u64>> {
+        match File::open(self.folder.join(MARKS)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            marks => belongs_to(&marks?),
+        }
+    }
+
+    /// The disk, whose volume gets ready beside what the caller goes on with. How large it is, is known at once but for
+    /// the very first time.
+    pub fn first(self, says: impl Fn(&str) + Send + Sync + 'static) -> Result<First, String> {
+        let kept = |why: io::Error| format!("keeping the disk in {}: {why}", self.folder.display());
+        fs::create_dir_all(&self.folder).map_err(kept)?;
+        // Nobody else has these two while this guest is there.
+        let alone = |name: &str| {
+            let mut how = OpenOptions::new();
+            let how = how.read(true).write(true).create(true).truncate(false);
+            how.share_mode(0).open(self.folder.join(name))
+        };
+        let pinned = self
+            .pinned()
+            .map_err(|why| in_use(&why).unwrap_or_else(|| kept(why)))?;
+        let open =
+            |name: &str| alone(name).map_err(|why| in_use(&why).unwrap_or_else(|| kept(why)));
+        let (data, marks) = (open(DATA)?, open(MARKS)?);
+        let known = |disk: &Disk| {
+            let state = pinned.or_else(|| Some(State::read(&disk.folder)?.table));
+            let table = disk.table(state?);
+            let table = open_table(&table).ok()??;
+            Some((table.sectors(), table.serial()))
+        };
+        let known = known(&self);
+        let folder = self.folder.clone();
+        let coming = self.begin_from(pinned, says);
+        let (sectors, serial) = match known {
+            Some(known) => known,
+            None => {
+                let table = &coming.volume()?.table;
+                (table.sectors(), table.serial())
+            }
+        };
+        let id = |of: &[u8; 8]| -> [u8; 16] {
+            let [low, high] = [*of, serial.to_le_bytes()];
+            std::array::from_fn(|at| if at < 8 { low[at] } else { high[at - 8] })
+        };
+        let disk = dsw_volume::disk::Disk::new(coming, sectors, id(b"DSW disk"), id(b"DSW part"));
+        let len = disk.len();
+        let start = host_start().map_err(|why| format!("when this computer was started: {why}"))?;
+        let disk = Written::open(disk, len, data, marks, start);
+        let disk =
+            disk.map_err(|why| format!("what the guest wrote, in {}: {why}", folder.display()))?;
+        Ok(First { disk, len })
     }
 
     /// The disk's volume, as this computer's system is now.
@@ -293,7 +481,14 @@ impl Disk {
     /// Removes the tables that no guest uses any more. Windows refuses for one that is shown to somebody, and the next
     /// one who comes by here removes it.
     fn remove_others(&self, newest: u64) {
-        for number in self.numbers().filter(|one| *one != newest) {
+        // A guest's writes belong to the places of one of them.
+        let Ok(pinned) = self.pinned() else {
+            return;
+        };
+        let old = self
+            .numbers()
+            .filter(|one| *one != newest && Some(*one) != pinned);
+        for number in old {
             let _ = fs::remove_file(self.table(number));
         }
     }
@@ -363,6 +558,28 @@ mod tests {
         let none = Disk::new(top.join("none"), top.join("other")).begin(|_| {});
         assert!(none.read(0, &mut boot).is_err() && none.volume().is_err());
         drop(coming);
+        // What a guest writes is there the next time, also when this computer's system has changed meanwhile, and nobody
+        // else has the disk as long as the guest does.
+        use dsw_nt::disk::Disk as _;
+        let first = || Disk::new(system.clone(), top.join("kept")).first(|_| {});
+        let guest = first().unwrap();
+        let at = guest.len() / 2 / 4096 * 4096;
+        guest.write(at, &[7; 4096]).unwrap();
+        assert!(first().err().unwrap().contains("already running"));
+        guest.keep().unwrap();
+        let state = guest.state().unwrap();
+        drop(guest);
+        fs::write(system.join("INF/three.inf"), "three").unwrap();
+        assert_eq!(disk.ready(quiet), Ok(true));
+        let guest = first().unwrap();
+        assert_eq!(guest.state().unwrap(), state);
+        let mut read = [0; 512];
+        guest.read(at, &mut read).unwrap();
+        assert_eq!(read, [7; 512]);
+        drop(guest);
+        for name in [DATA, MARKS] {
+            fs::remove_file(disk.folder.join(name)).unwrap();
+        }
         // A table that is cut off is made again.
         drop((first, second, third));
         let number = State::read(&disk.folder).unwrap().table;

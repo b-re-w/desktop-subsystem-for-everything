@@ -124,7 +124,7 @@ impl Plan<'_> {
         }
         let numbers = &numbers[of_before.len()..];
         let place = |node: Node, rights: u32| Place {
-            attributes: node.attributes & KEPT_ATTRIBUTES,
+            attributes: node.attributes,
             rights,
             len: node.len,
             times: node.times,
@@ -143,12 +143,13 @@ impl Plan<'_> {
             if node.is_folder && node.len != 0 {
                 return Err("a folder holds bytes".to_owned());
             }
-            Ok(place(node, rights))
+            let attributes = node.attributes & KEPT_ATTRIBUTES;
+            Ok(place(Node { attributes, ..node }, rights))
         });
         let mut top = made.next().transpose()?;
         // Of every disk the top folder is hidden and of the system, whatever the folder is that it is made of.
         if let Some(top) = &mut top {
-            top.attributes |= own::HIDDEN_OF_SYSTEM;
+            top.attributes = own::HIDDEN_OF_SYSTEM;
         }
         let when = self.form.made;
         for index in 0..own::NAMES.len() {
@@ -176,7 +177,9 @@ impl Plan<'_> {
         for (index, name) in own::NAMES.iter().enumerate() {
             let in_more = own::IN_MORE.contains(&index);
             let folder = if in_more { own::MORE } else { own::TOP };
-            told.push(self.name(folder, index, name, 3)?);
+            // Windows gives those of the last folder names of no kind.
+            let kind = if in_more { 0 } else { 3 };
+            told.push(self.name(folder, index, name, kind)?);
         }
         for one in &tree.names {
             let [folder, of] = [one.folder, one.of].map(Table::index_of);

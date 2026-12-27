@@ -47,6 +47,21 @@ impl<C: Contents> Volume<C> {
         false
     }
 
+    /// What is at the byte `at`, in words.
+    pub fn tells(&self, at: u64) -> String {
+        let (what, first, _) = self.table.stretch(at / CLUSTER);
+        let inside = at - first * CLUSTER;
+        match what {
+            None => "nothing".to_owned(),
+            Some(What::File(index)) => {
+                let path = self.table.path(self.table.file_at(index).0);
+                format!("{path} from {inside:#x} on")
+            }
+            Some(What::Records) => format!("record {:#x}", inside / RECORD as u64),
+            Some(what) => format!("{what:?} from {inside:#x} on"),
+        }
+    }
+
     fn fill(&self, what: What, at: u64, into: &mut [u8]) -> io::Result<()> {
         let table = &self.table;
         into.fill(0);
