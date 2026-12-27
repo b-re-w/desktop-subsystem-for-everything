@@ -45,9 +45,51 @@ pub(crate) fn read(system: &Path, places: &[&str], name: &str) -> Option<Vec<u8>
     })
 }
 
+/// Which folder of `system` has the file `name`, as [`Files::folder`] says it.
+pub(crate) fn has(system: &Path, name: &str) -> &'static str {
+    match read_at(system, &format!(r"System32\drivers\{name}"), |file| {
+        file.is_file()
+    }) {
+        true => r"system32\drivers",
+        false => "system32",
+    }
+}
+
+/// What `then` makes of the file at `path` below `system`, whose folders have a `\` between them.
+fn read_at<T: Default>(system: &Path, path: &str, then: impl Fn(&Path) -> T) -> T {
+    let mut names = path.split('\\');
+    let is_name = |name: &str| !name.is_empty() && name != ".." && !name.contains(['/', ':']);
+    let found = names.try_fold(system.to_owned(), |folder, name| {
+        is_name(name).then(|| find(&folder, name))?
+    });
+    found.map(|file| then(&file)).unwrap_or_default()
+}
+
+/// The driver at `path` below `system`. Drivers are in two folders, and nothing else is read there.
+pub(crate) fn driver(system: &Path, path: &str) -> Option<Vec<u8>> {
+    is_driver(path)
+        .then(|| read_at(system, path, |file| std::fs::read(file).ok()))
+        .flatten()
+}
+
+/// Whether `path` is one that a driver of the system may have.
+pub(crate) fn is_driver(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let mut places = [r"system32\drivers\", r"system32\driverstore\"].iter();
+    places.any(|place| path.starts_with(place)) && path.ends_with(".sys")
+}
+
 impl Files for Installed {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         read(&self.0, &PLACES, name)
+    }
+
+    fn folder(&self, name: &str) -> &'static str {
+        has(&self.0, name)
+    }
+
+    fn driver(&self, path: &str) -> Option<Vec<u8>> {
+        driver(&self.0, path)
     }
 }
 
@@ -67,6 +109,20 @@ mod tests {
         assert_eq!(files.file("system").unwrap(), b"settings");
         for name in ["other", "../other", r"..\other", "config", "none.dll"] {
             assert_eq!(files.file(name), None, "{name}");
+        }
+        std::fs::create_dir_all(top.join("system32/drivers")).unwrap();
+        std::fs::write(top.join("system32/drivers/Disk.sys"), "disk").unwrap();
+        let disk = files.driver(r"System32\Drivers\disk.sys");
+        assert_eq!(disk.unwrap(), b"disk");
+        assert_eq!(files.folder("disk.sys"), r"system32\drivers");
+        assert_eq!(files.folder("ntoskrnl.exe"), "system32");
+        for path in [
+            r"system32\config\SYSTEM",
+            r"system32\drivers\..\config\SYSTEM",
+            r"system32\drivers\..\..\other.sys",
+            r"system32\drivers\none.sys",
+        ] {
+            assert_eq!(files.driver(path), None, "{path}");
         }
         std::fs::remove_dir_all(top).unwrap();
     }

@@ -58,6 +58,14 @@ impl Files for Own {
             _ => folder::read(&self.folder, &PLACES, name),
         }
     }
+
+    fn folder(&self, name: &str) -> &'static str {
+        folder::has(&self.folder, name)
+    }
+
+    fn driver(&self, path: &str) -> Option<Vec<u8>> {
+        folder::driver(&self.folder, path)
+    }
 }
 
 #[cfg(test)]

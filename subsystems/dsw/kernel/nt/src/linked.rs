@@ -1,7 +1,7 @@
 //! The kernel and the libraries it names, in the guest's memory: each where it stands, with the addresses
 //! in it that its own file lists filled in, and nothing else changed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::api_sets::{is_set, ApiSets};
 use crate::bytes::u64_at;
@@ -21,6 +21,18 @@ const FARTHEST: usize = 8;
 pub trait Files {
     /// The file `name` of the installed system, in small letters. `None` when it has none.
     fn file(&self, name: &str) -> Option<Vec<u8>>;
+
+    /// Which folder below the system's own has the file `name`: `system32` or `system32\drivers`.
+    fn folder(&self, name: &str) -> &'static str {
+        let _ = name;
+        "system32"
+    }
+
+    /// The driver whose file is at `path` below the system's folder, as the settings say it. `None` when it is not
+    /// there.
+    fn driver(&self, path: &str) -> Option<Vec<u8>> {
+        self.file(&path.rsplit('\\').next()?.to_ascii_lowercase())
+    }
 }
 
 /// A library that stands in the guest's memory.
@@ -28,6 +40,14 @@ pub trait Files {
 pub struct Library {
     /// Its file's name, in small letters.
     pub name: String,
+    /// Its file, below the folder of the system, by the name that it was asked for: as an import or as the settings
+    /// write it, and not as the disk does. The kernel tells the name so, as every loader does: `WDFLDR.SYS` is on the
+    /// disk as `WdfLdr.sys`.
+    pub path: String,
+    /// It is there because another one asked for it, and was not there before.
+    pub is_asked_for: bool,
+    /// Which of them it asks for something.
+    pub asks: Vec<usize>,
     /// The kernel's address of it.
     pub base: u64,
     pub len: u32,
@@ -60,6 +80,26 @@ pub struct Linked {
     /// How many bytes of addresses are left free behind each of them, for the kernel to put code of its own
     /// there.
     pub behind: u32,
+    /// Which of them is each driver that was asked for, and `None` for one whose file is not there.
+    pub drivers: Vec<Option<usize>>,
+}
+
+impl Linked {
+    /// All that those at `first` ask for, and what that asks for, but for the kernel and what only it asks for.
+    pub fn asked_by(&self, first: &[usize]) -> BTreeSet<usize> {
+        const KERNEL: usize = 0;
+        let mut found = BTreeSet::new();
+        let mut next = first.to_vec();
+        while let Some(index) = next.pop() {
+            let asks = self.libraries.get(index).map(|one| &one.asks[..]);
+            for one in asks.unwrap_or_default() {
+                if *one != KERNEL && found.insert(*one) {
+                    next.push(*one);
+                }
+            }
+        }
+        found
+    }
 }
 
 /// A library whose addresses are not all filled in yet.
@@ -76,6 +116,10 @@ struct Linker<'a, 'm> {
     files: &'a dyn Files,
     sets: Option<ApiSets>,
     loaded: Vec<Loading>,
+    /// How many of them have their addresses.
+    filled: usize,
+    /// As in [`Linked`].
+    absent: Vec<String>,
     /// As in [`Linked`].
     behind: u32,
 }
@@ -87,6 +131,16 @@ fn stem(name: &str) -> &str {
 
 /// Puts the kernel `kernel` and every library that it needs into `space`.
 pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Linked> {
+    link_with(space, kernel, &[], files)
+}
+
+/// As [`link`], with the drivers whose files are at `drivers` below the system's folder and what those need.
+pub fn link_with(
+    space: &mut Space<'_>,
+    kernel: &str,
+    drivers: &[&str],
+    files: &dyn Files,
+) -> Result<Linked> {
     let sets = (files.file(API_SETS))
         .map(|file| ApiSets::read(&file).map_err(|why| format!("{API_SETS}: {why}")))
         .transpose()?;
@@ -95,40 +149,18 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         files,
         sets,
         loaded: Vec::new(),
+        filled: 0,
+        absent: Vec::new(),
         behind: 0,
     };
-    linker.library(&kernel.to_ascii_lowercase())?;
-    let mut absent: Vec<String> = Vec::new();
-    // Those that are named on the way come behind, and have their turn as well.
-    let mut index = 0;
-    while index < linker.loaded.len() {
-        for import in std::mem::take(&mut linker.loaded[index].imports) {
-            let address = linker.address(&import.library, &import.wanted);
-            let address = address.map_err(|why| {
-                let whose = &linker.loaded[index].library.name;
-                format!(
-                    "{whose} asks for {} of {}: {why}",
-                    import.wanted, import.library
-                )
-            })?;
-            let one = &mut linker.loaded[index];
-            let at = import.at as usize;
-            if let Some(address) = address {
-                put_word(&mut one.bytes, at, address);
-                continue;
-            }
-            // The image has a function of its own there for a system that has nothing for the set, and calls it
-            // without asking. Where it has none, what is there is no address.
-            let own = u64_at(&one.bytes, at).unwrap_or(0);
-            let inside = own.checked_sub(one.library.base);
-            if !inside.is_some_and(|inside| inside < one.library.len.into()) {
-                put_word(&mut one.bytes, at, 0);
-            }
-            if !absent.contains(&import.library) {
-                absent.push(import.library);
-            }
-        }
-        index += 1;
+    linker.library(kernel)?;
+    linker.fill()?;
+    // Each driver with what it asks for right behind it, as in the list of every running system. What two of them
+    // ask for is behind the first.
+    let mut places = Vec::new();
+    for path in drivers {
+        places.push(linker.driver(path)?);
+        linker.fill()?;
     }
     let mut libraries = Vec::new();
     for one in linker.loaded {
@@ -141,9 +173,10 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
     }
     Ok(Linked {
         libraries,
-        absent,
+        absent: linker.absent,
         sets: linker.sets.map(|sets| sets.list).unwrap_or_default(),
         behind: linker.behind,
+        drivers: places,
     })
 }
 
@@ -172,15 +205,58 @@ fn has(number: u32) -> bool {
 }
 
 impl Linker<'_, '_> {
+    /// Fills in the addresses of all that do not have them. Those that are named on the way come behind, and have
+    /// their turn as well.
+    fn fill(&mut self) -> Result<()> {
+        while self.filled < self.loaded.len() {
+            let index = self.filled;
+            for import in std::mem::take(&mut self.loaded[index].imports) {
+                let address = self.address(&import.library, &import.wanted);
+                let address = address.map_err(|why| {
+                    let whose = &self.loaded[index].library.name;
+                    format!(
+                        "{whose} asks for {} of {}: {why}",
+                        import.wanted, import.library
+                    )
+                })?;
+                let one = &mut self.loaded[index];
+                let at = import.at as usize;
+                if let Some((whose, address)) = address {
+                    if !one.library.asks.contains(&whose) {
+                        one.library.asks.push(whose);
+                    }
+                    put_word(&mut one.bytes, at, address);
+                    continue;
+                }
+                // The image has a function of its own there for a system that has nothing for the set, and calls it
+                // without asking. Where it has none, what is there is no address.
+                let own = u64_at(&one.bytes, at).unwrap_or(0);
+                let inside = own.checked_sub(one.library.base);
+                if !inside.is_some_and(|inside| inside < one.library.len.into()) {
+                    put_word(&mut one.bytes, at, 0);
+                }
+                if !self.absent.contains(&import.library) {
+                    self.absent.push(import.library);
+                }
+            }
+            self.filled += 1;
+        }
+        Ok(())
+    }
+
     /// Where the library `name` is among the loaded ones. It is loaded when it is not. `None` for an API
     /// set that this system has nothing for.
-    fn library(&mut self, name: &str) -> Result<Option<usize>> {
-        let mut name = name.to_ascii_lowercase();
+    fn library(&mut self, asked: &str) -> Result<Option<usize>> {
+        let mut asked = asked.to_owned();
+        let mut name = asked.to_ascii_lowercase();
         if is_set(&name) {
             let sets = self.sets.as_ref();
             let sets = sets.ok_or_else(|| format!("the installed system has no {API_SETS}"))?;
             match sets.library(&name) {
-                Some(library) => name = library.to_ascii_lowercase(),
+                Some(library) => {
+                    name = library.to_ascii_lowercase();
+                    asked = library.to_owned();
+                }
                 None => return Ok(None),
             }
         }
@@ -190,16 +266,43 @@ impl Linker<'_, '_> {
         }
         if stem(&name) == name {
             name.push_str(".dll");
+            asked.push_str(".dll");
         }
         let file = self.files.file(&name);
         let file = file.ok_or_else(|| format!("the installed system has no {name}"))?;
-        let one = self.load(&name, &file);
-        self.loaded
-            .push(one.map_err(|why| format!("{name}: {why}"))?);
-        Ok(Some(self.loaded.len() - 1))
+        let path = format!(r"{}\{asked}", self.files.folder(&name));
+        let index = self.add(&name, path, &file)?;
+        // Nobody asked for the first one, the kernel.
+        self.loaded[index].library.is_asked_for = index > 0;
+        Ok(Some(index))
     }
 
-    fn load(&mut self, name: &str, file: &[u8]) -> Result<Loading> {
+    /// Where the driver whose file is at `path` is among the loaded ones. `None` when there is no such file.
+    fn driver(&mut self, path: &str) -> Result<Option<usize>> {
+        let name = path
+            .rsplit('\\')
+            .next()
+            .unwrap_or(path)
+            .to_ascii_lowercase();
+        // The kernel's libraries are drivers as well, some of them, and nothing is there twice.
+        let known = self.loaded.iter().position(|one| one.library.name == name);
+        if known.is_some() {
+            return Ok(known);
+        }
+        match self.files.driver(path) {
+            Some(file) => self.add(&name, path.to_owned(), &file).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn add(&mut self, name: &str, path: String, file: &[u8]) -> Result<usize> {
+        let one = self.load(name, path, file);
+        self.loaded
+            .push(one.map_err(|why| format!("{name}: {why}"))?);
+        Ok(self.loaded.len() - 1)
+    }
+
+    fn load(&mut self, name: &str, path: String, file: &[u8]) -> Result<Loading> {
         let image = Image::read(file)?;
         if self.loaded.is_empty() {
             let own = image.sections.iter().find(|one| one.name == BEHIND);
@@ -234,6 +337,9 @@ impl Linker<'_, '_> {
         Ok(Loading {
             library: Library {
                 name: name.to_owned(),
+                path,
+                is_asked_for: false,
+                asks: Vec::new(),
                 base,
                 len: image.len,
                 entry: base + u64::from(image.entry),
@@ -248,8 +354,8 @@ impl Linker<'_, '_> {
         })
     }
 
-    /// The address of `wanted` in `library`, or in the one that it names for it.
-    fn address(&mut self, library: &str, wanted: &Wanted) -> Result<Option<u64>> {
+    /// The address of `wanted` in `library`, or in the one that it names for it, behind which one that is.
+    fn address(&mut self, library: &str, wanted: &Wanted) -> Result<Option<(usize, u64)>> {
         let (mut library, mut wanted) = (library.to_owned(), wanted.clone());
         for _ in 0..FARTHEST {
             let Some(index) = self.library(&library)? else {
@@ -258,7 +364,7 @@ impl Linker<'_, '_> {
             let one = &self.loaded[index].library;
             match one.exports.get(&wanted) {
                 Some(Export::At(at)) if *at < one.len => {
-                    return Ok(Some(one.base + u64::from(*at)))
+                    return Ok(Some((index, one.base + u64::from(*at))))
                 }
                 Some(Export::Of(other, name)) => {
                     (library, wanted) = (other.clone(), name.clone());
@@ -315,6 +421,14 @@ mod tests {
         let linked = link(&mut space, "ntoskrnl.exe", &files).unwrap();
         let names: Vec<_> = linked.libraries.iter().map(|one| &*one.name).collect();
         assert_eq!(names, ["ntoskrnl.exe", "hal.dll"]);
+        // By the name that the kernel's import has.
+        assert_eq!(linked.libraries[1].path, r"system32\HAL.dll");
+        let asked: Vec<_> = linked
+            .libraries
+            .iter()
+            .map(|one| one.is_asked_for)
+            .collect();
+        assert_eq!(asked, [false, true]);
         assert!(linked.absent.is_empty());
         let (kernel, hal) = (&linked.libraries[0], &linked.libraries[1]);
         let symbols = kernel.symbols.as_ref().unwrap();
@@ -361,6 +475,48 @@ mod tests {
             there[changed..changed + 8].fill(0);
         }
         assert!(bytes == there);
+    }
+
+    #[test]
+    fn w_fr1_what_a_driver_asks_for_is_right_behind_it_and_is_told_from_a_driver_of_the_settings() {
+        let one = |asks: &'static [&'static str]| Program {
+            base: 0x1_4000_0000,
+            code: vec![0xC3; 32],
+            imports: asks.iter().map(|name| (*name, vec!["Own"])).collect(),
+            exports: vec![("Own", Gives::At(CODE))],
+            ..Program::default()
+        };
+        let files = Files(
+            [
+                ("ntoskrnl.exe", one(&[]).file()),
+                ("a.sys", one(&["SHARED.SYS", "c.sys"]).file()),
+                ("b.sys", one(&["shared.sys"]).file()),
+                ("c.sys", one(&[]).file()),
+                ("shared.sys", one(&[]).file()),
+            ]
+            .into(),
+        );
+        let memory = Pool::create(64 << 20).unwrap();
+        let mut space = Space::new(&memory).unwrap();
+        let drivers = ["d\\A.sys", "d\\B.sys", "d\\none.sys", "d\\C.sys"];
+        let linked = link_with(&mut space, "ntoskrnl.exe", &drivers, &files).unwrap();
+        let found = linked.libraries.iter();
+        let found: Vec<_> = found.map(|one| (&*one.path, one.is_asked_for)).collect();
+        assert_eq!(
+            found,
+            [
+                (r"system32\ntoskrnl.exe", false),
+                (r"d\A.sys", false),
+                (r"system32\SHARED.SYS", true),
+                // Another one asked for it before the settings did.
+                (r"system32\c.sys", true),
+                (r"d\B.sys", false),
+            ]
+        );
+        assert_eq!(linked.drivers, [Some(1), Some(4), None, Some(3)]);
+        assert_eq!(linked.asked_by(&[1]), [2, 3].into());
+        assert_eq!(linked.asked_by(&[4]), [2].into());
+        assert!(linked.asked_by(&[3]).is_empty());
     }
 
     /// A library that only names what others give has no address of its own, and so no list of them. A file

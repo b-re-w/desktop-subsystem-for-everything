@@ -181,6 +181,26 @@ impl<B: Bytes> Files for System<B> {
             None
         })
     }
+
+    fn folder(&self, name: &str) -> &'static str {
+        match self.tree.find(&["Windows", "System32", "drivers", name]) {
+            Ok(Some(_)) => r"system32\drivers",
+            _ => "system32",
+        }
+    }
+
+    fn driver(&self, path: &str) -> Option<Vec<u8>> {
+        if !crate::folder::is_driver(path) {
+            return None;
+        }
+        let path: Vec<&str> = ["Windows"].into_iter().chain(path.split('\\')).collect();
+        let found = self.tree.find(&path);
+        let read = found.and_then(|sum| sum.map(|sum| self.image.0.file(&sum)).transpose());
+        read.unwrap_or_else(|why| {
+            eprintln!("reading {} out of the image: {why}", path.join("\\"));
+            None
+        })
+    }
 }
 
 #[cfg(test)]

@@ -1,11 +1,12 @@
 //! The start: the files of an installed system become a kernel that is ready to run, and it runs.
 
 use crate::acpi;
+use crate::drivers::{self, Driver};
 #[cfg(target_arch = "x86_64")]
 use crate::firmware;
 use crate::handed::{hand, Faults, Given, Letters};
 use crate::hive::Hive;
-use crate::linked::{link, Files, Linked};
+use crate::linked::{link, link_with, Files, Linked};
 use crate::processor::{self, Area};
 use crate::release;
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
@@ -38,23 +39,25 @@ pub struct Ready {
     pub start: Start,
     /// What the start put into memory, in the order of its places.
     pub taken: Vec<Stretch>,
+    /// The files of drivers that the settings have begin with the kernel and that are not there.
+    pub missing: Vec<String>,
 }
 
 fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
     (files.file(name)).ok_or_else(|| format!("the installed system has no {name}"))
 }
 
-/// The path of `below` in the set of settings that holds.
-fn control(settings: &Hive<'_>, below: &str) -> Result<String> {
+/// The path of the set of settings that holds.
+fn current(settings: &Hive<'_>) -> Result<String> {
     let set = (settings.key("Select"))
         .and_then(|select| select.number("Current"))
         .ok_or("the settings do not say which set of them holds")?;
-    Ok(format!(r"ControlSet{set:03}\Control\{below}"))
+    Ok(format!("ControlSet{set:03}"))
 }
 
 /// The lists of faults. The settings may name the one of computers.
 fn faults(settings: &Hive<'_>, files: &dyn Files) -> Result<Faults> {
-    let errata = settings.key(&control(settings, "Errata")?);
+    let errata = settings.key(&format!(r"{}\Control\Errata", current(settings)?));
     let named = errata.and_then(|errata| errata.text("InfName"));
     let named = named.unwrap_or_else(|| "errata.inf".to_owned());
     Ok(Faults {
@@ -66,7 +69,7 @@ fn faults(settings: &Hive<'_>, files: &dyn Files) -> Result<Faults> {
 
 /// The tables of letters that the settings name.
 fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
-    let pages = settings.key(&control(settings, r"Nls\CodePage")?);
+    let pages = settings.key(&format!(r"{}\Control\Nls\CodePage", current(settings)?));
     let pages = pages.ok_or("the settings name no tables of letters")?;
     let table = |which: &str| {
         let number = pages.text(which);
@@ -95,6 +98,7 @@ pub fn prepare(memory: &Pool, files: &dyn Files, symbols: &[u8], options: &str) 
         settings: &settings,
         letters: &letters,
         faults: &faults(&hive, files)?,
+        drivers: &drivers::first(&hive, &current(&hive)?),
     };
     make_ready(memory, files, symbols, found, options)
 }
@@ -105,6 +109,8 @@ pub struct Found<'a> {
     pub settings: &'a [u8],
     pub letters: &'a Letters,
     pub faults: &'a Faults,
+    /// Those that begin with the kernel, in their order.
+    pub drivers: &'a [Driver],
 }
 
 /// As [`prepare`], with what that finds.
@@ -116,7 +122,22 @@ pub fn make_ready(
     options: &str,
 ) -> Result<Ready> {
     let mut space = Space::new(memory)?;
-    let linked = link(&mut space, KERNEL_FILE, files)?;
+    let paths: Vec<&str> = found.drivers.iter().map(|one| &*one.path).collect();
+    let linked = link_with(&mut space, KERNEL_FILE, &paths, files)?;
+    let mut missing = Vec::new();
+    let mut there = Vec::new();
+    for (driver, index) in found.drivers.iter().zip(&linked.drivers) {
+        match index {
+            Some(index) => there.push((driver, *index)),
+            None if driver.is_critical => {
+                return Err(format!(
+                    "the installed system has no {}, and is not to start without it",
+                    driver.path
+                ))
+            }
+            None => missing.push(driver.path.clone()),
+        }
+    }
     let kernel = &linked.libraries[0];
     let symbols = Symbols::read(symbols).map_err(|why| format!("the kernel's symbols: {why}"))?;
     let wanted = kernel.symbols.as_ref();
@@ -137,6 +158,7 @@ pub fn make_ready(
         settings: found.settings,
         letters: found.letters,
         faults: found.faults,
+        drivers: &there,
         tables,
         options,
         processor: &start,
@@ -149,6 +171,7 @@ pub fn make_ready(
         linked,
         start,
         taken,
+        missing,
     })
 }
 
@@ -190,6 +213,7 @@ pub fn function(
         linked,
         start,
         taken,
+        missing: Vec::new(),
     })
 }
 
@@ -301,6 +325,10 @@ pub struct Ran {
     pub interrupted: u32,
 }
 
+/// How long an instruction can be.
+#[cfg(target_arch = "x86_64")]
+const LONGEST: u64 = 15;
+
 /// Where the code is for the stretch that everything is told of ([`Watch::within`]).
 #[cfg(target_arch = "x86_64")]
 enum Place {
@@ -312,7 +340,7 @@ enum Place {
         /// How often it was sent to a gate from there.
         sent: u32,
     },
-    /// It handles an interrupt or a fault, and comes back to the instruction there.
+    /// It handles an interrupt or a fault, or does what the stretch called, and comes back to the instruction there.
     Away {
         stands: u64,
         sent: u32,
@@ -472,7 +500,9 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 meet(&bare, &mut faults, fault)?;
             }
             Left::Step { at } if matches!(place, Place::Inside { .. }) => {
-                let Place::Inside { touched, .. } = std::mem::replace(&mut place, Place::Outside)
+                let Place::Inside {
+                    stands, touched, ..
+                } = std::mem::replace(&mut place, Place::Outside)
                 else {
                     continue;
                 };
@@ -487,8 +517,29 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 if within.is_some() {
                     place = Place::inside(at, 0);
                 } else {
-                    // It returned, or called something.
+                    // It returned, or called something. What a call left on the stack is right behind its instruction.
                     bare.look_at_all(false).map_err(failed)?;
+                    let end = watch.as_ref().and_then(|watch| watch.within.as_ref());
+                    let end = end.map_or(0, |(end, _)| *end);
+                    let left = touched.last().filter(|(touch, _)| touch.write);
+                    let back = left.and_then(|(touch, _)| {
+                        let mut word = [0; 8];
+                        memory.read(touch.at, &mut word).ok()?;
+                        let word = u64::from_le_bytes(word);
+                        (stands + 1..=stands + LONGEST)
+                            .contains(&word)
+                            .then_some(word)
+                    });
+                    if let Some(back) = back.filter(|back| *back < end) {
+                        let tables = bare.standing().map_err(failed)?.tables;
+                        if let Some(at) = crate::space::leads_from(memory, tables, back) {
+                            bare.look_at(&[(at, 1)]).map_err(failed)?;
+                            place = Place::Away {
+                                stands: back,
+                                sent: 0,
+                            };
+                        }
+                    }
                 }
             }
             Left::Step { at } => {
@@ -606,6 +657,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
 mod tests {
     use super::*;
     use crate::bytes::{u32_at, u64_at, wide};
+    use crate::drivers::List;
     use crate::testing::program::{Gives, Program, CODE, DATA};
     use crate::testing::symbols::{self, enumeration, fields, member, structure};
     use crate::testing::Files;
@@ -614,7 +666,7 @@ mod tests {
 
     fn kernel(code: Vec<u8>) -> Files {
         // The form, the version, the release, and how long the two structures are.
-        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 80];
+        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 192, 80];
         let own = Program {
             base: BASE,
             code,
@@ -639,7 +691,28 @@ mod tests {
             exports: vec![("Twice", Gives::At(CODE))],
             ..Program::default()
         };
-        Files([(KERNEL_FILE, own.file()), ("hal.dll", hal.file())].into())
+        let driver = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xC3],
+            imports: vec![
+                ("ntoskrnl.exe", vec!["NtImageInfo"]),
+                ("shared.sys", vec!["Shared"]),
+            ],
+            ..Program::default()
+        };
+        let shared = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xC3],
+            exports: vec![("Shared", Gives::At(CODE))],
+            ..Program::default()
+        };
+        let files = [
+            (KERNEL_FILE, own.file()),
+            ("hal.dll", hal.file()),
+            ("own.sys", driver.file()),
+            ("shared.sys", shared.file()),
+        ];
+        Files(files.into())
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -709,6 +782,7 @@ mod tests {
                 (16, "LoadOrderListHead"),
                 (32, "MemoryDescriptorListHead"),
                 (48, "BootDriverListHead"),
+                (176, "CoreDriverListHead"),
                 (64, "KernelStack"),
                 (72, "RegistryLength"),
                 (80, "RegistryBase"),
@@ -724,7 +798,7 @@ mod tests {
                 (160, "Process"),
                 (168, "ConfigurationRoot"),
             ]),
-            structure(0, 0x1000, 176, "_LOADER_PARAMETER_BLOCK"),
+            structure(0, 0x1000, 192, "_LOADER_PARAMETER_BLOCK"),
             list(&[
                 (0, "Size"),
                 (20, "KernelLargeStackSize"),
@@ -749,7 +823,8 @@ mod tests {
                 (64, "SizeOfImage"),
                 (72, "FullDllName"),
                 (88, "BaseDllName"),
-                (104, "LoadCount"),
+                (104, "Flags"),
+                (108, "LoadCount"),
             ]),
             structure(0, 0x1006, 160, "_KLDR_DATA_TABLE_ENTRY"),
             list(&[
@@ -813,6 +888,21 @@ mod tests {
         settings
     }
 
+    /// One that the kernel has already as a library, one of its own, and one whose file is not there.
+    fn drivers_of_ours() -> Vec<Driver> {
+        let driver = |service: &str, file: &str, list| Driver {
+            service: service.to_owned(),
+            path: format!(r"System32\drivers\{file}"),
+            list,
+            is_critical: false,
+        };
+        vec![
+            driver("Known", "HAL.dll", List::Boot),
+            driver("Own", "Own.sys", List::Core),
+            driver("None", "None.sys", List::Boot),
+        ]
+    }
+
     fn ready(memory: &Pool, code: Vec<u8>) -> Ready {
         let (files, letters) = (kernel(code), letters_of_ours());
         let faults = Faults {
@@ -824,6 +914,7 @@ mod tests {
             settings: &settings(),
             letters: &letters,
             faults: &faults,
+            drivers: &drivers_of_ours(),
         };
         make_ready(memory, &files, &structures(), found, "WORDS").unwrap()
     }
@@ -866,7 +957,7 @@ mod tests {
             }
         };
         let block = register(&ready.start, Reg::Rcx);
-        assert_eq!((number(block), number(block + 8)), (10, 176));
+        assert_eq!((number(block), number(block + 8)), (10, 192));
         // The one that was looked at, and not whatever a kernel asks for.
         assert_eq!(number(block + 12), 2);
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
@@ -896,7 +987,21 @@ mod tests {
             assert_eq!(word(word(hives[0] + place)), 0);
         }
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
-        assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
+        assert!(parts(word(block + 136)).is_empty());
+        // The drivers, each in its list, with its name in the settings and its place among the libraries.
+        let text = |at: u64| {
+            let len = usize::from(number(at) as u16);
+            wide(&read(word(at + 8), len))
+        };
+        for (head, service, file) in [(48, "Known", "hal.dll"), (176, "Own", "Own.sys")] {
+            let found = parts(block + head);
+            assert_eq!(found.len(), 1);
+            let settings = r"\Registry\Machine\System\CurrentControlSet\Services\";
+            assert_eq!(text(found[0] + 32), format!("{settings}{service}"));
+            assert!(text(found[0] + 16).starts_with(r"System32\drivers\"));
+            assert_eq!(text(word(found[0] + 48) + 88), file);
+        }
+        assert_eq!(ready.missing, [r"System32\drivers\None.sys"]);
         // Below the computer is the part with the ACPI tables, which says where their list is in memory.
         let computer = word(block + 168);
         let part = word(computer + 8);
@@ -931,12 +1036,17 @@ mod tests {
         assert_eq!(names, ["Process"]);
 
         let libraries = parts(block + 16);
-        assert_eq!(libraries.len(), 2);
+        assert_eq!(libraries.len(), 4);
         for (entry, library) in libraries.iter().zip(&ready.linked.libraries) {
             assert_eq!(word(entry + 48), library.base);
             assert_eq!(word(entry + 56), library.entry);
             let len = u32_at(&read(entry + 88, 4), 0).unwrap() & 0xFFFF;
-            assert_eq!(wide(&read(word(entry + 96), len as usize)), library.name);
+            let name = wide(&read(word(entry + 96), len as usize));
+            assert!(library.path.ends_with(&format!(r"\{name}")), "{name}");
+            assert_eq!(number(entry + 104) == 0x0400_0000, library.is_asked_for);
+            // What a core driver asks for is told apart, behind the kernel's own part of the entry.
+            let is_of_core = library.name == "shared.sys";
+            assert_eq!(number(entry + 0x11C), u32::from(is_of_core), "{name}");
         }
         // All of memory once, and each part as what it is.
         let mut at = 0;
@@ -1008,6 +1118,7 @@ mod tests {
             settings: b"",
             letters: &letters_of_ours(),
             faults: &Faults::default(),
+            drivers: &[],
         };
         let made = make_ready(&memory, &files, &structures(), found, "");
         assert!(made.err().unwrap().contains("own.pdb"));
@@ -1418,6 +1529,47 @@ mod tests {
             assert_eq!(told[0], (0, data, false, 0x1234));
             assert_eq!((told[1].0, told[1].2), (7, true));
             assert_eq!(told[2..], [(8, stack, false, 0x1234)]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_a_stretch_of_code_goes_on_behind_what_it_calls() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // The stretch: `call` to the byte 16, `push rax`, `pop rcx`. Then `ret`; and at 16 `mov eax, 7`,
+            // `push rdx`, `pop rdx`, `ret`.
+            let mut code = vec![0xE8, 11, 0, 0, 0, 0x50, 0x59, 0xC3];
+            code.resize(16, 0xCC);
+            code.extend([0xB8, 7, 0, 0, 0, 0x52, 0x5A, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            let mut touched = |touch: &Touch, address: u64| {
+                told.push((touch.from - entry, address, touch.write));
+            };
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                from: Some(entry),
+                before: 0,
+                within: Some((entry + 7, &mut touched)),
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            let stack = told[0].1;
+            assert_eq!(
+                told,
+                [(0, stack, true), (5, stack, true), (6, stack, false)]
+            );
         }
 
         /// The interrupt of the next test's code.
