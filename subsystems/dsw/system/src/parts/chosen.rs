@@ -443,7 +443,13 @@ mod tests {
                 "<assembly>{}{needs}</assembly>",
                 id(name, version, language)
             );
-            let file = format!("{name}_{version}_{language}.manifest");
+            let name = shortened(&name.to_lowercase(), MOST_OF_A_NAME);
+            let language = if language == NEUTRAL {
+                "none"
+            } else {
+                language
+            };
+            let file = format!("amd64_{name}_31bf_{version}_{language}_1a.manifest");
             files.parts.insert(file, told.into_bytes());
         };
         let alone = [
