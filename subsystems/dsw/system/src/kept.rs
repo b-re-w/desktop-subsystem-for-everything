@@ -17,8 +17,14 @@ pub const EDITION: &str = "Professional";
 
 const NAME: &str = "system-image";
 
+/// Names another folder for all that DSW keeps, for whoever tries it without touching what it has.
+const ELSEWHERE: &str = "DSW_FOLDER";
+
 /// Where DSW keeps what is this user's.
 pub fn folder() -> Result<PathBuf, String> {
+    if let Some(folder) = std::env::var_os(ELSEWHERE).filter(|folder| !folder.is_empty()) {
+        return Ok(folder.into());
+    }
     #[cfg(windows)]
     {
         use dsx_base::user_folders::{own_folder, UserFolder};
