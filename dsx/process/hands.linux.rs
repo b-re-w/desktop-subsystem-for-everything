@@ -518,6 +518,24 @@ impl Calls for Maps {
     fn finish(&mut self) -> Result<()> {
         self.0.errands().done()
     }
+
+    #[cfg(feature = "settle-dump")]
+    fn said_of(&self, at: u64) -> String {
+        let mut bytes = [0; PAGE as usize];
+        let held = match self.1.read(at, &mut bytes) {
+            Ok(()) => {
+                let some = bytes.iter().filter(|byte| **byte != 0).count();
+                format!(
+                    "{some} bytes in it are not zero, the first are {:02x?}",
+                    &bytes[..16]
+                )
+            }
+            Err(error) => format!("it cannot be read: {error}"),
+        };
+        let pid = self.0.id().unwrap_or_default();
+        let there = crate::kernel::mapped_at(pid, at);
+        format!("{held}; {}it is in {there}", self.1.said_of(at, PAGE))
+    }
 }
 
 /// The thread that holds the descriptors of the guest's threads, and makes those threads.
