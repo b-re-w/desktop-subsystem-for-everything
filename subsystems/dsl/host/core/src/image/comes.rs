@@ -10,11 +10,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use dsx_files::bytes::{length_of, Bytes, Taker};
+use dsx_files::features::Places;
 
 use super::erofs::{Later, Writer};
 use super::squashfs::{self, Contents};
 use super::wrong;
 
+/// What a file's data begins at a multiple of.
+pub(super) const BLOCK: u64 = 4096;
 /// How much of a long file comes at once. A server far away takes a third of a second to answer, in which
 /// it could have sent about so much.
 const AHEAD: u64 = 4 << 20;
@@ -128,11 +131,31 @@ struct Share {
 }
 
 impl Disk {
-    pub fn of(image: Ahead) -> io::Result<Self> {
+    /// The disk with the files where `places` has them, or one after the other as an install writes them.
+    pub fn of(image: Ahead, places: Option<&Places>) -> io::Result<Self> {
+        Self::named(image, places, &mut |_, _| ())
+    }
+
+    /// The same. `named` hears each file's path, and its number or the path that it is another name of.
+    pub(super) fn named(
+        image: Ahead,
+        places: Option<&Places>,
+        named: squashfs::Named<'_>,
+    ) -> io::Result<Self> {
         let mut written = Written::default();
         let mut writer = Writer::new(&mut written)?;
-        let contents = squashfs::lay(&image, &mut writer)?;
-        let (length, files) = writer.lay()?;
+        let contents = squashfs::lay(&image, &mut writer, named)?;
+        let (length, files) = writer.lay(&mut |files| {
+            let Some(places) = places else {
+                return Ok(None);
+            };
+            for file in files {
+                let block = places.blocks.get(file.file as usize);
+                let block = block.ok_or_else(|| wrong("a file has no place on the disk"))?;
+                file.at = u64::from(*block) * BLOCK;
+            }
+            Ok(Some(places.end))
+        })?;
         Ok(Self {
             image,
             contents,
@@ -140,6 +163,16 @@ impl Disk {
             files,
             length,
         })
+    }
+
+    /// Where each file's data is, in the order of the disk.
+    pub(super) fn files(&self) -> &[Later] {
+        &self.files
+    }
+
+    /// How many files the image has, also empty ones.
+    pub(super) fn count(&self) -> usize {
+        self.contents.files.len()
     }
 
     /// How long the disk is.
@@ -236,6 +269,16 @@ impl Disk {
             .map(|((place, word), _)| *place..place + squashfs::stored(*word))
             .collect();
         let mut unpacker = self.contents.unpacker();
+        let mut given = 0;
+        // Each part as soon as it and those before it are whole, so that nobody waits for all of them.
+        let mut give = |parts: &mut Vec<Vec<u8>>, left: &[usize]| {
+            while given < parts.len() && left[given] == 0 {
+                given += 1;
+                got(before + given - 1, std::mem::take(&mut parts[given - 1]))?;
+            }
+            io::Result::Ok(())
+        };
+        give(&mut parts, &left)?;
         let read = self.image.read_each(&places, &mut |index, stored| {
             let ((_, word), shares) = &blocks[index];
             let block = self.contents.unpack(&mut unpacker, stored, *word)?;
@@ -247,15 +290,8 @@ impl Disk {
                 parts[share.part][share.at..][..share.length].copy_from_slice(own);
                 left[share.part] -= 1;
             }
-            Ok(())
+            give(&mut parts, &left)
         });
-        // What is whole before the first that is not is given all the same.
-        for (index, part) in parts.into_iter().enumerate() {
-            if left[index] > 0 {
-                break;
-            }
-            got(before + index, part)?;
-        }
         read
     }
 }
@@ -363,7 +399,7 @@ mod tests {
     fn x_fr36_a_disk_that_comes_is_the_one_an_install_writes() {
         for (image, _) in [sample(), sample_of(true)] {
             let whole = written(&image);
-            let disk = Disk::of(Ahead::of(Arc::new(image)).unwrap()).unwrap();
+            let disk = Disk::of(Ahead::of(Arc::new(image)).unwrap(), None).unwrap();
             assert_eq!(disk.length(), whole.len() as u64);
             let mut read = Vec::new();
             disk.whole().read_to_end(&mut read).unwrap();
@@ -416,7 +452,7 @@ mod tests {
         assert!(kept.next().is_none());
         drop(kept);
         let ahead = Ahead::with(Arc::clone(&from) as _, beginning, at, tables);
-        let disk = Disk::of(ahead).unwrap();
+        let disk = Disk::of(ahead, None).unwrap();
         disk.take(disk.length() - 4096, 4096).unwrap();
         assert!(from.1.lock().unwrap().is_empty());
         // With a part of it comes all of it: a block and the end.
@@ -441,7 +477,7 @@ mod tests {
         // The first block comes, and the one with the end of the file does not.
         let from = Arc::new(Asked(image, Mutex::default(), size.min(96 + 4096)));
         let (at, tables) = parts[1].clone();
-        let disk = Disk::of(Ahead::with(from, parts[0].1.clone(), at, tables)).unwrap();
+        let disk = Disk::of(Ahead::with(from, parts[0].1.clone(), at, tables), None).unwrap();
         let mut given = Vec::new();
         let read = disk.read_each(&[4096..4100, 8192..8199], &mut |index, _| {
             given.push(index);

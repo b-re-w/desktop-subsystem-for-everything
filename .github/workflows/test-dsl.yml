@@ -307,7 +307,7 @@ jobs:
       - name: Compare the disk that comes in pieces with the publisher's squashfs
         run: |
           image=".scratch/dsl-squashfs/$DISTRIBUTION.squashfs"
-          subsystems/dsl/target/release/examples/pieces disk "$image" "$RUNNER_TEMP/system.erofs"
+          subsystems/dsl/target/release/examples/pieces disk "$image" ".scratch/dsl-pieces/$DISTRIBUTION.pieces" "$RUNNER_TEMP/system.erofs"
           sudo modprobe squashfs || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
           sudo mkdir "$RUNNER_TEMP/squashfs"
           sudo mount -t erofs -o loop,ro "$RUNNER_TEMP/system.erofs" "$RUNNER_TEMP/system"
@@ -633,6 +633,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one 2400
+
+      # It needs the list as the step before leaves it.
+      - name: Keep what the user installs in an Ubuntu that comes in pieces
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr38_what_the_user_installs_is_kept_with_what_it_needs 1200
 
       # With what a first start reads in it, as a release has it.
       - name: Keep the list of Ubuntu's pieces

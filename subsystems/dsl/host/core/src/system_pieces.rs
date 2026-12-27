@@ -5,7 +5,12 @@
 //! the disk in the distribution's folder are:
 //!
 //! - `system.erofs.from`: where its image is, and what its tables and the list of its pieces are known by;
+//! - `system.erofs.features`: which package of the distribution's each piece is of ([`dsx_files::features`]);
 //! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
+//!
+//! With the first piece of a package that a program reads all of the package comes, and what it needs and nobody
+//! used yet, so the next file of it is no wait of its own. They came by themselves. What the user installs in
+//! the distribution is told by its dpkg, and what of the system that is for is kept ([`user_installed`]).
 //!
 //! What vouches for a piece: the publisher signs the sum of its image; the list of the pieces is made of
 //! that image as a DSL release is built, once that signature is checked, and is part of the release; and
@@ -16,12 +21,17 @@
 //! come in pieces as well: what its user changed is on another disk, so only the folder of its system would
 //! be made anew, of an image with the same files. Nothing does that.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use dsl_integration_protocol::Installed;
 use dsx_base::own_folder;
 use dsx_files::bytes::{Bytes, Taker};
+use dsx_files::features::{self, Features, Places};
 use dsx_files::file_write::replace_on_disk;
 use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::{Pieces, Sum, Sums, PIECE};
@@ -30,6 +40,7 @@ use sha2::{Digest, Sha256};
 use crate::distros::Pin;
 use crate::fetch;
 use crate::image::comes::{Ahead, Disk};
+use crate::image::packages;
 use crate::kernel::SYSTEM_FILE;
 
 /// The publishers' images that a system can come from, one per line: `<id> <processor> <sha256> <bytes>
@@ -81,6 +92,8 @@ pub struct List {
     pub tables: Tables,
     /// The pieces that a first start reads. Empty while nobody recorded one.
     pub first: Vec<u64>,
+    /// Which package each piece is of, and where the disk has the files.
+    pub features: Vec<u8>,
     pub sums: Sums,
 }
 
@@ -149,13 +162,16 @@ impl Tables {
 impl List {
     /// The list for the image `from`, whose SHA-256 the caller took.
     pub fn of(image: String, from: Arc<dyn Bytes>) -> io::Result<Self> {
-        let ahead = Ahead::of(from)?;
+        let ahead = Ahead::of(Arc::clone(&from))?;
         let tables = Tables::of(&ahead);
-        let sums = Sums::of(&mut Disk::of(ahead)?.whole())?;
+        let (all, places) = packages::features(ahead)?;
+        let disk = Disk::of(Ahead::of(from)?, Some(&places))?;
+        let sums = Sums::of(&mut disk.whole())?;
         Ok(Self {
             image,
             tables,
             first: Vec::new(),
+            features: features::bytes(&all, &places)?,
             sums,
         })
     }
@@ -163,8 +179,16 @@ impl List {
     pub fn read(bytes: &[u8]) -> io::Result<Self> {
         let broken = || broken("the list of a distribution's pieces");
         let end = bytes.windows(2).position(|two| two == b"\n\n");
-        let (head, sums) = bytes.split_at(end.ok_or_else(broken)? + 2);
+        let (head, rest) = bytes.split_at(end.ok_or_else(broken)? + 2);
         let head = std::str::from_utf8(head).map_err(|_| broken())?;
+        let (length, sum) = said(head, "features")
+            .and_then(|said| said.split_once(' '))
+            .ok_or_else(broken)?;
+        let rest = rest.split_at_checked(length.parse().map_err(|_| broken())?);
+        let (features, sums) = rest.ok_or_else(broken)?;
+        if hex(&Sha256::digest(features)) != sum {
+            return Err(broken());
+        }
         // The release vouches for the file. Its own sum only says that the list is whole.
         let known = said(head, "list").and_then(sum_of_hex);
         let sums = Sums::read(sums.to_vec(), &known.ok_or_else(broken)?)?;
@@ -182,6 +206,7 @@ impl List {
             image: said(head, "image").ok_or_else(broken)?.to_owned(),
             tables: Tables::read(head).ok_or_else(broken)?,
             first: first.into_iter().flatten().collect(),
+            features: features.to_vec(),
             sums,
         })
     }
@@ -192,12 +217,14 @@ impl List {
             first += &format!(" {}-{}", run[0], run[run.len() - 1]);
         }
         let head = format!(
-            "{MARK}image {}\n{}list {}\nfirst {first}\n\n",
+            "{MARK}image {}\n{}features {} {}\nlist {}\nfirst {first}\n\n",
             self.image,
             self.tables.line(),
+            self.features.len(),
+            hex(&Sha256::digest(&self.features)),
             hex(&self.sums.sum())
         );
-        [head.as_bytes(), self.sums.bytes()].concat()
+        [head.as_bytes(), &self.features, self.sums.bytes()].concat()
     }
 }
 
@@ -206,6 +233,8 @@ pub struct Way {
     pub image: Image,
     pub list: List,
     pub from: Arc<dyn Bytes>,
+    /// Each piece comes by itself, so that those that are there are those that were read.
+    pub alone: bool,
 }
 
 /// How the distribution of `pin` comes in pieces to this computer, or `None` when it comes whole. This is
@@ -232,7 +261,12 @@ pub fn way(pin: &Pin, programs: &Path) -> Option<Way> {
         return None;
     }
     let from = fetch::remote(&image.url, image.size);
-    Some(Way { image, list, from })
+    Some(Way {
+        image,
+        list,
+        from,
+        alone: records,
+    })
 }
 
 fn beside(system: &Path, end: &str) -> PathBuf {
@@ -243,22 +277,41 @@ fn from_path(system: &Path) -> PathBuf {
     beside(system, ".from")
 }
 
+fn features_path(system: &Path) -> PathBuf {
+    beside(system, ".features")
+}
+
+fn features_of(system: &Path) -> io::Result<Features<Mutex<File>>> {
+    Features::open(Mutex::new(File::open(features_path(system))?))
+}
+
 /// The disk of the image `from`, made of it as it is read. What that takes in memory is there only while
 /// somebody reads.
 struct Made {
     from: Arc<dyn Bytes>,
     tables: Tables,
-    /// Where the tables are kept.
-    kept: PathBuf,
+    /// The SHA-256 of the list of the features.
+    features: Sum,
+    alone: bool,
+    /// The folder of the disk and what is beside it.
+    system: PathBuf,
     disk: Mutex<Option<Arc<Disk>>>,
 }
 
 impl Made {
-    fn new(system: &Path, from: Arc<dyn Bytes>, tables: Tables) -> Self {
+    fn new(
+        system: &Path,
+        from: Arc<dyn Bytes>,
+        tables: Tables,
+        features: Sum,
+        alone: bool,
+    ) -> Self {
         Self {
             from,
             tables,
-            kept: beside(system, ".tables"),
+            features,
+            alone,
+            system: system.to_owned(),
             disk: Mutex::default(),
         }
     }
@@ -269,13 +322,22 @@ impl Made {
         if let Some(disk) = &*disk {
             return Ok(Arc::clone(disk));
         }
-        let made = Arc::new(Disk::of(self.ahead()?)?);
+        let made = Arc::new(Disk::of(self.ahead()?, Some(&self.places()?))?);
         *disk = Some(Arc::clone(&made));
         Ok(made)
     }
 
+    fn places(&self) -> io::Result<Places> {
+        let list = std::fs::read(features_path(&self.system))?;
+        if Sha256::digest(&list)[..] != self.features[..] {
+            return Err(broken("the list of the distribution's features"));
+        }
+        Features::open(list)?.places()
+    }
+
     fn ahead(&self) -> io::Result<Ahead> {
-        let kept = std::fs::read(&self.kept).ok();
+        let path = beside(&self.system, ".tables");
+        let kept = std::fs::read(&path).ok();
         let kept = kept.filter(|kept| Sha256::digest(kept)[..] == self.tables.sum[..]);
         if let Some(mut beginning) = kept.filter(|kept| kept.len() > Ahead::BEGINNING) {
             let tables = beginning.split_off(Ahead::BEGINNING);
@@ -287,9 +349,9 @@ impl Made {
             return Err(broken("what the server gave of the distribution's image"));
         }
         let parts: Vec<_> = ahead.parts().map(|(_, part)| part).collect();
-        if let Err(why) = replace_on_disk(&self.kept, &parts.concat(), "new") {
+        if let Err(why) = replace_on_disk(&path, &parts.concat(), "new") {
             // They are asked for again the next time.
-            eprintln!("dsl: {}: {why}", self.kept.display());
+            eprintln!("dsl: {}: {why}", path.display());
         }
         Ok(ahead)
     }
@@ -300,12 +362,30 @@ impl Bytes for Made {
         self.disk()?.read(at, into)
     }
 
-    fn read_each(&self, wanted: &[std::ops::Range<u64>], got: Taker<'_>) -> io::Result<()> {
+    fn read_each(&self, wanted: &[Range<u64>], got: Taker<'_>) -> io::Result<()> {
         self.disk()?.read_each(wanted, got)
     }
 
-    fn along(&self, part: std::ops::Range<u64>) -> io::Result<std::ops::Range<u64>> {
-        self.disk()?.along(part)
+    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+        match self.alone {
+            true => Ok(part),
+            false => self.disk()?.along(part),
+        }
+    }
+
+    fn more(
+        &self,
+        part: Range<u64>,
+        is_there: &dyn Fn(&Range<u64>) -> bool,
+    ) -> io::Result<Vec<Range<u64>>> {
+        if self.alone {
+            return Ok(Vec::new());
+        }
+        let bytes = |pieces: &Range<u64>| pieces.start * PIECE..pieces.end * PIECE;
+        let is_there = |pieces: &Range<u64>| is_there(&bytes(pieces));
+        // Opened for this alone: it is asked for a piece that has to come from far away.
+        let with = features_of(&self.system)?.with(part.start / PIECE, &is_there)?;
+        Ok(with.iter().map(bytes).collect())
     }
 
     fn rest(&self) {
@@ -333,7 +413,10 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
             Pieces::make(&path, way.list.sums.clone())?
         }
     };
-    let made = Made::new(system, Arc::clone(&way.from), way.list.tables);
+    replace_on_disk(&features_path(system), &way.list.features, "new")?;
+    let sum = Sha256::digest(&way.list.features).into();
+    let from = Arc::clone(&way.from);
+    let made = Made::new(system, from, way.list.tables, sum, way.alone);
     let first = &way.list.first;
     let (mut came, mut failed) = (0, None);
     pieces.bring(first, &made, &mut |_, is_there| match is_there {
@@ -355,11 +438,13 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
     pieces.keep(first, true)?;
     pieces.sync()?;
     let from = format!(
-        "url {}\nsize {}\n{}list {}\n",
+        "url {}\nsize {}\n{}features {}\nlist {}\n{}",
         way.image.url,
         way.image.size,
         way.list.tables.line(),
-        hex(&known)
+        hex(&sum),
+        hex(&known),
+        if way.alone { "alone yes\n" } else { "" }
     );
     replace_on_disk(&from_path(system), from.as_bytes(), "new")
 }
@@ -386,9 +471,59 @@ fn bringing_from(
     let tables = Tables::read(&text).ok_or_else(broken)?;
     let list = said(&text, "list").and_then(sum_of_hex);
     let pieces = Pieces::open(&system.join(SYSTEM_FILE), &list.ok_or_else(broken)?)?;
-    let from = Made::new(system, remote(url, size.ok_or_else(broken)?), tables);
+    let features = said(&text, "features").and_then(sum_of_hex);
+    let from = remote(url, size.ok_or_else(broken)?);
+    let alone = said(&text, "alone").is_some();
+    let from = Made::new(system, from, tables, features.ok_or_else(broken)?, alone);
     let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
     Ok(Some(by))
+}
+
+/// Whether the distribution whose folder of the system is `system` comes in pieces.
+pub fn is_in_pieces(system: &Path) -> bool {
+    from_path(system).exists()
+}
+
+/// Whether a distribution may come in pieces to this computer, or one of `ids` does: then the service hears
+/// what their users install.
+pub fn may_come(state: &Path, ids: &[String]) -> bool {
+    IS_ON || (ids.iter()).any(|id| is_in_pieces(&crate::layout::system(state, id)))
+}
+
+/// Keeps the features of the system that are for what the user installed, and has those come of which nothing
+/// is there. The user's are the packages named, and each that the publisher's image does not have: who
+/// installed it wants what it needs. `by` brings the pieces of the folder `system`.
+pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) -> io::Result<()> {
+    let list = features_of(system)?;
+    let mut features = BTreeMap::new();
+    for number in 0..list.count() {
+        let feature = list.get(number)?;
+        features.insert(feature.name, feature.pieces);
+    }
+    let packages: BTreeMap<&str, _> = (installed.packages.iter())
+        .map(|one| (one.name.as_str(), &one.needs))
+        .collect();
+    let named = installed.named.iter().map(String::as_str);
+    let own = (packages.keys().copied()).filter(|name| !features.contains_key(*name));
+    let mut left: Vec<&str> = named.chain(own).collect();
+    let (mut chosen, mut kept) = (BTreeSet::new(), Vec::new());
+    let here = by.pieces().here();
+    let mut absent = Vec::new();
+    while let Some(name) = left.pop() {
+        let Some(needs) = packages.get(name).filter(|_| chosen.insert(name)) else {
+            continue;
+        };
+        left.extend(needs.iter().map(String::as_str));
+        if let Some(pieces) = features.get(name) {
+            kept.extend(pieces.clone());
+            if !pieces.clone().any(|piece| here.has(piece)) {
+                absent.extend(pieces.clone());
+            }
+        }
+    }
+    by.pieces().keep(&kept, true)?;
+    by.have(absent.into_iter());
+    Ok(())
 }
 
 fn reconnects() -> io::Result<Reconnects> {
@@ -403,7 +538,8 @@ fn reconnects() -> io::Result<Reconnects> {
 mod tests {
     use super::*;
     use crate::distros::{pins, OFFERED};
-    use crate::image::squashfs::tests::sample_of;
+    use crate::image::squashfs::tests::{of_files, sample_of};
+    use dsl_integration_protocol::Package;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A server that counts what it is asked, and fails from a number on.
@@ -435,6 +571,7 @@ mod tests {
             image,
             list,
             from: Arc::clone(server) as _,
+            alone: false,
         }
     }
 
@@ -516,6 +653,65 @@ mod tests {
         assert_eq!(away.1.load(Ordering::SeqCst), 0);
         drop(by);
         std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn x_fr38_what_the_user_installed_keeps_what_it_is_for_and_nothing_else_is_kept() {
+        let status = b"Package: base\nStatus: install ok installed\n\n\
+                       Package: other\nStatus: install ok installed\n\n\
+                       Package: tool\nStatus: install ok installed\nDepends: base\n";
+        let list = |name: &str| format!("var/lib/dpkg/info/{name}.list");
+        let image = of_files(&[
+            ("base", b"b"),
+            ("other", b"o"),
+            ("tool", b"t"),
+            (&list("base"), b"/base\n"),
+            (&list("other"), b"/other\n"),
+            (&list("tool"), b"/tool\n"),
+            ("var/lib/dpkg/status", status),
+        ]);
+        let server = Arc::new(Server(image, AtomicUsize::new(0), usize::MAX));
+        let mut way = way_of(&server);
+        way.list.first.clear();
+        let system = scratch("kept").join("system");
+        make(&way, &system, &mut |_, _| ()).unwrap();
+        let remote = |_: &str, _| -> Arc<dyn Bytes> { Arc::clone(&server) as _ };
+        let nobody: Reconnects = Box::new(|_| Ok(Box::new(())));
+        let by = bringing_from(&system, &remote, || Ok(nobody));
+        let by = by.unwrap().unwrap();
+        let kept = || {
+            (1..4)
+                .filter(|&it| by.pieces().kept().has(it))
+                .collect::<Vec<_>>()
+        };
+        let package = |name: &str, needs: &[&str]| Package {
+            name: name.into(),
+            needs: needs.iter().map(|&it| it.to_owned()).collect(),
+        };
+        let mut installed = Installed {
+            distribution: "ubuntu".into(),
+            named: Vec::new(),
+            packages: vec![
+                package("base", &[]),
+                package("other", &[]),
+                package("tool", &["base"]),
+            ],
+        };
+        // As after an upgrade of what is there: nobody chose anything.
+        user_installed(&system, &by, &installed).unwrap();
+        assert_eq!(kept(), Vec::<u64>::new());
+        // One of the user's own needs a feature.
+        installed.packages.push(package("own", &["base"]));
+        user_installed(&system, &by, &installed).unwrap();
+        assert_eq!(kept(), [1]);
+        // One is named that was there already, with what it needs.
+        installed.packages.pop();
+        installed.named = vec!["tool".into(), "nothing".into()];
+        user_installed(&system, &by, &installed).unwrap();
+        assert_eq!(kept(), [1, 3]);
+        drop(by);
+        // A piece may still be on its way.
+        let _ = std::fs::remove_dir_all(system.parent().unwrap());
     }
 
     #[test]

@@ -62,6 +62,8 @@ pub struct Distribution<'a> {
     pub chosen: &'a Settings,
     /// Whether the guest and the host are the same system.
     pub sandbox: bool,
+    /// Whether its system comes to the host in pieces.
+    pub in_pieces: bool,
     /// What it sees of the host's folders, as words.
     pub shares: &'a [String],
     /// What it needs to run programs of the host's, from one that has them for it.
@@ -305,6 +307,9 @@ impl Distribution<'_> {
         let user = data.join(user_files::FILES);
         mount("tmpfs", &added, "tmpfs", libc::MS_NODEV, "mode=0755")?;
         let mut additions = crate::parts::additions();
+        if self.in_pieces {
+            additions.extend(crate::parts::after_installing());
+        }
         let layers = Layers {
             user: &user,
             image: &system,

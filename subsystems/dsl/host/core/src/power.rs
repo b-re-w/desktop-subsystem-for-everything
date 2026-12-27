@@ -28,7 +28,7 @@ use crate::looking::{Looking, Looks};
 use crate::programs::Programs;
 use crate::session::{KeptOff, NoStart, Session};
 use crate::shells::Shells;
-use crate::{install, own_settings};
+use crate::{install, layout, own_settings, system_pieces};
 
 /// Gives what a distribution sees of the host's folders, as words for the guest.
 type SharesOf = dyn Fn(&str) -> Vec<String> + Send + Sync;
@@ -179,8 +179,18 @@ impl Power {
             shares: shares.unwrap_or_default(),
             export,
             windows_programs,
+            in_pieces: system_pieces::is_in_pieces(&layout::system(&self.state, id)),
         };
         self.shells.tell_guest(Body::StartDistribution(start));
+    }
+
+    /// The user of a distribution installed something there.
+    pub fn user_installed(
+        &self,
+        installed: &dsl_integration_protocol::Installed,
+    ) -> Result<(), String> {
+        let held = self.held.get();
+        held.map_or(Ok(()), |held| held.user_installed(installed))
     }
 
     /// Has the distribution `id` run, and waits until it is up.

@@ -15,9 +15,10 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use dsx_files::folder::Offered;
+use dsl_integration_protocol::Installed;
+use dsx_files::folder::{Bringing, Offered};
 use dsx_process::admissions::Admissions;
 
 use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FILE, SYSTEM_FOLDER};
@@ -45,6 +46,8 @@ pub struct Held {
     offered: Arc<Offered>,
     admissions: Admissions,
     now: Mutex<BTreeMap<String, Vec<Folder>>>,
+    /// Who brings the pieces of a system, by the folder's name.
+    brings: Mutex<BTreeMap<String, Weak<Bringing>>>,
 }
 
 /// The names and the places of a distribution's folders.
@@ -82,9 +85,16 @@ pub fn at_start(state: &Path, ids: &[String]) -> Vec<Distribution> {
 }
 
 /// Has the pieces of the folder `name`, when it is a system that comes in pieces, brought from now on.
-fn bring(offered: &Offered, name: &str, path: &Path) -> io::Result<()> {
+fn bring(
+    offered: &Offered,
+    brings: &Mutex<BTreeMap<String, Weak<Bringing>>>,
+    name: &str,
+    path: &Path,
+) -> io::Result<()> {
     if name.starts_with(SYSTEM_FOLDER) {
         if let Some(by) = system_pieces::bringing(path)? {
+            let mut brings = brings.lock().unwrap_or_else(PoisonError::into_inner);
+            brings.insert(name.to_owned(), Arc::downgrade(&by));
             offered.bring(name, &format!("/{SYSTEM_FILE}"), by);
         }
     }
@@ -99,8 +109,9 @@ impl Held {
         offered: Arc<Offered>,
         admissions: Admissions,
     ) -> Held {
+        let brings = Mutex::default();
         let own = |(name, path): (String, PathBuf)| {
-            if let Err(why) = bring(&offered, &name, &path) {
+            if let Err(why) = bring(&offered, &brings, &name, &path) {
                 // The kernel cannot read it then, and says so as the distribution starts.
                 eprintln!("dsl-hostd: {}: {why}", path.display());
             }
@@ -118,7 +129,24 @@ impl Held {
             offered,
             admissions,
             now: Mutex::new(now),
+            brings,
         }
+    }
+
+    /// The user of a distribution installed something there ([`system_pieces::user_installed`]).
+    pub fn user_installed(&self, installed: &Installed) -> Result<(), String> {
+        let id = &installed.distribution;
+        let by = {
+            let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
+            let by = brings.get(&format!("{SYSTEM_FOLDER}{id}"));
+            by.and_then(Weak::upgrade)
+        };
+        // One that is there whole has nothing that could go.
+        let Some(by) = by else {
+            return Ok(());
+        };
+        system_pieces::user_installed(&layout::system(&self.state, id), &by, installed)
+            .map_err(|why| format!("{id}: {why}"))
     }
 
     fn now(&self) -> MutexGuard<'_, BTreeMap<String, Vec<Folder>>> {
@@ -148,7 +176,8 @@ impl Held {
     }
 
     fn give_one(&self, name: String, path: PathBuf) -> Result<Folder, String> {
-        bring(&self.offered, &name, &path).map_err(|why| format!("{}: {why}", path.display()))?;
+        bring(&self.offered, &self.brings, &name, &path)
+            .map_err(|why| format!("{}: {why}", path.display()))?;
         let given = self.have(&name, &path);
         if given.is_err() {
             self.offered.bring_no_more(&name);
@@ -220,7 +249,7 @@ impl Held {
                 self.offered.take_back(&folder.name)?;
                 self.admissions.let_out(&folder.path).inspect_err(|_| {
                     // The container still has it, and so has the kernel then.
-                    let _ = bring(&self.offered, &folder.name, &folder.path);
+                    let _ = bring(&self.offered, &self.brings, &folder.name, &folder.path);
                     let _ = self.offered.lend(&folder.name, &folder.path);
                 })
             }

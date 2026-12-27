@@ -111,6 +111,19 @@ ExecStart=pipewire -c /run/dsl/pipewire.conf
     files
 }
 
+/// Files by which dpkg and apt run this program after they installed something, for a distribution whose system
+/// comes in pieces. An installation goes on without it.
+pub fn after_installing() -> [(&'static str, String); 2] {
+    let run = format!("test ! -x {PROGRAM} || {PROGRAM} installed || true");
+    [
+        ("/etc/dpkg/dpkg.cfg.d/90dsl", format!("post-invoke={run}\n")),
+        (
+            "/etc/apt/apt.conf.d/90dsl",
+            format!("AptCli::Hooks::Install {{ \"{run}\"; }};\n"),
+        ),
+    ]
+}
+
 /// A client of the user's PipeWire that gives it the host's speakers and microphone.
 const PIPEWIRE: &str = r#"context.properties = { }
 context.spa-libs = {

@@ -1,0 +1,175 @@
+//! The features of a distribution, from its own dpkg: which files each package has and what it needs, and where
+//! the disk has the files so that those of a package are together.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+
+use dsl_integration_protocol::packages;
+use dsx_files::bytes::Bytes;
+use dsx_files::features::{next_place, Feature, Places};
+use dsx_files::pieces::PIECE;
+
+use super::comes::{Ahead, Disk, BLOCK};
+
+const STATUS: &[u8] = b"var/lib/dpkg/status";
+const LISTS: &str = "var/lib/dpkg/info/";
+/// Folders at the top that are links into `usr`, by whose names dpkg may still list files.
+const MOVED: [&[u8]; 4] = [b"bin/", b"lib/", b"lib64/", b"sbin/"];
+
+/// The number of each file by its path, without the first `/`.
+type Files = BTreeMap<Vec<u8>, u64>;
+
+/// The features of the image, in the order of the disk, and where its files are. An image without dpkg has
+/// none, and its files are where an install writes them.
+pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
+    let mut files = Files::new();
+    let disk = Disk::named(image, None, &mut |path, file| {
+        let number = match file {
+            Ok(number) => Some(number),
+            Err(first) => files.get(plain(first)).copied(),
+        };
+        if let Some(number) = number {
+            files.insert(plain(path).to_vec(), number);
+        }
+    })?;
+    let read = |path: &[u8]| -> io::Result<String> {
+        let number = files.get(path);
+        let file = disk
+            .files()
+            .iter()
+            .find(|file| Some(&file.file) == number)
+            .map(|file| disk.take(file.at, file.size as usize));
+        // Names of files in other encodings match nothing, which no package of Ubuntu has.
+        file.map_or_else(
+            || Ok(String::new()),
+            |bytes| Ok(String::from_utf8_lossy(&bytes?).into_owned()),
+        )
+    };
+    let mut all = packages::installed(&read(STATUS)?);
+    all.sort_by(|one, other| one.name.cmp(&other.name));
+
+    // Which package has each file. Of several it is the first.
+    let mut owners = BTreeMap::new();
+    let lists: Vec<_> = (files.range(LISTS.as_bytes().to_vec()..))
+        .map(|(path, _)| path)
+        .take_while(|path| path.starts_with(LISTS.as_bytes()))
+        .filter_map(|path| {
+            let name = std::str::from_utf8(path).ok()?;
+            let name = name.strip_prefix(LISTS)?.strip_suffix(".list")?;
+            // `libc6:amd64.list`
+            Some((name.split(':').next()?, path))
+        })
+        .collect();
+    for (name, list) in lists {
+        let Ok(package) = all.binary_search_by(|one| one.name.as_str().cmp(name)) else {
+            continue;
+        };
+        for path in read(list)?.lines() {
+            if let Some(file) = find(&files, path) {
+                owners.entry(file).or_insert(package);
+            }
+        }
+    }
+
+    let mut blocks = vec![0; disk.count()];
+    let mut end = BLOCK;
+    let mut put = |file: &dsx_files::image::erofs::Later, end: &mut u64| -> io::Result<()> {
+        let block =
+            u32::try_from(*end / BLOCK).map_err(|_| super::wrong("the disk is too large"))?;
+        blocks[file.file as usize] = block;
+        *end += file.size.next_multiple_of(BLOCK);
+        Ok(())
+    };
+    let mut of: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+    for file in disk.files() {
+        match owners.get(&file.file) {
+            Some(package) => of.entry(*package).or_default().push(file),
+            None => put(file, &mut end)?,
+        }
+    }
+    let numbers: BTreeMap<String, u32> =
+        (all.iter()).map(|one| one.name.clone()).zip(0..).collect();
+    let mut features = Vec::with_capacity(all.len());
+    for (number, package) in all.into_iter().enumerate() {
+        end = next_place(end);
+        let start = end;
+        for file in of.remove(&number).unwrap_or_default() {
+            put(file, &mut end)?;
+        }
+        let needs: BTreeSet<u32> = (package.needs.iter())
+            .filter_map(|need| numbers.get(need).copied())
+            .collect();
+        features.push(Feature {
+            name: package.name,
+            pieces: start / PIECE..end.div_ceil(PIECE),
+            needs: needs.into_iter().collect(),
+        });
+    }
+    let end = next_place(end);
+    Ok((features, Places { blocks, end }))
+}
+
+fn plain(path: &[u8]) -> &[u8] {
+    path.strip_prefix(b"/").unwrap_or(path)
+}
+
+fn find(files: &Files, path: &str) -> Option<u64> {
+    let path = plain(path.as_bytes());
+    if let Some(file) = files.get(path) {
+        return Some(*file);
+    }
+    MOVED.iter().find(|moved| path.starts_with(moved))?;
+    files.get(&[b"usr/", path].concat()).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::squashfs::tests::of_files;
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn x_fr38_the_features_are_the_packages_and_each_has_its_files_together() {
+        let status = b"Package: tool\nStatus: install ok installed\nDepends: base\n\n\
+                       Package: base\nStatus: install ok installed\n\n\
+                       Package: meta\nStatus: install ok installed\nDepends: tool\n";
+        let big = vec![7; 70_000];
+        // In the order of a squashfs, by their names.
+        let info = |name: &str| format!("var/lib/dpkg/info/{name}.list");
+        let (base, meta, tool) = (info("base:amd64"), info("meta"), info("tool"));
+        let image = of_files(&[
+            ("a", b"nobody's"),
+            ("b", &big),
+            ("usr/lib/c", b"of base"),
+            ("usr/lib/d", b"of tool"),
+            ("usr/lib/empty", b""),
+            (&base, b"/.\n/usr/lib/c\n/usr/lib/empty\n"),
+            (&meta, b"/.\n"),
+            (&tool, b"/b\n/lib/d\n/not/there\n"),
+            ("var/lib/dpkg/status", status),
+        ]);
+        let whole = Disk::of(Ahead::of(Arc::new(image.clone())).unwrap(), None).unwrap();
+        let (features, places) = features(Ahead::of(Arc::new(image.clone())).unwrap()).unwrap();
+        let names: Vec<_> = features.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["base", "meta", "tool"]);
+        let pieces: Vec<_> = features.iter().map(|one| one.pieces.clone()).collect();
+        assert_eq!(pieces, [1..2, 2..2, 2..4]);
+        assert_eq!(features[1].needs, [2]);
+        assert_eq!(features[2].needs, [0]);
+
+        // The files are the same, wherever they are.
+        let disk = Disk::of(Ahead::of(Arc::new(image)).unwrap(), Some(&places)).unwrap();
+        let files = |disk: &Disk| {
+            let bytes = disk.take(0, disk.length() as usize).unwrap();
+            let all = super::super::erofs::read::all(&bytes);
+            let all = all
+                .into_iter()
+                .map(|(path, file)| (path, file.mode, file.data));
+            all.filter(|(_, mode, _)| mode & 0o170_000 == 0o100_000)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(files(&disk), files(&whole));
+        let of_tool = disk.take(2 * PIECE, 70_000).unwrap();
+        assert!(of_tool == big);
+    }
+}

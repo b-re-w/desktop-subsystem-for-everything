@@ -23,6 +23,16 @@ pub fn additions() -> Vec<Addition> {
     additions
 }
 
+/// What tells the host what the user installs, in a distribution whose system comes in pieces.
+pub fn after_installing() -> impl Iterator<Item = Addition> {
+    let files = dsl_integration::units::after_installing().into_iter();
+    files.map(|(path, text)| Addition::File {
+        path: path.to_owned(),
+        bytes: text.into_bytes(),
+        mode: 0o644,
+    })
+}
+
 /// The apps' windows on the host.
 fn windows() -> [Addition; 2] {
     [

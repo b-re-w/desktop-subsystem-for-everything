@@ -56,7 +56,26 @@ message Envelope {
     ExportDistribution export_distribution = 35;
     // Host to guest.
     TellApps tell_apps = 36;
+    // A program of a distribution to the host, over a link of its own.
+    Installed installed = 37;
   }
+}
+
+// What dpkg has in a distribution after its user installed something, for the host, which keeps those of the
+// distribution's features that it is for. The host answers with Opened, whose request is 0.
+message Installed {
+  // The id the distribution is installed under.
+  string distribution = 1;
+  // The packages that the user named.
+  repeated string named = 2;
+  // Every package that is installed.
+  repeated Package packages = 3;
+}
+
+message Package {
+  string name = 1;
+  // The installed packages that it does not work without.
+  repeated string needs = 2;
 }
 
 message Hello {

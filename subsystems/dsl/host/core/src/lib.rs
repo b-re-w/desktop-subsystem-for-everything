@@ -68,6 +68,7 @@ pub mod disk_use;
 pub mod distros;
 pub mod export;
 pub mod exports;
+pub mod features;
 pub mod fetch;
 pub mod file_commands;
 pub mod first_user;

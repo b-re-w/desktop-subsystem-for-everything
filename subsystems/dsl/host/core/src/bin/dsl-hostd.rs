@@ -44,6 +44,7 @@ use dsl_host_core::{
     choosing, install, layout, leaving, limit, log, places, running, service, session_end,
     terminal_profiles, update,
 };
+use dsl_host_core::{features, system_pieces};
 use dsx_api::answers::{Answers, Owed};
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
@@ -324,6 +325,14 @@ fn run_guest(
     let mut links = vec![Control::link(state), Shells::link(state)];
     links.extend(parts::links(&parts));
     links.extend([limits, exports]);
+    let features_end = match system_pieces::may_come(state, installed.ids()) {
+        true => {
+            let (features, end) = features::serve(state, &power)?;
+            links.push(features);
+            Some(end)
+        }
+        false => None,
+    };
     let container = dsl_host_core::container::name()
         .map_err(|why| format!("this user's container has no name: {why}"))?;
     let plan = kernel::plan(&Start {
@@ -405,7 +414,8 @@ fn run_guest(
     for part in &mut parts {
         part.stopped();
     }
-    for end in [limits_end, exports_end, admissions_end] {
+    let ends = [limits_end, exports_end, admissions_end];
+    for end in ends.into_iter().chain(features_end) {
         end.close();
     }
     let said = errors.and_then(|errors| errors.join().ok());

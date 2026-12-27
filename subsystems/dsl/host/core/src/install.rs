@@ -442,7 +442,12 @@ mod tests {
             let from = std::sync::Arc::new(from);
             let mut list = system_pieces::List::of(image.sha256.clone(), from.clone()).unwrap();
             list.first = vec![0];
-            Some(Way { image, list, from })
+            Some(Way {
+                image,
+                list,
+                from,
+                alone: false,
+            })
         }
 
         fn room(&self, _folder: &Path) -> io::Result<u64> {
