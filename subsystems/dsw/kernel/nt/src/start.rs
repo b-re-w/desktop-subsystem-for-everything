@@ -26,9 +26,6 @@ pub const KERNEL_FILE: &str = "ntoskrnl.exe";
 const SYSTEM: &str = "system";
 const SOFTWARE: &str = "software";
 
-/// What the hypervisor under the guest is called, as the guest reads it.
-pub const NAME: &[u8; 12] = b"DSX DSX DSX ";
-
 /// The port that our own page writes to once the function that was called returns. A kernel that runs
 /// by itself never returns, and what it writes to any port goes nowhere.
 const RETURNED: u16 = 0xF4;
@@ -264,11 +261,11 @@ pub struct Ran {
 pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
     let made = match &watch {
-        Some(watch) => match Bare::watching(memory, NAME, watch.steps.is_some()) {
-            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory, NAME),
+        Some(watch) => match Bare::watching(memory, watch.steps.is_some()) {
+            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory),
             made => made,
         },
-        None => Bare::new(memory, NAME),
+        None => Bare::new(memory),
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
@@ -766,15 +763,24 @@ mod tests {
             "shr rbx, 12",
             "shl rbx, 25",
             "jnz 9f",
-            // Its processor says that a hypervisor is there, and gives its name.
+            // Its processor says nothing of a hypervisor, and answers for one's leaf as for the one behind it,
+            // which nobody has either.
             "mov r15d, 5",
             "mov eax, 1",
             "cpuid",
             "bt ecx, 31",
-            "jnc 9f",
+            "jc 9f",
             "mov eax, 0x40000000",
+            "xor ecx, ecx",
             "cpuid",
-            "cmp ebx, 0x20585344",
+            "mov r13d, eax",
+            "mov r12d, ebx",
+            "mov eax, 0x4FFFFFFF",
+            "xor ecx, ecx",
+            "cpuid",
+            "cmp eax, r13d",
+            "jne 9f",
+            "cmp ebx, r12d",
             "jne 9f",
             // A port that nothing is at, and a register that every processor has.
             "mov r15d, 6",
