@@ -134,11 +134,14 @@ struct Both {
 
 const PATH: &str = "/system.erofs";
 
+/// A file of twenty pieces and a shorter one.
 fn both(name: &str) -> Both {
+    both_of(name, 20 * PIECE + 100)
+}
+
+fn both_of(name: &str, length: u64) -> Both {
     let scratch = Scratch::new(name);
-    let whole: Vec<u8> = (0..100 * PIECE + 100)
-        .map(|at| (at / 13 % 251) as u8)
-        .collect();
+    let whole: Vec<u8> = (0..length).map(|at| (at / 13 % 251) as u8).collect();
     let folder = scratch.0.join("system");
     let sums = Sums::of(&mut &whole[..]).unwrap();
     let pieces = Pieces::make(&folder.join("system.erofs"), sums).unwrap();
@@ -418,7 +421,7 @@ fn x_fr37_nobody_is_held_up_as_the_guest_starts_without_a_connection() {
 
 #[test]
 fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
-    let both = both("makes-way");
+    let both = both_of("makes-way", 100 * PIECE);
     both.from.hold(8, false);
     both.from.hold(3, false);
     // Nobody waits for these, and the first does not come yet. They are so many that they would be in the way for long.
