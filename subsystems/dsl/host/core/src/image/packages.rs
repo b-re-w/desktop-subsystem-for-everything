@@ -25,7 +25,7 @@ type Files = BTreeMap<Vec<u8>, u64>;
 /// none, and its files are where an install writes them.
 pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
     let mut files = Files::new();
-    let disk = Disk::named(image, None, &mut |path, file| {
+    let (disk, laid, count) = Disk::named(image, None, &mut |path, file| {
         let number = match file {
             Ok(number) => Some(number),
             Err(first) => files.get(plain(first)).copied(),
@@ -36,8 +36,7 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
     })?;
     let read = |path: &[u8]| -> io::Result<String> {
         let number = files.get(path);
-        let file = disk
-            .files()
+        let file = laid
             .iter()
             .find(|file| Some(&file.file) == number)
             .map(|file| disk.take(file.at, file.size as usize));
@@ -95,7 +94,7 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
         }
     }
 
-    let mut blocks = vec![0; disk.count()];
+    let mut blocks = vec![0; count];
     let mut end = BLOCK;
     let mut put = |file: &dsx_files::image::erofs::Later, end: &mut u64| -> io::Result<()> {
         let block =
@@ -105,7 +104,7 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
         Ok(())
     };
     let mut of: BTreeMap<usize, Vec<_>> = BTreeMap::new();
-    for file in disk.files() {
+    for file in &laid {
         match owners.get(&file.file) {
             Some(package) => of.entry(*package).or_default().push(file),
             None => put(file, &mut end)?,

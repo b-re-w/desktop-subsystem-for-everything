@@ -9,7 +9,10 @@
 //! - `system.erofs.starts`: the files that a start may run, as the distribution's units say. They and what the starts so
 //!   far read are the pieces it starts with, which never go;
 //! - `system.erofs.uses`: when each of those was used last, and whether on several days;
-//! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
+//! - `system.erofs.layout`: where the disk has each file's data, and what of the image that is made of
+//!   ([`crate::image::layout`]);
+//! - `system.erofs.tables`: the image's tables, of which the layout and the names on the disk are made. They can be had
+//!   again.
 //!
 //! What nobody reads does not come: with a piece comes some more of its file, and what the programs read that a
 //! release knows ([`Use`]). They came by themselves. What the user installs in the distribution is told by its dpkg,
@@ -26,25 +29,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io;
+use std::io::{self, BufWriter, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dsl_integration_protocol::Installed;
 use dsx_base::own_folder;
-use dsx_files::bytes::{Bytes, Taker};
+use dsx_files::bytes::{length_of, Bytes, Taker};
 use dsx_files::feature_book::{Book, NAMED, NEEDED};
 use dsx_files::features::{self, Features, Places};
 use dsx_files::file_write::{replace, replace_on_disk};
 use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::{self, Here, Pieces, Sum, Sums, PIECE};
+use dsx_memory::shown_file::ShownFile;
 use sha2::{Digest, Sha256};
 
 use crate::distros::Pin;
 use crate::fetch;
 use crate::image::comes::{self, Ahead, Disk};
-use crate::image::packages;
+use crate::image::layout::Layout;
+use crate::image::{erofs, packages};
 use crate::kernel::SYSTEM_FILE;
 
 /// The publishers' images that a system can come from, one per line: `<id> <processor> <sha256> <bytes>
@@ -62,6 +67,9 @@ const FOR_A_TEST: &str = "DSL_SYSTEM_IN_PIECES";
 /// A file beside the disk that has the service say in its log how each question to the server went, for a test that
 /// looks for what a user waits for. A setting of the test's own would not reach the service, which the host starts.
 pub const SAYS: &str = ".says";
+
+/// The file beside the disk that says where the disk has the files.
+const LAYOUT: &str = ".layout";
 
 const MARK: &str = "dsl-pieces 1\n";
 /// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes.
@@ -359,8 +367,8 @@ fn features_of(system: &Path) -> io::Result<Features<Mutex<File>>> {
     Features::open(Mutex::new(File::open(features_path(system))?))
 }
 
-/// The disk of the image `from`, made of it as it is read. What that takes in memory is there only while
-/// somebody reads.
+/// The disk of the image `from`, made of it as it is read. Where the files are is shown of a file, so nothing of it is
+/// held in memory.
 struct Made {
     from: Arc<dyn Bytes>,
     tables: Tables,
@@ -370,7 +378,43 @@ struct Made {
     alone: bool,
     /// The folder of the disk and what is beside it.
     system: PathBuf,
-    disk: Mutex<Option<Arc<Disk>>>,
+    shown: RwLock<Shown>,
+}
+
+enum Shown {
+    /// Nobody asked for it yet.
+    Not,
+    Is(Layout<ShownFile>),
+    /// Nobody may have the file open any more ([`Bytes::close`]).
+    Never,
+}
+
+/// The part of the disk with the names of its files, in a file that goes with this.
+struct Names {
+    file: Option<File>,
+    path: PathBuf,
+    /// Which bytes of the disk it has.
+    on_disk: Range<u64>,
+}
+
+impl Drop for Names {
+    fn drop(&mut self) {
+        // A file that is open has no name to remove on every host.
+        self.file = None;
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Names {
+    fn take(&mut self, wanted: &Range<u64>) -> io::Result<Vec<u8>> {
+        let is_there = self.on_disk.start <= wanted.start && wanted.end <= self.on_disk.end;
+        let file = self.file.as_mut().filter(|_| is_there);
+        let file = file.ok_or(io::ErrorKind::UnexpectedEof)?;
+        file.seek(SeekFrom::Start(wanted.start - self.on_disk.start))?;
+        let mut bytes = vec![0; length_of(wanted)?];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
 }
 
 impl Made {
@@ -389,19 +433,85 @@ impl Made {
             uses,
             alone,
             system: system.to_owned(),
-            disk: Mutex::default(),
+            shown: RwLock::new(Shown::Not),
         }
     }
 
-    fn disk(&self) -> io::Result<Arc<Disk>> {
-        // Whoever comes meanwhile needs the same one, and waits for it.
-        let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(disk) = &*disk {
-            return Ok(Arc::clone(disk));
+    /// What the layout is made of: another image or another order of the files has another one.
+    fn source(&self) -> Sum {
+        let both = [self.tables.sum, self.features].concat();
+        Sha256::digest(&both).into()
+    }
+
+    fn open_layout(&self) -> io::Result<Layout<ShownFile>> {
+        let file = File::open(beside(&self.system, LAYOUT))?;
+        // SAFETY: the file is only ever replaced by another one under its name, and a new one has all its bytes by then.
+        let shown = unsafe { ShownFile::of(&file) }?;
+        Layout::open(shown, &self.source())
+    }
+
+    /// Writes the layout, and gives the names of the files for the disk. All of the image's names are in memory
+    /// meanwhile, and what is written of them goes to a file as it is made.
+    fn lay_out(&self) -> io::Result<Names> {
+        let path = beside(&self.system, ".names");
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)?;
+        let mut names = Names {
+            file: None,
+            path,
+            on_disk: 0..0,
+        };
+        let mut out = BufWriter::new(file);
+        let layout = comes::lay_out(&self.ahead()?, &self.places()?, &self.source(), &mut out)?;
+        names.file = Some(out.into_inner().map_err(io::IntoInnerError::into_error)?);
+        names.on_disk = layout.names();
+        if self.open_layout().is_err() {
+            let bytes = layout.into_bytes();
+            replace_on_disk(&beside(&self.system, LAYOUT), &bytes, "layout-new")?;
         }
-        let made = Arc::new(Disk::of(self.ahead()?, Some(&self.places()?))?);
-        *disk = Some(Arc::clone(&made));
-        Ok(made)
+        Ok(names)
+    }
+
+    /// Asks the layout, which is made first where none is or it is broken. Nobody closes it meanwhile, so `asks` waits
+    /// for no server.
+    fn layout<T>(&self, asks: impl Fn(&Layout<ShownFile>) -> io::Result<T>) -> io::Result<T> {
+        loop {
+            match &*self.shown.read().unwrap_or_else(PoisonError::into_inner) {
+                Shown::Is(layout) => return asks(layout),
+                Shown::Never => {
+                    return Err(io::Error::other("the distribution's files are closed"))
+                }
+                Shown::Not => {}
+            }
+            // Whoever comes meanwhile needs the same one, and who closes it does so after that.
+            let mut now = self.shown.write().unwrap_or_else(PoisonError::into_inner);
+            if matches!(*now, Shown::Not) {
+                *now = Shown::Is(match self.open_layout() {
+                    Ok(layout) => layout,
+                    Err(_) => {
+                        self.lay_out()?;
+                        self.open_layout()?
+                    }
+                });
+            }
+        }
+    }
+
+    /// Gives `got` the parts `wanted`, counted from `before` on, none of which has names in it.
+    fn files(&self, wanted: &[Range<u64>], before: usize, got: Taker<'_>) -> io::Result<()> {
+        let mut done = 0;
+        while done < wanted.len() {
+            let rest = &wanted[done..];
+            let rest = &rest[..comes::at_once(rest)];
+            let plan = self.layout(|layout| layout.plan(rest))?;
+            plan.get(&*self.from, before + done, got)?;
+            done += rest.len();
+        }
+        Ok(())
     }
 
     fn places(&self) -> io::Result<Places> {
@@ -436,17 +546,40 @@ impl Made {
 
 impl Bytes for Made {
     fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
-        self.disk()?.read(at, into)
+        let end = at.checked_add(into.len() as u64);
+        let wanted = at..end.ok_or(io::ErrorKind::UnexpectedEof)?;
+        self.read_each(&[wanted], &mut |_, bytes| {
+            into.copy_from_slice(&bytes);
+            Ok(())
+        })
     }
 
     fn read_each(&self, wanted: &[Range<u64>], got: Taker<'_>) -> io::Result<()> {
-        self.disk()?.read_each(wanted, got)
+        let from = self.layout(|layout| Ok(layout.names().start))?;
+        // The disk has its names since it was made. One of them is asked for when the host's disk lost it.
+        let mut names = None;
+        let mut done = 0;
+        for some in wanted.chunk_by(|one, next| (one.end > from) == (next.end > from)) {
+            if some[0].end <= from {
+                self.files(some, done, got)?;
+            } else {
+                let names = match &mut names {
+                    Some(names) => names,
+                    None => names.insert(self.lay_out()?),
+                };
+                for (number, one) in (done..).zip(some) {
+                    got(number, names.take(one)?)?;
+                }
+            }
+            done += some.len();
+        }
+        Ok(())
     }
 
     fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         match self.alone {
             true => Ok(vec![part]),
-            false => self.disk()?.along(part),
+            false => self.layout(|layout| Ok(layout.along(part.clone()))),
         }
     }
 
@@ -461,8 +594,11 @@ impl Bytes for Made {
     }
 
     fn rest(&self) {
-        *self.disk.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.from.rest();
+    }
+
+    fn close(&self) {
+        *self.shown.write().unwrap_or_else(PoisonError::into_inner) = Shown::Never;
     }
 }
 
@@ -497,6 +633,13 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
         way.list.uses.clone(),
         way.alone,
     );
+    // The names of the files are made here and asked of nobody, and no start goes without them.
+    let mut names = made.lay_out()?;
+    let on_disk = names.on_disk.start / PIECE..pieces.count();
+    for piece in on_disk.clone().filter(|&piece| !pieces.has(piece)) {
+        pieces.put(piece, &names.take(&pieces::place(piece, pieces.length()))?)?;
+    }
+    drop(names);
     let first = &way.list.first;
     let (mut came, mut failed) = (0, None);
     pieces.bring(first, &made, &mut |_, is_there| match is_there {
@@ -512,10 +655,10 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
     if let Some(why) = failed {
         return Err(why);
     }
-    // Also when the first start read none of it yet, so that DSL starts without a connection.
-    made.disk()?;
     // The guest cannot start without them, so they do not go because nobody read them for long.
-    pieces.keep(first, true)?;
+    let first: BTreeSet<u64> = first.iter().copied().chain(on_disk).collect();
+    let first: Vec<u64> = first.into_iter().collect();
+    pieces.keep(&first, true)?;
     pieces.sync()?;
     let from = format!(
         "url {}\nsize {}\n{}features {}\nlist {}\nfirst {}\n{}{}",
@@ -524,7 +667,7 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
         way.list.tables.line(),
         hex(&sum),
         hex(&known),
-        runs(first),
+        runs(&first),
         (way.list.uses.iter()).map(Use::line).collect::<String>(),
         if way.alone { "alone yes\n" } else { "" }
     );
@@ -810,8 +953,9 @@ pub(crate) fn not_here_to_start(system: &Path, by: &Bringing) -> io::Result<Vec<
     Ok(first)
 }
 
-/// Keeps what of the system is in `files`, which a start may run, and `used`, which one read. They are of what the distribution starts with from now on, and never go. Returns once all of it is there,
-/// however long the computer has no connection.
+/// Keeps what of the system is in `files`, which a start may run, and `used`, which one read. They are of what the
+/// distribution starts with from now on, and never go. Returns once all of it is there, however long the computer has no
+/// connection.
 pub(crate) fn may_start(
     system: &Path,
     by: &Arc<Bringing>,
@@ -837,13 +981,18 @@ pub(crate) fn may_start(
         }
         let mut pieces = used;
         if !new.is_empty() {
+            // The disk itself says where they are, once all of its names are there.
             let made = record.made(system, &fetch::remote);
-            let parts = Disk::parts_of(made.ahead()?, &made.places()?, &new)?;
-            pieces.extend(
-                parts
-                    .iter()
-                    .flat_map(|part| part.start / PIECE..part.end.div_ceil(PIECE)),
-            );
+            let names = made.layout(|layout| Ok(layout.names().start))? / PIECE;
+            let names = (names..by.pieces().count()).chain([0]);
+            let lost: Vec<u64> = names.filter(|&piece| !by.pieces().has(piece)).collect();
+            by.get_now(&lost)?;
+            let disk = Mutex::new(File::open(system.join(SYSTEM_FILE))?);
+            for file in &new {
+                if let Some(data) = erofs::data_of(&disk, file.as_bytes())? {
+                    pieces.extend(data.start / PIECE..data.end.div_ceil(PIECE));
+                }
+            }
         }
         let absent = add_first(system, by, &pieces)?;
         if !new.is_empty() {
@@ -984,6 +1133,74 @@ mod tests {
         // A piece that the disk does not have.
         list.first = vec![list.sums.count()];
         assert!(List::read(&list.bytes()).is_err());
+    }
+
+    #[test]
+    fn x_fr36_the_disk_is_the_same_by_its_layout_and_has_its_names_without_the_server() {
+        let system = scratch("layout").join("system");
+        let whole = server(usize::MAX);
+        let way = way_of(&whole);
+        make(&way, &system, &mut |_, _| ()).unwrap();
+        let places = Features::open(way.list.features.clone()).unwrap();
+        let places = places.places().unwrap();
+        let ahead = Ahead::of(Arc::clone(&way.from)).unwrap();
+        let disk = Disk::of(ahead, Some(&places)).unwrap();
+        let length = disk.length();
+        let parts: Vec<_> = (0..pieces::count(length))
+            .map(|piece| pieces::place(piece, length))
+            .collect();
+        let read = |from: &Arc<Server>| {
+            let record = Record::read(&system).unwrap().unwrap();
+            let remote = |_: &str, _| -> Arc<dyn Bytes> { Arc::clone(from) as _ };
+            let made = record.made(&system, &remote);
+            for part in &parts {
+                assert_eq!(made.along(part.clone())?, disk.along(part.clone()).unwrap());
+            }
+            let mut got = Vec::new();
+            made.read_each(&parts, &mut |index, bytes| {
+                assert_eq!(index, got.len());
+                got.push(bytes);
+                Ok(())
+            })?;
+            made.close();
+            assert!(made.along(parts[0].clone()).is_err());
+            io::Result::Ok(got)
+        };
+        let want: Vec<_> = (parts.iter())
+            .map(|part| {
+                disk.take(part.start, (part.end - part.start) as usize)
+                    .unwrap()
+            })
+            .collect();
+        assert!(read(&whole).unwrap() == want);
+        // One that was written in part, one of another image, and none: each is made again.
+        let layout = beside(&system, LAYOUT);
+        let good = std::fs::read(&layout).unwrap();
+        let mut other = good.clone();
+        other[20] ^= 1;
+        for bad in [&good[..good.len() / 2], &other, &[]] {
+            std::fs::write(&layout, bad).unwrap();
+            assert!(read(&whole).unwrap() == want);
+            assert!(std::fs::read(&layout).unwrap() == good);
+        }
+        assert!(!beside(&system, ".names").exists());
+        // The names are on the disk, and are had again without anybody.
+        let away = server(0);
+        let record = Record::read(&system).unwrap().unwrap();
+        let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list).unwrap();
+        let names = places.end / PIECE..pieces.count();
+        assert!(!names.is_empty());
+        let remote = |_: &str, _| -> Arc<dyn Bytes> { Arc::clone(&away) as _ };
+        let made = record.made(&system, &remote);
+        for piece in names {
+            assert!(pieces.has(piece) && pieces.kept().has(piece) && pieces.check(piece).unwrap());
+            let part = &parts[piece as usize];
+            let again = made.take(part.start, (part.end - part.start) as usize);
+            assert!(again.unwrap() == want[piece as usize]);
+        }
+        assert_eq!(away.1.load(Ordering::SeqCst), 0);
+        drop((made, pieces));
+        std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -45,6 +45,9 @@ pub trait Bytes: Send + Sync {
 
     /// Nobody reads any of it for now, so what is held only to read faster may go.
     fn rest(&self) {}
+
+    /// Nobody reads any of it any more: no file of the host's is open or shown for it when this returns.
+    fn close(&self) {}
 }
 
 /// How long a stretch is, for memory to hold it.
@@ -92,5 +95,9 @@ impl<B: Bytes + ?Sized> Bytes for std::sync::Arc<B> {
 
     fn rest(&self) {
         (**self).rest();
+    }
+
+    fn close(&self) {
+        (**self).close();
     }
 }
