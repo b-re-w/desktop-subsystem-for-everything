@@ -11,16 +11,24 @@
 //! - [`network`]: what a part has of the network.
 //! - [`drivers`]: which drivers are for which devices, in the two files that a system has of that.
 //! - [`places`]: which folders and files a part has, and where.
+//! - [`apps`]: which apps a part has in packages.
+//! - [`zones`]: the time zones as they are this year.
 //! - [`made`]: the settings of all of them, kept for the guest.
 
+pub mod apps;
 pub mod beside;
 pub mod chosen;
+pub mod doors;
 pub mod drivers;
+pub mod events;
 pub mod made;
 pub mod network;
 pub mod packed;
 pub mod places;
 pub mod says;
+pub mod sockets;
+pub mod unread;
+pub mod zones;
 
 use std::io;
 use std::path::PathBuf;
@@ -40,6 +48,8 @@ pub type Hears<'a> = &'a (dyn Fn(usize) + Sync);
 pub trait Store: Sync {
     fn names(&self, told: Told) -> io::Result<Vec<String>>;
     fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>>;
+    /// A file of a part's own: `path` is the part's name and where it is in the part.
+    fn of_part(&self, path: &str) -> io::Result<Vec<u8>>;
     /// The library of the system that unpacks them.
     fn unpacker(&self) -> io::Result<Vec<u8>>;
     /// The file that says which editions are made of another one. `None` for a system without it.
@@ -72,6 +82,10 @@ impl Store for Installed {
 
     fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>> {
         std::fs::read(self.folder(told).join(name))
+    }
+
+    fn of_part(&self, path: &str) -> io::Result<Vec<u8>> {
+        std::fs::read(self.0.join("WinSxS").join(path))
     }
 
     fn unpacker(&self) -> io::Result<Vec<u8>> {
@@ -154,6 +168,7 @@ pub mod testing {
     pub struct Files {
         pub parts: BTreeMap<String, Vec<u8>>,
         pub packages: BTreeMap<String, Vec<u8>>,
+        pub of_parts: BTreeMap<String, Vec<u8>>,
         pub unpacker: Vec<u8>,
         pub editions: Option<Vec<u8>>,
     }
@@ -174,6 +189,11 @@ pub mod testing {
 
         fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>> {
             let found = self.of(told).get(name).cloned();
+            found.ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+
+        fn of_part(&self, path: &str) -> io::Result<Vec<u8>> {
+            let found = self.of_parts.get(path).cloned();
             found.ok_or_else(|| io::ErrorKind::NotFound.into())
         }
 

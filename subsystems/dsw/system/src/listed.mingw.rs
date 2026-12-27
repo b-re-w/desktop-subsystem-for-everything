@@ -766,6 +766,26 @@ pub struct Held {
     open: Mutex<HashMap<Which, Arc<File>>>,
 }
 
+/// An error that says that a file is not the one that was looked for.
+fn another(why: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+fn is_another(why: &io::Error) -> bool {
+    why.kind() == io::ErrorKind::InvalidData
+}
+
+/// What cannot be read of the files in `table`, each with why: every one is opened, and none is left open.
+#[cfg(test)]
+pub(crate) fn unread(table: &Table, system: &Path, given: &Path) -> Vec<String> {
+    let files = (0..table.count()).filter(|one| !table.node(*one).is_folder);
+    let wrong = files.filter_map(|one| {
+        let held = Held::new(system.to_owned(), given.to_owned());
+        Some(held.file(table, one).err()?.to_string())
+    });
+    wrong.collect()
+}
+
 impl Held {
     /// Those of the folder `system`, and those that the disk was given, below `given`.
     pub fn new(system: PathBuf, given: PathBuf) -> Held {
@@ -781,15 +801,45 @@ impl Held {
         if let Some(known) = open.get(&file) {
             return Ok(known.clone());
         }
-        let path = table.path(file);
         let known = table.node(file);
-        let (below, path) = match known.id {
-            0 => (&*path, self.given.join(&path)),
-            _ => {
-                let below = path.split_once('\\').map_or("", |(_, below)| below);
-                (below, self.system.join(below))
+        let found = Arc::new(match known.id {
+            0 => {
+                let path = table.path(file);
+                Self::the_same(&known, &path, &self.given.join(&path))?
             }
-        };
+            _ => self.by_any_name(table, file, &known)?,
+        });
+        open.insert(file, found.clone());
+        Ok(found)
+    }
+
+    /// The system's file that is `known`, by the first of its names that is its name on this computer too. Not all are:
+    /// where a file of the system's may be changed, the guest has the part's own under that name, and this computer
+    /// perhaps another one.
+    fn by_any_name(&self, table: &Table, file: Which, known: &Node) -> io::Result<File> {
+        let mut wrong: Vec<io::Error> = Vec::new();
+        for (folder, name) in table.names_of(file) {
+            let path = format!(r"{}\{name}", table.path(folder));
+            let below = path.split_once('\\').map_or("", |(_, below)| below);
+            match Self::the_same(known, below, &self.system.join(below)) {
+                Ok(found) => return Ok(found),
+                Err(why) => wrong.push(why),
+            }
+        }
+        // It may be there still, and only not to be opened now.
+        let is_gone =
+            |why: &io::Error| matches!(why.kind(), io::ErrorKind::NotFound) || is_another(why);
+        let kind = wrong.iter().find(|why| !is_gone(why)).map(io::Error::kind);
+        let all: Vec<_> = wrong.iter().map(io::Error::to_string).collect();
+        let all = all.join("; ");
+        Err(match kind {
+            Some(kind) => io::Error::new(kind, all),
+            None => io::Error::other(format!("{all}: {CHANGED}")),
+        })
+    }
+
+    /// The file at `path`, which is called `below`, if it is the one that is `known`.
+    fn the_same(known: &Node, below: &str, path: &Path) -> io::Result<File> {
         let failed = |why: io::Error| io::Error::new(why.kind(), format!("{below}: {why}"));
         // Whoever writes to it would change the guest's file.
         let found = OpenOptions::new()
@@ -803,14 +853,22 @@ impl Held {
             0 => 0,
             _ => id(&found).map_err(failed)?,
         };
-        let now = (id, len, times.LastWriteTime as u64);
-        if now != (known.id, known.len, known.times.written) {
-            return Err(io::Error::other(format!(
-                "{below} is another one than when the disk was made: {CHANGED}"
+        let written = times.LastWriteTime as u64;
+        let differ: Vec<String> = [
+            ("number", known.id, id),
+            ("length", known.len, len),
+            ("time it was written", known.times.written, written),
+        ]
+        .into_iter()
+        .filter(|(_, was, is)| was != is)
+        .map(|(what, was, is)| format!("its {what} is {is:#x} and was {was:#x}"))
+        .collect();
+        if !differ.is_empty() {
+            return Err(another(format!(
+                "{below} is another file than the disk was made with: {}",
+                differ.join(", ")
             )));
         }
-        let found = Arc::new(found);
-        open.insert(file, found.clone());
         Ok(found)
     }
 }
@@ -923,6 +981,25 @@ mod tests {
         let copy = which(r"Windows\System32\b.xml");
         assert!(copy.is_some() && copy == which(r"Windows\WinSxS\part\b.xml"));
         assert_eq!(which(r"Windows\WinSxS\poqexec.log"), None);
+        // This computer's file of that name is another one, and the guest's is read all the same.
+        assert_eq!(unread(&table, &system, Path::new("")), [""; 0]);
+        let copy = table.find(r"Windows\System32\b.xml").unwrap();
+        let read = || {
+            let held = Held::new(system.clone(), PathBuf::new());
+            let mut read = [0; 5];
+            held.read(&table, copy, 0, &mut read).map(|()| read)
+        };
+        assert_eq!(&read().unwrap(), b"words");
+        // One that somebody writes to cannot be read now, which is not that the system was updated.
+        let part = system.join("WinSxS/part/b.xml");
+        let writes = OpenOptions::new().append(true).open(&part).unwrap();
+        let why = read().unwrap_err().to_string();
+        assert!(!why.contains(CHANGED), "{why}");
+        drop(writes);
+        fs::write(part, "longer words").unwrap();
+        let why = read().unwrap_err().to_string();
+        assert!(why.contains("its length is 0xc and was 0x5"), "{why}");
+        assert!(why.contains(CHANGED), "{why}");
         fs::remove_dir_all(system).unwrap();
     }
 
@@ -1045,6 +1122,8 @@ mod tests {
             ..form()
         };
         let table = Table::new(listed.tree, form).unwrap();
+        // What a list of a folder says of each is what the file says that is opened for the guest.
+        assert_eq!(unread(&table, &system, Path::new("")), [""; 0]);
         let (mut count, mut wrong) = (0, Vec::new());
         let mut inside: HashMap<&str, usize> = HashMap::new();
         for which in 0..table.count() {

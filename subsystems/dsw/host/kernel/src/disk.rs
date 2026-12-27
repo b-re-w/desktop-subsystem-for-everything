@@ -4,24 +4,45 @@
 //! ```text
 //! dsw-disk measure [<folder>]...
 //! dsw-disk start
+//! dsw-disk unread
+//! dsw-disk closed <settings> [<settings that are right>]
+//! dsw-disk look <words>
+//! dsw-disk take <file of the guest's> <file>
 //! dsw-disk make <file> [<folder>]...
 //! ```
 //!
 //! A folder is one of the system's, such as `INF`, and without one there are all that a guest gets. A file that ends with
 //! `.vhd` is a disk that Windows can attach, and every other one is the volume alone.
 //!
+//! `look` names the files of a guest that is not running whose path has the words, and `take` copies one of them out:
+//! what its system wrote down says more of why something ended than anybody outside sees.
+//!
+//! `unread` tells what the parts of this computer's system say that nothing here reads, by the names of the elements.
+//!
+//! `closed` tells which keys in a file of settings the system itself and its administrators may not read, and with a second
+//! file only those that they may read there: a start ends where the system is refused its own.
+//!
 //! `start` gets the disk ready as a guest's start does, with what is kept of it for this user, and says how long it took.
 
+use std::path::Path;
 use std::process::ExitCode;
 
+use dsw_nt::closed::{to_administrators, to_the_system};
+use dsw_nt::hive::Hive;
+
 const USAGE: &str =
-    "usage: dsw-disk measure [<folder>]...\n       dsw-disk start\n       dsw-disk make <file> [<folder>]...";
+    "usage: dsw-disk measure [<folder>]...\n       dsw-disk start\n       dsw-disk unread\n       dsw-disk closed <settings> [<settings that are right>]\n       dsw-disk look <words>\n       dsw-disk take <file of the guest's> <file>\n       dsw-disk make <file> [<folder>]...";
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let done = match words.as_slice() {
         ["start"] => work::as_a_guest(),
+        ["unread"] => unread(),
+        ["closed", file] => closed(file.as_ref(), None),
+        ["closed", file, right] => closed(file.as_ref(), Some(right.as_ref())),
+        ["look", words] => work::look(words),
+        ["take", path, file] => work::take(path, file.as_ref()),
         ["measure", folders @ ..] => work::start(None, folders),
         ["make", file, folders @ ..] => work::start(Some(file.as_ref()), folders),
         _ => {
@@ -38,6 +59,40 @@ fn main() -> ExitCode {
     }
 }
 
+fn unread() -> Result<(), String> {
+    println!("parts, times, what");
+    for (what, (parts, times)) in dsw_system::unread()? {
+        println!("{parts:7} {times:7} {what}");
+    }
+    Ok(())
+}
+
+fn closed(file: &Path, right: Option<&Path>) -> Result<(), String> {
+    type Asks = fn(&[u8]) -> dsw_nt::Result<Vec<String>>;
+    let read =
+        |file: &Path| std::fs::read(file).map_err(|why| format!("{}: {why}", file.display()));
+    let file = read(file)?;
+    let right = right.map(read).transpose()?;
+    let whom: [(&str, Asks); 2] = [
+        ("the system", to_the_system),
+        ("its administrators", to_administrators),
+    ];
+    for (who, ask) in whom {
+        let mut all = ask(&file)?;
+        println!("{} keys that {who} may not read", all.len());
+        if let Some(right) = &right {
+            let there = ask(right)?;
+            println!("and {} in the settings that are right", there.len());
+            let hive = Hive::read(right)?;
+            all.retain(|path| there.binary_search(path).is_err() && hive.key(path).is_some());
+        }
+        for path in all {
+            println!("  {path}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 mod work {
     pub fn start(_: Option<&std::path::Path>, _: &[&str]) -> Result<(), String> {
@@ -45,6 +100,14 @@ mod work {
     }
 
     pub fn as_a_guest() -> Result<(), String> {
+        start(None, &[])
+    }
+
+    pub fn look(_: &str) -> Result<(), String> {
+        start(None, &[])
+    }
+
+    pub fn take(_: &str, _: &std::path::Path) -> Result<(), String> {
         start(None, &[])
     }
 }
@@ -83,6 +146,33 @@ mod work {
                 Err(format!("this computer's own files cannot be used: {why}"))
             }
         }
+    }
+
+    fn of_the_guest() -> Result<dsw_system::disk::First, String> {
+        let disk = dsw_system::first_disk(None, |line| println!("{line}"))?;
+        disk.ok_or_else(|| "the guest's system is not this computer's own".to_owned())
+    }
+
+    pub fn look(words: &str) -> Result<(), String> {
+        let words = words.to_lowercase();
+        let files = of_the_guest()?.files();
+        let files = files.map_err(|why| format!("the guest's disk: {why}"))?;
+        for one in files.iter().filter(|one| !one.is_folder) {
+            if one.path.to_lowercase().contains(&words) {
+                println!("{}", one.path);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn take(path: &str, file: &Path) -> Result<(), String> {
+        let disk = of_the_guest()?;
+        let failed = |why: std::io::Error| format!("{path}: {why}");
+        let files = disk.files().map_err(failed)?;
+        let one = files.iter().find(|one| one.path.eq_ignore_ascii_case(path));
+        let one = one.ok_or_else(|| format!("the guest has no {path}"))?;
+        let bytes = disk.take(one).map_err(failed)?;
+        std::fs::write(file, bytes).map_err(|why| format!("{}: {why}", file.display()))
     }
 
     pub fn as_a_guest() -> Result<(), String> {

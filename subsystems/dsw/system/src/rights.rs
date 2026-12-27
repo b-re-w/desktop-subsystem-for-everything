@@ -43,21 +43,49 @@ fn is_account(who: &[u8]) -> bool {
     who.len() >= 12 && who[0] == 1 && who[2..12] == OF_A_COMPUTER
 }
 
-/// What may be done with a file, for what may be done with anything: Windows writes it so once a file has it.
-fn of_files(may: u32) -> u32 {
-    let all = [
-        (28, 0x1F_01FF),
-        (29, 0x12_00A0),
-        (30, 0x12_0116),
-        (31, 0x12_0089),
-    ];
+/// What may be done with a file or a key of the settings, for what may be done with anything: all, to run it, to write and
+/// to read. Windows writes it so once a file has it.
+const OF_FILES: [(u32, u32); 4] = [
+    (28, 0x1F_01FF),
+    (29, 0x12_00A0),
+    (30, 0x12_0116),
+    (31, 0x12_0089),
+];
+const OF_KEYS: [(u32, u32); 4] = [
+    (28, 0x0F_003F),
+    (29, 0x02_0019),
+    (30, 0x02_0006),
+    (31, 0x02_0019),
+];
+
+fn of_kind(may: u32, all: [(u32, u32); 4]) -> u32 {
     let more = all.iter().filter(|(bit, _)| may >> bit & 1 != 0);
     more.fold(may & 0x0FFF_FFFF, |may, (_, more)| may | more)
 }
 
 impl Rights {
-    /// Those that `bytes` have, in one piece. `None` for what is cut off.
+    /// Those of a file that `bytes` have, in one piece. `None` for what is cut off.
     pub fn read(bytes: &[u8]) -> Option<Rights> {
+        Self::of(bytes, OF_FILES)
+    }
+
+    /// Those of a key of the settings.
+    pub fn of_key(bytes: &[u8]) -> Option<Rights> {
+        Self::of(bytes, OF_KEYS)
+    }
+
+    /// What a key gets that `said` is said of, below one with these. What is above goes on there, behind what is said, but
+    /// where that is protected. With no rules in it, it says nothing.
+    pub fn below_key(&self, said: Option<&[u8]>) -> Option<Rights> {
+        let how = said.map_or(Some(0), |said| u16_at(said, 2))?;
+        let own = match said.filter(|_| how & HAS_RULES != 0) {
+            Some(said) => Some(Self::of_key(said)?),
+            None => None,
+        };
+        Some(self.below(own, true))
+    }
+
+    fn of(bytes: &[u8], kind: [(u32, u32); 4]) -> Option<Rights> {
         let who = |at: usize| -> Option<Vec<u8>> {
             match place(bytes, at)? {
                 0 => Some(SYSTEM.to_vec()),
@@ -77,7 +105,7 @@ impl Rights {
                 rules.push(Rule {
                     kind: rule[0],
                     flags: rule[1],
-                    may: of_files(u32_at(rule, 4)?),
+                    may: of_kind(u32_at(rule, 4)?, kind),
                     rest: rule[8..].to_vec(),
                 });
                 at += len;
@@ -185,6 +213,71 @@ impl Rights {
     }
 }
 
+/// What the services' manager makes of `rights` before it writes them down for a service: what may be done with anything is
+/// what may be done with a service, and what is nothing for a service is not there. A rule that is only for what is below
+/// stays as it is.
+pub fn of_a_service(mut rights: Vec<u8>) -> Vec<u8> {
+    const OF_SERVICES: [(u32, u32); 4] = [
+        (28, 0x0F_01FF),
+        (29, 0x02_0170),
+        (30, 0x02_0002),
+        (31, 0x02_008D),
+    ];
+    /// All that there is for a service.
+    const ALL: u32 = 0x0F_01FF;
+    let list = place(&rights, 16).filter(|list| *list != 0);
+    let count = list.and_then(|list| u16_at(&rights, list + 4)).unwrap_or(0);
+    let mut at = list.unwrap_or(0) + 8;
+    for _ in 0..count {
+        let head = (u16_at(&rights, at + 2), u32_at(&rights, at + 4));
+        let (Some(len), Some(may)) = head else {
+            break;
+        };
+        if rights[at + 1] & NOT_ITSELF == 0 {
+            let may = of_kind(may, OF_SERVICES) & ALL;
+            rights[at + 4..at + 8].copy_from_slice(&may.to_le_bytes());
+        }
+        at += usize::from(len);
+    }
+    rights
+}
+
+/// The rights that `text` says (SDDL), in one piece. Only Windows knows how.
+#[cfg(windows)]
+pub fn of_text(text: &str) -> std::io::Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut found = std::ptr::null_mut();
+    let mut len = 0;
+    // SAFETY: the text ends with a zero, and there is room for the two answers.
+    let done = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut found,
+            &mut len,
+        )
+    };
+    if done == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: it says how long what it made is, which is there until it is given back, once.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(found.cast::<u8>(), len as usize).to_vec();
+        LocalFree(found);
+        Ok(bytes)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn of_text(_: &str) -> std::io::Result<Vec<u8>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +341,46 @@ mod tests {
             ..own
         };
         assert_eq!(above.below(Some(own.clone()), true), own);
+    }
+
+    #[test]
+    fn w_fr1_a_key_has_what_the_one_above_gives_but_where_what_is_said_of_it_is_protected() {
+        const IN_THEM: u8 = FOLDERS;
+        let above = rights(vec![rule(IN_THEM, 1, EVERYBODY)], true);
+        let came = rule(IN_THEM | FROM_ABOVE, 1, EVERYBODY);
+        let none = above.below_key(None).unwrap();
+        assert_eq!(none.rules, std::slice::from_ref(&came));
+        let own = rights(vec![rule(IN_THEM, 1 << 31, SYSTEM)], false);
+        let read = rule(IN_THEM, 0x2_0019, SYSTEM);
+        let with_above = above.below_key(Some(&own.bytes())).unwrap();
+        assert_eq!(with_above.rules, [read.clone(), came]);
+        // So it is as well where nothing says that some came from above: a part writes `D:(A;...)` for both.
+        let mut alone = own.bytes();
+        alone[2..4].copy_from_slice(&(IN_ONE | HAS_RULES).to_le_bytes());
+        assert_eq!(above.below_key(Some(&alone)), Some(with_above));
+        alone[2..4].copy_from_slice(&(IN_ONE | HAS_RULES | PROTECTED).to_le_bytes());
+        assert_eq!(above.below_key(Some(&alone)).unwrap().rules, [read]);
+        // Only what is to be written down is said there.
+        alone[2..4].copy_from_slice(&IN_ONE.to_le_bytes());
+        assert_eq!(above.below_key(Some(&alone)), Some(none));
+    }
+
+    #[test]
+    fn w_fr1_a_service_has_the_rights_that_are_said_for_anything_as_its_own() {
+        let said = |rules| rights(rules, true).bytes();
+        let all = |may| rule(0, may, SYSTEM);
+        let below = rule(FOLDERS | NOT_ITSELF, 1 << 28, SYSTEM);
+        let given = said(vec![
+            all(1 << 31),
+            all(5 << 29),
+            all(0x11F_FFFF),
+            below.clone(),
+        ]);
+        let expected = said(vec![all(0x2_008D), all(0x2_01FD), all(0xF_01FF), below]);
+        assert_eq!(of_a_service(given), expected);
+        // Rights without a list, and what is cut off.
+        assert_eq!(of_a_service(vec![0; 20]), [0; 20]);
+        assert_eq!(of_a_service(Vec::new()), []);
     }
 
     #[test]

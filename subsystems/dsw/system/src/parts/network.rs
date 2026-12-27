@@ -35,7 +35,7 @@ pub struct Component {
     of_old: [Vec<(&'static str, u32, Vec<u8>)>; 3],
 }
 
-fn guid(text: &str) -> Option<[u8; 16]> {
+pub(super) fn guid(text: &str) -> Option<[u8; 16]> {
     let digits: String = text.chars().filter(char::is_ascii_hexdigit).collect();
     let number = u128::from_str_radix(&digits, 16)
         .ok()

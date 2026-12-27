@@ -7,6 +7,8 @@
 
 use crate::hive::Hive;
 use crate::settings::{self, Settings, BYTES, EXPANDING_TEXT, TEXTS};
+use crate::whole;
+use crate::zone::Zone;
 use dsx_memory::Pool;
 use std::collections::VecDeque;
 
@@ -166,8 +168,23 @@ pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
     // A user who wants none says it so too.
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
     memory.set("PagingFiles", TEXTS, vec![0; 2]);
+    // Who starts it says which one it is, each time.
+    Zone::default().put(&mut more, &set);
+    named(&hive, &mut more, &set);
     first_start(&hive, &mut more, &set);
     settings::with(file, &more)
+}
+
+/// Has the network know the computer by the name that it has. An installer writes it down for both.
+fn named(hive: &Hive<'_>, more: &mut Settings, set: &str) {
+    let name = hive.key(&format!(r"{set}\Control\ComputerName\ComputerName"));
+    let Some(name) = name.and_then(|key| key.text("ComputerName")) else {
+        return;
+    };
+    let network = more.key(&format!(r"{set}\Services\Tcpip\Parameters"));
+    for one in ["Hostname", "NV Hostname"] {
+        network.text(one, &name);
+    }
 }
 
 /// The settings `file` with the drivers that are in folders of their own where the settings `own` have them.
@@ -198,6 +215,32 @@ pub fn with_drivers_of(file: &[u8], own: &[u8]) -> Result<Vec<u8>, String> {
         }
     }
     settings::with(file, &more)
+}
+
+/// Has the settings `file` of an image name files on the disk that a guest has. The maker put its image together on a disk
+/// with a letter of its own, and an installer writes the right one in its place. Half of all classes are named by it.
+/// Only texts are looked at: a number may have the same bytes.
+pub fn on_the_guests_disk(file: &mut [u8]) -> Result<(), String> {
+    const THEIRS: u8 = b'X';
+    const GUESTS: u8 = b'C';
+    let is_theirs = |byte: u8| byte.eq_ignore_ascii_case(&THEIRS);
+    let is_letter = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+    for text in whole::texts(file)? {
+        let bytes = &mut file[text.at..text.at + text.len];
+        // How long a letter is, and what is behind the one of the disk.
+        let (step, behind) = match text.is_wide {
+            true => (2, &b"\0:\0\\\0"[..]),
+            false => (1, &b":\\"[..]),
+        };
+        for at in (0..bytes.len()).step_by(step) {
+            let before = at.checked_sub(step).and_then(|at| bytes.get(at));
+            let is_disk = bytes[at + 1..].starts_with(behind) && !is_letter(before);
+            if is_theirs(bytes[at]) && is_disk {
+                bytes[at] = GUESTS;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The settings `file` of the programs, in which the libraries that are there side by side are of the versions in `own`.
@@ -264,6 +307,12 @@ fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str) {
         setup.number(name, number);
     }
     setup.text("CmdLine", END_OF_FIRST);
+    // An image that was made to be copied says that a copy is to be made one of its own first, by a program of the
+    // maker's. This system is new, and has nothing of another computer.
+    const COPIED: &str = "Respecialize";
+    if (hive.key(SETUP)).is_some_and(|key| key.number(COPIED).is_some()) {
+        setup.number(COPIED, 0);
+    }
     // What would be done before any program: it gives a copy of an installed system another identity, and this one has
     // none yet.
     const FIRST: &str = "SETUPEXECUTE";
@@ -454,6 +503,27 @@ mod tests {
     }
 
     #[test]
+    fn w_fr8_the_settings_of_an_image_name_the_disk_of_the_guest() {
+        let mut all = Settings::default();
+        let key = all.key("A");
+        key.text("", r"X:\Windows\a.dll");
+        key.text(r"x:\b", r#""x:\c" /d @X:\e,-1"#);
+        key.text("Other", r"D:\f FOX:\g");
+        // A number, and letters of another language, that have the same bytes.
+        key.number("Number", u32::from_le_bytes(*b"X:\\\x03"));
+        key.text("Letters", "\u{3A58}\u{5C}");
+        let mut file = all.file("SOFTWARE");
+        on_the_guests_disk(&mut file).unwrap();
+        let hive = Hive::read(&file).unwrap();
+        let key = hive.key("A").unwrap();
+        assert_eq!(key.text("").unwrap(), r"C:\Windows\a.dll");
+        assert_eq!(key.text(r"C:\b").unwrap(), r#""C:\c" /d @C:\e,-1"#);
+        assert_eq!(key.text("Other").unwrap(), r"D:\f FOX:\g");
+        assert_eq!(key.number("Number"), Some(0x035C_3A58));
+        assert_eq!(key.text("Letters").unwrap(), "\u{3A58}\u{5C}");
+    }
+
+    #[test]
     fn w_fr8_the_libraries_that_an_image_names_are_of_the_versions_that_are_here() {
         const BELOW: &str = r"A\Winners";
         let file = |version: &str, other: &str| {
@@ -496,6 +566,24 @@ mod tests {
             assert_eq!(setup.number(name), Some(1));
         }
         assert_eq!(setup.number("OOBEInProgress"), Some(0));
+        assert_eq!(setup.number("Respecialize"), None);
+        let parameters = r"ControlSet001\Services\Tcpip\Parameters";
+        assert!(hive.key(parameters).is_none());
+        let mut has_name = Settings::default();
+        let key = has_name.key(r"ControlSet001\Control\ComputerName\ComputerName");
+        key.text("ComputerName", "GUEST");
+        let has_name = settings::with(&made::system(), &has_name).unwrap();
+        let has_name = for_a_start(&has_name).unwrap();
+        let key = Hive::read(&has_name).unwrap().key(parameters).unwrap();
+        for one in ["Hostname", "NV Hostname"] {
+            assert_eq!(key.text(one).as_deref(), Some("GUEST"));
+        }
+        let mut copied = Settings::default();
+        copied.key("Setup").number("Respecialize", 1);
+        let copied = settings::with(&made::system(), &copied).unwrap();
+        let copied = for_a_start(&copied).unwrap();
+        let key = Hive::read(&copied).unwrap().key("Setup").unwrap();
+        assert_eq!(key.number("Respecialize"), Some(0));
         let end = setup.text("CmdLine").unwrap();
         let ends = |name: &str| end.find(&format!(r"\Setup /v {name} /t REG_DWORD /d 0 /f"));
         assert!(ends("SystemSetupInProgress").unwrap() < ends("SetupType").unwrap());
