@@ -10,6 +10,8 @@ use dsx_memory::{Access, PAGE};
 use std::collections::HashMap;
 
 const X86_64: u16 = 0x8664;
+/// Of what a file says of itself: its list of addresses was taken out.
+const LIST_TAKEN_OUT: u16 = 1;
 const PE32_PLUS: u16 = 0x20B;
 
 // The directories, by their number.
@@ -103,6 +105,8 @@ pub struct Image<'a> {
     directories: Vec<(u32, u32)>,
     /// Where the header has the address the image stands at.
     base_at: usize,
+    /// The list of its addresses was taken out, so nobody can put it anywhere else.
+    fixed: bool,
 }
 
 fn cut<T>(found: Option<T>, what: &str) -> Result<T> {
@@ -125,6 +129,7 @@ impl<'a> Image<'a> {
             return Err(format!("it is for another processor ({machine:#x})"));
         }
         let (count, options_len) = (short(head + 6)?, short(head + 20)?);
+        let fixed = short(head + 22)? & LIST_TAKEN_OUT != 0;
         let options = head + 24;
         if short(options)? != PE32_PLUS {
             return Err("it is no program of 64 bits".to_owned());
@@ -165,6 +170,7 @@ impl<'a> Image<'a> {
             headers,
             directories,
             base_at,
+            fixed,
         })
     }
 
@@ -190,8 +196,11 @@ impl<'a> Image<'a> {
     pub fn relocate(&self, bytes: &mut [u8], to: u64) -> Result<()> {
         let moved = to.wrapping_sub(self.base);
         if moved != 0 {
-            let list = self.directory(RELOCATIONS);
-            let (mut at, len) = list.ok_or("it can only stand where it was built to")?;
+            if self.fixed {
+                return Err("it can only stand where it was built to".to_owned());
+            }
+            // One without a list has no address of its own in it, as a library that only names others'.
+            let (mut at, len) = self.directory(RELOCATIONS).unwrap_or_default();
             let end = at + len;
             while at < end {
                 let cut = || cut(None::<()>, "the list of addresses").unwrap_err();
