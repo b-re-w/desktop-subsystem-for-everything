@@ -3,11 +3,13 @@
 //! The files tell of every version that is still there, and of what is only there to be turned on. So:
 //!
 //! 1. Of the versions of one part or package, the newest is the one that is used.
-//! 2. The edition's own package names others, and they name parts. What a user can turn on counts where the package
+//! 2. An edition may be another one with other rights and nothing of its own (`Enterprise` is `Professional`), which the
+//!    system says in a list.
+//! 3. The edition's own package names others, and they name parts. What a user can turn on counts where the package
 //!    says that it is on in a new system, and what is only for another one of these where that one is on.
-//! 3. A package that names one of these as the one it belongs to counts as well: languages, and what is
+//! 4. A package that names one of these as the one it belongs to counts as well: languages, and what is
 //!    delivered apart.
-//! 4. A part brings those that it depends on.
+//! 5. A part brings those that it depends on.
 //!
 //! A part's file is named by what the part is, so only the files of the parts that are chosen are opened, and each
 //! once: what it needs and what it sets are read together.
@@ -252,6 +254,28 @@ fn newest_packages(files: Vec<String>) -> Vec<String> {
     files
 }
 
+/// The edition whose packages `edition` has, by the system's list of them.
+fn made_of(list: &str, edition: &str) -> Result<String, String> {
+    /// No list has more steps, and one that leads round has no end.
+    const MOST: usize = 8;
+    let list = Document::parse(list).map_err(|why| why.to_string())?;
+    let text = |node: Node<'_, '_>, name: &'static str| {
+        let found = below(node, name).next().and_then(|one| one.text());
+        found.map(|text| text.trim().to_owned())
+    };
+    let mut edition = edition.to_owned();
+    for _ in 0..MOST {
+        let mut all = below(list.root_element(), "Edition");
+        let own = all
+            .find(|one| text(*one, "Name").is_some_and(|name| name.eq_ignore_ascii_case(&edition)));
+        match own.and_then(|own| text(own, "ParentEdition")) {
+            Some(parent) => edition = parent,
+            None => return Ok(edition),
+        }
+    }
+    Err(format!("the edition {edition} is made of itself"))
+}
+
 /// The parts that those of `packages` name that a new system of `edition` has.
 fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
     let mut alike: HashMap<[String; 3], Vec<usize>> = HashMap::new();
@@ -382,7 +406,13 @@ pub fn choose(
         let read = read(Told::Packages, file).and_then(|told| package(&told));
         read.map_err(|why| format!("{file}: {why}"))
     })?;
-    let named = named_parts(&packages, edition)?;
+    let list = store.editions().map_err(|why| why.to_string());
+    let made_of = list.and_then(|list| match list {
+        Some(list) => made_of(&text(common, list)?, edition),
+        None => Ok(edition.to_owned()),
+    });
+    let made_of = made_of.map_err(|why| format!("the list of the system's editions: {why}"))?;
+    let named = named_parts(&packages, &made_of)?;
     let mut files = names(Told::Parts)?;
     files.retain(|file| file.ends_with(".manifest"));
     with_what_they_need(files, named, &|file| read(Told::Parts, file))
@@ -525,6 +555,20 @@ mod tests {
             "amd64_words_31bf_1.0.0.10_ko-KR_1a.manifest",
         ];
         assert_eq!(files, expected);
+        // One that has no package of its own.
+        let list = "<WindowsEditions><Edition virtual='true'><Name>Enterprise</Name>\
+                    <ParentEdition>Professional</ParentEdition></Edition>\
+                    <Edition><Name>Professional</Name></Edition></WindowsEditions>";
+        assert!(choose(&store, b"", "Enterprise", &|_| {}).is_err());
+        store.editions = Some(list.as_bytes().to_vec());
+        let same = choose(&store, b"", "Enterprise", &|_| {}).unwrap();
+        assert_eq!(same.len(), parts.len());
+        let round = list.replace(
+            "<Name>Professional</Name>",
+            "<Name>Professional</Name>\
+                    <ParentEdition>Enterprise</ParentEdition>",
+        );
+        assert!(made_of(&round, "Enterprise").is_err());
         let why = choose(&store, b"", "Home", &|_| {}).unwrap_err();
         assert!(why.contains("Home"), "{why}");
         // One that nobody asks for is not opened, and one that is asked for is to be whole.

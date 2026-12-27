@@ -35,6 +35,8 @@ pub trait Store: Sync {
     fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>>;
     /// The library of the system that unpacks them.
     fn unpacker(&self) -> io::Result<Vec<u8>>;
+    /// The file that says which editions are made of another one. `None` for a system without it.
+    fn editions(&self) -> io::Result<Option<Vec<u8>>>;
 }
 
 /// The system that is installed in a folder.
@@ -70,9 +72,17 @@ impl Store for Installed {
         let found = newest_unpacker(names(top.clone())?).ok_or(io::ErrorKind::NotFound)?;
         std::fs::read(top.join(found).join(UNPACKER))
     }
+
+    fn editions(&self) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.0.join(EDITIONS)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            file => file.map(Some),
+        }
+    }
 }
 
 pub const UNPACKER: &str = "wcp.dll";
+pub const EDITIONS: &str = "servicing/Editions/EditionMappings.xml";
 
 /// The folder of the newest version of the part that has the unpacker, among `folders`.
 pub fn newest_unpacker(folders: Vec<String>) -> Option<String> {
@@ -138,6 +148,7 @@ pub mod testing {
         pub parts: BTreeMap<String, Vec<u8>>,
         pub packages: BTreeMap<String, Vec<u8>>,
         pub unpacker: Vec<u8>,
+        pub editions: Option<Vec<u8>>,
     }
 
     impl Files {
@@ -161,6 +172,10 @@ pub mod testing {
 
         fn unpacker(&self) -> io::Result<Vec<u8>> {
             Ok(self.unpacker.clone())
+        }
+
+        fn editions(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(self.editions.clone())
         }
     }
 }

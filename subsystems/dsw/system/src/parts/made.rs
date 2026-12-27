@@ -308,6 +308,11 @@ mod tests {
         let folder = crate::parts::newest_unpacker(folders).unwrap();
         let unpacker = system.at(&["Windows", "WinSxS", &folder, crate::parts::UNPACKER]);
         store.unpacker = unpacker.unwrap().unwrap();
+        let editions: Vec<&str> = ["Windows"]
+            .into_iter()
+            .chain(crate::parts::EDITIONS.split('/'))
+            .collect();
+        store.editions = system.at(&editions).unwrap();
         store
     }
 
