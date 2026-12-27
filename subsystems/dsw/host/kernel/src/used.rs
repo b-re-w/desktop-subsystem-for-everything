@@ -133,6 +133,10 @@ impl Disk for Used<'_> {
     fn tells(&self, at: u64) -> String {
         self.disk.tells(at)
     }
+
+    fn settings(&self) -> Option<std::result::Result<Vec<u8>, String>> {
+        self.disk.settings()
+    }
 }
 
 #[cfg(test)]

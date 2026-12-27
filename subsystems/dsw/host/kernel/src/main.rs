@@ -183,17 +183,17 @@ const DRIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswdisk.sys"));
 
 /// The disk of the guest: of this computer's own system, where that is a guest's. It gets ready while the kernel does.
 #[cfg(windows)]
-fn first_disk() -> Result<Option<impl Disk>, String> {
+fn first_disk(settings: Option<&std::path::Path>) -> Result<Option<impl Disk>, String> {
     if DRIVER.is_empty() {
         println!("this program was built without a driver for the guest's disk, so there is none");
         return Ok(None);
     }
-    dsw_system::first_disk(|line| println!("the disk: {line}"))
+    dsw_system::first_disk(settings, |line| println!("the disk: {line}"))
 }
 
 /// Only a Windows host has files that a disk is made of yet.
 #[cfg(not(windows))]
-fn first_disk() -> Result<Option<impl Disk>, String> {
+fn first_disk(_: Option<&std::path::Path>) -> Result<Option<impl Disk>, String> {
     Ok(None::<NoDisk>)
 }
 
@@ -243,7 +243,7 @@ fn start(asked: &Asked) -> Result<(), String> {
     let memory = Pool::create(len).map_err(|why| format!("the guest's memory: {why}"))?;
     let begun = std::time::Instant::now();
     let disk = match asked.symbols.is_some() && asked.system.is_none() && !asked.no_disk {
-        true => first_disk()?,
+        true => first_disk(asked.settings.as_deref())?,
         false => None,
     };
     let ready = match (&asked.call, &asked.symbols) {

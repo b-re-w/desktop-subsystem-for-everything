@@ -34,6 +34,7 @@ pub mod firmware;
 pub mod handed;
 pub mod hive;
 pub mod linked;
+pub mod logged;
 pub mod made;
 pub mod pe;
 pub mod processor;

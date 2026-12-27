@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use roxmltree::{Document, Node};
 
 use super::packed::text;
+use super::places::{places, Place};
 use super::says::{says, Says};
 use super::{each, version, Hears, Store, Told, Version};
 
@@ -69,6 +70,8 @@ pub struct Part {
     /// The file that tells of it.
     pub file: String,
     pub says: Vec<Says>,
+    /// Which folders and files it has.
+    pub places: Vec<Place>,
     /// How many of its values are not understood.
     pub left: usize,
     needs: Vec<Id>,
@@ -230,9 +233,11 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         file: file.to_owned(),
         needs: needs.flat_map(ids).collect(),
         says: Vec::new(),
+        places: Vec::new(),
         left: 0,
     };
     (part.says, part.left) = says(root, part.is_short());
+    part.places = places(root, file, part.is_short());
     Ok(Some(part))
 }
 

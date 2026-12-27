@@ -13,7 +13,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Instant, UNIX_EPOCH};
 
+use dsw_nt::hive::CELLS;
+use dsw_nt::logged::whole;
 use dsw_volume::disk::{sectors_of_volume, BEFORE};
+use dsw_volume::file::Place;
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
 use dsw_volume::volume::Volume;
@@ -29,6 +32,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
 };
 
+use crate::given::{self, Source, LOGS, SYSTEM};
 use crate::journal::{self, Seen};
 use crate::listed::{self, Before, Held, Look, FOLDERS};
 use crate::parts::made::{alone, put};
@@ -40,8 +44,10 @@ const ALONE: &str = "making";
 /// What the guest wrote, and which clusters of the disk that is.
 const DATA: &str = "written";
 const MARKS: &str = "written.marks";
+/// What the disk was given beside the files of this computer's system, for each table.
+const GIVEN: &str = "given-";
 /// Raised when the same files are to give another table.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Whoever is told what goes on, a line at a time.
 pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -50,21 +56,32 @@ pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
 pub struct Disk {
     system: PathBuf,
     folder: PathBuf,
+    source: Box<dyn Source>,
 }
 
 struct State {
     table: u64,
     /// The disk of the host's that the files are on. Their numbers mean something there alone.
     on: u64,
+    /// What it was given ([`Source::state`]).
+    given: String,
     seen: Option<Seen>,
 }
 
 impl State {
+    /// Whether what is kept in `folder` was kept by a version of DSW that did so in another way.
+    fn is_other(folder: &Path) -> bool {
+        let text = fs::read_to_string(folder.join(STATE)).unwrap_or_default();
+        let version = text.split_whitespace().next();
+        version.is_some_and(|version| version.parse() != Ok(VERSION))
+    }
+
     fn read(folder: &Path) -> Option<State> {
         let text = fs::read_to_string(folder.join(STATE)).ok()?;
         let mut words = text.split_whitespace();
         (words.next()?.parse() == Ok(VERSION)).then_some(())?;
         let (table, on) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+        let given = words.next()?.to_owned();
         let seen = match (words.next(), words.next()) {
             (Some(journal), Some(next)) => Some(Seen {
                 journal: journal.parse().ok()?,
@@ -72,11 +89,16 @@ impl State {
             }),
             _ => None,
         };
-        Some(State { table, on, seen })
+        Some(State {
+            table,
+            on,
+            given,
+            seen,
+        })
     }
 
     fn write(&self, folder: &Path) -> io::Result<()> {
-        let mut text = format!("{VERSION} {} {}", self.table, self.on);
+        let mut text = format!("{VERSION} {} {} {}", self.table, self.on, self.given);
         if let Some(seen) = self.seen {
             text.push_str(&format!(" {} {}", seen.journal, seen.next));
         }
@@ -143,6 +165,63 @@ impl First {
     }
 }
 
+/// The volume as the guest left it.
+struct AsLeft<'a>(&'a First);
+
+impl Bytes for AsLeft<'_> {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        self.0.disk.read(BEFORE * SECTOR + at, into)
+    }
+}
+
+impl First {
+    fn place(&self, path: &str) -> io::Result<Option<Place>> {
+        let volume = self.made_of().volume().volume().map_err(io::Error::other)?;
+        let Some(which) = volume.table.find(path) else {
+            return Ok(None);
+        };
+        let (at, sequence) = volume.table.record_of(which);
+        Place::read(&AsLeft(self), at, sequence)
+    }
+
+    /// The settings of the system. Where the guest ended without a word they are made whole, there as well.
+    fn read_settings(&self) -> Result<Vec<u8>, String> {
+        let failed = |why: io::Error| why.to_string();
+        let place = self.place(SYSTEM).map_err(failed)?;
+        let place = place.ok_or_else(|| format!("the disk has no {SYSTEM}"))?;
+        let left = AsLeft(self);
+        let file = place.bytes(&left).map_err(failed)?;
+        let logs = LOGS.map(|log| {
+            let log = self.place(&format!("{SYSTEM}{log}"))?;
+            log.map_or(Ok(Vec::new()), |log| log.bytes(&left))
+        });
+        let [one, other] = logs;
+        let logs = [one.map_err(failed)?, other.map_err(failed)?];
+        let Some(whole) = whole(&file, [&logs[0], &logs[1]])? else {
+            return Ok(file);
+        };
+        if place.has_room(whole.len() as u64) {
+            let state = self.state().map_err(failed)?;
+            // The first page says that all is there, so it comes when that is so.
+            let mut parts = place.parts(whole.len() as u64);
+            parts.reverse();
+            for (at, from, len) in parts {
+                let bytes = &whole[from as usize..][..len as usize];
+                let (first, rest) = bytes.split_at(if from == 0 { CELLS } else { 0 });
+                let at = BEFORE * SECTOR + at.unwrap_or(0);
+                let written = self.disk.write(at + first.len() as u64, rest, state);
+                written.map_err(failed)?;
+                if !first.is_empty() {
+                    self.disk.keep().map_err(failed)?;
+                    self.disk.write(at, first, state).map_err(failed)?;
+                }
+            }
+            self.disk.keep().map_err(failed)?;
+        }
+        Ok(whole)
+    }
+}
+
 impl dsw_nt::disk::Disk for First {
     fn len(&self) -> u64 {
         self.len
@@ -166,6 +245,10 @@ impl dsw_nt::disk::Disk for First {
 
     fn forget(&self, at: u64, len: u64) -> io::Result<()> {
         self.disk.forget(at, len, self.state()?)
+    }
+
+    fn settings(&self) -> Option<Result<Vec<u8>, String>> {
+        Some(self.read_settings())
     }
 
     fn tells(&self, at: u64) -> String {
@@ -243,8 +326,24 @@ fn len_of_disk(folder: &Path) -> io::Result<u64> {
 }
 
 impl Disk {
-    pub fn new(system: PathBuf, folder: PathBuf) -> Disk {
-        Disk { system, folder }
+    /// It has what `source` gives beside the files of the system.
+    pub fn new(system: PathBuf, folder: PathBuf, source: Box<dyn Source>) -> Disk {
+        Disk {
+            system,
+            folder,
+            source,
+        }
+    }
+
+    fn given(&self, number: u64) -> PathBuf {
+        self.folder.join(format!("{GIVEN}{number}"))
+    }
+
+    fn volume(&self, table: Table, number: u64) -> Volume<Held> {
+        Volume {
+            table,
+            contents: Held::new(self.system.clone(), self.given(number)),
+        }
     }
 
     fn table(&self, number: u64) -> PathBuf {
@@ -281,16 +380,12 @@ impl Disk {
     }
 
     fn look_or(&self, pinned: Option<u64>, says: Says<'_>) -> Found {
-        let volume = |table: Table| Volume {
-            table,
-            contents: Held::new(self.system.clone()),
-        };
         let Some(state) = pinned else {
             let (table, _) = self.look(says)?;
             // It is the newest one, which this has just seen to.
             let state = State::read(&self.folder).map(|state| state.table);
             let state = state.ok_or("the state of the disk was not kept")?;
-            return Ok((volume(table), state));
+            return Ok((self.volume(table, state), state));
         };
         let table = open_table(&self.table(state)).map_err(|why| why.to_string())?;
         let table = table.ok_or_else(|| {
@@ -299,7 +394,7 @@ impl Disk {
         if State::read(&self.folder).is_some_and(|newest| newest.table != state) {
             says("this computer's Windows has changed since the guest wrote to its disk: it goes on with the files as they were, and one that is another now cannot be read");
         }
-        Ok((volume(table), state))
+        Ok((self.volume(table, state), state))
     }
 
     /// The state that the guest's writes are of, if it ever wrote.
@@ -327,6 +422,12 @@ impl Disk {
         let open =
             |name: &str| alone(name).map_err(|why| in_use(&why).unwrap_or_else(|| kept(why)));
         let (data, marks) = (open(DATA)?, open(MARKS)?);
+        if pinned.is_some() && State::is_other(&self.folder) {
+            return Err(format!(
+                "the guest's disk is one of an earlier DSW, which this one does not go on with: remove {} to begin anew",
+                self.folder.display()
+            ));
+        }
         let known = |disk: &Disk| {
             let state = pinned.or_else(|| Some(State::read(&disk.folder)?.table));
             let table = disk.table(state?);
@@ -358,11 +459,7 @@ impl Disk {
 
     /// The disk's volume, as this computer's system is now.
     pub fn open(&self, says: Says<'_>) -> Result<Volume<Held>, String> {
-        let (table, _) = self.look(says)?;
-        Ok(Volume {
-            table,
-            contents: Held::new(self.system.clone()),
-        })
+        self.look_or(None, says).map(|(volume, _)| volume)
     }
 
     fn look(&self, says: Says<'_>) -> Result<(Table, bool), String> {
@@ -377,6 +474,7 @@ impl Disk {
             .open(&self.system)
             .map_err(read)?;
         let on = listed::disk_of(&system).map_err(read)?;
+        let given = self.source.state()?;
         let state = State::read(&self.folder).filter(|state| state.on == on);
         let table = state.as_ref().map(|it| open_table(&self.table(it.table)));
         let table = table.transpose().map_err(kept)?.flatten();
@@ -384,7 +482,7 @@ impl Disk {
             // From here on, so that nothing is missed that changes meanwhile.
             let seen = journal::seen(&system).map_err(read)?;
             says("finding the files of this computer's system for the guest's disk: once, and later only what changed");
-            let table = self.make(None, on, seen, says)?;
+            let table = self.make(None, on, given, seen, says)?;
             return Ok((table, true));
         };
 
@@ -402,7 +500,7 @@ impl Disk {
             .map(|seen| journal::changed(&system, seen, &mut hears));
         let now = since.transpose().map_err(read)?.flatten();
         folders.retain(|one| table.node(*one).is_folder);
-        if let Some(seen) = now.filter(|_| folders.is_empty()) {
+        if let Some(seen) = now.filter(|_| folders.is_empty() && state.given == given) {
             if state.seen != Some(seen) {
                 let seen = Some(seen);
                 State { seen, ..state }.write(&self.folder).map_err(kept)?;
@@ -417,7 +515,7 @@ impl Disk {
             table: &table,
             look,
         };
-        let new = self.make(Some(before), on, seen, says)?;
+        let new = self.make(Some(before), on, given, seen, says)?;
         Ok((new, true))
     }
 
@@ -426,13 +524,14 @@ impl Disk {
         &self,
         before: Option<Before<'_>>,
         on: u64,
+        state: String,
         seen: Option<Seen>,
         says: Says<'_>,
     ) -> Result<Table, String> {
         let kept = |why: io::Error| format!("keeping the disk in {}: {why}", self.folder.display());
         let number = self.numbers().max().unwrap_or(0) + 1;
         let found = listed::list(&self.system, &FOLDERS, before.as_ref());
-        let found = found.map_err(|why| format!("reading {}: {why}", self.system.display()))?;
+        let mut found = found.map_err(|why| format!("reading {}: {why}", self.system.display()))?;
         says(&format!(
             "{} files and folders with {} names: {} folders were read and {} files opened",
             found.tree.nodes.len(),
@@ -440,6 +539,15 @@ impl Disk {
             found.spent.folders,
             found.spent.opened
         ));
+        // What has no path is said of all of them together.
+        let left_out = found.left_out.iter();
+        for (_, why) in left_out.filter(|(path, _)| path.as_os_str().is_empty()) {
+            says(why);
+        }
+        let given = self.source.given(says)?;
+        let folder = self.given(number);
+        given::put(&given.files, &folder).map_err(kept)?;
+        given::add(&mut found.tree, &given, &folder)?;
         let old = before.as_ref().map(|it| it.table);
         let form = match old {
             Some(old) => old.form(),
@@ -460,6 +568,7 @@ impl Disk {
         State {
             table: number,
             on,
+            given: state,
             seen,
         }
         .write(&self.folder)
@@ -489,7 +598,9 @@ impl Disk {
             .numbers()
             .filter(|one| *one != newest && Some(*one) != pinned);
         for number in old {
-            let _ = fs::remove_file(self.table(number));
+            if fs::remove_file(self.table(number)).is_ok() {
+                let _ = fs::remove_dir_all(self.given(number));
+            }
         }
     }
 
@@ -515,6 +626,27 @@ impl Disk {
 mod tests {
     use super::*;
 
+    /// Settings of our own, and a folder for them.
+    struct Few;
+
+    impl Source for Few {
+        fn state(&self) -> Result<String, String> {
+            Ok("few".to_owned())
+        }
+
+        fn given(&self, _: Says<'_>) -> Result<given::Given, String> {
+            let system = dsw_nt::disk::for_a_start(&dsw_nt::made::system())?;
+            let logs = LOGS.map(|log| (format!("{SYSTEM}{log}"), Vec::new()));
+            Ok(given::Given {
+                places: Vec::new(),
+                files: [(SYSTEM.to_owned(), system)]
+                    .into_iter()
+                    .chain(logs)
+                    .collect(),
+            })
+        }
+    }
+
     #[test]
     fn w_fr8_the_disk_is_made_once_and_later_only_what_changed_is_looked_at() {
         let top = std::env::temp_dir().join(format!("dsw-disk-{}", std::process::id()));
@@ -526,8 +658,10 @@ mod tests {
         let own = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         let own = own.join("System32").join(letters::FILE);
         fs::copy(own, system.join("System32").join(letters::FILE)).unwrap();
-        fs::write(system.join("INF/one.inf"), "one").unwrap();
-        let disk = Disk::new(system.clone(), top.join("kept"));
+        fs::write(system.join("WinSxS/one.inf"), "one").unwrap();
+        let new =
+            |system: &Path, kept: &str| Disk::new(system.to_owned(), top.join(kept), Box::new(Few));
+        let disk = new(&system, "kept");
         let quiet: Says<'_> = &|_| {};
         assert_eq!(disk.ready(quiet), Ok(true));
         let names = |volume: &Volume<Held>| -> Vec<String> {
@@ -535,41 +669,57 @@ mod tests {
             all.map(|which| volume.table.path(which)).collect()
         };
         let first = disk.open(quiet).unwrap();
-        assert!(names(&first).contains(&r"Windows\INF\one.inf".to_owned()));
+        assert!(names(&first).contains(&r"Windows\WinSxS\one.inf".to_owned()));
         let has_journal = State::read(&disk.folder).unwrap().seen.is_some();
         assert_eq!(disk.ready(quiet), Ok(!has_journal));
-        fs::write(system.join("INF/two.inf"), "two").unwrap();
+        fs::write(system.join("WinSxS/two.inf"), "two").unwrap();
         // A guest still has the first one.
         let second = disk.open(quiet).unwrap();
-        assert!(names(&second).contains(&r"Windows\INF\two.inf".to_owned()));
-        assert!(!names(&first).contains(&r"Windows\INF\two.inf".to_owned()));
+        assert!(names(&second).contains(&r"Windows\WinSxS\two.inf".to_owned()));
+        assert!(!names(&first).contains(&r"Windows\WinSxS\two.inf".to_owned()));
         // Without a journal that goes back so far, the times of the folders say it.
         let mut state = State::read(&disk.folder).unwrap();
         state.seen = None;
         state.write(&disk.folder).unwrap();
-        fs::remove_file(system.join("INF/one.inf")).unwrap();
+        fs::remove_file(system.join("WinSxS/one.inf")).unwrap();
         let third = disk.open(quiet).unwrap();
-        assert!(!names(&third).contains(&r"Windows\INF\one.inf".to_owned()));
+        assert!(!names(&third).contains(&r"Windows\WinSxS\one.inf".to_owned()));
         // Whoever starts goes on meanwhile, and hears of what is wrong when it reads.
-        let coming = Disk::new(system.clone(), top.join("kept")).begin(|_| {});
+        let coming = new(&system, "kept").begin(|_| {});
         let mut boot = [0; 512];
         coming.read(0, &mut boot).unwrap();
         assert_eq!(&boot[3..7], b"NTFS");
-        let none = Disk::new(top.join("none"), top.join("other")).begin(|_| {});
+        let none = new(&top.join("none"), "other").begin(|_| {});
         assert!(none.read(0, &mut boot).is_err() && none.volume().is_err());
         drop(coming);
         // What a guest writes is there the next time, also when this computer's system has changed meanwhile, and nobody
         // else has the disk as long as the guest does.
         use dsw_nt::disk::Disk as _;
-        let first = || Disk::new(system.clone(), top.join("kept")).first(|_| {});
+        let first = || new(&system, "kept").first(|_| {});
         let guest = first().unwrap();
         let at = guest.len() / 2 / 4096 * 4096;
         guest.write(at, &[7; 4096]).unwrap();
         assert!(first().err().unwrap().contains("already running"));
         guest.keep().unwrap();
         let state = guest.state().unwrap();
+        // Its settings are those on its disk. One that ended between two of them has them whole the next time.
+        let first_settings = guest.settings().unwrap().unwrap();
+        let place = guest.place(SYSTEM).unwrap().unwrap();
+        let (begins, ..) = place.parts(1)[0];
+        let mut half = first_settings.clone();
+        half[4..8].copy_from_slice(&9u32.to_le_bytes());
+        half[8..12].copy_from_slice(&8u32.to_le_bytes());
+        dsw_nt::settings::seal(&mut half);
+        let begins = BEFORE * SECTOR + begins.unwrap();
+        guest.write(begins, &half[..4096]).unwrap();
+        let again = guest.settings().unwrap().unwrap();
+        assert_eq!(again[4096..], first_settings[4096..]);
+        assert_eq!(again[4..12], [8, 0, 0, 0, 8, 0, 0, 0]);
+        let mut now = vec![0; 4096];
+        guest.read(begins, &mut now).unwrap();
+        assert_eq!(now, again[..4096]);
         drop(guest);
-        fs::write(system.join("INF/three.inf"), "three").unwrap();
+        fs::write(system.join("WinSxS/three.inf"), "three").unwrap();
         assert_eq!(disk.ready(quiet), Ok(true));
         let guest = first().unwrap();
         assert_eq!(guest.state().unwrap(), state);

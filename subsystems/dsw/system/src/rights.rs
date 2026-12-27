@@ -1,0 +1,249 @@
+//! Who may do what with a file, as Windows keeps it: what a new folder gets of the one that it is in.
+
+use dsw_nt::bytes::{part, place, u16_at, u32_at};
+
+/// What a rule is for: files in the folder, folders in it, those right in it alone, and not the folder itself.
+const FILES: u8 = 1;
+const FOLDERS: u8 = 2;
+const NO_FURTHER: u8 = 4;
+const NOT_ITSELF: u8 = 8;
+/// It came from the folder above.
+const FROM_ABOVE: u8 = 16;
+
+/// The rules are there, whoever changes those above does not change these, and they came from above.
+const HAS_RULES: u16 = 4;
+const PROTECTED: u16 = 0x1000;
+const CAME: u16 = 0x400;
+const IN_ONE: u16 = 0x8000;
+
+/// The system itself, and whoever made the file, which is put in the place of the second one.
+const SYSTEM: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+const MAKER: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rule {
+    kind: u8,
+    flags: u8,
+    may: u32,
+    /// Whom it is for, and what else it says.
+    rest: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rights {
+    owner: Vec<u8>,
+    group: Vec<u8>,
+    rules: Vec<Rule>,
+    is_protected: bool,
+}
+
+/// What may be done with a file, for what may be done with anything: Windows writes it so once a file has it.
+fn of_files(may: u32) -> u32 {
+    let all = [
+        (28, 0x1F_01FF),
+        (29, 0x12_00A0),
+        (30, 0x12_0116),
+        (31, 0x12_0089),
+    ];
+    let more = all.iter().filter(|(bit, _)| may >> bit & 1 != 0);
+    more.fold(may & 0x0FFF_FFFF, |may, (_, more)| may | more)
+}
+
+impl Rights {
+    /// Those that `bytes` have, in one piece. `None` for what is cut off.
+    pub fn read(bytes: &[u8]) -> Option<Rights> {
+        let who = |at: usize| -> Option<Vec<u8>> {
+            match place(bytes, at)? {
+                0 => Some(SYSTEM.to_vec()),
+                at => {
+                    let count = usize::from(*bytes.get(at.checked_add(1)?)?);
+                    part(bytes, at, 8 + count * 4).map(<[u8]>::to_vec)
+                }
+            }
+        };
+        let mut rules = Vec::new();
+        let list = place(bytes, 16)?;
+        if list != 0 {
+            let mut at = list.checked_add(8)?;
+            for _ in 0..u16_at(bytes, list + 4)? {
+                let len = usize::from(u16_at(bytes, at + 2)?);
+                let rule = part(bytes, at, len).filter(|rule| rule.len() >= 8)?;
+                rules.push(Rule {
+                    kind: rule[0],
+                    flags: rule[1],
+                    may: of_files(u32_at(rule, 4)?),
+                    rest: rule[8..].to_vec(),
+                });
+                at += len;
+            }
+        }
+        Some(Rights {
+            owner: who(4)?,
+            group: who(8)?,
+            rules,
+            is_protected: u16_at(bytes, 2)? & PROTECTED != 0,
+        })
+    }
+
+    /// What a new file or folder in one with these gets, beside `own` ones that it is made with.
+    pub fn below(&self, own: Option<Rights>, is_folder: bool) -> Rights {
+        let mut own = own.unwrap_or_else(|| Rights {
+            owner: SYSTEM.to_vec(),
+            group: SYSTEM.to_vec(),
+            rules: Vec::new(),
+            is_protected: false,
+        });
+        if own.is_protected {
+            return own;
+        }
+        for rule in &self.rules {
+            let is_for = |what: u8| rule.flags & what != 0;
+            let goes_on = is_folder && !is_for(NO_FURTHER);
+            let is_for_it = if is_folder {
+                is_for(FOLDERS)
+            } else {
+                is_for(FILES)
+            };
+            let kept = if goes_on {
+                rule.flags & (FILES | FOLDERS)
+            } else {
+                0
+            };
+            let is_makers = rule.rest == MAKER;
+            if is_for_it {
+                let rest = if is_makers {
+                    own.owner.clone()
+                } else {
+                    rule.rest.clone()
+                };
+                // For whoever makes something further below it is said once more.
+                let flags = if is_makers {
+                    FROM_ABOVE
+                } else {
+                    FROM_ABOVE | kept
+                };
+                own.rules.push(Rule {
+                    flags,
+                    rest,
+                    ..*rule
+                });
+            }
+            if goes_on && (is_makers || !is_for_it) && kept != 0 {
+                let flags = FROM_ABOVE | NOT_ITSELF | kept;
+                let rest = rule.rest.clone();
+                own.rules.push(Rule {
+                    flags,
+                    rest,
+                    ..*rule
+                });
+            }
+        }
+        own
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut list = Vec::new();
+        for rule in &self.rules {
+            list.extend([rule.kind, rule.flags]);
+            list.extend((8 + rule.rest.len() as u16).to_le_bytes());
+            list.extend(rule.may.to_le_bytes());
+            list.extend(&rule.rest);
+        }
+        let how = IN_ONE | HAS_RULES | if self.is_protected { PROTECTED } else { CAME };
+        let list_at = 20;
+        let owner_at = list_at + 8 + list.len();
+        let group_at = owner_at + self.owner.len();
+        let mut bytes = vec![1, 0];
+        bytes.extend(how.to_le_bytes());
+        for at in [owner_at, group_at, 0, list_at] {
+            bytes.extend((at as u32).to_le_bytes());
+        }
+        bytes.extend([2, 0]);
+        bytes.extend((8 + list.len() as u16).to_le_bytes());
+        bytes.extend((self.rules.len() as u32).to_le_bytes());
+        bytes.extend(list);
+        bytes.extend(&self.owner);
+        bytes.extend(&self.group);
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVERYBODY: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    const ALL: u32 = 0x1F_01FF;
+
+    fn rule(flags: u8, may: u32, whom: &[u8]) -> Rule {
+        Rule {
+            kind: 0,
+            flags,
+            may,
+            rest: whom.to_vec(),
+        }
+    }
+
+    fn rights(rules: Vec<Rule>, is_protected: bool) -> Rights {
+        Rights {
+            owner: EVERYBODY.to_vec(),
+            group: SYSTEM.to_vec(),
+            rules,
+            is_protected,
+        }
+    }
+
+    #[test]
+    fn w_fr8_a_new_folder_has_what_the_one_above_gives_to_those_in_it() {
+        let above = rights(
+            vec![
+                rule(0, ALL, SYSTEM),
+                rule(FILES | FOLDERS, 1, SYSTEM),
+                rule(FILES, 2, EVERYBODY),
+                rule(FOLDERS | NO_FURTHER, 4, EVERYBODY),
+                rule(FILES | FOLDERS | NOT_ITSELF, 8, MAKER),
+            ],
+            true,
+        );
+        assert_eq!(Rights::read(&above.bytes()), Some(above.clone()));
+        let folder = above.below(None, true).rules;
+        let came = |flags: u8| flags | FROM_ABOVE;
+        let expected = [
+            rule(came(FILES | FOLDERS), 1, SYSTEM),
+            rule(came(FILES | NOT_ITSELF), 2, EVERYBODY),
+            rule(came(0), 4, EVERYBODY),
+            rule(came(0), 8, SYSTEM),
+            rule(came(FILES | FOLDERS | NOT_ITSELF), 8, MAKER),
+        ];
+        assert_eq!(folder, expected);
+        let file = above.below(None, false).rules;
+        let expected = [
+            rule(came(0), 1, SYSTEM),
+            rule(came(0), 2, EVERYBODY),
+            rule(came(0), 8, SYSTEM),
+        ];
+        assert_eq!(file, expected);
+        // Its own come first, and one that is protected has no others.
+        let own = rights(vec![rule(0, ALL, EVERYBODY)], false);
+        assert_eq!(above.below(Some(own.clone()), false).rules.len(), 4);
+        let own = Rights {
+            is_protected: true,
+            ..own
+        };
+        assert_eq!(above.below(Some(own.clone()), true), own);
+    }
+
+    #[test]
+    fn w_fr8_rights_are_those_of_files_and_what_is_cut_off_is_none() {
+        let all = rights(
+            vec![rule(0, 1 << 28, SYSTEM), rule(0, 3 << 30, SYSTEM)],
+            false,
+        );
+        let bytes = all.bytes();
+        let read = Rights::read(&bytes).unwrap();
+        assert_eq!((read.rules[0].may, read.rules[1].may), (ALL, 0x12_019F));
+        for len in 0..bytes.len() {
+            assert_eq!(Rights::read(&bytes[..len]), None);
+        }
+    }
+}

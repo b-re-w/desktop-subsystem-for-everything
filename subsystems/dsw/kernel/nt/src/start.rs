@@ -1,7 +1,7 @@
 //! The start: the files of an installed system become a kernel that is ready to run, and it runs.
 
 use crate::acpi;
-use crate::disk::{self, Disk, Own};
+use crate::disk::{self, current, Disk, Own};
 use crate::drivers::{self, Driver};
 #[cfg(target_arch = "x86_64")]
 use crate::firmware;
@@ -10,7 +10,6 @@ use crate::hive::Hive;
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
 use crate::release::Release;
-use crate::settings::{self, Settings};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
 use crate::Result;
@@ -51,14 +50,6 @@ pub struct Ready {
 
 fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
     (files.file(name)).ok_or_else(|| format!("the installed system has no {name}"))
-}
-
-/// The path of the set of settings that holds.
-fn current(settings: &Hive<'_>) -> Result<String> {
-    let set = (settings.key("Select"))
-        .and_then(|select| select.number("Current"))
-        .ok_or("the settings do not say which set of them holds")?;
-    Ok(format!("ControlSet{set:03}"))
 }
 
 /// The lists of faults. The settings may name the one of computers.
@@ -104,16 +95,18 @@ pub fn prepare(
     let begun = Instant::now();
     let said = |name: &str, why: String| format!("{name}: {why}");
     files.release()?;
-    let mut settings = needed(files, SYSTEM)?;
     let mut options = options.to_owned();
-    if own.is_some() {
-        let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
-        let mut more = Settings::default();
-        disk::add_to_system(&mut more, &current(&hive)?);
-        settings = settings::with(&settings, &more).map_err(|why| said(SYSTEM, why))?;
-        if !options.split(' ').any(|word| word == TESTSIGNING) {
-            options = format!("{options} {TESTSIGNING}").trim().to_owned();
+    // The guest changes its settings, so those on its disk are the ones that hold.
+    let settings = match own.map(|own| own.disk.settings()) {
+        None => needed(files, SYSTEM)?,
+        Some(Some(settings)) => settings.map_err(|why| said("the settings on the disk", why))?,
+        Some(None) => {
+            let settings = disk::for_a_start(&needed(files, SYSTEM)?);
+            settings.map_err(|why| said(SYSTEM, why))?
         }
+    };
+    if own.is_some() && !options.split(' ').any(|word| word == TESTSIGNING) {
+        options = format!("{options} {TESTSIGNING}").trim().to_owned();
     }
     let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
     let letters = letters(&hive, files)?;

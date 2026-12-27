@@ -21,6 +21,7 @@
 
 mod attribute;
 pub mod disk;
+pub mod file;
 mod index;
 pub mod letters;
 mod own;

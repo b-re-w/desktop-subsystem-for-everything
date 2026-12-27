@@ -170,7 +170,7 @@ impl Cells {
     }
 }
 
-fn put(bytes: &mut [u8], at: usize, word: u32) {
+pub(crate) fn put(bytes: &mut [u8], at: usize, word: u32) {
     bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
 }
 
@@ -332,7 +332,7 @@ fn add_key(
 }
 
 /// Puts the sum of the first page there.
-fn seal(file: &mut [u8]) {
+pub fn seal(file: &mut [u8]) {
     let sum = file[..508].chunks_exact(4).fold(0, |sum, word| {
         sum ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]])
     });
