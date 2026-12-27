@@ -455,6 +455,7 @@ mod tests {
             imports: vec![("hal.dll", vec!["Twice"])],
             symbols: Some(symbols::ID),
             cookie: None,
+            choices: Vec::new(),
         };
         // `lea rax, [rcx + rcx]`, `ret`.
         let hal = Program {
