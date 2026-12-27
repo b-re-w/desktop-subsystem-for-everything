@@ -6,6 +6,7 @@
 //! - [`stores`]: has what container engines keep on a disk by itself;
 //! - [`iso`]: finds a file in an installer's ISO;
 //! - [`comes`]: the same disk of a squashfs, filled as it is read;
+//! - [`packages`]: which package each file is of, and a disk that has them so;
 //! - [`squashfs`]: reads the user space of a live system, as an installer copies it.
 //!
 //! Every file is the publisher's: its bytes, owner, mode, time, links and extended attributes.
@@ -13,6 +14,7 @@
 
 pub mod comes;
 pub mod iso;
+pub mod packages;
 pub mod squashfs;
 pub mod stores;
 pub mod tar;

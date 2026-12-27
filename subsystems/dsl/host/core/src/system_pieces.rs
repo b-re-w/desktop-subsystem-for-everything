@@ -5,7 +5,15 @@
 //! the disk in the distribution's folder are:
 //!
 //! - `system.erofs.from`: where its image is, and what its tables and the list of its pieces are known by;
+//! - `system.erofs.features`: which package of the distribution's each piece is of ([`dsx_files::features`]);
+//! - `system.erofs.starts`: the files that a start may run, as the distribution's units say. They and what the starts so
+//!   far read are the pieces it starts with, which never go;
+//! - `system.erofs.uses`: when each of those was used last, and whether on several days;
 //! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
+//!
+//! What nobody reads does not come: with a piece comes some more of its file, and what the programs read that a
+//! release knows ([`Use`]). They came by themselves. What the user installs in the distribution is told by its dpkg,
+//! and what of the system that is for is kept whole ([`user_installed`]).
 //!
 //! What vouches for a piece: the publisher signs the sum of its image; the list of the pieces is made of
 //! that image as a DSL release is built, once that signature is checked, and is part of the release; and
@@ -16,20 +24,27 @@
 //! come in pieces as well: what its user changed is on another disk, so only the folder of its system would
 //! be made anew, of an image with the same files. Nothing does that.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use dsl_integration_protocol::Installed;
 use dsx_base::own_folder;
 use dsx_files::bytes::{Bytes, Taker};
-use dsx_files::file_write::replace_on_disk;
+use dsx_files::feature_book::{Book, NAMED, NEEDED};
+use dsx_files::features::{self, Features, Places};
+use dsx_files::file_write::{replace, replace_on_disk};
 use dsx_files::folder::{Bringing, Reconnects};
-use dsx_files::pieces::{Pieces, Sum, Sums, PIECE};
+use dsx_files::pieces::{self, Here, Pieces, Sum, Sums, PIECE};
 use sha2::{Digest, Sha256};
 
 use crate::distros::Pin;
 use crate::fetch;
-use crate::image::comes::{Ahead, Disk};
+use crate::image::comes::{self, Ahead, Disk};
+use crate::image::packages;
 use crate::kernel::SYSTEM_FILE;
 
 /// The publishers' images that a system can come from, one per line: `<id> <processor> <sha256> <bytes>
@@ -43,6 +58,10 @@ const IS_ON: bool = false;
 /// What says so for one run of `dsl`, for a test: `1` as [`IS_ON`] would, and `record` also with a list that
 /// does not say yet what a first start reads, which such a run is there to find out.
 const FOR_A_TEST: &str = "DSL_SYSTEM_IN_PIECES";
+
+/// A file beside the disk that has the service say in its log how each question to the server went, for a test that
+/// looks for what a user waits for. A setting of the test's own would not reach the service, which the host starts.
+pub const SAYS: &str = ".says";
 
 const MARK: &str = "dsl-pieces 1\n";
 /// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes.
@@ -81,7 +100,60 @@ pub struct List {
     pub tables: Tables,
     /// The pieces that a first start reads. Empty while nobody recorded one.
     pub first: Vec<u64>,
+    /// What some programs read as they begin that need much of the image then.
+    pub uses: Vec<Use>,
+    /// Which package each piece is of, and where the disk has the files.
+    pub features: Vec<u8>,
     pub sums: Sums,
+}
+
+/// What a program read as it ran for the first time in a distribution that had started. One like Python opens many
+/// small files one after the other, each of which would be a wait of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    /// The pieces that lead to the others: those of the package that has the program. Another program may read
+    /// some of the others as well, and nothing comes for that.
+    pub by: Range<u64>,
+    pub pieces: Vec<u64>,
+}
+
+impl Use {
+    /// What came as a program ran, by the features of the list. `None` when that is nothing.
+    pub fn of(pieces: Vec<u64>, features: &Features<Vec<u8>>) -> io::Result<Option<Self>> {
+        let mut most = BTreeMap::<u32, usize>::new();
+        for &piece in &pieces {
+            if let Some(feature) = features.find(piece)? {
+                *most.entry(feature).or_default() += 1;
+            }
+        }
+        let Some((&feature, _)) = most.iter().max_by_key(|(_, count)| **count) else {
+            return Ok(None);
+        };
+        let by = features.get(feature)?.pieces;
+        Ok(Some(Self { by, pieces }))
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "use {}-{} {}\n",
+            self.by.start,
+            self.by.end,
+            runs(&self.pieces)
+        )
+    }
+
+    /// All that `text` has, of a file with `count` pieces.
+    fn read_all(text: &str, count: u64) -> Option<Vec<Self>> {
+        let lines = text.lines().filter_map(|line| line.strip_prefix("use "));
+        let one = |line: &str| {
+            let (by, pieces) = line.split_once(' ')?;
+            let (start, end) = by.split_once('-')?;
+            let by = start.parse().ok()?..end.parse().ok()?;
+            let pieces = read_runs(pieces, count)?;
+            Some(Self { by, pieces })
+        };
+        lines.map(one).collect()
+    }
 }
 
 /// Where the tables of an image begin, and the SHA-256 of its beginning and them together.
@@ -121,6 +193,26 @@ fn said<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     lines.find_map(|line| line.strip_prefix(word)?.strip_prefix(' '))
 }
 
+/// The numbers of pieces, in their order, as text: `0-3 9-9`.
+fn runs(pieces: &[u64]) -> String {
+    let runs = pieces.chunk_by(|one, next| one + 1 == *next);
+    let runs: Vec<_> = runs
+        .map(|run| format!("{}-{}", run[0], run[run.len() - 1]))
+        .collect();
+    runs.join(" ")
+}
+
+/// What [`runs`] wrote, of a file with `count` pieces.
+fn read_runs(text: &str, count: u64) -> Option<Vec<u64>> {
+    let runs = text.split_whitespace().map(|run| {
+        let (from, to) = run.split_once('-').unwrap_or((run, run));
+        let (from, to) = (from.parse::<u64>().ok()?, to.parse::<u64>().ok()?);
+        (to < count).then_some(from..=to)
+    });
+    let runs: Option<Vec<_>> = runs.collect();
+    Some(runs?.into_iter().flatten().collect())
+}
+
 impl Tables {
     fn of(ahead: &Ahead) -> Self {
         let mut sum = Sha256::new();
@@ -149,13 +241,17 @@ impl Tables {
 impl List {
     /// The list for the image `from`, whose SHA-256 the caller took.
     pub fn of(image: String, from: Arc<dyn Bytes>) -> io::Result<Self> {
-        let ahead = Ahead::of(from)?;
+        let ahead = Ahead::of(Arc::clone(&from))?;
         let tables = Tables::of(&ahead);
-        let sums = Sums::of(&mut Disk::of(ahead)?.whole())?;
+        let (all, places) = packages::features(ahead)?;
+        let disk = Disk::of(Ahead::of(from)?, Some(&places))?;
+        let sums = Sums::of(&mut disk.whole())?;
         Ok(Self {
             image,
             tables,
             first: Vec::new(),
+            uses: Vec::new(),
+            features: features::bytes(&all, &places)?,
             sums,
         })
     }
@@ -163,41 +259,46 @@ impl List {
     pub fn read(bytes: &[u8]) -> io::Result<Self> {
         let broken = || broken("the list of a distribution's pieces");
         let end = bytes.windows(2).position(|two| two == b"\n\n");
-        let (head, sums) = bytes.split_at(end.ok_or_else(broken)? + 2);
+        let (head, rest) = bytes.split_at(end.ok_or_else(broken)? + 2);
         let head = std::str::from_utf8(head).map_err(|_| broken())?;
+        let (length, sum) = said(head, "features")
+            .and_then(|said| said.split_once(' '))
+            .ok_or_else(broken)?;
+        let rest = rest.split_at_checked(length.parse().map_err(|_| broken())?);
+        let (features, sums) = rest.ok_or_else(broken)?;
+        if hex(&Sha256::digest(features)) != sum {
+            return Err(broken());
+        }
         // The release vouches for the file. Its own sum only says that the list is whole.
         let known = said(head, "list").and_then(sum_of_hex);
         let sums = Sums::read(sums.to_vec(), &known.ok_or_else(broken)?)?;
-        let first = said(head, "first").ok_or_else(broken)?;
-        let first = first.split_whitespace().map(|run| {
-            let (from, to) = run.split_once('-').unwrap_or((run, run));
-            Some(from.parse::<u64>().ok()?..=to.parse().ok()?)
-        });
-        let first: Option<Vec<_>> = first.collect();
+        let first = said(head, "first").and_then(|runs| read_runs(runs, sums.count()));
         let first = first.ok_or_else(broken)?;
-        if !head.starts_with(MARK) || first.iter().any(|run| *run.end() >= sums.count()) {
+        if !head.starts_with(MARK) {
             return Err(broken());
         }
         Ok(Self {
             image: said(head, "image").ok_or_else(broken)?.to_owned(),
             tables: Tables::read(head).ok_or_else(broken)?,
-            first: first.into_iter().flatten().collect(),
+            first,
+            uses: Use::read_all(head, sums.count()).ok_or_else(broken)?,
+            features: features.to_vec(),
             sums,
         })
     }
 
     pub fn bytes(&self) -> Vec<u8> {
-        let mut first = String::new();
-        for run in self.first.chunk_by(|one, next| one + 1 == *next) {
-            first += &format!(" {}-{}", run[0], run[run.len() - 1]);
-        }
         let head = format!(
-            "{MARK}image {}\n{}list {}\nfirst {first}\n\n",
+            "{MARK}image {}\n{}features {} {}\nlist {}\nfirst {}\n{}\n",
             self.image,
             self.tables.line(),
-            hex(&self.sums.sum())
+            self.features.len(),
+            hex(&Sha256::digest(&self.features)),
+            hex(&self.sums.sum()),
+            runs(&self.first),
+            self.uses.iter().map(Use::line).collect::<String>()
         );
-        [head.as_bytes(), self.sums.bytes()].concat()
+        [head.as_bytes(), &self.features, self.sums.bytes()].concat()
     }
 }
 
@@ -206,6 +307,8 @@ pub struct Way {
     pub image: Image,
     pub list: List,
     pub from: Arc<dyn Bytes>,
+    /// Each piece comes by itself, so that those that are there are those that were read.
+    pub alone: bool,
 }
 
 /// How the distribution of `pin` comes in pieces to this computer, or `None` when it comes whole. This is
@@ -232,7 +335,12 @@ pub fn way(pin: &Pin, programs: &Path) -> Option<Way> {
         return None;
     }
     let from = fetch::remote(&image.url, image.size);
-    Some(Way { image, list, from })
+    Some(Way {
+        image,
+        list,
+        from,
+        alone: records,
+    })
 }
 
 fn beside(system: &Path, end: &str) -> PathBuf {
@@ -243,22 +351,44 @@ fn from_path(system: &Path) -> PathBuf {
     beside(system, ".from")
 }
 
+fn features_path(system: &Path) -> PathBuf {
+    beside(system, ".features")
+}
+
+fn features_of(system: &Path) -> io::Result<Features<Mutex<File>>> {
+    Features::open(Mutex::new(File::open(features_path(system))?))
+}
+
 /// The disk of the image `from`, made of it as it is read. What that takes in memory is there only while
 /// somebody reads.
 struct Made {
     from: Arc<dyn Bytes>,
     tables: Tables,
-    /// Where the tables are kept.
-    kept: PathBuf,
+    /// The SHA-256 of the list of the features.
+    features: Sum,
+    uses: Vec<Use>,
+    alone: bool,
+    /// The folder of the disk and what is beside it.
+    system: PathBuf,
     disk: Mutex<Option<Arc<Disk>>>,
 }
 
 impl Made {
-    fn new(system: &Path, from: Arc<dyn Bytes>, tables: Tables) -> Self {
+    fn new(
+        system: &Path,
+        from: Arc<dyn Bytes>,
+        tables: Tables,
+        features: Sum,
+        uses: Vec<Use>,
+        alone: bool,
+    ) -> Self {
         Self {
             from,
             tables,
-            kept: beside(system, ".tables"),
+            features,
+            uses,
+            alone,
+            system: system.to_owned(),
             disk: Mutex::default(),
         }
     }
@@ -269,13 +399,22 @@ impl Made {
         if let Some(disk) = &*disk {
             return Ok(Arc::clone(disk));
         }
-        let made = Arc::new(Disk::of(self.ahead()?)?);
+        let made = Arc::new(Disk::of(self.ahead()?, Some(&self.places()?))?);
         *disk = Some(Arc::clone(&made));
         Ok(made)
     }
 
+    fn places(&self) -> io::Result<Places> {
+        let list = std::fs::read(features_path(&self.system))?;
+        if Sha256::digest(&list)[..] != self.features[..] {
+            return Err(broken("the list of the distribution's features"));
+        }
+        Features::open(list)?.places()
+    }
+
     fn ahead(&self) -> io::Result<Ahead> {
-        let kept = std::fs::read(&self.kept).ok();
+        let path = beside(&self.system, ".tables");
+        let kept = std::fs::read(&path).ok();
         let kept = kept.filter(|kept| Sha256::digest(kept)[..] == self.tables.sum[..]);
         if let Some(mut beginning) = kept.filter(|kept| kept.len() > Ahead::BEGINNING) {
             let tables = beginning.split_off(Ahead::BEGINNING);
@@ -287,9 +426,9 @@ impl Made {
             return Err(broken("what the server gave of the distribution's image"));
         }
         let parts: Vec<_> = ahead.parts().map(|(_, part)| part).collect();
-        if let Err(why) = replace_on_disk(&self.kept, &parts.concat(), "new") {
+        if let Err(why) = replace_on_disk(&path, &parts.concat(), "new") {
             // They are asked for again the next time.
-            eprintln!("dsl: {}: {why}", self.kept.display());
+            eprintln!("dsl: {}: {why}", path.display());
         }
         Ok(ahead)
     }
@@ -300,12 +439,25 @@ impl Bytes for Made {
         self.disk()?.read(at, into)
     }
 
-    fn read_each(&self, wanted: &[std::ops::Range<u64>], got: Taker<'_>) -> io::Result<()> {
+    fn read_each(&self, wanted: &[Range<u64>], got: Taker<'_>) -> io::Result<()> {
         self.disk()?.read_each(wanted, got)
     }
 
-    fn along(&self, part: std::ops::Range<u64>) -> io::Result<std::ops::Range<u64>> {
-        self.disk()?.along(part)
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        match self.alone {
+            true => Ok(vec![part]),
+            false => self.disk()?.along(part),
+        }
+    }
+
+    fn more(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        let piece = part.start / PIECE;
+        let uses = self.uses.iter().filter(|one| one.by.contains(&piece));
+        let pieces = uses.filter(|one| one.pieces.binary_search(&piece).is_ok());
+        let pieces = pieces.flat_map(|one| &one.pieces);
+        Ok(pieces
+            .map(|piece| piece * PIECE..(piece + 1) * PIECE)
+            .collect())
     }
 
     fn rest(&self) {
@@ -333,7 +485,17 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
             Pieces::make(&path, way.list.sums.clone())?
         }
     };
-    let made = Made::new(system, Arc::clone(&way.from), way.list.tables);
+    replace_on_disk(&features_path(system), &way.list.features, "new")?;
+    let sum = Sha256::digest(&way.list.features).into();
+    let from = Arc::clone(&way.from);
+    let made = Made::new(
+        system,
+        from,
+        way.list.tables,
+        sum,
+        way.list.uses.clone(),
+        way.alone,
+    );
     let first = &way.list.first;
     let (mut came, mut failed) = (0, None);
     pieces.bring(first, &made, &mut |_, is_there| match is_there {
@@ -355,43 +517,379 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
     pieces.keep(first, true)?;
     pieces.sync()?;
     let from = format!(
-        "url {}\nsize {}\n{}list {}\n",
+        "url {}\nsize {}\n{}features {}\nlist {}\nfirst {}\n{}{}",
         way.image.url,
         way.image.size,
         way.list.tables.line(),
-        hex(&known)
+        hex(&sum),
+        hex(&known),
+        runs(first),
+        (way.list.uses.iter()).map(Use::line).collect::<String>(),
+        if way.alone { "alone yes\n" } else { "" }
     );
     replace_on_disk(&from_path(system), from.as_bytes(), "new")
 }
 
+/// What the file `system.erofs.from` says.
+struct Record {
+    url: String,
+    size: u64,
+    tables: Tables,
+    features: Sum,
+    list: Sum,
+    /// What a first start reads.
+    first: String,
+    uses: Vec<Use>,
+    alone: bool,
+}
+
+impl Record {
+    /// `None` for a distribution that is there whole.
+    fn read(system: &Path) -> io::Result<Option<Self>> {
+        let text = match std::fs::read_to_string(from_path(system)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+            text => text?,
+        };
+        let read = || {
+            Some(Self {
+                url: said(&text, "url")?.to_owned(),
+                size: said(&text, "size")?.parse().ok()?,
+                tables: Tables::read(&text)?,
+                features: said(&text, "features").and_then(sum_of_hex)?,
+                list: said(&text, "list").and_then(sum_of_hex)?,
+                first: said(&text, "first")?.to_owned(),
+                // The list, which vouches for each piece, says how many there are.
+                uses: Use::read_all(&text, u64::MAX)?,
+                alone: said(&text, "alone").is_some(),
+            })
+        };
+        let broken = || broken("what says where the distribution comes from");
+        read().map(Some).ok_or_else(broken)
+    }
+
+    fn made(&self, system: &Path, remote: Remotes<'_>) -> Made {
+        let from = remote(&self.url, self.size);
+        Made::new(
+            system,
+            from,
+            self.tables,
+            self.features,
+            self.uses.clone(),
+            self.alone,
+        )
+    }
+}
+
+/// Has what an address holds, of so many bytes.
+type Remotes<'a> = &'a dyn Fn(&str, u64) -> Arc<dyn Bytes>;
+
 /// What brings the pieces of the distribution whose folder of the system is `system`, or `None` for one
 /// that is there whole.
 pub fn bringing(system: &Path) -> io::Result<Option<Arc<Bringing>>> {
-    let from = |url: &str, size| fetch::remote(url, size);
-    bringing_from(system, &from, reconnects)
+    bringing_from(system, &fetch::remote, reconnects)
 }
 
 fn bringing_from(
     system: &Path,
-    remote: &dyn Fn(&str, u64) -> Arc<dyn Bytes>,
+    remote: Remotes<'_>,
     reconnects: impl FnOnce() -> io::Result<Reconnects>,
 ) -> io::Result<Option<Arc<Bringing>>> {
-    let text = match std::fs::read_to_string(from_path(system)) {
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
-        text => text?,
+    let Some(record) = Record::read(system)? else {
+        return Ok(None);
     };
-    let broken = || broken("what says where the distribution comes from");
-    let url = said(&text, "url").ok_or_else(broken)?;
-    let size = said(&text, "size").and_then(|size| size.parse().ok());
-    let tables = Tables::read(&text).ok_or_else(broken)?;
-    let list = said(&text, "list").and_then(sum_of_hex);
-    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &list.ok_or_else(broken)?)?;
-    let from = Made::new(system, remote(url, size.ok_or_else(broken)?), tables);
+    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
+    let from = record.made(system, remote);
     let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
+    if beside(system, SAYS).exists() {
+        let features = features_of(system)?;
+        by.on_stream(move |went| {
+            let ms = |time: std::time::Duration| time.as_millis();
+            eprintln!(
+                "dsl: pieces: {} waited for, the first {} of {}, {} joined, {} of {} came, {} streams beside; first \
+                 after {} ms, answered {} ms, all {} ms, of it compared and written {} ms; unpacked so far {} ms, \
+                 laid out so far {} ms",
+                went.waited,
+                went.first_waited.map(|piece| piece.to_string()).unwrap_or_default(),
+                feature_of(&features, went.first_waited).unwrap_or_default(),
+                went.joined,
+                went.came,
+                went.pieces,
+                went.beside,
+                ms(went.first),
+                ms(went.answered),
+                ms(went.whole),
+                ms(went.put),
+                ms(comes::unpack_took()),
+                ms(comes::lay_took())
+            );
+        });
+    }
+    by.on_came({
+        let system = system.to_owned();
+        move || tell_changed(&system)
+    });
     Ok(Some(by))
 }
 
-fn reconnects() -> io::Result<Reconnects> {
+fn feature_of(features: &Features<Mutex<File>>, piece: Option<u64>) -> Option<String> {
+    let feature = features.find(piece?).ok()??;
+    Some(features.get(feature).ok()?.name)
+}
+
+/// The pieces, and where they come from, for who has the files while nobody else does.
+pub(crate) fn own(
+    system: &Path,
+    remote: Remotes<'_>,
+) -> io::Result<Option<(Pieces, Arc<dyn Bytes>)>> {
+    let Some(record) = Record::read(system)? else {
+        return Ok(None);
+    };
+    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
+    Ok(Some((pieces, Arc::new(record.made(system, remote)))))
+}
+
+/// The features of the distribution as its files say now, also while somebody else has them.
+pub fn book(system: &Path) -> io::Result<Option<Book>> {
+    let Some(record) = Record::read(system)? else {
+        return Ok(None);
+    };
+    let path = system.join(SYSTEM_FILE);
+    let length = std::fs::metadata(&path)?.len();
+    let count = pieces::count(length);
+    let mut first = Here::none(count);
+    let runs = read_runs(&record.first, count);
+    let broken = || broken("what says where the distribution comes from");
+    for piece in runs.ok_or_else(broken)? {
+        first.set(piece, true);
+    }
+    let list = Features::open(std::fs::read(features_path(system))?)?;
+    let uses = match std::fs::read(uses_path(system)) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Vec::new(),
+        uses => uses?,
+    };
+    let both = Pieces::look(&path, length)?;
+    Book::open(&list, both, first, &uses, length).map(Some)
+}
+
+/// Whether all of the distribution's system is to be there and stay, for use without a connection.
+pub fn keeps_all(system: &Path) -> bool {
+    let path = system.join(SYSTEM_FILE);
+    let length = std::fs::metadata(&path).map(|about| about.len());
+    length.is_ok_and(|length| Pieces::looks_all_kept(&path, length).unwrap_or(false))
+}
+
+/// When each feature was used.
+pub(crate) fn uses_path(system: &Path) -> PathBuf {
+    beside(system, ".uses")
+}
+
+/// Replaces a file beside the disk that says nothing, for whoever follows the folder to look anew: what is
+/// there is written into files that stay, which a folder's watch does not hear.
+pub(crate) fn tell_changed(system: &Path) {
+    let changed = beside(system, ".changed");
+    if let Err(why) = replace(&changed, b"", "changed-new") {
+        eprintln!("dsl: {}: {why}", changed.display());
+    }
+}
+
+/// The features that `pieces` are of.
+pub(crate) fn features_with(system: &Path, pieces: &[u64]) -> io::Result<BTreeSet<u32>> {
+    let list = Features::open(std::fs::read(features_path(system))?)?;
+    let mut found = BTreeSet::new();
+    for &piece in pieces {
+        found.extend(list.find(piece)?);
+    }
+    Ok(found)
+}
+
+/// Whether the distribution whose folder of the system is `system` comes in pieces.
+pub fn is_in_pieces(system: &Path) -> bool {
+    from_path(system).exists()
+}
+
+/// Whether a distribution may come in pieces to this computer, or one of `ids` does: then the service hears
+/// what their users install.
+pub fn may_come(state: &Path, ids: &[String]) -> bool {
+    IS_ON || (ids.iter()).any(|id| is_in_pieces(&crate::layout::system(state, id)))
+}
+
+/// Keeps the features of the system that are for what the user installed, and has those come of which nothing
+/// is there. The user's are the packages named, and each that the publisher's image does not have: who
+/// installed it wants what it needs. One that the user removed there goes from here too. `by` brings the pieces
+/// of the folder `system`, and this waits for what it says.
+pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) -> io::Result<()> {
+    let list = features_of(system)?;
+    let mut features = BTreeMap::new();
+    for number in 0..list.count() {
+        let feature = list.get(number)?;
+        features.insert(feature.name, feature.pieces);
+    }
+    let packages: BTreeMap<&str, _> = (installed.packages.iter())
+        .map(|one| (one.name.as_str(), &one.needs))
+        .collect();
+    let named = installed.named.iter().map(String::as_str);
+    let own = (packages.keys().copied()).filter(|name| !features.contains_key(*name));
+    // Why each is the user's: they named it, or something of their own needs it.
+    let by_name: BTreeSet<&str> = named.clone().collect();
+    let by_need: BTreeSet<&str> = (own.clone())
+        .filter_map(|name| packages.get(name))
+        .flat_map(|needs| needs.iter().map(String::as_str))
+        .collect();
+    let mut left: Vec<&str> = named.chain(own).collect();
+    let (mut chosen, mut kept) = (BTreeSet::new(), Vec::new());
+    let here = by.pieces().here();
+    let mut absent = Vec::new();
+    while let Some(name) = left.pop() {
+        let Some(needs) = packages.get(name).filter(|_| chosen.insert(name)) else {
+            continue;
+        };
+        left.extend(needs.iter().map(String::as_str));
+        if let Some(pieces) = features.get(name) {
+            kept.extend(pieces.clone());
+            if !pieces.clone().any(|piece| here.has(piece)) {
+                absent.extend(pieces.clone());
+            }
+        }
+    }
+    by.pieces().keep(&kept, true)?;
+    tell_changed(system);
+    by.have(absent.into_iter());
+    if packages.is_empty() {
+        // dpkg's list could not be read, which is no removal of everything.
+        return Ok(());
+    }
+    let read =
+        || book(system)?.ok_or_else(|| broken("what says where the distribution comes from"));
+    let book = read()?;
+    let all: BTreeSet<u32> = (0..book.count()).collect();
+    let numbers: BTreeMap<&str, u32> = (all.iter())
+        .map(|&one| (&*book.feature(one).name, one))
+        .collect();
+    let number = |name: &&str| numbers.get(*name).copied();
+    let of =
+        |names: &BTreeSet<&str>| -> BTreeSet<u32> { names.iter().filter_map(number).collect() };
+    let (by_name, by_need) = (of(&by_name), of(&by_need));
+    let is_gone = |one: &u32| !packages.contains_key(&*book.feature(*one).name);
+    let mut free: BTreeSet<u32> = all.iter().copied().filter(is_gone).collect();
+    crate::features::write_uses_of(system, &all, |one, its| {
+        let mut roots = if free.contains(&one) {
+            0
+        } else {
+            its.roots & NAMED
+        };
+        if by_name.contains(&one) {
+            roots |= NAMED;
+        }
+        if by_need.contains(&one) {
+            roots |= NEEDED;
+        }
+        std::mem::replace(&mut its.roots, roots) != roots
+    })?;
+    let gone = book.pieces(&free);
+    // What was only for one that went goes by itself from now on.
+    free.extend(read()?.kept_for_nothing());
+    by.pieces().keep(&book.all_pieces(&free), false)?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    by.leave(&gone, true).map(drop)
+}
+
+/// Who changes what a start may run holds it.
+static STARTS: Mutex<()> = Mutex::new(());
+
+/// The pieces that a start may read and that are not there.
+pub(crate) fn not_here_to_start(system: &Path, by: &Bringing) -> io::Result<Vec<u64>> {
+    let Some(record) = Record::read(system)? else {
+        return Ok(Vec::new());
+    };
+    let mut first = read_runs(&record.first, by.pieces().count())
+        .ok_or_else(|| broken("what says where the distribution comes from"))?;
+    first.retain(|&piece| !by.pieces().has(piece));
+    Ok(first)
+}
+
+/// Keeps what of the system is in `files`, which a start may run, and `used`, which one read. They are of what the distribution starts with from now on, and never go. Returns once all of it is there,
+/// however long the computer has no connection.
+pub(crate) fn may_start(
+    system: &Path,
+    by: &Arc<Bringing>,
+    files: &[String],
+    used: BTreeSet<u64>,
+) -> io::Result<()> {
+    let absent = {
+        let _one = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = beside(system, ".starts");
+        let known = match std::fs::read_to_string(&path) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => String::new(),
+            known => known?,
+        };
+        let mut known: BTreeSet<&str> = known.lines().collect();
+        let new: BTreeSet<&str> = (files.iter().map(String::as_str))
+            .filter(|file| !file.contains('\n') && !known.contains(file))
+            .collect();
+        let record = Record::read(system)?;
+        let record = record.ok_or_else(|| broken("what says where the distribution comes from"))?;
+        if record.alone {
+            // It is there to find out what a first start itself reads.
+            return Ok(());
+        }
+        let mut pieces = used;
+        if !new.is_empty() {
+            let made = record.made(system, &fetch::remote);
+            let parts = Disk::parts_of(made.ahead()?, &made.places()?, &new)?;
+            pieces.extend(
+                parts
+                    .iter()
+                    .flat_map(|part| part.start / PIECE..part.end.div_ceil(PIECE)),
+            );
+        }
+        let absent = add_first(system, by, &pieces)?;
+        if !new.is_empty() {
+            // Last: whoever asks again after a crash has them looked for again.
+            known.extend(new);
+            let text: Vec<&str> = known.into_iter().collect();
+            replace(&path, text.join("\n").as_bytes(), "starts-new")?;
+        }
+        absent
+    };
+    if !absent.is_empty() {
+        by.have_all(&absent)?;
+        tell_changed(system);
+    }
+    Ok(())
+}
+
+/// Adds pieces to those that a start reads, and gives all of these that are not there.
+fn add_first(system: &Path, by: &Bringing, pieces: &BTreeSet<u64>) -> io::Result<Vec<u64>> {
+    let text = std::fs::read_to_string(from_path(system))?;
+    let count = by.pieces().count();
+    let first = said(&text, "first").and_then(|first| read_runs(first, count));
+    let first = first.ok_or_else(|| broken("what says where the distribution comes from"))?;
+    let mut all: BTreeSet<u64> = first.iter().copied().collect();
+    let before = all.len();
+    all.extend(pieces.iter().filter(|&&piece| piece < count));
+    let all: Vec<u64> = all.into_iter().collect();
+    if all.len() > before {
+        by.pieces().keep(&all, true)?;
+        let lines = text.lines().map(|line| match line.starts_with("first ") {
+            true => format!("first {}\n", runs(&all)),
+            false => format!("{line}\n"),
+        });
+        replace_on_disk(
+            &from_path(system),
+            lines.collect::<String>().as_bytes(),
+            "from-new",
+        )?;
+    }
+    Ok(all
+        .into_iter()
+        .filter(|&piece| !by.pieces().has(piece))
+        .collect())
+}
+
+/// How the host says whether this computer has a connection.
+pub(crate) fn reconnects() -> io::Result<Reconnects> {
     #[cfg(windows)]
     let user = dsx_base::user::current_user_sid()?;
     #[cfg(not(windows))]
@@ -403,7 +901,8 @@ fn reconnects() -> io::Result<Reconnects> {
 mod tests {
     use super::*;
     use crate::distros::{pins, OFFERED};
-    use crate::image::squashfs::tests::sample_of;
+    use crate::image::squashfs::tests::{of_files, sample_of};
+    use dsl_integration_protocol::Package;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A server that counts what it is asked, and fails from a number on.
@@ -435,6 +934,7 @@ mod tests {
             image,
             list,
             from: Arc::clone(server) as _,
+            alone: false,
         }
     }
 
@@ -468,6 +968,10 @@ mod tests {
         let mut list = way_of(&server(0)).list;
         assert_eq!(List::read(&list.bytes()).unwrap(), list);
         list.first.clear();
+        list.uses = vec![Use {
+            by: 0..1,
+            pieces: vec![0],
+        }];
         let bytes = list.bytes();
         assert_eq!(List::read(&bytes).unwrap(), list);
         let last = bytes.len() - 1;
@@ -479,6 +983,34 @@ mod tests {
         // A piece that the disk does not have.
         list.first = vec![list.sums.count()];
         assert!(List::read(&list.bytes()).is_err());
+    }
+
+    #[test]
+    fn x_fr36_what_a_known_program_reads_comes_with_its_first_piece_and_with_nothing_else() {
+        let system = scratch("uses").join("system");
+        let mut way = way_of(&server(usize::MAX));
+        let features = Features::open(way.list.features.clone()).unwrap();
+        assert_eq!(Use::of(Vec::new(), &features).unwrap(), None);
+        way.list.uses = vec![Use {
+            by: 3..9,
+            pieces: vec![1, 4, 5, 12],
+        }];
+        make(&way, &system, &mut |_, _| ()).unwrap();
+        let made = |piece: u64| {
+            let record = Record::read(&system).unwrap().unwrap();
+            let remote = |_: &str, _| -> Arc<dyn Bytes> { server(0) as _ };
+            let more = record
+                .made(&system, &remote)
+                .more(pieces::place(piece, u64::MAX));
+            let more = more.unwrap().into_iter();
+            more.map(|part| part.start / PIECE).collect::<Vec<_>>()
+        };
+        assert_eq!(made(4), [1, 4, 5, 12]);
+        // One that others read too, one of the same package that it does not read, and one of neither.
+        for other in [1, 12, 3, 20] {
+            assert_eq!(made(other), Vec::<u64>::new(), "{other}");
+        }
+        std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -516,6 +1048,109 @@ mod tests {
         assert_eq!(away.1.load(Ordering::SeqCst), 0);
         drop(by);
         std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn x_fr38_what_the_user_installed_keeps_what_it_is_for_and_nothing_else_is_kept() {
+        let status = b"Package: base\nStatus: install ok installed\n\n\
+                       Package: other\nStatus: install ok installed\n\n\
+                       Package: tool\nStatus: install ok installed\nDepends: base\n";
+        let list = |name: &str| format!("var/lib/dpkg/info/{name}.list");
+        let image = of_files(&[
+            ("base", b"b"),
+            ("other", b"o"),
+            ("tool", b"t"),
+            (&list("base"), b"/base\n"),
+            (&list("other"), b"/other\n"),
+            (&list("tool"), b"/tool\n"),
+            ("var/lib/dpkg/status", status),
+        ]);
+        let server = Arc::new(Server(image, AtomicUsize::new(0), usize::MAX));
+        let mut way = way_of(&server);
+        way.list.first.clear();
+        let system = scratch("kept").join("system");
+        make(&way, &system, &mut |_, _| ()).unwrap();
+        let remote = |_: &str, _| -> Arc<dyn Bytes> { Arc::clone(&server) as _ };
+        let nobody: Reconnects = Box::new(|_| Ok(Box::new(())));
+        let by = bringing_from(&system, &remote, || Ok(nobody));
+        let by = by.unwrap().unwrap();
+        let kept = || {
+            (1..4)
+                .filter(|&it| by.pieces().kept().has(it))
+                .collect::<Vec<_>>()
+        };
+        let package = |name: &str, needs: &[&str]| Package {
+            name: name.into(),
+            needs: needs.iter().map(|&it| it.to_owned()).collect(),
+        };
+        let mut installed = Installed {
+            distribution: "ubuntu".into(),
+            named: Vec::new(),
+            packages: vec![
+                package("base", &[]),
+                package("other", &[]),
+                package("tool", &["base"]),
+            ],
+        };
+        // As after an upgrade of what is there: nobody chose anything.
+        user_installed(&system, &by, &installed).unwrap();
+        assert_eq!(kept(), Vec::<u64>::new());
+        // One of the user's own needs a feature.
+        installed.packages.push(package("own", &["base"]));
+        user_installed(&system, &by, &installed).unwrap();
+        assert_eq!(kept(), [1]);
+        // One is named that was there already, with what it needs.
+        installed.packages.pop();
+        installed.named = vec!["tool".into(), "nothing".into()];
+        user_installed(&system, &by, &installed).unwrap();
+        assert_eq!(kept(), [1, 3]);
+        drop(by);
+        // A piece may still be on its way.
+        let _ = std::fs::remove_dir_all(system.parent().unwrap());
+    }
+
+    #[test]
+    fn x_fr38_the_settings_app_is_told_of_the_features_and_of_each_change() {
+        use crate::layout;
+        let server = server(usize::MAX);
+        let state = scratch("app");
+        let id = "ubuntu-24.04";
+        let system = layout::system(&state, id);
+        std::fs::create_dir_all(layout::distribution(&state, id)).unwrap();
+        std::fs::write(layout::installed(&state), format!("{id}\n")).unwrap();
+        make(&way_of(&server), &system, &mut |_, _| ()).unwrap();
+        let shown = || {
+            let all = crate::settings::once(&state);
+            let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+            all["instances"][0]["features"].clone()
+        };
+        let features = shown();
+        assert!(features["always"].as_u64().unwrap() > 0);
+        let of_option = |at: usize| {
+            let one = &features["options"][at];
+            (one["name"].clone(), one["value"].clone())
+        };
+        assert_eq!(of_option(0), ("unused-features".into(), "on".into()));
+        assert_eq!(of_option(1), ("days-once".into(), "7".into()));
+        assert_eq!(of_option(2), ("days-often".into(), "30".into()));
+        assert_eq!(features["offline"]["on"], false);
+        assert!(features["offline"]["here"].as_u64() <= features["offline"]["whole"].as_u64());
+
+        let (tells, told) = std::sync::mpsc::channel();
+        let watch = dsx_files::folder_watch::FolderWatch::new(vec![system.clone()], move || {
+            let _ = tells.send(());
+        });
+        let watch = watch.unwrap();
+        // Once as it begins, and once more for the change.
+        told.recv().unwrap();
+        tell_changed(&system);
+        told.recv().unwrap();
+        drop(watch);
+
+        // One that is there whole has none.
+        std::fs::remove_file(from_path(&system)).unwrap();
+        assert!(shown().is_null());
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]

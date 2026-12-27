@@ -12,6 +12,7 @@ mod generated {
 }
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 
+pub mod packages;
 pub mod shares;
 pub mod terminals;
 
@@ -40,6 +41,9 @@ pub fn read_whose_files(from: &mut dyn std::io::Read) -> std::io::Result<String>
     from.read_exact(&mut distribution)?;
     String::from_utf8(distribution).map_err(|_| std::io::ErrorKind::InvalidData.into())
 }
+
+/// The name of the guest's device by which a distribution tells what its user installed ([`Installed`]).
+pub const FEATURES_LINK: &str = "dsl-features";
 
 /// The name of the guest's device that tells the host which app each sound is of.
 pub const SOUND_LINK: &str = "dsl-sound";

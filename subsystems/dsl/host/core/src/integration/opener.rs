@@ -6,9 +6,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use dsl_integration_protocol::{
-    decode, encode, greet, AskMemory, Body, Distribution, DistributionMemory, ExportDistribution,
-    NotGreeted, OpenApp, OpenShell, ReadInstalled, ReleaseDistribution, ShareFolder,
-    StartDistribution, StopDistribution, UseDefaultUser, WatchDistributions,
+    decode, encode, greet, AskMemory, Body, ChangeFeatures, Distribution, DistributionMemory,
+    ExportDistribution, NotGreeted, OpenApp, OpenShell, ReadInstalled, ReleaseDistribution,
+    ShareFolder, StartDistribution, StopDistribution, UseDefaultUser, WatchDistributions,
 };
 use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
@@ -16,7 +16,7 @@ use dsx_transport::{Connection, TransportError};
 
 use super::{BUILD, ENTRIES};
 use crate::starting::{self, Service};
-use crate::{channels, first_user, places};
+use crate::{absent, channels, first_user, places};
 
 /// What an entry asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,6 +92,12 @@ pub fn open(asked: &Asked) -> Result<(), String> {
     // As with WSL, an app waits while its user is being set up.
     first_user::wait(&state, &asked.distribution)?;
     let programs = asked.programs.as_deref();
+    let own = std::env::current_exe().ok();
+    let beside = programs.or_else(|| own.as_deref()?.parent());
+    let beside = beside.unwrap_or(Path::new(""));
+    if !absent::may_open(&state, beside, &asked.distribution, &asked.app)? {
+        return Ok(());
+    }
     let body = Body::OpenApp(OpenApp {
         request: 1,
         distribution: asked.distribution.clone(),
@@ -160,6 +166,18 @@ pub fn read_installed(state: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     match done(&mut *connection) {
+        Err(why) if why == STOPPED => Ok(false),
+        done => done.map(|()| true),
+    }
+}
+
+/// Has the service change the features of a distribution, and waits until it did. False when none runs.
+pub fn change_features(state: &Path, asked: ChangeFeatures) -> Result<bool, String> {
+    let Some(mut connection) = running(state)? else {
+        return Ok(false);
+    };
+    match ask(&mut *connection, Body::ChangeFeatures(asked)) {
+        // It ended before it took this.
         Err(why) if why == STOPPED => Ok(false),
         done => done.map(|()| true),
     }

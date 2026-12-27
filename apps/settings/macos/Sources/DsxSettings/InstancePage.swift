@@ -2,7 +2,8 @@ import AppKit
 import DsxSettingsCore
 import SwiftUI
 
-/// The page of one system: its settings, its ports at the host's localhost, and its shared folders.
+/// The page of one system: its settings, its ports at the host's localhost, its shared folders, and
+/// its features.
 struct InstancePage: View {
     @EnvironmentObject private var model: SettingsModel
     let item: Item
@@ -32,15 +33,7 @@ struct InstancePage: View {
                 }
             }
             Section {
-                ForEach(instance.options, id: \.name) { setting in
-                    if setting.switch {
-                        Switch(setting.title(texts), on: setting.value == "on") {
-                            await model.turn(setting, of: item, $0)
-                        }
-                    } else {
-                        TextRow(item: item, setting: setting)
-                    }
-                }
+                OptionRows(item: item, options: instance.options)
             } header: {
                 Heading(title: texts["Options_Title"], text: texts["Options_Text"])
             }
@@ -65,6 +58,9 @@ struct InstancePage: View {
             } header: {
                 Heading(title: texts["Folders_Title"], text: texts["Folders_Text"])
             }
+            if let features = instance.features {
+                FeatureSections(item: item, features: features)
+            }
         }
         .formStyle(.grouped)
         .navigationTitle(instance.name)
@@ -79,6 +75,138 @@ struct InstancePage: View {
             guard answer == .OK, let folder = panel.url else { return }
             Task { @MainActor in await model.share(folder.path, with: item, true) }
         }
+    }
+}
+
+private struct OptionRows: View {
+    @EnvironmentObject private var model: SettingsModel
+    let item: Item
+    let options: [Setting]
+
+    var body: some View {
+        ForEach(options, id: \.name) { setting in
+            if setting.switch {
+                Switch(setting.title(model.texts), on: setting.value == "on") {
+                    await model.turn(setting, of: item, $0)
+                }
+            } else {
+                TextRow(item: item, setting: setting)
+            }
+        }
+    }
+}
+
+private func sizeText(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+/// The features of a system: those that are on this computer, or every one that a search finds.
+private struct FeatureSections: View {
+    /// How many rows are drawn at once, and more each time the user asks.
+    private static let page = 100
+
+    @EnvironmentObject private var model: SettingsModel
+    let item: Item
+    let features: Features
+    @State private var search = ""
+    @State private var most = FeatureSections.page
+    @State private var busy = false
+
+    var body: some View {
+        let texts = model.texts
+        let found = features.found(search)
+        let shown = found.prefix(most)
+        Section {
+            OptionRows(item: item, options: features.options)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(texts["Offline_Title"])
+                    Words(features.offline.text(texts, size: sizeText)).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Switch(texts["Offline_Title"], on: features.offline.on) { await model.useOffline($0, of: item) }
+                    .labelsHidden()
+            }
+            LabeledContent(texts["Features_Always"], value: sizeText(features.always))
+            LabeledContent(texts["Features_Shared"], value: sizeText(features.shared))
+            if features.hasUnchosen {
+                Button(texts["Features_RemoveUnchosen"]) {
+                    busy = true
+                    Task {
+                        await model.removeUnchosen(of: item)
+                        busy = false
+                    }
+                }
+                .disabled(busy)
+            }
+        } header: {
+            Heading(title: texts["Features_Title"], text: texts["Features_Text"])
+        }
+        Section {
+            TextField(texts["Features_Search"], text: $search, prompt: Text(texts["Features_Search"]))
+                .labelsHidden()
+                .onChange(of: search) { _ in most = Self.page }
+            if found.isEmpty && !search.isEmpty {
+                Words(texts["Features_None"]).foregroundStyle(.secondary)
+            }
+            ForEach(shown, id: \.name) { FeatureRow(item: item, feature: $0) }
+            if shown.count < found.count {
+                Button(texts["Features_More"]) { most += Self.page }
+            }
+        } footer: {
+            Words(texts.fill("Features_Count", String(shown.count), String(found.count)))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct FeatureRow: View {
+    @EnvironmentObject private var model: SettingsModel
+    let item: Item
+    let feature: Feature
+    @State private var busy = false
+
+    var body: some View {
+        let texts = model.texts
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: feature.name)
+                Words(feature.text(texts, date: Self.date)).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if feature.size > 0 {
+                Text(verbatim: sizeText(feature.size)).foregroundStyle(.secondary)
+            }
+            if feature.offersAdd {
+                button(texts["Feature_Add"], tip: texts.fill("Feature_Comes", sizeText(feature.comes)), adds: true)
+            }
+            if feature.offersRemove {
+                button(texts["Feature_Remove"], tip: texts.fill("Feature_Frees", sizeText(feature.frees)), adds: false)
+            }
+        }
+        // What comes may take a while.
+        .disabled(busy)
+    }
+
+    private func button(_ label: String, tip: String, adds: Bool) -> some View {
+        Button(label) {
+            busy = true
+            Task {
+                await model.feature(feature.name, of: item, adds: adds)
+                busy = false
+            }
+        }
+        .help(tip)
+        .accessibilityLabel(model.texts.fill("Item_Name", label, feature.name))
+    }
+
+    /// A day such as "2026-12-27" as the user's locale writes it.
+    private static func date(_ day: String) -> String {
+        let read = DateFormatter()
+        read.locale = Locale(identifier: "en_US_POSIX")
+        read.dateFormat = "yyyy-MM-dd"
+        guard let date = read.date(from: day) else { return day }
+        return DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .none)
     }
 }
 

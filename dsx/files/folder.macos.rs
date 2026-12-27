@@ -72,6 +72,11 @@ pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     Ok(file)
 }
 
+/// The number of the volume that a file is on.
+pub(super) fn volume(file: &File) -> Result<u64> {
+    file.metadata().map(|about| about.dev())
+}
+
 /// Where the host says the file is, with every link on the way followed.
 pub(super) fn real_path(file: &File) -> Result<PathBuf> {
     let mut path = vec![0u8; libc::PATH_MAX as usize];

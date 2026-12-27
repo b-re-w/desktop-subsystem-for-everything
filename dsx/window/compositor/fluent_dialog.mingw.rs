@@ -303,6 +303,15 @@ pub fn centred(size: (i32, i32), area: ScreenRect) -> (i32, i32) {
     )
 }
 
+/// Where a dialog of `size` that is to be at `at` is all in `area`, as far as it fits.
+pub fn within(size: (i32, i32), at: (i32, i32), area: ScreenRect) -> (i32, i32) {
+    let (left, top, right, bottom) = area;
+    (
+        at.0.min(right - size.0).max(left),
+        at.1.min(bottom - size.1).max(top),
+    )
+}
+
 /// A key the dialog acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -337,7 +346,9 @@ pub fn key_of(vk: u16, shift: bool) -> Option<Key> {
 pub enum Answer {
     /// The primary button, with whether the check box was ticked.
     Confirmed { checked: bool },
-    /// The secondary button, Escape, or the dialog closed.
+    /// The secondary button.
+    Declined,
+    /// Escape, or the dialog closed.
     Cancelled,
 }
 
@@ -420,7 +431,7 @@ impl DialogState {
             Control::Primary => Outcome::Done(Answer::Confirmed {
                 checked: self.checked,
             }),
-            Control::Secondary => Outcome::Done(Answer::Cancelled),
+            Control::Secondary => Outcome::Done(Answer::Declined),
         }
     }
 
@@ -838,7 +849,7 @@ mod tests {
         assert_eq!(state.focus, Control::Secondary);
         assert_eq!(
             state.key(Key::Enter, &keys),
-            Outcome::Done(Answer::Cancelled)
+            Outcome::Done(Answer::Declined)
         );
         let mut state = DialogState::new(true);
         assert_eq!(
@@ -883,7 +894,7 @@ mod tests {
         state.press(Some(Control::Secondary));
         assert_eq!(
             state.release(Some(Control::Secondary)),
-            Outcome::Done(Answer::Cancelled)
+            Outcome::Done(Answer::Declined)
         );
     }
 

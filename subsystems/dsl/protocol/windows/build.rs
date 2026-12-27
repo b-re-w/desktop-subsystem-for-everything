@@ -18,6 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".dsl.windows.v1.ClipData.data",
             ".dsl.windows.v1.CursorImage.rgba",
         ])
+        // Few windows are one, and every message would be as long as if all were.
+        .boxed(".dsl.windows.v1.WindowUpdated.popup")
         .compile_fds(files)?;
 
     let both = format!(

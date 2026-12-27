@@ -34,6 +34,62 @@ pub struct Instance {
     pub shares: Vec<Share>,
     pub folders: Vec<String>,
     pub ports: Vec<Port>,
+    /// None for a system that was installed whole.
+    #[serde(default)]
+    pub features: Option<Features>,
+}
+
+/// What a system comes with, piece by piece: its features, and how they go.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Features {
+    /// How many bytes it takes to start, and how many are of no feature.
+    pub always: u64,
+    pub shared: u64,
+    pub options: Vec<Setting>,
+    #[serde(rename = "features")]
+    pub all: Vec<Feature>,
+    pub offline: Offline,
+}
+
+/// Whether everything is to be on this computer, for use without the internet, and how many of its bytes are.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Offline {
+    pub on: bool,
+    pub here: u64,
+    pub whole: u64,
+}
+
+impl Offline {
+    /// What turning it on brings, how far that is, or that it is done. `size` writes a number of bytes.
+    pub fn text(&self, texts: &Texts, size: impl Fn(u64) -> String) -> String {
+        let whole = size(self.whole);
+        match self.on {
+            false => {
+                let left = size(self.whole.saturating_sub(self.here));
+                texts.fill("Offline_Off", &[&left])
+            }
+            true if self.here < self.whole => {
+                texts.fill("Offline_Coming", &[&size(self.here), &whole])
+            }
+            true => texts.fill("Offline_All", &[&whole]),
+        }
+    }
+}
+
+/// A feature of a system: a package it comes with. The sizes are in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Feature {
+    pub name: String,
+    /// `none`, `as used`, `all` or `always`.
+    pub state: String,
+    /// The user chose it, so it does not go by itself.
+    pub chosen: bool,
+    pub size: u64,
+    /// How much comes back when it is removed, and how much comes when it is added.
+    pub frees: u64,
+    pub comes: u64,
+    /// As `2026-12-27`.
+    pub last_used: Option<String>,
 }
 
 /// A setting of a system: a switch, which is `on` or `off`, or a text.
@@ -104,6 +160,21 @@ impl Instance {
         (typed != setting.value).then(|| words(&["option", &self.id, &setting.name, value]))
     }
 
+    /// The words that add a feature, or remove it.
+    pub fn feature(&self, name: &str, adds: bool) -> Vec<String> {
+        words(&[
+            "features",
+            &self.id,
+            if adds { "add" } else { "remove" },
+            name,
+        ])
+    }
+
+    /// The words that remove every feature that came by itself.
+    pub fn remove_unchosen(&self) -> Vec<String> {
+        words(&["features", &self.id, "remove", "--unchosen"])
+    }
+
     /// The words that share a folder of the host's, by its name or its path, or end that.
     pub fn share(&self, what: &str, on: bool) -> Vec<String> {
         words(&["share", &self.id, what, on_or_off(on)])
@@ -136,6 +207,46 @@ impl Instance {
                 &number.to_string(),
             ]))),
         }
+    }
+}
+
+impl Features {
+    /// Those that are on this computer, or every one that `search` finds.
+    pub fn found(&self, search: &str) -> Vec<&Feature> {
+        let search = search.trim().to_lowercase();
+        let is_found = |one: &&Feature| match search.is_empty() {
+            true => one.size > 0,
+            false => one.name.to_lowercase().contains(&search),
+        };
+        self.all.iter().filter(is_found).collect()
+    }
+
+    /// Whether any came by itself.
+    pub fn has_unchosen(&self) -> bool {
+        !self.offline.on && self.all.iter().any(|one| one.size > 0 && !one.chosen)
+    }
+}
+
+impl Feature {
+    /// How it is, whose choice that was, and when it was used last, a day that `date` writes.
+    pub fn text(&self, texts: &Texts, date: impl Fn(&str) -> String) -> String {
+        let mut text = texts.get(&format!("Feature_{}", self.state));
+        if self.chosen && self.state != "always" {
+            text = texts.fill("Item_Name", &[&text, &texts.get("Feature_Chosen")]);
+        }
+        if let Some(day) = &self.last_used {
+            let last = texts.fill("Feature_Last", &[&date(day)]);
+            text = texts.fill("Item_Name", &[&text, &last]);
+        }
+        text
+    }
+
+    pub fn offers_add(&self) -> bool {
+        matches!(self.state.as_str(), "none" | "as used")
+    }
+
+    pub fn offers_remove(&self) -> bool {
+        matches!(self.state.as_str(), "as used" | "all")
     }
 }
 

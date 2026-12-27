@@ -21,6 +21,11 @@ struct pieces {
 	const char *name;
 	/* What the file holds comes to the host's disk a piece at a time, once it is asked for. */
 	bool come;
+	/* Its number among those that come, and the day of the marks of what was used (file_used). */
+	u32 id;
+	u32 day;
+	/* The host was told of a use, and not that a program ended since. */
+	bool untold;
 };
 
 void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages,
@@ -38,6 +43,18 @@ long pieces_access(struct pieces *pieces, pgoff_t page, void **address, unsigned
  * end. Nothing of such a file is read or shown before.
  */
 int pieces_ready(struct pieces *pieces, u64 at, u64 length);
+
+/*
+ * What the file holds comes a piece at a time from now on. An error when there is no memory for that.
+ */
+int pieces_come(struct pieces *pieces);
+
+/*
+ * What is read between these is there from the last pieces_ready() on: no piece goes meanwhile that was there
+ * then. pieces_use() says whether the bytes are there, as pieces_ready(), and does not wait: -EAGAIN when it would.
+ */
+int pieces_use(struct pieces *pieces, u64 at, u64 length);
+void pieces_use_end(struct pieces *pieces);
 
 /* Shows nothing of the file any more. Nobody has a page of it by then. */
 void pieces_end(struct pieces *pieces);

@@ -56,7 +56,58 @@ message Envelope {
     ExportDistribution export_distribution = 35;
     // Host to guest.
     TellApps tell_apps = 36;
+    // A program of a distribution to the host, over a link of its own.
+    Installed installed = 37;
+    // The `dsl` command to the service.
+    ChangeFeatures change_features = 38;
+    // A program of a distribution to the host, over a link of its own.
+    Starts starts = 39;
   }
+}
+
+// What dpkg has in a distribution after its user installed something, for the host, which keeps those of the
+// distribution's features that it is for. The host answers with Opened, whose request is 0.
+message Installed {
+  // The id the distribution is installed under.
+  string distribution = 1;
+  // The packages that the user named.
+  repeated string named = 2;
+  // Every package that is installed.
+  repeated Package packages = 3;
+}
+
+// Files that a start of a distribution may run, for the host, which gets those that are of the distribution's system
+// and keeps them. It answers with Opened, whose request is 0, once all of them are there. More may follow.
+message Starts {
+  string distribution = 1;
+  // Where each is, with no link on the way.
+  repeated string files = 2;
+}
+
+// Changes the features of a distribution whose system comes in pieces. Opened says that all of it is done.
+message ChangeFeatures {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Has these there with what they need, and keeps them for the user.
+  repeated string add = 3;
+  // Has these go, and what came for them alone.
+  repeated string remove = 4;
+  // Has everything go that the user did not choose.
+  bool remove_unchosen = 5;
+  // Has go what nobody used for long.
+  bool tidy = 6;
+  // Has everything come and stay, for use without a connection. What did not come when this is answered comes
+  // while DSL runs.
+  bool keep_all = 7;
+  // The end of that: what the user did not choose goes again as nobody uses it.
+  bool keep_all_no_more = 8;
+}
+
+message Package {
+  string name = 1;
+  // The installed packages that it does not work without.
+  repeated string needs = 2;
 }
 
 message Hello {

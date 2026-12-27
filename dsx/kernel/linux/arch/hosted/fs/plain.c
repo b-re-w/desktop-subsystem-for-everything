@@ -130,7 +130,7 @@ static int plain_zeros(struct inode *inode, unsigned long host, loff_t from, lof
 
 	if (from >= to)
 		return 0;
-	answer = hosted_host->file_write(host, from, page_address(ZERO_PAGE(0)), to - from);
+	answer = hosted_file_write(host, from, page_address(ZERO_PAGE(0)), to - from);
 	if (answer > 0)
 		di->host_end = max(di->host_end, from + answer);
 	return answer < 0 ? answer : answer < to - from ? -ENOSPC : 0;
@@ -160,7 +160,7 @@ static int plain_clean_tail(struct inode *inode, unsigned long host)
 			data_hurry(FS(inode->i_sb));
 		if (di->mark & PLAIN_PAST)
 			err = data_clear(inode, host, size, di->host_end - size) ?:
-			      hosted_host->file_fill(host, size, di->host_end - size);
+			      hosted_file_fill(host, size, di->host_end - size);
 		else
 			err = data_end_host(di, host, size);
 	}
@@ -193,7 +193,7 @@ static int plain_extend(struct inode *inode, unsigned long host, loff_t pos, lof
 		return err;
 	/* The host may make it that long now. */
 	di->host_end = max(di->host_end, pos + length);
-	return pos > from ? hosted_host->file_skip(host, from, pos, length) : 0;
+	return pos > from ? hosted_file_skip(host, from, pos, length) : 0;
 }
 
 /* -------- read and write -------- */
@@ -369,14 +369,14 @@ static long plain_put(struct inode *inode, loff_t pos, const char *bytes, size_t
 		mutex_lock(&di->shown.showing);
 		answer = di->mark ? limit_take(inode, pos, end) : 0;
 		if (!answer)
-			answer = hosted_host->file_write(host, pos, bytes, length);
+			answer = hosted_file_write(host, pos, bytes, length);
 		mutex_unlock(&di->shown.showing);
 	} else {
 		filemap_invalidate_lock(inode->i_mapping);
 		answer = pos >= size ? plain_extend(inode, host, pos, length) :
 				       plain_clean_tail(inode, host) ?: limit_take(inode, pos, end);
 		if (!answer) {
-			answer = hosted_host->file_write(host, pos, bytes, length);
+			answer = hosted_file_write(host, pos, bytes, length);
 			di->host_end = max(di->host_end, end);
 			if (answer > 0 && pos + answer > size)
 				i_size_write(inode, pos + answer);
@@ -484,7 +484,7 @@ static int plain_room(struct file *file, pgoff_t first)
 
 	if (di->mark & PLAIN_HOLES && from < to)
 		err = limit_take(inode, from, to) ?:
-		      hosted_host->file_fill(READ_ONCE(di->host), from, to - from);
+		      hosted_file_fill(READ_ONCE(di->host), from, to - from);
 	/*
 	 * The piece is shown to be written by now (shown_file.written). From here on a commit leaves the file
 	 * unsynced until the host has let go of it.
@@ -678,7 +678,7 @@ static int plain_keep(struct inode *inode, unsigned long host, loff_t offset, lo
 
 	if (di->mark & PLAIN_HOLES && offset < size)
 		err = limit_take(inode, offset, min(end, size)) ?:
-		      hosted_host->file_fill(host, offset, min(end, size) - offset);
+		      hosted_file_fill(host, offset, min(end, size) - offset);
 	if (err || end <= size)
 		return err;
 	if (!longer)
@@ -686,10 +686,10 @@ static int plain_keep(struct inode *inode, unsigned long host, loff_t offset, lo
 	if (!err)
 		err = plain_extend(inode, host, from, end - from);
 	if (!err)
-		err = hosted_host->file_reserve(host, from, end - from);
+		err = hosted_file_reserve(host, from, end - from);
 	/* A file that may have holes has one there still. */
 	if (!err && di->mark & PLAIN_HOLES)
-		err = hosted_host->file_fill(host, from, end - from);
+		err = hosted_file_fill(host, from, end - from);
 	if (!err && longer)
 		i_size_write(inode, end);
 	if (err) {

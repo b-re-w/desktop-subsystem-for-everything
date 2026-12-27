@@ -229,7 +229,7 @@ static int entry_add(struct checkpoint *now, unsigned long ino, u64 length, u64 
 	head->made = cpu_to_le32(now->made);
 	head->sum = cpu_to_le32(head_sum(head));
 	size = head_length(head);
-	put = hosted_host->file_write(now->open, now->end, (void *)head, size);
+	put = hosted_file_write(now->open, now->end, (void *)head, size);
 	if (put < 0)
 		return put;
 	if (put != size)
@@ -305,7 +305,7 @@ static int checkpoint_start(struct checkpoint *now)
 	now->end = now->last = now->made = 0;
 	now->loose = 0;
 	/* One that is there is of a start of this that failed. */
-	error = hosted_host->file_make(of->folder, path, length, HOSTED_FILE, &about);
+	error = hosted_file_make(of->folder, path, length, HOSTED_FILE, &about);
 	if (error && error != -EEXIST)
 		return error;
 	error = hosted_host->file_open(of->folder, path, length,
@@ -746,7 +746,7 @@ static long back_zeros(struct back *back, loff_t at, unsigned long length)
 		if (at < has)
 			done = hosted_host->file_clear(back->open, at, has - at);
 		for (at = has; done >= 0 && at < past; at += PAGE_SIZE) {
-			done = hosted_host->file_write(back->open, at, page_address(ZERO_PAGE(0)),
+			done = hosted_file_write(back->open, at, page_address(ZERO_PAGE(0)),
 						       PAGE_SIZE);
 			if (done >= 0 && done != PAGE_SIZE)
 				done = -ENOSPC;
@@ -778,7 +778,7 @@ static int entry_back(struct back *back)
 				return done;
 			continue;
 		}
-		done = hosted_host->file_write(back->open, (index + i) << PAGE_SHIFT,
+		done = hosted_file_write(back->open, (index + i) << PAGE_SHIFT,
 					       (char *)head + PAGE_SIZE * (1 + kept), length);
 		if (done != length)
 			return done < 0 ? done : -ENOSPC;

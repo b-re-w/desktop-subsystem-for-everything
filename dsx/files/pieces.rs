@@ -11,7 +11,8 @@
 //! - `<name>.here`: a bit for each piece that was put into the file, and after those a bit for each that
 //!   is kept: what the user chose to have, and what the guest cannot start without. It goes only when
 //!   the user says so ([`Pieces::leave`]), and never because nobody used it or the host's disk is full
-//!   ([`Pieces::leave_unused`]). A piece may be kept before it is there.
+//!   ([`Pieces::leave_unused`]). A piece may be kept before it is there. One byte more says whether all
+//!   are kept ([`Pieces::keep_all`]).
 //!
 //! The first bits are a note and no promise: a computer that loses its power may have kept the bit and lost
 //! the piece. So no piece waits for the disk when it is written, and whoever reads the file compares a
@@ -25,7 +26,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -41,7 +44,7 @@ const MAGIC: &[u8; 8] = b"dsxsums1";
 pub(crate) const HEAD: usize = 16;
 /// What the names of the two files beside it end with.
 pub(crate) const SUMS: &str = ".sums";
-const HERE: &str = ".here";
+pub(crate) const HERE: &str = ".here";
 
 pub type Sum = [u8; 32];
 
@@ -223,6 +226,8 @@ pub struct Pieces {
     /// The pieces that somebody puts in or lets go of now, one at a time each.
     busy: Mutex<BTreeSet<u64>>,
     rests: Condvar,
+    /// In nanoseconds ([`Pieces::put_took`]).
+    put_took: AtomicU64,
 }
 
 struct Files {
@@ -246,11 +251,16 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// The byte after the bits of a note, which says that every piece is kept, whatever the bits say.
+const ALL: u8 = 1;
+
 struct Note {
     /// How many have the file lent now ([`Pieces::lend`]).
     lent: usize,
     here: Here,
     kept: Here,
+    /// Every piece is kept.
+    all: bool,
     file: Option<File>,
 }
 
@@ -266,8 +276,7 @@ impl Pieces {
         list.write_all(sums.bytes())?;
         let here = Here::none(sums.count());
         let mut note = new(&here_path(path))?;
-        note.write_all(here.bytes())?;
-        note.write_all(here.bytes())?;
+        note.write_all(&[here.bytes(), here.bytes(), &[0]].concat())?;
         Ok(Self {
             files: RwLock::new(Some(Files {
                 file,
@@ -279,10 +288,12 @@ impl Pieces {
                 lent: 0,
                 kept: here.clone(),
                 here,
+                all: false,
                 file: Some(note),
             }),
             busy: Mutex::default(),
             rests: Condvar::new(),
+            put_took: AtomicU64::new(0),
         })
     }
 
@@ -316,11 +327,23 @@ impl Pieces {
                 lent: 0,
                 here,
                 kept,
+                all: keeps_all(&said, sums.count()),
                 file: Some(note),
             }),
             busy: Mutex::default(),
             rests: Condvar::new(),
+            put_took: AtomicU64::new(0),
         })
+    }
+
+    /// Which pieces of the file at `path` are there and which are kept, as its note says, for who only looks:
+    /// somebody else may have the file. It has `length` bytes.
+    pub fn look(path: &Path, length: u64) -> io::Result<(Here, Here)> {
+        let said = std::fs::read(here_path(path))?;
+        let count = count(length);
+        let half = said.len().min(count.div_ceil(8) as usize);
+        let here = Here::read(&said[..half], count, false);
+        Ok((here, Here::read(&said[half..], count, true)))
     }
 
     /// How long the file is.
@@ -404,6 +427,10 @@ impl Pieces {
             )));
         }
         let _turn = self.turn(piece);
+        if self.has(piece) {
+            // It came another way meanwhile, and programs may read it already.
+            return Ok(());
+        }
         self.with(|files| files.file.write(piece * PIECE, bytes))?;
         self.note().say(piece, true)
     }
@@ -424,7 +451,37 @@ impl Pieces {
 
     /// Which pieces are kept.
     pub fn kept(&self) -> Here {
-        self.note().kept.clone()
+        let note = self.note();
+        match note.all {
+            true => Here::read(&[], self.count(), true),
+            false => note.kept.clone(),
+        }
+    }
+
+    /// Whether every piece is kept, as [`Pieces::keep_all`] says.
+    pub fn keeps_all(&self) -> bool {
+        self.note().all
+    }
+
+    /// Has every piece be kept from now on, also those that come later, or no more. Which ones the user chose stays
+    /// as it was. It is on the disk when this returns.
+    pub fn keep_all(&self, is_so: bool) -> io::Result<()> {
+        let mut note = self.note();
+        if note.all != is_so {
+            let at = 2 * note.here.0.len() as u64;
+            let file = note.open()?;
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&[if is_so { ALL } else { 0 }])?;
+            file.sync_all()?;
+            note.all = is_so;
+        }
+        Ok(())
+    }
+
+    /// Whether [`Pieces::keep_all`] holds for the file at `path` of `length` bytes, for who only looks.
+    pub fn looks_all_kept(path: &Path, length: u64) -> io::Result<bool> {
+        let said = std::fs::read(here_path(path))?;
+        Ok(keeps_all(&said, count(length)))
     }
 
     /// Has the pieces of `these` be kept from now on, or no more. It is on the disk when this returns: a
@@ -454,7 +511,7 @@ impl Pieces {
                 // Asked and said in one: what the user chooses meanwhile stays.
                 let mut note = self.note();
                 note.is_not_lent()?;
-                if !note.here.has(piece) || note.kept.has(piece) {
+                if !note.here.has(piece) || note.keeps(piece) {
                     continue;
                 }
                 note.say(piece, false)?;
@@ -477,6 +534,20 @@ impl Pieces {
         self.empty(piece)
     }
 
+    /// Lets go of a piece of a file that is lent, which the kernel has let go of. Of a kept one only when
+    /// `also_kept`. Whether it went.
+    pub(crate) fn let_go(&self, piece: u64, also_kept: bool) -> io::Result<bool> {
+        let _turn = self.turn(piece);
+        {
+            let mut note = self.note();
+            if !note.here.has(piece) || (note.keeps(piece) && !also_kept) {
+                return Ok(false);
+            }
+            note.say(piece, false)?;
+        }
+        self.empty(piece).map(|()| true)
+    }
+
     fn empty(&self, piece: u64) -> io::Result<()> {
         let place = place(piece, self.length);
         self.with(|files| files.file.clear(place.start, place.end - place.start))
@@ -489,6 +560,18 @@ impl Pieces {
         &self,
         wanted: &[u64],
         from: &dyn Bytes,
+        told: &mut dyn FnMut(u64, Result<(), &io::Error>),
+    ) {
+        self.bring_while(wanted, from, &|| true, told);
+    }
+
+    /// The same, for as long as `goes_on` says so, which is asked after each piece. Those that did not come by then
+    /// did not with [`io::ErrorKind::Interrupted`].
+    pub fn bring_while(
+        &self,
+        wanted: &[u64],
+        from: &dyn Bytes,
+        goes_on: &dyn Fn() -> bool,
         told: &mut dyn FnMut(u64, Result<(), &io::Error>),
     ) {
         let mut missing = Vec::new();
@@ -508,25 +591,40 @@ impl Pieces {
             let read = from.read_each(&places, &mut |index, bytes| {
                 let piece = missing[index];
                 came = index + 1;
-                match self.put(piece, &bytes) {
+                let began = Instant::now();
+                let put = self.put(piece, &bytes);
+                let took = began.elapsed().as_nanos() as u64;
+                self.put_took.fetch_add(took, Ordering::Relaxed);
+                match put {
                     Ok(()) => told(piece, Ok(())),
                     Err(why) if why.kind() == io::ErrorKind::InvalidData && !is_last => {
                         again.push(piece);
                     }
                     Err(why) => told(piece, Err(&why)),
                 }
-                Ok(())
+                match goes_on() {
+                    true => Ok(()),
+                    false => Err(io::ErrorKind::Interrupted.into()),
+                }
             });
             let cut = io::Error::from(io::ErrorKind::UnexpectedEof);
             let why = read.err().unwrap_or(cut);
             missing[came..]
                 .iter()
                 .for_each(|&piece| told(piece, Err(&why)));
+            if why.kind() == io::ErrorKind::Interrupted {
+                return (again.iter()).for_each(|&piece| told(piece, Err(&why)));
+            }
             missing = again;
             if missing.is_empty() {
                 return;
             }
         }
+    }
+
+    /// How long all pieces took so far to be compared with their sums and written.
+    pub fn put_took(&self) -> Duration {
+        Duration::from_nanos(self.put_took.load(Ordering::Relaxed))
     }
 
     /// How much room the file has on the host's disk, as far as its pieces say.
@@ -547,7 +645,15 @@ impl Drop for Lent {
     }
 }
 
+fn keeps_all(note: &[u8], count: u64) -> bool {
+    note.get(2 * count.div_ceil(8) as usize) == Some(&ALL)
+}
+
 impl Note {
+    fn keeps(&self, piece: u64) -> bool {
+        self.all || self.kept.has(piece)
+    }
+
     fn open(&mut self) -> io::Result<&mut File> {
         self.file.as_mut().ok_or_else(closed)
     }

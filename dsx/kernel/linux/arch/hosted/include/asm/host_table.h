@@ -1409,9 +1409,38 @@ struct hosted_host {
 	 * their list for it, which it does once for each. The host sets HOSTED_IRQ_PIECES in the first processor's word
 	 * whenever a piece came or did not, and the kernel asks again then. `asked` is 0 the first time and is left as it is
 	 * after that: a piece that did not come since the first time fails, and one that did not before is asked for anew.
+	 * -EAGAIN is as 0, where one of them cannot come now, as the computer has no connection.
 	 */
 	long (*file_comes)(unsigned long open);
 	long (*file_ready)(unsigned long open, unsigned long at, unsigned long length, unsigned long *asked);
+	/*
+	 * The host wants pieces of a file that comes to go again, since nobody uses them or the user said so.
+	 * file_goes gives the numbers of `capacity` of them at most, and how many; with HOSTED_PIECE_UNUSED in it, one that
+	 * is to stay when a program has it in its memory. The host sets HOSTED_IRQ_GOES in the first processor's word when
+	 * there are some. The kernel says with file_left of each whether it is gone (1): nothing of it is shown, and nobody
+	 * reads or shows it again before file_ready says that it is there. Or that somebody uses it (0), and it stays.
+	 *
+	 * file_used says that a program used piece `piece`: as it is shown first, and with `ends` as a program that had the
+	 * file in its memory ends, once a day for each.
+	 */
+	long (*file_goes)(unsigned long open, unsigned long *pieces, unsigned long capacity);
+	void (*file_left)(unsigned long open, unsigned long piece, unsigned long gone);
+	void (*file_used)(unsigned long open, unsigned long piece, unsigned long ends);
+	/*
+	 * The host's volume is full. room_want asks whoever has files that come let some of what nobody uses go, for `bytes`
+	 * at least, on the volume of the open file `open`, or of the folder `folder` when `open` is 0. It gives a number, or 0
+	 * when there is nothing. room_made says with it whether room was made (1), none could be (-1), or that is not known
+	 * yet (0): the host sets HOSTED_IRQ_PIECES once it is.
+	 */
+	long (*room_want)(unsigned long open, unsigned long folder, unsigned long bytes);
+	long (*room_made)(unsigned long number);
+	/*
+	 * A program waits for a piece of which file_ready said -EAGAIN. `number` is the program's, and `seen` the one that it
+	 * has in its own namespace. `how` is HOSTED_WAITS_BEGINS as a thread of it begins to, HOSTED_WAITS_ENDS as it no longer
+	 * does, and 0 whenever HOSTED_IRQ_PIECES woke it in between, with HOSTED_WAITS_TERMINAL when the program has a
+	 * terminal. `name` ends with a zero and has 16 bytes at the most. 1 when the user has the program ended, or 0.
+	 */
+	long (*file_waits)(unsigned long open, unsigned long number, unsigned long seen, unsigned long how, const char *name);
 };
 
 #endif

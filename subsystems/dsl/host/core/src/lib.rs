@@ -1,5 +1,6 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
+//! - [`absent`]: an app that is opened without a connection while nothing of it is on this computer.
 //! - [`blank_disk`]: the file of an ext4, before the guest makes it.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`choosing`]: which distribution is meant when none is named.
@@ -30,6 +31,7 @@
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`looking`]: whether a shell or a window of the guest is open.
 //! - `moving`: copies a distribution to another drive.
+//! - [`notice`]: tells the user that something waits for the internet, and hears what they choose.
 //! - [`orders`]: what the service tells the guest's kernel while it runs.
 //! - [`own_settings`]: the settings of each distribution, as WSL has them in `/etc/wsl.conf`.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
@@ -52,8 +54,10 @@
 //! - [`updating`]: whether setup is replacing or removing DSL.
 //! - [`versions`]: which DSL, kernel and distributions are installed.
 //! - [`windows`]: the distributions' app windows as windows of the host.
+//! - [`waiting`]: the programs that wait for a part of their system without a connection.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
+pub mod absent;
 pub mod blank_disk;
 pub mod channels;
 pub mod choosing;
@@ -68,6 +72,8 @@ pub mod disk_use;
 pub mod distros;
 pub mod export;
 pub mod exports;
+pub mod features;
+pub mod features_heard;
 pub mod fetch;
 pub mod file_commands;
 pub mod first_user;
@@ -84,7 +90,9 @@ pub mod limit;
 pub mod lock;
 pub mod log;
 pub mod looking;
+pub mod maintenance;
 mod moving;
+pub mod notice;
 pub mod orders;
 pub mod own_settings;
 pub mod parts;
@@ -110,5 +118,6 @@ pub mod units;
 pub mod update;
 pub mod updating;
 pub mod versions;
+pub mod waiting;
 pub mod windows;
 pub mod wsl;

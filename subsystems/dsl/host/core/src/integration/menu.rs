@@ -378,6 +378,16 @@ fn named(names: BTreeMap<String, Option<String>>) -> BTreeMap<String, Names> {
     names.into_iter().map(named).collect()
 }
 
+/// What the user calls an app of a distribution: the name of its entry, or the app's own where the host names the
+/// entries by that.
+pub fn label(state: &Path, distribution: &str, app: &str) -> String {
+    let index = std::fs::read_to_string(layout::apps(state).join("index"));
+    let index = parse(&index.unwrap_or_default());
+    let made = index.get(&(distribution.to_owned(), app.to_owned()));
+    made.filter(|made| made.file != desktop_id(distribution, app))
+        .map_or_else(|| app.to_owned(), |made| made.file.clone())
+}
+
 /// Takes away the entries of distributions that are not among `installed`.
 pub fn clear(state: &Path, installed: &[String]) -> Result<(), String> {
     let names = installed.iter().map(|id| (id.clone(), None)).collect();

@@ -8,12 +8,17 @@
 //!   passes on what the host opens. It is a thread of the guest's first program, since no program
 //!   of DSL's stays running in a distribution.
 //! - `open`: opens an app, in the distribution, for as long as that takes.
+//! - `installed`: tells the host what the user installed.
+//! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
 pub mod apps;
 pub mod exec;
 pub mod icons;
+#[cfg(target_os = "linux")]
+#[path = "installed.linux.rs"]
+pub mod installed;
 pub mod mime;
 #[cfg(target_os = "linux")]
 #[path = "open.linux.rs"]
@@ -26,6 +31,9 @@ pub mod root;
 pub mod shares;
 #[cfg(target_os = "linux")]
 pub mod sound;
+#[cfg(target_os = "linux")]
+#[path = "starts.linux.rs"]
+pub mod starts;
 pub mod tree;
 pub mod units;
 pub mod user;

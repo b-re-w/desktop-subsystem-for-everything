@@ -22,14 +22,17 @@ mod program;
 
 use std::collections::BTreeSet;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use dsx_files::bytes::Bytes;
-use dsx_files::folder::{Bringing, Offered};
+#[cfg(any(windows, target_os = "linux"))]
+use dsx_files::folder::Waits;
+use dsx_files::folder::{Bringing, Offered, Reconnects};
 use dsx_files::image::erofs::{About, Kind, Writer};
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{Carries, LinkListener};
@@ -53,7 +56,11 @@ fn piece_of(file: u64) -> u64 {
     (4096 + file * 3 * PIECE + IN_THE_MIDDLE) / PIECE
 }
 
-/// An EROFS with four files of three pieces each, full of [`FILLED`].
+/// The pieces of a file that no program here reads: some four megabytes.
+#[cfg(target_os = "linux")]
+const UNREAD: std::ops::Range<u64> = 13..75;
+
+/// An EROFS with four files of three pieces each, full of [`FILLED`], and a longer one that is only there.
 fn system_disk() -> Vec<u8> {
     let mut disk = std::io::Cursor::new(Vec::new());
     let mut writer = Writer::new(&mut disk).unwrap();
@@ -67,9 +74,21 @@ fn system_disk() -> Vec<u8> {
         let kind = Kind::File { size, data };
         writer.add(name.as_bytes(), about, kind).unwrap();
     }
+    let size = 64 * PIECE;
+    let data = &mut std::io::repeat(FILLED).take(size);
+    let about = About {
+        mode: 0o644,
+        ..About::default()
+    };
+    writer
+        .add(b"unread", about, Kind::File { size, data })
+        .unwrap();
     writer.finish().unwrap();
     disk.into_inner()
 }
+
+/// The computer has no connection, for the piece of "slow".
+static AWAY: AtomicBool = AtomicBool::new(false);
 
 /// Where the disk comes from. The piece of "first" comes once that of "slow" is asked for, and that of
 /// "slow" only once "second" is: a program that waits for one with a lock that the other needs never ends.
@@ -92,6 +111,9 @@ impl Bytes for InOrder {
             }
         }
         drop(asked);
+        if piece == piece_of(SLOW) && AWAY.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::NetworkUnreachable.into());
+        }
         if piece == piece_of(BROKEN) {
             return Err(std::io::ErrorKind::ConnectionReset.into());
         }
@@ -263,13 +285,56 @@ fn ended_program(by_touch: bool) -> Vec<u8> {
     it.end()
 }
 
+/// The program has a page of "second" as its memory, says [`WAITS`], and for some seconds finds in it, as in what
+/// it reads of the file, what is there, whatever the host does with the piece.
+fn going_program() -> Vec<u8> {
+    let mut it = begun();
+    let text = format!("{WAITS}\n");
+    let text_at = put(&mut it.data, text.as_bytes());
+    let (second, to, tenth) = (page(16), page(1), it.tenth);
+    it.map(SECOND, second, 25);
+    let steps = &mut it.steps;
+    steps.read(second);
+    steps.expect(FILLED.into(), 41);
+    steps.call(number::WRITE, &[1, text_at, text.len() as u64]);
+    let mut again = Steps::default();
+    again.call(number::NANOSLEEP, &[tenth, 0]);
+    again.read(second);
+    again.expect(FILLED.into(), 42);
+    again.write(to, 0);
+    reads(&mut again, SECOND, to, 8, 43);
+    again.read(to);
+    again.expect(FILLED.into(), 44);
+    steps.times(50, &again);
+    it.end()
+}
+
 /// Runs `program` as the first of a guest whose disk comes a piece at a time. `waits` is called with the kernel's
 /// process once the program said [`WAITS`]. Returns the disk's file.
-fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> Arc<Pieces> {
+fn run(
+    name: &str,
+    program: &[u8],
+    waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
+) -> Arc<Pieces> {
+    run_in(&std::env::temp_dir(), name, program, "", |_| (), waits)
+}
+
+/// The same with the disk's file in a folder in `place`, where `more` are words that name other disks there.
+/// `begins` is called with who brings the pieces before the kernel starts.
+fn run_in(
+    place: &Path,
+    name: &str,
+    program: &[u8],
+    more: &str,
+    begins: impl FnOnce(&Arc<Bringing>),
+    waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
+) -> Arc<Pieces> {
     // A socket's path is short on every host.
     let scratch = std::env::temp_dir().join(format!("dsx-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let folder = scratch.join("system");
+    let folder = place.join(format!("dsx-{name}-{}-system", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&scratch).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
     let disk = system_disk();
     let sums = Sums::of(&mut &disk[..]).unwrap();
@@ -280,8 +345,14 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
         more: Condvar::new(),
     });
     let offered = Arc::new(Offered::new());
-    let by = Bringing::new(Arc::clone(&pieces), from);
-    offered.bring("system", "/system.erofs", by);
+    // The host says once how it is, and then no more.
+    let reconnects: Reconnects = Box::new(|tell| {
+        tell(!AWAY.load(Ordering::SeqCst));
+        Ok(Box::new(()))
+    });
+    let by = Bringing::with_connection(Arc::clone(&pieces), from, reconnects);
+    begins(&by);
+    offered.bring("system", "/system.erofs", Arc::clone(&by));
     offered.lend("system", &folder).unwrap();
     let place = match cfg!(windows) {
         true => format!(r"\\.\pipe\dsx-{name}-{}", std::process::id()),
@@ -308,7 +379,7 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
         .arg(&files)
         .args(["--offered", &place])
         .arg(image)
-        .arg("hosted_disk=spare=system/system.erofs")
+        .arg(format!("hosted_disk=spare=system/system.erofs {more}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -328,7 +399,8 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
             said.extend(&some[..count]);
             if said.windows(WAITS.len()).any(|it| it == WAITS.as_bytes()) {
                 if let Some(waits) = waits.take() {
-                    std::thread::spawn(move || waits(number));
+                    let by = Arc::clone(&by);
+                    std::thread::spawn(move || waits(number, &by));
                 }
             }
         }
@@ -351,6 +423,7 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
     );
     assert!(said.contains(&end), "the program did not come to its end");
     let _ = std::fs::remove_dir_all(scratch);
+    let _ = std::fs::remove_dir_all(folder);
     pieces
 }
 
@@ -358,7 +431,7 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_thread_that_waits_for_a_piece_holds_up_nothing_and_one_that_does_not_come_is_an_error()
 {
-    let pieces = run("beside", &beside_program(), |_| ());
+    let pieces = run("beside", &beside_program(), |_, _| ());
     // Nothing came that nobody read.
     let here = pieces.here();
     for file in [SLOW, FIRST, SECOND] {
@@ -370,8 +443,51 @@ fn x_fr36_a_thread_that_waits_for_a_piece_holds_up_nothing_and_one_that_does_not
 #[test]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_whose_memory_does_not_come_gets_a_signal_and_no_other_does() {
-    let pieces = run("broken", &broken_program(), |_| ());
+    let pieces = run("broken", &broken_program(), |_, _| ());
     assert!(!pieces.has(piece_of(BROKEN)));
+}
+
+/// The user closes a program that waits for a connection, as it reads the piece and as it has it in its memory.
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+#[cfg(any(windows, target_os = "linux"))]
+fn x_fr37_a_program_that_waits_for_a_connection_is_told_of_and_ends_when_the_user_closes_it() {
+    for (name, by_touch) in [("closed-reads", false), ("closed-touches", true)] {
+        AWAY.store(true, Ordering::SeqCst);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let begins = |by: &Arc<Bringing>| {
+            let (of, told) = (Arc::downgrade(by), Arc::clone(&told));
+            by.on_waits(move |what| {
+                let by = of.upgrade().unwrap();
+                match &what {
+                    Waits::Begins(waiter) => by.close(waiter.number),
+                    Waits::Ends(_) => {
+                        // The piece comes from now on, for the one that made it.
+                        AWAY.store(false, Ordering::SeqCst);
+                        by.try_again();
+                    }
+                    Waits::StillAway => {}
+                }
+                told.lock().unwrap().push(what);
+            });
+        };
+        let place = std::env::temp_dir();
+        run_in(
+            &place,
+            name,
+            &ended_program(by_touch),
+            "",
+            begins,
+            |_, _| (),
+        );
+        let told = told.lock().unwrap();
+        let [Waits::Begins(waiter), Waits::Ends(ended)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(waiter.number, *ended);
+        assert!(!waiter.at_terminal && !waiter.name.is_empty());
+        println!("it was {waiter:?}");
+    }
 }
 
 /// Ends the host process below the kernel's that computed longest: the one that waits by now.
@@ -492,7 +608,9 @@ mod host {
 #[cfg(any(windows, target_os = "linux"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_that_the_host_ends_as_it_reads_a_piece_leaves_nothing_in_the_way() {
-    let pieces = run("ended-read", &ended_program(false), end_who_waits);
+    let pieces = run("ended-read", &ended_program(false), |kernel, _| {
+        end_who_waits(kernel)
+    });
     assert!(pieces.has(piece_of(SLOW)));
 }
 
@@ -500,6 +618,169 @@ fn x_fr36_a_program_that_the_host_ends_as_it_reads_a_piece_leaves_nothing_in_the
 #[cfg(any(windows, target_os = "linux"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_that_the_host_ends_as_it_touches_a_piece_leaves_nothing_in_the_way() {
-    let pieces = run("ended-touch", &ended_program(true), end_who_waits);
+    let pieces = run("ended-touch", &ended_program(true), |kernel, _| {
+        end_who_waits(kernel)
+    });
     assert!(pieces.has(piece_of(SLOW)));
+}
+
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
+    let (tell, told) = channel();
+    let program = going_program();
+    let pieces = run("goes", &program, move |_, by| {
+        let piece = piece_of(SECOND);
+        // The program has it, so nobody takes it who asks for what is unused.
+        let unused = by.leave(&[piece], true).unwrap();
+        let mut went = 0;
+        for _ in 0..20 {
+            went += by.leave(&[piece], false).unwrap().len();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        tell.send((unused, went)).unwrap();
+    });
+    let (unused, went) = told.recv().unwrap();
+    assert_eq!(unused, [], "a piece in a program's memory is in use");
+    assert!(went > 1, "it went {went} times");
+    assert!(
+        pieces.has(piece_of(SECOND)),
+        "the program read it after that"
+    );
+}
+
+/// A volume of this computer that is soon full, for as long as this is there.
+#[cfg(target_os = "linux")]
+struct Small(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Small {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("dsx-small-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        // SAFETY: has no arguments and cannot fail.
+        let user = unsafe { libc::getuid() };
+        let done = Command::new("sudo")
+            .args(["-n", "mount", "-t", "tmpfs", "-o"])
+            .arg(format!("size=4500k,mode=700,uid={user}"))
+            .arg("tmpfs")
+            .arg(&path)
+            .status();
+        assert!(
+            done.is_ok_and(|done| done.success()),
+            "a small volume needs `sudo` without a password"
+        );
+        Self(path)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Small {
+    fn drop(&mut self) {
+        let _ = Command::new("sudo")
+            .args(["-n", "umount", "-l"])
+            .arg(&self.0)
+            .status();
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// Writes a megabyte to a disk that has none of it yet, each part for good before the next. All of it is written,
+/// or, when `fails`, there is no room for the last. The files of the other disk are there as before.
+///
+/// A write that fails goes to the disk itself. Linux says of one that went by the page cache of a disk only that
+/// it was not written (EIO), whatever the disk said.
+#[cfg(target_os = "linux")]
+fn writing_program(fails: bool) -> Vec<u8> {
+    const ENOSPC: i64 = 28;
+    const PART: u64 = 4 * PAGE;
+    // O_RDWR | O_DSYNC
+    const HOW: u64 = 0x1002;
+    // O_DIRECT
+    const PAST_THE_CACHE: u64 = if cfg!(target_arch = "x86_64") {
+        0x4000
+    } else {
+        0x1_0000
+    };
+    let mut it = begun();
+    let disk = put(&mut it.data, b"/written\0");
+    let steps = &mut it.steps;
+    steps.write(page(0), 1);
+    // The second disk that the kernel's command line names.
+    steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8 | 1]);
+    steps.expect(0, 51);
+    let how = if fails { HOW | PAST_THE_CACHE } else { HOW };
+    steps.call(number::OPENAT, &[HERE, disk, how, 0]);
+    let open = 3 + NAMES.len() as u64;
+    steps.expect(open, 52);
+    let count = (1 << 20) / PART;
+    for part in 0..count {
+        steps.call(number::PWRITE64, &[open, AT, PART, part * PART]);
+        if !fails {
+            steps.expect(PART, 53);
+        }
+    }
+    if fails {
+        steps.expect(-ENOSPC as u64, 54);
+    }
+    reads(steps, SECOND, page(1), 8, 55);
+    it.end()
+}
+
+/// Runs that program where the host's volume has room for the pieces that nobody reads, or for what it writes.
+/// Returns how often room was asked for, and whether those pieces are there still.
+#[cfg(target_os = "linux")]
+fn write_on_a_full_volume(name: &str, are_kept: bool) -> (usize, bool) {
+    let small = Small::new(name);
+    let asked = Arc::new(Mutex::new(0));
+    let begins = {
+        let asked = Arc::clone(&asked);
+        move |by: &Arc<Bringing>| {
+            let unread: Vec<u64> = UNREAD.collect();
+            by.get_now(&unread).unwrap();
+            by.pieces().keep(&unread, are_kept).unwrap();
+            let of = Arc::downgrade(by);
+            by.on_full(move |_| {
+                *asked.lock().unwrap() += 1;
+                let by = of.upgrade().unwrap();
+                !by.leave(&unread, true).unwrap().is_empty()
+            });
+        }
+    };
+    let program = writing_program(are_kept);
+    // The folder of the other disk's file is the only one that the kernel has, so both are in it.
+    let more = "hosted_disk_writable=written=system/written.img";
+    let folder = small
+        .0
+        .join(format!("dsx-{name}-{}-system", std::process::id()));
+    let begins = move |by: &Arc<Bringing>| {
+        let written = std::fs::File::create(folder.join("written.img")).unwrap();
+        written.set_len(4 << 20).unwrap();
+        begins(by);
+    };
+    let pieces = run_in(&small.0, name, &program, more, begins, |_, _| ());
+    let asked = *asked.lock().unwrap();
+    (asked, pieces.has(UNREAD.start))
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE) and `sudo` for a small volume"]
+fn x_nfr11_a_write_on_a_full_volume_has_the_room_of_what_nobody_uses() {
+    let (asked, is_there) = write_on_a_full_volume("full", false);
+    assert!(
+        asked > 0 && !is_there,
+        "asked {asked} times; there: {is_there}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE) and `sudo` for a small volume"]
+fn x_nfr11_a_write_on_a_full_volume_fails_when_nothing_could_go() {
+    let (asked, is_there) = write_on_a_full_volume("full-kept", true);
+    assert!(
+        asked > 0 && is_there,
+        "asked {asked} times; there: {is_there}"
+    );
 }
