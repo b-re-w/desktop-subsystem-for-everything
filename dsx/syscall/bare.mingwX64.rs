@@ -15,6 +15,7 @@ use crate::bare::{
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, PAGE, VIEW};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -107,6 +108,8 @@ pub struct Bare<'a> {
     looked_at: Vec<u64>,
     open: Vec<u64>,
     counts: Counts,
+    /// The top of the stack as it was last asked for.
+    seen: Cell<u64>,
 }
 
 /// A fault whose handler the processor was sent to, and where the code stood.
@@ -181,6 +184,7 @@ impl<'a> Bare<'a> {
             looked_at: Vec::new(),
             open: Vec::new(),
             counts: Counts::default(),
+            seen: Cell::new(0),
         })
     }
 
@@ -347,6 +351,7 @@ impl<'a> Bare<'a> {
         }
         self.open.clear();
         self.steps = true;
+        self.seen.set(self.word(WHvX64RegisterRsp)?);
         let flags = self.word(WHvX64RegisterRflags)?;
         self.set_word(WHvX64RegisterRflags, flags | EACH)
     }
@@ -391,6 +396,26 @@ impl<'a> Bare<'a> {
         Ok(())
     }
 
+    /// Has the run tell of instructions again if it does not, though it is to: an interrupt may give the processor
+    /// to other code, which has flags of its own, and what comes back may have been put away without that one.
+    ///
+    /// Whoever handles an interrupt or a fault is left alone. It is on another stack, or further down on this one
+    /// than the code that was told of.
+    fn find_again(&mut self, stood: &WHV_VP_EXIT_CONTEXT) -> Result<()> {
+        /// No stack of a kernel is longer.
+        const LONGEST: u64 = 0x2_0000;
+        if !self.steps || stood.Rflags & EACH != 0 {
+            return Ok(());
+        }
+        let seen = self.seen.get();
+        let stack = self.word(WHvX64RegisterRsp)?;
+        if (seen..seen.saturating_add(LONGEST)).contains(&stack) {
+            self.counts.lost += 1;
+            self.set_word(WHvX64RegisterRflags, stood.Rflags | EACH)?;
+        }
+        Ok(())
+    }
+
     /// Takes back what the code had for one instruction.
     fn close(&mut self) -> Result<()> {
         while let Some(page) = self.open.pop() {
@@ -422,6 +447,12 @@ impl<'a> Bare<'a> {
             let at = context.VpContext.Rip;
             // The low four bits are the length of the instruction that left.
             let next = at.wrapping_add(u64::from(context.VpContext._bitfield & 0xF));
+            let is_step = context.ExitReason == WHvRunVpExitReasonException
+                // SAFETY: that is what the reason has.
+                && unsafe { context.Anonymous.VpException.ExceptionType } == STEP;
+            if !is_step {
+                self.find_again(&context.VpContext)?;
+            }
             match context.ExitReason {
                 WHvRunVpExitReasonX64Cpuid => self.counts.cpuid += 1,
                 WHvRunVpExitReasonMemoryAccess => self.counts.memory += 1,
@@ -726,9 +757,11 @@ impl<'a> Bare<'a> {
             )?;
             code.0.Segment.Selector
         };
+        let stack = self.word(WHvX64RegisterRsp)?;
+        self.seen.set(stack);
         Ok(Standing {
             at: self.word(WHvX64RegisterRip)?,
-            stack: self.word(WHvX64RegisterRsp)?,
+            stack,
             flags: self.word(WHvX64RegisterRflags)?,
             result: self.word(WHvX64RegisterRax)?,
             given: [
