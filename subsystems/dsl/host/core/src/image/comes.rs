@@ -15,8 +15,9 @@ use super::erofs::{Later, Writer};
 use super::squashfs::{self, Contents};
 use super::wrong;
 
-/// How long the beginning is that says where the rest is.
-const BEGINNING: usize = 96;
+/// How much of a long file comes at once. A server far away takes a third of a second to answer, in which
+/// it could have sent about so much.
+const AHEAD: u64 = 4 << 20;
 /// The most bytes of the disk that are made at once, as they are in memory meanwhile.
 const AT_ONCE: u64 = 64 << 20;
 
@@ -28,9 +29,12 @@ pub struct Ahead {
 }
 
 impl Ahead {
+    /// How long the beginning is that says where the rest is.
+    pub const BEGINNING: usize = 96;
+
     /// Gets what a disk is laid out by of the squashfs in `from`: its beginning and its tables.
     pub fn of(from: Arc<dyn Bytes>) -> io::Result<Self> {
-        let beginning = from.take(0, BEGINNING)?;
+        let beginning = from.take(0, Self::BEGINNING)?;
         let tables = squashfs::tables(&beginning)?;
         let rest = from.take(tables.start, length_of(&tables)?)?;
         Ok(Self::with(from, beginning, tables.start, rest))
@@ -286,6 +290,25 @@ impl Bytes for Disk {
         }
         Ok(())
     }
+
+    /// The rest of the files that `part` has some of. Of a long one, what is behind it.
+    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+        let mut along = part.clone();
+        let next = self
+            .files
+            .partition_point(|file| file.at + file.size <= part.start);
+        let files = self.files[next..].iter();
+        for file in files.take_while(|file| file.at < part.end) {
+            let end = file.at + file.size;
+            if file.size <= AHEAD {
+                along.start = along.start.min(file.at);
+                along.end = along.end.max(end);
+            } else {
+                along.end = along.end.max(end.min(part.start + AHEAD));
+            }
+        }
+        Ok(along)
+    }
 }
 
 struct Whole<'a> {
@@ -396,6 +419,8 @@ mod tests {
         let disk = Disk::of(ahead).unwrap();
         disk.take(disk.length() - 4096, 4096).unwrap();
         assert!(from.1.lock().unwrap().is_empty());
+        // With a part of it comes all of it: a block and the end.
+        assert_eq!(disk.along(5000..5001).unwrap(), 4096..4096 + 4103);
         // The first bytes of the only file are in its first block, and its end is not read.
         disk.take(4096, 10).unwrap();
         assert_eq!(

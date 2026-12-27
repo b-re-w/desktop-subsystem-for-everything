@@ -4,6 +4,7 @@
 #   build-package.sh --version <x.y.z[-dev.n]> --out <folder> --programs <folder>
 #                    --kernel <vmlinux> --first-files <cpio> --licenses <folder of notices.py>
 #                    [--settings <DSX Settings.app>]
+#                    [--pieces <folder of the lists of system-pieces.sh>]
 #
 # It installs:
 #
@@ -22,7 +23,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-version= out= programs= kernel= first_files= licenses= settings=
+version= out= programs= kernel= first_files= licenses= settings= pieces=
 
 die() { echo "build-package.sh: $*" >&2; exit 1; }
 
@@ -36,6 +37,7 @@ while [[ $# -gt 0 ]]; do
         --first-files) first_files="$2" ;;
         --licenses) licenses="$2" ;;
         --settings) settings="$2" ;;
+        --pieces) pieces="$2" ;;
         *) die "unknown option $1" ;;
     esac
     shift 2
@@ -59,6 +61,8 @@ done
 [[ "$(od -An -tu2 -j18 -N2 "$kernel" | tr -d ' ')" = 183 ]] || die "$kernel is not a kernel for arm64"
 install -m 0644 "$kernel" "$stage/lib/dsl/bin/vmlinux"
 install -m 0644 "$first_files" "$stage/lib/dsl/bin/dsl-first-files.cpio"
+# The lists of the distributions that come in pieces.
+[[ -z "$pieces" ]] || install -m 0644 "$pieces"/*.pieces "$stage/lib/dsl/bin/"
 install -m 0755 "$here/dsl" "$stage/bin/dsl"
 install -m 0755 "$here/../unix/every-user.sh" "$here/../unix/install-update.sh" \
     "$here/uninstall.sh" "$stage/lib/dsl/packaging/"

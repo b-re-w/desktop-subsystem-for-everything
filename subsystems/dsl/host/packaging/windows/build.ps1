@@ -2,6 +2,7 @@
 #
 #   build.ps1 -Version 0.1.0 -Kernel <vmlinux> -FirstFiles <dsl-first-files.cpio> -Cuda <folder>
 #             [-Arch x64|arm64] [-Settings <folder>] [-Certificate <thumbprint>] [-Timestamp <url>]
+#             [-Pieces <folder of the lists of system-pieces.sh>]
 #
 # It builds the host's programs and the setup screens, puts everything an installed DSL has in
 # target\installer\stage, checks that nothing is missing, and makes dsl-<version>-<arch>.msi and
@@ -22,6 +23,7 @@ param(
     [Parameter(Mandatory)][string]$Cuda,
     [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [string]$Settings,
+    [string]$Pieces,
     [string]$Certificate,
     [string]$Timestamp
 )
@@ -125,6 +127,8 @@ Copy-Item "$own\dsl_setup_actions.dll" $actions
 # --- The guest's files.
 Copy-Item $Kernel "$stage\vmlinux"
 Copy-Item $FirstFiles "$stage\dsl-first-files.cpio"
+# The lists of the distributions that come in pieces.
+if ($Pieces) { Copy-Item "$Pieces\*.pieces" $stage }
 New-Item -ItemType Directory "$stage\cuda" | Out-Null
 Copy-Item "$Cuda\*" "$stage\cuda"
 if ($Settings) { Copy-Item -Recurse $Settings "$stage\settings" }

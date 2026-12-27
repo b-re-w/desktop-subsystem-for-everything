@@ -1,48 +1,70 @@
 //! Makes the list of the pieces of a distribution's disk from its publisher's squashfs, for DSL's release:
 //!
 //! ```text
-//! pieces <squashfs> <the list to make>
+//! pieces of <squashfs> <list>       makes the list, and says the SHA-256 of the squashfs
+//! pieces disk <squashfs> <disk>      writes all of the disk, for who compares it with the squashfs
+//! pieces first <system> <list>      notes in it which pieces are there in the folder of a system that
+//!                                   started once with this list, which are those a first start reads
 //! ```
 //!
-//! It says the SHA-256 of the squashfs, for whoever compares it with the sum that the publisher signed, and
-//! that of the list, by which DSL knows it. Anybody who runs it on the same image gets the same list.
+//! Anybody who runs the first on the same image gets the same list.
 
-use std::fs::File;
-use std::io::{self, Read};
-use std::path::PathBuf;
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use dsl_host_core::image::comes::{Ahead, Disk};
-use dsx_files::pieces::Sums;
+use dsl_host_core::kernel::SYSTEM_FILE;
+use dsl_host_core::system_pieces::List;
+use dsx_files::pieces::Pieces;
 use sha2::{Digest, Sha256};
 
-fn hex(sum: &[u8]) -> String {
-    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+fn main() -> io::Result<()> {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (list, path) = match words[..] {
+        ["of", image, path] => {
+            let mut file = std::fs::File::open(image)?;
+            let mut sum = Sha256::new();
+            io::copy(&mut file, &mut Writes(&mut sum))?;
+            let sum: String = sum
+                .finalize()
+                .iter()
+                .map(|it| format!("{it:02x}"))
+                .collect();
+            println!("{sum}");
+            (List::of(sum, Arc::new(Mutex::new(file)))?, path)
+        }
+        ["disk", image, path] => {
+            let image = Arc::new(Mutex::new(std::fs::File::open(image)?));
+            let disk = Disk::of(Ahead::of(image)?)?;
+            return io::copy(&mut disk.whole(), &mut std::fs::File::create(path)?).map(drop);
+        }
+        ["first", system, path] => {
+            let mut list = List::read(&std::fs::read(path)?)?;
+            let system = Path::new(system).join(SYSTEM_FILE);
+            let here = Pieces::open(&system, &list.sums.sum())?.here();
+            list.first = (0..list.sums.count()).filter(|&it| here.has(it)).collect();
+            println!("{} of {} pieces", list.first.len(), list.sums.count());
+            (list, path)
+        }
+        _ => {
+            eprintln!("usage: pieces of <squashfs> <list> | pieces disk <squashfs> <disk> | pieces first <system> <list>");
+            std::process::exit(2);
+        }
+    };
+    std::fs::write(path, list.bytes())
 }
 
-fn main() -> io::Result<()> {
-    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [image, list] = paths.as_slice() else {
-        eprintln!("usage: pieces <squashfs> <the list to make>");
-        std::process::exit(2);
-    };
-    let mut file = File::open(image)?;
-    let (mut sum, mut some) = (Sha256::new(), vec![0; 1 << 20]);
-    loop {
-        match file.read(&mut some)? {
-            0 => break,
-            length => sum.update(&some[..length]),
-        }
+struct Writes<'a>(&'a mut Sha256);
+
+impl io::Write for Writes<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
     }
-    println!("image {} {}", hex(&sum.finalize()), file.metadata()?.len());
-    let disk = Disk::of(Ahead::of(Arc::new(Mutex::new(file)))?)?;
-    let sums = Sums::of(&mut disk.whole())?;
-    std::fs::write(list, sums.bytes())?;
-    println!(
-        "pieces {} {} {}",
-        hex(&sums.sum()),
-        sums.count(),
-        disk.length()
-    );
-    Ok(())
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }

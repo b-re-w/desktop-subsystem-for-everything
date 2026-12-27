@@ -103,6 +103,7 @@ pub mod session_end;
 pub mod settings;
 pub mod shells;
 pub mod starting;
+pub mod system_pieces;
 pub mod terminal_profiles;
 pub mod terminal_window;
 pub mod units;

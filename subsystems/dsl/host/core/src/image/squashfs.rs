@@ -644,7 +644,7 @@ impl Read for Reading<'_, '_> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::super::erofs::read::all;
     use super::*;
     use std::io::Cursor;
@@ -662,7 +662,7 @@ pub(super) mod tests {
 
     /// An image with a file of a whole block and an end, a second name of it, and a link, made by
     /// hand from the format's description.
-    pub(in super::super) fn sample() -> (Vec<u8>, Vec<u8>) {
+    pub(crate) fn sample() -> (Vec<u8>, Vec<u8>) {
         sample_of(false)
     }
 
@@ -674,7 +674,7 @@ pub(super) mod tests {
     }
 
     /// The same, or one whose files and inodes are compressed with xz, as Ubuntu's are.
-    pub(in super::super) fn sample_of(compressed: bool) -> (Vec<u8>, Vec<u8>) {
+    pub(crate) fn sample_of(compressed: bool) -> (Vec<u8>, Vec<u8>) {
         // The bytes of a block, and its length word.
         let block = |bytes: &[u8]| match compressed {
             true => {
