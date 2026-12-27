@@ -961,6 +961,37 @@ mod tests {
             assert_eq!(told, [(0, false), (0, true), (40, false)]);
         }
 
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_the_processors_clocks_are_said_to_be_as_steady_as_the_hosts() {
+            // `push rbx`, `mov eax, ecx`, `cpuid`, `shl rdx, 32`, `or rax, rdx`, `pop rbx`, `ret`.
+            let own = Program {
+                base: 0x1_8000_0000,
+                code: vec![
+                    0x53, 0x89, 0xC8, 0x0F, 0xA2, 0x48, 0xC1, 0xE2, 0x20, 0x48, 0x09, 0xD0, 0x5B,
+                    0xC3,
+                ],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ask = |leaf: u64| {
+                let memory = Pool::create(64 << 20).unwrap();
+                let ready = function(&memory, &files, "hal.dll", "Own", &[leaf]).unwrap();
+                match run(&memory, &ready.start, None).unwrap().ended {
+                    Ended::Returned(words) => words,
+                    other => panic!("{other:?}"),
+                }
+            };
+            // The timer goes on while the processor waits.
+            assert_ne!(ask(6) & 1 << 2, 0);
+            // The counter runs evenly when the host's does.
+            // SAFETY: every processor of 64 bits has the instruction.
+            #[allow(unused_unsafe)]
+            let host = unsafe { std::arch::x86_64::__cpuid(0x8000_0007) }.edx;
+            assert_eq!(ask(0x8000_0007) >> 32 & 1 << 8, u64::from(host & 1 << 8));
+        }
+
         #[cfg(windows)]
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
