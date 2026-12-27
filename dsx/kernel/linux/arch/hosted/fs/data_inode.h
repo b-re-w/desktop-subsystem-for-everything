@@ -180,6 +180,7 @@ static inline struct dentry *data_lower(const struct dentry *dentry)
 /* ext4's dentry of `inode`, held: dput() lets go. */
 struct dentry *data_lower_alias(struct inode *inode);
 void data_copy_attr(struct inode *inode);
+int data_permission(struct mnt_idmap *idmap, struct inode *inode, int mask);
 /* This file system's inode for ext4's `lower`, held, or NULL when it has none. */
 struct inode *data_over(struct super_block *sb, struct inode *lower);
 /* This file system's inode for ext4's at `lower`, held. */
