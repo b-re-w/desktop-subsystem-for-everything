@@ -325,6 +325,10 @@ pub struct Ran {
     pub interrupted: u32,
 }
 
+/// How long an instruction can be.
+#[cfg(target_arch = "x86_64")]
+const LONGEST: u64 = 15;
+
 /// Where the code is for the stretch that everything is told of ([`Watch::within`]).
 #[cfg(target_arch = "x86_64")]
 enum Place {
@@ -336,7 +340,7 @@ enum Place {
         /// How often it was sent to a gate from there.
         sent: u32,
     },
-    /// It handles an interrupt or a fault, and comes back to the instruction there.
+    /// It handles an interrupt or a fault, or does what the stretch called, and comes back to the instruction there.
     Away {
         stands: u64,
         sent: u32,
@@ -496,7 +500,9 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 meet(&bare, &mut faults, fault)?;
             }
             Left::Step { at } if matches!(place, Place::Inside { .. }) => {
-                let Place::Inside { touched, .. } = std::mem::replace(&mut place, Place::Outside)
+                let Place::Inside {
+                    stands, touched, ..
+                } = std::mem::replace(&mut place, Place::Outside)
                 else {
                     continue;
                 };
@@ -511,8 +517,29 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 if within.is_some() {
                     place = Place::inside(at, 0);
                 } else {
-                    // It returned, or called something.
+                    // It returned, or called something. What a call left on the stack is right behind its instruction.
                     bare.look_at_all(false).map_err(failed)?;
+                    let end = watch.as_ref().and_then(|watch| watch.within.as_ref());
+                    let end = end.map_or(0, |(end, _)| *end);
+                    let left = touched.last().filter(|(touch, _)| touch.write);
+                    let back = left.and_then(|(touch, _)| {
+                        let mut word = [0; 8];
+                        memory.read(touch.at, &mut word).ok()?;
+                        let word = u64::from_le_bytes(word);
+                        (stands + 1..=stands + LONGEST)
+                            .contains(&word)
+                            .then_some(word)
+                    });
+                    if let Some(back) = back.filter(|back| *back < end) {
+                        let tables = bare.standing().map_err(failed)?.tables;
+                        if let Some(at) = crate::space::leads_from(memory, tables, back) {
+                            bare.look_at(&[(at, 1)]).map_err(failed)?;
+                            place = Place::Away {
+                                stands: back,
+                                sent: 0,
+                            };
+                        }
+                    }
                 }
             }
             Left::Step { at } => {
@@ -1502,6 +1529,47 @@ mod tests {
             assert_eq!(told[0], (0, data, false, 0x1234));
             assert_eq!((told[1].0, told[1].2), (7, true));
             assert_eq!(told[2..], [(8, stack, false, 0x1234)]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_a_stretch_of_code_goes_on_behind_what_it_calls() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // The stretch: `call` to the byte 16, `push rax`, `pop rcx`. Then `ret`; and at 16 `mov eax, 7`,
+            // `push rdx`, `pop rdx`, `ret`.
+            let mut code = vec![0xE8, 11, 0, 0, 0, 0x50, 0x59, 0xC3];
+            code.resize(16, 0xCC);
+            code.extend([0xB8, 7, 0, 0, 0, 0x52, 0x5A, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            let mut touched = |touch: &Touch, address: u64| {
+                told.push((touch.from - entry, address, touch.write));
+            };
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                from: Some(entry),
+                before: 0,
+                within: Some((entry + 7, &mut touched)),
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            let stack = told[0].1;
+            assert_eq!(
+                told,
+                [(0, stack, true), (5, stack, true), (6, stack, false)]
+            );
         }
 
         /// The interrupt of the next test's code.

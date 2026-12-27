@@ -27,8 +27,8 @@
 //!                          `--word` puts a word somewhere: `handed+0x810=text:NAME` the address of a text, and
 //!                          `handed+0x818=*handed+0x50` what is at another place
 //!                          `--touches Function+0x10~0x40` has it say every address that the kernel reads or
-//!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile, until it leaves the
-//!                          stretch. Both are places of instructions
+//!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile and what the
+//!                          stretch calls, until it leaves the stretch. Both are places of instructions
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
