@@ -16,6 +16,9 @@ const STACK: u64 = 6 * PAGE;
 /// interrupts, each behind a page that it leaves alone, without a word in what it is handed. It was seen to
 /// use two.
 const MORE_STACKS: u64 = 4 * STACK;
+/// How long the large stacks are that the kernel gives to code that needs more: `KERNEL_LARGE_STACK_SIZE` of the
+/// public `ntddk.h`. The kernel has no length of its own for them, and reserves too few addresses with none.
+const LARGE_STACK: u32 = 0x12000;
 
 /// The security version of its loader that the kernel is told. A kernel that asks for a higher one stops with
 /// `LOADER_ROLLBACK_DETECTED`, so that nobody starts it with an old loader of its maker's.
@@ -176,6 +179,9 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     }
     if let Some(ticks) = ticks().filter(|_| extension.has("ProcessorCounterFrequency")) {
         extension.word("ProcessorCounterFrequency", ticks)?;
+    }
+    if extension.has("KernelLargeStackSize") {
+        extension.number("KernelLargeStackSize", LARGE_STACK)?;
     }
     if extension.has("KernelScpReserveSize") {
         extension.number("KernelScpReserveSize", given.linked.behind)?;
