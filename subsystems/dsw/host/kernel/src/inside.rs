@@ -45,8 +45,25 @@ fn is_behind_call(read: &dyn Fn(u64) -> Option<u64>, at: u64) -> bool {
         let at = at.checked_sub(back)?;
         read(at & !7).map(|word| (word >> (at % 8 * 8)) as u8)
     };
+    // One of `first` bytes, as its second and third say how long it is.
     let is_other = |first: u64| {
-        byte(first) == Some(0xFF) && byte(first - 1).is_some_and(|more| more >> 3 & 7 == 2)
+        let Some(more) =
+            byte(first - 1).filter(|more| byte(first) == Some(0xFF) && more >> 3 & 7 == 2)
+        else {
+            return false;
+        };
+        let has_index = more >> 6 != 3 && more & 7 == 4;
+        let base = match has_index && first > 2 {
+            true => byte(first - 2).map(|index| index & 7),
+            false => Some(more & 7),
+        };
+        let away = match more >> 6 {
+            0 if base == Some(5) => 4,
+            1 => 1,
+            2 => 4,
+            _ => 0,
+        };
+        first == 2 + u64::from(has_index) + away
     };
     byte(5) == Some(0xE8) || [2, 3, 4, 6, 7].into_iter().any(is_other)
 }
@@ -164,5 +181,26 @@ mod tests {
         };
         let found: Vec<u64> = (0..12).filter(|at| is_behind_call(&read, *at)).collect();
         assert_eq!(found, [8, 10]);
+        // By rax, [rax], [rsp], [rax + 1], [rsp + 1], [rip + 1], [rax + 1] and [rsp + 1] of four bytes.
+        let calls: [&[u8]; 8] = [
+            &[0xFF, 0xD0],
+            &[0xFF, 0x10],
+            &[0xFF, 0x14, 0x24],
+            &[0xFF, 0x50, 1],
+            &[0xFF, 0x54, 0x24, 1],
+            &[0xFF, 0x15, 1, 0, 0, 0],
+            &[0xFF, 0x90, 1, 0, 0, 0],
+            &[0xFF, 0x94, 0x24, 1, 0, 0, 0],
+        ];
+        for call in calls {
+            let mut code = [0x90; 24];
+            code[8..8 + call.len()].copy_from_slice(call);
+            let read = |at: u64| {
+                let some = code.get(at as usize..at as usize + 8)?;
+                Some(u64::from_le_bytes(some.try_into().ok()?))
+            };
+            let found: Vec<u64> = (8..17).filter(|at| is_behind_call(&read, *at)).collect();
+            assert_eq!(found, [8 + call.len() as u64], "{call:x?}");
+        }
     }
 }
