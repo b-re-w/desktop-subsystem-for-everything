@@ -17,6 +17,15 @@ const STACK: u64 = 6 * PAGE;
 /// use two.
 const MORE_STACKS: u64 = 4 * STACK;
 
+/// The security version of its loader that the kernel is told. A kernel that asks for a higher one stops with
+/// `LOADER_ROLLBACK_DETECTED`, so that nobody starts it with an old loader of its maker's.
+///
+/// This loader is one of our own and none of those. What its maker asks of a loader of version 2 is not public,
+/// and nobody here could check it. So this is a number that a person wrote down for the kernels that were
+/// looked at: it is never read out of a kernel or out of what one stops with. When a kernel asks for more, it
+/// is right that it stops, until somebody has looked at what changed.
+pub const LOADER_SECURITY_VERSION: u32 = 2;
+
 /// The tables of letters: of the two old sets of them, and of small and large ones.
 #[derive(Debug, Clone, Default)]
 pub struct Letters {
@@ -211,6 +220,9 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     block.number("OsMajorVersion", major)?;
     block.number("OsMinorVersion", minor)?;
     block.number("Size", layout.len as u32)?;
+    if block.has("OsLoaderSecurityVersion") {
+        block.number("OsLoaderSecurityVersion", LOADER_SECURITY_VERSION)?;
+    }
     block.word("KernelStack", stack)?;
     if block.has("KernelStackSize") {
         block.number("KernelStackSize", STACK as u32)?;
