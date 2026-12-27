@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
-use dsw_nt::start::{stack, Met, Ran, Ready};
+use dsw_nt::start::{stack, Met, Ran, Ready, Touch};
 use dsw_nt::symbols::{name_of, place_of, Layout, Symbols};
 use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
@@ -164,6 +164,17 @@ pub fn address(
         "handed" => register(Reg::Rcx),
         _ => number(place).or_else(|| function(ready, symbols, place)),
     }
+}
+
+/// Says what the kernel is about to touch at `address`.
+pub fn touched(ready: &Ready, symbols: &[u8], touch: &Touch, address: u64) {
+    let from = word_told(ready, symbols, touch.from);
+    let did = if touch.write { "writes" } else { "reads" };
+    println!(
+        "{from} {did} {}, which had {:#x} in its word",
+        word_told(ready, symbols, address),
+        touch.had
+    );
 }
 
 /// The first of the tables that the processor begins with.

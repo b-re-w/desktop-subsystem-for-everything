@@ -182,6 +182,10 @@ pub struct Asked {
     pub ports: BTreeMap<u16, u64>,
 }
 
+/// Where a stretch of code ends, and who hears of what is touched in it, with the code's own address for it.
+#[cfg(target_arch = "x86_64")]
+pub type Within<'a> = (u64, &'a mut dyn FnMut(&Touch, u64));
+
 /// Whoever looks into a run of the kernel's code.
 #[cfg(target_arch = "x86_64")]
 pub struct Watch<'a> {
@@ -197,6 +201,9 @@ pub struct Watch<'a> {
     pub from: Option<u64>,
     /// How many times the code goes into it before that.
     pub before: u32,
+    /// Hears of everything that the code reads and writes from `from` on, instead of `steps`, until it goes to an
+    /// instruction that is not before the address here: it returned, or called something.
+    pub within: Option<Within<'a>>,
     /// The stretches of memory that are looked at, and who hears of every touch of their pages. Not together
     /// with `from`.
     pub looks: Option<Looks<'a>>,
@@ -298,6 +305,8 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
         controller: bare.controller(),
     };
     let is_watched = watch.is_some();
+    // The code is in the stretch that everything is told of.
+    let mut is_within = false;
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
             faults.remove(FIRST);
@@ -396,6 +405,47 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                     steps(at, &|| bare.standing().ok());
                 }
             }
+            Left::Touch {
+                from, runs: true, ..
+            } if is_within => {
+                let within = watch
+                    .as_ref()
+                    .and_then(|watch| Some(watch.from?..watch.within.as_ref()?.0));
+                if !within.is_some_and(|within| within.contains(&from)) {
+                    bare.look_at_all(false).map_err(failed)?;
+                    is_within = false;
+                }
+            }
+            Left::Touch {
+                at,
+                write,
+                from,
+                address,
+                ..
+            } if is_within => {
+                let within = watch.as_mut().and_then(|watch| watch.within.as_mut());
+                let (Some(address), Some((_, touched))) = (address, within) else {
+                    continue;
+                };
+                let tables = bare.standing().map_err(failed)?.tables;
+                let is_itself =
+                    |at: u64| crate::space::leads_from(memory, tables, address) == Some(at);
+                // Else it is one of the tables that lead there.
+                if is_itself(at) {
+                    let mut had = [0; 8];
+                    memory.read(at - at % 8, &mut had).map_err(failed)?;
+                    let had = u64::from_le_bytes(had);
+                    touched(
+                        &Touch {
+                            at,
+                            had,
+                            write,
+                            from,
+                        },
+                        address,
+                    );
+                }
+            }
             Left::Touch { from, .. }
                 if watch
                     .as_ref()
@@ -406,13 +456,20 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 }
             }
             Left::Touch { from, .. } if watch.as_ref().is_some_and(|it| it.from == Some(from)) => {
+                if watch.as_ref().is_some_and(|it| it.within.is_some()) {
+                    bare.look_at_all(true).map_err(failed)?;
+                    is_within = true;
+                    continue;
+                }
                 bare.tell_steps().map_err(failed)?;
                 let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
                 if let Some(steps) = steps {
                     steps(from, &|| bare.standing().ok());
                 }
             }
-            Left::Touch { at, write, from } => {
+            Left::Touch {
+                at, write, from, ..
+            } => {
                 let mut had = [0; 8];
                 memory.read(at - at % 8, &mut had).map_err(failed)?;
                 let looks = watch.as_mut().and_then(|watch| watch.looks.as_mut());
@@ -515,6 +572,7 @@ mod tests {
                     steps: None,
                     from: None,
                     before: 0,
+                    within: None,
                     looks: None,
                 }),
             );
@@ -1041,6 +1099,7 @@ mod tests {
                 steps: None,
                 from: None,
                 before: 0,
+                within: None,
                 looks: Some((vec![(data - KERNEL, 8)], &mut |touch| {
                     told.push((touch.had, touch.write))
                 })),
@@ -1117,6 +1176,7 @@ mod tests {
                     steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
                     from: None,
                     before: 0,
+                    within: None,
                     looks: None,
                 };
                 let ran = run(&memory, &ready.start, Some(watch)).unwrap();
@@ -1152,11 +1212,59 @@ mod tests {
                 steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
                 from: Some(entry + 16),
                 before: 0,
+                within: None,
                 looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
             assert_eq!(ended, Ended::Returned(7));
             assert_eq!(told[..4], [16, 21, 7, told[3]]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_all_that_a_stretch_of_code_touches_is_told() {
+            let memory = Pool::create(64 << 20).unwrap();
+            let [low, high] = (DATA - CODE - 7).to_le_bytes()[..2] else {
+                unreachable!()
+            };
+            // `mov rax, [the data]`, `push rax`, `pop rcx`, `nop`; and behind the stretch `mov eax, 7`, `ret`.
+            let mut code = vec![0x48, 0x8B, 0x05, low, high, 0, 0, 0x50, 0x59, 0x90];
+            code.extend([0xB8, 7, 0, 0, 0, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                data: vec![(0, 0x1234u64.to_le_bytes().to_vec())],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let library = &ready.linked.libraries[0];
+            let (entry, data) = (
+                library.export("Own").unwrap(),
+                library.base + u64::from(DATA),
+            );
+            let mut told = Vec::new();
+            let mut touched = |touch: &Touch, address: u64| {
+                told.push((touch.from - entry, address, touch.write, touch.had));
+            };
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                from: Some(entry),
+                before: 0,
+                within: Some((entry + 10, &mut touched)),
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            let stack = told[1].1;
+            // What was on the stack before nobody says.
+            assert_eq!(told[0], (0, data, false, 0x1234));
+            assert_eq!((told[1].0, told[1].2), (7, true));
+            assert_eq!(told[2..], [(8, stack, false, 0x1234)]);
         }
 
         #[cfg(windows)]
@@ -1184,6 +1292,7 @@ mod tests {
                 steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
                 from: Some(entry + 16),
                 before: 1,
+                within: None,
                 looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
@@ -1205,6 +1314,7 @@ mod tests {
                 steps: Some(&mut |at, standing| told.push((at, standing().unwrap().result))),
                 from: None,
                 before: 0,
+                within: None,
                 looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
@@ -1287,6 +1397,7 @@ mod tests {
                 steps: None,
                 from: None,
                 before: 0,
+                within: None,
                 looks: None,
             };
             let ran = run(&memory, &ready.start, Some(watch)).unwrap();
@@ -1312,6 +1423,7 @@ mod tests {
                     steps: None,
                     from: None,
                     before: 0,
+                    within: None,
                     looks: None,
                 }),
             )
