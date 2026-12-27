@@ -850,8 +850,8 @@ impl AddressSpace {
                     if self.dropped {
                         self.settle(to)?;
                     }
-                    let own = self.own_pages()?;
                     let there = self.copied.take() == Some(run.at) && run.pages == 1;
+                    let own = self.own_pages()?;
                     let made = match there {
                         true => Ok(()),
                         false => to.host(Step::Make, || own.have(run.at, run.pages * PAGE)),
