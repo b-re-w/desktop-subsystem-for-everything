@@ -8,7 +8,7 @@ use super::chosen::below;
 use super::says::with_folders;
 
 /// The folders of the system whose files are taken from there, by whoever makes the guest's disk. A part's own files in
-/// these need not be told of.
+/// these need not be told of, but for what may be changed.
 pub const FOLDERS: [&str; 6] = [
     "System32",
     "SysWOW64",
@@ -74,7 +74,9 @@ pub fn places(root: Node, file: &str, is_short: bool) -> Vec<Place> {
             continue;
         };
         let path = below_top(&format!("{folder}\\{name}").replace(r"\\", r"\"), is_short);
-        let Some(path) = path.filter(|path| !is_taken(path)) else {
+        // One that may be changed was perhaps changed on this computer, and then only the part has it as it was.
+        let may_change = said("writeableType").is_some();
+        let Some(path) = path.filter(|path| may_change || !is_taken(path)) else {
             continue;
         };
         let part = format!(r"{part}\{name}");
@@ -164,6 +166,7 @@ mod tests {
             <file name="a\b.dll" destinationPath="$(runtime.programFiles)\Common Files"/>
             <file name="c.dll" destinationPath="$(runtime.system32)\"/>
             <file name="d.dll"/>
+            <file name="hosts" destinationPath="$(runtime.drivers)\etc\" writeableType="systemData"/>
             <file name="e.dll" destinationPath="$(build.other)\x"/>
             <directories>
                 <directory destinationPath="$(runtime.bootDrive)\$Recycle.Bin" attributes="hidden system">
@@ -197,6 +200,7 @@ mod tests {
             [
                 file(r"Windows\explorer.exe", "explorer.exe"),
                 file(r"Program Files\Common Files\a\b.dll", r"a\b.dll"),
+                file(r"Windows\System32\drivers\etc\hosts", "hosts"),
                 folder("$Recycle.Bin", 6, Some("D:P(A;;GA;;;SY)")),
                 folder(r"Windows\System32\config", 0, None),
             ]
