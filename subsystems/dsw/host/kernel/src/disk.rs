@@ -3,21 +3,25 @@
 //!
 //! ```text
 //! dsw-disk measure [<folder>]...
+//! dsw-disk start
 //! dsw-disk make <file> [<folder>]...
 //! ```
 //!
 //! A folder is one of the system's, such as `INF`, and without one there are all that a guest gets. A file that ends with
 //! `.vhd` is a disk that Windows can attach, and every other one is the volume alone.
+//!
+//! `start` gets the disk ready as a guest's start does, with what is kept of it for this user, and says how long it took.
 
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: dsw-disk measure [<folder>]...\n       dsw-disk make <file> [<folder>]...";
+    "usage: dsw-disk measure [<folder>]...\n       dsw-disk start\n       dsw-disk make <file> [<folder>]...";
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let done = match words.as_slice() {
+        ["start"] => work::as_a_guest(),
         ["measure", folders @ ..] => work::start(None, folders),
         ["make", file, folders @ ..] => work::start(Some(file.as_ref()), folders),
         _ => {
@@ -38,6 +42,10 @@ fn main() -> ExitCode {
 mod work {
     pub fn start(_: Option<&std::path::Path>, _: &[&str]) -> Result<(), String> {
         Err("only a Windows computer has the files of a disk".to_owned())
+    }
+
+    pub fn as_a_guest() -> Result<(), String> {
+        start(None, &[])
     }
 }
 
@@ -77,6 +85,14 @@ mod work {
         }
     }
 
+    pub fn as_a_guest() -> Result<(), String> {
+        let disk = dsw_system::disk(system()?)?;
+        let begun = Instant::now();
+        let volume = disk.open(&|line| println!("{line}"))?;
+        println!("the disk was ready after {:?}", begun.elapsed());
+        times(volume.table, system()?)
+    }
+
     pub fn start(file: Option<&Path>, folders: &[&str]) -> Result<(), String> {
         let system = system()?;
         let folders = if folders.is_empty() {
@@ -86,12 +102,17 @@ mod work {
         };
         let table = |len: u64| -> Result<Table, String> {
             let begun = Instant::now();
-            let found = listed::list(&system, folders);
+            let found = listed::list(&system, folders, None);
             let found = found.map_err(|why| format!("{}: {why}", system.display()))?;
             let (files, names) = (found.tree.nodes.len(), found.tree.names.len());
             let rights = found.tree.rights.len();
             println!("{files} files and folders with {names} names and {rights} kinds of rights");
             println!("they were found in {:?}", begun.elapsed());
+            let spent = found.spent;
+            println!(
+                "of all processors together: {} folders were read in {:?}, and {} files opened in {:?}",
+                spent.folders, spent.on_folders, spent.opened, spent.on_opened
+            );
             say_left_out(&found.left_out);
             let large = Installed(system.clone()).file(letters::FILE);
             let large = large.and_then(|file| letters::large(&file));
@@ -106,7 +127,7 @@ mod work {
             let begun = Instant::now();
             let table = Table::new(found.tree, form)?;
             println!("their places were found in {:?}", begun.elapsed());
-            println!("the table of the places takes {} KiB", table.len() / 1024);
+            println!("the file with the places has {} KiB", table.len() / 1024);
             println!("{} MiB of the volume are in use", table.used() >> 20);
             Ok(table)
         };

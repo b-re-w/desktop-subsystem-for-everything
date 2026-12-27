@@ -149,7 +149,7 @@ impl Made {
 /// Has the file at `path` for this program alone, as long as what is given back is there. It waits for another one that
 /// has it, and says so. The host takes it back from a program that ended, however it did.
 #[cfg(windows)]
-fn alone(path: &Path, says: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
+pub(crate) fn alone(path: &Path, says: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
@@ -180,7 +180,7 @@ fn alone(path: &Path, _: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
 }
 
 /// Writes beside `path` first, so that nobody ever reads a half.
-fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let fresh = path.with_extension(format!("new-{}", std::process::id()));
     fs::write(&fresh, bytes).and_then(|()| fs::rename(&fresh, path))
 }

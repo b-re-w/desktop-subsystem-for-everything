@@ -1,0 +1,318 @@
+//! The guest's disk on a Windows computer: made of this computer's system once, and looked after since.
+//!
+//! What is kept is where each file has its place ([`Table`]), in a file of the user's own folder of DSW, and how far the
+//! host's journal was read. A start reads what the journal has since. Mostly that is nothing of the system's, and then
+//! the disk is ready at once. What changed is looked at again, and nothing else.
+
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+use dsw_volume::disk::{sectors_of_volume, BEFORE};
+use dsw_volume::letters;
+use dsw_volume::table::{Form, Table};
+use dsw_volume::volume::Volume;
+use dsx_memory::ShownFile;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+};
+
+use crate::journal::{self, Seen};
+use crate::listed::{self, Before, Held, Look, FOLDERS};
+use crate::parts::made::{alone, put};
+
+/// What says which table is the newest, and up to where the journal was read.
+const STATE: &str = "state";
+const TABLE: &str = "table-";
+const ALONE: &str = "making";
+/// Raised when the same files are to give another table.
+const VERSION: u32 = 1;
+
+/// Whoever is told what goes on, a line at a time.
+pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
+
+/// The disk for a guest that uses the system in `system`, which is kept in `folder`.
+pub struct Disk {
+    system: PathBuf,
+    folder: PathBuf,
+}
+
+struct State {
+    table: u64,
+    /// The disk of the host's that the files are on. Their numbers mean something there alone.
+    on: u64,
+    seen: Option<Seen>,
+}
+
+impl State {
+    fn read(folder: &Path) -> Option<State> {
+        let text = fs::read_to_string(folder.join(STATE)).ok()?;
+        let mut words = text.split_whitespace();
+        (words.next()?.parse() == Ok(VERSION)).then_some(())?;
+        let (table, on) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+        let seen = match (words.next(), words.next()) {
+            (Some(journal), Some(next)) => Some(Seen {
+                journal: journal.parse().ok()?,
+                next: next.parse().ok()?,
+            }),
+            _ => None,
+        };
+        Some(State { table, on, seen })
+    }
+
+    fn write(&self, folder: &Path) -> io::Result<()> {
+        let mut text = format!("{VERSION} {} {}", self.table, self.on);
+        if let Some(seen) = self.seen {
+            text.push_str(&format!(" {} {}", seen.journal, seen.next));
+        }
+        put(&folder.join(STATE), text.as_bytes())
+    }
+}
+
+fn open_table(path: &Path) -> io::Result<Option<Table>> {
+    let file = match File::open(path) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(None);
+    }
+    // SAFETY: a table is written under another name, and never again once it has this one. Windows refuses to shorten a
+    // file that is shown.
+    let shown = unsafe { ShownFile::of(&file)? };
+    Ok(Table::open(Arc::new(shown)))
+}
+
+/// How large the disk with `folder` is: the guest sees a disk as large as the one that has what it writes.
+fn len_of_disk(folder: &Path) -> io::Result<u64> {
+    let mut name: Vec<u16> = folder.to_string_lossy().encode_utf16().collect();
+    name.push(0);
+    let mut len = 0;
+    // SAFETY: the name ends with a zero, and there is room for the one answer that is asked for.
+    let done = unsafe {
+        GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+    };
+    match done {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(len),
+    }
+}
+
+impl Disk {
+    pub fn new(system: PathBuf, folder: PathBuf) -> Disk {
+        Disk { system, folder }
+    }
+
+    fn table(&self, number: u64) -> PathBuf {
+        self.folder.join(format!("{TABLE}{number}"))
+    }
+
+    /// Sees that the disk is as this computer's system is now. Whether there was anything to do.
+    pub fn ready(&self, says: Says<'_>) -> Result<bool, String> {
+        self.look(says).map(|(_, done)| done)
+    }
+
+    /// The disk's volume, as this computer's system is now.
+    pub fn open(&self, says: Says<'_>) -> Result<Volume<Held>, String> {
+        let (table, _) = self.look(says)?;
+        Ok(Volume {
+            table,
+            contents: Held::new(self.system.clone()),
+        })
+    }
+
+    fn look(&self, says: Says<'_>) -> Result<(Table, bool), String> {
+        let kept = |why: io::Error| format!("keeping the disk in {}: {why}", self.folder.display());
+        let read = |why: io::Error| format!("reading {}: {why}", self.system.display());
+        fs::create_dir_all(&self.folder).map_err(kept)?;
+        // Another program may be making it. One of the two is enough.
+        let _alone = alone(&self.folder.join(ALONE), says).map_err(kept)?;
+        let system = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&self.system)
+            .map_err(read)?;
+        let on = listed::disk_of(&system).map_err(read)?;
+        let state = State::read(&self.folder).filter(|state| state.on == on);
+        let table = state.as_ref().map(|it| open_table(&self.table(it.table)));
+        let table = table.transpose().map_err(kept)?.flatten();
+        let Some((state, table)) = state.zip(table) else {
+            // From here on, so that nothing is missed that changes meanwhile.
+            let seen = journal::seen(&system).map_err(read)?;
+            says("finding the files of this computer's system for the guest's disk: once, and later only what changed");
+            let table = self.make(None, on, seen, says)?;
+            return Ok((table, true));
+        };
+
+        let mut folders = HashSet::new();
+        let mut hears = |file: u64, folder: u64| {
+            folders.extend(table.by_id(folder));
+            // A file has its names in folders of which one is told here.
+            if let Some(file) = table.by_id(file) {
+                folders.extend(table.names_of(file).into_iter().map(|(folder, _)| folder));
+                folders.insert(file);
+            }
+        };
+        let since = state
+            .seen
+            .map(|seen| journal::changed(&system, seen, &mut hears));
+        let now = since.transpose().map_err(read)?.flatten();
+        folders.retain(|one| table.node(*one).is_folder);
+        if let Some(seen) = now.filter(|_| folders.is_empty()) {
+            if state.seen != Some(seen) {
+                let seen = Some(seen);
+                State { seen, ..state }.write(&self.folder).map_err(kept)?;
+            }
+            return Ok((table, false));
+        }
+        let (look, seen) = match now {
+            Some(seen) => (Look::At(folders), Some(seen)),
+            None => (Look::ByTimes, journal::seen(&system).map_err(read)?),
+        };
+        let before = Before {
+            table: &table,
+            look,
+        };
+        let new = self.make(Some(before), on, seen, says)?;
+        Ok((new, true))
+    }
+
+    /// Makes the table and keeps it, with a number that none before had: a guest may still use one of those.
+    fn make(
+        &self,
+        before: Option<Before<'_>>,
+        on: u64,
+        seen: Option<Seen>,
+        says: Says<'_>,
+    ) -> Result<Table, String> {
+        let kept = |why: io::Error| format!("keeping the disk in {}: {why}", self.folder.display());
+        let number = self.numbers().max().unwrap_or(0) + 1;
+        let found = listed::list(&self.system, &FOLDERS, before.as_ref());
+        let found = found.map_err(|why| format!("reading {}: {why}", self.system.display()))?;
+        says(&format!(
+            "{} files and folders with {} names: {} folders were read and {} files opened",
+            found.tree.nodes.len(),
+            found.tree.names.len(),
+            found.spent.folders,
+            found.spent.opened
+        ));
+        let old = before.as_ref().map(|it| it.table);
+        let form = match old {
+            Some(old) => old.form(),
+            None => self.form(found.tree.nodes[0].times.made)?,
+        };
+        let file = Table::file(found.tree, form, old)?;
+        let path = self.table(number);
+        let fresh = self.folder.join("new");
+        File::create(&fresh)
+            .and_then(|mut into| {
+                into.write_all(&file)?;
+                // The state names it only once all of it is on the disk.
+                into.sync_all()
+            })
+            .and_then(|()| fs::rename(&fresh, &path))
+            .map_err(kept)?;
+        drop(file);
+        State {
+            table: number,
+            on,
+            seen,
+        }
+        .write(&self.folder)
+        .map_err(kept)?;
+        self.remove_others(number);
+        let table = open_table(&path).map_err(kept)?;
+        table.ok_or_else(|| format!("{} is not whole", path.display()))
+    }
+
+    /// The numbers of the tables that are there.
+    fn numbers(&self) -> impl Iterator<Item = u64> {
+        let entries = fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        entries.filter_map(|entry| {
+            let name = entry.file_name();
+            name.to_string_lossy().strip_prefix(TABLE)?.parse().ok()
+        })
+    }
+
+    /// Removes the tables that no guest uses any more. Windows refuses for one that is shown to somebody, and the next
+    /// one who comes by here removes it.
+    fn remove_others(&self, newest: u64) {
+        for number in self.numbers().filter(|one| *one != newest) {
+            let _ = fs::remove_file(self.table(number));
+        }
+    }
+
+    fn form(&self, made: u64) -> Result<Form, String> {
+        let large = fs::read(self.system.join("System32").join(letters::FILE));
+        let large = large.ok().and_then(|file| letters::large(&file));
+        let len = len_of_disk(&self.folder);
+        let len = len.map_err(|why| format!("the disk of {}: {why}", self.folder.display()))?;
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
+        Ok(Form {
+            sectors: sectors_of_volume(len).ok_or("the disk is too small")?,
+            before: BEFORE,
+            // Two volumes are not to have the same.
+            serial: now.unwrap_or_default().as_nanos() as u64,
+            name: "Windows".to_owned(),
+            letters: large.ok_or_else(|| format!("the system has no {}", letters::FILE))?,
+            made,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr8_the_disk_is_made_once_and_later_only_what_changed_is_looked_at() {
+        let top = std::env::temp_dir().join(format!("dsw-disk-{}", std::process::id()));
+        let system = top.join("system");
+        for folder in FOLDERS {
+            fs::create_dir_all(system.join(folder)).unwrap();
+        }
+        // The letters of this computer's own system, and one more file.
+        let own = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let own = own.join("System32").join(letters::FILE);
+        fs::copy(own, system.join("System32").join(letters::FILE)).unwrap();
+        fs::write(system.join("INF/one.inf"), "one").unwrap();
+        let disk = Disk::new(system.clone(), top.join("kept"));
+        let quiet: Says<'_> = &|_| {};
+        assert_eq!(disk.ready(quiet), Ok(true));
+        let names = |volume: &Volume<Held>| -> Vec<String> {
+            let all = 0..volume.table.count();
+            all.map(|which| volume.table.path(which)).collect()
+        };
+        let first = disk.open(quiet).unwrap();
+        assert!(names(&first).contains(&r"Windows\INF\one.inf".to_owned()));
+        let has_journal = State::read(&disk.folder).unwrap().seen.is_some();
+        assert_eq!(disk.ready(quiet), Ok(!has_journal));
+        fs::write(system.join("INF/two.inf"), "two").unwrap();
+        // A guest still has the first one.
+        let second = disk.open(quiet).unwrap();
+        assert!(names(&second).contains(&r"Windows\INF\two.inf".to_owned()));
+        assert!(!names(&first).contains(&r"Windows\INF\two.inf".to_owned()));
+        // Without a journal that goes back so far, the times of the folders say it.
+        let mut state = State::read(&disk.folder).unwrap();
+        state.seen = None;
+        state.write(&disk.folder).unwrap();
+        fs::remove_file(system.join("INF/one.inf")).unwrap();
+        let third = disk.open(quiet).unwrap();
+        assert!(!names(&third).contains(&r"Windows\INF\one.inf".to_owned()));
+        // A table that is cut off is made again.
+        drop((first, second, third));
+        let number = State::read(&disk.folder).unwrap().table;
+        fs::write(disk.table(number), "dswdisk1").unwrap();
+        assert_eq!(disk.ready(quiet), Ok(true));
+        fs::remove_dir_all(top).unwrap();
+    }
+}

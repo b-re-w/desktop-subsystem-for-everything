@@ -20,6 +20,8 @@ roxmltree = "0.20"
 
 [target.'cfg(windows)'.dependencies]
 dsx-base = { path = "../../../dsx/base" }
+# The table of the disk, as memory that the host may take back.
+dsx-memory = { path = "../../../dsx/memory" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -30,6 +32,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
