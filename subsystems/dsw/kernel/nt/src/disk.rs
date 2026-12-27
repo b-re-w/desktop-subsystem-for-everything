@@ -200,6 +200,32 @@ pub fn with_drivers_of(file: &[u8], own: &[u8]) -> Result<Vec<u8>, String> {
     settings::with(file, &more)
 }
 
+/// The settings `file` of the programs, in which the libraries that are there side by side are of the versions in `own`.
+/// `below` is the key where both say it.
+pub fn with_versions_of(file: &[u8], own: &[u8], below: &str) -> Result<Vec<u8>, String> {
+    let (hive, own) = (Hive::read(file)?, Hive::read(own)?);
+    let mut more = Settings::default();
+    let parts = own.key(below).and_then(|key| key.keys());
+    for part in parts.unwrap_or_default() {
+        for first in part.keys().unwrap_or_default() {
+            let path = format!(r"{below}\{}\{}", part.name(), first.name());
+            let values = first.values().unwrap_or_default();
+            let into = more.key(&path);
+            let had = hive.key(&path).and_then(|key| key.values());
+            // Those that are not here are not to be looked for.
+            for (name, ..) in had.unwrap_or_default() {
+                if !values.iter().any(|(own, ..)| own == &name) {
+                    into.without(&name);
+                }
+            }
+            for (name, kind, bytes) in values {
+                into.set(&name, kind, bytes);
+            }
+        }
+    }
+    settings::with(file, &more)
+}
+
 /// What ends the first start: it is no installer any more, and the next start is an ordinary one. The programs are the
 /// system's own. Windows starts anew when this has ended. The second is done only after the first, so a start that is
 /// broken off in between ends as a first one again.
@@ -425,6 +451,33 @@ mod tests {
         };
         assert!(place("A").ends_with(r"\a.inf_2\a.sys"));
         assert_eq!(place("B"), r"System32\drivers\b.sys");
+    }
+
+    #[test]
+    fn w_fr8_the_libraries_that_an_image_names_are_of_the_versions_that_are_here() {
+        const BELOW: &str = r"A\Winners";
+        let file = |version: &str, other: &str| {
+            let mut all = Settings::default();
+            for (part, version) in [("controls", version), (other, "1.0.0.1")] {
+                let key = all.key(&format!(r"{BELOW}\{part}\6.0"));
+                key.text("", version);
+                key.set(version, BYTES, vec![1]);
+            }
+            all.file("SOFTWARE")
+        };
+        let both = with_versions_of(&file("6.0.0.1", "x"), &file("6.0.0.2", "y"), BELOW).unwrap();
+        let both = Hive::read(&both).unwrap();
+        let versions = |part: &str| -> Vec<String> {
+            let key = both.key(&format!(r"{BELOW}\{part}\6.0")).unwrap();
+            let values = key.values().unwrap().into_iter();
+            let mut names: Vec<_> = values.map(|(name, ..)| name).collect();
+            names.sort();
+            assert_eq!(key.text("").as_ref(), names.get(1));
+            names
+        };
+        assert_eq!(versions("controls"), ["", "6.0.0.2"]);
+        assert_eq!(versions("x"), ["", "1.0.0.1"]);
+        assert_eq!(versions("y"), ["", "1.0.0.1"]);
     }
 
     #[test]
