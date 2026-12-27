@@ -641,9 +641,11 @@ void __wrap_dax_break_layout_final(struct inode *inode)
 		xa_erase(&files, file_index(mapping));
 		mutex_unlock(&files_lock);
 	}
-	xa_for_each(&mapping->i_pages, index, entry)
-		if (xa_is_value(entry))
-			entry_ends(mapping, xa_to_value(entry));
+	/* Every inode comes here. In any other file such an entry is what is left of a page that went, or a place in swap. */
+	if (dax_mapping(mapping))
+		xa_for_each(&mapping->i_pages, index, entry)
+			if (xa_is_value(entry))
+				entry_ends(mapping, xa_to_value(entry));
 	__real_dax_break_layout_final(inode);
 }
 
