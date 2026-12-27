@@ -39,7 +39,7 @@ const WORDS_AT: u64 = 8;
 const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
 /// Behind that and two words of 32 bits is where a build that counts writes when the program's own code last
 /// went on, and behind it when the thread last left its compartment.
-#[cfg(feature = "settle-dump")]
+#[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
 const RESUMED_AT: u64 = CLOCK_AT + 16;
 
 /// The process's compartment, with a place for the kernel's memory where `kernel` says that it is

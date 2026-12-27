@@ -102,6 +102,8 @@ enum hosted_spent_queue {
 	HOSTED_SPENT_QUEUED_NEW,
 	HOSTED_SPENT_QUEUED_BEHIND,
 	HOSTED_SPENT_QUEUED_AGAIN,
+	/* Of all these, those that the kernel put into the program's tables itself: nobody left for them. */
+	HOSTED_SPENT_QUEUED_AT_ONCE,
 	/* The kernel's code may put nothing there now, or there is no room. */
 	HOSTED_SPENT_QUEUE_CLOSED,
 	HOSTED_SPENT_QUEUE_FULL,
@@ -125,6 +127,8 @@ struct hosted_queue;
  */
 void hosted_spent_queued(const struct hosted_queue *queue, unsigned long space, unsigned long guest,
 			 unsigned long pages, unsigned long at, unsigned long done);
+/* `pages` of those are in the program's tables already. */
+void hosted_spent_at_once(unsigned long pages);
 /* In mm/own.c: why the page at `at` does not go to the process of `space` at `guest`. */
 enum hosted_spent_queue hosted_spent_owner(unsigned long at, unsigned long space, unsigned long guest);
 /* In mm/own.c, and before a page goes: whether the kernel's memory may hold something at its place. */
@@ -179,6 +183,8 @@ void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned l
  * kernel said to it, with VM_FAULT_MAJOR also when that was before it was asked once more.
  */
 void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault);
+/* With a touch of a file's page, `bytes` further on were mapped too, or none (mm/space.c). */
+void hosted_spent_further(unsigned long bytes);
 /* What the tables hold for the page at `address`, with the lock of the address space (mm/space.c). */
 pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address);
 /* How many pages the host was told of for `why` since the start, and how many it was known to know. */
@@ -195,6 +201,10 @@ void hosted_spent_say(void);
 static inline void hosted_spent_queued(const struct hosted_queue *queue, unsigned long space,
 				       unsigned long guest, unsigned long pages, unsigned long at,
 				       unsigned long done)
+{
+}
+
+static inline void hosted_spent_at_once(unsigned long pages)
 {
 }
 
@@ -252,6 +262,10 @@ static inline void hosted_spent_reached(unsigned long count, bool write, u64 sin
 
 static inline void hosted_spent_told(enum hosted_spent_why why, unsigned long runs,
 				     unsigned long pages, unsigned long known)
+{
+}
+
+static inline void hosted_spent_further(unsigned long bytes)
 {
 }
 

@@ -135,6 +135,14 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// The memory stays valid until [`Hypervisor::unmap`] or the partition goes.
     unsafe fn map(&self, at: u64, memory: *mut u8, len: u64, write: bool) -> Result<(), Error>;
 
+    /// What processor `index` did since it was made, by the hypervisor's own count: how long it ran, how much
+    /// of that was the hypervisor's own code, how often the code touched a page that the hypervisor had yet to
+    /// take up, and how long that took. In nanoseconds. `None` where the hypervisor does not count that.
+    #[cfg(feature = "counts")]
+    fn counted(&self, _index: u32) -> Option<[u64; 4]> {
+        None
+    }
+
     /// Has the partition see nothing at the `len` bytes from `at`, which [`Hypervisor::map`]
     /// attached in one piece.
     fn unmap(&self, at: u64, len: u64) -> Result<(), Error>;
@@ -929,6 +937,21 @@ impl<H: Hypervisor> Compartment<H> {
         tables.take(guest, guest + len, |_| *stale = true);
     }
 
+    /// The kernel's code wrote the entries of the `len` bytes at `guest` into the tables itself.
+    pub fn noted(&self, guest: u64, len: u64) {
+        let mut ways = self.ways();
+        ways.show();
+        ways.tables.noted(guest, len / PAGE);
+    }
+
+    /// The kernel's code may attach others of the piece that the page at `guest` is in, as that one is
+    /// ([`Tables::has_room`]).
+    pub fn has_room(&self, guest: u64) {
+        let mut ways = self.ways();
+        ways.show();
+        ways.tables.has_room(guest);
+    }
+
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
     /// code is taken out for it, and goes on. What was attached before is taken up by now.
     pub fn settle(&self) -> Result<(), Error> {
@@ -991,6 +1014,8 @@ impl<H: Hypervisor> Compartment<H> {
             #[cfg(feature = "counts")]
             left_for_host: std::cell::Cell::default(),
             clock_asked: std::cell::Cell::default(),
+            #[cfg(feature = "counts")]
+            hypervisor_counted: std::cell::Cell::default(),
         })
     }
 
@@ -1081,6 +1106,9 @@ pub struct Thread<'a, H: Hypervisor> {
     left_for_host: std::cell::Cell<u64>,
     /// What [`Thread::clock_asked`] says.
     clock_asked: std::cell::Cell<[u64; 3]>,
+    /// What [`Thread::hypervisor_counted`] says.
+    #[cfg(feature = "counts")]
+    hypervisor_counted: std::cell::Cell<[u64; 4]>,
 }
 
 impl<H: Hypervisor> Thread<'_, H> {
@@ -1097,6 +1125,35 @@ impl<H: Hypervisor> Thread<'_, H> {
     #[cfg(feature = "counts")]
     pub fn clock_asked(&self) -> [u64; 3] {
         self.clock_asked.take()
+    }
+
+    /// What the hypervisor counted for the processors that this thread ran on, as [`Hypervisor::counted`]
+    /// says it, since this was asked before. Another thread may have run on them as well, and the count of a
+    /// processor is with whoever looked at it: in all threads together each is there once.
+    #[cfg(feature = "counts")]
+    pub fn hypervisor_counted(&self) -> [u64; 4] {
+        self.hypervisor_counted.take()
+    }
+
+    /// Asks what the hypervisor counted for the processor that the thread has. Each of the questions is a call
+    /// of the host's, so it is done once in a number of runs.
+    #[cfg(feature = "counts")]
+    fn counts_hypervisor(&self, held: &Held<H>) {
+        const RUNS: u64 = 16;
+        let processor = held.processor();
+        if processor.runs.fetch_add(1, Ordering::Relaxed) % RUNS != RUNS - 1 {
+            return;
+        }
+        let Some(now) = held.partition().hypervisor.counted(held.index) else {
+            return;
+        };
+        let mut all = self.hypervisor_counted.get();
+        for (which, now) in now.into_iter().enumerate() {
+            let before = processor.counted[which].swap(now, Ordering::Relaxed);
+            // One that was made anew begins at 0.
+            all[which] += if now < before { now } else { now - before };
+        }
+        self.hypervisor_counted.set(all);
     }
 
     /// Counts one more of what [`Thread::clock_asked`] says.
@@ -1134,6 +1191,8 @@ impl<H: Hypervisor> Thread<'_, H> {
         processor.inside.store(true, Ordering::SeqCst);
         let left = self.run_inside(&held);
         processor.inside.store(false, Ordering::SeqCst);
+        #[cfg(feature = "counts")]
+        self.counts_hypervisor(&held);
         if compartment.forgets.load(Ordering::SeqCst) != processor.forgot.load(Ordering::Relaxed) {
             compartment.moved();
         }
