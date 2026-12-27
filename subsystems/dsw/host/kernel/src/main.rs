@@ -45,6 +45,8 @@
 //! were wrong, and with 1 otherwise: a system that runs does not end by itself so far.
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod devices;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod programs;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reads;
@@ -453,6 +455,7 @@ fn run(
             let place = stopped::told(ready, symbols, memory, &ran, standing);
             if asked.threads {
                 threads::tell(ready, symbols, memory, standing);
+                devices::tell(ready, symbols, memory, standing.tables);
             }
             for one in &asked.show {
                 stopped::show(ready, symbols, memory, standing, one);

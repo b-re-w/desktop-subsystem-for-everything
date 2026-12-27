@@ -10,12 +10,15 @@ use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
+use crate::devices::text;
 use crate::number;
-use crate::programs::{self, Program};
+use crate::programs::{self, status, Program};
 use crate::reasons::{advice, name};
 use crate::threads;
 
 const PAGE_FAULT: u8 = 14;
+/// Why the kernel gives up when a program or a part of the system ends that it cannot be without.
+const PROGRAM_ENDED: u64 = 0xC000_021A;
 /// How many faults are told with their stacks beside the first one: of those that only a mistake makes.
 const WHOLE: usize = 4;
 
@@ -139,7 +142,7 @@ fn callers(ready: &Ready, symbols: &[u8], stack: &[u64]) {
 }
 
 /// Says why the kernel gave up, if it did: it keeps the number of the reason and four more there.
-fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
+fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>, there: (&Pool, u64)) {
     let Some(kernel) = ready.linked.libraries.first() else {
         return;
     };
@@ -159,6 +162,20 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
             println!("the kernel gave up: {why:#x} ({name}), with");
             for word in with {
                 println!("  {word}");
+            }
+            if *why == PROGRAM_ENDED {
+                // What it was that ended, in the kernel's own words, as letters or as a text with its length.
+                let (memory, tables) = there;
+                let mut letters = [0; 128];
+                let found = space::read_all(memory, tables, word(0), &mut letters);
+                let letters = letters.split(|byte| *byte == 0).next().unwrap_or_default();
+                let text = text(memory, tables, word(0))
+                    .or(found.map(|()| String::from_utf8_lossy(letters).into_owned()));
+                println!(
+                    "that is: {}, which ended with {}",
+                    text.unwrap_or_else(|| "nothing that can be read".to_owned()),
+                    status(word(1) as u32)
+                );
             }
             if let Some(advice) = advice {
                 println!("{advice}");
@@ -492,7 +509,7 @@ pub fn told(
         }
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
-    gave_up(ready, symbols, &read);
+    gave_up(ready, symbols, &read, (memory, standing.tables));
     programs::tell(&programs);
     threads::running(ready, symbols, memory, standing.tables);
     let asked = &ran.asked;
