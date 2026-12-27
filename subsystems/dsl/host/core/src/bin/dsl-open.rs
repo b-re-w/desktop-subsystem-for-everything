@@ -5,6 +5,8 @@
 //!
 //! `dsl-open --tidy <state>` has go what nobody uses of the distributions ([`features::tidy`]).
 //!
+//! `dsl-open --notice ...` tells the user something for another program of DSL's ([`notice`]).
+//!
 //! Everything after the app is a file or a link, whatever it looks like: they come from other
 //! programs. In a macOS bundle it takes no arguments: the bundle says which app it opens, and
 //! the files come from the Finder.
@@ -16,14 +18,20 @@ use std::process::ExitCode;
 
 use dsl_host_core::features;
 use dsl_host_core::integration::opener::{self, Asked};
+use dsl_host_core::notice;
 
 #[cfg(target_os = "macos")]
 #[path = "../../../platform/macos/integration/bundle.rs"]
 mod bundle;
 
 fn main() -> ExitCode {
-    // The host's scheduler runs this one, as it has no window.
     let words: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some((word, rest)) = words.split_first() {
+        if word == notice::WORD {
+            return notice::run(rest);
+        }
+    }
+    // The host's scheduler runs this one, as it has no window.
     if let [word, state] = words.as_slice() {
         if word == "--tidy" {
             return match features::tidy(state.as_ref()) {

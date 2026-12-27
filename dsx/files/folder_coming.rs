@@ -145,6 +145,10 @@ pub(super) const UNUSED: u64 = 1 << 63;
 const DOUBTED: u64 = 1 << 63;
 /// The answer to [`FULL`]: its number, and whether there is room now.
 const ROOM: u8 = 4;
+/// The pieces that cannot come now, as nobody can be reached.
+const AWAY: u8 = 5;
+/// The program with this number is to end, and waits no longer.
+const CLOSES: u8 = 6;
 /// On a piece that is to go as well: it only is shown no more, and stays on the disk. The answer is whether it was
 /// shown until then.
 const RESTS: u64 = 1 << 62;
@@ -154,6 +158,39 @@ const STAYS: u64 = 1 << 61;
 const USED: u64 = 1 << 60;
 /// On the number of a request for room, with how many bytes after it: the guest found the volume full.
 const FULL: u64 = 1 << 59;
+
+/// On what a program that waits for one of [`AWAY`] is like, with its number, the one that it has in its own
+/// namespace, and its name.
+const WAITS: u64 = 1 << 58;
+
+/// What the kernel says with that: the program has a terminal, begins to wait, or does no longer.
+pub(super) const WAITS_AT_TERMINAL: u64 = 1;
+pub(super) const WAITS_BEGINS: u64 = 2;
+pub(super) const WAITS_ENDS: u64 = 4;
+/// How long a program's name is at the most.
+pub(super) const WAITS_NAME: usize = 16;
+
+/// A program of the guest that waits for a piece that cannot come now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiter {
+    /// The kernel's number of it.
+    pub number: u64,
+    /// The number that the programs beside it know it by.
+    pub seen: u64,
+    /// It was begun at a terminal.
+    pub at_terminal: bool,
+    pub name: String,
+}
+
+/// What [`Bringing::on_waits`] is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waits {
+    Begins(Waiter),
+    /// It has its piece, or was ended.
+    Ends(u64),
+    /// It was tried again, and those that wait go on waiting.
+    StillAway,
+}
 
 /// How many uses are told together at the most. Whoever is told wants them once a program ends, not at each.
 const USES: usize = 512;
@@ -173,7 +210,7 @@ pub enum PieceNews {
 /// What is done with it.
 pub(super) type News = Arc<OnceLock<Box<dyn Fn(PieceNews) + Send + Sync>>>;
 
-fn numbers(bytes: &[u8]) -> impl Iterator<Item = u64> + '_ {
+fn numbers(bytes: &[u8]) -> impl Iterator<Item = u64> + Clone + '_ {
     let each = bytes.chunks_exact(8);
     each.map(|number| u64::from_le_bytes(number.try_into().unwrap_or_default()))
 }
@@ -269,11 +306,18 @@ struct State {
     resting: HashSet<u64>,
     /// Those that programs used, until it is told.
     used: Vec<u64>,
+    /// Those that were asked for and cannot come now.
+    away: BTreeSet<u64>,
+    /// The programs that wait for one of these, with how many threads.
+    waiting: HashMap<u64, usize>,
+    /// The programs that are to end.
+    closing: HashSet<u64>,
 }
 
 impl State {
     fn fail(&mut self, piece: u64, why: Errno) {
         self.asked.remove(&piece);
+        self.away.remove(&piece);
         self.failures += 1;
         self.failed.insert(piece, (self.failures, why));
     }
@@ -397,6 +441,7 @@ impl Coming {
                     self.here.set(piece, true);
                     let mut state = lock(&self.state);
                     state.asked.remove(&piece);
+                    state.away.remove(&piece);
                     state.failed.remove(&piece);
                 }
             }
@@ -405,6 +450,18 @@ impl Coming {
                 if let (Some(piece), Some(why)) = (both.next(), both.next()) {
                     lock(&self.state).fail(piece, why as Errno);
                 }
+            }
+            Some((&AWAY, rest)) => {
+                let mut state = lock(&self.state);
+                let away = numbers(rest).filter(|piece| state.asked.contains(piece));
+                let away: Vec<u64> = away.collect();
+                state.away.extend(away);
+            }
+            Some((&CLOSES, rest)) => {
+                let mut state = lock(&self.state);
+                let closing = numbers(rest).filter(|number| state.waiting.contains_key(number));
+                let closing: Vec<u64> = closing.collect();
+                state.closing.extend(closing);
             }
             Some((&GOES, rest)) => {
                 // One that nothing of the kernel's looked at rests already.
@@ -481,6 +538,37 @@ impl Coming {
         self.say(&used);
     }
 
+    /// A program waits for one of [`AWAY`], as [`WAITS_BEGINS`] and the others say. Whether it is to end.
+    pub(super) fn waits(&self, number: u64, seen: u64, how: u64, name: &[u8]) -> bool {
+        let (told, closes) = {
+            let mut state = lock(&self.state);
+            let threads = state.waiting.entry(number).or_insert(0);
+            let told = if how & WAITS_BEGINS != 0 {
+                *threads += 1;
+                *threads == 1
+            } else if how & WAITS_ENDS != 0 {
+                *threads = threads.saturating_sub(1);
+                *threads == 0
+            } else {
+                false
+            };
+            if *threads == 0 {
+                state.waiting.remove(&number);
+                state.closing.remove(&number);
+            }
+            (told, state.closing.contains(&number))
+        };
+        if told {
+            let mut whole = [0; WAITS_NAME];
+            let length = name.len().min(WAITS_NAME);
+            whole[..length].copy_from_slice(&name[..length]);
+            let mut said = vec![WAITS | how, number, seen];
+            said.extend(numbers(&whole));
+            self.say(&said);
+        }
+        closes
+    }
+
     pub(super) fn volume(&self) -> Option<u64> {
         self.volume
     }
@@ -538,7 +626,8 @@ impl Coming {
     /// Whether all of the `length` bytes from `at` of `file` are there and right: `Some` with how many pieces
     /// were compared for it, or `None` when some are asked for now, and [`News`] says when to ask again.
     /// `asked` is 0 the first time and is given back as it was left: a piece that did not come since then
-    /// is an error, and one that did not come before is asked for again.
+    /// is an error, and one that did not come before is asked for again. [`errno::EAGAIN`] is as `None`, where
+    /// one of them cannot come now.
     pub(super) fn ready(
         self: &Arc<Self>,
         file: &File,
@@ -576,7 +665,7 @@ impl Coming {
         if missing.is_empty() {
             return Ok(Some(compared));
         }
-        {
+        let is_away = {
             let mut state = lock(&self.state);
             if *asked == 0 {
                 *asked = state.failures + 1;
@@ -587,14 +676,20 @@ impl Coming {
                     _ => {}
                 }
             }
+            let mut wanted = missing.iter().map(|piece| piece & !DOUBTED);
+            let is_away = wanted.any(|piece| state.away.contains(&piece));
             // One that came since it was looked for is there at the next look, for which it was told.
             missing.retain(|piece| {
                 let number = piece & !DOUBTED;
                 !self.here.has(number) && state.asked.insert(number)
             });
-        }
+            is_away
+        };
         self.want(&missing)?;
-        Ok(None)
+        match is_away {
+            true => Err(errno::EAGAIN),
+            false => Ok(None),
+        }
     }
 
     /// Asks for pieces that are noted as asked for. When nobody is there to ask, they are not any more.
@@ -698,11 +793,11 @@ fn join(connect: &Connect, folder: &str, path: &str) -> Result<(Joined, Sum, Her
     begun().map_err(|_| errno::EIO)
 }
 
-/// Has the host call `tell` when the computer's connection to the rest of the world may have come back, on any
-/// thread and as often as it likes, until what this gives is dropped, which waits for a call under way. The
-/// host calls because something happened, and never on a timer.
+/// Has the host call `tell` with whether the computer has a connection to the rest of the world: once as it is
+/// now, and each time it is another, on any thread, until what this gives is dropped, which waits for a call
+/// under way. The host calls because something happened, and never on a timer.
 pub type Reconnects =
-    Box<dyn Fn(Box<dyn Fn() + Send + Sync>) -> io::Result<Box<dyn Send>> + Send + Sync>;
+    Box<dyn Fn(Box<dyn Fn(bool) + Send + Sync>) -> io::Result<Box<dyn Send>> + Send + Sync>;
 
 /// Has the pieces of a file brought when the kernel's process wants them, in the program that has the
 /// file. It is the only one that writes it.
@@ -711,6 +806,10 @@ pub type Reconnects =
 /// ([`ErrorKind::NetworkUnreachable`]), is no error: whoever wants it goes on waiting, and it is asked for
 /// again when the host says that the connection is another ([`Bringing::with_connection`]), when another
 /// piece comes, and when the user says so ([`Bringing::try_again`]).
+///
+/// The programs that wait so long are told of ([`Bringing::on_waits`]) once the host says that there is no
+/// connection, or the piece did not come at a second try though there is one: then only the server is away. A
+/// connection that was cut for a moment is neither.
 pub struct Bringing {
     pieces: Arc<Pieces>,
     from: Arc<dyn Bytes>,
@@ -720,8 +819,11 @@ pub struct Bringing {
     leaves: Mutex<()>,
     on_used: OnceLock<Uses>,
     on_full: OnceLock<Room>,
+    on_waits: OnceLock<Waiting>,
 }
 
+/// Hears of the programs that wait for a connection.
+type Waiting = Box<dyn Fn(Waits) + Send + Sync>;
 /// Hears which pieces programs used.
 type Uses = Box<dyn Fn(&[u64]) + Send + Sync>;
 /// Makes so many bytes of room on the host's disk, and says whether it made any.
@@ -762,6 +864,12 @@ struct Brings {
     going: Option<Going>,
     /// The host's word on the connection, while some wait for it.
     follows: Option<Box<dyn Send>>,
+    /// What the host said last, since it is followed.
+    connected: Option<bool>,
+    /// Those of `away` that were asked for again though there is a connection.
+    tried: BTreeSet<u64>,
+    /// The programs that wait for one of `away`, by the kernel's numbers of them.
+    waiters: HashSet<u64>,
     /// The file is another's by now.
     is_over: bool,
 }
@@ -777,6 +885,7 @@ impl Bringing {
             leaves: Mutex::default(),
             on_used: OnceLock::new(),
             on_full: OnceLock::new(),
+            on_waits: OnceLock::new(),
         })
     }
 
@@ -795,12 +904,14 @@ impl Bringing {
             leaves: Mutex::default(),
             on_used: OnceLock::new(),
             on_full: OnceLock::new(),
+            on_waits: OnceLock::new(),
         })
     }
 
     /// Nobody reads the file any more, and nothing has it open when this returns. What is still on its way is
     /// not put in.
     fn end(&self) {
+        self.nobody_waits();
         let follows = {
             let mut state = lock(&self.state);
             state.is_over = true;
@@ -825,6 +936,17 @@ impl Bringing {
     /// once.
     pub fn on_full(&self, make: impl Fn(u64) -> bool + Send + Sync + 'static) {
         let _ = self.on_full.set(Box::new(make));
+    }
+
+    /// Has `tell` called as a program begins to wait for a piece that cannot come now, and as it no longer does.
+    /// Said once.
+    pub fn on_waits(&self, tell: impl Fn(Waits) + Send + Sync + 'static) {
+        let _ = self.on_waits.set(Box::new(tell));
+    }
+
+    /// Has the guest end a program that waits, by the number in [`Waiter`].
+    pub fn close(&self, waiter: u64) {
+        self.say([&[CLOSES][..], &waiter.to_le_bytes()].concat());
     }
 
     /// Has `these` there when it returns, on the caller's thread. A program that wants one meanwhile has it
@@ -973,6 +1095,49 @@ impl Bringing {
         if let (Some(going), true) = (&state.going, state.readers.is_empty()) {
             let _ = going.over.send(());
         }
+        let is_last = state.readers.is_empty();
+        drop(state);
+        if is_last {
+            self.nobody_waits();
+        }
+    }
+
+    /// The kernel's process is gone, with every program.
+    fn nobody_waits(&self) {
+        let waiters = std::mem::take(&mut lock(&self.state).waiters);
+        for one in waiters {
+            self.tell_waits(Waits::Ends(one));
+        }
+    }
+
+    fn tell_waits(&self, what: Waits) {
+        if let Some(tell) = self.on_waits.get() {
+            tell(what);
+        }
+    }
+
+    /// What the kernel's process says with [`WAITS`].
+    fn waits(&self, how: u64, said: &[u8]) {
+        let mut both = numbers(said);
+        let (Some(number), Some(seen)) = (both.next(), both.next()) else {
+            return;
+        };
+        if how & WAITS_ENDS != 0 {
+            if lock(&self.state).waiters.remove(&number) {
+                self.tell_waits(Waits::Ends(number));
+            }
+            return;
+        }
+        if !lock(&self.state).waiters.insert(number) {
+            return;
+        }
+        let name = said[16..].split(|byte| *byte == 0).next();
+        self.tell_waits(Waits::Begins(Waiter {
+            number,
+            seen,
+            at_terminal: how & WAITS_AT_TERMINAL != 0,
+            name: String::from_utf8_lossy(name.unwrap_or_default()).into_owned(),
+        }));
     }
 
     /// The file that comes.
@@ -999,26 +1164,73 @@ impl Bringing {
 
     /// `these` wait until the computer has a connection.
     fn wait_for_connection(self: &Arc<Self>, these: &[u64], reconnects: &Reconnects) {
-        let follows = {
+        let (follows, again) = {
             let mut state = lock(&self.state);
             if state.is_over {
                 return;
             }
             state.away.extend(these);
-            state.follows.is_some()
+            let mut again = Vec::new();
+            if state.connected == Some(true) {
+                // It may have been cut for a moment only. So each is asked for a second time.
+                again.extend(these.iter().filter(|&&piece| state.tried.insert(piece)));
+                state.away.retain(|piece| !again.contains(piece));
+            }
+            (state.follows.is_some(), again)
         };
         if !follows {
-            self.follow_connection(reconnects);
+            // The host says at once how it is.
+            return self.follow_connection(reconnects);
+        }
+        self.start(again);
+        self.say_away();
+    }
+
+    /// Tells the kernel of those that wait, once it is known that they cannot come now.
+    fn say_away(&self) {
+        let (away, has_waiters) = {
+            let state = lock(&self.state);
+            let is_known = |piece: &&u64| match state.connected {
+                Some(true) => state.tried.contains(piece),
+                Some(false) => true,
+                None => false,
+            };
+            let away: Vec<u64> = state.away.iter().filter(is_known).copied().collect();
+            (away, !state.waiters.is_empty())
+        };
+        if away.is_empty() {
+            return;
+        }
+        self.say([&[AWAY][..], &bytes_of(&away)].concat());
+        if has_waiters {
+            self.tell_waits(Waits::StillAway);
+        }
+    }
+
+    /// The host says whether the computer has a connection.
+    fn is_connected(self: &Arc<Self>, is_so: bool) {
+        {
+            let mut state = lock(&self.state);
+            state.connected = Some(is_so);
+            state.tried = match is_so {
+                true => state.away.clone(),
+                false => BTreeSet::new(),
+            };
+        }
+        match is_so {
+            true => self.try_again(),
+            // One that went is nothing to ask over.
+            false => self.say_away(),
         }
     }
 
     /// Has the host say when the computer may have a connection again.
     fn follow_connection(self: &Arc<Self>, reconnects: &Reconnects) {
-        // The host may say at once how it is now: what came back since the piece was asked for counts too.
+        // The host says at once how it is now: what came back since the piece was asked for counts too.
         let of = Arc::downgrade(self);
-        let told = reconnects(Box::new(move || {
+        let told = reconnects(Box::new(move |is_so| {
             if let Some(of) = of.upgrade() {
-                of.try_again();
+                of.is_connected(is_so);
             }
         }));
         match told {
@@ -1052,7 +1264,11 @@ impl Bringing {
             let rests = state.getting == 0 && !state.is_queued;
             let waits = !state.away.is_empty() || !state.later.is_empty();
             let over = match !waits && rests {
-                true => state.follows.take(),
+                true => {
+                    state.connected = None;
+                    state.tried.clear();
+                    state.follows.take()
+                }
                 false => None,
             };
             (rests, over)
@@ -1126,6 +1342,10 @@ impl Bringing {
 
     fn heard(self: &Arc<Self>, said: &[u8]) {
         let mut both = numbers(said);
+        let first = both.clone().next().unwrap_or(0);
+        if first & WAITS != 0 && said.len() == 24 + WAITS_NAME {
+            return self.waits(first & !WAITS, &said[8..]);
+        }
         if let (16, Some(number), Some(bytes)) = (said.len(), both.next(), both.next()) {
             if number & FULL != 0 {
                 return self.is_full(number & !FULL, bytes);

@@ -38,12 +38,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::automation::{self, Action, View};
 use super::{
-    centred, frame_attributes, key_of, layout, metrics, palette, render, Answer, Control,
+    centred, frame_attributes, key_of, layout, metrics, palette, render, within, Answer, Control,
     DialogArt, DialogLayout, DialogPalette, DialogState, DialogText, Font, Key, Outcome,
 };
 use crate::compositor::fluent::text::{self, Align, ICON_FACES, SEMIBOLD, TEXT_FACES, TITLE_FACES};
 use crate::compositor::fluent::{glyph, read_theme, Theme};
 use crate::compositor::fluent_menu::{blit, work_area, Mask, Rect};
+use crate::widget_windows::ScreenRect;
 
 /// `WM_MOUSELEAVE`, which windows-sys names under another module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -60,6 +61,9 @@ pub struct Request<'a> {
     /// How long the dialog waits for the user; past it, it closes as cancelled. `None` waits
     /// for as long as it takes.
     pub timeout: Option<std::time::Duration>,
+    /// The window it is about, over whose middle it opens. `None` for the middle of the monitor under the
+    /// pointer.
+    pub over: Option<ScreenRect>,
 }
 
 /// The dialog while it is open.
@@ -109,7 +113,12 @@ pub fn show(request: Request<'_>) -> Answer {
     let mut pointer = POINT { x: 0, y: 0 };
     // SAFETY: a plain read of the pointer's position.
     unsafe { GetCursorPos(&mut pointer) };
-    let hwnd = create_window(&class, &request.text.title, (pointer.x, pointer.y));
+    let at = match request.over {
+        // The monitor that the window is on, and its scale.
+        Some((left, top, right, bottom)) => (left + (right - left) / 2, top + (bottom - top) / 2),
+        None => (pointer.x, pointer.y),
+    };
+    let hwnd = create_window(&class, &request.text.title, at);
     if hwnd.is_null() {
         return Answer::Cancelled;
     }
@@ -145,7 +154,10 @@ pub fn show(request: Request<'_>) -> Answer {
         })
     });
     let area = work_area(hwnd).unwrap_or((0, 0, 1024, 768));
-    let (x, y) = centred((width, height), area);
+    let (x, y) = match request.over {
+        Some(over) => within((width, height), centred((width, height), over), area),
+        None => centred((width, height), area),
+    };
     // SAFETY: the dialog's own window, on this thread; it takes the foreground, as the user
     // just asked for it (the menu's Stop).
     unsafe {

@@ -143,30 +143,66 @@ struct pieces_wanted {
 	unsigned long asked;
 };
 
-/* Whether these bytes are there: 1, or 0 when some are asked for now, or an error. */
-static int pieces_look(struct pieces *pieces, u64 at, u64 length, unsigned long *asked)
+/*
+ * Whether these bytes are there: 1, or 0 when some are asked for now, or an error. `away` says that some cannot
+ * come now, as the computer has no connection.
+ */
+static int pieces_look(struct pieces *pieces, u64 at, u64 length, unsigned long *asked, bool *away)
 {
 	u64 began = hosted_spent_now();
 	long ready = hosted_host->file_ready(pieces->open, at, length, asked);
 
+	if (away)
+		*away = ready == -EAGAIN;
+	if (ready == -EAGAIN)
+		return 0;
 	if (ready > 1)
 		hosted_spent_compared(ready - 1, began);
 	return ready > 0 ? 1 : ready;
 }
 
+/* Tells the host's user which program waits for a connection. Whether they have it ended. */
+static bool pieces_waits(struct pieces *pieces, unsigned long how)
+{
+	char name[TASK_COMM_LEN];
+
+	get_task_comm(name, current->group_leader);
+	if (READ_ONCE(current->signal->tty))
+		how |= HOSTED_WAITS_TERMINAL;
+	return hosted_host->file_waits(pieces->open, task_tgid_nr(current), task_tgid_vnr(current), how, name) > 0;
+}
+
 static int pieces_await(struct pieces *pieces, u64 at, u64 length, unsigned long asked)
 {
+	/* A thread of the kernel's own is no program that the user knows, or could end. */
+	bool of_user = !(current->flags & (PF_KTHREAD | PF_USER_WORKER)), waits = false, away;
+	int error;
+
 	might_sleep();
 	for (;;) {
 		/* Read before the host looks at the file: what it tells of later is counted after this. */
 		int told = atomic_read_acquire(&pieces_told);
-		int ready = pieces_look(pieces, at, length, &asked);
+		int ready = pieces_look(pieces, at, length, &asked, &away);
 
-		if (ready)
-			return ready < 0 ? ready : 0;
-		if (wait_event_killable(pieces_wait, atomic_read(&pieces_told) != told))
-			return -EINTR;
+		if (ready) {
+			error = ready < 0 ? ready : 0;
+			break;
+		}
+		if (of_user && (away || waits)) {
+			bool ends = pieces_waits(pieces, waits ? 0 : HOSTED_WAITS_BEGINS);
+
+			waits = true;
+			if (ends)
+				do_send_sig_info(SIGKILL, SEND_SIG_PRIV, current, PIDTYPE_TGID);
+		}
+		if (wait_event_killable(pieces_wait, atomic_read(&pieces_told) != told)) {
+			error = -EINTR;
+			break;
+		}
 	}
+	if (waits)
+		pieces_waits(pieces, HOSTED_WAITS_ENDS);
+	return error;
 }
 
 int pieces_ready(struct pieces *pieces, u64 at, u64 length)
@@ -182,7 +218,7 @@ int pieces_use(struct pieces *pieces, u64 at, u64 length)
 	if (!pieces->come || !length)
 		return 0;
 	use_begin(USE_DISK, pieces, at >> PIECE_SHIFT, (at + length - 1) >> PIECE_SHIFT);
-	ready = pieces_look(pieces, at, length, &asked);
+	ready = pieces_look(pieces, at, length, &asked, NULL);
 	if (ready > 0)
 		return 0;
 	use_end(USE_DISK);
@@ -314,7 +350,7 @@ static int piece_come(struct pieces *pieces, u64 at, u64 length)
 	use_end(use_word());
 	if (!wanted)
 		return pieces_ready(pieces, at, length);
-	ready = pieces_look(pieces, at, length, &asked);
+	ready = pieces_look(pieces, at, length, &asked, NULL);
 	if (ready)
 		return min(ready, 0);
 	*wanted = (struct pieces_wanted){ pieces, at, length, asked };
@@ -348,7 +384,7 @@ static long piece_place(struct pieces *pieces, unsigned long number)
 		/* It may have gone since it came, and goes only with this lock held. */
 		is_new = !xa_load(&pieces->shown, number);
 		if (is_new && pieces->come)
-			ready = pieces_look(pieces, at, length, &asked);
+			ready = pieces_look(pieces, at, length, &asked, NULL);
 		if (is_new && ready > 0)
 			place = piece_show(pieces, number);
 		mutex_unlock(&pieces->showing);

@@ -2767,6 +2767,17 @@ fn file_used(open: u64, piece: u64, ends: u64) {
 }
 
 kernel_abi! {
+fn file_waits(open: u64, number: u64, seen: u64, how: u64, name: *const u8) -> i64 {
+    // SAFETY: the kernel passes text of its own that ends with a zero, which nothing changes meanwhile.
+    let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) };
+    with_folders(|folders| {
+        let closes = folders.waits(open, (number, seen), how, name.to_bytes())?;
+        Ok(closes.into())
+    })
+}
+}
+
+kernel_abi! {
 fn room_want(open: u64, folder: u64, bytes: u64) -> i64 {
     with_folders(|folders| folders.want_room(open, folder as usize, bytes))
 }

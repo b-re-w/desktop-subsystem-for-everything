@@ -524,6 +524,12 @@ impl Tasks {
 
     /// The window that `told` belongs to, by the guest's number. An X11 menu may name none, and a
     /// desktop that places popups opens each from a window: then it is the one the user is in.
+    /// The number that the window code has for the window `id` of a guest.
+    #[cfg(windows)]
+    pub fn number(&self, guest: u32, id: i32) -> Option<i32> {
+        self.number_of(guest, id)
+    }
+
     fn parent_of(&self, guest: u32, told: &WindowUpdated) -> i32 {
         let said = told.parent_id;
         if told.popup.is_none() || !self.places_popups() || self.number_of(guest, said).is_some() {
@@ -1418,7 +1424,7 @@ mod tests {
             top: 10,
             touchable: true,
             ..Default::default()
-        });
+        }.into());
         let done = say(&mut tasks, Body::WindowUpdated(menu));
         let shown = task(&done);
         assert!(shown.task_id > OVERLAY_ID_BASE);
@@ -1459,7 +1465,7 @@ mod tests {
             left: 40,
             top: 10,
             ..Default::default()
-        });
+        }.into());
         let place = |done: &[Do]| {
             let at = done.iter().position(|one| matches!(one, Do::Place(..)));
             let shown =
@@ -1486,7 +1492,7 @@ mod tests {
             offset_y: 6,
             adjust: 9,
             ..Default::default()
-        });
+        }.into());
         let done = say(&mut tasks, Body::WindowUpdated(menu));
         let wanted = PopupPlace {
             beside: Bounds {
@@ -1507,7 +1513,7 @@ mod tests {
     fn l_fr4_a_menu_of_no_window_opens_from_the_one_the_user_is_in() {
         let (mut tasks, number) = placed();
         let mut menu = window(2, (200, 300));
-        menu.popup = Some(Popup::default());
+        menu.popup = Some(Box::default());
         let opened = |done: &[Do]| {
             done.iter().find_map(|one| match one {
                 Do::Word(_, WindowWord::PopupOf(parent)) => Some(*parent),

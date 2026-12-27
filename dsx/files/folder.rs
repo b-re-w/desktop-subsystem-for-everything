@@ -45,7 +45,7 @@ mod held;
 mod offered;
 
 pub use crate::passing::Passing;
-pub use coming::{Bringing, PieceNews, Reconnects};
+pub use coming::{Bringing, PieceNews, Reconnects, Waiter, Waits};
 pub use held::held;
 pub use offered::{Connect, Offered};
 
@@ -895,6 +895,27 @@ impl Folders {
         open.coming.get().ok_or(errno::EINVAL)?.used(piece, ends);
         Ok(())
     }
+
+    /// The program `number`, which the others beside it know by `seen`, waits for a piece of which
+    /// [`Folders::ready`] said [`errno::EAGAIN`]. `how` says that it has a terminal ([`Folders::AT_TERMINAL`]),
+    /// and that one of its threads begins to wait or no longer does. Whether the program is to end.
+    pub fn waits(
+        &self,
+        open: u64,
+        (number, seen): (u64, u64),
+        how: u64,
+        name: &[u8],
+    ) -> Result<bool, Errno> {
+        let open = self.known(open)?;
+        let coming = open.coming.get().ok_or(errno::EINVAL)?;
+        Ok(coming.waits(number, seen, how, name))
+    }
+
+    pub const AT_TERMINAL: u64 = coming::WAITS_AT_TERMINAL;
+    pub const BEGINS: u64 = coming::WAITS_BEGINS;
+    pub const ENDS: u64 = coming::WAITS_ENDS;
+    /// How long a name is at the most.
+    pub const NAME: usize = coming::WAITS_NAME;
 
     /// The host's own open file behind `open`, for what is done with it as memory.
     pub fn with_file<T>(

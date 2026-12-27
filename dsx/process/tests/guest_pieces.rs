@@ -24,12 +24,15 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use dsx_files::bytes::Bytes;
-use dsx_files::folder::{Bringing, Offered};
+#[cfg(any(windows, target_os = "linux"))]
+use dsx_files::folder::Waits;
+use dsx_files::folder::{Bringing, Offered, Reconnects};
 use dsx_files::image::erofs::{About, Kind, Writer};
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{Carries, LinkListener};
@@ -84,6 +87,9 @@ fn system_disk() -> Vec<u8> {
     disk.into_inner()
 }
 
+/// The computer has no connection, for the piece of "slow".
+static AWAY: AtomicBool = AtomicBool::new(false);
+
 /// Where the disk comes from. The piece of "first" comes once that of "slow" is asked for, and that of
 /// "slow" only once "second" is: a program that waits for one with a lock that the other needs never ends.
 struct InOrder {
@@ -105,6 +111,9 @@ impl Bytes for InOrder {
             }
         }
         drop(asked);
+        if piece == piece_of(SLOW) && AWAY.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::NetworkUnreachable.into());
+        }
         if piece == piece_of(BROKEN) {
             return Err(std::io::ErrorKind::ConnectionReset.into());
         }
@@ -336,7 +345,12 @@ fn run_in(
         more: Condvar::new(),
     });
     let offered = Arc::new(Offered::new());
-    let by = Bringing::new(Arc::clone(&pieces), from);
+    // The host says once how it is, and then no more.
+    let reconnects: Reconnects = Box::new(|tell| {
+        tell(!AWAY.load(Ordering::SeqCst));
+        Ok(Box::new(()))
+    });
+    let by = Bringing::with_connection(Arc::clone(&pieces), from, reconnects);
     begins(&by);
     offered.bring("system", "/system.erofs", Arc::clone(&by));
     offered.lend("system", &folder).unwrap();
@@ -431,6 +445,49 @@ fn x_fr36_a_thread_that_waits_for_a_piece_holds_up_nothing_and_one_that_does_not
 fn x_fr36_a_program_whose_memory_does_not_come_gets_a_signal_and_no_other_does() {
     let pieces = run("broken", &broken_program(), |_, _| ());
     assert!(!pieces.has(piece_of(BROKEN)));
+}
+
+/// The user closes a program that waits for a connection, as it reads the piece and as it has it in its memory.
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+#[cfg(any(windows, target_os = "linux"))]
+fn x_fr37_a_program_that_waits_for_a_connection_is_told_of_and_ends_when_the_user_closes_it() {
+    for (name, by_touch) in [("closed-reads", false), ("closed-touches", true)] {
+        AWAY.store(true, Ordering::SeqCst);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let begins = |by: &Arc<Bringing>| {
+            let (of, told) = (Arc::downgrade(by), Arc::clone(&told));
+            by.on_waits(move |what| {
+                let by = of.upgrade().unwrap();
+                match &what {
+                    Waits::Begins(waiter) => by.close(waiter.number),
+                    Waits::Ends(_) => {
+                        // The piece comes from now on, for the one that made it.
+                        AWAY.store(false, Ordering::SeqCst);
+                        by.try_again();
+                    }
+                    Waits::StillAway => {}
+                }
+                told.lock().unwrap().push(what);
+            });
+        };
+        let place = std::env::temp_dir();
+        run_in(
+            &place,
+            name,
+            &ended_program(by_touch),
+            "",
+            begins,
+            |_, _| (),
+        );
+        let told = told.lock().unwrap();
+        let [Waits::Begins(waiter), Waits::Ends(ended)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(waiter.number, *ended);
+        assert!(!waiter.at_terminal && !waiter.name.is_empty());
+        println!("it was {waiter:?}");
+    }
 }
 
 /// Ends the host process below the kernel's that computed longest: the one that waits by now.

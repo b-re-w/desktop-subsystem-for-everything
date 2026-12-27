@@ -1409,6 +1409,7 @@ struct hosted_host {
 	 * their list for it, which it does once for each. The host sets HOSTED_IRQ_PIECES in the first processor's word
 	 * whenever a piece came or did not, and the kernel asks again then. `asked` is 0 the first time and is left as it is
 	 * after that: a piece that did not come since the first time fails, and one that did not before is asked for anew.
+	 * -EAGAIN is as 0, where one of them cannot come now, as the computer has no connection.
 	 */
 	long (*file_comes)(unsigned long open);
 	long (*file_ready)(unsigned long open, unsigned long at, unsigned long length, unsigned long *asked);
@@ -1433,6 +1434,13 @@ struct hosted_host {
 	 */
 	long (*room_want)(unsigned long open, unsigned long folder, unsigned long bytes);
 	long (*room_made)(unsigned long number);
+	/*
+	 * A program waits for a piece of which file_ready said -EAGAIN. `number` is the program's, and `seen` the one that it
+	 * has in its own namespace. `how` is HOSTED_WAITS_BEGINS as a thread of it begins to, HOSTED_WAITS_ENDS as it no longer
+	 * does, and 0 whenever HOSTED_IRQ_PIECES woke it in between, with HOSTED_WAITS_TERMINAL when the program has a
+	 * terminal. `name` ends with a zero and has 16 bytes at the most. 1 when the user has the program ended, or 0.
+	 */
+	long (*file_waits)(unsigned long open, unsigned long number, unsigned long seen, unsigned long how, const char *name);
 };
 
 #endif

@@ -11,7 +11,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use dsx_files::bytes::Bytes;
 use dsx_files::errno;
-use dsx_files::folder::{Bringing, Connect, Folders, Offered, PieceNews, Reconnects, READ};
+use dsx_files::folder::{
+    Bringing, Connect, Folders, Offered, PieceNews, Reconnects, Waiter, Waits, READ,
+};
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 
@@ -106,6 +108,9 @@ impl Bytes for From {
     }
 }
 
+/// Says whether there is a connection, in the host's place.
+type Tell = Box<dyn Fn(bool) + Send + Sync>;
+
 /// The two programs, and the file open in the kernel's.
 struct Both {
     scratch: Scratch,
@@ -115,7 +120,7 @@ struct Both {
     folders: Arc<Folders>,
     open: u64,
     by: Arc<Bringing>,
-    follows: Mutex<Receiver<Box<dyn Fn() + Send + Sync>>>,
+    follows: Mutex<Receiver<Tell>>,
     news: Mutex<Receiver<()>>,
     goes: Mutex<Receiver<()>>,
 }
@@ -140,7 +145,7 @@ fn both(name: &str) -> Both {
     });
     let offered = Arc::new(Offered::new());
     // The host's word on the connection is the test's to give, once somebody asked for it.
-    let (follow, follows) = channel::<Box<dyn Fn() + Send + Sync>>();
+    let (follow, follows) = channel::<Tell>();
     let follow: Mutex<Sender<_>> = Mutex::new(follow);
     let reconnects: Reconnects = Box::new(move |tell| {
         follow.lock().unwrap().send(tell).unwrap();
@@ -200,8 +205,10 @@ impl Both {
     fn wait(&self, piece: u64, asked: &mut u64) -> Result<u64, u32> {
         let news = self.news.lock().unwrap();
         loop {
-            if let Some(compared) = self.ready(piece, asked)? {
-                return Ok(compared);
+            match self.ready(piece, asked) {
+                Ok(Some(compared)) => return Ok(compared),
+                Ok(None) | Err(errno::EAGAIN) => {}
+                Err(why) => return Err(why),
             }
             news.recv().unwrap();
         }
@@ -476,14 +483,72 @@ fn x_fr37_a_piece_waits_for_a_connection_and_comes_once_there_is_one() {
     let tell = both.follows.lock().unwrap().recv().unwrap();
     assert_eq!(both.by.away(), 1);
     assert!(both.news.lock().unwrap().try_recv().is_err());
-    // The connection is another, and still leads nowhere: it goes on waiting.
-    tell();
-    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    // The connection is another, and still leads nowhere: it goes on waiting, and is known to.
+    tell(true);
+    let known = both.news.lock().unwrap().recv();
+    known.unwrap();
+    assert_eq!(both.ready(6, &mut asked), Err(errno::EAGAIN));
     both.from.away.store(false, Ordering::SeqCst);
     // Whether that was before the last try or after it, this is one more.
-    tell();
+    tell(true);
     assert_eq!(both.wait(6, &mut asked), Ok(1));
     assert!(both.is_whole(6));
+}
+
+#[test]
+fn x_fr37_who_waits_without_a_connection_is_told_of_and_may_be_ended() {
+    let both = both("waits");
+    let (tell, told) = channel();
+    let tell = Mutex::new(tell);
+    both.by
+        .on_waits(move |what| tell.lock().unwrap().send(what).unwrap());
+    both.from.away.store(true, Ordering::SeqCst);
+    let mut asked = 0;
+    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    let connected = both.follows.lock().unwrap().recv().unwrap();
+    connected(false);
+    both.news.lock().unwrap().recv().unwrap();
+    assert_eq!(both.ready(6, &mut asked), Err(errno::EAGAIN));
+    // Two threads of one program, and another program.
+    let waits = |number: u64, how: u64| {
+        let name = &b"python3"[..];
+        both.folders
+            .waits(both.open, (number, 7), how, name)
+            .unwrap()
+    };
+    assert!(!waits(70, Folders::BEGINS | Folders::AT_TERMINAL));
+    assert!(!waits(70, Folders::BEGINS | Folders::AT_TERMINAL));
+    assert!(!waits(80, Folders::BEGINS));
+    let waiter = |number: u64, at_terminal: bool| {
+        Waits::Begins(Waiter {
+            number,
+            seen: 7,
+            at_terminal,
+            name: "python3".into(),
+        })
+    };
+    assert_eq!(told.recv().unwrap(), waiter(70, true));
+    assert_eq!(told.recv().unwrap(), waiter(80, false));
+    // The user tries again, which leads nowhere.
+    both.by.try_again();
+    assert_eq!(told.recv().unwrap(), Waits::StillAway);
+    // Then the user has one of them ended.
+    both.by.close(70);
+    let news = both.news.lock().unwrap();
+    while !waits(70, 0) {
+        news.recv().unwrap();
+    }
+    assert!(!waits(80, 0));
+    waits(70, Folders::ENDS);
+    waits(70, Folders::ENDS);
+    assert_eq!(told.recv().unwrap(), Waits::Ends(70));
+    // The other goes on once there is a connection.
+    both.from.away.store(false, Ordering::SeqCst);
+    connected(true);
+    drop(news);
+    assert_eq!(both.wait(6, &mut asked), Ok(1));
+    waits(80, Folders::ENDS);
+    assert_eq!(told.recv().unwrap(), Waits::Ends(80));
 }
 
 #[test]
@@ -507,7 +572,7 @@ fn x_fr37_what_nobody_waits_for_goes_on_once_there_is_a_connection() {
     // The user removes one meanwhile, which does not come after all.
     both.by.leave(&[3], false).unwrap();
     both.from.away.store(false, Ordering::SeqCst);
-    tell();
+    tell(true);
     let news = both.news.lock().unwrap();
     while ![6, 7].iter().all(|&piece| both.by.pieces().has(piece)) {
         news.recv().unwrap();

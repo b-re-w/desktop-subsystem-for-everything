@@ -4,6 +4,7 @@ pub const EPERM: u32 = 1;
 pub const ENOENT: u32 = 2;
 pub const EIO: u32 = 5;
 pub const EBADF: u32 = 9;
+pub const EAGAIN: u32 = 11;
 pub const EACCES: u32 = 13;
 pub const EBUSY: u32 = 16;
 pub const EEXIST: u32 = 17;

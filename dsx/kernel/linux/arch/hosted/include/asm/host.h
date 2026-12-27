@@ -356,6 +356,10 @@ struct hosted_network {
 #define HOSTED_IRQ_GOES		4194304UL
 /* In a number that file_goes gives: the piece stays when a program has it in its memory. */
 #define HOSTED_PIECE_UNUSED	(1UL << 63)
+/* How a program waits for a piece that cannot come now (file_waits). */
+#define HOSTED_WAITS_TERMINAL	1UL
+#define HOSTED_WAITS_BEGINS	2UL
+#define HOSTED_WAITS_ENDS	4UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, one
