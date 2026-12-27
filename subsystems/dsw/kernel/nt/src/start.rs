@@ -964,6 +964,42 @@ mod tests {
         #[cfg(windows)]
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_code_that_lets_interrupts_in_goes_on_when_every_instruction_is_told() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // `sti`, `nop`, `cli`, `mov eax, 7`, `ret`.
+            let own = Program {
+                base: 0x1_8000_0000,
+                code: vec![0xFB, 0x90, 0xFA, 0xB8, 7, 0, 0, 0, 0xC3],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            let ran = std::thread::scope(|threads| {
+                let watch = Watch {
+                    // One that stays where it is would do so for ever.
+                    begins: &mut |stopper| {
+                        let stopper = stopper.unwrap();
+                        threads.spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            stopper.stop().unwrap();
+                        });
+                    },
+                    stands: &mut |_| false,
+                    steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
+                    looks: None,
+                };
+                run(&memory, &ready.start, Some(watch)).unwrap()
+            });
+            assert_eq!(ran.ended, Ended::Returned(7));
+            assert_eq!(told[..4], [1, 2, 3, 8]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
         fn w_fr1_every_instruction_is_told_to_whoever_asks_for_it() {
             let memory = Pool::create(64 << 20).unwrap();
             let files = kernel(vec![0xF4]);
