@@ -17,7 +17,7 @@ use std::io::{self, ErrorKind};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -827,6 +827,8 @@ pub struct Bringing {
     on_waits: OnceLock<Waiting>,
     on_came: OnceLock<Came>,
     on_stream: OnceLock<Streams>,
+    /// A piece came, or does not come any more.
+    moved: Condvar,
 }
 
 /// Hears how each answer of the server's went.
@@ -885,6 +887,9 @@ struct Brings {
     last_stream: u64,
     /// None is to come yet ([`Bringing::hold_more`]).
     holds: bool,
+    /// Since then nobody could be reached, and does not wait for it; and whether somebody did without a piece.
+    is_cut: bool,
+    lacks: bool,
     /// Those of which nobody waits for any, and that come once there is a connection.
     later: BTreeSet<u64>,
     going: Option<Going>,
@@ -983,6 +988,7 @@ impl Bringing {
             on_waits: OnceLock::new(),
             on_came: OnceLock::new(),
             on_stream: OnceLock::new(),
+            moved: Condvar::new(),
         })
     }
 
@@ -1004,6 +1010,7 @@ impl Bringing {
             on_waits: OnceLock::new(),
             on_came: OnceLock::new(),
             on_stream: OnceLock::new(),
+            moved: Condvar::new(),
         })
     }
 
@@ -1022,6 +1029,7 @@ impl Bringing {
             state.going = None;
             state.follows.take()
         };
+        self.moved.notify_all();
         drop(follows);
         self.pieces.close();
     }
@@ -1319,6 +1327,10 @@ impl Bringing {
         if away.is_empty() {
             return;
         }
+        if lock(&self.state).holds {
+            lock(&self.state).away.retain(|piece| !away.contains(piece));
+            return self.do_without(&away);
+        }
         self.say([&[AWAY][..], &bytes_of(&away)].concat());
         if has_waiters {
             self.tell_waits(Waits::StillAway);
@@ -1330,6 +1342,7 @@ impl Bringing {
         {
             let mut state = lock(&self.state);
             state.connected = Some(is_so);
+            state.is_cut &= !is_so;
             state.tried = match is_so {
                 true => state.away.clone(),
                 false => BTreeSet::new(),
@@ -1504,6 +1517,7 @@ impl Bringing {
                 stream.waited.remove(&piece);
             }
         }
+        self.moved.notify_all();
         self.say([&[CAME][..], &piece.to_le_bytes()].concat());
     }
 
@@ -1551,6 +1565,13 @@ impl Bringing {
     fn start(self: &Arc<Self>, mut these: Vec<u64>) {
         if these.is_empty() {
             return;
+        }
+        let does_without = {
+            let state = lock(&self.state);
+            state.holds && state.is_cut
+        };
+        if does_without {
+            return self.do_without(&these);
         }
         {
             let mut state = lock(&self.state);
@@ -1657,15 +1678,80 @@ impl Bringing {
     /// Has nothing come that nobody waits for before [`Bringing::go_on_with_more`]: the guest starts, for which
     /// every piece is wanted at once. It reads a little of many packages then, and the rest of those does not come
     /// for that.
+    ///
+    /// Nor does anybody wait for a connection meanwhile. A piece that cannot come is an error at once, since a
+    /// program that is held up holds up the start, which the guest gives up after a while. So one program fails
+    /// and the guest starts. The piece comes once there is a connection.
     pub fn hold_more(&self) {
-        lock(&self.state).holds = true;
+        let mut state = lock(&self.state);
+        state.holds = true;
+        state.is_cut = false;
+        state.lacks = false;
     }
 
-    /// The guest started: what nobody waits for may come from now on.
-    pub fn go_on_with_more(self: &Arc<Self>) {
-        lock(&self.state).holds = false;
+    /// The guest started: what nobody waits for may come from now on. Whether some program had to do without a
+    /// piece.
+    pub fn go_on_with_more(self: &Arc<Self>) -> bool {
+        let (lacks, again) = {
+            let mut state = lock(&self.state);
+            state.holds = false;
+            let lacks = std::mem::take(&mut state.lacks);
+            // Whoever could not be reached then, over a connection that is there, is asked once more now.
+            (lacks, lacks && state.connected == Some(true))
+        };
+        if again {
+            self.try_again();
+        }
         self.go_on();
         self.rest();
+        lacks
+    }
+
+    /// These are read by who starts, and cannot come.
+    fn do_without(&self, these: &[u64]) {
+        {
+            let state = &mut *lock(&self.state);
+            state.is_cut = true;
+            state.lacks = true;
+            // Those that are to come anyway do so from there.
+            let others = these.iter().filter(|piece| !state.more.contains(piece));
+            state.later.extend(others);
+        }
+        these
+            .iter()
+            .for_each(|&piece| self.failed(piece, errno::EIO));
+    }
+
+    /// Has `these` come as [`Bringing::have`] does, and returns once they are there, however long that takes. An error
+    /// says that one does not come.
+    pub fn have_all(self: &Arc<Self>, these: &[u64]) -> io::Result<()> {
+        self.have(these.iter().copied());
+        let comes = |state: &mut Brings| {
+            let mut left = these.iter().filter(|&&piece| !self.pieces.has(piece));
+            let is_coming = |piece: &&u64| {
+                let all = [&state.more, &state.asked, &state.later, &state.away];
+                all.iter().any(|some| some.contains(piece))
+            };
+            !state.is_over && left.any(|piece| is_coming(&piece))
+        };
+        drop(self.moved.wait_while(lock(&self.state), comes));
+        match these.iter().all(|&piece| self.pieces.has(piece)) {
+            true => Ok(()),
+            false => Err(io::Error::other("some of its pieces did not come")),
+        }
+    }
+
+    /// All pieces of the files that have some of `these`.
+    pub fn files_of(&self, these: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let length = self.pieces.length();
+        let mut found = these.clone();
+        for &piece in these {
+            if let Ok(along) = self.from.along(pieces::place(piece, length)) {
+                let end = along.end.min(length).div_ceil(pieces::PIECE);
+                found.extend(along.start / pieces::PIECE..end);
+            }
+        }
+        found
     }
 
     /// Has those come that nobody waits for, unless somebody waits for another now: whoever is the last of those
@@ -1877,6 +1963,7 @@ impl Bringing {
             None => (waited_away.iter()).for_each(|&piece| self.failed(piece, errno::EIO)),
         }
         self.start(left);
+        self.moved.notify_all();
     }
 
     /// Gets `these`, for which the disk had no room, once more when some could be made.

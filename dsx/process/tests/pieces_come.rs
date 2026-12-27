@@ -349,6 +349,33 @@ fn x_fr36_as_the_guest_starts_only_what_it_reads_comes() {
 }
 
 #[test]
+fn x_fr37_nobody_is_held_up_as_the_guest_starts_without_a_connection() {
+    let both = both("starts-away");
+    both.by.get_now(&[3]).unwrap();
+    both.by.hold_more();
+    both.from.away.store(true, Ordering::SeqCst);
+    let mut asked = 0;
+    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    let connected = both.follows.lock().unwrap().recv().unwrap();
+    connected(false);
+    assert_eq!(both.wait(6, &mut asked), Err(errno::EIO));
+    // From here on it is known, and nobody is asked again.
+    assert_eq!(both.wait(7, &mut 0), Err(errno::EIO));
+    assert_eq!(both.wait(3, &mut 0), Ok(1), "what is there is there");
+    assert!(both.by.go_on_with_more(), "it is told");
+    // They come with the connection, for the next start.
+    let of = Arc::clone(&both.by);
+    let all = std::thread::spawn(move || of.have_all(&[6, 7, 12]));
+    both.from.away.store(false, Ordering::SeqCst);
+    connected(true);
+    all.join().unwrap().unwrap();
+    assert!([6, 7, 12].iter().all(|&piece| both.by.pieces().has(piece)));
+    assert_eq!(both.wait(6, &mut 0), Ok(1), "who reads it now has it");
+    both.by.hold_more();
+    assert!(!both.by.go_on_with_more());
+}
+
+#[test]
 fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
     let both = both("makes-way");
     both.from.hold(8, false);
