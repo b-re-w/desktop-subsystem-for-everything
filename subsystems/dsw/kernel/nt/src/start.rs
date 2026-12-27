@@ -471,6 +471,25 @@ impl Place {
     }
 }
 
+/// What the instruction at `stands` touched itself, of all that was `touched` until it was done. Where the host tells no
+/// addresses, the tables on the way look like anything else that is touched.
+#[cfg(target_arch = "x86_64")]
+fn its_own(
+    memory: &Pool,
+    tables: u64,
+    are_told: bool,
+    stands: u64,
+    mut touched: Vec<(Touch, u64)>,
+) -> Vec<(Touch, u64)> {
+    if !are_told {
+        let ways = touched.iter().map(|(_, address)| *address).chain([stands]);
+        let ways = ways.flat_map(|it| crate::space::tables_to(memory, tables, it));
+        let ways: Vec<u64> = ways.collect();
+        touched.retain(|(touch, _)| !ways.contains(&(touch.at - touch.at % PAGE)));
+    }
+    touched
+}
+
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
@@ -642,19 +661,13 @@ pub fn run_from(
                 else {
                     continue;
                 };
-                // Where the host tells no addresses, the tables on the way look like anything else that is touched.
                 let tables = bare.standing().map_err(failed)?.tables;
-                let ways = touched.iter().map(|(_, address)| *address).chain([stands]);
-                let ways = ways
-                    .filter(|_| !are_told)
-                    .flat_map(|it| crate::space::tables_to(memory, tables, it));
-                let ways: Vec<u64> = ways.collect();
+                let touched = its_own(memory, tables, are_told, stands, touched);
                 let within = watch.as_mut().and_then(|watch| {
                     let from = watch.from?;
                     let (end, tells) = watch.within.as_mut()?;
                     touched
                         .iter()
-                        .filter(|(touch, _)| !ways.contains(&(touch.at - touch.at % PAGE)))
                         .for_each(|(touch, address)| tells(touch, *address));
                     (from..*end).contains(&at).then_some(())
                 });
@@ -726,8 +739,33 @@ pub fn run_from(
                 }
                 if is_sent || runs && from != *stands {
                     // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
-                    // did so far is done again when the handler is ready.
-                    let (stands, sent) = (*stands, *sent + 1);
+                    // did so far is done again when the handler is ready. But where the host does an instruction in
+                    // the processor's place, such as one that asks for an interrupt, the interrupt comes right behind
+                    // it and nothing is said: then the code comes back to the next one.
+                    let mut back = *stands;
+                    let mut sent = *sent + 1;
+                    let stretch = watch.as_mut().and_then(|watch| {
+                        let (end, tells) = watch.within.as_mut()?;
+                        Some((watch.from?..*end, tells))
+                    });
+                    if let Some((stretch, tells)) = stretch {
+                        // On the way to the gate it stands there still. In the handler that is on its stack, under
+                        // the fault's code where there is one.
+                        let on_stack = [0, 8].map(|at| standing.stack.wrapping_add(at));
+                        let on_stack = on_stack.map(|at| crate::space::read(memory, tables, at));
+                        let found = match is_sent {
+                            true => [Some(from), None],
+                            false => on_stack,
+                        };
+                        let mut found = found.into_iter().flatten();
+                        if let Some(next) = found.find(|at| stretch.contains(at) && at != stands) {
+                            its_own(memory, tables, are_told, *stands, std::mem::take(touched))
+                                .iter()
+                                .for_each(|(touch, address)| tells(touch, *address));
+                            (back, sent) = (next, 1);
+                        }
+                    }
+                    let stands = back;
                     interrupted.set(interrupted.get() + 1);
                     bare.look_at_all(false).map_err(failed)?;
                     place = Place::Outside;
