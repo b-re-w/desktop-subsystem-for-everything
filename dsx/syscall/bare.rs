@@ -64,6 +64,8 @@ pub enum Left {
     /// It made a fault, where they are watched for ([`Bare::watching`]). It stands there still, and the next
     /// run goes on to its own handler.
     Fault(Fault),
+    /// It went on to the instruction at `at`, where each is told of ([`Bare::watching`]).
+    Step { at: u64 },
     /// It reached for memory where the compartment has none.
     Missing { at: u64, write: bool },
     /// Whoever runs it was interrupted ([`Error`]'s kind of the same name).

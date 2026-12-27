@@ -91,8 +91,8 @@ impl Drop for Bare<'_> {
 
 impl<'a> Bare<'a> {
     /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
-    pub fn new(pool: &'a Pool, name: [u8; 12], watch: bool) -> Result<Self> {
-        if watch {
+    pub fn new(pool: &'a Pool, name: [u8; 12], watch: Option<bool>) -> Result<Self> {
+        if watch.is_some() {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "the host's KVM does not tell of the faults that the code handles itself",

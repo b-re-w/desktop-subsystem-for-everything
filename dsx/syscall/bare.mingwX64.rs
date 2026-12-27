@@ -94,15 +94,19 @@ pub struct Bare<'a> {
     /// Which pieces of the pool the partition has.
     has: Vec<bool>,
     asked: Asked,
+    steps: bool,
     counts: Counts,
 }
 
 /// The exceptions that are faults: not those of a debugger, and not the interrupt that nothing keeps off.
 const FAULTS: u64 = 0xFFFF_FFFF & !(1 << 1 | 1 << 2 | 1 << 3);
 const PAGE_FAULT: u8 = 14;
+/// What comes after an instruction that began with [`EACH`] among its flags.
+const STEP: u8 = 1;
+const EACH: u64 = 1 << 8;
 
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, name: [u8; 12], watch: bool) -> Result<Self> {
+    pub fn new(pool: &'a Pool, name: [u8; 12], watch: Option<bool>) -> Result<Self> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: room for the handle.
         check("WHvCreatePartition", unsafe {
@@ -116,7 +120,7 @@ impl<'a> Bare<'a> {
             })
         };
         property(WHvPartitionPropertyCodeProcessorCount, 1, 4)?;
-        if watch {
+        if let Some(steps) = watch {
             let (mut can, mut written) = (0u64, 0u32);
             // SAFETY: room for the eight bytes that the capability has.
             check("WHvGetCapability", unsafe {
@@ -127,10 +131,15 @@ impl<'a> Bare<'a> {
                     &mut written,
                 )
             })?;
-            let faults = can & FAULTS;
+            let told = if steps { FAULTS | 1 << STEP } else { FAULTS };
+            let faults = can & told;
             property(WHvPartitionPropertyCodeExceptionExitBitmap, faults, 8)?;
         }
-        let exits = if watch { EXITS | 1 << 2 } else { EXITS };
+        let exits = if watch.is_some() {
+            EXITS | 1 << 2
+        } else {
+            EXITS
+        };
         property(WHvPartitionPropertyCodeExtendedVmExits, exits, 8)?;
         property(
             WHvPartitionPropertyCodeLocalApicEmulationMode,
@@ -151,6 +160,7 @@ impl<'a> Bare<'a> {
             name,
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
+            steps: watch == Some(true),
             counts: Counts::default(),
         })
     }
@@ -252,7 +262,12 @@ impl<'a> Bare<'a> {
         self.set(WHvX64RegisterIdtr, table(start.gates))?;
         let (selector, task) = start.task;
         let task = segment(task.base, task.limit.into(), selector, STATE_SEGMENT);
-        self.set(WHvX64RegisterTr, task)
+        self.set(WHvX64RegisterTr, task)?;
+        if self.steps {
+            let flags = self.word(WHvX64RegisterRflags)?;
+            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
+        }
+        Ok(())
     }
 
     /// Gives the partition the piece of the pool that has the byte `at`. `false` when it has it, or there
@@ -307,7 +322,6 @@ impl<'a> Bare<'a> {
                 WHvRunVpExitReasonMemoryAccess => self.counts.memory += 1,
                 WHvRunVpExitReasonX64IoPortAccess => self.counts.ports += 1,
                 WHvRunVpExitReasonX64MsrAccess => self.counts.registers += 1,
-                WHvRunVpExitReasonException => self.counts.faults += 1,
                 _ => {}
             }
             // SAFETY: each arm reads the member of the union its exit reason fills, and any bits are a
@@ -379,6 +393,16 @@ impl<'a> Bare<'a> {
                         let value = access.Rdx << 32 | access.Rax & mask(4);
                         return Ok(Left::RegisterWrite { number, value });
                     }
+                    WHvRunVpExitReasonException
+                        if self.steps && context.Anonymous.VpException.ExceptionType == STEP =>
+                    {
+                        // The code may have loaded flags of its own.
+                        let flags = context.VpContext.Rflags;
+                        if flags & EACH == 0 {
+                            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
+                        }
+                        return Ok(Left::Step { at });
+                    }
                     WHvRunVpExitReasonException => {
                         let told = &context.Anonymous.VpException;
                         let fault = Fault {
@@ -393,6 +417,7 @@ impl<'a> Bare<'a> {
                         };
                         // The lowest bit says that it brings a code.
                         let has_code = told.ExceptionInfo.AsUINT32 & 1 != 0;
+                        self.counts.faults += 1;
                         self.go_on_to(&fault, has_code)?;
                         return Ok(Left::Fault(fault));
                     }
