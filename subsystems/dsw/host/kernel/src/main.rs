@@ -10,7 +10,8 @@
 //!                          in that time, then how, and ends. `--show` has it say what is
 //!                          in a structure then, such as `KiInitialThread:_KTHREAD`,
 //!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
-//!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
+//!                          `processor+0x180:_KPRCB`, in several, such as
+//!                          `CmpMachineHiveList:_HIVE_LIST_ENTRY[7]`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
 //!                          what each returns, which takes many times as long; with
 //!                          `--from` it begins when the kernel first goes into that function, or with `#2`

@@ -325,7 +325,8 @@ pub fn mark(
 }
 
 /// Says what is in the kernel's memory now, for `asked` as `place:_STRUCTURE`: every field that is not zero, by
-/// its first word. Without a structure it is the word at the place. The place is what [`address`] takes.
+/// its first word. With `[8]` behind the structure it is 8 of them,
+/// one behind another. Without a structure it is the word at the place. The place is what [`address`] takes.
 pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, asked: &str) {
     let read = |at: u64| space::read(memory, standing.tables, at);
     let (place, name) = match asked.split_once(':') {
@@ -335,6 +336,17 @@ pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, a
     let Some(at) = address(ready, symbols, &read, place) else {
         return println!("{asked}: there is no such place");
     };
+    if let Some((name, count)) = name.and_then(|name| name.strip_suffix(']')?.split_once('[')) {
+        let len = layout(symbols, name).map(|layout| layout.len as u64);
+        let (Ok(len), Some(count)) = (len, number(count)) else {
+            return println!("{asked}: there is no such structure, or no such number of them");
+        };
+        for index in 0..count {
+            let one = format!("{:#x}:{name}", at + index * len);
+            show(ready, symbols, memory, standing, &one);
+        }
+        return;
+    }
     let Some(name) = name else {
         let word = read(at).map(|word| word_told(ready, symbols, word));
         let word = word.unwrap_or_else(|| "no page is there".to_owned());
