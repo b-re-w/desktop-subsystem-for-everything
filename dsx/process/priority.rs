@@ -19,6 +19,8 @@ mod host;
 #[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
 pub(crate) use host::values;
 pub(crate) use host::{give, own};
+#[cfg(target_os = "linux")]
+pub(crate) use host::{give_thread, give_worker, makes_usual_threads};
 #[cfg(windows)]
 pub(crate) use host::{low, Ahead};
 

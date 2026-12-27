@@ -250,11 +250,8 @@ struct thread_struct {
 	unsigned int pass_command;
 	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
 	unsigned long host_pages;
-	/*
-	 * The address space the pages stay in after the task left it, as it ended or ran another
-	 * program, until its host thread is gone from them (mm/host.c); NULL for none.
-	 */
-	struct mm_struct *host_mm;
+	/* The task counts among those that run the code of its address space (kernel/ending.c). */
+	unsigned int lives;
 	/* The address space that the task's host thread was made in (mm/space.c); NULL without one. */
 	struct mm_struct *guest_mm;
 	/*

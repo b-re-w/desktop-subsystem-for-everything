@@ -596,28 +596,48 @@ void arch_alloc_page(struct page *page, int order)
 	}
 }
 
-bool hosted_run_takes(struct hosted_run *run, unsigned long most)
+/* As hosted_run_takes(), of pages that a process has in its own memory if `leaves`. */
+static bool takes(struct hosted_run *run, unsigned long most, gfp_t gfp, bool leaves)
 {
 	/* As the host's calls are the same: of 2 MiB, 256 KiB, 64 KiB, or whatever there is less of. */
 	static const unsigned int orders[] = { 9, 6, 4 };
 	unsigned int order = most > 1 ? min(ilog2(most), orders[0]) : 0, next = 0;
-	bool leaves = current->thread.leaves_page;
+	bool left = current->thread.leaves_page;
 
-	current->thread.leaves_page = hosted_host->page_owners;
+	current->thread.leaves_page = leaves;
 	run->pages = NULL;
 	while (order && !run->pages) {
-		run->pages = alloc_pages((GFP_TRANSHUGE_LIGHT | __GFP_CMA) & ~__GFP_COMP, order);
+		run->pages = alloc_pages(gfp & ~__GFP_COMP, order);
 		if (run->pages)
 			break;
 		while (next < ARRAY_SIZE(orders) && orders[next] >= order)
 			next++;
 		order = next < ARRAY_SIZE(orders) ? orders[next] : 0;
 	}
-	current->thread.leaves_page = leaves;
+	current->thread.leaves_page = left;
 	if (!run->pages)
 		return false;
 	split_page(run->pages, order);
 	run->left = 1UL << order;
+	return true;
+}
+
+bool hosted_run_takes(struct hosted_run *run, unsigned long most)
+{
+	return takes(run, most, GFP_TRANSHUGE_LIGHT | __GFP_CMA, hosted_host->page_owners);
+}
+
+bool hosted_run_takes_shared(struct hosted_run *run, unsigned long most)
+{
+	unsigned long at;
+
+	if (!takes(run, most, GFP_TRANSHUGE_LIGHT, false))
+		return false;
+	if (hosted_host->empties_for_all &&
+	    hosted_host->memory_empty(__pa(page_address(run->pages)), run->left << PAGE_SHIFT))
+		return true;
+	for (at = 0; at < run->left; at++)
+		clear_page(page_address(run->pages + at));
 	return true;
 }
 

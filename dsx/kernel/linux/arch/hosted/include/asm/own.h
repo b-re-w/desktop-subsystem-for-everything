@@ -159,5 +159,10 @@ void hosted_own_test_new(void *page);
  */
 struct hosted_run;
 bool hosted_run_takes(struct hosted_run *run, unsigned long most);
+/*
+ * The same with pages for memory that processes share, which are the kernel's and read as zeros. On a host
+ * that empties memory for all (empties_for_all) none of them takes memory before it is touched.
+ */
+bool hosted_run_takes_shared(struct hosted_run *run, unsigned long most);
 
 #endif

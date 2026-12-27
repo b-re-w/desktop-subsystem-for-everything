@@ -64,9 +64,9 @@ struct hosted_host {
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
 	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
-	 * `space`, or 0 when the host cannot run one; guest_close ends one. It returns 0 when the host's
-	 * thread may use its pages of the host's still (host_thread_pages): it was let go and has said
-	 * nothing since. They stay its own then, for as long as the space is there. 1 otherwise.
+	 * `space`, or 0 when the host cannot run one; guest_close ends one. The
+	 * host's thread may use its pages of the host's (host_thread_pages) for longer: guest_pages_free says
+	 * when it is off them.
 	 *
 	 * guest_run runs the thread's code until it needs the kernel, and says why in `left`.
 	 * `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
@@ -100,7 +100,7 @@ struct hosted_host {
 	 * nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 	 */
 	unsigned long (*guest_open)(unsigned long space);
-	unsigned long (*guest_close)(unsigned long thread);
+	void (*guest_close)(unsigned long thread);
 	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long how, struct hosted_left *left);
 	unsigned long (*guest_registers)(unsigned long thread, unsigned long *registers);
 	/*
@@ -471,7 +471,8 @@ struct hosted_host {
 	 * `thread`, which waits in the kernel: done by that thread, in the process's own memory,
 	 * where a word of a page that is the process's own is. `op` is a FUTEX_OP_* with `operand`,
 	 * or HOSTED_WORD_CMPXCHG, which writes `operand` where the word held `expected`. Returns
-	 * what the word held before, with bit 32 set; 0 when the thread did not, and the kernel
+	 * what the word held before, with bit 32 set; 0 when the thread did not, or the host asks no
+	 * thread because the program's own code could keep it from answering, and the kernel
 	 * brings the page and does it itself.
 	 */
 	unsigned long (*user_word)(unsigned long thread, unsigned long address, unsigned long op, unsigned long operand, unsigned long expected);
@@ -586,7 +587,8 @@ struct hosted_host {
 	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
 	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
 	 * names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
-	 * than it did.
+	 * than it did. Those of the other threads whose code runs are taken out of it, and space_wait says when
+	 * they are.
 	 */
 	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
@@ -603,8 +605,13 @@ struct hosted_host {
 	 * every program of the process, and in a space made by fork where its maker has them.
 	 */
 	void (*space_host)(unsigned long space, unsigned long address);
-	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
-	void (*guest_host_pages)(unsigned long thread, unsigned long address);
+	/*
+	 * The host's pages of guest thread `thread` are at `address`, from before it first runs. 1 when
+	 * the thread only begins with that: nothing is asked of it then until guest_run says that it is
+	 * there, before any of its code runs, with HOSTED_LEFT_AWAY while it is not and then with
+	 * HOSTED_LEFT_INTERRUPT. 0 otherwise.
+	 */
+	unsigned long (*guest_host_pages)(unsigned long thread, unsigned long address);
 	/*
 	 * The memory of the host as the guest's programs have it: the host counts the memory of the
 	 * kernel's process and of every guest process together. Writes, in bytes, all there is (less
@@ -797,8 +804,9 @@ struct hosted_host {
 	unsigned long (*breakpoints)(void);
 	/*
 	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
-	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
-	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
+	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 when
+	 * the thread is gone. The host's kernel may let no program ask for it: it refuses such an address
+	 * in a call it carries out then.
 	 */
 	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
 	/*
@@ -964,6 +972,13 @@ struct hosted_host {
 	unsigned long (*page_owners_ready)(unsigned long at);
 	unsigned long (*page_owners_leave)(unsigned long at, unsigned long length);
 	void (*page_owners_free)(unsigned long at, unsigned long length);
+	/*
+	 * A run of the host's pages (host_thread_pages) that a thread of address space `space` had, closed
+	 * with guest_close since, and where nothing of the host's is any more: its address, once, or 0 for
+	 * none. The addresses of a closed thread's run stay the host's until it is said here. The host
+	 * thread leaves them by itself, and nobody waits for that.
+	 */
+	unsigned long (*guest_pages_free)(unsigned long space);
 	/*
 	 * Whether the host would have `length` bytes more for the guest now: 0 when it has not, 1 when it
 	 * has, 2 when it has not but a guest process that the kernel let go of has not ended yet, whose
@@ -1184,6 +1199,28 @@ struct hosted_host {
 	 */
 	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
 	/*
+	 * No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
+	 * it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
+	 * their threads had asked once none of its code runs. The process's memory is there until space_close.
+	 * Only where threads are let go (HOSTED_LEFT_AWAY).
+	 */
+	void (*space_stop)(unsigned long space);
+	/*
+	 * The kernel's task `task` is about to wait for the threads of address space `space` as `until` says
+	 * (HOSTED_SPACE_*), and guests_woken gives it back as for guest_wait, whose answers these are.
+	 * space_wait_over says that `task` waits no more all the same: 1 when the host kept it still, and does not
+	 * give it any more. Only where threads are let go (HOSTED_LEFT_AWAY); elsewhere there is nothing to wait
+	 * for.
+	 */
+	unsigned long (*space_wait)(unsigned long space, unsigned long until, unsigned long task);
+	unsigned long (*space_wait_over)(unsigned long task);
+	/*
+	 * The page of the kernel's memory at `at` holds zeros for good, and is what the kernel shows a guest
+	 * process, to be read, where it reads memory that it never wrote. A host may show it a page of zeros of
+	 * its own there. Said once, before any guest process runs.
+	 */
+	void (*page_of_zeros)(unsigned long at);
+	/*
 	 * What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
 	 * address space has: the host uses their memory for something else until the kernel touches them
 	 * again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
@@ -1356,6 +1393,12 @@ struct hosted_host {
 	 * does.
 	 */
 	long (*link_lend_file)(unsigned long link, unsigned long open, unsigned long from, unsigned long length, unsigned long address, const unsigned long *key, unsigned long past);
+	/*
+	 * 1 where what memory_empty takes is gone for every process that has the pages mapped as well, and each page
+	 * takes memory again only once one of them touches it, as zeros: a host whose memory for the guest is a file
+	 * (Linux). The kernel has pages that processes share read as zeros by it then, and writes none itself.
+	 */
+	unsigned long empties_for_all;
 };
 
 #endif

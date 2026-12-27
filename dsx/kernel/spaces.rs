@@ -484,6 +484,28 @@ pub trait Spaces: Sync {
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}
 
+    /// The kernel's task `task` is about to wait for the threads of `space`, as `until` says, and is given
+    /// back as by [`Spaces::wait`], whose answers these are: [`Waited::Asked`] when there is nothing to wait
+    /// for.
+    fn wait_space(&self, _space: u64, _until: Until, _task: u64) -> Waited {
+        Waited::Asked
+    }
+
+    /// `task` waits no more, though what [`Spaces::wait_space`] kept it for is not over. `true` when it was
+    /// kept still: [`Spaces::woken`] does not give it then.
+    fn wait_space_no_more(&self, _task: u64) -> bool {
+        false
+    }
+
+    /// The kernel's page at `at` holds zeros for good, and is what a process is shown, to be read, where
+    /// it reads memory that it never wrote. Said once, before any process runs.
+    fn zeros_at(&self, _at: u64) {}
+
+    /// None of the kernel's tasks runs the code of `space` any more, and some of them wait for threads of
+    /// it that are away: the host stops its process for good and those tasks are woken as if the threads
+    /// had asked, once none of its code runs. The process's memory stays until the space is closed.
+    fn stop(&self, _space: u64) {}
+
     /// The tasks whose threads asked since the kernel last called, as many as fit in `tasks`.
     /// How many; those left over come with the next call.
     fn woken(&self, _tasks: &mut [u64]) -> usize {
@@ -625,8 +647,8 @@ pub trait Spaces: Sync {
     }
 
     /// Whether the calls of the ARM64 thread that the host's kernel carries out itself may be
-    /// passed tagged addresses from its next run on. `false`, with the thread as it was, when the
-    /// thread is gone or that kernel lets no program ask for it.
+    /// passed tagged addresses from its next run on, if that kernel lets a program ask for it.
+    /// `false` when the thread is gone or its processor has none.
     fn pass_tagged(&self, _thread: u64, _on: bool) -> bool {
         false
     }
@@ -831,8 +853,21 @@ pub trait Spaces: Sync {
     fn place_host(&self, _space: u64, _address: u64) {}
 
     /// The host's pages of guest thread `thread` are at `address`, from before the thread first
-    /// runs, until it is closed.
-    fn place_thread_host(&self, _thread: u64, _address: u64) {}
+    /// runs. They stay there after it is closed until [`Spaces::free_thread_pages`] says otherwise.
+    ///
+    /// `true` when the thread only begins with that. Nothing is asked of it then until
+    /// [`Spaces::run`] says that it is there, before any of its code runs: with [`Left::Away`] while
+    /// it is not, and then with [`Left::Interrupt`].
+    fn place_thread_host(&self, _thread: u64, _address: u64) -> bool {
+        false
+    }
+
+    /// Where a closed thread of `space` had its pages of the host's, once nothing of the host's is
+    /// there any more. Each is said once. Nobody waits for the host thread: a guest process may keep
+    /// one from ending, and keeps no more than those addresses of its own by it.
+    fn free_thread_pages(&self, _space: u64) -> Option<u64> {
+        None
+    }
 }
 
 /// What a process is to the user of the guest, as the guest's own manager of its programs says.
@@ -1025,6 +1060,15 @@ pub enum Left {
     Inside,
     /// The host cannot run the thread any more.
     Gone,
+}
+
+/// What a task of the kernel's waits for in a whole process ([`Spaces::wait_space`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// Each thread that [`Spaces::pass_narrow`] took out of its code for another one has left it.
+    Out,
+    /// So few of its threads that were told to end are still there that it may have a new one.
+    Left,
 }
 
 /// What a socket is for that a guest process makes for the kernel ([`Spaces::make_socket`]).

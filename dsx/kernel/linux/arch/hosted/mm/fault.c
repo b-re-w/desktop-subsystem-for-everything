@@ -111,7 +111,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 				vma->vm_ops->map_pages;
 		current->thread.mapped = &mapped;
 		/* One of a call that names a range is none of a program that walks through its memory. */
-		walks = fresh && !current->thread.run && hosted_walk_begins(vma, address, &run);
+		walks = own && (access & HOSTED_ACCESS_WRITE) && !current->thread.run &&
+			hosted_page_none(mm, address) && hosted_walk_begins(vma, address, &run);
 		if (walks)
 			current->thread.run = &run;
 		fault = handle_mm_fault(vma, address, flags, NULL);
@@ -121,15 +122,21 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		 * host's call to touch a page near this one. What a fault entered that is tried again is told
 		 * of with the rest, and one that is over without the lock of the address space takes it.
 		 */
-		if (fault & VM_FAULT_COMPLETED && mapped.start < mapped.end) {
+		if (fault & VM_FAULT_COMPLETED && (walks || mapped.start < mapped.end)) {
 			mmap_read_lock(mm);
 			hosted_space_mapped(mm, &mapped);
+			/* So ends each first write to a page of memory that processes share. */
+			if (walks) {
+				hosted_walk_goes_on_again(mm, address, &run);
+				hosted_walk_over(mm, &run, true);
+				walks = false;
+			}
 			mmap_read_unlock(mm);
 		} else if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY))) {
 			hosted_space_mapped(mm, &mapped);
 		}
-		if (walks && (fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY | VM_FAULT_ERROR))) {
-			hosted_walk_over(mm, &run, !(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY)));
+		if (walks && (fault & (VM_FAULT_RETRY | VM_FAULT_ERROR))) {
+			hosted_walk_over(mm, &run, !(fault & VM_FAULT_RETRY));
 			walks = false;
 		}
 		current->thread.touched = 0;
@@ -174,7 +181,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (unused || ((attached || (access & HOSTED_ACCESS_WRITE) ||
 				!hosted_space_shown(vma, address)) &&
 			       !hosted_space_given(vma, address)))
-			hosted_space_around(vma, address,
+				hosted_space_around(vma, address,
 					    told && hosted_page_attached(mm, address, access));
 		if (access & HOSTED_ACCESS_WRITE)
 			hosted_space_alone(vma, address);
