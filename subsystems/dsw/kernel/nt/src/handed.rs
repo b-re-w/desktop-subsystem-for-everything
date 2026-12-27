@@ -337,9 +337,11 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     /// Two more: the kernel puts them behind `\REGISTRY\`, the first and then the second, for the place where the hive
     /// is mounted. It asks for nothing where one is zero.
     const PLACE: [(usize, &str); 2] = [(0x38, "MACHINE\\\0"), (0x30, "SYSTEM\0")];
-    /// The kernel compared the first with `RegistryBase` and read a hive's first words from the second. One hive in
-    /// one piece at both is what it took.
-    const HIVE: [usize; 2] = [0x18, 0x20];
+    /// Where the hive is, with its first page. The kernel sums that page up and copies from behind it.
+    ///
+    /// The word before it, at 0x18, is zero here and not known yet. It is no address: the kernel took one that leads
+    /// nowhere just as well, and it reads it in six places without going there.
+    const HIVE: usize = 0x20;
     /// Where bits are, twice, each with a word behind it. The kernel copied a bit for each 512 bytes of the hive from
     /// what the first said, whatever was in the word behind it. That one is taken to be how many bits there are, and
     /// the bits to say which parts the loader changed and the file does not have yet, as `DirtyVector` and
@@ -354,9 +356,7 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
         let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         put(place, space.give(&text, Holds::Heap)?);
     }
-    for place in HIVE {
-        put(place, at);
-    }
+    put(HIVE, at);
     for (place, count) in BITS {
         // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
         let none = vec![0; bits.div_ceil(64) as usize * 8];
