@@ -17,6 +17,7 @@
   "Option_host-name": "Tên máy chủ",
   "Option_hosts-file": "DSL ghi /etc/hosts",
   "Option_resolv-conf": "DSL ghi /etc/resolv.conf",
+  "Option_time-zone": "Dùng múi giờ của máy tính này",
   "Option_windows-programs": "Chạy chương trình Windows",
   "Option_windows-path": "Thêm PATH của Windows",
   "User_None": "Chưa được thiết lập. Terminal đầu tiên của bản phân phối này sẽ hỏi tên và mật khẩu.",

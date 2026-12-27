@@ -24,6 +24,7 @@ pub enum Setting {
     HostName,
     HostsFile,
     ResolvConf,
+    TimeZone,
     Drives,
     WindowsPrograms,
     WindowsPath,
@@ -32,12 +33,13 @@ pub enum Setting {
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Setting; 8] = [
+    pub const ALL: [Setting; 9] = [
         DefaultUser,
         BootCommand,
         HostName,
         HostsFile,
         ResolvConf,
+        TimeZone,
         Drives,
         WindowsPrograms,
         WindowsPath,
@@ -51,6 +53,7 @@ impl Setting {
             HostName => "host-name",
             HostsFile => "hosts-file",
             ResolvConf => "resolv-conf",
+            TimeZone => "time-zone",
             Drives => "drives",
             WindowsPrograms => "windows-programs",
             WindowsPath => "windows-path",
@@ -69,6 +72,7 @@ impl Setting {
             HostName => ("network", "hostname"),
             HostsFile => ("network", "generateHosts"),
             ResolvConf => ("network", "generateResolvConf"),
+            TimeZone => ("time", "useWindowsTimezone"),
             Drives => ("automount", "enabled"),
             WindowsPrograms => ("interop", "enabled"),
             WindowsPath => ("interop", "appendWindowsPath"),
@@ -129,6 +133,7 @@ impl Settings {
             HostName => self.host_name = Some(host_name(value)?),
             HostsFile => self.hosts_file = Some(switch(value)?),
             ResolvConf => self.resolv_conf = Some(switch(value)?),
+            TimeZone => self.time_zone = Some(switch(value)?),
             Drives => self.drives = Some(switch(value)?),
             WindowsPrograms => self.windows_programs = Some(switch(value)?),
             WindowsPath => self.windows_path = Some(switch(value)?),
@@ -145,6 +150,7 @@ impl Settings {
             HostName => self.host_name.as_deref(),
             HostsFile => word(self.hosts_file),
             ResolvConf => word(self.resolv_conf),
+            TimeZone => word(self.time_zone),
             Drives => word(self.drives),
             WindowsPrograms => word(self.windows_programs),
             WindowsPath => word(self.windows_path),
@@ -192,6 +198,7 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
         host_name: text(&chosen.host_name, &first.host_name),
         hosts_file: own(chosen.hosts_file, first.hosts_file),
         resolv_conf: own(chosen.resolv_conf, first.resolv_conf),
+        time_zone: own(chosen.time_zone, first.time_zone),
         drives: Some(opens(chosen.drives, first.drives)),
         windows_programs: Some(programs),
         windows_path: Some(programs && opens(chosen.windows_path, first.windows_path)),
@@ -311,6 +318,16 @@ mod tests {
         let runs = effective(&chosen, &first, false);
         assert_eq!(runs.default_user.as_deref(), Some("root"));
         assert_eq!((runs.drives, runs.hosts_file), (Some(true), Some(true)));
+    }
+
+    #[test]
+    fn l_fr19_a_distribution_has_the_hosts_time_zone_unless_it_says_otherwise() {
+        let runs = |chosen: &Settings, first: &Settings| effective(chosen, first, false).time_zone;
+        let nothing = Settings::default();
+        assert_eq!(runs(&nothing, &nothing), Some(true));
+        let (first, wrong) = read("[time]\nuseWindowsTimezone=false\n");
+        assert_eq!((wrong.len(), runs(&nothing, &first)), (0, Some(false)));
+        assert_eq!(runs(&of(&[(TimeZone, "on")]), &first), Some(true));
     }
 
     #[test]

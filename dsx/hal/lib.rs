@@ -47,6 +47,7 @@
 //!   HAL.
 //! - [`self_run`]: what a HAL asks of a child of its own program, which every program serving
 //!   the HALs answers.
+//! - [`time_zone`]: the host's time zone, which a guest shows its time in.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
 //!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
 //! - [`web_connections`]: connections to the web that the host's own library keeps from one question to the next.
@@ -69,6 +70,9 @@ pub mod capability_access;
 pub mod connection;
 pub mod display_refresh;
 pub mod dns_servers;
+#[cfg(target_os = "linux")]
+#[path = "file_watch.linux.rs"]
+mod file_watch;
 pub mod gamepads;
 pub mod geocode;
 pub mod graphics_link;
@@ -88,6 +92,7 @@ pub mod render_gpu;
 pub mod renderer_memory;
 pub mod self_run;
 pub mod sensors;
+pub mod time_zone;
 pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;

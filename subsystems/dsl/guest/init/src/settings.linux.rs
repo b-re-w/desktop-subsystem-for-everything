@@ -49,6 +49,9 @@ const RESOLV_FILES: [&str; 2] = [
     "/run/systemd/resolve/resolv.conf",
 ];
 
+/// Where a distribution has the rules of the time zones.
+const ZONES: &str = "/usr/share/zoneinfo";
+
 /// What the distribution `id` says of its settings itself.
 pub fn read(id: &str, layers: Layers) -> Settings {
     let (settings, wrong) = match text(layers) {
@@ -155,6 +158,58 @@ fn replace_file(path: &Path, text: &str) -> io::Result<()> {
         .open(&new)?
         .write_all(text.as_bytes())?;
     fs::rename(new, path)
+}
+
+/// Has the distribution `id`, whose files are at `root`, be in the host's time zone, of which `names` has every name, the
+/// best one first. Its own rules say what the time is there: without those it stays as it is. That is as WSL does it, but
+/// for `/etc/timezone`, which is written only where the distribution has one: Debian and Ubuntu remove it by now. As with
+/// the names of hosts, one that cannot be is said, and in nobody's way.
+pub fn follow_time_zone(id: &str, root: &Path, names: &[String]) {
+    let done = Root::open(root).and_then(|tree| lead_to_zone(&tree, names));
+    if let Err(why) = done {
+        eprintln!("dsl-init: {id} is not in the host's time zone: {why}");
+    }
+}
+
+/// Nothing of the rules is read here, only whether they are there: a system that comes in pieces has all names, and its
+/// files later.
+fn lead_to_zone(tree: &Root, names: &[String]) -> io::Result<()> {
+    let is_there = |path: &str| tree.at(path, libc::O_PATH).is_ok();
+    let etc = path_of(&tree.at("/etc", libc::O_PATH | libc::O_DIRECTORY)?);
+    let link = Path::new(&etc).join("localtime");
+    let known: Vec<&String> = (names.iter())
+        .filter(|name| is_there(&format!("{ZONES}/{name}")))
+        .collect();
+    let name = match (known.first(), names.first()) {
+        (Some(name), _) => *name,
+        (None, None) => return Ok(()),
+        // It has no rules at all. Once somebody installs them, the link leads there.
+        (None, Some(name)) if !is_there(ZONES) && fs::symlink_metadata(&link).is_err() => name,
+        (None, Some(name)) => {
+            let why = format!("it has no rules for {name}. The package tzdata has them");
+            return Err(io::Error::new(io::ErrorKind::NotFound, why));
+        }
+    };
+    let leads = fs::read_link(&link).unwrap_or_default();
+    let leads = leads.to_string_lossy();
+    let leads = leads.trim_start_matches("../").trim_start_matches('/');
+    let to = |name: &str| format!("{}/{name}", &ZONES[1..]);
+    // Another name of the same time zone does as well.
+    let name = match known.iter().find(|name| to(name) == leads) {
+        Some(name) => name,
+        None => {
+            let new = beside(&link);
+            remove(&new)?;
+            symlink(format!("../{}", to(name)), &new)?;
+            fs::rename(new, &link)?;
+            name
+        }
+    };
+    let text = Path::new(&etc).join("timezone");
+    if fs::symlink_metadata(&text).is_ok() {
+        replace_file(&text, &format!("{name}\n"))?;
+    }
+    Ok(())
 }
 
 /// Has `path` be a link to the file with the DNS servers that DSL makes, as the publisher's is.
@@ -333,6 +388,61 @@ mod tests {
         fs::write(etc.join("hosts"), "mine").unwrap();
         write_files("a-1.2", &root, &Settings::default());
         assert!(hosts().starts_with("# DSL"));
+        fs::remove_dir_all(place).unwrap();
+    }
+
+    fn zone(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn l_fr1_a_distribution_is_in_the_hosts_time_zone() {
+        let [place, root, _] = layers("zone");
+        let etc = root.join("etc");
+        let zones = root.join("usr/share/zoneinfo");
+        for name in ["Asia/Seoul", "Asia/Calcutta", "Europe/Berlin"] {
+            fs::create_dir_all(zones.join(name).parent().unwrap()).unwrap();
+            fs::write(zones.join(name), "rules").unwrap();
+        }
+        let is = || fs::read_link(etc.join("localtime")).unwrap();
+        symlink("/usr/share/zoneinfo/Etc/UTC", etc.join("localtime")).unwrap();
+        follow_time_zone("a", &root, &zone(&["Asia/Seoul"]));
+        assert_eq!(is(), Path::new("../usr/share/zoneinfo/Asia/Seoul"));
+        // It has no such file, and gets none that others would have to keep right.
+        assert!(!etc.join("timezone").exists());
+        // An older one knows the time zone by the name from before.
+        fs::write(etc.join("timezone"), "Etc/UTC\n").unwrap();
+        follow_time_zone("a", &root, &zone(&["Asia/Kolkata", "Asia/Calcutta"]));
+        assert_eq!(is(), Path::new("../usr/share/zoneinfo/Asia/Calcutta"));
+        let text = || fs::read_to_string(etc.join("timezone")).unwrap();
+        assert_eq!(text(), "Asia/Calcutta\n");
+        // One that is right by its other name, or written another way, stays.
+        fs::write(zones.join("Asia/Kolkata"), "rules").unwrap();
+        fs::remove_file(etc.join("localtime")).unwrap();
+        symlink("/usr/share/zoneinfo/Asia/Calcutta", etc.join("localtime")).unwrap();
+        follow_time_zone("a", &root, &zone(&["Asia/Kolkata", "Asia/Calcutta"]));
+        assert_eq!(is(), Path::new("/usr/share/zoneinfo/Asia/Calcutta"));
+        // One that it does not know leaves what it has, and so does a host without a name for its own.
+        for names in [zone(&["Asia/Nowhere"]), Vec::new()] {
+            follow_time_zone("a", &root, &names);
+            assert_eq!(is(), Path::new("/usr/share/zoneinfo/Asia/Calcutta"));
+            assert_eq!(text(), "Asia/Calcutta\n");
+        }
+        fs::remove_dir_all(place).unwrap();
+    }
+
+    #[test]
+    fn l_fr1_a_distribution_without_rules_of_time_zones_is_right_once_it_has_some() {
+        let [place, root, _] = layers("no-zones");
+        let link = root.join("etc/localtime");
+        // A file that somebody put there by hand is all that it has, and stays.
+        fs::write(&link, "rules").unwrap();
+        follow_time_zone("a", &root, &zone(&["Asia/Seoul"]));
+        assert_eq!(fs::read_to_string(&link).unwrap(), "rules");
+        fs::remove_file(&link).unwrap();
+        follow_time_zone("a", &root, &zone(&["Asia/Seoul"]));
+        let leads = fs::read_link(&link).unwrap();
+        assert_eq!(leads, Path::new("../usr/share/zoneinfo/Asia/Seoul"));
         fs::remove_dir_all(place).unwrap();
     }
 

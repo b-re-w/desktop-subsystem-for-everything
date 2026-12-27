@@ -17,6 +17,7 @@
   "Option_host-name": "Host name",
   "Option_hosts-file": "DSL writes /etc/hosts",
   "Option_resolv-conf": "DSL writes /etc/resolv.conf",
+  "Option_time-zone": "Use this computer's time zone",
   "Option_windows-programs": "Run Windows programs",
   "Option_windows-path": "Add the PATH of Windows",
   "User_None": "Not set up yet. The first terminal of this distribution asks for a name and a password.",

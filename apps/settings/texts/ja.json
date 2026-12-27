@@ -17,6 +17,7 @@
   "Option_host-name": "ホスト名",
   "Option_hosts-file": "DSL が /etc/hosts を作成する",
   "Option_resolv-conf": "DSL が /etc/resolv.conf を作成する",
+  "Option_time-zone": "このコンピューターのタイムゾーンを使う",
   "Option_windows-programs": "Windows プログラムを実行する",
   "Option_windows-path": "Windows の PATH を追加する",
   "User_None": "まだ設定されていません。このディストリビューションのターミナルを初めて開くと、名前とパスワードをたずねます。",
