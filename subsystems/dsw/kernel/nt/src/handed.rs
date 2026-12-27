@@ -182,16 +182,30 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         extension.number("ApiSetSchemaSize", given.linked.sets.len() as u32)?;
     }
 
+    let expected = expected(space, given.linked);
+    if let Some(expected) = expected {
+        let lens = [layout.len, more.len].map(|len| len as u32);
+        if expected.lens != lens {
+            return Err(format!(
+                "the kernel expects to be handed {:?} bytes, and its symbols tell of {lens:?}",
+                expected.lens
+            ));
+        }
+        if extension.has("MajorRelease") {
+            extension.number("MajorRelease", expected.release)?;
+        }
+    }
+    let (major, minor) = expected.map_or((10, 0), |it| (it.major, it.minor));
     let mut block = Filled::new(&layout);
-    block.number("OsMajorVersion", 10)?;
-    block.number("OsMinorVersion", 0)?;
+    block.number("OsMajorVersion", major)?;
+    block.number("OsMinorVersion", minor)?;
     block.number("Size", layout.len as u32)?;
     block.word("KernelStack", stack)?;
     if block.has("KernelStackSize") {
         block.number("KernelStackSize", STACK as u32)?;
     }
-    // The thread that runs when there is nothing to do has a stack of its own, since the first one is in use
-    // as that thread is made.
+    // The first thread, which runs on when there is nothing to do, has a stack of its own: the kernel keeps
+    // the one that it begins on for other things.
     let idle = space.take(STACK, PAGE, Holds::Stack)?;
     space.map(KERNEL + idle, idle, STACK, dsx_memory::Access::READ_WRITE)?;
     let idle = KERNEL + idle + STACK;
@@ -281,6 +295,42 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         block: block_at,
         stack,
         processor,
+    })
+}
+
+/// What the kernel says that it expects of its loader.
+#[derive(Clone, Copy)]
+struct Expected {
+    major: u32,
+    minor: u32,
+    /// The number of its release, as its maker's headers for programmers have it.
+    release: u32,
+    /// How long the structure and its extension are.
+    lens: [u32; 2],
+}
+
+/// The kernel gives this to its loader under a name of its own: six numbers, of which the first says that
+/// they are these. `None` for one that gives none.
+fn expected(space: &Space<'_>, linked: &Linked) -> Option<Expected> {
+    let at = linked.libraries.first()?.export("NtImageInfo")?;
+    let read = |index: u64| crate::space::read(space.memory(), space.top(), at + index * 8);
+    let words = [read(0)?, read(1)?, read(2)?];
+    let [form, major, minor, release, len, more] = {
+        let halves = words.map(|word| [word as u32, (word >> 32) as u32]);
+        [
+            halves[0][0],
+            halves[0][1],
+            halves[1][0],
+            halves[1][1],
+            halves[2][0],
+            halves[2][1],
+        ]
+    };
+    (form == 0).then_some(Expected {
+        major,
+        minor,
+        release,
+        lens: [len, more],
     })
 }
 

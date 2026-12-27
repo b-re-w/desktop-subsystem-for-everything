@@ -423,14 +423,22 @@ mod tests {
     const BASE: u64 = 0x1_4000_0000;
 
     fn kernel(code: Vec<u8>) -> Files {
+        // The form, the version, the release, and how long the two structures are.
+        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 168, 32];
         let own = Program {
             base: BASE,
             code,
-            data: vec![(0x100, (BASE + u64::from(DATA)).to_le_bytes().to_vec())],
+            data: vec![
+                (0x100, (BASE + u64::from(DATA)).to_le_bytes().to_vec()),
+                (
+                    0x200,
+                    expects.iter().flat_map(|it| it.to_le_bytes()).collect(),
+                ),
+            ],
             addresses: vec![DATA + 0x100],
+            exports: vec![("NtImageInfo", Gives::At(DATA + 0x200))],
             imports: vec![("hal.dll", vec!["Twice"])],
             symbols: Some(symbols::ID),
-            ..Program::default()
         };
         // `lea rax, [rcx + rcx]`, `ret`.
         let hal = Program {
@@ -520,7 +528,12 @@ mod tests {
                 (160, "Process"),
             ]),
             structure(0, 0x1000, 168, "_LOADER_PARAMETER_BLOCK"),
-            list(&[(0, "Size"), (8, "AcpiTable"), (16, "AcpiTableSize")]),
+            list(&[
+                (0, "Size"),
+                (8, "AcpiTable"),
+                (16, "AcpiTableSize"),
+                (24, "MajorRelease"),
+            ]),
             structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
                 (0, "AnsiCodePageData"),
@@ -644,6 +657,8 @@ mod tests {
         let idle = word(gates + 4216);
         assert_ne!(idle, word(block + 64));
         assert_eq!(word(ready.start.task.1.base + 4), idle);
+        // The release that the kernel says it is.
+        assert_eq!(number(word(block + 144) + 24), 0x0A00_0010);
         assert_eq!(read(idle - 8, 8), [0; 8]);
         let symbols = Symbols::read(&structures()).unwrap();
         let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);
