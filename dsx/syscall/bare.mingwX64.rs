@@ -11,7 +11,7 @@
 use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, Table};
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
-use dsx_memory::{Pool, VIEW};
+use dsx_memory::{Pool, PAGE, VIEW};
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -95,6 +95,9 @@ pub struct Bare<'a> {
     has: Vec<bool>,
     asked: Asked,
     steps: bool,
+    /// The pages that are looked at, and those of them that the code has for one instruction.
+    looked_at: Vec<u64>,
+    open: Vec<u64>,
     counts: Counts,
 }
 
@@ -120,7 +123,7 @@ impl<'a> Bare<'a> {
             })
         };
         property(WHvPartitionPropertyCodeProcessorCount, 1, 4)?;
-        if let Some(steps) = watch {
+        if watch.is_some() {
             let (mut can, mut written) = (0u64, 0u32);
             // SAFETY: room for the eight bytes that the capability has.
             check("WHvGetCapability", unsafe {
@@ -131,8 +134,7 @@ impl<'a> Bare<'a> {
                     &mut written,
                 )
             })?;
-            let told = if steps { FAULTS | 1 << STEP } else { FAULTS };
-            let faults = can & told;
+            let faults = can & (FAULTS | 1 << STEP);
             property(WHvPartitionPropertyCodeExceptionExitBitmap, faults, 8)?;
         }
         let exits = if watch.is_some() {
@@ -161,6 +163,8 @@ impl<'a> Bare<'a> {
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
             steps: watch == Some(true),
+            looked_at: Vec::new(),
+            open: Vec::new(),
             counts: Counts::default(),
         })
     }
@@ -282,6 +286,13 @@ impl<'a> Bare<'a> {
         let start = at - at % VIEW;
         let len = VIEW.min(self.pool.len() - start);
         self.pool.commit(start, len)?;
+        self.map(start, len)?;
+        self.has[(at / VIEW) as usize] = true;
+        Ok(true)
+    }
+
+    /// Gives the partition these bytes of the pool, which are committed.
+    fn map(&self, start: u64, len: u64) -> Result<()> {
         // What the code may do with a page is in its own tables.
         const ALL: WHV_MAP_GPA_RANGE_FLAGS =
             WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute;
@@ -289,9 +300,35 @@ impl<'a> Bare<'a> {
         // SAFETY: committed memory of the pool, which outlives this value and so the partition.
         check("WHvMapGpaRange", unsafe {
             WHvMapGpaRange(self.partition.0, memory, start, len, ALL)
-        })?;
-        *has = true;
-        Ok(true)
+        })
+    }
+
+    fn unmap(&self, page: u64) -> Result<()> {
+        // SAFETY: the call takes the handle and plain values, and only the partition loses the page.
+        check("WHvUnmapGpaRange", unsafe {
+            WHvUnmapGpaRange(self.partition.0, page, PAGE)
+        })
+    }
+
+    pub fn look_at(&mut self, stretches: &[(u64, u64)]) -> Result<()> {
+        for (at, len) in stretches {
+            for page in (at / PAGE..(at + len).div_ceil(PAGE)).map(|page| page * PAGE) {
+                if !self.looked_at.contains(&page) {
+                    self.bring(page)?;
+                    self.unmap(page)?;
+                    self.looked_at.push(page);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes back what the code had for one instruction.
+    fn close(&mut self) -> Result<()> {
+        while let Some(page) = self.open.pop() {
+            self.unmap(page)?;
+        }
+        Ok(())
     }
 
     pub fn run(&mut self) -> Result<Left> {
@@ -356,7 +393,15 @@ impl<'a> Bare<'a> {
                         let access = &context.Anonymous.MemoryAccess;
                         // The low two bits say what it was: read, write or run.
                         let write = access.AccessInfo.AsUINT32 & 3 == 1;
-                        let at = access.Gpa;
+                        let (from, at) = (at, access.Gpa);
+                        let page = at - at % PAGE;
+                        if self.looked_at.contains(&page) && !self.open.contains(&page) {
+                            self.map(page, PAGE)?;
+                            self.open.push(page);
+                            let flags = context.VpContext.Rflags;
+                            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
+                            return Ok(Left::Touch { at, write, from });
+                        }
                         if !self.bring(at)? {
                             return Ok(Left::Missing { at, write });
                         }
@@ -394,16 +439,23 @@ impl<'a> Bare<'a> {
                         return Ok(Left::RegisterWrite { number, value });
                     }
                     WHvRunVpExitReasonException
-                        if self.steps && context.Anonymous.VpException.ExceptionType == STEP =>
+                        if (self.steps || !self.looked_at.is_empty())
+                            && context.Anonymous.VpException.ExceptionType == STEP =>
                     {
                         // The code may have loaded flags of its own.
                         let flags = context.VpContext.Rflags;
+                        self.close()?;
+                        if !self.steps {
+                            self.set_word(WHvX64RegisterRflags, flags & !EACH)?;
+                            continue;
+                        }
                         if flags & EACH == 0 {
                             self.set_word(WHvX64RegisterRflags, flags | EACH)?;
                         }
                         return Ok(Left::Step { at });
                     }
                     WHvRunVpExitReasonException => {
+                        self.close()?;
                         let told = &context.Anonymous.VpException;
                         let fault = Fault {
                             vector: told.ExceptionType,

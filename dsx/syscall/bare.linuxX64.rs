@@ -163,6 +163,11 @@ impl<'a> Bare<'a> {
         ))
     }
 
+    /// Nothing is watched here.
+    pub fn look_at(&mut self, _: &[(u64, u64)]) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
     pub fn counts(&self) -> Counts {
         self.counts
     }

@@ -74,6 +74,12 @@ impl<'a> Bare<'a> {
         self.host.controller()
     }
 
+    /// Has a run end whenever the code touches a page of these `stretches` of memory, each its first byte and
+    /// its length ([`Left::Touch`]). Only for a compartment that is watched ([`Bare::watching`]).
+    pub fn look_at(&mut self, stretches: &[(u64, u64)]) -> Result<()> {
+        self.host.look_at(stretches)
+    }
+
     pub fn start(&mut self, start: &Start) -> Result<()> {
         self.host.start(start)
     }

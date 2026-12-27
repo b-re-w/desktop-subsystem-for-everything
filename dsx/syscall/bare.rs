@@ -66,6 +66,9 @@ pub enum Left {
     Fault(Fault),
     /// It went on to the instruction at `at`, where each is told of ([`Bare::watching`]).
     Step { at: u64 },
+    /// It is about to touch the byte `at` of the memory that is looked at ([`Bare::look_at`]), with the
+    /// instruction at `from`. The next run has it do so.
+    Touch { at: u64, write: bool, from: u64 },
     /// It reached for memory where the compartment has none.
     Missing { at: u64, write: bool },
     /// Whoever runs it was interrupted ([`Error`]'s kind of the same name).
