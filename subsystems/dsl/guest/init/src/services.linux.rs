@@ -35,18 +35,7 @@ const FOLDERS: [&str; 3] = [
 
 /// The targets a computer reaches as it starts, which DSL does not start: its services would come
 /// with them. What is turned on for another target or unit starts with that, by systemd.
-const STARTS: [&str; 10] = [
-    "default.target",
-    "graphical.target",
-    "multi-user.target",
-    "basic.target",
-    "sockets.target",
-    "timers.target",
-    "paths.target",
-    "remote-fs.target",
-    "getty.target",
-    "cloud-init.target",
-];
+const STARTS: [&str; 10] = dsl_integration::units::OF_A_COMPUTER;
 
 /// The targets DSL starts too, before a distribution is up. A service the user turned on for one
 /// of them would hold up everything if it did not come up, so it starts with the others.

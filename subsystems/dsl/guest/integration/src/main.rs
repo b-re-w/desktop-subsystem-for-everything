@@ -17,9 +17,9 @@ fn main() -> ExitCode {
             dsl_integration::installed::main();
             Ok(())
         }
-        Some((Some("starts"), [])) => dsl_integration::starts::main(),
+        Some((Some("starts"), not_these)) => dsl_integration::starts::main(not_these),
         _ => Err(
-            "usage: dsl-integration open | start <program> [<argument>]... | sound | installed | starts"
+            "usage: dsl-integration open | start <program> [<argument>]... | sound | installed | starts [<unit>]..."
                 .into(),
         ),
     };
