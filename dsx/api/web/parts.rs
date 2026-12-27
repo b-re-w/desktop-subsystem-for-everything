@@ -1,20 +1,26 @@
 //! Parts of what an address holds, all of them over one connection.
 //!
 //! A server far away takes as long to answer as a message takes to it and back, whatever is asked for.
-//! So the parts are named to one curl, which asks for them one after the other over the connection it
-//! has, and each is given on as it comes. When the connection ends in between, the rest is asked for
+//! So many parts are asked for in one question, whose answer has them one after the other, and one curl
+//! has several such questions over the connection it has. Each part is given on as it comes. A server that
+//! does not answer so is asked for each part by itself. When the connection ends in between, the rest is asked for
 //! again, from the first part that did not come whole. When nobody can be reached at all the error is
 //! [`io::ErrorKind::NetworkUnreachable`], and not that a server refused.
 
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 use std::ops::Range;
 
 use dsx_files::bytes::{length_of, Bytes, Taker};
 
-use super::{Answer, Head, Refusal, Web, What};
+use super::{part_of, Answer, Head, Refusal, Web, What};
 
-/// The most parts one curl is told of.
-const MOST: usize = 256;
+/// The most stretches in one question. A server that takes several takes at least so many: Apache's limit is
+/// 200, and the head of a question may be some 8 KB.
+const TOGETHER: usize = 128;
+/// The most questions one curl is told of.
+const QUESTIONS: usize = 64;
+/// The longest line before a part of an answer.
+const LONGEST_LINE: u64 = 4096;
 
 /// What an address holds, read in parts. Whoever reads it checks the content.
 pub struct Remote {
@@ -33,16 +39,18 @@ impl Remote {
         }
     }
 
-    /// Asks for `parts`, and gives `got` each as it came, with its number. How many came is counted in
-    /// `came`.
+    /// Asks for `parts`, `together` stretches in one question, and gives `got` each as it came, with its
+    /// number. How many came is counted in `came`.
     fn ask(
         &self,
         parts: &[Range<u64>],
+        together: usize,
         came: &mut usize,
         got: &mut dyn FnMut(usize, Vec<u8>) -> io::Result<()>,
     ) -> Result<(), Stopped> {
         let runs = runs(parts);
-        let what = What::Parts(&runs);
+        let groups: Vec<_> = runs.chunks(together).collect();
+        let what = What::Parts(&groups);
         let mut answer = (self
             .web
             .ask(&self.url, &self.web.agent, &self.web.policy, &what))
@@ -50,26 +58,45 @@ impl Remote {
             true => Stopped::Cut(refusal.why, true),
             false => Stopped::Refused(refusal.why),
         })?;
-        for (index, run) in runs.iter().enumerate() {
+        for (index, group) in groups.iter().enumerate() {
             if index > 0 {
                 answer.head = next_head(&mut answer)?;
             }
-            if answer.head.part != Some((run.start, run.end)) {
-                return Err(Stopped::Refused(format!(
-                    "{}: the server gave another part than bytes {} to {}",
-                    self.url, run.start, run.end
-                )));
-            }
-            let mut at = run.start;
-            while at < run.end {
-                let part = &parts[*came];
-                let mut bytes = vec![0; length_of(part).map_err(Stopped::Own)?];
-                if let Err(why) = answer.body.read_exact(&mut bytes) {
-                    return Err(cut_off(&mut answer, &why));
+            let between = match group.len() {
+                1 => None,
+                _ => Some(answer.head.boundary.take().ok_or_else(|| {
+                    let why = "the server does not give several parts in one answer";
+                    Stopped::Refused(format!("{}: {why}", self.url))
+                })?),
+            };
+            for run in *group {
+                let part = match &between {
+                    Some(between) => next_part(&mut answer, between)?,
+                    None => answer.head.part,
+                };
+                if part != Some((run.start, run.end)) {
+                    return Err(Stopped::Refused(format!(
+                        "{}: the server gave another part than bytes {} to {}",
+                        self.url, run.start, run.end
+                    )));
                 }
-                got(*came, bytes).map_err(Stopped::Own)?;
-                at = part.end;
-                *came += 1;
+                let mut at = run.start;
+                while at < run.end {
+                    let part = &parts[*came];
+                    let mut bytes = vec![0; length_of(part).map_err(Stopped::Own)?];
+                    if let Err(why) = answer.body.read_exact(&mut bytes) {
+                        return Err(cut_off(&mut answer, &why));
+                    }
+                    got(*came, bytes).map_err(Stopped::Own)?;
+                    at = part.end;
+                    *came += 1;
+                }
+            }
+            if let Some(between) = &between {
+                let end = format!("--{between}--");
+                if !line(&mut answer)?.is_empty() || line(&mut answer)? != end {
+                    return Err(no_part(&answer));
+                }
             }
         }
         Ok(())
@@ -93,6 +120,43 @@ fn cut_off(answer: &mut Answer, why: &io::Error) -> Stopped {
             Stopped::Cut(refusal.why, is_away)
         }
         Ok(()) => Stopped::Cut(format!("{}: {why}", answer.url), false),
+    }
+}
+
+/// Reads what stands before a part of an answer that has several, and says which it is.
+fn next_part(answer: &mut Answer, between: &str) -> Result<Option<(u64, u64)>, Stopped> {
+    if !line(answer)?.is_empty() || line(answer)?.strip_prefix("--") != Some(between) {
+        return Err(no_part(answer));
+    }
+    let mut part = None;
+    loop {
+        let field = line(answer)?;
+        match field.split_once(':') {
+            Some((name, value)) if name.eq_ignore_ascii_case("content-range") => {
+                part = part_of(value.trim());
+            }
+            None if field.is_empty() => return Ok(part),
+            _ => {}
+        }
+    }
+}
+
+fn no_part(answer: &Answer) -> Stopped {
+    let why = "the server's answer has no part where one should begin or end";
+    Stopped::Refused(format!("{}: {why}", answer.url))
+}
+
+/// The next line of an answer, without its end.
+fn line(answer: &mut Answer) -> Result<String, Stopped> {
+    let mut line = Vec::new();
+    let read = (&mut answer.body)
+        .take(LONGEST_LINE)
+        .read_until(b'\n', &mut line);
+    match read {
+        Ok(_) if line.ends_with(b"\n") => Ok(String::from_utf8_lossy(&line).trim_end().to_owned()),
+        Ok(read) if read as u64 == LONGEST_LINE => Err(no_part(answer)),
+        Ok(_) => Err(cut_off(answer, &io::ErrorKind::UnexpectedEof.into())),
+        Err(why) => Err(cut_off(answer, &why)),
     }
 }
 
@@ -125,14 +189,14 @@ fn runs(parts: &[Range<u64>]) -> Vec<Range<u64>> {
     runs
 }
 
-/// How many of the first of `parts` one curl is told of.
-fn at_once(parts: &[Range<u64>]) -> usize {
+/// How many of the first of `parts` are `most` stretches.
+fn at_once(parts: &[Range<u64>], most: usize) -> usize {
     let mut runs = 0;
     let mut end = None;
     for (index, part) in parts.iter().enumerate() {
         if end != Some(part.start) {
             runs += 1;
-            if runs > MOST {
+            if runs > most {
                 return index;
             }
         }
@@ -162,18 +226,20 @@ impl Bytes for Remote {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut done = 0;
+        let mut together = TOGETHER;
         let mut left = self.web.policy.again;
         while done < wanted.len() {
             let rest = &wanted[done..];
-            let rest = &rest[..at_once(rest)];
+            let rest = &rest[..at_once(rest, together * QUESTIONS)];
             let mut came = 0;
-            let asked = self.ask(rest, &mut came, &mut |index, bytes| {
+            let asked = self.ask(rest, together, &mut came, &mut |index, bytes| {
                 got(done + index, bytes)
             });
             done += came;
             match asked {
                 Ok(()) => {}
                 Err(Stopped::Own(why)) => return Err(why),
+                Err(Stopped::Refused(_)) if together > 1 && runs(rest).len() > 1 => together = 1,
                 Err(Stopped::Refused(why)) => return Err(io::Error::other(why)),
                 // One that came nowhere is not asked for ever.
                 Err(Stopped::Cut(why, _)) if came > 0 && left > 0 => {
@@ -198,10 +264,8 @@ mod tests {
     fn x_fr36_parts_that_follow_each_other_are_asked_for_as_one() {
         let parts = [0..4, 4..8, 20..24, 8..12, 12..13];
         assert_eq!(runs(&parts), [0..8, 20..24, 8..13]);
-        assert_eq!(at_once(&parts), parts.len());
-        let far: Vec<_> = (0..MOST as u64 + 9)
-            .map(|at| at * 10..at * 10 + 5)
-            .collect();
-        assert_eq!(at_once(&far), MOST);
+        assert_eq!(at_once(&parts, 3), parts.len());
+        let far: Vec<_> = (0..29).map(|at| at * 10..at * 10 + 5).collect();
+        assert_eq!(at_once(&far, 20), 20);
     }
 }

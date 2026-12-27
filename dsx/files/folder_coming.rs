@@ -470,6 +470,8 @@ struct Brings {
     away: BTreeSet<u64>,
     /// The host's word on the connection, while some wait for it.
     follows: Option<Box<dyn Send>>,
+    /// The file is another's by now.
+    is_over: bool,
 }
 
 impl Bringing {
@@ -498,6 +500,21 @@ impl Bringing {
         })
     }
 
+    /// Nobody reads the file any more, and nothing has it open when this returns. What is still on its way is
+    /// not put in.
+    fn end(&self) {
+        let follows = {
+            let mut state = lock(&self.state);
+            state.is_over = true;
+            state.readers.clear();
+            state.waiting.clear();
+            state.away.clear();
+            state.follows.take()
+        };
+        drop(follows);
+        self.pieces.close();
+    }
+
     /// How many pieces wait for a connection now.
     pub fn away(&self) -> usize {
         lock(&self.state).away.len()
@@ -516,6 +533,9 @@ impl Bringing {
     fn wait_for_connection(self: &Arc<Self>, these: &[u64], reconnects: &Reconnects) {
         let follows = {
             let mut state = lock(&self.state);
+            if state.is_over {
+                return;
+            }
             state.away.extend(these);
             state.follows.is_some()
         };
@@ -531,7 +551,15 @@ impl Bringing {
         }));
         match told {
             // Another may have begun to as well.
-            Ok(follows) => drop(lock(&self.state).follows.replace(follows)),
+            Ok(follows) => {
+                let mut state = lock(&self.state);
+                let over = match state.is_over {
+                    true => Some(follows),
+                    false => state.follows.replace(follows),
+                };
+                drop(state);
+                drop(over);
+            }
             Err(why) => {
                 eprintln!("nobody says when the connection is back: {why}");
                 let away = std::mem::take(&mut lock(&self.state).away);
@@ -545,6 +573,9 @@ impl Bringing {
     fn rest(&self) {
         let over = {
             let mut state = lock(&self.state);
+            if state.getting == 0 {
+                self.from.rest();
+            }
             match state.away.is_empty() && state.getting == 0 {
                 true => state.follows.take(),
                 false => None,
@@ -558,10 +589,16 @@ impl Bringing {
     /// connection ends.
     pub(super) fn tell(&self, reader: u64, connection: &mut Passing) -> io::Result<()> {
         let (to, told) = channel();
-        // Before it is said what is there: what comes in between is told after it.
-        lock(&self.state).readers.insert(reader, to);
-        let sums = self.pieces.sums();
-        let first = [&sums.sum()[..], self.pieces.here().bytes()].concat();
+        {
+            let mut state = lock(&self.state);
+            if state.is_over {
+                return Ok(());
+            }
+            // Before it is said what is there: what comes in between is told after it.
+            state.readers.insert(reader, to);
+        }
+        let known = self.pieces.sum();
+        let first = [&known[..], self.pieces.here().bytes()].concat();
         let said = connection.send(&first, None);
         let done = said.and_then(|()| {
             told.into_iter()
@@ -605,7 +642,7 @@ impl Bringing {
         let mut these = Vec::new();
         for piece in wanted {
             let number = piece & !DOUBTED;
-            if number >= self.pieces.sums().count() {
+            if number >= self.pieces.count() {
                 continue;
             }
             if piece & DOUBTED != 0 && !matches!(self.pieces.check(number), Ok(true)) {
@@ -628,6 +665,9 @@ impl Bringing {
         }
         {
             let mut state = lock(&self.state);
+            if state.is_over {
+                return;
+            }
             if state.getting == MOST_AT_ONCE {
                 // The first of those that is done goes on with all that wait then.
                 state.waiting.extend(these);
@@ -655,9 +695,33 @@ impl Bringing {
         }
     }
 
+    /// The pieces that are best had with `these`, which are noted as asked for from now on.
+    fn along(&self, these: &[u64]) -> Vec<u64> {
+        let length = self.pieces.length();
+        let mut more = Vec::new();
+        for &piece in these {
+            // Without the answer only the piece itself comes, and says why it does not.
+            let Ok(along) = self.from.along(pieces::place(piece, length)) else {
+                break;
+            };
+            let end = along.end.min(length).div_ceil(pieces::PIECE);
+            for near in along.start / pieces::PIECE..end {
+                if !self.pieces.has(near) && lock(&self.state).asked.insert(near) {
+                    more.push(near);
+                }
+            }
+        }
+        more
+    }
+
     /// Gets `these`, and then what waits meanwhile, all of it at once, until nothing does.
     fn get(self: &Arc<Self>, mut these: Vec<u64>) {
+        // Pieces that nobody waits for yet, and whether `these` are such. With those no others come.
+        let (mut along, mut are_along) = (Vec::new(), false);
         while !these.is_empty() {
+            if !are_along {
+                along.extend(self.along(&these));
+            }
             let (mut away, mut any_came) = (Vec::new(), false);
             self.pieces
                 .bring(&these, &*self.from, &mut |piece, came| match came {
@@ -671,6 +735,7 @@ impl Bringing {
                     {
                         away.push(piece);
                     }
+                    Err(_) if lock(&self.state).is_over => {}
                     Err(why) => {
                         eprintln!("piece {piece} did not come: {why}");
                         self.failed(piece, errno_of(why));
@@ -681,6 +746,10 @@ impl Bringing {
             }
             let mut state = lock(&self.state);
             these = std::mem::take(&mut state.waiting);
+            are_along = these.is_empty() && !state.is_over;
+            if are_along {
+                these = std::mem::take(&mut along);
+            }
             if any_came && away.is_empty() {
                 // The connection is there: whatever waits for one is asked for too.
                 these.extend(std::mem::take(&mut state.away));
@@ -715,7 +784,13 @@ impl Brought {
     }
 
     pub(super) fn remove_all(&mut self, folder: &str) {
-        self.0.retain(|(known, ..)| known != folder);
+        self.0.retain(|(known, _, by, _)| {
+            let stays = known != folder;
+            if !stays {
+                by.end();
+            }
+            stays
+        });
     }
 
     /// Who brings what the connection that began with `first` is about, and its reader. `true` when it wants
@@ -734,7 +809,7 @@ impl Brought {
     /// The kernel's process ended: nobody reads any of the files.
     pub(super) fn end(&mut self) {
         for (_, _, by, _) in self.0.drain(..) {
-            lock(&by.state).readers.clear();
+            by.end();
         }
     }
 }

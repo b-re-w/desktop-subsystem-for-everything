@@ -9,6 +9,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
+use std::sync::Mutex;
 
 use dsx_base::own_folder;
 use dsx_files::file_write::{replace_on_disk, sync_folder};
@@ -20,12 +21,17 @@ use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::{menu, opener};
 use crate::lock::Lock;
 use crate::running::Running;
-use crate::{data_files, layout, place, terminal_profiles, wsl};
+use crate::system_pieces::Way;
+use crate::{data_files, fetch, layout, moving, place, system_pieces, terminal_profiles, wsl};
 
 /// What an install asks of the host.
 pub trait Host {
     /// Downloads the image of `pin` to a file, going on with what the file already has.
     fn fetch(&mut self, pin: &Pin, to: &Path) -> Result<(), String>;
+    /// How the distribution of `pin` comes in pieces to this computer, when it does.
+    fn in_pieces(&self, _pin: &Pin) -> Option<Way> {
+        None
+    }
     /// How many bytes this user may still write where `folder` is.
     fn room(&self, folder: &Path) -> io::Result<u64>;
     /// Tells the user what is being done.
@@ -37,7 +43,12 @@ pub struct Computer;
 
 impl Host for Computer {
     fn fetch(&mut self, pin: &Pin, to: &Path) -> Result<(), String> {
-        crate::fetch::fetch(pin, to)
+        fetch::fetch(pin, to)
+    }
+
+    fn in_pieces(&self, pin: &Pin) -> Option<Way> {
+        let own = std::env::current_exe().ok()?;
+        system_pieces::way(pin, own.parent()?)
     }
 
     fn room(&self, folder: &Path) -> io::Result<u64> {
@@ -115,13 +126,7 @@ pub fn install(
     let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
     layout::make_folder(&work).map_err(|why| at(&work, why))?;
 
-    let downloaded = work.join("image");
-    let had = match from.image {
-        Some(_) => pin.download,
-        None => std::fs::metadata(&downloaded).map_or(0, |file| file.len()),
-    };
-    let missing = pin.download.saturating_sub(had);
-    let has_room = |folder: &Path, needed: u64| {
+    let has_room = |host: &dyn Host, folder: &Path, needed: u64| {
         let room = host.room(folder).map_err(|why| at(folder, why))?;
         match room < needed {
             true => Err(format!(
@@ -134,12 +139,43 @@ pub fn install(
             false => Ok(()),
         }
     };
+    // A user who has the image has no need of a connection.
+    let way = match from.image {
+        Some(_) => None,
+        None => host.in_pieces(pin),
+    };
+    if let Some(way) = way {
+        let needed = system_pieces::room(&way);
+        has_room(host, &work, needed)?;
+        if let Some(location) = &location {
+            has_room(host, there(location), needed)?;
+        }
+        host.say(&format!("getting what {} starts with", pin.id));
+        // In the folder that stays when this is cut off, so that the next try goes on.
+        let system = work.join(layout::SYSTEM);
+        let mut progress = fetch::Progress::new();
+        system_pieces::make(&way, &system, &mut |came, all| progress.at(came, all))
+            .map_err(|why| format!("{} could not be had: {why}", pin.id))?;
+        drop(progress);
+        let fill = |new: &Path| {
+            take_system(&system, &new.join(layout::SYSTEM), host)?;
+            data_files::make(&new.join(layout::FILES))
+        };
+        return add(state, &installed, &pin.id, location.as_deref(), fill);
+    }
+
+    let downloaded = work.join("image");
+    let had = match from.image {
+        Some(_) => pin.download,
+        None => std::fs::metadata(&downloaded).map_or(0, |file| file.len()),
+    };
+    let missing = pin.download.saturating_sub(had);
     match &location {
         Some(location) => {
-            has_room(&work, missing)?;
-            has_room(there(location), pin.disk)?;
+            has_room(host, &work, missing)?;
+            has_room(host, there(location), pin.disk)?;
         }
-        None => has_room(&work, pin.disk + missing)?,
+        None => has_room(host, &work, pin.disk + missing)?,
     }
     if from.image.is_none() {
         host.say(&format!("downloading {} ({})", pin.id, size(pin.download)));
@@ -161,6 +197,19 @@ pub fn install(
     host.say(&format!("making the disk of {}", pin.id));
     let fill = |new: &Path| make(pin, image, new);
     add(state, &installed, &pin.id, location.as_deref(), fill)
+}
+
+/// Has the folder `system`, which was made elsewhere, at `to`, which may be on another drive.
+fn take_system(system: &Path, to: &Path, host: &mut dyn Host) -> io::Result<()> {
+    match std::fs::rename(system, to) {
+        // It brought along who may look into its old place.
+        Ok(()) => own_folder::close(to),
+        Err(why) if why.kind() == io::ErrorKind::CrossesDevices => {
+            own_folder::make(to)?;
+            moving::copy(system, to, host).map_err(io::Error::other)
+        }
+        Err(why) => Err(why),
+    }
 }
 
 /// The nearest folder of `folder`'s that is there.
@@ -323,7 +372,8 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
         "iso" => {
             let mut image = image;
             let (begin, _) = iso::find(&mut image, &["casper", "filesystem.squashfs"])?;
-            squashfs::read(image, begin, &mut writer)?;
+            let image = Mutex::new(image.into_inner());
+            squashfs::read(&image, begin, &mut writer)?;
         }
         kind => {
             return Err(crate::image::wrong(format!(
@@ -372,6 +422,79 @@ mod tests {
         image: Vec<u8>,
         room: u64,
         fetched: usize,
+    }
+
+    /// A computer to which the distribution comes in pieces.
+    struct InPieces(u64);
+
+    impl Host for InPieces {
+        fn fetch(&mut self, _pin: &Pin, _to: &Path) -> Result<(), String> {
+            panic!("the whole image is not downloaded");
+        }
+
+        fn in_pieces(&self, _pin: &Pin) -> Option<Way> {
+            let from = squashfs::tests::sample_of(true).0;
+            let image = system_pieces::Image {
+                sha256: "ab".repeat(32),
+                size: from.len() as u64,
+                url: "https://dsl.invalid/image".into(),
+            };
+            let from = std::sync::Arc::new(from);
+            let mut list = system_pieces::List::of(image.sha256.clone(), from.clone()).unwrap();
+            list.first = vec![0];
+            Some(Way { image, list, from })
+        }
+
+        fn room(&self, _folder: &Path) -> io::Result<u64> {
+            Ok(self.0)
+        }
+
+        fn say(&mut self, _what: &str) {}
+    }
+
+    #[test]
+    fn x_fr36_a_distribution_that_comes_in_pieces_is_installed_moved_and_removed_as_any() {
+        let state = state("pieces");
+        let pin = pin(b"");
+        let mut host = InPieces(1 << 40);
+        install(&state, &pin, Source::default(), &mut host).unwrap();
+        assert!(!layout::installing(&state, &pin.id).exists());
+        assert_eq!(data_files::ready(&state, &pin.id).unwrap(), None);
+        let system = layout::system(&state, &pin.id);
+        // Someone who starts it finds who brings the rest, and lets go of the files for a move.
+        assert!(system_pieces::bringing(&system).unwrap().is_some());
+        let next = state.with_extension("next");
+        let _ = std::fs::remove_dir_all(&next);
+        relocate(&state, &pin.id, &next, &mut host).unwrap();
+        let system = layout::system(&state, &pin.id);
+        assert!(system.starts_with(&next));
+        assert!(system_pieces::bringing(&system).unwrap().is_some());
+        remove(&state, &pin.id).unwrap();
+        assert!(!next.exists());
+
+        // With the image at hand all of it is there.
+        let own = state.join("own");
+        let image = image();
+        std::fs::write(&own, &image).unwrap();
+        let from = Source {
+            image: Some(&own),
+            location: None,
+        };
+        install(&state, &super::tests::pin(&image), from, &mut host).unwrap();
+        let system = layout::system(&state, &pin.id);
+        assert!(system_pieces::bringing(&system).unwrap().is_none());
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn x_fr36_no_piece_is_asked_for_where_there_is_no_room() {
+        let state = state("pieces-room");
+        let pin = pin(b"");
+        let mut host = InPieces(1 << 20);
+        let why = install(&state, &pin, Source::default(), &mut host).unwrap_err();
+        assert!(why.contains("free space"), "{why}");
+        assert!(read_installed(&state).ids().is_empty());
+        std::fs::remove_dir_all(&state).unwrap();
     }
 
     impl Host for Fake {

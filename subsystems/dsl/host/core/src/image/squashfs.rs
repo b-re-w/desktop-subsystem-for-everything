@@ -1,16 +1,23 @@
-//! Reads the squashfs of a live system into the disk made of it: version 4, compressed with
-//! zstd, as the images DSL pins are.
+//! Reads the squashfs of a system into the disk made of it: version 4, compressed with zstd or xz, as
+//! the images DSL pins are. Either all of it now ([`read`]), or its names and where each file's data
+//! is, for a disk that is filled as it is read ([`lay`]).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, Write};
+use std::ops::Range;
 
+use dsx_files::bytes::Bytes;
 use ruzstd::decoding::FrameDecoder;
 
 use super::erofs::{show, About, Kind, Writer};
 use super::wrong;
 
 const MAGIC: u64 = 0x7371_7368;
+/// How the blocks are compressed, as the image says it.
+const XZ: u64 = 4;
 const ZSTD: u64 = 6;
+/// How long the superblock is.
+const SUPERBLOCK: usize = 96;
 /// The most a block of the image's own tables holds.
 const TABLE_BLOCK: usize = 8192;
 /// No table, and no fragment.
@@ -71,20 +78,52 @@ impl Table {
     }
 }
 
-/// The image in `file`, from `begin`.
-struct Source<R> {
-    file: R,
-    begin: u64,
-    decoder: FrameDecoder,
+/// What unpacks a block.
+pub(super) struct Unpacker {
+    how: u64,
+    zstd: FrameDecoder,
 }
 
-impl<R: Read + Seek> Source<R> {
+impl Unpacker {
+    fn new(how: u64) -> Self {
+        Self {
+            how,
+            zstd: FrameDecoder::new(),
+        }
+    }
+
+    /// What `bytes` hold, at most `most`.
+    fn unpack(&mut self, bytes: &[u8], most: usize) -> io::Result<Vec<u8>> {
+        let why = |error: &dyn std::fmt::Display| wrong(format!("the squashfs is broken: {error}"));
+        if self.how == XZ {
+            let mut whole = Vec::with_capacity(most);
+            lzma_rust2::XzReader::new(bytes, false)
+                .take(most as u64 + 1)
+                .read_to_end(&mut whole)
+                .map_err(|error| why(&error))?;
+            return match whole.len() <= most {
+                true => Ok(whole),
+                false => Err(broken()),
+            };
+        }
+        let mut whole = vec![0; most];
+        let length = (self.zstd.decode_all(bytes, &mut whole)).map_err(|error| why(&error))?;
+        whole.truncate(length);
+        Ok(whole)
+    }
+}
+
+/// The image in `file`, from `begin`.
+struct Source<'a> {
+    file: &'a dyn Bytes,
+    begin: u64,
+    unpacker: Unpacker,
+}
+
+impl Source<'_> {
     fn read(&mut self, at: u64, length: usize) -> io::Result<Vec<u8>> {
         let at = self.begin.checked_add(at).ok_or_else(broken)?;
-        self.file.seek(SeekFrom::Start(at))?;
-        let mut bytes = vec![0; length];
-        self.file.read_exact(&mut bytes)?;
-        Ok(bytes)
+        self.file.take(at, length)
     }
 
     /// The `stored` bytes at `at`, which hold at most `most` when they are not `plain`.
@@ -96,13 +135,7 @@ impl<R: Read + Seek> Source<R> {
         if plain {
             return Ok(bytes);
         }
-        let mut whole = vec![0; most];
-        let length = self
-            .decoder
-            .decode_all(&bytes, &mut whole)
-            .map_err(|error| wrong(format!("the squashfs is broken: {error}")))?;
-        whole.truncate(length);
-        Ok(whole)
+        self.unpacker.unpack(&bytes, most)
     }
 
     /// The table between two places of the image.
@@ -156,18 +189,89 @@ struct Tables {
     sets: Vec<(u64, u64)>,
 }
 
+/// Where the image that begins with `superblock` has all that is no file's data: its tables, which are at its end.
+pub fn tables(superblock: &[u8]) -> io::Result<Range<u64>> {
+    let mut fields = Fields(superblock);
+    let magic = fields.u32()?;
+    fields.bytes(36)?;
+    let used = fields.u64()?;
+    // Of the owners, the attributes, the inodes, the folders and the ends of files.
+    let mut first = used;
+    for _ in 0..5 {
+        first = first.min(fields.u64()?);
+    }
+    // Before the list of the owners' blocks, and of the others, are the blocks themselves, and the first
+    // table of an image is the inodes'.
+    if magic != MAGIC || first < SUPERBLOCK as u64 {
+        return Err(broken());
+    }
+    Ok(first..used)
+}
+
+/// The data of the files of an image.
+pub(super) struct Contents {
+    pub(super) files: Vec<Data>,
+    /// The place and the length word of each block of files' ends.
+    pub(super) ends: Vec<(u64, u64)>,
+    /// How much a block holds.
+    pub(super) whole: usize,
+    how: u64,
+}
+
+impl Contents {
+    pub(super) fn unpacker(&self) -> Unpacker {
+        Unpacker::new(self.how)
+    }
+
+    /// What the `stored` bytes of a block with this length word hold.
+    pub(super) fn unpack(
+        &self,
+        unpacker: &mut Unpacker,
+        stored: Vec<u8>,
+        word: u64,
+    ) -> io::Result<Vec<u8>> {
+        match word >> 24 & 1 != 0 {
+            true => Ok(stored),
+            false => unpacker.unpack(&stored, self.whole),
+        }
+    }
+}
+
+/// How many bytes a block with this length word has in the image: 0 for a hole.
+pub(super) fn stored(word: u64) -> u64 {
+    word & 0xff_ffff
+}
+
 /// Adds every file of the squashfs that begins at `begin` in `file` to `image`.
-pub fn read<R: Read + Seek, W: Write + Seek>(
-    file: R,
+pub fn read<W: Write + Seek>(
+    file: &dyn Bytes,
     begin: u64,
     image: &mut Writer<W>,
 ) -> io::Result<()> {
+    walk(file, begin, image, None).map(drop)
+}
+
+/// Adds every file of the squashfs in `file` to `image`, each with its data to come later
+/// ([`Kind::Later`]) and known by its place in what this gives.
+pub(super) fn lay<W: Write + Seek>(
+    file: &dyn Bytes,
+    image: &mut Writer<W>,
+) -> io::Result<Contents> {
+    walk(file, 0, image, Some(Vec::new()))
+}
+
+fn walk<W: Write + Seek>(
+    file: &dyn Bytes,
+    begin: u64,
+    image: &mut Writer<W>,
+    later: Option<Vec<Data>>,
+) -> io::Result<Contents> {
     let mut source = Source {
         file,
         begin,
-        decoder: FrameDecoder::new(),
+        unpacker: Unpacker::new(ZSTD),
     };
-    let superblock = source.read(0, 96)?;
+    let superblock = source.read(0, SUPERBLOCK)?;
     let mut fields = Fields(&superblock);
     let magic = fields.u32()?;
     let _files = fields.u32()?;
@@ -189,11 +293,12 @@ pub fn read<R: Read + Seek, W: Write + Seek>(
     if magic != MAGIC || version != 4 || !(4096..=1 << 20).contains(&block) {
         return Err(wrong("the image has no squashfs of version 4"));
     }
-    if compression != ZSTD {
+    if !matches!(compression, XZ | ZSTD) {
         return Err(wrong(format!(
             "the squashfs is compressed in a way DSL does not know ({compression})"
         )));
     }
+    source.unpacker = Unpacker::new(compression);
     let mut ends = Ends::default();
     if fragments > 0 {
         let list = source.list(fragment_index, fragments, 16)?;
@@ -236,28 +341,37 @@ pub fn read<R: Read + Seek, W: Write + Seek>(
         tables,
         ends,
         named: BTreeMap::new(),
+        later,
     };
-    walk.add(root >> 16, root & 0xffff, &mut Vec::new(), 0, image)
+    walk.add(root >> 16, root & 0xffff, &mut Vec::new(), 0, image)?;
+    Ok(Contents {
+        files: walk.later.unwrap_or_default(),
+        ends: walk.ends.blocks,
+        whole: block,
+        how: compression,
+    })
 }
 
-struct Walk<R> {
-    source: Source<R>,
+struct Walk<'a> {
+    source: Source<'a>,
     tables: Tables,
     ends: Ends,
     /// The first path of each file that has several, by its number.
     named: BTreeMap<u64, Vec<u8>>,
+    /// The files whose data is not read now, when none is.
+    later: Option<Vec<Data>>,
 }
 
 /// A file's data: where it begins, the length word of each block, and its end.
-struct Data {
-    place: u64,
-    size: u64,
-    blocks: Vec<u64>,
+pub(super) struct Data {
+    pub(super) place: u64,
+    pub(super) size: u64,
+    pub(super) blocks: Vec<u64>,
     /// The block of files' ends that has its own, and where there.
-    end: Option<(u64, u64)>,
+    pub(super) end: Option<(u64, u64)>,
 }
 
-impl<R: Read + Seek> Walk<R> {
+impl Walk<'_> {
     /// Adds the file of the inode at this place, and, for a folder, all that is below it.
     fn add<W: Write + Seek>(
         &mut self,
@@ -352,7 +466,15 @@ impl<R: Read + Seek> Walk<R> {
                     }
                     self.named.insert(own, path.clone());
                 }
-                let mut data = Contents {
+                if let Some(later) = &mut self.later {
+                    let kind = Kind::Later {
+                        size: data.size,
+                        file: later.len() as u64,
+                    };
+                    later.push(data);
+                    return image.add(path, about, kind);
+                }
+                let mut data = Reading {
                     walk: (&mut self.source, &mut self.ends),
                     whole: self.tables.block,
                     left: data.size,
@@ -468,8 +590,8 @@ impl Tables {
 }
 
 /// Reads a file's data, a block at a time.
-struct Contents<'a, R> {
-    walk: (&'a mut Source<R>, &'a mut Ends),
+struct Reading<'a, 'b> {
+    walk: (&'a mut Source<'b>, &'a mut Ends),
     whole: usize,
     left: u64,
     data: Data,
@@ -477,13 +599,13 @@ struct Contents<'a, R> {
     now: io::Cursor<Vec<u8>>,
 }
 
-impl<R: Read + Seek> Contents<'_, R> {
+impl Reading<'_, '_> {
     fn next_block(&mut self) -> io::Result<Vec<u8>> {
         let (source, ends) = &mut self.walk;
         let length = self.left.min(self.whole as u64) as usize;
         if let Some(&word) = self.data.blocks.get(self.next) {
             self.next += 1;
-            let stored = (word & 0xff_ffff) as usize;
+            let stored = stored(word) as usize;
             // A hole.
             if stored == 0 {
                 return Ok(vec![0; length]);
@@ -510,7 +632,7 @@ impl<R: Read + Seek> Contents<'_, R> {
     }
 }
 
-impl<R: Read + Seek> Read for Contents<'_, R> {
+impl Read for Reading<'_, '_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         if self.now.position() == self.now.get_ref().len() as u64 && self.left > 0 {
             let block = self.next_block()?;
@@ -522,7 +644,7 @@ impl<R: Read + Seek> Read for Contents<'_, R> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::erofs::read::all;
     use super::*;
     use std::io::Cursor;
@@ -540,13 +662,36 @@ mod tests {
 
     /// An image with a file of a whole block and an end, a second name of it, and a link, made by
     /// hand from the format's description.
-    fn sample() -> (Vec<u8>, Vec<u8>) {
+    pub(crate) fn sample() -> (Vec<u8>, Vec<u8>) {
+        sample_of(false)
+    }
+
+    fn xz(bytes: &[u8]) -> Vec<u8> {
+        let options = lzma_rust2::XzOptions::with_preset(1);
+        let mut writer = lzma_rust2::XzWriter::new(Vec::new(), options).unwrap();
+        writer.write_all(bytes).unwrap();
+        writer.finish().unwrap()
+    }
+
+    /// The same, or one whose files and inodes are compressed with xz, as Ubuntu's are.
+    pub(crate) fn sample_of(compressed: bool) -> (Vec<u8>, Vec<u8>) {
+        // The bytes of a block, and its length word.
+        let block = |bytes: &[u8]| match compressed {
+            true => {
+                let bytes = xz(bytes);
+                let length = bytes.len() as u64;
+                (bytes, length)
+            }
+            false => (bytes.to_vec(), bytes.len() as u64 | 1 << 24),
+        };
         let whole: Vec<u8> = (0..4096u32).map(|n| (n % 251) as u8).collect();
         let mut image = vec![0; 96];
         let data = image.len() as u64;
-        image.extend(&whole);
+        let (first, first_word) = block(&whole);
+        image.extend(first);
         let ends = image.len() as u64;
-        image.extend(b"??the end");
+        let (last, last_word) = block(b"??the end");
+        image.extend(last);
 
         let mut inodes = Vec::new();
         // The file, of the long kind, with attributes and two names.
@@ -558,7 +703,7 @@ mod tests {
             &mut inodes,
             &[(data, 8), (4103, 8), (0, 8), (2, 4), (0, 4), (2, 4), (0, 4)],
         );
-        put(&mut inodes, &[(4096 | 1 << 24, 4)]);
+        put(&mut inodes, &[(first_word, 4)]);
         let link = inodes.len() as u64;
         put(
             &mut inodes,
@@ -599,10 +744,14 @@ mod tests {
             image.extend(bytes);
             at
         };
-        let inode_at = add(table(&inodes));
+        let packed = xz(&inodes);
+        let inode_at = add(match compressed {
+            true => [&(packed.len() as u16).to_le_bytes()[..], &packed].concat(),
+            false => table(&inodes),
+        });
         let folder_at = add(table(&folder));
         let mut entry = Vec::new();
-        put(&mut entry, &[(ends, 8), (9 | 1 << 24, 4), (0, 4)]);
+        put(&mut entry, &[(ends, 8), (last_word, 4), (0, 4)]);
         let entry_at = add(table(&entry));
         let end_index = add(entry_at.to_le_bytes().to_vec());
         let owners_at = add(table(&[0, 0, 0, 0, 0xe8, 3, 0, 0]));
@@ -625,7 +774,13 @@ mod tests {
         );
         put(
             &mut superblock,
-            &[(ZSTD, 2), (12, 2), (0, 2), (2, 2), (4, 4)],
+            &[
+                (if compressed { XZ } else { ZSTD }, 2),
+                (12, 2),
+                (0, 2),
+                (2, 2),
+                (4, 4),
+            ],
         );
         put(&mut superblock, &[(root, 8), (used, 8), (owner_index, 8)]);
         put(&mut superblock, &[(attribute_index, 8), (inode_at, 8)]);
@@ -639,21 +794,23 @@ mod tests {
 
     #[test]
     fn l_fr2_a_live_systems_files_are_on_the_disk_as_they_are() {
-        let (squashfs, data) = sample();
-        // It begins somewhere in the installer's image.
-        let file = [&[9; 100][..], &squashfs].concat();
-        let mut disk = Cursor::new(Vec::new());
-        let mut image = Writer::new(&mut disk).unwrap();
-        read(Cursor::new(file), 100, &mut image).unwrap();
-        image.finish().unwrap();
-        let files = all(&disk.into_inner());
-        let file = &files["/a"];
-        assert_eq!(file.data, data);
-        assert_eq!((file.mode, file.uid, file.gid), (0o104_755, 1000, 0));
-        assert_eq!((file.names, file.number), (2, files["/b"].number));
-        assert_eq!(&file.attributes[16..29], b"capability\x01\x02\x03");
-        assert_eq!(files["/c"].data, b"usr");
-        assert_eq!(files.len(), 4);
+        for compressed in [false, true] {
+            let (squashfs, data) = sample_of(compressed);
+            // It begins somewhere in the installer's image.
+            let file = [&[9; 100][..], &squashfs].concat();
+            let mut disk = Cursor::new(Vec::new());
+            let mut image = Writer::new(&mut disk).unwrap();
+            read(&file, 100, &mut image).unwrap();
+            image.finish().unwrap();
+            let files = all(&disk.into_inner());
+            let file = &files["/a"];
+            assert_eq!(file.data, data);
+            assert_eq!((file.mode, file.uid, file.gid), (0o104_755, 1000, 0));
+            assert_eq!((file.names, file.number), (2, files["/b"].number));
+            assert_eq!(&file.attributes[16..29], b"capability\x01\x02\x03");
+            assert_eq!(files["/c"].data, b"usr");
+            assert_eq!(files.len(), 4);
+        }
     }
 
     #[test]
@@ -664,10 +821,7 @@ mod tests {
             broken[change] ^= 0xff;
             let mut disk = Cursor::new(Vec::new());
             let mut image = Writer::new(&mut disk).unwrap();
-            assert!(
-                read(Cursor::new(broken), 0, &mut image).is_err(),
-                "{change}"
-            );
+            assert!(read(&broken, 0, &mut image).is_err(), "{change}");
         }
     }
 }

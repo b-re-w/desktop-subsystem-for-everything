@@ -3,7 +3,8 @@
 #   kernel (x86_64, arm64, and arm64 for macOS) builds DSL's kernel, and checks that every option
 #     of dsl.config is in the configuration it was built with
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
-#     its disk with the publisher's image
+#     its disk with the publisher's image, and the disk of one that comes in pieces with the
+#     publisher's squashfs
 #   boot (Linux on x86_64 and arm64, Windows on x86_64) installs and starts that Ubuntu with dsl:
 #     systemd comes up as the first process, only what an app needs runs, and it powers off by
 #     itself, twice; then
@@ -203,7 +204,7 @@ jobs:
       - name: Install the tools
         run: |
           bash .github/scripts/ci/apt-update.sh -q
-          sudo apt-get install -y -q attr llvm cpio xz-utils libxkbcommon-dev
+          sudo apt-get install -y -q attr llvm cpio xz-utils libxkbcommon-dev gpgv ubuntu-keyring
           rustup target add ${{ matrix.target }}
 
       - name: Make the first files
@@ -298,6 +299,42 @@ jobs:
           diff "$RUNNER_TEMP/image.txt" "$RUNNER_TEMP/disk.txt" | head -40
           cmp "$RUNNER_TEMP/image.txt" "$RUNNER_TEMP/disk.txt"
 
+      # The same user space as the publisher's squashfs has it, of which a distribution that comes in
+      # pieces is made.
+      - name: Make the list of Ubuntu's pieces
+        run: bash .github/scripts/dsl/system-pieces.sh ${{ matrix.arch }} .scratch/dsl-pieces .scratch/dsl-squashfs "$DISTRIBUTION"
+
+      - name: Compare the disk that comes in pieces with the publisher's squashfs
+        run: |
+          image=".scratch/dsl-squashfs/$DISTRIBUTION.squashfs"
+          subsystems/dsl/target/release/examples/pieces disk "$image" "$RUNNER_TEMP/system.erofs"
+          sudo modprobe squashfs || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+          sudo mkdir "$RUNNER_TEMP/squashfs"
+          sudo mount -t erofs -o loop,ro "$RUNNER_TEMP/system.erofs" "$RUNNER_TEMP/system"
+          sudo mount -t squashfs -o loop,ro "$image" "$RUNNER_TEMP/squashfs"
+          tell() {
+            sudo find . -type f -print0 | LC_ALL=C sort -z | sudo xargs -0 sha256sum
+            # A squashfs has whole seconds.
+            sudo find . -print0 | LC_ALL=C sort -z | sudo xargs -0 stat --format='%N %f %u %g %h %t:%T %Y'
+            sudo find . -print0 | LC_ALL=C sort -z | sudo xargs -0 getfattr --no-dereference --dump --match=- --encoding=hex
+          }
+          (cd "$RUNNER_TEMP/system" && tell) > "$RUNNER_TEMP/pieces.txt"
+          (cd "$RUNNER_TEMP/squashfs" && tell) > "$RUNNER_TEMP/squashfs.txt"
+          sudo umount "$RUNNER_TEMP/system" "$RUNNER_TEMP/squashfs"
+          rm "$RUNNER_TEMP/system.erofs"
+          wc -l "$RUNNER_TEMP/squashfs.txt"
+          diff "$RUNNER_TEMP/squashfs.txt" "$RUNNER_TEMP/pieces.txt" | head -40
+          cmp "$RUNNER_TEMP/squashfs.txt" "$RUNNER_TEMP/pieces.txt"
+
+      - name: Upload the list of Ubuntu's pieces
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-pieces-${{ matrix.arch }}
+          path: .scratch/dsl-pieces
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 3
+
       - name: Upload the first files
         uses: actions/upload-artifact@v4
         with:
@@ -371,6 +408,12 @@ jobs:
         with:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs/cuda
+
+      - name: Download the list of Ubuntu's pieces
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-pieces-${{ matrix.arch }}
+          path: .scratch/dsl-boot/programs
 
       - name: Download the publisher's image
         uses: actions/download-artifact@v4
@@ -583,6 +626,23 @@ jobs:
             docker run --rm "$image" /bin/true
             echo "docker run on the runner itself: $(( ($(date +%s%N) - begin) / 1000000 )) ms"
           done
+
+      # From the publisher's server, as for a user: once to find what a first start reads, once with
+      # the whole image and once in pieces.
+      - name: Use an Ubuntu that comes in pieces
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one 2400
+
+      # With what a first start reads in it, as a release has it.
+      - name: Keep the list of Ubuntu's pieces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-pieces-recorded-${{ matrix.os }}
+          path: .scratch/dsl-boot/programs/*.pieces
+          include-hidden-files: true
+          retention-days: 7
 
       # It downloads the second one from its publisher, as for a user.
       - name: Run two distributions side by side

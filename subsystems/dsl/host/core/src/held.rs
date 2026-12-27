@@ -8,6 +8,9 @@
 //! On Linux a container that runs is let into no folder but those in DSL's own ([`layout::distributions`]).
 //! The files of a distribution that came later to a folder of the user's choice are opened by this
 //! service then, for as long as the kernel runs, as those of the folders that the user shares.
+//!
+//! The pieces of a system that is not all there ([`system_pieces`]) are brought by this service, from
+//! before the kernel has the folder until it was taken back.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -17,8 +20,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use dsx_files::folder::Offered;
 use dsx_process::admissions::Admissions;
 
-use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FOLDER};
-use crate::{data_files, layout, place};
+use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FILE, SYSTEM_FOLDER};
+use crate::{data_files, layout, place, system_pieces};
 
 /// How the kernel's process has a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +81,16 @@ pub fn at_start(state: &Path, ids: &[String]) -> Vec<Distribution> {
     ids.iter().filter_map(one).collect()
 }
 
+/// Has the pieces of the folder `name`, when it is a system that comes in pieces, brought from now on.
+fn bring(offered: &Offered, name: &str, path: &Path) -> io::Result<()> {
+    if name.starts_with(SYSTEM_FOLDER) {
+        if let Some(by) = system_pieces::bringing(path)? {
+            offered.bring(name, &format!("/{SYSTEM_FILE}"), by);
+        }
+    }
+    Ok(())
+}
+
 impl Held {
     /// The kernel is started with the folders of `first`.
     pub fn new(
@@ -86,10 +99,16 @@ impl Held {
         offered: Arc<Offered>,
         admissions: Admissions,
     ) -> Held {
-        let own = |(name, path)| Folder {
-            name,
-            path,
-            had: Had::Own,
+        let own = |(name, path): (String, PathBuf)| {
+            if let Err(why) = bring(&offered, &name, &path) {
+                // The kernel cannot read it then, and says so as the distribution starts.
+                eprintln!("dsl-hostd: {}: {why}", path.display());
+            }
+            Folder {
+                name,
+                path,
+                had: Had::Own,
+            }
         };
         let now = (first.iter())
             .map(|one| (one.id.clone(), folders(one).into_iter().map(own).collect()))
@@ -129,22 +148,32 @@ impl Held {
     }
 
     fn give_one(&self, name: String, path: PathBuf) -> Result<Folder, String> {
+        bring(&self.offered, &name, &path).map_err(|why| format!("{}: {why}", path.display()))?;
+        let given = self.have(&name, &path);
+        if given.is_err() {
+            self.offered.bring_no_more(&name);
+        }
+        given.map(|had| Folder { name, path, had })
+    }
+
+    /// Has the kernel have the folder at `path` by `name`, and says how it does.
+    fn have(&self, name: &str, path: &Path) -> Result<Had, String> {
         let failed = |why: io::Error| format!("{}: {why}", path.display());
-        let had = match self.admissions.let_in(&path) {
+        let had = match self.admissions.let_in(path) {
             Ok(()) => {
-                if let Err(why) = self.offered.lend(&name, &path) {
-                    let _ = self.admissions.let_out(&path);
+                if let Err(why) = self.offered.lend(name, path) {
+                    let _ = self.admissions.let_out(path);
                     return Err(failed(why));
                 }
                 Had::Own
             }
             Err(why) if why.kind() == io::ErrorKind::Unsupported => {
-                self.offered.add(&name, &path).map_err(failed)?;
+                self.offered.add(name, path).map_err(failed)?;
                 Had::Offered
             }
             Err(why) => return Err(failed(why)),
         };
-        Ok(Folder { name, path, had })
+        Ok(had)
     }
 
     /// Has the kernel's process let go of the folders of `id`, whose disks the guest closed. While a
@@ -191,6 +220,7 @@ impl Held {
                 self.offered.take_back(&folder.name)?;
                 self.admissions.let_out(&folder.path).inspect_err(|_| {
                     // The container still has it, and so has the kernel then.
+                    let _ = bring(&self.offered, &folder.name, &folder.path);
                     let _ = self.offered.lend(&folder.name, &folder.path);
                 })
             }
