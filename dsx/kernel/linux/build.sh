@@ -166,6 +166,12 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     mkdir -p "$out/test-init"
     "clang$suffix" --target=${guest_target:-$target} -nostdlib -static -fuse-ld=lld \
         -o "$out/test-init/init" "$program"
+    if [[ "$program" == "$here/tests/init.S" ]]; then
+        # The same up to where it has a program run in new processes, many times as often, and no further
+        # (disk.sh, .github/scripts/kernel/again.sh).
+        "clang$suffix" --target=$target -DONLY_RUNS=4000 -nostdlib -static -fuse-ld=lld \
+            -o "$out/test-init/init-4000" "$program"
+    fi
     # The programs in C have no library. For arm64 the compiler would call one for what is atomic.
     alone=(--target=${guest_target:-$target} -O2 -ffreestanding -fno-stack-protector -nostdlib -static -fuse-ld=lld)
     [[ "${guest_target:-$target}" != aarch64-* ]] || alone+=(-mno-outline-atomics)
@@ -191,6 +197,8 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     "clang$suffix" "${alone[@]}" -o "$out/test-init/apart" "$here/tests/apart.c"
     # And of one that writes much new memory in order.
     "clang$suffix" "${alone[@]}" -o "$out/test-init/walks" "$here/tests/walks.c"
+    # And of one that starts thousands of children.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/spawns" "$here/tests/spawns.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\ndir /host 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \

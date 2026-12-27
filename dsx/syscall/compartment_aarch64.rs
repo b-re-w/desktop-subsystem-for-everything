@@ -255,6 +255,17 @@ impl Compartment {
         kernel.detach(&self.host, from, len)
     }
 
+    /// Has the hypervisor take up the pages of the kernel's memory that `pieces` name, before its code
+    /// touches them: each piece by its first byte, with a bit for each page of it that is in memory, the
+    /// first in the lowest. The first touch of a page costs about as much as taking up a whole piece. One
+    /// that is not in memory must not be named, as it would come to be. A failure changes nothing.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn take_up_kernel(&self, pieces: &[(u64, u16)]) {
+        if let Some(kernel) = &self.kernel {
+            kernel.take_up(&self.host, pieces);
+        }
+    }
+
     /// Whether the compartment has a place for the kernel's memory
     /// ([`Compartment::resting_with`]).
     pub fn has_place_for_kernel(&self) -> bool {
@@ -491,6 +502,14 @@ impl Thread<'_> {
         self.host.left_for_host()
     }
 
+    /// How often since this was asked before the code had to ask its kernel for the time, how often
+    /// it was then told how the processor's counter goes with the host's, and how often that could not be
+    /// told.
+    #[cfg(feature = "counts")]
+    pub fn clock_asked(&self) -> [u64; 3] {
+        self.host.clock_asked()
+    }
+
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
     pub(crate) fn host(&self) -> &HostThread<'_> {
@@ -601,6 +620,11 @@ impl Thread<'_> {
     /// The kernel's code left the compartment to read a counter that the processor says nothing of. Here it
     /// always says it: a thread's counter is the host's own.
     pub fn misses_clock(&self) {}
+
+    /// What there is to say of a thread that cannot leave, beside where it stands: nothing here yet.
+    pub fn stuck(&self) -> String {
+        String::new()
+    }
 
     /// Runs the thread until it leaves the compartment, and says why it left.
     ///

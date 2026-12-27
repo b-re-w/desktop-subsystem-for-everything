@@ -75,7 +75,8 @@ fn give(guest: &Guest, pool: &Pool, at: u64) {
     assert!(guest.changes.push(Change::Give {
         at,
         handle,
-        stays: true
+        stays: true,
+        there: 0,
     }));
 }
 
@@ -945,7 +946,8 @@ fn x_fr33_a_read_of_a_page_that_is_not_there_is_heard_with_no_room_for_a_name() 
         assert!(guest.changes.push(Change::Give {
             at,
             handle,
-            stays: false
+            stays: false,
+            there: 0,
         }));
     }
     channel.reply(Reply::Enter {

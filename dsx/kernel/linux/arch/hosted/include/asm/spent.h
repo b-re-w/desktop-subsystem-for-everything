@@ -141,6 +141,8 @@ void hosted_spent_leaves(void);
 void hosted_spent_stopped(void);
 /* In kernel/time.c: the processor's counter, the same one in and out of a compartment. 0 when not known. */
 u64 hosted_spent_counter(void);
+/* In kernel/time.c: how often the kernel read the counter for a time, in and out of the compartments. */
+u64 hosted_clock_reads(void);
 
 /* The current task had the host do `what` for a file since `began`, on hosted_spent_now()'s clock (kernel/waits.c). */
 void hosted_waits_host(const char *what, u64 began);

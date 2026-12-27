@@ -660,6 +660,16 @@ impl Process {
         self.apply_as_it_is(began)
     }
 
+    /// Has the compartment take up what came of the kernel's memory for its code, for which the lock of
+    /// `space` is held: the thread that asked for it touches it next.
+    fn take_up(&self, space: &mut AddressSpace) {
+        let came = space.came();
+        if !came.is_empty() && self.compartment.has_place_for_kernel() {
+            // SAFETY: the lock is held, and the process was given the pieces just now.
+            unsafe { inside::host::take_up(&self.compartment, &self.pool, &came) };
+        }
+    }
+
     /// Applies the changes the kernel queued, whether the process's code is to run or not. A
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     /// `began` is when it was asked for, in a build that says where the time goes.
@@ -679,6 +689,7 @@ impl Process {
             });
             space.tell_idle(changes);
             applied?;
+            self.take_up(space);
             return Ok(Passed::default());
         }
         let locked = clock();
@@ -708,6 +719,9 @@ impl Process {
                 began.elapsed(),
                 locked.map(|at| at - began)
             );
+        }
+        if applied.is_ok() {
+            self.take_up(space);
         }
         let passed = self.applying().applied(began, locked, count, timed);
         applied?;
@@ -868,7 +882,10 @@ fn run(
                     let applied = asked.apply_as_it_is(clock());
                     asked.compartment.fold();
                     match applied {
-                        Ok(passed) => passed.tell(&told),
+                        Ok(passed) => {
+                            spent::because(spent::For::Aside);
+                            passed.tell(&told)
+                        }
                         Err(error) => asked.fails(error),
                     }
                 }
@@ -914,6 +931,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             // The kernel took something away while a thread of the process runs its code.
             // The thread is taken out of the compartment to forget it, and goes on.
             Some(Reply::Apply) => starts.apply().map(|passed| {
+                spent::because(spent::For::Aside);
                 passed.tell(control);
                 control.request(Request::Applied);
             }),
@@ -1106,6 +1124,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let kind = Asked::of(&request);
+        let for_piece = matches!(request, Request::Piece { .. });
         let asked = clock();
         let reply = channel.request_or_after(request, LONG, &rest);
         spent.waited(kind, asked);
@@ -1145,6 +1164,10 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         // already changed.
         if matches!(reply, Reply::Apply) || !process.caught_up() {
             let applying = clock();
+            spent::because(spent::For::Answer {
+                piece: for_piece,
+                asked: matches!(reply, Reply::Apply),
+            });
             process.apply()?.tell(channel);
             spent.applied(applying);
             spent::cycled(channel, spent::On::Applying);
@@ -1304,13 +1327,16 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             next = match next {
                 Next::RunsOn => {
                     inside.runs(process, thread);
+                    inside.stamps(process, false);
                     let exit = thread.run()?;
+                    inside.stamps(process, true);
                     // It stands in its program's code, with nothing of the kernel's.
                     if matches!(exit, Exit::Stopped) && process.leaving.asked() {
                         process.leaving.is_out(&place.within);
                         process.stays_out();
                     }
                     spent::repeated(channel, thread, &exit);
+                    spent::because(spent::For::Exit(&exit));
                     inside.left(process, channel, thread, exit)?
                 }
                 Next::Left(exit) => break process.told(registers::request(thread, exit)?),

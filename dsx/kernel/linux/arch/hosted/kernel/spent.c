@@ -129,9 +129,18 @@ static const char *const why_names[HOSTED_SPENT_WHYS] = {
 };
 
 static DEFINE_PER_CPU(u64, queued[HOSTED_SPENT_QUEUES]);
-/* The programs' own code between two times in the kernel's, on the counter. */
+/*
+ * The programs' own code on the counter: between two times in the kernel's, and after the host had it go on,
+ * with what it takes the host to do so.
+ */
 static DEFINE_PER_CPU(struct did, programs);
-/* What a look at the counter costs in a compartment, once for each processor. */
+static DEFINE_PER_CPU(struct did, programs_after);
+/* From when a thread left the kernel's code in the middle until the kernel's process went on with it. */
+static DEFINE_PER_CPU(struct did, handed);
+/*
+ * What a look at the counter costs in a compartment at the least, found once for each processor. The mean of
+ * them had the time in it for which the host took the thread off its processor.
+ */
 static DEFINE_PER_CPU(struct did, look);
 /* How often the counter could not be used, so that nothing was added. */
 static DEFINE_PER_CPU(u64, unknown);
@@ -240,6 +249,7 @@ static void say_queued(char *line)
  * for. A place is found by where its row begins, and what finds no room is counted together.
  */
 #define LEFTS	8192
+#define LEFTS_SAID	32
 
 struct left_at {
 	/*
@@ -314,7 +324,7 @@ static void say_left(void)
 	unsigned long most = ULONG_MAX, said = 0;
 	unsigned int at, lines = 0;
 
-	while (lines < 60) {
+	while (lines < LEFTS_SAID) {
 		unsigned long next = 0;
 
 		for (at = 0; at < LEFTS; at++) {
@@ -326,7 +336,7 @@ static void say_left(void)
 		if (!next)
 			break;
 		most = next;
-		for (at = 0; at < LEFTS && lines < 60; at++) {
+		for (at = 0; at < LEFTS && lines < LEFTS_SAID; at++) {
 			unsigned long key = READ_ONCE(lefts[at].key);
 			unsigned long place = (key & ~LEFT_USED) >> LEFT_ROW;
 			unsigned long row = key & ((1UL << LEFT_ROW) - 1);
@@ -423,21 +433,32 @@ static void add_did(struct did *to, u64 from, u64 until)
 void hosted_spent_enters(long number)
 {
 	struct hosted_inside_times *times = &current->thread.inside_times;
+	struct hosted_door *door = &current->thread.door;
 	struct did *cost = this_cpu_ptr(&look);
-	u64 now = hosted_spent_counter();
+	u64 now = hosted_spent_counter(), resumed = READ_ONCE(door->resumed);
 
 	/* The program ran since, and nothing else, where the thread's way back is known. */
 	if (times->returned)
 		add_did(this_cpu_ptr(&programs), times->returned, now);
+	else if (resumed)
+		add_did(this_cpu_ptr(&programs_after), resumed, now);
 	times->returned = 0;
+	WRITE_ONCE(door->resumed, 0);
 	if (unlikely(!cost->times) && now) {
+		u64 before = now, least = U64_MAX;
 		unsigned int at;
 
-		for (at = 0; at < LOOKS; at++)
-			hosted_spent_counter();
-		cost->times = LOOKS;
-		cost->took = hosted_spent_counter() - now;
-		now = hosted_spent_counter();
+		/* From one reading to the next is one look. */
+		for (at = 0; at < LOOKS; at++) {
+			now = hosted_spent_counter();
+			if (now > before)
+				least = min(least, now - before);
+			before = now;
+		}
+		if (least != U64_MAX) {
+			cost->times = 1;
+			cost->took = least;
+		}
 	}
 	times->row = row_of(number);
 	times->entered = now;
@@ -471,9 +492,11 @@ void hosted_spent_leaves(void)
 {
 	struct hosted_inside_times *times = &current->thread.inside_times;
 	struct row *row = row_at(times->row);
+	u64 now = hosted_spent_counter(), left = READ_ONCE(current->thread.door.left) ?: now;
 
 	if (row)
-		add_did(&row->left, times->entered, hosted_spent_counter());
+		add_did(&row->left, times->entered, left);
+	add_did(this_cpu_ptr(&handed), left, now);
 	times->entered = 0;
 	/*
 	 * What the kernel's process has the host do for it from here on is found in its row. The look at
@@ -485,6 +508,17 @@ void hosted_spent_leaves(void)
 
 void hosted_spent_stopped(void)
 {
+	struct hosted_door *door = &current->thread.door;
+	u64 resumed = READ_ONCE(door->resumed), left = READ_ONCE(door->left);
+	unsigned long flags;
+
+	/* It left for the host with none of the kernel's code in between, as for a page to read. */
+	if (resumed && left > resumed) {
+		local_irq_save(flags);
+		add_did(this_cpu_ptr(&programs_after), resumed, left);
+		local_irq_restore(flags);
+	}
+	WRITE_ONCE(door->resumed, 0);
 	/* The program goes on some time after the kernel's process let it. */
 	current->thread.inside_times.returned = 0;
 	/* And one that left its compartment in the middle is over. */
@@ -658,7 +692,7 @@ static unsigned long long counted_us(u64 counts)
 /* What all of the kernel's code in the compartments took, and what the programs' did. */
 static void say_inside(void)
 {
-	struct did inside = {}, left = {}, own = {}, cost = {};
+	struct did inside = {}, left = {}, own = {}, after = {}, hands = {}, cost = {};
 	unsigned long frequency = hosted_host->counter_frequency;
 	unsigned int cpu, number;
 	u64 not_known = 0, looks;
@@ -671,20 +705,42 @@ static void say_inside(void)
 			sum_did(&left, &theirs[number].left);
 		}
 		sum_did(&own, per_cpu_ptr(&programs, cpu));
+		sum_did(&after, per_cpu_ptr(&programs_after, cpu));
+		sum_did(&hands, per_cpu_ptr(&handed, cpu));
 		sum_did(&cost, per_cpu_ptr(&look, cpu));
 		not_known += READ_ONCE(per_cpu(unknown, cpu));
 	}
 	if (!inside.times && !left.times)
 		return;
 	looks = 2 * inside.times + 2 * left.times;
-	pr_info("hosted_inside: the kernel's code in the compartments: %llu times to its end in %llu us, and %llu times until the kernel's process went on after %llu us; the programs' own between two of the first: %llu times in %llu us; %llu times not known\n",
+	pr_info("hosted_inside: the kernel's code in the compartments: %llu times to its end in %llu us, and %llu times until it left in the middle after %llu us; the programs' own between two of the first: %llu times in %llu us; %llu times not known\n",
 		inside.times, counted_us(inside.took), left.times, counted_us(left.took), own.times,
 		counted_us(own.took), not_known);
-	pr_info("hosted_inside: a look at the counter takes %llu ns there, so that %llu of them took %llu us of this\n",
+	pr_info("hosted_inside: ... the programs' own after the host had it go on: %llu times in %llu us; the kernel's process went on with what left %llu us after that, in %llu times; the kernel read its clock %llu times\n",
+		after.times, counted_us(after.took), counted_us(hands.took), hands.times, hosted_clock_reads());
+	pr_info("hosted_inside: a look at the counter takes %llu ns there at the least, so that %llu of them took %llu us of this\n",
 		cost.times && frequency ?
 			div64_u64(mul_u64_u64_div_u64(cost.took, NSEC_PER_SEC, frequency), cost.times) :
 			0,
 		looks, cost.times ? counted_us(mul_u64_u64_div_u64(cost.took, looks, cost.times)) : 0);
+}
+
+/* What a row took of the guest's time, so that those with little of it are told together. */
+static u64 row_took(unsigned int number)
+{
+	u64 all = 0;
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		const struct row *theirs = per_cpu(rows, cpu);
+
+		if (!theirs)
+			continue;
+		theirs += number;
+		all += READ_ONCE(theirs->ran) +
+		       counted_us(READ_ONCE(theirs->inside.took) + READ_ONCE(theirs->left.took)) * NSEC_PER_USEC;
+	}
+	return all;
 }
 
 static void say_row(unsigned int number, char *line)
@@ -773,12 +829,28 @@ static void say_ciphers(void)
 void hosted_spent_say(void)
 {
 	char *line = kmalloc(LINE, GFP_KERNEL);
-	unsigned int number, why;
+	unsigned int number, why, little = 0;
+	u64 whole = 0, rest = 0;
 
 	if (!line)
 		return;
+	/*
+	 * The host keeps no more than some of what the kernel says, and is asked often as a guest starts. A row
+	 * that has less than a hundredth of it all is told with the others like it.
+	 */
 	for (number = 0; number < hosted_syscall_count + ROWS; number++)
-		say_row(number, line);
+		whole += row_took(number);
+	for (number = 0; number < hosted_syscall_count + ROWS; number++) {
+		u64 took = row_took(number);
+
+		if (took >= whole / 100) {
+			say_row(number, line);
+		} else if (took) {
+			little++;
+			rest += took;
+		}
+	}
+	pr_info("hosted_spent: %u more calls took %llu us of %llu us\n", little, us(rest), us(whole));
 	say_touched(line);
 	say_queued(line);
 	kfree(line);

@@ -113,6 +113,13 @@ pub trait Host: Send + Sync + 'static {
     /// As [`Spaces::runs_kernel`].
     const RUNS_KERNEL: bool = false;
 
+    /// The pages of the piece of `pool` at `piece` that are in memory now, a bit for each, the first in the
+    /// lowest: a process that is given it for the kernel's code has its compartment take those up at once,
+    /// where each would cost much more as that code first touches it. 0 on a host where nothing is gained.
+    fn piece_there(_pool: &Pool, _piece: u64) -> u16 {
+        0
+    }
+
     /// As [`Spaces::kernel_inside`]. The processes started from here on are told where it is.
     fn kernel_inside(&self, _place: &spaces::KernelPlace) -> bool {
         false
@@ -2200,6 +2207,8 @@ impl<H: Host> Guests<H> {
     fn ask_held(&self) -> InMemory {
         let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
         let mut once = BTreeMap::<(u32, u64), u16>::new();
+        #[cfg(feature = "settle-dump")]
+        let mut uses = crate::spent_since::Uses::default();
         let pieces: BTreeSet<u64> = (self.memory.get().into_iter())
             .flat_map(|memory| H::pieces(memory))
             .collect();
@@ -2214,6 +2223,13 @@ impl<H: Host> Guests<H> {
             let ours: BTreeMap<u32, u32> = (locked(&space).files.iter())
                 .map(|(&(ours, _), &theirs)| (theirs, ours))
                 .collect();
+            #[cfg(feature = "settle-dump")]
+            uses.process(
+                guest.given().len(),
+                (held.iter())
+                    .filter(|one| one.file == file::POOL)
+                    .map(|one| (one.at, one.pages)),
+            );
             for one in held {
                 let file = match one.file {
                     // Only pieces there are: a process says what it likes. Those behind the pool are
@@ -2229,6 +2245,8 @@ impl<H: Host> Guests<H> {
                 }
             }
         }
+        #[cfg(feature = "settle-dump")]
+        eprintln!("{}", uses.said());
         let own = self.memory.get().map(|memory| H::held(memory));
         for one in own.into_iter().flatten() {
             *once.entry((one.file, one.at)).or_default() |= one.pages;
@@ -3737,6 +3755,7 @@ impl<H: Host> Space<H> {
                 at: piece,
                 handle: 0,
                 stays,
+                there: 0,
             });
         }
     }
@@ -3771,10 +3790,12 @@ impl<H: Host> Space<H> {
                 continue;
             }
             if let Some(theirs) = guest.give_beside(&self.memory, at) {
+                // Half of these are never used, so what is there of them is left for a touch.
                 queue.push(Change::Give {
                     at,
                     handle: theirs,
                     stays: true,
+                    there: 0,
                 });
                 guest.piece_named(at, queue.written());
                 guest.piece_kept(at);
@@ -3844,10 +3865,15 @@ impl<H: Host> Space<H> {
             }
             match guest.give_piece(piece, handle, made) {
                 Ok(theirs) => {
+                    let there = match stays {
+                        true => H::piece_there(&self.memory, piece),
+                        false => 0,
+                    };
                     queue.push(Change::Give {
                         at: piece,
                         handle: theirs,
                         stays,
+                        there,
                     });
                 }
                 // The process takes what it was sent as it applies the changes in the queue, and
@@ -6507,8 +6533,15 @@ mod tests {
     const TO_READ: u32 = 20;
     const TO_WRITE: u32 = 21;
 
+    /// The pages of any piece that a [`PieceHost`] says are in memory.
+    const THERE: u16 = 0b101;
+
     impl Host for PieceHost {
         type Process = Holder;
+
+        fn piece_there(_pool: &Pool, _piece: u64) -> u16 {
+            THERE
+        }
 
         /// A file is behind the memory.
         fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -7231,11 +7264,13 @@ mod tests {
         assert!(guests.gives_piece(1, VIEW, &mut BTreeMap::new(), || true));
         assert_eq!(guest.given(), [0, VIEW, 3 * VIEW]);
         assert_eq!(pool.piece(2 * VIEW), None, "none was made");
-        // The one that is waited for is first.
+        // The one that is waited for is first, and what is there of it is taken up at once. The others may
+        // never be used.
         let gives = |at| Change::Give {
             at,
             handle: 1,
             stays: true,
+            there: if at == VIEW { THERE } else { 0 },
         };
         let queued = Changes::new(pool, 0, 1).take();
         assert_eq!(queued, [gives(VIEW), gives(0), gives(3 * VIEW)]);

@@ -53,6 +53,8 @@ struct hosted_door {
 	uint32_t turn;
 	/* It is to leave before its program goes on, as the call took something of its memory away. */
 	uint32_t owes;
+	/* A host that is made to be measured writes here when the program last went on, and last left. */
+	unsigned long resumed, left;
 };
 _Static_assert(offsetof(struct hosted_door, turn) == HOSTED_DOOR_TURN,
     "the host looks elsewhere for whether a thread has the lock of its queue");

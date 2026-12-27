@@ -918,6 +918,17 @@ impl Pool {
         crate::held::pages(self.address(at).cast_const(), &mut held[..pages]);
     }
 
+    /// The pages that this process holds in the host's memory of the piece at `piece` of all that the kernel
+    /// has ([`Pool::inside_len`]): a bit for each, the first in the lowest. It touches none of them.
+    #[cfg(windows)]
+    pub fn piece_held(&self, piece: u64) -> u16 {
+        let mut held = [0; (crate::VIEW / PAGE) as usize];
+        if piece % crate::VIEW == 0 && piece < self.inside_len() {
+            crate::held::pages(self.address(piece).cast_const(), &mut held);
+        }
+        (held.iter().rev()).fold(0, |all, &page| all << 1 | u16::from(page))
+    }
+
     /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
     /// after the host refused a read or a write of it: a program of the host cut short the file
     /// shown there, which this host allows while the file is mapped. The kernel then reads zeros

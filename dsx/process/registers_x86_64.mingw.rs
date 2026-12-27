@@ -121,7 +121,11 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
             return Err(format!("no kernel's code runs in this compartment: {exit:?}").into())
         }
         Exit::Broken { reason } => {
-            return Err(format!("the hypervisor cannot run the thread (reason {reason})").into())
+            return Err(format!(
+                "the hypervisor cannot run the thread (reason {reason}); {}",
+                thread.stuck()
+            )
+            .into())
         }
     })
 }
