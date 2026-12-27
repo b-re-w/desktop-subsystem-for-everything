@@ -340,6 +340,25 @@ impl<'a> Bare<'a> {
         Ok(())
     }
 
+    /// Has the run end after the code's next instruction, from how it stood as it left.
+    ///
+    /// One that lets interrupts in keeps them off for one more instruction. A processor that is entered so,
+    /// and is to tell of each instruction, tells of one before it did any, and would stay where it is for
+    /// ever. So an interrupt may come that one instruction earlier here.
+    fn tell_of_next(&self, stood: &WHV_VP_EXIT_CONTEXT) -> Result<()> {
+        const KEPT_OFF: u16 = 1 << 12;
+        // SAFETY: any bits are a value of the number.
+        if unsafe { stood.ExecutionState.AsUINT16 } & KEPT_OFF != 0 {
+            // The lowest bit is this one. Another keeps off what nothing else does.
+            let kept = self.word(WHvRegisterInterruptState)?;
+            self.set_word(WHvRegisterInterruptState, kept & !1)?;
+        }
+        if stood.Rflags & EACH == 0 {
+            self.set_word(WHvX64RegisterRflags, stood.Rflags | EACH)?;
+        }
+        Ok(())
+    }
+
     /// Takes back what the code had for one instruction.
     fn close(&mut self) -> Result<()> {
         while let Some(page) = self.open.pop() {
@@ -415,8 +434,7 @@ impl<'a> Bare<'a> {
                         if self.looked_at.contains(&page) && !self.open.contains(&page) {
                             self.map(page, PAGE)?;
                             self.open.push(page);
-                            let flags = context.VpContext.Rflags;
-                            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
+                            self.tell_of_next(&context.VpContext)?;
                             return Ok(Left::Touch { at, write, from });
                         }
                         if !self.bring(at)? {
@@ -466,9 +484,7 @@ impl<'a> Bare<'a> {
                             self.set_word(WHvX64RegisterRflags, flags & !EACH)?;
                             continue;
                         }
-                        if flags & EACH == 0 {
-                            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
-                        }
+                        self.tell_of_next(&context.VpContext)?;
                         return Ok(Left::Step { at });
                     }
                     WHvRunVpExitReasonException => {
