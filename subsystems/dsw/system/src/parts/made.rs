@@ -20,7 +20,7 @@ use super::chosen::{choose, Part};
 use super::drivers;
 use super::packed::common;
 use super::places::{self, Place};
-use super::says::File;
+use super::says::{File, Says};
 use super::{Hears, Installed, Store, Told};
 
 /// The settings that the parts of a system say.
@@ -39,6 +39,18 @@ pub struct New {
     pub left: usize,
 }
 
+impl New {
+    fn put(&mut self, one: Says) {
+        let into = match one.file {
+            File::System => &mut self.system,
+            File::Software => &mut self.software,
+            File::Default => &mut self.default,
+            File::User => &mut self.user,
+        };
+        one.put(into);
+    }
+}
+
 /// The settings of a new system of `edition` that has the parts that `store` tells of.
 pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<New, String> {
     let unpacker = store.unpacker();
@@ -50,16 +62,15 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         ..New::default()
     };
     // Where two say something else of the same, the one for programs of 64 bits holds.
+    let mut last = Vec::new();
     let (order, others): (Vec<_>, Vec<_>) = parts.into_iter().partition(Part::is_short);
     for part in order.into_iter().chain(others) {
         new.left += part.left;
         let is_short = part.is_short();
         for one in part.says {
-            match one.file {
-                File::System => one.put(&mut new.system),
-                File::Software => one.put(&mut new.software),
-                File::Default => one.put(&mut new.default),
-                File::User => one.put(&mut new.user),
+            match one.is_last {
+                true => last.push(one),
+                false => new.put(one),
             }
         }
         // The kernel's drivers are those for programs of 64 bits.
@@ -68,6 +79,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         }
         new.places.extend(part.places);
     }
+    last.into_iter().for_each(|one| new.put(one));
     new.drivers = drivers::apart(&mut new.system);
     Ok(new)
 }
@@ -113,7 +125,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 5;
+        const FORM: u32 = 6;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;

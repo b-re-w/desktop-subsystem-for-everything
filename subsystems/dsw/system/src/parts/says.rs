@@ -26,6 +26,9 @@ enum Goes {
     Instead,
     Before,
     Behind,
+    /// It is one more of those that are in one text, each behind this letter: first or last.
+    First(char),
+    Last(char),
 }
 
 type Value = (u32, Vec<u8>);
@@ -36,19 +39,39 @@ pub struct Says {
     pub file: File,
     key: String,
     values: Vec<(String, Value, Goes)>,
+    /// It adds to what others set, whichever part these are of. So it has its turn when all of them had theirs.
+    pub is_last: bool,
+}
+
+/// `more` as one more of those in the text `old`, before or behind them.
+fn one_more(old: Option<&(u32, Vec<u8>)>, more: &[u8], letter: char, is_first: bool) -> Vec<u8> {
+    let text = |bytes: &[u8]| dsw_nt::bytes::wide(bytes);
+    let more = text(more);
+    let old = old.map(|(_, old)| text(old)).unwrap_or_default();
+    let mut all: Vec<&str> = old.split(letter).filter(|one| !one.is_empty()).collect();
+    if !all.iter().any(|one| one.eq_ignore_ascii_case(&more)) {
+        all.insert(if is_first { 0 } else { all.len() }, &more);
+    }
+    wide(&all.join(&letter.to_string()))
 }
 
 impl Says {
     pub fn put(self, settings: &mut Settings) {
         let key = settings.key(&self.key);
         for (name, (kind, bytes), goes) in self.values {
+            if let Goes::First(letter) | Goes::Last(letter) = goes {
+                let is_first = matches!(goes, Goes::First(_));
+                let all = one_more(key.value(&name), &bytes, letter, is_first);
+                key.set(&name, kind, all);
+                continue;
+            }
             let old = key
                 .value(&name)
                 .filter(|(old, _)| (*old, kind) == (TEXTS, TEXTS));
             let bytes = match (old, goes) {
-                (None, _) | (_, Goes::Instead) => bytes,
                 (Some((_, old)), Goes::Before) => joined(&bytes, old),
                 (Some((_, old)), Goes::Behind) => joined(old, &bytes),
+                _ => bytes,
             };
             key.set(&name, kind, bytes);
         }
@@ -109,6 +132,22 @@ fn key(path: &str, is_short: bool) -> Option<(File, String)> {
         }
     };
     Some((File::Software, key))
+}
+
+/// `text` with the guest's own folders for the names that programs know them by: `%SystemRoot%`.
+fn with_places(text: &str) -> String {
+    const PLACES: [(&str, &str); 3] = [
+        ("%systemroot%", r"C:\Windows"),
+        ("%windir%", r"C:\Windows"),
+        ("%systemdrive%", "C:"),
+    ];
+    let mut whole = text.to_owned();
+    for (name, place) in PLACES {
+        while let Some(at) = whole.to_ascii_lowercase().find(name) {
+            whole.replace_range(at..at + name.len(), place);
+        }
+    }
+    whole
 }
 
 /// `text` with the folders of the guest for the names that stand for them: `$(runtime.system32)`.
@@ -242,7 +281,69 @@ impl All {
             file,
             key,
             values: Vec::new(),
+            is_last: false,
         });
+    }
+
+    /// What the part is one more of: a service in a program that several share, a folder where programs are looked for, or
+    /// one of those that the network or its security is asked by.
+    fn member(&mut self, node: Node) {
+        let kind = below(node, "id").find_map(|id| id.attribute("typeName"));
+        for one in below(node, "categoryInstance") {
+            let of = one.attribute("subcategory").unwrap_or_default();
+            for named in one.children().filter(Node::is_element) {
+                let name = named.attribute("name").or(named.attribute("serviceName"));
+                let Some(name) = name.filter(|_| !of.is_empty()) else {
+                    continue;
+                };
+                let is_first = named.attribute("position") == Some("first");
+                let by = |letter| match is_first {
+                    true => Goes::First(letter),
+                    false => Goes::Last(letter),
+                };
+                let (file, key, value, said, goes) = match kind {
+                    Some("SvcHost") => (
+                        File::Software,
+                        r"Microsoft\Windows NT\CurrentVersion\Svchost".to_owned(),
+                        of,
+                        texts([name]),
+                        if is_first { Goes::Before } else { Goes::Behind },
+                    ),
+                    Some("Environment") if of.eq_ignore_ascii_case("path") => (
+                        File::System,
+                        r"ControlSet001\Control\Session Manager\Environment".to_owned(),
+                        "Path",
+                        (EXPANDING_TEXT, wide(name)),
+                        by(';'),
+                    ),
+                    Some("Network") => {
+                        let Some((list, value)) = of.split_once('\\') else {
+                            continue;
+                        };
+                        (
+                            File::System,
+                            format!(r"ControlSet001\Control\NetworkProvider\{list}"),
+                            value,
+                            (TEXT, wide(name)),
+                            by(','),
+                        )
+                    }
+                    Some("SecurityProvider") => (
+                        File::System,
+                        r"ControlSet001\Control\SecurityProviders".to_owned(),
+                        of,
+                        (TEXT, wide(name)),
+                        by(','),
+                    ),
+                    _ => continue,
+                };
+                self.key((file, key));
+                self.put(value, Some(said), goes);
+                if let Some(says) = self.says.last_mut() {
+                    says.is_last = true;
+                }
+            }
+        }
     }
 
     fn keys(&mut self, node: Node, is_short: bool) {
@@ -298,7 +399,10 @@ impl All {
             });
             let value = match (kind, said) {
                 ("REG_MULTI_SZ", list) => {
-                    let list: Vec<String> = list.split_whitespace().map(unwritten).collect();
+                    let list: Vec<String> = list
+                        .split_whitespace()
+                        .map(|one| with_places(&unwritten(one)))
+                        .collect();
                     Some(texts(list.iter().map(|one| &**one)))
                 }
                 ("REG_DWORD", "true") => Some(word(1)),
@@ -306,6 +410,8 @@ impl All {
                 ("REG_QWORD", said) => {
                     number(said).map(|number| (LONG_NUMBER, number.to_le_bytes().to_vec()))
                 }
+                // What stands for a folder is put there by who sets it, but in a text that is itself to be read so.
+                ("REG_SZ", said) => value(kind, &with_places(said), is_short),
                 (kind, said) => value(kind, said, is_short),
             };
             self.put(name.unwrap_or_default(), value, Goes::Instead);
@@ -555,6 +661,12 @@ pub fn says(root: Node, is_short: bool) -> (Vec<Says>, usize) {
         for service in services.filter(|one| one.tag_name().name() == "serviceData") {
             all.service(service);
         }
+        // A program that several services share is one of 64 bits, and so are the lists here.
+        if !is_short {
+            for one in below(node, "categoryMembership") {
+                all.member(one);
+            }
+        }
     }
     for node in below(root, "registryKeys") {
         all.keys(node, is_short);
@@ -644,6 +756,81 @@ mod tests {
         assert_eq!(key.value("Folders"), Some(&folders));
         assert_eq!(key.value("IsOn"), Some(&word(1)));
         assert_eq!(key.values.len(), 2);
+    }
+
+    #[test]
+    fn w_fr4_a_part_is_one_more_of_what_others_set() {
+        let member = |kind: &str, of: &str, inside: &str| {
+            format!(
+                r#"<categoryMembership><id typeName="{kind}"/>
+                <categoryInstance subcategory="{of}">{inside}</categoryInstance></categoryMembership>"#
+            )
+        };
+        let all = [
+            member(
+                "SvcHost",
+                "netsvcs",
+                r#"<serviceGroup position="last" serviceName="IKEEXT"/>"#,
+            ),
+            member(
+                "Environment",
+                "path",
+                r#"<path name="%SystemRoot%\Wbem" position="last"/>"#,
+            ),
+            member(
+                "Network",
+                r"Order\ProviderOrder",
+                r#"<providerOrder name="P9NP" position="first"/>"#,
+            ),
+            member("BootRecovery", "x", r#"<y name="z"/>"#),
+        ];
+        let told = format!(
+            "<assembly><memberships>{}</memberships></assembly>",
+            all.concat()
+        );
+        let (says, left) = says(&told, false);
+        assert_eq!((says.len(), left), (3, 0));
+        assert!(says.iter().all(|one| one.is_last));
+        let mut both = [Settings::default(), Settings::default()];
+        let environment = r"ControlSet001\Control\Session Manager\Environment";
+        let order = r"ControlSet001\Control\NetworkProvider\Order";
+        let groups = r"Microsoft\Windows NT\CurrentVersion\Svchost";
+        both[0]
+            .key(environment)
+            .set("Path", EXPANDING_TEXT, wide(r"%SystemRoot%;"));
+        both[0].key(order).text("ProviderOrder", "webclient");
+        let (kind, had) = texts(["seclogon"]);
+        both[1].key(groups).set("netsvcs", kind, had);
+        // The second time adds nothing to the texts.
+        for one in says
+            .iter()
+            .filter(|one| one.file == File::System)
+            .chain(&says)
+        {
+            let of = usize::from(one.file == File::Software);
+            one.clone().put(&mut both[of]);
+        }
+        let has = |of: usize, key: &str, name: &str| {
+            both[of].at(key).unwrap().value(name).unwrap().clone()
+        };
+        assert_eq!(
+            has(0, environment, "Path"),
+            (EXPANDING_TEXT, wide(r"%SystemRoot%;%SystemRoot%\Wbem"))
+        );
+        assert_eq!(
+            has(0, order, "ProviderOrder"),
+            (TEXT, wide("P9NP,webclient"))
+        );
+        assert_eq!(has(1, groups, "netsvcs"), texts(["seclogon", "IKEEXT"]));
+        assert!(
+            super::says(Document::parse(&told).unwrap().root_element(), true)
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            with_places(r"%systemdrive%\a %SystemRoot%"),
+            r"C:\a C:\Windows"
+        );
     }
 
     #[test]
