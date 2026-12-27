@@ -564,8 +564,9 @@ mod tests {
                 (0, "Size"),
                 (20, "KernelLargeStackSize"),
                 (24, "MajorRelease"),
+                (32, "AttachedHives"),
             ]),
-            structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
+            structure(0, 0x1002, 48, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
                 (0, "AnsiCodePageData"),
                 (8, "OemCodePageData"),
@@ -635,10 +636,25 @@ mod tests {
         }
     }
 
+    /// What says that it is settings, and how long they are.
+    fn settings() -> Vec<u8> {
+        let mut settings = b"regf and more".to_vec();
+        settings.resize(40, 0);
+        settings.extend(0x3000u32.to_le_bytes());
+        settings
+    }
+
     fn ready(memory: &Pool, code: Vec<u8>) -> Ready {
         let (files, letters) = (kernel(code), letters_of_ours());
-        let settings = b"regf and more";
-        make_ready(memory, &files, &structures(), settings, &letters, "WORDS").unwrap()
+        make_ready(
+            memory,
+            &files,
+            &structures(),
+            &settings(),
+            &letters,
+            "WORDS",
+        )
+        .unwrap()
     }
 
     fn register(start: &Start, wanted: Reg) -> u64 {
@@ -685,9 +701,21 @@ mod tests {
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
         assert_eq!(
             read(word(block + 80), number(block + 72) as usize),
-            b"regf and more"
+            settings()
         );
         assert_eq!(read(word(block + 120), 6), b"WORDS\0");
+        // The settings are among the hives that are attached, by the name of their file and with nothing changed.
+        let hives = parts(word(block + 144) + 32);
+        assert_eq!(hives.len(), 1);
+        assert_eq!(wide(&read(word(hives[0] + 0x10), 12)), "SYSTEM");
+        for place in [0x18, 0x20] {
+            assert_eq!(word(hives[0] + place), word(block + 80));
+        }
+        for (count, place) in [(0x68, 0x70), (0x78, 0x80)] {
+            // One for each 512 bytes of what the file says is its length.
+            assert_eq!(word(hives[0] + count), 24);
+            assert_eq!(word(word(hives[0] + place)), 0);
+        }
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
         assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
         // Below the computer is the part with the ACPI tables, which says where their list is in memory.

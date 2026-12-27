@@ -2,6 +2,7 @@
 //! where the settings and the tables of letters are. Where each field is, the kernel's own symbols say.
 
 use crate::acpi::Tables;
+use crate::bytes::u32_at;
 use crate::firmware;
 use crate::linked::Linked;
 use crate::space::{Holds, Space, KERNEL};
@@ -307,6 +308,11 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     let libraries = libraries(space, symbols, given.linked)?;
     let head = layout.field("LoadOrderListHead")? as u64;
     linked(space, block_at + head, &libraries)?;
+    if more.fields.contains_key("AttachedHives") {
+        let head = more.field("AttachedHives")? as u64;
+        let hive = attached(space, given.settings, settings)?;
+        linked(space, more_at + head, &[hive])?;
+    }
     // Last: what was taken until here is in it.
     let memory = memory(space, symbols)?;
     let head = layout.field("MemoryDescriptorListHead")? as u64;
@@ -316,6 +322,45 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         stack,
         processor,
     })
+}
+
+/// The part that the hive `SYSTEM`, whose bytes are `file` and which is at `at`, has in the list of hives that the
+/// loader attached. Without it the kernel stops with `CONFIG_INITIALIZATION_FAILED`: that list is what it mounts.
+///
+/// No symbols tell what such a part is. What is here was found out by handing one in and looking at which words the
+/// kernel (26H2) read and what it did with them. Those that it was not seen to read are zero.
+fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
+    /// Longer than the last word that it read.
+    const LEN: usize = 0x100;
+    /// A text with a zero at its end: the kernel puts it behind the folder of its hives.
+    const NAME: usize = 0x10;
+    /// The kernel compared the first with `RegistryBase` and read a hive's first words from the second. One hive in
+    /// one piece at both is what it took.
+    const HIVE: [usize; 2] = [0x18, 0x20];
+    /// How many bits, and where they are, twice. The kernel copied a bit for each 512 bytes of the hive. They are
+    /// taken to say which of those the loader changed and the file does not have yet, as `DirtyVector` and
+    /// `UnreconciledVector` of the kernel's `_HHIVE` do, which it makes at that place.
+    const BITS: [(usize, usize); 2] = [(0x68, 0x70), (0x78, 0x80)];
+    const BIT_IS: u32 = 512;
+    let len = u32_at(file, 40).unwrap_or(0);
+    let bits = len.div_ceil(BIT_IS);
+    let mut part = vec![0; LEN];
+    let mut put = |at: usize, word: u64| part[at..at + 8].copy_from_slice(&word.to_le_bytes());
+    let name: Vec<u8> = "SYSTEM\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    put(NAME, space.give(&name, Holds::Heap)?);
+    for place in HIVE {
+        put(place, at);
+    }
+    for (count, place) in BITS {
+        // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
+        let none = vec![0; bits.div_ceil(64) as usize * 8];
+        put(count, bits.into());
+        put(place, space.give(&none, Holds::Heap)?);
+    }
+    space.give(&part, Holds::Heap)
 }
 
 /// The parts of the computer as the firmware tells of them, a tree: the computer, and below it the ACPI
