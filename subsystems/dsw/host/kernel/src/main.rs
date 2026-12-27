@@ -24,6 +24,7 @@
 //!
 //! The system is this computer's own where that is a release that DSW starts. `--system <folder>` before the
 //! rest names another one: the folder that has its System32, or an image of it (`.iso`).
+//! `--settings <image>` instead has this computer's own begin with the settings of a new system out of the image.
 //!
 //! The files are read and never written, and nothing of them is said but names and numbers: what went
 //! wrong and where the processor stood. It ends with 0 when a function returned, with 2 when its words
@@ -49,7 +50,7 @@ use dsx_memory::Pool;
 /// How much memory the guest is told it has, in MiB. The host gives what is used of it alone.
 const MEMORY: u64 = 2048;
 
-const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
+const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] \
     [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
@@ -58,6 +59,7 @@ const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--m
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
     system: Option<PathBuf>,
+    settings: Option<PathBuf>,
     symbols: Option<PathBuf>,
     memory: Option<u64>,
     options: String,
@@ -84,6 +86,7 @@ fn read(words: &[String]) -> Option<Asked> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--system" => asked.system = Some(words.next()?.into()),
+            "--settings" => asked.settings = Some(words.next()?.into()),
             "--about" => asked.about = true,
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
@@ -132,9 +135,11 @@ fn about(files: &dyn Files) -> Result<(), String> {
 }
 
 fn start(asked: &Asked) -> Result<(), String> {
-    let (files, said): (Box<dyn Files>, _) = match &asked.system {
-        Some(path) => dsw_system::named(path)?,
-        None => dsw_system::files()?,
+    let (files, said): (Box<dyn Files>, _) = match (&asked.system, &asked.settings) {
+        (Some(path), None) => dsw_system::named(path)?,
+        (None, Some(image)) => dsw_system::files_with(image)?,
+        (None, None) => dsw_system::files()?,
+        (Some(_), Some(_)) => return Err(USAGE.to_owned()),
     };
     println!("the guest's system: {said}");
     if asked.about {
@@ -299,6 +304,8 @@ mod tests {
         let asked = read(&words("--symbols k.pdb")).unwrap();
         assert_eq!((asked.system, asked.about), (None, false));
         assert!(read(&words("--about")).unwrap().about);
+        let asked = read(&words("--settings a.iso --symbols k.pdb")).unwrap();
+        assert_eq!(asked.settings, Some("a.iso".into()));
         let asked = read(&words("--symbols k.pdb --for 20")).unwrap();
         assert_eq!(asked.seconds, Some(20));
         let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
