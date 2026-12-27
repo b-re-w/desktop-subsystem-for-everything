@@ -316,6 +316,11 @@ jobs:
       run:
         shell: bash
     steps:
+      # A fault of the hypervisor may be in one maker's processors alone.
+      - name: Say which processor this computer has
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: (Get-CimInstance Win32_Processor).Name
       - uses: actions/checkout@v4
 
       - name: Keep the Rust build between runs
