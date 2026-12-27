@@ -324,6 +324,12 @@ fn found(memory: &Pool, top: u64, address: u64) -> Result<Option<u64>> {
     Ok(Some(table + address % PAGE))
 }
 
+/// The place in memory that `address` leads to, as a processor with the tables at `top` finds it. `None` where
+/// nothing is.
+pub fn leads_from(memory: &Pool, top: u64, address: u64) -> Option<u64> {
+    found(memory, top, address).ok()?
+}
+
 /// The word at `address`, as a processor with the tables at `top` reads it. `None` where nothing is.
 pub fn read(memory: &Pool, top: u64, address: u64) -> Option<u64> {
     let at = found(memory, top, address).ok()??;

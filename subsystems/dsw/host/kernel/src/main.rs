@@ -10,7 +10,8 @@
 //!                          in that time, then how, and ends. `--show` has it say what is
 //!                          in a structure then, such as `KiInitialThread:_KTHREAD`,
 //!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
-//!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
+//!                          `processor+0x180:_KPRCB`, in several, such as
+//!                          `CmpMachineHiveList:_HIVE_LIST_ENTRY[7]`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
 //!                          what each returns, which takes many times as long; with
 //!                          `--from` it begins when the kernel first goes into that function, or with `#2`
@@ -24,6 +25,9 @@
 //!                          structure that no symbols tell of is `#` and its length: `handed+0x800:#0x80`.
 //!                          `--word` puts a word somewhere: `handed+0x810=text:NAME` the address of a text, and
 //!                          `handed+0x818=*handed+0x50` what is at another place
+//!                          `--touches Function+0x10~0x40` has it say every address that the kernel reads or
+//!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile, until it leaves the
+//!                          stretch. Both are places of instructions
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -59,7 +63,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -76,6 +80,7 @@ struct Asked {
     show: Vec<String>,
     trace: Option<u64>,
     from: Option<(String, u32)>,
+    touches: Option<(String, u64, u64)>,
     add: Vec<String>,
     word: Vec<String>,
     mark: Vec<String>,
@@ -107,6 +112,14 @@ fn read(words: &[String]) -> Option<Asked> {
                 asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
             }
             "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--touches" => {
+                let said = words.next()?;
+                let (said, time) = said.rsplit_once('#').unwrap_or((said, "1"));
+                let (name, stretch) = said.split_once('+')?;
+                let (begin, end) = stretch.split_once('~')?;
+                asked.touches = Some((name.to_owned(), number(begin)?, number(end)?));
+                asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
+            }
             "--reads" => asked.reads.push(words.next()?.clone()),
             "--add" => asked.add.push(words.next()?.clone()),
             "--word" => asked.word.push(words.next()?.clone()),
@@ -271,7 +284,8 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
     let from = match &asked.from {
         Some((function, _)) => {
             let found = stopped::function(ready, symbols, function);
-            Some(found.ok_or_else(|| format!("the kernel has no function {function}"))?)
+            let found = found.ok_or_else(|| format!("the kernel has no function {function}"))?;
+            Some(found + asked.touches.as_ref().map_or(0, |(_, begin, _)| *begin))
         }
         None => None,
     };
@@ -285,12 +299,16 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
     let mut reads = reads::Reads::new(ready, symbols, memory, &asked.reads);
     let stretches = reads.stretches();
     let mut touched = |touch: &_| reads.touched(touch);
+    let mut touches = |touch: &_, address| stopped::touched(ready, symbols, touch, address);
+    let within = asked.touches.as_ref().zip(from);
+    let within = within.map(|((_, begin, end), from)| (from - begin + end, &mut touches));
     // Only whoever has the symbols looks into a run.
     let watch = (!symbols.is_empty()).then_some(Watch {
         begins: &mut begins,
         stands: &mut stands,
         steps: depth.is_some().then_some(&mut step),
         from,
+        within: within.map(|(end, touched)| (end, touched as _)),
         before: asked.from.as_ref().map_or(0, |(_, time)| time - 1),
         looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
@@ -350,6 +368,9 @@ mod tests {
         let asked = read(&words("--symbols k.pdb --trace 4 --from F#2")).unwrap();
         assert_eq!(asked.from, Some(("F".to_owned(), 2)));
         assert!(read(&words("--symbols k.pdb --trace 4 --from F#0")).is_none());
+        let asked = read(&words("--symbols k.pdb --touches F+0x10~0x20#2")).unwrap();
+        assert_eq!(asked.touches, Some(("F".to_owned(), 0x10, 0x20)));
+        assert_eq!(asked.from, Some(("F".to_owned(), 2)));
         let asked = read(&words("--symbols k.pdb --mark handed:_B")).unwrap();
         assert_eq!(asked.mark, ["handed:_B"]);
         let asked = read(&words("--symbols k.pdb --add handed:_B.List")).unwrap();

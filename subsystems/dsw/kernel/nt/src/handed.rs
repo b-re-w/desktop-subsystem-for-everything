@@ -334,9 +334,14 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     const LEN: usize = 0x100;
     /// A text with a zero at its end: the kernel puts it behind the folder of its hives.
     const NAME: usize = 0x10;
-    /// The kernel compared the first with `RegistryBase` and read a hive's first words from the second. One hive in
-    /// one piece at both is what it took.
-    const HIVE: [usize; 2] = [0x18, 0x20];
+    /// Two more: the kernel puts them behind `\REGISTRY\`, the first and then the second, for the place where the hive
+    /// is mounted. It asks for nothing where one is zero.
+    const PLACE: [(usize, &str); 2] = [(0x38, "MACHINE\\\0"), (0x30, "SYSTEM\0")];
+    /// Where the hive is, with its first page. The kernel sums that page up and copies from behind it.
+    ///
+    /// The word before it, at 0x18, is zero here and not known yet. It is no address: the kernel took one that leads
+    /// nowhere just as well, and it reads it in six places without going there.
+    const HIVE: usize = 0x20;
     /// Where bits are, twice, each with a word behind it. The kernel copied a bit for each 512 bytes of the hive from
     /// what the first said, whatever was in the word behind it. That one is taken to be how many bits there are, and
     /// the bits to say which parts the loader changed and the file does not have yet, as `DirtyVector` and
@@ -347,14 +352,11 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     let bits = len.div_ceil(BIT_IS);
     let mut part = vec![0; LEN];
     let mut put = |at: usize, word: u64| part[at..at + 8].copy_from_slice(&word.to_le_bytes());
-    let name: Vec<u8> = "SYSTEM\0"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    put(NAME, space.give(&name, Holds::Heap)?);
-    for place in HIVE {
-        put(place, at);
+    for (place, text) in [(NAME, "SYSTEM\0")].into_iter().chain(PLACE) {
+        let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        put(place, space.give(&text, Holds::Heap)?);
     }
+    put(HIVE, at);
     for (place, count) in BITS {
         // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
         let none = vec![0; bits.div_ceil(64) as usize * 8];

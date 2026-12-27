@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
-use dsw_nt::start::{stack, Met, Ran, Ready};
+use dsw_nt::start::{stack, Met, Ran, Ready, Touch};
 use dsw_nt::symbols::{name_of, place_of, Layout, Symbols};
 use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
@@ -166,6 +166,17 @@ pub fn address(
     }
 }
 
+/// Says what the kernel is about to touch at `address`.
+pub fn touched(ready: &Ready, symbols: &[u8], touch: &Touch, address: u64) {
+    let from = word_told(ready, symbols, touch.from);
+    let did = if touch.write { "writes" } else { "reads" };
+    println!(
+        "{from} {did} {}, which had {:#x} in its word",
+        word_told(ready, symbols, address),
+        touch.had
+    );
+}
+
 /// The first of the tables that the processor begins with.
 pub fn tables(ready: &Ready) -> Option<u64> {
     ready
@@ -325,7 +336,8 @@ pub fn mark(
 }
 
 /// Says what is in the kernel's memory now, for `asked` as `place:_STRUCTURE`: every field that is not zero, by
-/// its first word. Without a structure it is the word at the place. The place is what [`address`] takes.
+/// its first word. With `[8]` behind the structure it is 8 of them,
+/// one behind another. Without a structure it is the word at the place. The place is what [`address`] takes.
 pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, asked: &str) {
     let read = |at: u64| space::read(memory, standing.tables, at);
     let (place, name) = match asked.split_once(':') {
@@ -335,6 +347,17 @@ pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, a
     let Some(at) = address(ready, symbols, &read, place) else {
         return println!("{asked}: there is no such place");
     };
+    if let Some((name, count)) = name.and_then(|name| name.strip_suffix(']')?.split_once('[')) {
+        let len = layout(symbols, name).map(|layout| layout.len as u64);
+        let (Ok(len), Some(count)) = (len, number(count)) else {
+            return println!("{asked}: there is no such structure, or no such number of them");
+        };
+        for index in 0..count {
+            let one = format!("{:#x}:{name}", at + index * len);
+            show(ready, symbols, memory, standing, &one);
+        }
+        return;
+    }
     let Some(name) = name else {
         let word = read(at).map(|word| word_told(ready, symbols, word));
         let word = word.unwrap_or_else(|| "no page is there".to_owned());
@@ -426,6 +449,12 @@ pub fn told(
     gave_up(ready, symbols, &read);
     let asked = &ran.asked;
     println!("left the compartment so far: {:?}", ran.counts);
+    if ran.interrupted > 0 {
+        println!(
+            "the stretch that is looked at was interrupted {} times",
+            ran.interrupted
+        );
+    }
     println!(
         "asked for what is not there: ports {:x?}, registers read {:x?}, written {:x?}",
         asked.ports, asked.read, asked.written

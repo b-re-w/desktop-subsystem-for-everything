@@ -79,6 +79,13 @@ impl<'a> Bare<'a> {
         self.host.look_at(stretches)
     }
 
+    /// As [`Bare::look_at`] for all of memory, the code itself among it, or with `false` for none from here on. It
+    /// is for a few instructions: each ends the run several times, and once more when it is done ([`Left::Step`]).
+    /// The code's time stands still between those.
+    pub fn look_at_all(&mut self, all: bool) -> Result<()> {
+        self.host.look_at_all(all)
+    }
+
     /// Has a run end after every instruction from here on, and no more where the code touches memory. Only for
     /// a compartment that is watched ([`Bare::watching`]).
     pub fn tell_steps(&mut self) -> Result<()> {

@@ -23,7 +23,7 @@ pub struct Reads {
     structures: Vec<Structure>,
     /// The kernel's places with names, in their order.
     names: Vec<(u64, String)>,
-    told: HashSet<(u64, bool)>,
+    told: HashSet<(u64, bool, u64)>,
 }
 
 impl Reads {
@@ -71,7 +71,7 @@ impl Reads {
         all.map(|one| (one.at, one.len)).collect()
     }
 
-    /// Tells of the first read and the first write of each field.
+    /// Tells of the first read and the first write of each field by each instruction.
     pub fn touched(&mut self, touch: &Touch) {
         let found =
             (self.structures.iter()).find(|one| (one.at..one.at + one.len).contains(&touch.at));
@@ -81,7 +81,7 @@ impl Reads {
         let inside = touch.at - one.at;
         let field = one.fields.range(..=inside).next_back();
         let (begins, name) = field.map_or((0, "?"), |(at, name)| (*at, name));
-        if !self.told.insert((one.at + begins, touch.write)) {
+        if !self.told.insert((one.at + begins, touch.write, touch.from)) {
             return;
         }
         let before = self.names.partition_point(|(at, _)| *at <= touch.from);

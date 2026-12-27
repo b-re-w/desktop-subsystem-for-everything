@@ -68,7 +68,16 @@ pub enum Left {
     Step { at: u64 },
     /// It is about to touch the byte `at` of the memory that is looked at ([`Bare::look_at`]), with the
     /// instruction at `from`. The next run has it do so.
-    Touch { at: u64, write: bool, from: u64 },
+    Touch {
+        at: u64,
+        write: bool,
+        from: u64,
+        /// It reads the instruction itself there.
+        runs: bool,
+        /// The address that the code has for what it wants, where the host tells it. The processor also touches
+        /// the tables that lead there, for the same address.
+        address: Option<u64>,
+    },
     /// It reached for memory where the compartment has none.
     Missing { at: u64, write: bool },
     /// Whoever runs it was interrupted ([`Error`]'s kind of the same name).
