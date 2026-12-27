@@ -170,6 +170,9 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     if let Some(ticks) = ticks().filter(|_| extension.has("ProcessorCounterFrequency")) {
         extension.word("ProcessorCounterFrequency", ticks)?;
     }
+    if extension.has("KernelScpReserveSize") {
+        extension.number("KernelScpReserveSize", given.linked.behind)?;
+    }
     if extension.has("SystemTime") {
         extension.word("SystemTime", now())?;
     }

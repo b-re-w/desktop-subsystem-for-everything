@@ -152,9 +152,12 @@ impl<'a> Space<'a> {
         Ok(KERNEL + at)
     }
 
-    /// Room for the kernel's image, `len` bytes.
-    pub fn take_image(&mut self, len: u64) -> Result<u64> {
-        self.take(len, LARGE, Holds::SystemCode)
+    /// Room for an image of the kernel's, `len` bytes, with `behind` bytes of addresses after it that lead
+    /// nowhere and that nothing else gets.
+    pub fn take_image(&mut self, len: u64, behind: u64) -> Result<u64> {
+        let at = self.take(len, LARGE, Holds::SystemCode)?;
+        self.next = self.next.saturating_add(behind).next_multiple_of(PAGE);
+        Ok(at)
     }
 
     /// Writes `bytes` at `at` of memory. Pages of zeros are not touched: they are zeros already.
@@ -342,7 +345,7 @@ mod tests {
     fn w_fr9_the_start_touches_only_the_pages_it_fills_and_says_what_all_of_them_hold() {
         let memory = Pool::create(64 << 20).unwrap();
         let mut space = Space::new(&memory).unwrap();
-        let image = space.take_image(3 * PAGE + 1).unwrap();
+        let image = space.take_image(3 * PAGE + 1, 2 * PAGE).unwrap();
         assert_eq!(image % LARGE, 0);
         space.lowest().unwrap();
         assert_eq!(space.find(8), Ok(Some(8)));
@@ -352,6 +355,9 @@ mod tests {
             Ok(Some(settings - KERNEL + 4999))
         );
         assert_eq!(space.find(settings + 2 * PAGE), Ok(None));
+        // Nothing is right behind the image.
+        assert!(settings - KERNEL >= image + 6 * PAGE);
+        assert_eq!(space.find(KERNEL + image + 4 * PAGE), Ok(None));
         let mut read = [0; 2];
         memory.read(settings - KERNEL + 4999, &mut read).unwrap();
         assert_eq!(read, [7, 0]);
