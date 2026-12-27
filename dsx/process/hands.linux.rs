@@ -449,9 +449,12 @@ impl Calls for Maps {
         }
         // The answer says how the pages can move, and nothing else's error is to be taken for it.
         errands.done()?;
-        move_whole_or_by_page(from, len, to, |from, len, to| {
-            let moved = errands.call(libc::SYS_mremap, moves(from, len, to));
-            moved.map(|_| ())
+        move_whole_or_by_page(from, len, to, |from, len, to| match len {
+            // Of one page there is no other way, so nobody waits for what each says.
+            PAGE => errands.later(libc::SYS_mremap, moves(from, len, to)),
+            _ => errands
+                .call(libc::SYS_mremap, moves(from, len, to))
+                .map(|_| ()),
         })
     }
 
