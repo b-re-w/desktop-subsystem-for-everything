@@ -33,6 +33,7 @@ mod probe {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Hypervisor::*;
     use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
 
     const PAGE: usize = 4096;
     /// What is attached at once: a piece of 64 KiB, whose first page is the one that goes.
@@ -77,6 +78,42 @@ mod probe {
         RunsAfter,
         /// The page is taken up for writing (`WHvAdviseGpaRange`) after the second is made.
         TakenUp,
+        /// Nothing, and the second one is made and runs on another of the computer's processors.
+        Elsewhere,
+        /// The first one ran on both of the computer's processors before the page went. It runs on one of
+        /// them after the second is made, which then runs on the other.
+        RunsElsewhere,
+        /// The first one ran on both, and another page is attached and detached at another address after the
+        /// second is made, which then runs on the other.
+        Detaches,
+        /// The same, before the second is made.
+        DetachesBefore,
+        /// The second one itself runs an instruction on another page first.
+        Itself,
+    }
+
+    impl Between {
+        /// Whether the first one runs on both of the computer's processors before the page goes.
+        fn on_both(self) -> bool {
+            matches!(
+                self,
+                Between::RunsElsewhere | Between::Detaches | Between::DetachesBefore
+            )
+        }
+
+        /// Whether the second one is on the computer's other processor.
+        fn apart(self) -> bool {
+            self.on_both() || self == Between::Elsewhere
+        }
+    }
+
+    /// Has this thread run on processor `index` of the computer alone.
+    fn runs_on(index: u32) {
+        // SAFETY: takes no pointers, and the handle is this thread's own.
+        assert_ne!(
+            unsafe { SetThreadAffinityMask(GetCurrentThread(), 1 << index) },
+            0
+        );
     }
 
     const GOES: [Goes; 5] = [
@@ -86,13 +123,18 @@ mod probe {
         Goes::MadeAgain,
         Goes::Viewed,
     ];
-    const BETWEEN: [Between; 6] = [
+    const BETWEEN: [Between; 11] = [
         Between::Nothing,
         Between::MadeBefore,
         Between::Runs,
         Between::Stopped,
         Between::RunsAfter,
         Between::TakenUp,
+        Between::Elsewhere,
+        Between::RunsElsewhere,
+        Between::Detaches,
+        Between::DetachesBefore,
+        Between::Itself,
     ];
 
     struct Partition {
@@ -137,6 +179,19 @@ mod probe {
             // SAFETY: the caller keeps the memory for as long as the partition is there.
             check("attach", unsafe {
                 WHvMapGpaRange(self.handle, memory.cast(), DATA_AT, LEN as u64, ALL)
+            });
+        }
+
+        /// Attaches a page elsewhere, that no processor touches, and takes it away again.
+        fn detaches(&self) {
+            const AT: u64 = 1 << 24;
+            // SAFETY: the code's page is there for as long as this.
+            check("attach elsewhere", unsafe {
+                WHvMapGpaRange(self.handle, self.code.cast(), AT, PAGE as u64, ALL)
+            });
+            // SAFETY: takes no pointers.
+            check("detach elsewhere", unsafe {
+                WHvUnmapGpaRange(self.handle, AT, PAGE as u64)
             });
         }
 
@@ -291,6 +346,7 @@ mod probe {
         };
         let other = own(LEN);
         let mut now = memory;
+        runs_on(0);
         // Before the partition, so that nothing it still had is freed under it.
         let found = {
             let partition = Partition::new();
@@ -306,6 +362,11 @@ mod probe {
             }
             assert_eq!(partition.reads(0), Found::Old);
             assert_eq!(partition.run(0, 16, OLD).0, WHvRunVpExitReasonX64Halt);
+            if between.on_both() {
+                runs_on(1);
+                assert_eq!(partition.reads(0), Found::Old);
+                runs_on(0);
+            }
 
             // SAFETY: as above. The first processor does not run meanwhile.
             unsafe {
@@ -349,13 +410,16 @@ mod probe {
                     });
                     partition.run(0, 32, 0);
                 }
+                Between::DetachesBefore => partition.detaches(),
                 _ => {}
             }
             if between != Between::MadeBefore {
                 partition.make(1);
             }
             match between {
-                Between::RunsAfter => _ = partition.run(0, 32, 0),
+                Between::RunsAfter | Between::RunsElsewhere => _ = partition.run(0, 32, 0),
+                Between::Detaches => partition.detaches(),
+                Between::Itself => _ = partition.run(1, 32, 0),
                 Between::TakenUp => {
                     let range = WHV_MEMORY_RANGE_ENTRY {
                         GuestAddress: DATA_AT,
@@ -378,6 +442,9 @@ mod probe {
                     };
                 }
                 _ => {}
+            }
+            if between.apart() {
+                runs_on(1);
             }
             let found = partition.reads(1);
             // Only where there is a page now does the process have something to compare.
@@ -457,6 +524,10 @@ mod probe {
         let rounds = std::env::args()
             .nth(1)
             .map_or(10, |rounds| rounds.parse().expect("how many rounds"));
+        println!(
+            "processor: {}",
+            std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default()
+        );
         let mut wrong = 0;
         for goes in GOES {
             for between in BETWEEN {
