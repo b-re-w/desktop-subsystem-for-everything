@@ -1,6 +1,6 @@
 //! The compartment itself, on a host that can make one ([`crate::bare`]).
 
-use super::{Fault, Left, Standing, Start, LOCAL_APIC};
+use super::{Controller, Counts, Fault, Left, Standing, Start, LOCAL_APIC};
 use dsx_memory::Pool;
 use std::io::{Error, Result};
 
@@ -10,6 +10,18 @@ mod host;
 #[cfg(windows)]
 #[path = "bare.mingwX64.rs"]
 mod host;
+
+/// Stops a compartment's run from another thread ([`Bare::stopper`]). It may outlive the compartment.
+#[derive(Clone)]
+pub struct Stopper(host::Stopper);
+
+impl Stopper {
+    /// Has the run end with [`Left::Interrupted`], or the next one when none is going on. The one after it
+    /// goes on where the code stood.
+    pub fn stop(&self) -> Result<()> {
+        self.0.stop()
+    }
+}
 
 /// A compartment with one processor and the whole of a pool as its memory.
 pub struct Bare<'a> {
@@ -44,6 +56,21 @@ impl<'a> Bare<'a> {
     /// The last faults, the oldest first. None where they are not kept.
     pub fn faults(&self) -> Vec<Fault> {
         self.host.faults()
+    }
+
+    /// What stops its run from another thread. An error of the kind [`std::io::ErrorKind::Unsupported`] on a
+    /// host that has no way for it here.
+    pub fn stopper(&self) -> Result<Stopper> {
+        self.host.stopper().map(Stopper)
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.host.counts()
+    }
+
+    /// The processor's own interrupt controller. `None` on a host that does not tell.
+    pub fn controller(&self) -> Option<Controller> {
+        self.host.controller()
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {

@@ -3,7 +3,7 @@
 //! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
 //! sleeps in the host until there is something for it.
 
-use crate::bare::{described, Fault, Left, Standing, Start, Table, HYPERVISOR};
+use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, Table, HYPERVISOR};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
     CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_VCPU_MMAP_SIZE, SET_CPUID2,
@@ -49,6 +49,16 @@ enum Asked {
     Register,
 }
 
+/// Never made.
+#[derive(Clone)]
+pub enum Stopper {}
+
+impl Stopper {
+    pub fn stop(&self) -> Result<()> {
+        match *self {}
+    }
+}
+
 pub struct Bare<'a> {
     // The page goes first: it is the processor's, and that is the machine's.
     page: Page,
@@ -56,6 +66,7 @@ pub struct Bare<'a> {
     vcpu: OwnedFd,
     _vm: OwnedFd,
     asked: Asked,
+    counts: Counts,
     _memory: PhantomData<&'a Pool>,
 }
 
@@ -126,12 +137,30 @@ impl<'a> Bare<'a> {
             vcpu,
             _vm: vm,
             asked: Asked::Nothing,
+            counts: Counts::default(),
             _memory: PhantomData,
         })
     }
 
     pub fn faults(&self) -> Vec<Fault> {
         Vec::new()
+    }
+
+    /// KVM ends a run for another thread only by a signal to the one that runs it, and this module takes
+    /// none of the process's signals.
+    pub fn stopper(&self) -> Result<Stopper> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "a run of the host's KVM is not stopped from another thread",
+        ))
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    pub fn controller(&self) -> Option<Controller> {
+        None
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {
@@ -171,7 +200,14 @@ impl<'a> Bare<'a> {
             Err(why) => return Ok(Left::Broken(format!("the host's KVM ended the run: {why}"))),
         }
         let page = self.page;
-        Ok(match page.exit_reason() {
+        let reason = page.exit_reason();
+        match reason {
+            EXIT_IO => self.counts.ports += 1,
+            EXIT_MMIO => self.counts.memory += 1,
+            EXIT_RDMSR | EXIT_WRMSR => self.counts.registers += 1,
+            _ => {}
+        }
+        Ok(match reason {
             EXIT_HLT => Left::Halted,
             EXIT_IO => {
                 let [is_write, len, port, port_high] = page.bytes::<4>(REASON);
@@ -264,8 +300,9 @@ fn nothing_asked() -> Error {
     Error::other("the code asked for nothing that could be answered so")
 }
 
-/// Changes what KVM says of a processor, but for what the code turns on, which KVM says itself, to what it says of the one here: a count, a gap, and entries of
-/// ten words, the leaf, the one below it, flags, four values, and room.
+/// Changes what KVM says of a processor to what it says of the one here, but for what the code turns on,
+/// which KVM adds itself: a count, a gap, and entries of ten words, the leaf, the one below it, flags,
+/// four values, and room.
 fn describe(leaves: &mut Vec<u32>, name: &[u8; 12]) {
     let count = leaves[0] as usize;
     let mut is_named = false;

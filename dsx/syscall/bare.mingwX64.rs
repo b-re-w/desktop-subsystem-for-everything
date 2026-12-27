@@ -8,13 +8,14 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use crate::bare::{described, Fault, Left, Standing, Start, Table};
+use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, Table};
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, VIEW};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::{Error, Result};
+use std::sync::{Arc, Mutex, PoisonError};
 use windows_sys::Win32::System::Hypervisor::*;
 
 /// What of the extended exits is asked for: `cpuid`, and the registers that the platform does not know.
@@ -44,10 +45,30 @@ enum Asked {
 }
 
 /// A partition, which goes with this value.
-struct Partition(WHV_PARTITION_HANDLE);
+struct Partition(WHV_PARTITION_HANDLE, Stopper);
+
+/// The partition for another thread, for as long as there is one.
+#[derive(Clone)]
+pub struct Stopper(Arc<Mutex<Option<WHV_PARTITION_HANDLE>>>);
+
+impl Stopper {
+    pub fn stop(&self) -> Result<()> {
+        // Held until the call is over, so that the partition does not go meanwhile.
+        let partition = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(partition) = *partition else {
+            return Ok(());
+        };
+        // SAFETY: the partition is there, and any thread may ask for this.
+        check("WHvCancelRunVirtualProcessor", unsafe {
+            WHvCancelRunVirtualProcessor(partition, 0, 0)
+        })
+    }
+}
 
 impl Drop for Partition {
     fn drop(&mut self) {
+        let stopper = &self.1 .0;
+        *stopper.lock().unwrap_or_else(PoisonError::into_inner) = None;
         // SAFETY: the handle is this value's own, and its processor goes with it.
         unsafe { WHvDeletePartition(self.0) };
     }
@@ -62,6 +83,7 @@ pub struct Bare<'a> {
     asked: Asked,
     /// The last faults, where they are asked for.
     faults: VecDeque<Fault>,
+    counts: Counts,
 }
 
 /// How many faults are kept.
@@ -77,7 +99,7 @@ impl<'a> Bare<'a> {
         check("WHvCreatePartition", unsafe {
             WHvCreatePartition(&mut handle)
         })?;
-        let partition = Partition(handle);
+        let partition = Partition(handle, Stopper(Arc::new(Mutex::new(Some(handle)))));
         let property = |code, value: u64, len: usize| {
             // SAFETY: a value of the length that the property has.
             check("WHvSetPartitionProperty", unsafe {
@@ -121,11 +143,30 @@ impl<'a> Bare<'a> {
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
             faults: VecDeque::new(),
+            counts: Counts::default(),
         })
     }
 
     pub fn faults(&self) -> Vec<Fault> {
         self.faults.iter().copied().collect()
+    }
+
+    pub fn stopper(&self) -> Result<Stopper> {
+        Ok(self.partition.1.clone())
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    pub fn controller(&self) -> Option<Controller> {
+        let word = |name| self.word(name).ok().map(|word| word as u32);
+        Some(Controller {
+            on: word(WHvX64RegisterApicSpurious)?,
+            timer: word(WHvX64RegisterApicLvtTimer)?,
+            begun: word(WHvX64RegisterApicInitCount)?,
+            left: word(WHvX64RegisterApicCurrentCount)?,
+        })
     }
 
     fn set(&self, name: WHV_REGISTER_NAME, value: WHV_REGISTER_VALUE) -> Result<()> {
@@ -242,6 +283,14 @@ impl<'a> Bare<'a> {
             let at = context.VpContext.Rip;
             // The low four bits are the length of the instruction that left.
             let next = at.wrapping_add(u64::from(context.VpContext._bitfield & 0xF));
+            match context.ExitReason {
+                WHvRunVpExitReasonX64Cpuid => self.counts.cpuid += 1,
+                WHvRunVpExitReasonMemoryAccess => self.counts.memory += 1,
+                WHvRunVpExitReasonX64IoPortAccess => self.counts.ports += 1,
+                WHvRunVpExitReasonX64MsrAccess => self.counts.registers += 1,
+                WHvRunVpExitReasonException => self.counts.faults += 1,
+                _ => {}
+            }
             // SAFETY: each arm reads the member of the union its exit reason fills, and any bits are a
             // value of the numbers in it.
             unsafe {

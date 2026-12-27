@@ -24,7 +24,7 @@ mod machine;
     target_arch = "x86_64",
     any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
 ))]
-pub use machine::Bare;
+pub use machine::{Bare, Stopper};
 
 /// Where a table of the processor's is, and its last byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +78,31 @@ pub struct Fault {
     pub address: u64,
     /// The instruction that made it.
     pub at: u64,
+}
+
+/// How often the code left the compartment so far, by why.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// It asked what the processor is.
+    pub cpuid: u64,
+    /// It reached for memory that it did not have yet, or that is not there.
+    pub memory: u64,
+    pub ports: u64,
+    /// It used a register that the hypervisor does not know.
+    pub registers: u64,
+    /// It made a fault, where they are watched for.
+    pub faults: u64,
+}
+
+/// The processor's own interrupt controller, as a report has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Controller {
+    /// Its register of whether it is on (bit 8).
+    pub on: u32,
+    /// What its timer does when it ends, what it began with, and what is left.
+    pub timer: u32,
+    pub begun: u32,
+    pub left: u32,
 }
 
 /// The registers of the processor, as a report has them.
