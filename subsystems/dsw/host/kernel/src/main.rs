@@ -253,6 +253,7 @@ fn start(asked: &Asked) -> Result<(), String> {
         true => first_disk(asked.settings.as_deref())?,
         false => None,
     };
+    let first = std::time::Instant::now();
     // A computer that is started anew has nothing left but its disk.
     while once(asked, &*files, disk.as_ref(), begun)? {
         println!(
@@ -261,6 +262,11 @@ fn start(asked: &Asked) -> Result<(), String> {
         );
         // One that never ends to be the first would start for ever. Whoever looks for why may want just that.
         if asked.again {
+            // Each start is stopped after that time, and one that ends sooner would never be.
+            let longest = asked.seconds.map(std::time::Duration::from_secs);
+            if longest.is_some_and(|longest| first.elapsed() > longest) {
+                return Err("the guest still starts again and again".to_owned());
+            }
             begun = std::time::Instant::now();
             continue;
         }
@@ -516,6 +522,11 @@ fn run(
                 && !symbols.is_empty()
                 && !stopped::is_wrong_end(ready, symbols, memory, standing) =>
         {
+            // Nothing else has yet how each program ended when one of them wants the computer to start again too early.
+            if asked.threads {
+                let all = programs::all(ready, symbols, memory, standing.tables);
+                programs::tell(&all.unwrap_or_default());
+            }
             Ok(true)
         }
         Ended::Stopped(why, standing) => {
