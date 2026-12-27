@@ -21,12 +21,14 @@ const LARGE: &str = "about 9 GB";
 /// The longest page of the maker's that is read.
 const LONGEST_PAGE: u64 = 8 << 20;
 
-const USAGE: &str = "usage: dsw system [get | use <image> [<edition>]]";
+const USAGE: &str = "usage: dsw system [ready [behind] | get | use <image> [<edition>]]";
 
 pub fn command(words: &[String]) -> ExitCode {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let done = match words.as_slice() {
         [] => says(),
+        ["ready"] => ready(false),
+        ["ready", "behind"] => ready(true),
         ["get"] => get(),
         ["use", image] => take(Path::new(image), EDITION),
         ["use", image, edition] => take(Path::new(image), edition),
@@ -44,6 +46,17 @@ pub fn command(words: &[String]) -> ExitCode {
 fn says() -> Result<(), String> {
     let (_, said) = dsw_system::files()?;
     println!("{said}");
+    Ok(())
+}
+
+/// Makes ahead what a guest's first start would wait for, `behind` other programs where nobody waits for it.
+fn ready(behind: bool) -> Result<(), String> {
+    if behind {
+        dsw_system::go_behind()?;
+    }
+    if !dsw_system::ready(&|line| println!("{line}"))? {
+        println!("the guest's system is ready");
+    }
     Ok(())
 }
 

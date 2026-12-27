@@ -1,8 +1,9 @@
 //! The settings of a new system, made once and kept for the guest.
 //!
-//! Making them reads all files that tell of parts, so it is done when they are first asked for and not at every
-//! start. What was made says of which state of the computer's system it is. Every part or package that comes or
-//! goes changes that state, and then they are made anew.
+//! Making them reads the files of about 20,000 parts, which takes a quarter of a minute where the host's own guard
+//! looks at each. So it is done ahead, by whoever gets a guest ready ([`Made::ready`]), and at a start only when nobody
+//! did. What was made says of which state of the computer's system it is. Every part or package that comes or goes
+//! changes that state, and then they are made anew: what was made before is not used any more.
 
 use std::fs;
 use std::io;
@@ -18,7 +19,7 @@ use dsw_nt::settings::Settings;
 use super::chosen::{choose, Part};
 use super::packed::common;
 use super::says::File;
-use super::{Installed, Store, Told};
+use super::{Hears, Installed, Store, Told};
 
 /// The settings that the parts of a system say.
 #[derive(Default)]
@@ -32,11 +33,11 @@ pub struct New {
 }
 
 /// The settings of a new system of `edition` that has the parts that `store` tells of.
-pub fn settings(store: &dyn Store, edition: &str) -> Result<New, String> {
+pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<New, String> {
     let unpacker = store.unpacker();
     let unpacker = unpacker.map_err(|why| format!("the library that unpacks its files: {why}"))?;
     let common = common(&unpacker)?;
-    let parts = choose(store, &common, edition)?;
+    let parts = choose(store, &common, edition, hears)?;
     let mut new = New {
         parts: parts.len(),
         ..New::default()
@@ -60,6 +61,8 @@ const SYSTEM: &str = "system";
 const SOFTWARE: &str = "software";
 /// What says of which state they are.
 const STATE: &str = "state";
+/// Whoever makes them has this file for itself meanwhile.
+const ALONE: &str = "making";
 
 /// The settings for a guest that uses this computer's system.
 pub struct Made {
@@ -97,23 +100,34 @@ impl Made {
         Ok(state)
     }
 
-    fn make(&self) -> Result<(), String> {
+    fn is_kept(&self, state: &str) -> bool {
+        let said = fs::read_to_string(self.folder.join(STATE));
+        let mut files = [SYSTEM, SOFTWARE].iter().map(|name| self.folder.join(name));
+        said.is_ok_and(|said| said == state) && files.all(|file| file.is_file())
+    }
+
+    /// Sees that they are there and of the state that the computer's system is in now, and makes them if not.
+    /// `says` is told what goes on then, a line at a time. Whether they were made here.
+    pub fn ready(&self, says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
         let state = self.state();
         let state = state.map_err(|why| format!("when its parts last changed: {why}"))?;
-        let kept = |why: io::Error| format!("keeping them in {}: {why}", self.folder.display());
-        let said = self.folder.join(STATE);
-        let is_same = fs::read_to_string(&said).is_ok_and(|said| said == state);
-        if is_same
-            && [SYSTEM, SOFTWARE]
-                .iter()
-                .all(|name| self.folder.join(name).is_file())
-        {
-            return Ok(());
+        if self.is_kept(&state) {
+            return Ok(false);
         }
-        let mut new = settings(&self.installed, &self.edition)?;
+        let kept = |why: io::Error| format!("keeping them in {}: {why}", self.folder.display());
+        fs::create_dir_all(&self.folder).map_err(kept)?;
+        // Another program may be making them. One of the two is enough.
+        let _alone = alone(&self.folder.join(ALONE), says).map_err(kept)?;
+        if self.is_kept(&state) {
+            return Ok(false);
+        }
+        says("making the settings of a new system of what this computer's parts say");
+        let hears = |read: usize| says(&format!("{read} files read"));
+        let said = self.folder.join(STATE);
+        let mut new = settings(&self.installed, &self.edition, &hears)?;
+        let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
-        fs::create_dir_all(&self.folder).map_err(kept)?;
         // It is said last what they are of, so that a half of them is never taken for all.
         match fs::remove_file(&said) {
             Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(kept(why)),
@@ -126,8 +140,43 @@ impl Made {
             )
             .map_err(kept)?;
         }
-        put(&said, state.as_bytes()).map_err(kept)
+        put(&said, state.as_bytes()).map_err(kept)?;
+        says(&format!("made of {parts} parts"));
+        Ok(true)
     }
+}
+
+/// Has the file at `path` for this program alone, as long as what is given back is there. It waits for another one that
+/// has it, and says so. The host takes it back from a program that ended, however it did.
+#[cfg(windows)]
+fn alone(path: &Path, says: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let file = fs::File::create(path)?;
+    let lock = |how| {
+        let mut place = OVERLAPPED::default();
+        // SAFETY: the handle is the file's, which is not one for work in the background, so the call is over when
+        // it returns and `place` is there until then.
+        match unsafe { LockFileEx(file.as_raw_handle().cast(), how, 0, 1, 0, &mut place) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    };
+    if lock(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY).is_err() {
+        says("another program is making the settings of a new system: waiting for it");
+        lock(LOCKFILE_EXCLUSIVE_LOCK)?;
+    }
+    Ok(file)
+}
+
+/// Only a Windows computer has parts to make them of.
+#[cfg(not(windows))]
+fn alone(path: &Path, _: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
+    fs::File::create(path)
 }
 
 /// Writes beside `path` first, so that nobody ever reads a half.
@@ -141,7 +190,10 @@ impl Files for Made {
         if !matches!(name, SYSTEM | SOFTWARE) {
             return None;
         }
-        let is_there = self.is_there.get_or_init(|| self.make());
+        let is_there = self.is_there.get_or_init(|| {
+            let ready = self.ready(&|line| eprintln!("{line}"));
+            ready.map(|_| ())
+        });
         let read = is_there.clone().and_then(|()| {
             let read = fs::read(self.folder.join(name));
             read.map_err(|why| why.to_string())
@@ -269,7 +321,7 @@ mod tests {
         let store = store(&system);
         println!("the image's parts were read in {:?}", begun.elapsed());
         let begun = std::time::Instant::now();
-        let mut new = settings(&store, crate::kept::EDITION).unwrap();
+        let mut new = settings(&store, crate::kept::EDITION, &|_| {}).unwrap();
         println!(
             "{} parts, {} values not understood, in {:?}",
             new.parts,
@@ -326,7 +378,7 @@ mod tests {
     fn w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts() {
         let windows = crate::facts().windows.unwrap();
         let begun = std::time::Instant::now();
-        let new = settings(&Installed(windows.folder), &windows.edition).unwrap();
+        let new = settings(&Installed(windows.folder), &windows.edition, &|_| {}).unwrap();
         let made = begun.elapsed();
         let len = new.system.file("SYSTEM").len() + new.software.file("SOFTWARE").len();
         let all = begun.elapsed();
@@ -335,6 +387,28 @@ mod tests {
             new.parts, new.left
         );
         assert!(!started_first(&flat(&new.system.file("SYSTEM"))).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn w_fr4_one_program_makes_them_and_another_waits_for_it() {
+        let path = std::env::temp_dir().join(format!("dsw-alone-{}", std::process::id()));
+        let first = alone(&path, &|line| panic!("{line}")).unwrap();
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let second = {
+            let path = path.clone();
+            let waits = std::sync::Mutex::new(waits);
+            std::thread::spawn(move || {
+                let says = |_: &str| waits.lock().unwrap().send(()).unwrap();
+                alone(&path, &says).map(drop)
+            })
+        };
+        // It says that it waits, and goes on when the first is done.
+        waiting.recv().unwrap();
+        assert!(!second.is_finished());
+        drop(first);
+        second.join().unwrap().unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -357,8 +431,7 @@ mod tests {
         };
         // There is nothing to make them of.
         assert_eq!(made().file(SYSTEM), None);
-        assert!(!folder.exists());
-        fs::create_dir_all(&folder).unwrap();
+        assert!(!folder.join(SYSTEM).exists() && !folder.join(STATE).exists());
         fs::write(folder.join(SYSTEM), "kept").unwrap();
         fs::write(folder.join(SOFTWARE), "too").unwrap();
         assert_eq!(made().file(SYSTEM), None);
@@ -366,6 +439,9 @@ mod tests {
         assert_eq!(made().file(SYSTEM).unwrap(), b"kept");
         assert_eq!(made().file(SOFTWARE).unwrap(), b"too");
         assert_eq!(made().file("sam"), None);
+        // What is there is not made again, and nothing is said.
+        let ready = made().ready(&|line| panic!("{line}"));
+        assert_eq!(ready, Ok(false));
         let other = Made::new(
             system.clone(),
             release::SUPPORTED[0],
