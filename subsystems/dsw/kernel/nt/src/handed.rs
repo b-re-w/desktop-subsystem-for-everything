@@ -3,6 +3,7 @@
 
 use crate::acpi::Tables;
 use crate::bytes::u32_at;
+use crate::drivers::{Driver, List};
 use crate::firmware;
 use crate::linked::Linked;
 use crate::space::{Holds, Space, KERNEL};
@@ -56,6 +57,8 @@ pub struct Given<'a> {
     pub settings: &'a [u8],
     pub letters: &'a Letters,
     pub faults: &'a Faults,
+    /// The drivers that begin with it, in their order, each with its number among the linked ones.
+    pub drivers: &'a [(&'a Driver, usize)],
     pub tables: Tables,
     /// The words of its command line.
     pub options: &'a str,
@@ -331,9 +334,26 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     if let Some(list) = resources {
         linked(space, list, &[])?;
     }
-    let libraries = libraries(space, symbols, given.linked)?;
+    let libraries = libraries(space, symbols, given)?;
     let head = layout.field("LoadOrderListHead")? as u64;
     linked(space, block_at + head, &libraries)?;
+    let link = symbols
+        .layout("_KLDR_DATA_TABLE_ENTRY")?
+        .field("InLoadOrderLinks")? as u64;
+    for list in List::ALL {
+        if !layout.fields.contains_key(list.field()) {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for (driver, index) in given.drivers.iter().filter(|(one, _)| one.list == list) {
+            let library = libraries
+                .get(*index)
+                .ok_or("a driver is not among the linked")?;
+            parts.push(first_driver(space, driver, library - link)?);
+        }
+        let head = layout.field(list.field())? as u64;
+        linked(space, block_at + head, &parts)?;
+    }
     if more.fields.contains_key("AttachedHives") {
         let head = more.field("AttachedHives")? as u64;
         let hive = attached(space, given.settings, settings)?;
@@ -348,6 +368,32 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         stack,
         processor,
     })
+}
+
+/// What one of the lists of drivers has of `driver`, whose entry among the libraries is at `library`.
+///
+/// No symbols of the kernel tell what it is. Its first four fields are public by the older headers, and what may be
+/// behind them is zero.
+fn first_driver(space: &mut Space<'_>, driver: &Driver, library: u64) -> Result<u64> {
+    const LEN: usize = 0x100;
+    const FILE: usize = 16;
+    const SETTINGS: usize = 32;
+    const LIBRARY: usize = 48;
+    let mut part = vec![0; LEN];
+    let settings = r"\Registry\Machine\System\CurrentControlSet\Services\";
+    let settings = format!("{settings}{}", driver.service);
+    for (place, text) in [(FILE, &driver.path), (SETTINGS, &settings)] {
+        let units = text.encode_utf16().chain([0]);
+        let text: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+        let at = space.give(&text, Holds::Heap)?;
+        // How long it is, without the zero at its end and with it, and where it is.
+        let with = u16::try_from(text.len()).map_err(|_| "a driver's name is too long")?;
+        part[place..place + 2].copy_from_slice(&(with - 2).to_le_bytes());
+        part[place + 2..place + 4].copy_from_slice(&with.to_le_bytes());
+        part[place + 8..place + 16].copy_from_slice(&at.to_le_bytes());
+    }
+    part[LIBRARY..LIBRARY + 8].copy_from_slice(&library.to_le_bytes());
+    space.give(&part, Holds::Heap)
 }
 
 /// The part that the hive `SYSTEM`, whose bytes are `file` and which is at `at`, has in the list of hives that the
@@ -559,30 +605,73 @@ pub fn empty(symbols: &Symbols, read: &dyn Fn(u64) -> Option<u64>, block: u64) -
     found
 }
 
+/// Says of an entry that the image is there for another one that asked for it. The older headers call it
+/// `LDRP_DRIVER_DEPENDENT_DLL`.
+///
+/// The kernel calls the function `DllInitialize` of such ones before it begins the drivers that asked for them, and
+/// without that call a library of drivers has nothing set up when the first of them calls it.
+const ASKED_FOR: u32 = 0x0400_0000;
+
+/// Says of an entry whose image is not to run unchecked that its signature was looked at, and is right. The older headers
+/// call it `LDRP_IMAGE_INTEGRITY_FORCED`. Some of the kernel's functions are only for the code of such images.
+const CHECKED: u32 = 0x20;
+
+/// How much longer an entry of the loader's is than the kernel's own, `_KLDR_DATA_TABLE_ENTRY`, which it begins with.
+/// The kernel's symbols do not tell of it. The header `arc.h` of the driver kits of Windows 10 did, as
+/// `_BLDR_DATA_TABLE_ENTRY`: who signed the image and its hash, and flags at the end, `0x48` bytes in all. It has grown
+/// since, and how long it is now is not known: this is longer than what the kernel (26H2) was seen to read. All but the
+/// flags is zero.
+const OF_THE_LOADER: usize = 0xE0;
+/// Where those flags are in that: the kernel (26H2) was seen to read them at `0x11C` of the entry.
+const FLAGS_OF_THE_LOADER: usize = 0x7C;
+/// A driver of the list for it asked for the image, or something that such a driver asked for. These are begun before
+/// the others, and their libraries before them: `BLDR_FLAGS_CORE_DRIVER_DEPENDENT_DLL`, and
+/// `BLDR_FLAGS_CORE_EXTENSION_DEPENDENT_DLL`.
+const ASKED_FOR_BY: [(List, u32); 2] = [(List::Core, 1), (List::CoreExtensions, 2)];
+
 /// The entries of the libraries, each at the place its part of the list is.
-fn libraries(space: &mut Space<'_>, symbols: &Symbols, linked: &Linked) -> Result<Vec<u64>> {
+fn libraries(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Result<Vec<u64>> {
     let layout = symbols.layout("_KLDR_DATA_TABLE_ENTRY")?;
     let link = layout.field("InLoadOrderLinks")? as u64;
     let mut parts = Vec::new();
-    for library in &linked.libraries {
+    let asked_for = ASKED_FOR_BY.map(|(list, flag)| {
+        let drivers = given.drivers.iter().filter(|(one, _)| one.list == list);
+        let drivers: Vec<usize> = drivers.map(|(_, index)| *index).collect();
+        (given.linked.asked_by(&drivers), flag)
+    });
+    for (index, library) in given.linked.libraries.iter().enumerate() {
         let wide = |text: &str| -> Vec<u8> {
             let units = text.encode_utf16().chain([0]);
             units.flat_map(u16::to_le_bytes).collect()
         };
-        let folder = r"\SystemRoot\system32\";
-        let path = wide(&format!("{folder}{}", library.name));
+        let path = wide(&format!(r"\SystemRoot\{}", library.path));
         let at = space.give(&path, Holds::Heap)?;
         let mut entry = Filled::new(&layout);
         entry.word("DllBase", library.base)?;
         entry.word("EntryPoint", library.entry)?;
         entry.number("SizeOfImage", library.len)?;
         // Without the zero at its end.
-        let before = folder.len() * 2;
         entry.text("FullDllName", (path.len() - 2, at))?;
-        let name = (path.len() - 2 - before, at + before as u64);
+        let name = library.path.rsplit('\\').next().unwrap_or_default();
+        let name = name.encode_utf16().count() * 2;
+        let name = (name, at + (path.len() - 2 - name) as u64);
         entry.text("BaseDllName", name)?;
         entry.put("LoadCount", &1u16.to_le_bytes())?;
-        parts.push(space.give(&entry.bytes, Holds::Heap)? + link);
+        let mut told = 0;
+        if library.is_asked_for {
+            told |= ASKED_FOR;
+        }
+        if library.asks_for_check && library.is_checked {
+            told |= CHECKED;
+        }
+        entry.number("Flags", told)?;
+        let by = asked_for.iter().filter(|(those, _)| those.contains(&index));
+        let flags = by.fold(0, |flags, (_, flag)| flags | flag);
+        let mut bytes = entry.bytes;
+        let more = bytes.len();
+        bytes.resize(more + OF_THE_LOADER, 0);
+        bytes[more + FLAGS_OF_THE_LOADER..][..4].copy_from_slice(&u32::to_le_bytes(flags));
+        parts.push(space.give(&bytes, Holds::Heap)? + link);
     }
     Ok(parts)
 }

@@ -7,19 +7,22 @@
 //! release. Where neither is given there are the few of our own that a kernel's first steps ask for
 //! ([`dsw_nt::made`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dsw_nt::hive::Hive;
-use dsw_nt::linked::Files;
+use dsw_nt::linked::{Files, Program};
 use dsw_nt::made;
 use dsw_nt::release::{self, Release};
 
+use crate::checked::Checked;
 use crate::folder;
 
 /// This computer's system in `folder`, which is `release`.
 pub struct Own {
     pub folder: PathBuf,
     pub release: Release,
+    /// Which of its programs were found to be its maker's.
+    pub checked: Checked,
     /// Where the settings of a new system are.
     pub settings: Option<Box<dyn Files>>,
 }
@@ -49,6 +52,50 @@ const SOFTWARE: &str = "software";
 /// of drivers.
 const PLACES: [&str; 4] = ["System32", "System32/drivers", "INF", "apppatch"];
 
+impl Own {
+    /// The program at `path`, which its maker signed. Nobody writes to it while it is looked at and read.
+    #[cfg(windows)]
+    fn signed(&self, path: &Path) -> dsw_nt::Result<Program> {
+        use std::io::Read;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let failed = |why: std::io::Error| format!("reading {}: {why}", path.display());
+        let mut open = std::fs::OpenOptions::new();
+        let mut file = open
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .map_err(failed)?;
+        let identity = crate::identity::of(&file).map_err(failed)?;
+        if !self.checked.has(path, &identity) {
+            let done = crate::signed::check(&file, path);
+            done.map_err(|why| format!("{} is not to be started: {why}", path.display()))?;
+            // It is only slower where this cannot be kept.
+            if let Err(why) = self.checked.add(path, identity) {
+                eprintln!("{why}");
+            }
+        }
+        let mut bytes = Vec::new();
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(0)).map_err(failed)?;
+        file.read_to_end(&mut bytes).map_err(failed)?;
+        Ok(Program {
+            bytes,
+            is_checked: true,
+        })
+    }
+
+    /// No other host has a system of its own that a guest gets.
+    #[cfg(not(windows))]
+    fn signed(&self, path: &Path) -> dsw_nt::Result<Program> {
+        Err(format!(
+            "{}: only Windows says who signed it",
+            path.display()
+        ))
+    }
+}
+
 impl Files for Own {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         match (name, &self.settings) {
@@ -57,6 +104,20 @@ impl Files for Own {
             (SOFTWARE, None) => Some(made::software(&self.release)),
             _ => folder::read(&self.folder, &PLACES, name),
         }
+    }
+
+    fn folder(&self, name: &str) -> &'static str {
+        folder::has(&self.folder, name)
+    }
+
+    fn program(&self, name: &str) -> dsw_nt::Result<Option<Program>> {
+        let found = folder::place(&self.folder, &PLACES, name);
+        found.map(|file| self.signed(&file)).transpose()
+    }
+
+    fn driver(&self, path: &str) -> dsw_nt::Result<Option<Program>> {
+        let found = folder::driver(&self.folder, path);
+        found.map(|file| self.signed(&file)).transpose()
     }
 }
 
@@ -84,12 +145,19 @@ mod tests {
         let own = Own {
             folder: top.clone(),
             release: release::SUPPORTED[0],
+            checked: Checked::read(top.with_extension("kept")),
             settings: None,
         };
         assert_eq!(own.file("ntoskrnl.exe").unwrap(), b"kernel");
         assert_eq!(own.file("tm.sys").unwrap(), b"driver");
         assert_eq!(own.file("errata.inf").unwrap(), b"faults");
         assert_eq!(own.file("sam"), None);
+        // What nobody signed is not started, and nothing is kept of it.
+        let why = own.program("ntoskrnl.exe").unwrap_err();
+        assert!(why.contains("ntoskrnl.exe"), "{why}");
+        assert!(own.driver(r"System32\drivers\tm.sys").is_err());
+        assert_eq!(own.driver(r"System32\drivers\none.sys"), Ok(None));
+        assert!(!top.with_extension("kept").exists());
         let settings = own.file("system").unwrap();
         assert!(Hive::read(&settings).unwrap().key("Select").is_some());
         let programs = own.file("software").unwrap();

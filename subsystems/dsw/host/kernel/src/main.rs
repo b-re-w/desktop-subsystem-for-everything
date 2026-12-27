@@ -27,8 +27,8 @@
 //!                          `--word` puts a word somewhere: `handed+0x810=text:NAME` the address of a text, and
 //!                          `handed+0x818=*handed+0x50` what is at another place
 //!                          `--touches Function+0x10~0x40` has it say every address that the kernel reads or
-//!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile, until it leaves the
-//!                          stretch. Both are places of instructions
+//!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile and what the
+//!                          stretch calls, until it leaves the stretch. Both are places of instructions
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -179,6 +179,7 @@ fn start(asked: &Asked) -> Result<(), String> {
     let len = asked.memory.unwrap_or(MEMORY).checked_mul(1 << 20);
     let len = len.ok_or("that is more memory than there is")?;
     let memory = Pool::create(len).map_err(|why| format!("the guest's memory: {why}"))?;
+    let begun = std::time::Instant::now();
     let ready = match (&asked.call, &asked.symbols) {
         (Some((library, name, numbers)), _) => function(&memory, &*files, library, name, numbers)?,
         (None, Some(symbols)) => {
@@ -188,8 +189,22 @@ fn start(asked: &Asked) -> Result<(), String> {
         }
         (None, None) => return Err(USAGE.to_owned()),
     };
+    println!("it was ready after {:?}", begun.elapsed());
     for library in &ready.linked.libraries {
         println!("{:#x} {:#x} {}", library.base, library.len, library.name);
+    }
+    for missing in &ready.missing {
+        println!("the installed system has no {missing}, a driver that begins with it");
+    }
+    for (driver, why) in &ready.refused {
+        println!("{driver}, a driver that begins with the system, was left out: {why}");
+    }
+    let unchecked = ready.linked.libraries.iter().filter(|one| !one.is_checked);
+    match unchecked.count() {
+        0 => {}
+        count => {
+            println!("nobody looked at who signed {count} of these: the files were named by hand")
+        }
     }
     for absent in &ready.linked.absent {
         println!("nothing stands for {absent}");

@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use dsw_nt::hive::Hive;
-use dsw_nt::linked::Files;
+use dsw_nt::linked::{Files, Program};
 use dsw_nt::release::{self, Release};
 
 use wim::{Edition, Installed};
@@ -108,7 +108,11 @@ impl<B: Bytes> Image<B> {
             )));
         };
         let tree = self.0.tree(index)?;
-        Ok(System { image: self, tree })
+        Ok(System {
+            image: self,
+            tree,
+            is_makers: false,
+        })
     }
 }
 
@@ -116,6 +120,9 @@ impl<B: Bytes> Image<B> {
 pub struct System<B: Bytes> {
     image: Image<B>,
     tree: wim::Tree,
+    /// The image was found to be its maker's, by the sum of all of it. Each file that is read out of it is compared
+    /// with the sum that it has in there.
+    pub is_makers: bool,
 }
 
 /// Where a start looks, as in a folder of an installed system. The settings here are the maker's own, of a
@@ -174,12 +181,44 @@ impl<B: Bytes> System<B> {
     }
 }
 
+impl<B: Bytes> System<B> {
+    fn found(&self, bytes: Vec<u8>) -> Program {
+        Program {
+            bytes,
+            is_checked: self.is_makers,
+        }
+    }
+}
+
 impl<B: Bytes> Files for System<B> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         self.read(name).unwrap_or_else(|why| {
             eprintln!("reading {name} out of the image: {why}");
             None
         })
+    }
+
+    fn folder(&self, name: &str) -> &'static str {
+        match self.tree.find(&["Windows", "System32", "drivers", name]) {
+            Ok(Some(_)) => r"system32\drivers",
+            _ => "system32",
+        }
+    }
+
+    fn program(&self, name: &str) -> dsw_nt::Result<Option<Program>> {
+        let read = self.read(name).map_err(|why| why.to_string())?;
+        Ok(read.map(|bytes| self.found(bytes)))
+    }
+
+    fn driver(&self, path: &str) -> dsw_nt::Result<Option<Program>> {
+        if !crate::folder::is_driver(path) {
+            return Ok(None);
+        }
+        let path: Vec<&str> = ["Windows"].into_iter().chain(path.split('\\')).collect();
+        let found = self.tree.find(&path);
+        let read = found.and_then(|sum| sum.map(|sum| self.image.0.file(&sum)).transpose());
+        let read = read.map_err(|why| why.to_string())?;
+        Ok(read.map(|bytes| self.found(bytes)))
     }
 }
 

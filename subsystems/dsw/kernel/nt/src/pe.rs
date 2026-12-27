@@ -94,6 +94,9 @@ impl SymbolsOf {
     }
 }
 
+/// The bit of the header for it: `IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY`.
+const ONLY_CHECKED: u16 = 0x80;
+
 /// A program file.
 #[derive(Debug)]
 pub struct Image<'a> {
@@ -105,6 +108,8 @@ pub struct Image<'a> {
     /// Where it begins to run, as a place in the image.
     pub entry: u32,
     pub sections: Vec<Section>,
+    /// Its maker built it so that it is not to run unless its signature was looked at.
+    pub asks_for_check: bool,
     headers: u32,
     directories: Vec<(u32, u32)>,
     /// Where the header has the address the image stands at.
@@ -204,6 +209,7 @@ impl<'a> Image<'a> {
         let (count, options_len) = (short(head + 6)?, short(head + 20)?);
         let fixed = short(head + 22)? & LIST_TAKEN_OUT != 0;
         let options = head + 24;
+        let asks_for_check = short(options + 70)? & ONLY_CHECKED != 0;
         if short(options)? != PE32_PLUS {
             return Err("it is no program of 64 bits".to_owned());
         }
@@ -240,6 +246,7 @@ impl<'a> Image<'a> {
             len,
             entry,
             sections,
+            asks_for_check,
             headers,
             directories,
             base_at,

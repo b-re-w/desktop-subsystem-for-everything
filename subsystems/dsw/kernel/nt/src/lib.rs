@@ -20,12 +20,14 @@
 //! - [`acpi`]: what the computer has, in the tables an NT kernel looks for.
 //! - [`processor`]: what the processor begins with, and its registers that no hypervisor knows.
 //! - [`firmware`]: the services of the firmware that the kernel finds, and its map of memory.
+//! - [`drivers`]: which drivers are there before the kernel can read a disk.
 //! - [`handed`]: what the loader hands the kernel.
 //! - [`start`]: all of it, and running the kernel.
 
 pub mod acpi;
 pub mod api_sets;
 pub mod bytes;
+pub mod drivers;
 pub mod firmware;
 pub mod handed;
 pub mod hive;
