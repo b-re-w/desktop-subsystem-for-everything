@@ -10,7 +10,7 @@ use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
-use crate::reasons::name;
+use crate::reasons::{advice, name};
 
 const PAGE_FAULT: u8 = 14;
 /// How many faults are told with their stacks: the first one, and of the next those that are no page faults.
@@ -109,14 +109,18 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     match words.collect::<Option<Vec<_>>>().as_deref() {
         Some([0, ..]) => println!("the kernel did not give up"),
         Some([why, with @ ..]) => {
-            let which = with.first().copied().unwrap_or(0);
-            let name = name(*why, which).unwrap_or_else(|| "no name is known".to_owned());
+            let word = |index: usize| with.get(index).copied().unwrap_or(0);
+            let advice = advice(*why, [word(0), word(1)]);
+            let name = name(*why, word(0)).unwrap_or_else(|| "no name is known".to_owned());
             let with: Vec<_> = (with.iter())
                 .map(|word| word_told(ready, symbols, *word))
                 .collect();
             println!("the kernel gave up: {why:#x} ({name}), with");
             for word in with {
                 println!("  {word}");
+            }
+            if let Some(advice) = advice {
+                println!("{advice}");
             }
         }
         _ => println!("why the kernel gave up cannot be read"),

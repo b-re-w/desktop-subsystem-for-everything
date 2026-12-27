@@ -528,6 +528,7 @@ mod tests {
                 (0, "OsMajorVersion"),
                 (4, "OsMinorVersion"),
                 (8, "Size"),
+                (12, "OsLoaderSecurityVersion"),
                 (16, "LoadOrderListHead"),
                 (32, "MemoryDescriptorListHead"),
                 (48, "BootDriverListHead"),
@@ -663,6 +664,8 @@ mod tests {
         };
         let block = register(&ready.start, Reg::Rcx);
         assert_eq!((number(block), number(block + 8)), (10, 176));
+        // The one that was looked at, and not whatever a kernel asks for.
+        assert_eq!(number(block + 12), 2);
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
         assert_eq!(
             read(word(block + 80), number(block + 72) as usize),
