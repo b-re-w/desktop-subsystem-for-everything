@@ -79,6 +79,12 @@ impl<'a> Bare<'a> {
         self.host.look_at(stretches)
     }
 
+    /// Has a run end after every instruction from here on, and no more where the code touches memory. Only for
+    /// a compartment that is watched ([`Bare::watching`]).
+    pub fn tell_steps(&mut self) -> Result<()> {
+        self.host.tell_steps()
+    }
+
     pub fn start(&mut self, start: &Start) -> Result<()> {
         self.host.start(start)
     }

@@ -338,6 +338,19 @@ impl<'a> Bare<'a> {
         Ok(())
     }
 
+    pub fn tell_steps(&mut self) -> Result<()> {
+        // Those that are open are the partition's already.
+        for page in std::mem::take(&mut self.looked_at) {
+            if !self.open.contains(&page) {
+                self.map(page, PAGE)?;
+            }
+        }
+        self.open.clear();
+        self.steps = true;
+        let flags = self.word(WHvX64RegisterRflags)?;
+        self.set_word(WHvX64RegisterRflags, flags | EACH)
+    }
+
     /// What a processor answers for a leaf that it has not: one of Intel's what it does for its last ordinary
     /// one, and any other nothing.
     fn beyond(&self, subleaf: u32) -> Result<[u32; 4]> {

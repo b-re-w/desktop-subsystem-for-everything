@@ -22,7 +22,9 @@ pub mod own;
 pub mod source;
 pub mod sums;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use dsw_nt::release::Release;
 
 /// What this computer is, as [`source::choose`] asks for it.
 pub fn facts() -> source::Facts {
@@ -43,13 +45,13 @@ pub fn facts() -> source::Facts {
 pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
     match source::choose(&facts())? {
         source::Source::Host { folder, release } => {
-            let said = format!(
-                "this computer's own files in {}: {} (build {})",
-                folder.display(),
-                release.name,
-                release.build
-            );
-            Ok((Box::new(own::Own { folder, release }), said))
+            let own = own(folder, release);
+            // An image that the user gave has what a new system begins with.
+            let (own, said) = match kept::Kept::read(&kept::folder()?)? {
+                Some(kept) => with_settings(own, &kept.image, &kept.edition)?,
+                None => own,
+            };
+            Ok((Box::new(own), said))
         }
         source::Source::Image { why } => {
             let kept = kept::Kept::read(&kept::folder()?)?;
@@ -60,6 +62,43 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
             })?;
             in_image(&kept.image, &kept.edition)
         }
+    }
+}
+
+type Said = (own::Own, String);
+
+fn own(folder: PathBuf, release: Release) -> Said {
+    let said = format!(
+        "this computer's own files in {}: {} (build {})",
+        folder.display(),
+        release.name,
+        release.build
+    );
+    let settings = None;
+    let own = own::Own {
+        folder,
+        release,
+        settings,
+    };
+    (own, said)
+}
+
+fn with_settings(own: Said, image: &Path, edition: &str) -> Result<Said, String> {
+    let (own, said) = own;
+    let (image, name) = in_image(image, edition)?;
+    let own = (own.with_settings(image)).map_err(|why| format!("{name}: {why}"))?;
+    Ok((own, format!("{said}, with the settings of {name}")))
+}
+
+/// This computer's own files with the settings of a new system out of the image at `image`, for whoever tries
+/// that without giving the image to DSW.
+pub fn files_with(image: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
+    match source::choose(&facts())? {
+        source::Source::Host { folder, release } => {
+            let (own, said) = with_settings(own(folder, release), image, kept::EDITION)?;
+            Ok((Box::new(own), said))
+        }
+        source::Source::Image { why } => Err(format!("an image has all of the system: {why}")),
     }
 }
 
