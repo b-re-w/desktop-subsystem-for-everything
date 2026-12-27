@@ -86,7 +86,7 @@ jobs:
         run: |
           mkdir -p .scratch/logs
           $WHERE 300 cargo test --locked --manifest-path subsystems/dsw/Cargo.toml \
-            -p dsw-nt -p dsw-host-core -p dsw-host-kernel -- --include-ignored --test-threads=1 2>&1 |
+            -p dsw-nt -p dsw-system -p dsw-host-core -p dsw-host-kernel -- --include-ignored --test-threads=1 2>&1 |
             tee .scratch/logs/start.txt
 
       - name: Build the test
