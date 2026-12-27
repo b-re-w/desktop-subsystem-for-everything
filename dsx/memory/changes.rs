@@ -381,9 +381,17 @@ impl Changes {
                 own,
             } => (guest, pages, at, BRING | slot(own)),
             Change::Drop { pages, at, own } => (0, pages, at, DROP | slot(own)),
-            Change::Give { at, handle, stays } => {
-                (handle, 0, at, GIVE | if stays { STAYS } else { 0 })
-            }
+            Change::Give {
+                at,
+                handle,
+                stays,
+                there,
+            } => (
+                handle,
+                u64::from(there),
+                at,
+                GIVE | if stays { STAYS } else { 0 },
+            ),
             Change::Take { at } => (0, 0, at, TAKE),
             Change::Home {
                 guest,
@@ -639,6 +647,7 @@ impl Changes {
                 at,
                 handle: guest,
                 stays: flags & STAYS != 0,
+                there: pages as u16,
             }
         } else if flags & TAKE != 0 {
             Change::Take { at }

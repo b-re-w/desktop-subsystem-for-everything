@@ -31,6 +31,13 @@ fn change(number: u64) -> Change {
             own: (number % 64) * PAGE,
             access: Access::READ_WRITE,
         }
+    } else if number % 29 == 0 {
+        Change::Give {
+            at: number << 33,
+            handle: number << 40,
+            stays: number % 2 == 0,
+            there: 0x8000 | number as u16,
+        }
     } else if number % 11 == 0 {
         Change::Bring {
             guest: number * PAGE,

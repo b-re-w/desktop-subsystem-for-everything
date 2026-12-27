@@ -1713,6 +1713,12 @@ impl Channel {
         self.slot().counts.did(work, more);
     }
 
+    /// Adds passes that applied the kernel's changes for `why`.
+    #[cfg(feature = "counts")]
+    pub fn passed(&self, why: counts::Why, passes: counts::Passes) {
+        self.slot().counts.passed(why, passes);
+    }
+
     /// How much of `work` the thread did until now, from either end.
     #[cfg(feature = "counts")]
     pub fn work(&self, work: counts::Work) -> u64 {

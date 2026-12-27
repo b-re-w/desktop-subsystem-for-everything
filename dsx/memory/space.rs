@@ -111,8 +111,15 @@ pub enum Change {
     /// page of that piece.
     ///
     /// With `stays` the kernel's code uses it in the process's compartment, whatever the program has of it:
-    /// the process does not say that it has no page there.
-    Give { at: u64, handle: u64, stays: bool },
+    /// the process does not say that it has no page there. `there` has a bit for each page of the piece, the
+    /// first in the lowest, that is in memory as this is said: the process has its compartment take those up
+    /// before that code touches them. It says nothing of the others, which would come to be by that.
+    Give {
+        at: u64,
+        handle: u64,
+        stays: bool,
+        there: u16,
+    },
     /// The process lets go of the piece of the pool that holds `at`. Nothing of it is attached
     /// any more.
     Take { at: u64 },
