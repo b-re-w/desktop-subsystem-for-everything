@@ -122,6 +122,37 @@ impl What<'_> {
     }
 }
 
+/// Where a question goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Address {
+    url: String,
+    /// What a message calls it. One that a server sent on to may be signed, and who has it may read what is there
+    /// for a while: of that one only the server is named, behind the address that was asked for first.
+    name: String,
+}
+
+impl Address {
+    fn of(url: &str) -> Address {
+        Address {
+            url: url.to_owned(),
+            name: url.to_owned(),
+        }
+    }
+
+    /// `url`, which a server sent on to when `first` was asked for.
+    fn after(first: &str, url: String) -> Address {
+        let name = format!("{first}, sent on to {}", server_of(&url));
+        Address { url, name }
+    }
+}
+
+/// The server an address names, without what is asked of it and who asks.
+fn server_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let server = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    server.rsplit_once('@').map_or(server, |(_, server)| server)
+}
+
 /// Something done to curl's command before its arguments, such as running it as a user.
 pub type Prepare = Box<dyn Fn(&mut Command) + Send + Sync>;
 
@@ -170,7 +201,7 @@ impl Web {
         out: &mut dyn Write,
     ) -> Result<u64, String> {
         let agent = agent.unwrap_or(&self.agent);
-        let answer = self.ask(url, agent, policy, &What::From(0));
+        let answer = self.ask(&Address::of(url), agent, policy, &What::From(0));
         let mut answer = answer.map_err(|refusal| refusal.why)?;
         copy(&mut answer, policy.limit, out)
     }
@@ -186,6 +217,7 @@ impl Web {
         progress: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
         let at = |why: io::Error| format!("{}: {why}", to.display());
+        let address = Address::of(url);
         let mut left = self.policy.again;
         loop {
             let mut have = std::fs::metadata(to).map_or(0, |file| file.len());
@@ -197,7 +229,7 @@ impl Web {
             if have == size {
                 return Ok(());
             }
-            let answer = self.ask(url, &self.agent, &self.policy, &What::From(have));
+            let answer = self.ask(&address, &self.agent, &self.policy, &What::From(have));
             let mut answer = answer.map_err(|refusal| refusal.why)?;
             let mut file = OpenOptions::new()
                 .create(true)
@@ -231,10 +263,10 @@ impl Web {
         }
     }
 
-    /// Asks for `what` of `url`, and gives the answer that has the body.
+    /// Asks for `what` of `first`, and gives the answer that has the body.
     fn ask(
         &self,
-        url: &str,
+        first: &Address,
         agent: &str,
         policy: &Policy,
         what: &What<'_>,
@@ -242,7 +274,7 @@ impl Web {
         let mut waited = Duration::from_secs(1);
         let mut left = policy.again;
         loop {
-            match self.go(url, agent, policy, what) {
+            match self.go(first, agent, policy, what) {
                 Ok(answer) => return Ok(answer),
                 Err(refusal) if refusal.may_pass && left > 0 => {
                     left -= 1;
@@ -255,69 +287,81 @@ impl Web {
         }
     }
 
-    /// [`Web::ask`], once: to `url` and to where servers send on to.
+    /// [`Web::ask`], once: to `first` and to where servers send on to.
     fn go(
         &self,
-        url: &str,
+        first: &Address,
         agent: &str,
         policy: &Policy,
         what: &What<'_>,
     ) -> Result<Answer, Refusal> {
-        let mut at = url.to_owned();
+        let mut at = first.clone();
         for _ in 0..=MOST_REDIRECTS {
             check_scheme(&at, policy)?;
             let answer = self.over_ways(&at, agent, policy, what)?;
             match answer.head.status {
                 status if what.is_in(status) => return Ok(answer),
                 200 => {
-                    return Err(Refusal::last(format!(
-                        "{at}: the server gives all of it and no parts"
-                    )))
+                    return Err(Refusal {
+                        why: format!("{}: the server gives all of it and no parts", at.name),
+                        may_pass: false,
+                        code: None,
+                        answered: Some((200, at)),
+                    })
                 }
                 300..=399 if !policy.follow_redirects => {
                     return Err(Refusal::last(format!(
-                        "{at}: the server answered HTTP {}, a redirect, which is not followed: \
+                        "{}: the server answered HTTP {}, a redirect, which is not followed: \
                          only the document at that exact address counts",
-                        answer.head.status
+                        at.name, answer.head.status
                     )))
                 }
                 301 | 302 | 303 | 307 | 308 => {
                     let to = answer.head.location.as_deref();
-                    let next = to.map(|to| join(&at, to)).ok_or_else(|| {
-                        Refusal::last(format!("{at}: the server sends on to no address"))
+                    let next = to.map(|to| join(&at.url, to)).ok_or_else(|| {
+                        Refusal::last(format!("{}: the server sends on to no address", at.name))
                     })?;
-                    if is_https(&at) && !is_https(&next) {
+                    if is_https(&at.url) && !is_https(&next) {
                         return Err(Refusal::last(format!(
-                            "{at}: the server sends on to {next}, which is not https"
+                            "{}: the server sends on to {}, which is not https",
+                            at.name,
+                            server_of(&next)
                         )));
                     }
-                    at = next;
+                    at = Address::after(&first.name, next);
                 }
                 status => {
                     return Err(Refusal {
-                        why: format!("{at}: the server answered HTTP {status}"),
+                        why: format!("{}: the server answered HTTP {status}", at.name),
                         may_pass: Refusal::passes(status),
                         code: None,
+                        answered: Some((status, at)),
                     })
                 }
             }
         }
-        Err(Refusal::last(format!("{url}: the server sends on forever")))
+        Err(Refusal::last(format!(
+            "{}: the server sends on forever",
+            first.name
+        )))
     }
 
     /// Asks one address, over the first way the host names that leads there.
     fn over_ways(
         &self,
-        url: &str,
+        at: &Address,
         agent: &str,
         policy: &Policy,
         what: &What<'_>,
     ) -> Result<Answer, Refusal> {
-        let mut last = Err(Refusal::last(format!("{url}: the host names no way there")));
-        for way in dsx_proxy::host::ways(url) {
-            let signed_in = signs_in(&way, url, &|name| std::env::var(name).ok());
+        let mut last = Err(Refusal::last(format!(
+            "{}: the host names no way there",
+            at.name
+        )));
+        for way in dsx_proxy::host::ways(&at.url) {
+            let signed_in = signs_in(&way, &at.url, &|name| std::env::var(name).ok());
             let way = (!signed_in).then_some(&way);
-            match self.start(url, agent, policy, what, way) {
+            match self.start(at, agent, policy, what, way) {
                 // It is the proxy that says so, and another way may lead there.
                 Ok(answer) if matches!(answer.head.status, 407 | 502 | 504) => last = Ok(answer),
                 Ok(answer) => return Ok(answer),
@@ -332,25 +376,25 @@ impl Web {
     /// is run without them.
     fn start(
         &self,
-        url: &str,
+        at: &Address,
         agent: &str,
         policy: &Policy,
         what: &What<'_>,
         way: Option<&Way>,
     ) -> Result<Answer, Refusal> {
-        if let Some(answers) = self.over_kept(url, agent, policy, what, way) {
-            return begin(url, Output::Kept(answers));
+        if let Some(answers) = self.over_kept(&at.url, agent, policy, what, way) {
+            return begin(at, Output::Kept(answers));
         }
         if !host::ARGUMENTS.is_empty() {
             match self.run(
-                url,
-                &questions(url, agent, policy, what, way, host::ARGUMENTS),
+                at,
+                &questions(&at.url, agent, policy, what, way, host::ARGUMENTS),
             ) {
                 Err(refusal) if refusal.code == Some(NOT_STARTED) => {}
                 other => return other,
             }
         }
-        self.run(url, &questions(url, agent, policy, what, way, &[]))
+        self.run(at, &questions(&at.url, agent, policy, what, way, &[]))
     }
 
     /// The same over a connection that is kept, where the host has what can.
@@ -378,7 +422,7 @@ impl Web {
 
     /// Runs curl with these questions. Several are more than a command line has room for, so curl reads
     /// them from this program.
-    fn run(&self, url: &str, questions: &[Vec<String>]) -> Result<Answer, Refusal> {
+    fn run(&self, at: &Address, questions: &[Vec<String>]) -> Result<Answer, Refusal> {
         let curl = host::program();
         let mut command = Command::new(&curl);
         if let Some(prepare) = &self.prepare {
@@ -412,14 +456,14 @@ impl Web {
             // curl reads all of it before it asks anybody. One that ended already says why below.
             let _ = input.write_all(text.as_bytes());
         }
-        begin(url, Output::Curl(child, output))
+        begin(at, Output::Curl(child, output))
     }
 }
 
 /// Reads the head of the answer that `output` begins with.
-fn begin(url: &str, output: Output) -> Result<Answer, Refusal> {
+fn begin(at: &Address, output: Output) -> Result<Answer, Refusal> {
     let mut answer = Answer {
-        url: url.to_owned(),
+        at: at.clone(),
         body: BufReader::with_capacity(64 << 10, output),
         head: Head::default(),
         goes_on: false,
@@ -435,8 +479,8 @@ fn begin(url: &str, output: Output) -> Result<Answer, Refusal> {
         Ok(None) => Err(answer
             .end()
             .err()
-            .unwrap_or_else(|| Refusal::last(format!("{url}: the server gave no answer")))),
-        Err(why) => Err(Refusal::last(format!("{url}: {why}"))),
+            .unwrap_or_else(|| Refusal::last(format!("{}: the server gave no answer", at.name)))),
+        Err(why) => Err(Refusal::last(format!("{}: {why}", at.name))),
     }
 }
 
@@ -467,6 +511,8 @@ struct Refusal {
     may_pass: bool,
     /// What curl ended with, when it is curl that says why.
     code: Option<i32>,
+    /// The status a server answered with, and which one did.
+    answered: Option<(u16, Address)>,
 }
 
 impl Refusal {
@@ -485,6 +531,7 @@ impl Refusal {
             why,
             may_pass: false,
             code: None,
+            answered: None,
         }
     }
 }
@@ -504,19 +551,10 @@ impl Read for Output {
     }
 }
 
-impl From<Stopped> for Refusal {
-    fn from(Stopped { why, code }: Stopped) -> Refusal {
-        Refusal {
-            why,
-            may_pass: code == TIMED_OUT,
-            code: Some(code),
-        }
-    }
-}
-
 /// A server's answer, whose body is still to be read.
 struct Answer {
-    url: String,
+    /// Who gave it.
+    at: Address,
     body: BufReader<Output>,
     head: Head,
     /// The body begins where was asked, and not at the beginning.
@@ -529,7 +567,15 @@ impl Answer {
     /// Waits for curl, once its output ended.
     fn end(&mut self) -> Result<(), Refusal> {
         let child = match self.body.get_mut() {
-            Output::Kept(answers) => return answers.end().map_err(Refusal::from),
+            Output::Kept(answers) => {
+                let ended = answers.end();
+                return ended.map_err(|Stopped { why, code }| Refusal {
+                    why: format!("{}: {why}", self.at.name),
+                    may_pass: code == TIMED_OUT,
+                    code: Some(code),
+                    answered: None,
+                });
+            }
             Output::Curl(child, _) => child,
         };
         let mut said = String::new();
@@ -543,11 +589,12 @@ impl Answer {
         }
         Err(Refusal {
             why: match said.trim() {
-                "" => format!("{}: curl ended with {status}", self.url),
-                said => format!("{}: {said}", self.url),
+                "" => format!("{}: curl ended with {status}", self.at.name),
+                said => format!("{}: {said}", self.at.name),
             },
             may_pass: status.code() == Some(TIMED_OUT),
             code: status.code(),
+            answered: None,
         })
     }
 
@@ -580,16 +627,16 @@ fn copy(answer: &mut Answer, limit: Option<u64>, out: &mut dyn Write) -> Result<
                 if limit.is_some_and(|limit| total > limit) {
                     return Err(format!(
                         "{}: it is larger than {} bytes, the most that is read",
-                        answer.url,
+                        answer.at.name,
                         limit.unwrap_or_default()
                     ));
                 }
                 out.write_all(bytes)
-                    .map_err(|why| format!("{}: writing the download: {why}", answer.url))?;
+                    .map_err(|why| format!("{}: writing the download: {why}", answer.at.name))?;
                 bytes.len()
             }
             Err(why) if why.kind() == io::ErrorKind::Interrupted => continue,
-            Err(why) => return Err(format!("{}: {why}", answer.url)),
+            Err(why) => return Err(format!("{}: {why}", answer.at.name)),
         };
         if read == 0 {
             break;
@@ -775,15 +822,18 @@ fn is_https(url: &str) -> bool {
     scheme(url).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
 }
 
-fn check_scheme(url: &str, policy: &Policy) -> Result<(), Refusal> {
-    let is_http = scheme(url).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"));
-    if is_https(url) || (is_http && !policy.https_only) {
+fn check_scheme(at: &Address, policy: &Policy) -> Result<(), Refusal> {
+    let is_http = scheme(&at.url).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"));
+    if is_https(&at.url) || (is_http && !policy.https_only) {
         return Ok(());
     }
     Err(Refusal::last(if policy.https_only {
-        format!("{url:?} is not an https address, and only https is read here")
+        format!(
+            "{:?} is not an https address, and only https is read here",
+            at.name
+        )
     } else {
-        format!("{url:?} is neither https nor http")
+        format!("{:?} is neither https nor http", at.name)
     }))
 }
 

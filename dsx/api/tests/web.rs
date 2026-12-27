@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -224,12 +225,11 @@ fn fr14_a_server_that_cannot_go_on_sends_all_of_it_again() {
 }
 
 /// Answers every request of each connection with the parts of `file` it asks for, and hangs up in the middle
-/// of the answers whose numbers are in `cut`. One that does not take `several` gives the whole file then. Returns how many connections there were, and the parts asked for.
+/// of the answers whose numbers are in `cut`. Returns the parts asked for.
 fn serve_parts(
     file: Vec<u8>,
     cut: &'static [usize],
     connections: usize,
-    several: bool,
 ) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -258,7 +258,7 @@ fn serve_parts(
                 let (about, body) = if !range.contains(',') {
                     let (about, body) = part(&range);
                     (format!("206 Partial Content\r\n{about}"), body.to_vec())
-                } else if several {
+                } else {
                     let mut body = Vec::new();
                     for one in range.split(',') {
                         let (about, bytes) = part(one);
@@ -268,13 +268,6 @@ fn serve_parts(
                     body.extend(b"\r\n--b0--\r\n");
                     let kind = "Content-Type: multipart/byteranges; boundary=b0";
                     (format!("206 Partial Content\r\n{kind}\r\n"), body)
-                } else {
-                    asked.push(range);
-                    // Who hears that it is the whole file goes away.
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
-                    let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(&file);
-                    break;
                 };
                 asked.push(range);
                 let head = format!("HTTP/1.1 {about}Content-Length: {}\r\n\r\n", body.len());
@@ -294,7 +287,7 @@ fn serve_parts(
 #[test]
 fn x_fr36_parts_come_over_one_connection_and_each_as_it_comes() {
     let file: Vec<u8> = (0..300_000u32).map(|at| (at / 7 % 251) as u8).collect();
-    let (url, server) = serve_parts(file.clone(), &[], 1, true);
+    let (url, server) = serve_parts(file.clone(), &[], 1);
     let remote = Remote::new(web(), &url, file.len() as u64);
     // The first two are one stretch of the file.
     let wanted = [0..1000, 1000..70_000, 200_000..200_001, 90_000..100_000];
@@ -315,28 +308,12 @@ fn x_fr36_parts_come_over_one_connection_and_each_as_it_comes() {
     remote.rest();
     let asked = server.join().unwrap();
     assert_eq!(asked, ["0-69999,200000-200000,90000-99999"]);
-
-    // A server that does not take several is asked for each.
-    let (url, server) = serve_parts(file.clone(), &[], 2, false);
-    let remote = Remote::new(web(), &url, file.len() as u64);
-    let mut count = 0;
-    remote
-        .read_each(&wanted, &mut |index, bytes| {
-            assert!(bytes == got[index]);
-            count += 1;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(count, wanted.len());
-    remote.rest();
-    let asked = server.join().unwrap();
-    assert_eq!(asked[1..], ["0-69999", "200000-200000", "90000-99999"]);
 }
 
 #[test]
 fn x_fr36_one_question_after_the_other_goes_over_the_connection_that_is_there() {
     let file: Vec<u8> = (0..50_000u32).map(|at| (at / 5 % 247) as u8).collect();
-    let (url, server) = serve_parts(file.clone(), &[], 2, true);
+    let (url, server) = serve_parts(file.clone(), &[], 2);
     let remote = Remote::new(web(), &url, file.len() as u64);
     let read = |from: usize| {
         let bytes = remote.take(from as u64, 5000).unwrap();
@@ -358,7 +335,7 @@ fn x_fr36_one_question_after_the_other_goes_over_the_connection_that_is_there() 
 #[test]
 fn x_fr36_parts_go_on_where_the_connection_ended() {
     let file: Vec<u8> = (0..50_000u32).map(|at| (at / 3 % 249) as u8).collect();
-    let (url, server) = serve_parts(file.clone(), &[1], 2, true);
+    let (url, server) = serve_parts(file.clone(), &[1], 2);
     let remote = Remote::new(web(), &url, file.len() as u64);
     let wanted = [0..10_000, 20_000..30_000, 40_000..50_000];
     let mut count = 0;
@@ -380,7 +357,7 @@ fn x_fr36_parts_go_on_where_the_connection_ended() {
     );
 
     // One that never comes is an error, and not asked for without an end.
-    let (url, server) = serve_parts(file.clone(), &[1], 1, true);
+    let (url, server) = serve_parts(file.clone(), &[1], 1);
     let remote = Remote::new(web(), &url, file.len() as u64);
     assert!(remote.take(0, 10_000).is_err());
     remote.rest();
@@ -407,4 +384,240 @@ fn x_fr36_a_server_that_gives_no_parts_is_told_apart() {
     let why = Remote::new(web(), &url, 100).take(10, 5).unwrap_err();
     assert!(why.to_string().contains("no parts"), "{why}");
     let _ = server.join();
+}
+
+/// A server that sends on to a signed address, and gives one part in an answer there and no more, as the one of
+/// GitHub's releases does. It answers on many connections at a time.
+struct Releases {
+    url: String,
+    file: Vec<u8>,
+    /// The status that a question for several parts gets.
+    to_several: &'static str,
+    /// It waits with the parts until so many are asked for beside each other.
+    beside: usize,
+    /// The signature ends with the parts of these numbers, and the connection within those.
+    ends: &'static [usize],
+    cut: &'static [usize],
+    seen: Mutex<Seen>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Seen {
+    signature: usize,
+    /// How often the first address was asked, and what for at the signed one.
+    first: usize,
+    asked: Vec<String>,
+    refused: usize,
+    parts: usize,
+    waiting: usize,
+    most: usize,
+}
+
+impl Releases {
+    fn open(set: impl FnOnce(&mut Releases)) -> Arc<Releases> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut server = Releases {
+            url: format!("http://{}/system", listener.local_addr().unwrap()),
+            file: (0..200_000u32).map(|at| (at / 3 % 241) as u8).collect(),
+            to_several: "501 Unsupported client range",
+            beside: 1,
+            ends: &[],
+            cut: &[],
+            seen: Mutex::default(),
+            changed: Condvar::new(),
+        };
+        set(&mut server);
+        let server = Arc::new(server);
+        let own = Arc::clone(&server);
+        // It ends with the program.
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let own = Arc::clone(&own);
+                thread::spawn(move || own.answer(stream.unwrap()));
+            }
+        });
+        server
+    }
+
+    fn remote(&self) -> Remote {
+        Remote::new(web(), &self.url, self.file.len() as u64)
+    }
+
+    /// Answers one connection. Who has enough goes away.
+    fn answer(&self, mut stream: std::net::TcpStream) -> Option<()> {
+        loop {
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).ok()?;
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let range = request.split("Range: bytes=").nth(1)?.lines().next()?;
+            let signature = request.split("secret=").nth(1);
+            let signature = signature.and_then(|rest| rest.split(' ').next()?.parse().ok());
+            let (head, body, is_cut) = self.answer_to(range, signature);
+            let head = format!("HTTP/1.1 {head}Content-Length: {}\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).ok()?;
+            if is_cut {
+                let _ = stream.write_all(&body[..body.len() / 2]);
+                return None;
+            }
+            stream.write_all(&body).ok()?;
+        }
+    }
+
+    fn answer_to(&self, range: &str, signature: Option<usize>) -> (String, Vec<u8>, bool) {
+        let mut seen = self.seen.lock().unwrap();
+        let Some(signature) = signature else {
+            seen.first += 1;
+            let to = format!(
+                "302 Found\r\nLocation: /there?secret={}\r\n",
+                seen.signature
+            );
+            return (to, Vec::new(), false);
+        };
+        if signature != seen.signature {
+            seen.refused += 1;
+            return ("403 Forbidden\r\n".into(), b"over".to_vec(), false);
+        }
+        seen.asked.push(range.to_owned());
+        if range.contains(',') {
+            let all = match self.to_several.starts_with("200") {
+                true => self.file.clone(),
+                false => Vec::new(),
+            };
+            return (format!("{}\r\n", self.to_several), all, false);
+        }
+        seen.parts += 1;
+        let number = seen.parts;
+        if self.ends.contains(&number) {
+            seen.signature += 1;
+        }
+        seen.waiting += 1;
+        seen.most = seen.most.max(seen.waiting);
+        self.changed.notify_all();
+        // Who asks for one after the other is answered all the same, and the test says so.
+        let wait = Duration::from_secs(20);
+        let (mut seen, _) = (self.changed)
+            .wait_timeout_while(seen, wait, |seen| seen.most < self.beside)
+            .unwrap();
+        seen.waiting -= 1;
+        let (first, last) = range.split_once('-').unwrap();
+        let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+        let about = format!("Content-Range: bytes {range}/{}\r\n", self.file.len());
+        let head = format!("206 Partial Content\r\n{about}");
+        let body = self.file[first..=last].to_vec();
+        (head, body, self.cut.contains(&number))
+    }
+
+    /// Reads `wanted`, each of which has to come once, in its order and right.
+    fn check(&self, remote: &Remote, wanted: &[std::ops::Range<u64>]) {
+        let mut count = 0;
+        remote
+            .read_each(wanted, &mut |index, bytes| {
+                assert_eq!(index, count);
+                count += 1;
+                let part = &wanted[index];
+                assert!(bytes == self.file[part.start as usize..part.end as usize]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, wanted.len());
+    }
+}
+
+/// `count` stretches of the file with room between them, each of two parts that follow each other.
+fn apart(count: u64) -> Vec<std::ops::Range<u64>> {
+    let two = |at: u64| [at..at + 700, at + 700..at + 1000];
+    (0..count).flat_map(|at| two(at * 2000)).collect()
+}
+
+#[test]
+fn x_fr36_a_server_that_gives_one_part_is_asked_over_connections_beside_each_other() {
+    for to_several in ["501 Unsupported client range", "200 OK"] {
+        let server = Releases::open(|server| {
+            server.to_several = to_several;
+            server.beside = 6;
+        });
+        let remote = server.remote();
+        server.check(&remote, &apart(40));
+        server.check(&remote, &apart(9));
+        remote.rest();
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(
+            seen.most, 6,
+            "{to_several}: so many connections and no more"
+        );
+        // It refuses several once, and parts that follow each other are one.
+        let several = seen.asked.iter().filter(|range| range.contains(','));
+        assert_eq!(several.count(), 1, "{to_several}");
+        assert_eq!(seen.parts, 40 + 9, "{to_several}");
+        assert_eq!(seen.first, 1, "{to_several}: where it sends on to is known");
+    }
+}
+
+#[test]
+fn x_fr36_an_address_that_ended_is_asked_for_anew() {
+    let server = Releases::open(|server| server.ends = &[2]);
+    let remote = server.remote();
+    for at in [0, 5000, 10_000, 15_000] {
+        server.check(&remote, std::slice::from_ref(&(at..at + 100)));
+    }
+    remote.rest();
+    let seen = server.seen.lock().unwrap();
+    assert_eq!((seen.first, seen.refused, seen.parts), (2, 1, 4));
+}
+
+#[test]
+fn x_fr36_an_address_that_ends_while_many_ask_costs_no_part() {
+    let server = Releases::open(|server| {
+        server.beside = 6;
+        server.ends = &[9];
+    });
+    let remote = server.remote();
+    server.check(&remote, &apart(80));
+    remote.rest();
+    let seen = server.seen.lock().unwrap();
+    // All six were on their way to the old one, and each found the new one once.
+    assert_eq!((seen.first, seen.refused, seen.parts), (1 + 6, 6, 80));
+}
+
+#[test]
+fn x_fr36_a_connection_of_several_that_breaks_costs_no_part() {
+    // One before anything came over it, and one after.
+    for cut in [&[1], &[40]] {
+        let server = Releases::open(|server| server.cut = cut);
+        let remote = server.remote();
+        server.check(&remote, &apart(60));
+        remote.rest();
+        assert_eq!(server.seen.lock().unwrap().parts, 60 + 1, "{cut:?}");
+    }
+}
+
+#[test]
+fn x_fr36_a_signed_address_is_in_no_message() {
+    // Each signature is over at once.
+    let (base, server) = serve(vec![
+        ("302 Found\r\nLocation: /there?secret=1", Vec::new()),
+        ("403 Forbidden", b"no".to_vec()),
+    ]);
+    let url = format!("{base}/system");
+    let why = Remote::new(web(), &url, 100).take(0, 5).unwrap_err();
+    let why = why.to_string();
+    assert!(why.contains("HTTP 403") && why.contains(&url), "{why}");
+    assert!(!why.contains("secret"), "{why}");
+    server.join().unwrap();
+
+    // Nobody is where it sends on to.
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = format!("http://{}/there?secret=1", gone.local_addr().unwrap());
+    drop(gone);
+    let moved = format!("302 Found\r\nLocation: {to}");
+    let (url, server) = serve(vec![(Box::leak(moved.into_boxed_str()), Vec::new())]);
+    let why = Remote::new(web(), &url, 100).take(0, 5).unwrap_err();
+    assert_eq!(why.kind(), std::io::ErrorKind::NetworkUnreachable, "{why}");
+    assert!(!why.to_string().contains("secret"), "{why}");
+    server.join().unwrap();
 }
