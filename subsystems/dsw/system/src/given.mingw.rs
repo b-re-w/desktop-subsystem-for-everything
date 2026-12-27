@@ -13,15 +13,11 @@ use std::time::UNIX_EPOCH;
 use dsw_nt::linked::Files;
 use dsw_nt::settings::Settings;
 use dsw_volume::tree::{Name, Node, Times, Tree, Which, TOP};
-use windows_sys::Win32::Foundation::LocalFree;
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
 
 use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
-use crate::rights::Rights;
+use crate::rights::{of_text, Rights};
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -91,12 +87,14 @@ impl Source for New {
 
 /// The settings of an image for the files of this computer's system. The two are of one release and not always of one
 /// update, and the folder of a driver has a name that every update changes: the drivers' files are where the parts here say.
-/// Libraries that are there side by side are found by their version, so these are the versions here.
+/// Libraries that are there side by side are found by their version, so these are the versions here. And all files are on
+/// the guest's disk.
 struct WithOwnParts<'a>(&'a dyn Files, &'a dyn Files);
 
 impl Files for WithOwnParts<'_> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
-        let file = self.0.file(name)?;
+        let mut file = self.0.file(name)?;
+        dsw_nt::disk::on_the_guests_disk(&mut file);
         let done = match name {
             "system" => dsw_nt::disk::with_drivers_of(&file, &self.1.file(name)?),
             "software" => dsw_nt::disk::with_versions_of(&file, &self.1.file(name)?, WINNERS),
@@ -138,28 +136,7 @@ pub fn put(files: &[(String, Vec<u8>)], folder: &Path) -> io::Result<()> {
 
 /// The rights that `text` says (SDDL).
 fn rights(text: &str) -> io::Result<Option<Rights>> {
-    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let mut found = std::ptr::null_mut();
-    let mut len = 0;
-    // SAFETY: the text ends with a zero, and there is room for the two answers.
-    let done = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            text.as_ptr(),
-            SDDL_REVISION_1,
-            &mut found,
-            &mut len,
-        )
-    };
-    if done == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: it says how long what it made is, which is there until it is given back, once.
-    let bytes = unsafe {
-        let bytes = std::slice::from_raw_parts(found.cast::<u8>(), len as usize).to_vec();
-        LocalFree(found);
-        bytes
-    };
-    Ok(Rights::read(&bytes))
+    Ok(Rights::read(&of_text(text)?))
 }
 
 /// The tree, and where in it everything is.
