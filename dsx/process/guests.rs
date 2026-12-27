@@ -3064,6 +3064,8 @@ impl<H: Host> Guests<H> {
                 .flatten()
                 .map(|(_, made)| made)
         };
+        #[cfg(feature = "settle-dump")]
+        let number = space;
         let (Some(space), Some(piece)) = (self.space(space), made()) else {
             return false;
         };
@@ -3071,6 +3073,10 @@ impl<H: Host> Guests<H> {
             self.not_found(from);
             return false;
         }
+        #[cfg(feature = "settle-dump")]
+        (crate::spent_since::ASKS.lock())
+            .unwrap_or_else(|held| held.into_inner())
+            .asked(number, from);
         {
             let mut space = locked(&space);
             space.wants(from, true);

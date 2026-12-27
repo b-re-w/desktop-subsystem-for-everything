@@ -200,8 +200,29 @@ pub enum Work {
     HypervisorRan,
     PagesMissed,
     PagesMissing,
+    /// The runs that those counts are of: a processor that went took what it ran last with it.
+    RunsLooked,
+    /// The calls of the platform's by kind (`host_calls::Kind`), each with the cycles that the thread was on a
+    /// processor for in them. The ones that take memory up or attach it are in the passes, and the last
+    /// kind is what only this count asks.
+    CalledRun,
+    CallingRun,
+    CalledRead,
+    CallingRead,
+    CalledWrite,
+    CallingWrite,
+    CalledState,
+    CallingState,
+    CalledMake,
+    CallingMake,
+    CalledMap,
+    CallingMap,
+    CalledTakeUp,
+    CallingTakeUp,
+    CalledLook,
+    CallingLook,
 }
-const WORKS: usize = 85;
+const WORKS: usize = 102;
 
 /// What had a thread apply the kernel's changes to the address space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
