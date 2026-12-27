@@ -477,6 +477,14 @@ impl<'a> Bare<'a> {
                     size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
                 )
             })?;
+            if self.all || !self.looked_at.is_empty() {
+                // What is done here for one instruction takes longer than the code's timer does, which would
+                // interrupt it again and again before it did any. The next run has the time go on.
+                // SAFETY: the call takes the handle, and the one processor is not running.
+                check("WHvSuspendPartitionTime", unsafe {
+                    WHvSuspendPartitionTime(self.partition.0)
+                })?;
+            }
             let at = context.VpContext.Rip;
             // The low four bits are the length of the instruction that left.
             let next = at.wrapping_add(u64::from(context.VpContext._bitfield & 0xF));
