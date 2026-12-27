@@ -44,7 +44,7 @@ use dsl_host_core::{
     choosing, install, layout, leaving, limit, log, places, running, service, session_end,
     terminal_profiles, update,
 };
-use dsl_host_core::{features, system_pieces};
+use dsl_host_core::{features_heard, system_pieces};
 use dsx_api::answers::{Answers, Owed};
 use dsx_files::file_write::replace_in_new_folder;
 use dsx_memory::host_facts::HostFacts;
@@ -327,7 +327,7 @@ fn run_guest(
     links.extend([limits, exports]);
     let features_end = match system_pieces::may_come(state, installed.ids()) {
         true => {
-            let (features, end) = features::serve(state, &power)?;
+            let (features, end) = features_heard::serve(state, &power)?;
             links.push(features);
             Some(end)
         }

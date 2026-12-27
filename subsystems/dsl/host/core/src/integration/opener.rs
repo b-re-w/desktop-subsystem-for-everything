@@ -6,9 +6,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use dsl_integration_protocol::{
-    decode, encode, greet, AskMemory, Body, Distribution, DistributionMemory, ExportDistribution,
-    NotGreeted, OpenApp, OpenShell, ReadInstalled, ReleaseDistribution, ShareFolder,
-    StartDistribution, StopDistribution, UseDefaultUser, WatchDistributions,
+    decode, encode, greet, AskMemory, Body, ChangeFeatures, Distribution, DistributionMemory,
+    ExportDistribution, NotGreeted, OpenApp, OpenShell, ReadInstalled, ReleaseDistribution,
+    ShareFolder, StartDistribution, StopDistribution, UseDefaultUser, WatchDistributions,
 };
 use dsx_base::percent::decode_text;
 use dsx_process::link_listener::connect;
@@ -160,6 +160,18 @@ pub fn read_installed(state: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     match done(&mut *connection) {
+        Err(why) if why == STOPPED => Ok(false),
+        done => done.map(|()| true),
+    }
+}
+
+/// Has the service change the features of a distribution, and waits until it did. False when none runs.
+pub fn change_features(state: &Path, asked: ChangeFeatures) -> Result<bool, String> {
+    let Some(mut connection) = running(state)? else {
+        return Ok(false);
+    };
+    match ask(&mut *connection, Body::ChangeFeatures(asked)) {
+        // It ended before it took this.
         Err(why) if why == STOPPED => Ok(false),
         done => done.map(|()| true),
     }

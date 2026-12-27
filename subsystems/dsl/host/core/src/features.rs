@@ -1,39 +1,653 @@
-//! Hears from a distribution whose system comes in pieces what its user installed ([`Installed`]), so that the
-//! features it is for are kept.
+//! The features of a distribution whose system comes in pieces: its packages. They come as they are used and go
+//! when nobody uses them, by themselves or because the user says so ([`dsx_files::feature_book`]).
+//!
+//! What a feature is like is read from the distribution's files by whoever asks. Only who has the files changes
+//! anything: DSL's service while it runs, for the kernel has them open then, and else the `dsl` command itself.
+//!
+//! What nobody uses is looked for as something happens: a distribution starts or ends, one of its programs
+//! ends, something is installed or removed there, or the host's disk is full. For the days on which nothing
+//! happens the host's own maintenance is asked for one run, as long as there is something that could go
+//! ([`crate::maintenance`]).
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use dsl_integration_protocol::{answer, decode, send, Body, Opened, FEATURES_LINK};
-use dsx_process::link_listener::Carries;
-use dsx_transport::{Closer, Connection};
+use dsl_integration_protocol::ChangeFeatures;
+use dsx_files::bytes::Bytes;
+use dsx_files::feature_book::{After, Book, Day, Row, State, Use};
+use dsx_files::file_write::replace;
+use dsx_files::folder::Bringing;
+use dsx_files::pieces::Pieces;
+use serde_json::json;
 
-use crate::channels::{self, Caller};
-use crate::integration::{listen, BUILD};
-use crate::power::Power;
+use crate::install::{installed_now, size};
+use crate::integration::opener;
+use crate::lock::Lock;
+use crate::running::Running;
+use crate::{fetch, layout, maintenance, system_pieces};
 
-/// Serves the distributions until the closer is used. Gives the link for the kernel's program.
-pub fn serve(state: &Path, power: &Arc<Power>) -> Result<((String, String), Closer), String> {
-    let place = channels::link(state, FEATURES_LINK);
-    let power = Arc::downgrade(power);
-    let hear = move |mut guest: Box<dyn Connection>| {
-        let Some(power) = power.upgrade() else {
-            return;
-        };
-        if let Err(why) = heard(&mut *guest, &power) {
-            eprintln!("dsl-hostd: what was installed is not heard: {why}");
-        }
-    };
-    let closer = listen(&place, Carries::Frames, Caller::Guest, "features", hear)?;
-    Ok(((FEATURES_LINK.to_owned(), place), closer))
+/// Today, by the host's clock.
+pub fn today() -> Day {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| (since.as_secs() / 86400) as Day)
 }
 
-fn heard(guest: &mut dyn Connection, power: &Power) -> Result<(), String> {
-    answer(guest, BUILD).map_err(|why| why.to_string())?;
-    let frame = guest.recv(None).map_err(|why| why.to_string())?;
-    let Some(Body::Installed(installed)) = decode(&frame)? else {
-        return Err("it says something else".into());
+/// A day as `2026-12-27`.
+fn date(day: Day) -> String {
+    let (year, month, day) = civil(day);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The year, the month and the day of the month, of the calendar everybody uses.
+pub(crate) fn civil(day: Day) -> (u32, u32, u32) {
+    // Counted from the first of March of the year 0, in turns of 400 years, so that the day that some years
+    // have more is a year's last.
+    let days = day + 719_468;
+    let (turn, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let of_month = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    (year + turn * 400 + u32::from(month <= 2), month, of_month)
+}
+
+/// After how many days what nobody uses goes, or `None` when nothing goes by itself.
+fn after(state: &Path, id: &str) -> Option<After> {
+    let text = std::fs::read_to_string(layout::features_after(state, id)).unwrap_or_default();
+    read_after(&text)
+}
+
+fn read_after(text: &str) -> Option<After> {
+    let text = text.trim();
+    if text == "never" {
+        return None;
+    }
+    let mut days = text.split_whitespace().map(str::parse);
+    match (days.next(), days.next()) {
+        (Some(Ok(once)), Some(Ok(often))) => Some(After { once, often }),
+        _ => Some(After::default()),
+    }
+}
+
+/// Who writes the file of the uses holds it: several threads of the service may.
+static USES: Mutex<()> = Mutex::new(());
+
+/// Changes when some features were used.
+fn write_uses(
+    system: &Path,
+    features: &BTreeSet<u32>,
+    change: impl Fn(&mut Use) -> bool,
+) -> io::Result<()> {
+    let _one = USES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(&last) = features.last() else {
+        return Ok(());
     };
-    let error = power.user_installed(&installed).err().unwrap_or_default();
-    send(guest, Body::Opened(Opened { request: 0, error }))
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(system_pieces::uses_path(system))?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut file, &mut bytes)?;
+    let mut uses = Use::read(&bytes, last as usize + 1);
+    for &feature in features {
+        if change(&mut uses[feature as usize]) {
+            file.seek(SeekFrom::Start(u64::from(feature) * Use::LENGTH as u64))?;
+            file.write_all(&uses[feature as usize].bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Who has the files of a distribution's system.
+enum Files {
+    /// This program, for as long as nothing of DSL's runs.
+    Own(Box<Pieces>, Arc<dyn Bytes>),
+    Brought(Arc<Bringing>),
+}
+
+impl Files {
+    fn pieces(&self) -> &Pieces {
+        match self {
+            Files::Own(pieces, _) => pieces,
+            Files::Brought(by) => by.pieces(),
+        }
+    }
+
+    fn get(&self, these: &[u64]) -> io::Result<()> {
+        let (pieces, from) = match self {
+            Files::Own(pieces, from) => (pieces, from),
+            Files::Brought(by) => return by.get_now(these),
+        };
+        let mut failed = None;
+        pieces.bring(these, &**from, &mut |_, came| {
+            if let (Err(why), true) = (came, failed.is_none()) {
+                failed = Some(io::Error::new(why.kind(), why.to_string()));
+            }
+        });
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// As [`Bringing::leave`].
+    fn leave(&self, these: &[u64], unused: bool) -> io::Result<()> {
+        let pieces = match self {
+            Files::Own(pieces, _) => pieces,
+            Files::Brought(by) => return by.leave(these, unused).map(drop),
+        };
+        if unused {
+            return pieces.leave_unused(these).map(drop);
+        }
+        let there = these.iter().filter(|&&piece| pieces.has(piece));
+        there.into_iter().try_for_each(|&piece| pieces.leave(piece))
+    }
+}
+
+/// The system of a distribution, for who has its files.
+struct Store<'a> {
+    state: &'a Path,
+    id: &'a str,
+    system: PathBuf,
+    files: Files,
+}
+
+impl<'a> Store<'a> {
+    fn brought(state: &'a Path, id: &'a str, by: Arc<Bringing>) -> Self {
+        let (system, files) = (layout::system(state, id), Files::Brought(by));
+        Self {
+            state,
+            id,
+            system,
+            files,
+        }
+    }
+
+    /// `None` for a distribution that is there whole.
+    fn own(state: &'a Path, id: &'a str) -> io::Result<Option<Self>> {
+        let system = layout::system(state, id);
+        let own = system_pieces::own(&system, &fetch::remote)?;
+        Ok(own.map(|(pieces, from)| Self {
+            state,
+            id,
+            system,
+            files: Files::Own(Box::new(pieces), from),
+        }))
+    }
+
+    fn book(&self) -> io::Result<Book> {
+        let book = system_pieces::book(&self.system)?;
+        book.ok_or_else(|| io::Error::other(whole(self.id)))
+    }
+
+    /// Has the features go, with what no feature has, and forgets when those were used of which nothing is left.
+    fn leave(&self, book: &Book, these: &BTreeSet<u32>, unused: bool) -> io::Result<()> {
+        if these.is_empty() {
+            return Ok(());
+        }
+        self.files.leave(&book.pieces(these), unused)?;
+        self.files.leave(&book.nobodys(), true)?;
+        let now = self.book()?;
+        let gone = these.iter().copied().filter(|&one| !now.is_there(one));
+        write_uses(&self.system, &gone.collect(), |one| {
+            std::mem::take(one) != Use::default()
+        })
+    }
+
+    fn numbers(&self, book: &Book, names: &[String]) -> Result<Vec<u32>, String> {
+        let find = |name: &String| {
+            let found = book.find(name);
+            found.ok_or_else(|| format!("{} has no feature called {name}", self.id))
+        };
+        names.iter().map(find).collect()
+    }
+
+    fn change(&self, asked: &ChangeFeatures) -> Result<(), String> {
+        let at = |why: io::Error| format!("{}: {why}", self.id);
+        let book = self.book().map_err(at)?;
+        // Before anything is changed: a name that is wrong changes nothing.
+        let (add, remove) = (
+            self.numbers(&book, &asked.add)?,
+            self.numbers(&book, &asked.remove)?,
+        );
+        if !add.is_empty() {
+            // The user's from now on, also what does not come now.
+            let all = book.all_pieces(&book.with_needs(&add));
+            self.files.pieces().keep(&all, true).map_err(at)?;
+            self.files.get(&all).map_err(at)?;
+        }
+        if !remove.is_empty() {
+            let named = remove.iter().copied().collect();
+            let going = book.going_with(&remove);
+            let own = book.all_pieces(&named);
+            self.files.pieces().keep(&own, false).map_err(at)?;
+            self.leave(&book, &going, false).map_err(at)?;
+        }
+        if asked.remove_unchosen {
+            self.leave(&book, &book.unchosen(), false).map_err(at)?;
+        }
+        if asked.tidy {
+            self.tidy().map_err(at)?;
+        }
+        Ok(())
+    }
+
+    /// Has go what nobody used for long.
+    fn tidy(&self) -> io::Result<()> {
+        let Some(after) = after(self.state, self.id) else {
+            return Ok(());
+        };
+        let mut book = self.book()?;
+        let unknown = book.unknown();
+        if !unknown.is_empty() {
+            // They came for another and nobody used them. Their days begin now.
+            let today = today();
+            write_uses(&self.system, &unknown.into_iter().collect(), |one| {
+                one.on(today)
+            })?;
+            book = self.book()?;
+        }
+        self.leave(&book, &book.expired(today(), after), true)
+    }
+
+    /// Makes `bytes` of room with what nobody uses now, whenever that was used last. Whether it made any.
+    fn make_room(&self, bytes: u64) -> io::Result<bool> {
+        let book = self.book()?;
+        let before = self.files.pieces().room();
+        self.leave(&book, &book.for_room(bytes), true)?;
+        Ok(self.files.pieces().room() < before)
+    }
+}
+
+/// The next day on which something goes by itself, of all distributions, or `None` when nothing could.
+fn next_end(state: &Path) -> Option<Day> {
+    let installed = installed_now(state).ok()?;
+    let ends = installed.ids().iter().filter_map(|id| {
+        let after = after(state, id)?;
+        let book = system_pieces::book(&layout::system(state, id)).ok()??;
+        book.next_end(after)
+    });
+    ends.min()
+}
+
+/// Has the host's maintenance run DSL's on the next day on which something goes, or never.
+fn follow(state: &Path) {
+    if let Err(why) = maintenance::follow(state, next_end(state)) {
+        eprintln!("dsl: the host's maintenance is not asked: {why}");
+    }
+}
+
+/// Looks after the features of a distribution whose files the service has.
+struct Keeper {
+    state: PathBuf,
+    id: String,
+    by: Weak<Bringing>,
+    /// A thread is about to look for what nobody uses.
+    looks: AtomicBool,
+    /// Nothing goes by itself before this day.
+    next: AtomicU32,
+}
+
+impl Keeper {
+    fn with<T>(&self, done: impl FnOnce(Store<'_>) -> io::Result<T>) -> Option<T> {
+        let by = self.by.upgrade()?;
+        let done = done(Store::brought(&self.state, &self.id, by));
+        done.inspect_err(|why| eprintln!("dsl-hostd: the features of {}: {why}", self.id))
+            .ok()
+    }
+
+    fn used(&self, pieces: &[u64]) {
+        self.with(|store| {
+            let features = system_pieces::features_with(&store.system, pieces)?;
+            let today = today();
+            write_uses(&store.system, &features, |one| one.on(today))
+        });
+    }
+
+    /// Something was used today for the first time: it may be the next that goes.
+    fn has_new(&self) -> bool {
+        let first = after(&self.state, &self.id).map(|after| today() + after.once);
+        let next = self.next.load(Ordering::Relaxed);
+        let is_sooner = first.is_some_and(|first| first < next);
+        if let (Some(first), true) = (first, is_sooner) {
+            self.next.store(first, Ordering::Relaxed);
+        }
+        is_sooner
+    }
+
+    /// Looks for what nobody uses, on a thread of its own, if any of it may go today, or to have the host asked
+    /// for another day.
+    fn look(self: &Arc<Self>, is_new: bool) {
+        let is_due = is_new || today() >= self.next.load(Ordering::Relaxed);
+        if !is_due || self.looks.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let of = Arc::clone(self);
+        let begun = std::thread::Builder::new()
+            .name("unused features".into())
+            .spawn(move || {
+                of.looks.store(false, Ordering::Release);
+                of.with(|store| store.tidy());
+                let next = after(&of.state, &of.id).and_then(|after| {
+                    let book = system_pieces::book(&layout::system(&of.state, &of.id));
+                    book.ok()??.next_end(after)
+                });
+                of.next.store(next.unwrap_or(0), Ordering::Relaxed);
+                follow(&of.state);
+            });
+        if begun.is_err() {
+            self.looks.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Looks after the features of the distribution `id`, whose pieces `by` brings, for as long as it does. What
+/// this gives looks for what nobody uses, whenever it is called.
+pub fn look_after(state: &Path, id: &str, by: &Arc<Bringing>) -> impl Fn() + Send + Sync {
+    let keeper = Arc::new(Keeper {
+        state: state.to_owned(),
+        id: id.to_owned(),
+        by: Arc::downgrade(by),
+        looks: AtomicBool::new(false),
+        next: AtomicU32::new(0),
+    });
+    by.on_used({
+        let keeper = Arc::clone(&keeper);
+        move |pieces| {
+            keeper.used(pieces);
+            keeper.look(keeper.has_new());
+        }
+    });
+    by.on_full({
+        let keeper = Arc::clone(&keeper);
+        move |bytes| {
+            let made = keeper.with(|store| store.make_room(bytes));
+            made.unwrap_or(false)
+        }
+    });
+    move || keeper.look(false)
+}
+
+fn whole(id: &str) -> String {
+    format!("{id} was installed whole: all of it is on this computer, and stays")
+}
+
+/// Changes the features of a distribution for who has its files: `by`, or this program.
+pub fn change_here(
+    state: &Path,
+    id: &str,
+    by: Option<Arc<Bringing>>,
+    asked: &ChangeFeatures,
+) -> Result<(), String> {
+    let store = match by {
+        Some(by) => Some(Store::brought(state, id, by)),
+        None => Store::own(state, id).map_err(|why| format!("{id}: {why}"))?,
+    };
+    let done = store.ok_or_else(|| whole(id))?.change(asked);
+    follow(state);
+    done
+}
+
+/// Changes the features of a distribution, wherever DSL has them.
+fn change(state: &Path, id: &str, mut asked: ChangeFeatures) -> Result<(), String> {
+    if !installed_now(state)?.contains(id) {
+        return Err(format!("{id} is not installed"));
+    }
+    asked.request = 1;
+    id.clone_into(&mut asked.distribution);
+    let starting = layout::starting(state);
+    let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
+    let _nobody_starts_dsl = Lock::wait(&starting).map_err(|why| at(&starting, why))?;
+    if opener::change_features(state, asked.clone())? {
+        return Ok(());
+    }
+    // The kernel of a service that ended may still have the files.
+    let _nothing_runs = Running::wait(state).map_err(|why| at(state, why))?;
+    change_here(state, id, None, &asked)
+}
+
+/// Has go what nobody used for long, of every distribution: the host's maintenance runs this. It starts
+/// nothing.
+pub fn tidy(state: &Path) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for id in installed_now(state)?.ids() {
+        if !system_pieces::is_in_pieces(&layout::system(state, id)) {
+            continue;
+        }
+        let asked = ChangeFeatures {
+            tidy: true,
+            ..ChangeFeatures::default()
+        };
+        problems.extend(change(state, id, asked).err());
+    }
+    // The run that was asked for is this one.
+    maintenance::ran(state)?;
+    follow(state);
+    match problems.is_empty() {
+        true => Ok(()),
+        false => Err(problems.join("; ")),
+    }
+}
+
+pub const USAGE: &str = "dsl features <id> [list] [--all] [--json] | \
+     dsl features <id> add <name>... | dsl features <id> remove <name>...|--unchosen | \
+     dsl features <id> after [<days> <days>|never]";
+
+/// Does what the words after `dsl features` say, or gives `None` when they say nothing.
+pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
+    let (id, words) = match words {
+        ["tidy"] => return Some(tidy(state)),
+        [id, words @ ..] => (*id, words),
+        [] => return None,
+    };
+    let names = |names: &[&str]| -> Option<Vec<String>> {
+        let are_names = !names.is_empty() && names.iter().all(|name| !name.starts_with('-'));
+        are_names.then(|| names.iter().map(|&name| name.to_owned()).collect())
+    };
+    Some(match words {
+        ["add", add @ ..] => {
+            let asked = ChangeFeatures {
+                add: names(add)?,
+                ..ChangeFeatures::default()
+            };
+            changed(state, id, asked)
+        }
+        ["remove", "--unchosen"] => {
+            let asked = ChangeFeatures {
+                remove_unchosen: true,
+                ..ChangeFeatures::default()
+            };
+            changed(state, id, asked)
+        }
+        ["remove", remove @ ..] => {
+            let asked = ChangeFeatures {
+                remove: names(remove)?,
+                ..ChangeFeatures::default()
+            };
+            changed(state, id, asked)
+        }
+        ["after"] => read_book(state, id).map(|_| match after(state, id) {
+            Some(days) => println!(
+                "what was used on one day goes after {} days, and what was used on several after {}",
+                days.once, days.often
+            ),
+            None => println!("nothing goes by itself"),
+        }),
+        ["after", days @ ..] => set_after(state, id, days)?,
+        words => {
+            let (mut all, mut as_json) = (false, false);
+            for word in words.strip_prefix(&["list"]).unwrap_or(words) {
+                match *word {
+                    "--all" => all = true,
+                    "--json" => as_json = true,
+                    _ => return None,
+                }
+            }
+            list(state, id, all, as_json)
+        }
+    })
+}
+
+fn set_after(state: &Path, id: &str, days: &[&str]) -> Option<Result<(), String>> {
+    let text = match days {
+        ["never"] => "never".to_owned(),
+        [once, often] => {
+            let (once, often): (u32, u32) = (once.parse().ok()?, often.parse().ok()?);
+            format!("{once} {often}")
+        }
+        _ => return None,
+    };
+    let write = || {
+        read_book(state, id)?;
+        let path = layout::features_after(state, id);
+        replace(&path, text.as_bytes(), "new")
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        let asked = ChangeFeatures {
+            tidy: true,
+            ..ChangeFeatures::default()
+        };
+        change(state, id, asked)
+    };
+    Some(write())
+}
+
+fn read_book(state: &Path, id: &str) -> Result<Book, String> {
+    if !installed_now(state)?.contains(id) {
+        return Err(format!("{id} is not installed"));
+    }
+    let book = system_pieces::book(&layout::system(state, id));
+    book.map_err(|why| format!("{id}: {why}"))?
+        .ok_or_else(|| whole(id))
+}
+
+/// How much of the host's disk the system of a distribution takes, as its features say it.
+fn total(book: &Book) -> u64 {
+    let (first, nobodys) = book.rest();
+    let sizes = book.rows().into_iter().map(|row| row.size);
+    first + nobodys + sizes.sum::<u64>()
+}
+
+fn changed(state: &Path, id: &str, asked: ChangeFeatures) -> Result<(), String> {
+    let removed = asked.remove.clone();
+    let before = total(&read_book(state, id)?);
+    change(state, id, asked)?;
+    let book = read_book(state, id)?;
+    let now = total(&book);
+    match now >= before {
+        true => println!("{} came", size(now - before)),
+        false => println!("{} of the disk came back", size(before - now)),
+    }
+    let left = removed.iter().filter_map(|name| book.find(name));
+    for one in left.filter(|&one| book.is_there(one)) {
+        println!(
+            "a part of {} is in use now and stays",
+            book.feature(one).name
+        );
+    }
+    Ok(())
+}
+
+fn word(state: State) -> &'static str {
+    match state {
+        State::None => "none",
+        State::AsUsed => "as used",
+        State::All => "all",
+        State::Always => "always",
+    }
+}
+
+/// What a list says of the features: every one when `all`, or those that take room.
+pub fn json(book: &Book, all: bool) -> serde_json::Value {
+    let one = |row: &Row| {
+        json!({
+            "name": row.name,
+            "state": word(row.state),
+            "chosen": row.chosen,
+            "size": row.size,
+            "frees": row.frees,
+            "last_used": row.last.map(date),
+        })
+    };
+    let (first, nobodys) = book.rest();
+    let rows = book.rows();
+    let rows = rows.iter().filter(|row| all || row.size > 0);
+    json!({
+        "always": first,
+        "shared": nobodys,
+        "features": rows.map(one).collect::<Vec<_>>(),
+    })
+}
+
+fn list(state: &Path, id: &str, all: bool, as_json: bool) -> Result<(), String> {
+    let book = read_book(state, id)?;
+    if as_json {
+        println!("{}", json(&book, all));
+        return Ok(());
+    }
+    println!(
+        "{:<32} {:<8} {:>9} {:>9}  {:<10}",
+        "FEATURE", "STATE", "SIZE", "FREES", "LAST USED"
+    );
+    for row in book.rows() {
+        if !all && row.size == 0 {
+            continue;
+        }
+        println!(
+            "{:<32} {:<8} {:>9} {:>9}  {:<10}{}",
+            row.name,
+            word(row.state),
+            size(row.size),
+            size(row.frees),
+            row.last.map(date).unwrap_or_default(),
+            if row.chosen { "  chosen" } else { "" }
+        );
+    }
+    let (first, nobodys) = book.rest();
+    println!(
+        "{:<32} {:<8} {:>9}",
+        "(what it starts with)",
+        "always",
+        size(first)
+    );
+    println!(
+        "{:<32} {:<8} {:>9}",
+        "(of no feature)",
+        "as used",
+        size(nobodys)
+    );
+    println!("{:<41} {:>9}", "(all)", size(total(&book)));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_fr38_a_day_is_told_as_a_date() {
+        for (day, text) in [
+            (0, "1970-01-01"),
+            (59, "1970-03-01"),
+            (11_016, "2000-02-29"),
+            (19_782, "2024-02-29"),
+            (20_814, "2026-12-27"),
+            (47_540, "2100-02-28"),
+            (47_541, "2100-03-01"),
+        ] {
+            assert_eq!(date(day), text);
+        }
+        assert!(today() > 20_000);
+    }
+
+    #[test]
+    fn x_fr38_the_user_says_after_how_many_days() {
+        assert_eq!(read_after(""), Some(After { once: 7, often: 30 }));
+        assert_eq!(read_after("3 90\n"), Some(After { once: 3, often: 90 }));
+        assert_eq!(read_after("never"), None);
+        assert_eq!(read_after("soon"), Some(After::default()));
+    }
 }

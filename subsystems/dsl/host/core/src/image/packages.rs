@@ -71,6 +71,15 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
         }
     }
 
+    // What Python made of a package's file as that was installed is no package's.
+    for (path, file) in &files {
+        if let Some(source) = source_of(path).and_then(|source| files.get(&source)) {
+            if let Some(&package) = owners.get(source) {
+                owners.entry(*file).or_insert(package);
+            }
+        }
+    }
+
     let mut blocks = vec![0; disk.count()];
     let mut end = BLOCK;
     let mut put = |file: &dsx_files::image::erofs::Later, end: &mut u64| -> io::Result<()> {
@@ -109,6 +118,15 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
     Ok((features, Places { blocks, end }))
 }
 
+/// The file that `a/__pycache__/b.cpython-312.pyc` was made of: `a/b.py`.
+fn source_of(path: &[u8]) -> Option<Vec<u8>> {
+    const MADE: &[u8] = b"/__pycache__/";
+    let at = path.windows(MADE.len()).rposition(|part| part == MADE)?;
+    let name = path[at + MADE.len()..].strip_suffix(b".pyc")?;
+    let end = name.windows(9).position(|part| part == b".cpython-")?;
+    Some([&path[..at], b"/", &name[..end], b".py"].concat())
+}
+
 fn plain(path: &[u8]) -> &[u8] {
     path.strip_prefix(b"/").unwrap_or(path)
 }
@@ -127,6 +145,14 @@ mod tests {
     use super::super::squashfs::tests::of_files;
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn x_fr38_what_python_made_of_a_file_is_of_that_files_package() {
+        let made = b"usr/lib/python3/json/__pycache__/decoder.cpython-312.opt-1.pyc";
+        assert_eq!(source_of(made).unwrap(), b"usr/lib/python3/json/decoder.py");
+        assert_eq!(source_of(b"usr/lib/python3/json/decoder.py"), None);
+        assert_eq!(source_of(b"a/__pycache__/b.txt"), None);
+    }
 
     #[test]
     fn x_fr38_the_features_are_the_packages_and_each_has_its_files_together() {

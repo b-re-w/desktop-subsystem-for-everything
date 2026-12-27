@@ -149,6 +149,10 @@ impl Opening {
             Ok(Some(Body::ReleaseDistribution(asked))) => {
                 return self.release(connection, owed, asked.request, &asked.distribution);
             }
+            Ok(Some(Body::ChangeFeatures(asked))) => {
+                let done = self.power.change_features(&asked);
+                (asked.request, done.map_err(NoStart::from))
+            }
             Ok(Some(Body::ReadInstalled(asked))) => {
                 let done = self.power.read_installed();
                 (asked.request, done.map_err(NoStart::from))

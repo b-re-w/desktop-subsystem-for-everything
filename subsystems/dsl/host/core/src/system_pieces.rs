@@ -6,6 +6,7 @@
 //!
 //! - `system.erofs.from`: where its image is, and what its tables and the list of its pieces are known by;
 //! - `system.erofs.features`: which package of the distribution's each piece is of ([`dsx_files::features`]);
+//! - `system.erofs.uses`: when each of those was used last, and whether on several days;
 //! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
 //!
 //! With the first piece of a package that a program reads all of the package comes, and what it needs and nobody
@@ -31,10 +32,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use dsl_integration_protocol::Installed;
 use dsx_base::own_folder;
 use dsx_files::bytes::{Bytes, Taker};
+use dsx_files::feature_book::Book;
 use dsx_files::features::{self, Features, Places};
 use dsx_files::file_write::replace_on_disk;
 use dsx_files::folder::{Bringing, Reconnects};
-use dsx_files::pieces::{Pieces, Sum, Sums, PIECE};
+use dsx_files::pieces::{self, Here, Pieces, Sum, Sums, PIECE};
 use sha2::{Digest, Sha256};
 
 use crate::distros::Pin;
@@ -134,6 +136,26 @@ fn said<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     lines.find_map(|line| line.strip_prefix(word)?.strip_prefix(' '))
 }
 
+/// The numbers of pieces, in their order, as text: `0-3 9-9`.
+fn runs(pieces: &[u64]) -> String {
+    let runs = pieces.chunk_by(|one, next| one + 1 == *next);
+    let runs: Vec<_> = runs
+        .map(|run| format!("{}-{}", run[0], run[run.len() - 1]))
+        .collect();
+    runs.join(" ")
+}
+
+/// What [`runs`] wrote, of a file with `count` pieces.
+fn read_runs(text: &str, count: u64) -> Option<Vec<u64>> {
+    let runs = text.split_whitespace().map(|run| {
+        let (from, to) = run.split_once('-').unwrap_or((run, run));
+        let (from, to) = (from.parse::<u64>().ok()?, to.parse::<u64>().ok()?);
+        (to < count).then_some(from..=to)
+    });
+    let runs: Option<Vec<_>> = runs.collect();
+    Some(runs?.into_iter().flatten().collect())
+}
+
 impl Tables {
     fn of(ahead: &Ahead) -> Self {
         let mut sum = Sha256::new();
@@ -192,37 +214,29 @@ impl List {
         // The release vouches for the file. Its own sum only says that the list is whole.
         let known = said(head, "list").and_then(sum_of_hex);
         let sums = Sums::read(sums.to_vec(), &known.ok_or_else(broken)?)?;
-        let first = said(head, "first").ok_or_else(broken)?;
-        let first = first.split_whitespace().map(|run| {
-            let (from, to) = run.split_once('-').unwrap_or((run, run));
-            Some(from.parse::<u64>().ok()?..=to.parse().ok()?)
-        });
-        let first: Option<Vec<_>> = first.collect();
+        let first = said(head, "first").and_then(|runs| read_runs(runs, sums.count()));
         let first = first.ok_or_else(broken)?;
-        if !head.starts_with(MARK) || first.iter().any(|run| *run.end() >= sums.count()) {
+        if !head.starts_with(MARK) {
             return Err(broken());
         }
         Ok(Self {
             image: said(head, "image").ok_or_else(broken)?.to_owned(),
             tables: Tables::read(head).ok_or_else(broken)?,
-            first: first.into_iter().flatten().collect(),
+            first,
             features: features.to_vec(),
             sums,
         })
     }
 
     pub fn bytes(&self) -> Vec<u8> {
-        let mut first = String::new();
-        for run in self.first.chunk_by(|one, next| one + 1 == *next) {
-            first += &format!(" {}-{}", run[0], run[run.len() - 1]);
-        }
         let head = format!(
-            "{MARK}image {}\n{}features {} {}\nlist {}\nfirst {first}\n\n",
+            "{MARK}image {}\n{}features {} {}\nlist {}\nfirst {}\n\n",
             self.image,
             self.tables.line(),
             self.features.len(),
             hex(&Sha256::digest(&self.features)),
-            hex(&self.sums.sum())
+            hex(&self.sums.sum()),
+            runs(&self.first)
         );
         [head.as_bytes(), &self.features, self.sums.bytes()].concat()
     }
@@ -438,45 +452,129 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
     pieces.keep(first, true)?;
     pieces.sync()?;
     let from = format!(
-        "url {}\nsize {}\n{}features {}\nlist {}\n{}",
+        "url {}\nsize {}\n{}features {}\nlist {}\nfirst {}\n{}",
         way.image.url,
         way.image.size,
         way.list.tables.line(),
         hex(&sum),
         hex(&known),
+        runs(first),
         if way.alone { "alone yes\n" } else { "" }
     );
     replace_on_disk(&from_path(system), from.as_bytes(), "new")
 }
 
+/// What the file `system.erofs.from` says.
+struct Record {
+    url: String,
+    size: u64,
+    tables: Tables,
+    features: Sum,
+    list: Sum,
+    /// What a first start reads.
+    first: String,
+    alone: bool,
+}
+
+impl Record {
+    /// `None` for a distribution that is there whole.
+    fn read(system: &Path) -> io::Result<Option<Self>> {
+        let text = match std::fs::read_to_string(from_path(system)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+            text => text?,
+        };
+        let read = || {
+            Some(Self {
+                url: said(&text, "url")?.to_owned(),
+                size: said(&text, "size")?.parse().ok()?,
+                tables: Tables::read(&text)?,
+                features: said(&text, "features").and_then(sum_of_hex)?,
+                list: said(&text, "list").and_then(sum_of_hex)?,
+                first: said(&text, "first")?.to_owned(),
+                alone: said(&text, "alone").is_some(),
+            })
+        };
+        let broken = || broken("what says where the distribution comes from");
+        read().map(Some).ok_or_else(broken)
+    }
+
+    fn made(&self, system: &Path, remote: Remotes<'_>) -> Made {
+        let from = remote(&self.url, self.size);
+        Made::new(system, from, self.tables, self.features, self.alone)
+    }
+}
+
+/// Has what an address holds, of so many bytes.
+type Remotes<'a> = &'a dyn Fn(&str, u64) -> Arc<dyn Bytes>;
+
 /// What brings the pieces of the distribution whose folder of the system is `system`, or `None` for one
 /// that is there whole.
 pub fn bringing(system: &Path) -> io::Result<Option<Arc<Bringing>>> {
-    let from = |url: &str, size| fetch::remote(url, size);
-    bringing_from(system, &from, reconnects)
+    bringing_from(system, &fetch::remote, reconnects)
 }
 
 fn bringing_from(
     system: &Path,
-    remote: &dyn Fn(&str, u64) -> Arc<dyn Bytes>,
+    remote: Remotes<'_>,
     reconnects: impl FnOnce() -> io::Result<Reconnects>,
 ) -> io::Result<Option<Arc<Bringing>>> {
-    let text = match std::fs::read_to_string(from_path(system)) {
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
-        text => text?,
+    let Some(record) = Record::read(system)? else {
+        return Ok(None);
     };
-    let broken = || broken("what says where the distribution comes from");
-    let url = said(&text, "url").ok_or_else(broken)?;
-    let size = said(&text, "size").and_then(|size| size.parse().ok());
-    let tables = Tables::read(&text).ok_or_else(broken)?;
-    let list = said(&text, "list").and_then(sum_of_hex);
-    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &list.ok_or_else(broken)?)?;
-    let features = said(&text, "features").and_then(sum_of_hex);
-    let from = remote(url, size.ok_or_else(broken)?);
-    let alone = said(&text, "alone").is_some();
-    let from = Made::new(system, from, tables, features.ok_or_else(broken)?, alone);
+    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
+    let from = record.made(system, remote);
     let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
     Ok(Some(by))
+}
+
+/// The pieces, and where they come from, for who has the files while nobody else does.
+pub(crate) fn own(
+    system: &Path,
+    remote: Remotes<'_>,
+) -> io::Result<Option<(Pieces, Arc<dyn Bytes>)>> {
+    let Some(record) = Record::read(system)? else {
+        return Ok(None);
+    };
+    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
+    Ok(Some((pieces, Arc::new(record.made(system, remote)))))
+}
+
+/// The features of the distribution as its files say now, also while somebody else has them.
+pub fn book(system: &Path) -> io::Result<Option<Book>> {
+    let Some(record) = Record::read(system)? else {
+        return Ok(None);
+    };
+    let path = system.join(SYSTEM_FILE);
+    let length = std::fs::metadata(&path)?.len();
+    let count = pieces::count(length);
+    let mut first = Here::none(count);
+    let runs = read_runs(&record.first, count);
+    let broken = || broken("what says where the distribution comes from");
+    for piece in runs.ok_or_else(broken)? {
+        first.set(piece, true);
+    }
+    let list = Features::open(std::fs::read(features_path(system))?)?;
+    let uses = match std::fs::read(uses_path(system)) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Vec::new(),
+        uses => uses?,
+    };
+    let both = Pieces::look(&path, length)?;
+    Book::open(&list, both, first, &uses, length).map(Some)
+}
+
+/// When each feature was used.
+pub(crate) fn uses_path(system: &Path) -> PathBuf {
+    beside(system, ".uses")
+}
+
+/// The features that `pieces` are of.
+pub(crate) fn features_with(system: &Path, pieces: &[u64]) -> io::Result<BTreeSet<u32>> {
+    let list = Features::open(std::fs::read(features_path(system))?)?;
+    let mut found = BTreeSet::new();
+    for &piece in pieces {
+        found.extend(list.find(piece)?);
+    }
+    Ok(found)
 }
 
 /// Whether the distribution whose folder of the system is `system` comes in pieces.
@@ -492,7 +590,8 @@ pub fn may_come(state: &Path, ids: &[String]) -> bool {
 
 /// Keeps the features of the system that are for what the user installed, and has those come of which nothing
 /// is there. The user's are the packages named, and each that the publisher's image does not have: who
-/// installed it wants what it needs. `by` brings the pieces of the folder `system`.
+/// installed it wants what it needs. One that the user removed there goes from here too. `by` brings the pieces
+/// of the folder `system`, and this waits for what it says.
 pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) -> io::Result<()> {
     let list = features_of(system)?;
     let mut features = BTreeMap::new();
@@ -523,7 +622,20 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
     }
     by.pieces().keep(&kept, true)?;
     by.have(absent.into_iter());
-    Ok(())
+    if packages.is_empty() {
+        // dpkg's list could not be read, which is no removal of everything.
+        return Ok(());
+    }
+    let Some(book) = book(system)? else {
+        return Ok(());
+    };
+    let gone = (0..book.count()).filter(|&one| !packages.contains_key(&*book.feature(one).name));
+    let gone = book.pieces(&gone.collect());
+    if gone.is_empty() {
+        return Ok(());
+    }
+    by.pieces().keep(&gone, false)?;
+    by.leave(&gone, true).map(drop)
 }
 
 fn reconnects() -> io::Result<Reconnects> {

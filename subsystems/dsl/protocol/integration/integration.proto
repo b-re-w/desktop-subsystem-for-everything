@@ -58,6 +58,8 @@ message Envelope {
     TellApps tell_apps = 36;
     // A program of a distribution to the host, over a link of its own.
     Installed installed = 37;
+    // The `dsl` command to the service.
+    ChangeFeatures change_features = 38;
   }
 }
 
@@ -70,6 +72,21 @@ message Installed {
   repeated string named = 2;
   // Every package that is installed.
   repeated Package packages = 3;
+}
+
+// Changes the features of a distribution whose system comes in pieces. Opened says that all of it is done.
+message ChangeFeatures {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Has these there with what they need, and keeps them for the user.
+  repeated string add = 3;
+  // Has these go, and what came for them alone.
+  repeated string remove = 4;
+  // Has everything go that the user did not choose.
+  bool remove_unchosen = 5;
+  // Has go what nobody used for long.
+  bool tidy = 6;
 }
 
 message Package {

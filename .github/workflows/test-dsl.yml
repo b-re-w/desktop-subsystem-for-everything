@@ -640,6 +640,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr38_what_the_user_installs_is_kept_with_what_it_needs 1200
 
+      - name: Remove and add features of an Ubuntu that comes in pieces
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr38_features_go_and_come_while_the_distribution_runs 1200
+
       # With what a first start reads in it, as a release has it.
       - name: Keep the list of Ubuntu's pieces
         if: ${{ !cancelled() }}

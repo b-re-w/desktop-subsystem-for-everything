@@ -7,8 +7,8 @@ use std::io;
 use std::path::Path;
 
 use crate::integration::menu;
-use crate::layout;
 use crate::running::Running;
+use crate::{layout, maintenance};
 
 /// Takes away the apps' entries in the host's menu and what DSL keeps in `state`, except the
 /// distributions, the list of them and which one is the default, which a DSL installed later has again. DSL is stopped
@@ -20,6 +20,7 @@ pub fn leave(state: &Path) -> Result<(), String> {
     let at = |why: io::Error| format!("{}: {why}", state.display());
     let running = Running::take(state).map_err(at)?.ok_or("DSL still runs")?;
     menu::clear(state, &[])?;
+    maintenance::clear(state)?;
     let kept = [
         layout::installed(state),
         layout::default_distribution(state),

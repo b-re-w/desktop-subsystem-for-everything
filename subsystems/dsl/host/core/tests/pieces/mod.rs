@@ -205,3 +205,123 @@ fn x_fr38_what_the_user_installs_is_kept_with_what_it_needs() {
     drop(shell);
     std::fs::remove_dir_all(state).unwrap();
 }
+
+/// `dsl features <words>` for the distribution, which must succeed.
+fn features(shell: &Shell, words: &[&str]) -> String {
+    let done = program(&shell.programs, "dsl")
+        .arg("--state")
+        .arg(&shell.state)
+        .args(["features", &shell.id])
+        .args(words)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout).into_owned();
+    println!(
+        "dsl features {words:?}: {said}{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert!(done.status.success());
+    said
+}
+
+/// What the list says: the size of everything together, and of one feature.
+fn sizes(shell: &Shell, name: &str) -> (u64, u64) {
+    let said: serde_json::Value = serde_json::from_str(&features(shell, &["--json"])).unwrap();
+    let all = said["features"].as_array().unwrap();
+    let size = |one: &serde_json::Value| one["size"].as_u64().unwrap();
+    let sum: u64 = all.iter().map(size).sum();
+    let one = all.iter().find(|one| one["name"] == name);
+    let rest = said["always"].as_u64().unwrap() + said["shared"].as_u64().unwrap();
+    (sum + rest, one.map_or(0, size))
+}
+
+/// What the file of the system takes on the host's disk: the lists beside it are no part of it.
+fn on_disk(shell: &Shell) -> u64 {
+    let system = system(shell);
+    let beside = std::fs::read_dir(&system).unwrap().map(Result::unwrap);
+    let beside = beside.filter(|file| file.file_name() != SYSTEM_FILE);
+    let beside: u64 = beside.map(|file| file.metadata().unwrap().len()).sum();
+    disk_use::taken(&system).unwrap() - beside
+}
+
+/// Every use was `days` earlier than it is.
+fn move_back(shell: &Shell, days: u32) {
+    let path = system(shell).join(format!("{SYSTEM_FILE}.uses"));
+    let mut uses = std::fs::read(&path).unwrap();
+    for one in uses.chunks_exact_mut(8) {
+        let day = u32::from_le_bytes(one[..4].try_into().unwrap());
+        one[..4].copy_from_slice(&day.saturating_sub(days).to_le_bytes());
+    }
+    std::fs::write(path, uses).unwrap();
+}
+
+/// After the first test of this file, whose list this one needs.
+#[test]
+#[ignore = "needs DSL's kernel and the recorded list of a distribution's pieces"]
+fn x_fr38_features_go_and_come_while_the_distribution_runs() {
+    const MIB: u64 = 1 << 20;
+    let shell = fetched("pieces-go", Some("1"));
+    shell.must(&["true"]);
+    let is_all = |shell: &Shell| {
+        let (said, disk) = (sizes(shell, "").0, on_disk(shell));
+        assert!(said.abs_diff(disk) <= disk / 100, "{said} of {disk}");
+        said
+    };
+    let before = is_all(&shell);
+
+    // Python is opened and closed, and a program that has it in its memory goes on.
+    python(&shell);
+    let used = is_all(&shell);
+    let (_, python3) = sizes(&shell, "python3.12-minimal");
+    assert!(
+        python3 > MIB && used >= before + python3,
+        "{before} {used} {python3}"
+    );
+    shell.is_roots();
+    shell.script(
+        "systemd-run --quiet --unit=long python3 -c 'import time; time.sleep(600)'; \
+         until pgrep -f time.sleep > /dev/null; do sleep 0.1; done",
+    );
+
+    // What the user removes goes also from a program that has it, which has it again as it goes on.
+    features(&shell, &["remove", "python3.12-minimal"]);
+    let (_, left) = sizes(&shell, "python3.12-minimal");
+    assert!(left < python3 / 2, "{left} of {python3} is left");
+    python(&shell);
+    shell.must(&["systemctl", "is-active", "long"]);
+    shell.must(&["systemctl", "stop", "long"]);
+
+    // One that the user added stays however long nobody uses it, and one that came by itself goes.
+    features(&shell, &["add", "bc"]);
+    let (_, bc) = sizes(&shell, "bc");
+    assert!(bc > 0);
+    shell.power_off();
+    move_back(&shell, 400);
+    features(&shell, &["after", "7", "30"]);
+    assert_eq!(sizes(&shell, "bc").1, bc);
+    assert_eq!(sizes(&shell, "python3.12-minimal").1, 0);
+    let task = layout::maintenance(&shell.state);
+    features(&shell, &["remove", "bc"]);
+    features(&shell, &["remove", "--unchosen"]);
+    let after = is_all(&shell);
+    assert!(after <= before + MIB, "{after} after {before}");
+    assert!(
+        !task.exists(),
+        "nothing could go, and the host is to do something"
+    );
+
+    // Without a connection it still starts.
+    let from = system(&shell).join(format!("{SYSTEM_FILE}.from"));
+    let text = std::fs::read_to_string(&from).unwrap();
+    let (url, rest) = text.split_once('\n').unwrap();
+    std::fs::write(&from, format!("url https://dsl.invalid/image\n{rest}")).unwrap();
+    shell.must(&["true"]);
+    shell.power_off();
+    std::fs::write(&from, format!("{url}\n{rest}")).unwrap();
+    // And what went comes as it was.
+    python(&shell);
+    is_all(&shell);
+    let state = shell.state.clone();
+    drop(shell);
+    std::fs::remove_dir_all(state).unwrap();
+}

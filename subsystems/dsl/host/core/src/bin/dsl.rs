@@ -57,6 +57,17 @@
 //! dsl port <id> <port>[/tcp|/udp] on|off [<host port>]
 //!                          opens or closes one at once, and keeps it so; with another number,
 //!                          that is the one it has on the host. A number alone is a port of TCP
+//! dsl features <id> [list] [--all] [--json]
+//!                          the packages of a distribution that comes as it is used: how much of the
+//!                          disk each takes, how much comes back without it, and when it was used
+//! dsl features <id> add <name>...
+//!                          gets all of them and what they need, and keeps them until they are removed
+//! dsl features <id> remove <name>...|--unchosen
+//!                          has the disk have their room back, or that of all that nobody chose. They
+//!                          stay installed there, and come again when a program reads them
+//! dsl features <id> after [<days> <days>|never]
+//!                          after how many days without a use goes what was used on one day, and
+//!                          what was used on several. What the user chose never does
 //! dsl update               installs the newest DSL. Distributions that run are shut down only once
 //!                          you said so, here or with `--stop`
 //! dsl update --check       only says whether there is a newer one; with `--json`, as JSON
@@ -80,7 +91,7 @@ use dsl_host_core::lock::Lock;
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
 use dsl_host_core::{
-    choosing, file_commands, install, layout, places, ports, settings, update, versions,
+    choosing, features, file_commands, install, layout, places, ports, settings, update, versions,
 };
 use dsx_api::guest_ports::Port;
 use dsx_files::file_share::FOLDERS;
@@ -146,6 +157,9 @@ fn main() -> ExitCode {
             port_words(port, on, rest.first().copied())
                 .and_then(|(port, open, host_port)| set_port(&state, id, port, open, host_port))
         }
+        (Some(state), ["features", rest @ ..]) => {
+            features::run(&state, rest).unwrap_or_else(|| Err(format!("usage: {}", features::USAGE)))
+        }
         (Some(state), ["update", rest @ ..]) => update::run(&state, rest),
         (Some(state), ["--version"]) => versions::print(&state),
         (Some(state), ["settings"]) => open_settings(&state, is_named),
@@ -165,8 +179,9 @@ fn main() -> ExitCode {
              dsl set-up-user <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
-             dsl update [--check [--json] | --stop] | dsl --version | dsl settings",
-                file_commands::USAGE
+             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {}",
+                file_commands::USAGE,
+                features::USAGE
             ))
         }),
     };

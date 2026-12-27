@@ -193,6 +193,15 @@ impl Power {
         held.map_or(Ok(()), |held| held.user_installed(installed))
     }
 
+    /// Changes the features of a distribution, whether it runs or not.
+    pub fn change_features(
+        &self,
+        asked: &dsl_integration_protocol::ChangeFeatures,
+    ) -> Result<(), String> {
+        let held = self.held.get().ok_or("DSL has no distribution yet")?;
+        held.change_features(asked)
+    }
+
     /// Has the distribution `id` run, and waits until it is up.
     pub fn start_and_wait(&self, id: &str) -> Result<(), NoStart> {
         self.start(id)?;
@@ -406,6 +415,9 @@ impl Power {
     pub fn ended(&self, id: &str, failure: &str) {
         let exported = self.exports.ended(id, failure);
         let is_last = self.session.ended(id, failure);
+        if let Some(held) = self.held.get() {
+            held.look_for_unused(id);
+        }
         // Whoever exported it may ask for its start next, which it can have only now.
         if let Some(exported) = exported {
             exported.say();
