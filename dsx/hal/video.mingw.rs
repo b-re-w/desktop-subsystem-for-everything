@@ -1422,9 +1422,10 @@ mod settings_tests {
         assert_eq!(shared.lock().unwrap().strong_count(), 1);
         drop(second);
         assert_eq!(shared.lock().unwrap().strong_count(), 0);
-        let kept: windows::core::IUnknown = kept.cast().unwrap();
-        // SAFETY: lets go of the one hold of this test's, which nothing uses after.
+        // SAFETY: the one hold of this test's, as what every object is, is let go of once and used no more. A cast would
+        // have made a second one beside it.
         let left = unsafe {
+            let kept = windows::core::IUnknown::from_raw(kept.into_raw());
             let left = (kept.vtable().Release)(kept.as_raw());
             std::mem::forget(kept);
             left
