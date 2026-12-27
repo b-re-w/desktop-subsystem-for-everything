@@ -687,12 +687,21 @@ impl Drop for Small {
 
 /// Writes a megabyte to a disk that has none of it yet, each part for good before the next. All of it is written,
 /// or, when `fails`, there is no room for the last. The files of the other disk are there as before.
+///
+/// A write that fails goes to the disk itself. Linux says of one that went by the page cache of a disk only that
+/// it was not written (EIO), whatever the disk said.
 #[cfg(target_os = "linux")]
 fn writing_program(fails: bool) -> Vec<u8> {
     const ENOSPC: i64 = 28;
     const PART: u64 = 4 * PAGE;
     // O_RDWR | O_DSYNC
     const HOW: u64 = 0x1002;
+    // O_DIRECT
+    const PAST_THE_CACHE: u64 = if cfg!(target_arch = "x86_64") {
+        0x4000
+    } else {
+        0x1_0000
+    };
     let mut it = begun();
     let disk = put(&mut it.data, b"/written\0");
     let steps = &mut it.steps;
@@ -700,7 +709,8 @@ fn writing_program(fails: bool) -> Vec<u8> {
     // The second disk that the kernel's command line names.
     steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8 | 1]);
     steps.expect(0, 51);
-    steps.call(number::OPENAT, &[HERE, disk, HOW, 0]);
+    let how = if fails { HOW | PAST_THE_CACHE } else { HOW };
+    steps.call(number::OPENAT, &[HERE, disk, how, 0]);
     let open = 3 + NAMES.len() as u64;
     steps.expect(open, 52);
     let count = (1 << 20) / PART;
