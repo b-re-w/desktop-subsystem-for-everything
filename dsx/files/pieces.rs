@@ -323,6 +323,16 @@ impl Pieces {
         })
     }
 
+    /// Which pieces of the file at `path` are there and which are kept, as its note says, for who only looks:
+    /// somebody else may have the file. It has `length` bytes.
+    pub fn look(path: &Path, length: u64) -> io::Result<(Here, Here)> {
+        let said = std::fs::read(here_path(path))?;
+        let count = count(length);
+        let half = said.len().min(count.div_ceil(8) as usize);
+        let here = Here::read(&said[..half], count, false);
+        Ok((here, Here::read(&said[half..], count, true)))
+    }
+
     /// How long the file is.
     pub fn length(&self) -> u64 {
         self.length

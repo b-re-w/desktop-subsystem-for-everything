@@ -46,6 +46,8 @@ const DOUBTED: u64 = 1 << 63;
 const LEFT: u64 = 1 << 62;
 const STAYS: u64 = 1 << 61;
 const USED: u64 = 1 << 60;
+/// Alone: the guest found the host's disk full.
+const FULL: u64 = 1 << 59;
 
 /// How many uses are told together at the most. Whoever is told wants them once a program ends, not at each.
 const USES: usize = 512;
@@ -331,6 +333,10 @@ impl Coming {
         self.say(&used);
     }
 
+    pub(super) fn is_full(&self) {
+        self.say(&[FULL]);
+    }
+
     /// Says something that nobody waits for here. When the program is not there it does not matter.
     fn say(&self, numbers: &[u64]) {
         if let Some(link) = lock(&self.wants).as_mut() {
@@ -539,10 +545,16 @@ pub struct Bringing {
     /// Held by who has pieces go: one at a time.
     leaves: Mutex<()>,
     on_used: OnceLock<Uses>,
+    on_full: OnceLock<Room>,
 }
 
 /// Hears which pieces programs used.
 type Uses = Box<dyn Fn(&[u64]) + Send + Sync>;
+/// Makes so many bytes of room on the host's disk, and says whether it made any.
+type Room = Box<dyn Fn(u64) -> bool + Send + Sync>;
+
+/// How much room is asked for where a write of the guest's found none.
+const SOME_ROOM: u64 = 64 << 20;
 
 /// Pieces that the kernel is asked to let go of.
 struct Going {
@@ -586,6 +598,7 @@ impl Bringing {
             state: Mutex::default(),
             leaves: Mutex::default(),
             on_used: OnceLock::new(),
+            on_full: OnceLock::new(),
         })
     }
 
@@ -603,6 +616,7 @@ impl Bringing {
             state: Mutex::default(),
             leaves: Mutex::default(),
             on_used: OnceLock::new(),
+            on_full: OnceLock::new(),
         })
     }
 
@@ -626,6 +640,28 @@ impl Bringing {
     /// Has `tell` called with the pieces that programs used, as they end or once many were. Said once.
     pub fn on_used(&self, tell: impl Fn(&[u64]) + Send + Sync + 'static) {
         let _ = self.on_used.set(Box::new(tell));
+    }
+
+    /// Has `make` called when the host's disk is full, on a thread that may wait for [`Bringing::leave`]. Said
+    /// once.
+    pub fn on_full(&self, make: impl Fn(u64) -> bool + Send + Sync + 'static) {
+        let _ = self.on_full.set(Box::new(make));
+    }
+
+    /// Has `these` there when it returns, on the caller's thread. A program that wants one meanwhile has it
+    /// too. An error is of the first that did not come.
+    pub fn get_now(&self, these: &[u64]) -> io::Result<()> {
+        let mut failed = None;
+        self.pieces
+            .bring(these, &*self.from, &mut |piece, came| match came {
+                Ok(()) => self.came(piece),
+                Err(why) if failed.is_none() => {
+                    failed = Some(io::Error::new(why.kind(), why.to_string()));
+                }
+                Err(_) => {}
+            });
+        self.rest();
+        failed.map_or(Ok(()), Err)
     }
 
     /// Lets go of those of `these` that are there, and gives which went, once the host has their room back.
@@ -838,23 +874,36 @@ impl Bringing {
         heard
     }
 
+    /// Makes some room for the guest. This thread hears what the kernel says, which that waits for.
+    fn is_full(self: &Arc<Self>) {
+        let of = Arc::clone(self);
+        let begun = std::thread::Builder::new()
+            .name("room".into())
+            .spawn(move || of.on_full.get().is_some_and(|make| make(SOME_ROOM)));
+        if let Err(why) = begun {
+            eprintln!("no room is made on a full disk: {why}");
+        }
+    }
+
     fn heard(self: &Arc<Self>, said: &[u8]) {
         let mut used = Vec::new();
         let mut wanted = Vec::new();
         for number in numbers(said) {
-            let piece = number & !(DOUBTED | LEFT | STAYS | USED);
+            let piece = number & !(DOUBTED | LEFT | STAYS | USED | FULL);
             match number & !piece {
                 LEFT => self.left(piece, true),
                 STAYS => self.left(piece, false),
                 USED if piece < self.pieces.count() => used.push(piece),
                 0 | DOUBTED => wanted.push(number),
+                FULL => self.is_full(),
                 _ => {}
             }
         }
+        // First what somebody waits for.
+        self.want(wanted.into_iter());
         if let (Some(tell), false) = (self.on_used.get(), used.is_empty()) {
             tell(&used);
         }
-        self.want(wanted.into_iter());
     }
 
     fn say(&self, what: Vec<u8>) {
@@ -1021,6 +1070,19 @@ impl Bringing {
         self.rest();
     }
 
+    /// Gets `these`, for which the disk had no room, once more when some could be made.
+    fn get_with_room(&self, these: &[u64]) {
+        let room = these.len() as u64 * pieces::PIECE;
+        if !self.on_full.get().is_some_and(|make| make(room)) {
+            return (these.iter()).for_each(|&piece| self.failed(piece, errno::ENOSPC));
+        }
+        self.pieces
+            .bring(these, &*self.from, &mut |piece, came| match came {
+                Ok(()) => self.came(piece),
+                Err(why) => self.failed(piece, errno_of(why)),
+            });
+    }
+
     /// Gets `these`, and then what waits meanwhile, all of it at once, until nothing does.
     fn get(self: &Arc<Self>, mut these: Vec<u64>) {
         while !these.is_empty() {
@@ -1029,6 +1091,7 @@ impl Bringing {
             // What somebody waits for is first, and the rest of its file is in the same answer.
             these.extend(along);
             let (mut away, mut any_came) = (Vec::new(), false);
+            let mut full = Vec::new();
             self.pieces
                 .bring(&these, &*self.from, &mut |piece, came| match came {
                     Ok(()) => {
@@ -1042,11 +1105,15 @@ impl Bringing {
                         away.push(piece);
                     }
                     Err(_) if lock(&self.state).is_over => {}
+                    Err(why) if errno_of(why) == errno::ENOSPC => full.push(piece),
                     Err(why) => {
                         eprintln!("piece {piece} did not come: {why}");
                         self.failed(piece, errno_of(why));
                     }
                 });
+            if !full.is_empty() {
+                self.get_with_room(&full);
+            }
             if let (false, Some(reconnects)) = (away.is_empty(), &self.reconnects) {
                 self.wait_for_connection(&away, reconnects);
             }

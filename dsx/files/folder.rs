@@ -768,10 +768,25 @@ impl Folders {
                 Ok(written) => done += written,
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) if done > 0 => break,
-                Err(why) => return Err(number_of(why)),
+                Err(why) => {
+                    let why = number_of(why);
+                    if why == errno::ENOSPC {
+                        self.is_full();
+                    }
+                    return Err(why);
+                }
             }
         }
         Ok(done)
+    }
+
+    /// A write found the host's disk full. Who brings the pieces of files may let go of some then, which
+    /// gives room to the writes after it.
+    fn is_full(&self) {
+        let open: Vec<_> = self.shelf.files().values().cloned().collect();
+        for coming in open.iter().filter_map(|open| open.coming.get()) {
+            coming.is_full();
+        }
     }
 
     /// Whether the content of an open file comes a piece at a time ([`crate::pieces`]). Of one that does,
