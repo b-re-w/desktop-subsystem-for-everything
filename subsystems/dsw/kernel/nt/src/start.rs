@@ -708,6 +708,7 @@ mod tests {
         let hives = parts(word(block + 144) + 32);
         assert_eq!(hives.len(), 1);
         assert_eq!(wide(&read(word(hives[0] + 0x10), 12)), "SYSTEM");
+        assert_eq!(wide(&read(word(hives[0] + 0x38), 16)), "MACHINE\\");
         for place in [0x18, 0x20] {
             assert_eq!(word(hives[0] + place), word(block + 80));
         }

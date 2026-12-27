@@ -334,6 +334,11 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     const LEN: usize = 0x100;
     /// A text with a zero at its end: the kernel puts it behind the folder of its hives.
     const NAME: usize = 0x10;
+    /// Another one: the kernel puts it behind `\REGISTRY\` for the place where the hive is mounted. The kernel's own
+    /// list of its hives (`CmpMachineHiveList`) has a base name such as `MACHINE\` for each, and the name of the
+    /// file is what comes behind it where there is no name of its own. This is taken to be the same: the word at
+    /// 0x30, which it reads next and takes for a text too, is then the name of its own, and zero.
+    const BASE_NAME: usize = 0x38;
     /// The kernel compared the first with `RegistryBase` and read a hive's first words from the second. One hive in
     /// one piece at both is what it took.
     const HIVE: [usize; 2] = [0x18, 0x20];
@@ -347,11 +352,10 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     let bits = len.div_ceil(BIT_IS);
     let mut part = vec![0; LEN];
     let mut put = |at: usize, word: u64| part[at..at + 8].copy_from_slice(&word.to_le_bytes());
-    let name: Vec<u8> = "SYSTEM\0"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    put(NAME, space.give(&name, Holds::Heap)?);
+    for (place, text) in [(NAME, "SYSTEM\0"), (BASE_NAME, "MACHINE\\\0")] {
+        let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        put(place, space.give(&text, Holds::Heap)?);
+    }
     for place in HIVE {
         put(place, at);
     }
