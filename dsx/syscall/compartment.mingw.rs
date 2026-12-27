@@ -783,6 +783,48 @@ unsafe impl partition::Hypervisor for Partition {
         })
     }
 
+    #[cfg(feature = "counts")]
+    fn counted(&self, index: u32) -> Option<[u64; 4]> {
+        let mut time = WHV_PROCESSOR_RUNTIME_COUNTERS::default();
+        let mut ways = WHV_PROCESSOR_INTERCEPT_COUNTERS::default();
+        let sets = [
+            (
+                WHvProcessorCounterSetRuntime,
+                (&raw mut time).cast::<c_void>(),
+                size_of_val(&time),
+            ),
+            (
+                WHvProcessorCounterSetIntercepts,
+                (&raw mut ways).cast(),
+                size_of_val(&ways),
+            ),
+        ];
+        for (set, to, len) in sets {
+            let mut written = 0u32;
+            // SAFETY: each buffer is the structure that its set of counters fills, with its length.
+            let code = unsafe {
+                WHvGetVirtualProcessorCounters(
+                    self.handle,
+                    index,
+                    set,
+                    to,
+                    len as u32,
+                    &mut written,
+                )
+            };
+            if code < 0 {
+                return None;
+            }
+        }
+        let missed = ways.NestedPageFaultIntercepts;
+        Some([
+            time.TotalRuntime100ns * 100,
+            time.HypervisorRuntime100ns * 100,
+            missed.Count,
+            missed.Time100ns * 100,
+        ])
+    }
+
     /// Giving a processor its top table is what makes it forget, as on real hardware.
     fn forget(&self, index: u32) -> Result<Option<u64>, Error> {
         // A thread in the kernel's code goes on there, with the tables it has.

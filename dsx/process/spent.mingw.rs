@@ -279,6 +279,15 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::ClockAsked, asked);
         _channel.did(Work::ClockTold, told);
         _channel.did(Work::ClockUnsure, unsure);
+        let [ran, hypervisor, missed, missing] = _thread.hypervisor_counted();
+        for (work, more) in [
+            (Work::ProcessorsRan, ran),
+            (Work::HypervisorRan, hypervisor),
+            (Work::PagesMissed, missed),
+            (Work::PagesMissing, missing),
+        ] {
+            _channel.did(work, more);
+        }
     }
 }
 
@@ -621,6 +630,14 @@ impl Attach for Timed<'_> {
 
     fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Self::Error> {
         self.count(2, || Attach::settle_after(self.to, asked))
+    }
+
+    fn noted(&self, guest: u64, len: u64) {
+        self.to.noted(guest, len);
+    }
+
+    fn has_room(&self, guest: u64) {
+        self.to.has_room(guest);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {
