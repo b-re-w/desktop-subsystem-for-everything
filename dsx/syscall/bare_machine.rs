@@ -80,7 +80,7 @@ impl<'a> Bare<'a> {
     }
 
     /// As [`Bare::look_at`] for all of memory, the code itself among it, or with `false` for none from here on. It
-    /// is for a few instructions: each ends the run several times.
+    /// is for a few instructions: each ends the run several times, and once more when it is done ([`Left::Step`]).
     pub fn look_at_all(&mut self, all: bool) -> Result<()> {
         self.host.look_at_all(all)
     }

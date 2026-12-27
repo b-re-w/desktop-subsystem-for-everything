@@ -592,15 +592,16 @@ impl<'a> Bare<'a> {
                         let value = access.Rdx << 32 | access.Rax & mask(4);
                         return Ok(Left::RegisterWrite { number, value });
                     }
-                    WHvRunVpExitReasonException
-                        if (self.steps || self.all || !self.looked_at.is_empty())
-                            && context.Anonymous.VpException.ExceptionType == STEP =>
-                    {
+                    // Only a compartment that is watched leaves for one, and it is never the code's own.
+                    WHvRunVpExitReasonException if is_step => {
                         // The code may have loaded flags of its own.
                         let flags = context.VpContext.Rflags;
                         self.close()?;
                         if !self.steps {
                             self.set_word(WHvX64RegisterRflags, flags & !EACH)?;
+                            if self.all {
+                                return Ok(Left::Step { at });
+                            }
                             continue;
                         }
                         self.tell_of_next(&context.VpContext)?;
