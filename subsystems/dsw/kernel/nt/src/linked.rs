@@ -29,6 +29,8 @@ pub struct Library {
     pub base: u64,
     pub len: u32,
     pub entry: u64,
+    /// Where its sections begin in it, in their order.
+    pub sections: Vec<u32>,
     /// Which file of symbols belongs to it.
     pub symbols: Option<SymbolsOf>,
     exports: HashMap<Wanted, Export>,
@@ -50,6 +52,8 @@ pub struct Linked {
     pub libraries: Vec<Library>,
     /// The API sets that this system has nothing for. The addresses that were to lead there are 0.
     pub absent: Vec<String>,
+    /// The list of the API sets, as the system has it. The kernel looks there for its programs.
+    pub sets: Vec<u8>,
 }
 
 /// A library whose addresses are not all filled in yet.
@@ -115,7 +119,11 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         }
         libraries.push(one.library);
     }
-    Ok(Linked { libraries, absent })
+    Ok(Linked {
+        libraries,
+        absent,
+        sets: linker.sets.map(|sets| sets.list).unwrap_or_default(),
+    })
 }
 
 impl Linker<'_, '_> {
@@ -158,13 +166,22 @@ impl Linker<'_, '_> {
         // The header is there to be read, as after every loader.
         let mut rights = vec![(0, PAGE as u32, Access::READ)];
         let sections = image.sections.iter();
-        rights.extend(sections.map(|section| (section.at, section.len, section.access)));
+        // As it is handed over, the kernel writes to its constants too, and takes that right from itself
+        // once it has its own tables.
+        rights.extend(sections.map(|section| {
+            let access = Access {
+                write: true,
+                ..section.access
+            };
+            (section.at, section.len, access)
+        }));
         Ok(Loading {
             library: Library {
                 name: name.to_owned(),
                 base,
                 len: image.len,
                 entry: base + u64::from(image.entry),
+                sections: image.sections.iter().map(|section| section.at).collect(),
                 symbols,
                 exports,
             },
@@ -241,7 +258,9 @@ mod tests {
         assert_eq!(names, ["ntoskrnl.exe", "hal.dll"]);
         assert!(linked.absent.is_empty());
         let (kernel, hal) = (&linked.libraries[0], &linked.libraries[1]);
-        assert_eq!(kernel.symbols.as_ref().unwrap().name, "own.pdb");
+        let symbols = kernel.symbols.as_ref().unwrap();
+        assert_eq!(symbols.name, "own.pdb");
+        assert_eq!(symbols.key(), format!("{}1", "07".repeat(16)));
         assert_eq!(kernel.entry, kernel.base + u64::from(CODE));
         assert_eq!(kernel.export("KeOwn"), Some(kernel.base + 0x1008));
         assert_eq!(hal.export("Far"), None);

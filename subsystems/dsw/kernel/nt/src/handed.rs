@@ -7,6 +7,7 @@ use crate::space::{Holds, Space, KERNEL};
 use crate::symbols::{Layout, Symbols};
 use crate::Result;
 use dsx_memory::PAGE;
+use dsx_syscall::bare::Start;
 
 /// How long the first stack is.
 const STACK: u64 = 6 * PAGE;
@@ -28,6 +29,8 @@ pub struct Given<'a> {
     pub tables: Tables,
     /// The words of its command line.
     pub options: &'a str,
+    /// How the first processor begins, with its tables.
+    pub processor: &'a Start,
 }
 
 /// What the kernel begins with.
@@ -37,6 +40,8 @@ pub struct Handed {
     pub block: u64,
     /// Where its first stack ends.
     pub stack: u64,
+    /// What the kernel keeps of its first processor.
+    pub processor: u64,
 }
 
 /// A structure that is being filled in.
@@ -54,11 +59,20 @@ impl<'a> Filled<'a> {
     }
 
     fn put(&mut self, field: &str, bytes: &[u8]) -> Result<()> {
-        let at = self.layout.field(field)?;
+        self.put_at(self.layout.field(field)?, bytes)
+            .map_err(|why| format!("{field}: {why}"))
+    }
+
+    fn put_at(&mut self, at: usize, bytes: &[u8]) -> Result<()> {
         let into = self.bytes.get_mut(at..at.saturating_add(bytes.len()));
-        let into = into.ok_or_else(|| format!("{field} lies outside {}", self.layout.name))?;
+        let into = into.ok_or_else(|| format!("it lies outside {}", self.layout.name))?;
         into.copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// Whether this build has the field. Those that are only asked for here came with a later one.
+    fn has(&self, field: &str) -> bool {
+        self.layout.fields.contains_key(field)
     }
 
     fn word(&mut self, field: &str, word: u64) -> Result<()> {
@@ -77,6 +91,13 @@ impl<'a> Filled<'a> {
         bytes.extend(at.to_le_bytes());
         self.put(field, &bytes)
     }
+}
+
+/// The time now as the system counts it: tenths of a microsecond since the year 1601.
+fn now() -> u64 {
+    const UNTIL_1970: u64 = 11_644_473_600 * 10_000_000;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    UNTIL_1970 + (since.unwrap_or_default().as_nanos() / 100) as u64
 }
 
 /// A list of the system's, which goes round: each part names the next one and the one before.
@@ -108,12 +129,45 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     extension.number("Size", more.len as u32)?;
     extension.word("AcpiTable", given.tables.address)?;
     extension.number("AcpiTableSize", given.tables.len)?;
+    if extension.has("BootEntropyResult") {
+        // The kernel's random numbers begin with the host's.
+        let entropy = symbols.layout("_BOOT_ENTROPY_LDR_RESULT")?;
+        let whole = more.field("BootEntropyResult")?;
+        for (field, len) in [("SeedBytesForCng", 48), ("RngBytesForNtoskrnl", 1024)] {
+            let mut random = vec![0; len];
+            getrandom::getrandom(&mut random).map_err(|why| format!("random numbers: {why}"))?;
+            extension.put_at(whole + entropy.field(field)?, &random)?;
+        }
+    }
+    if extension.has("CodeIntegrityData") {
+        // Signatures are looked at as on any computer.
+        let layout = symbols.layout("_LOADER_PARAMETER_CI_EXTENSION")?;
+        let mut signatures = Filled::new(&layout);
+        const ENABLED: u32 = 1;
+        signatures.number("CodeIntegrityOptions", ENABLED)?;
+        let at = space.give(&signatures.bytes, Holds::Heap)?;
+        extension.word("CodeIntegrityData", at)?;
+        extension.number("CodeIntegrityDataSize", layout.len as u32)?;
+    }
+    if extension.has("SystemTime") {
+        extension.word("SystemTime", now())?;
+    }
+    if extension.has("ApiSetSchema") {
+        let sets = space.give(&given.linked.sets, Holds::Heap)?;
+        extension.word("ApiSetSchema", sets)?;
+        extension.number("ApiSetSchemaSize", given.linked.sets.len() as u32)?;
+    }
 
     let mut block = Filled::new(&layout);
     block.number("OsMajorVersion", 10)?;
     block.number("OsMinorVersion", 0)?;
     block.number("Size", layout.len as u32)?;
     block.word("KernelStack", stack)?;
+    if block.has("KernelStackSize") {
+        block.number("KernelStackSize", STACK as u32)?;
+    }
+    let (processor, inner) = first_processor(space, symbols, given.processor)?;
+    block.word("Prcb", inner)?;
     block.number("RegistryLength", given.settings.len() as u32)?;
     let settings = space.give(given.settings, Holds::Settings)?;
     block.word("RegistryBase", settings)?;
@@ -124,7 +178,16 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         ("NtBootPathName", r"\Windows\"),
         ("NtHalPathName", r"\"),
         ("LoadOptions", given.options),
+        ("ArcOSDataDeviceName", "multi(0)disk(0)rdisk(0)partition(1)"),
+        (
+            "ArcWindowsSysPartName",
+            "multi(0)disk(0)rdisk(0)partition(1)",
+        ),
+        ("OsBootstatPathName", r"\Windows\bootstat.dat"),
     ] {
+        if !block.has(field) {
+            continue;
+        }
         let text = [text.as_bytes(), &[0]].concat();
         block.word(field, space.give(&text, Holds::Heap)?)?;
     }
@@ -142,13 +205,21 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     let disks = space.give(&[0; 16], Holds::Heap)?;
     linked(space, disks, &[])?;
     block.word("ArcDiskInformation", disks)?;
+    if let Ok(layout) = symbols.layout("_CONFIGURATION_COMPONENT_DATA") {
+        // The firmware's own list of the computer's parts: the computer, and nothing below it.
+        let computer = space.give(&vec![0; layout.len], Holds::Heap)?;
+        block.word("ConfigurationRoot", computer)?;
+    }
     block.word("Extension", more_at)?;
 
     space.change(block_at - KERNEL, &block.bytes)?;
     space.change(more_at - KERNEL, &extension.bytes)?;
     // Every list has its head there, and one with nothing in it names itself.
     for (at, layout) in [(block_at, &layout), (more_at, &more)] {
-        for (_, field) in (layout.fields.iter()).filter(|(name, _)| name.ends_with("ListHead")) {
+        let is_list = |name: &str| {
+            name.ends_with("ListHead") || name.ends_with("List") || name == "AttachedHives"
+        };
+        for (_, field) in layout.fields.iter().filter(|(name, _)| is_list(name)) {
             linked(space, at + *field as u64, &[])?;
         }
     }
@@ -162,7 +233,43 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     Ok(Handed {
         block: block_at,
         stack,
+        processor,
     })
+}
+
+/// What the kernel keeps of its first processor (KPCR), which its loader makes: empty, with where it is
+/// itself and where the processor's tables are. Its place, and that of its inner part, which it is told.
+fn first_processor(space: &mut Space<'_>, symbols: &Symbols, begins: &Start) -> Result<(u64, u64)> {
+    let layout = symbols.layout("_KPCR")?;
+    let at = space.give(&vec![0; layout.len], Holds::Processor)?;
+    let inner = at + layout.field("Prcb")? as u64;
+    let mut filled = Filled::new(&layout);
+    filled.word("GdtBase", begins.segments.base)?;
+    filled.word("IdtBase", begins.gates.base)?;
+    filled.word("TssBase", begins.task.1.base)?;
+    filled.word("Self", at)?;
+    filled.word("CurrentPrcb", inner)?;
+    space.change(at - KERNEL, &filled.bytes)?;
+    Ok((at, inner))
+}
+
+/// The words of the structure at `block` that hold nothing now, by the names of their fields.
+pub fn empty(symbols: &Symbols, read: &dyn Fn(u64) -> Option<u64>, block: u64) -> Vec<String> {
+    let Ok(layout) = symbols.layout("_LOADER_PARAMETER_BLOCK") else {
+        return Vec::new();
+    };
+    let is_empty = |at: usize| {
+        let ends = layout.fields.values().filter(|next| **next > at).min();
+        let is_word = at % 8 == 0 && ends.unwrap_or(&layout.len) - at >= 8;
+        is_word && read(block + at as u64) == Some(0)
+    };
+    let mut found: Vec<_> = layout
+        .fields
+        .iter()
+        .filter(|(_, at)| is_empty(**at))
+        .collect();
+    found.sort_by_key(|(_, at)| **at);
+    found.into_iter().map(|(name, _)| name.clone()).collect()
 }
 
 /// The entries of the libraries, each at the place its part of the list is.

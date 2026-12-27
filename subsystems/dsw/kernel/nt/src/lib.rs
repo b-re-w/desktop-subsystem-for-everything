@@ -12,6 +12,7 @@
 //! - [`api_sets`]: which library stands for a name that is no library's.
 //! - [`symbols`]: the structures of the kernel, from its maker's file of symbols.
 //! - [`hive`]: the guest's settings, as far as the start needs them.
+//! - [`made`]: settings of our own, for a guest that has none to begin with.
 //! - [`release`]: which release of the guest's system may be started.
 //! - [`space`]: the guest's memory and the tables of the kernel's addresses.
 //! - [`linked`]: the kernel and its libraries in the guest's memory, each knowing where the others are.
@@ -26,6 +27,7 @@ pub mod bytes;
 pub mod handed;
 pub mod hive;
 pub mod linked;
+pub mod made;
 pub mod pe;
 pub mod processor;
 pub mod release;

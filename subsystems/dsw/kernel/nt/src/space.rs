@@ -36,6 +36,8 @@ pub enum Holds {
     /// The page tables, and what else the kernel goes on using.
     Data,
     Stack,
+    /// What the kernel keeps of its first processor.
+    Processor,
     Settings,
     Letters,
     /// Nothing.
@@ -50,17 +52,19 @@ impl Holds {
             Holds::Heap => "LoaderOsloaderHeap",
             Holds::Data => "LoaderMemoryData",
             Holds::Stack => "LoaderStartupKernelStack",
+            Holds::Processor => "LoaderStartupPcrPage",
             Holds::Settings => "LoaderRegistryData",
             Holds::Letters => "LoaderNlsData",
             Holds::Free => "LoaderFree",
         }
     }
 
-    pub const ALL: [Holds; 7] = [
+    pub const ALL: [Holds; 8] = [
         Holds::SystemCode,
         Holds::Heap,
         Holds::Data,
         Holds::Stack,
+        Holds::Processor,
         Holds::Settings,
         Holds::Letters,
         Holds::Free,
@@ -168,12 +172,7 @@ impl<'a> Space<'a> {
     }
 
     fn word(&self, at: u64) -> Result<u64> {
-        let mut word = [0; 8];
-        let read = (self.memory)
-            .commit(at, 8)
-            .and_then(|()| self.memory.read(at, &mut word));
-        read.map_err(|why| format!("the guest's memory cannot be read: {why}"))?;
-        Ok(u64::from_le_bytes(word))
+        word_in(self.memory, at)
     }
 
     /// The last table for `address`, which is made with those above it when it is not there.
@@ -230,15 +229,12 @@ impl<'a> Space<'a> {
 
     /// Where `address` leads, as a processor finds it. `None` where nothing is.
     pub fn find(&self, address: u64) -> Result<Option<u64>> {
-        let mut table = self.top;
-        for shift in [39, 30, 21, 12] {
-            let held = self.word(table + (address >> shift & 511) * 8)?;
-            if held & 1 == 0 {
-                return Ok(None);
-            }
-            table = leads_to(held);
-        }
-        Ok(Some(table + address % PAGE))
+        found(self.memory, self.top, address)
+    }
+
+    /// What was taken, each by itself.
+    pub fn taken(&self) -> &[Stretch] {
+        &self.taken
     }
 
     /// Everything there is of memory, in order, with nothing left out and nothing twice.
@@ -266,6 +262,40 @@ impl<'a> Space<'a> {
         add(at, self.memory.len() / PAGE * PAGE, Holds::Free);
         all
     }
+}
+
+fn word_in(memory: &Pool, at: u64) -> Result<u64> {
+    let mut word = [0; 8];
+    let read = memory
+        .commit(at, 8)
+        .and_then(|()| memory.read(at, &mut word));
+    read.map_err(|why| format!("the guest's memory cannot be read: {why}"))?;
+    Ok(u64::from_le_bytes(word))
+}
+
+/// Where `address` leads in `memory` by the tables whose first is at `top`.
+fn found(memory: &Pool, top: u64, address: u64) -> Result<Option<u64>> {
+    const IS_LARGE: u64 = 1 << 7;
+    let mut table = leads_to(top);
+    for shift in [39, 30, 21, 12] {
+        let held = word_in(memory, table + (address >> shift & 511) * 8)?;
+        if held & 1 == 0 {
+            return Ok(None);
+        }
+        table = leads_to(held);
+        // One entry for all that is below it.
+        if matches!(shift, 30 | 21) && held & IS_LARGE != 0 {
+            let inside = (1 << shift) - 1;
+            return Ok(Some(table & !inside | address & inside));
+        }
+    }
+    Ok(Some(table + address % PAGE))
+}
+
+/// The word at `address`, as a processor with the tables at `top` reads it. `None` where nothing is.
+pub fn read(memory: &Pool, top: u64, address: u64) -> Option<u64> {
+    let at = found(memory, top, address).ok()??;
+    word_in(memory, at).ok()
 }
 
 /// An entry of a table that is the kernel's alone.

@@ -32,7 +32,8 @@ pub fn of(settings: &Hive<'_>) -> Result<Release> {
     allowed(&build, &name)
 }
 
-fn allowed(build: &str, name: &str) -> Result<Release> {
+/// The release that says `build` and `name` of itself, or why it is not started.
+pub fn allowed(build: &str, name: &str) -> Result<Release> {
     let number: Option<u32> = build.parse().ok();
     let found = SUPPORTED.iter().find(|one| Some(one.build) == number);
     found.copied().ok_or_else(|| {

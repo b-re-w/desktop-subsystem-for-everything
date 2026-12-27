@@ -4,16 +4,17 @@ use crate::acpi;
 use crate::handed::{hand, Given, Letters};
 use crate::hive::Hive;
 use crate::linked::{link, Files, Linked};
-use crate::processor;
+use crate::processor::{self, Area};
 use crate::release;
-use crate::space::{Holds, Space, KERNEL, SHARED_WITH_PROGRAMS};
+use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
 use crate::Result;
 use dsx_memory::{Access, Pool, PAGE};
 use dsx_syscall::bare::Start;
 #[cfg(target_arch = "x86_64")]
-use dsx_syscall::bare::{Bare, Left, Standing};
+use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
+use std::collections::BTreeMap;
 
 /// The kernel's file.
 pub const KERNEL_FILE: &str = "ntoskrnl.exe";
@@ -34,6 +35,8 @@ const RETURN_PAGE: [u8; 5] = [0xE6, RETURNED as u8, 0xF4, 0xEB, 0xFD];
 pub struct Ready {
     pub linked: Linked,
     pub start: Start,
+    /// What the start put into memory, in the order of its places.
+    pub taken: Vec<Stretch>,
 }
 
 fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
@@ -94,20 +97,27 @@ pub fn make_ready(
         ));
     }
     let tables = acpi::put(&mut space, 1)?;
+    // The processor's own things come first: what the kernel is handed tells of all memory.
+    let mut start = processor::start(&mut space, &Area::of(&symbols)?, kernel.entry)?;
+    let shared = space.take(PAGE, PAGE, Holds::Data)?;
+    space.map(SHARED_WITH_PROGRAMS, shared, PAGE, Access::READ_WRITE)?;
     let given = Given {
         linked: &linked,
         settings,
         letters,
         tables,
         options,
+        processor: &start,
     };
-    // The processor's own things come first: what the kernel is handed tells of all memory.
-    let mut start = processor::start(&mut space, kernel.entry)?;
-    let shared = space.take(PAGE, PAGE, Holds::Data)?;
-    space.map(SHARED_WITH_PROGRAMS, shared, PAGE, Access::READ_WRITE)?;
     let handed = hand(&mut space, &symbols, &given)?;
     processor::enter(&mut start, handed.block, handed.stack);
-    Ok(Ready { linked, start })
+    processor::keeps(&mut start, handed.processor);
+    let taken = space.taken().to_vec();
+    Ok(Ready {
+        linked,
+        start,
+        taken,
+    })
 }
 
 /// Makes one function that the library `library` gives as `name` ready to be called with `arguments`, four
@@ -135,7 +145,7 @@ pub fn function(
     let stack = space.take(STACK, PAGE, Holds::Stack)?;
     let end = KERNEL + stack + STACK;
     space.map(end - STACK, stack, STACK, Access::READ_WRITE)?;
-    let mut start = processor::start(&mut space, entry)?;
+    let mut start = processor::start(&mut space, &Area::PLAIN, entry)?;
     processor::enter(&mut start, 0, end);
     // Where a function returns to.
     space.put(stack + STACK - processor::LEFT, &page.to_le_bytes())?;
@@ -143,7 +153,12 @@ pub fn function(
         start.registers.retain(|(known, _)| *known != reg);
         start.registers.push((reg, Value::Word(*argument)));
     }
-    Ok(Ready { linked, start })
+    let taken = space.taken().to_vec();
+    Ok(Ready {
+        linked,
+        start,
+        taken,
+    })
 }
 
 /// How a run of the kernel's code ended.
@@ -161,15 +176,56 @@ pub enum Ended {
 pub struct Asked {
     pub read: Vec<u32>,
     pub written: Vec<u32>,
+    /// The ports it used, of which no device is at any, and how often.
+    pub ports: BTreeMap<u16, u64>,
 }
 
-/// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops.
+/// Whoever looks into a run of the kernel's code.
 #[cfg(target_arch = "x86_64")]
-pub fn run(memory: &Pool, start: &Start) -> Result<(Ended, Asked)> {
+pub struct Watch<'a> {
+    /// Gets what stops the run, before it begins. `None` on a host that has no way for it.
+    pub begins: &'a mut dyn FnMut(Option<Stopper>),
+    /// Hears how the run stands whenever it was stopped so, and says whether it goes on.
+    pub stands: &'a mut dyn FnMut(&Ran) -> bool,
+}
+
+/// A run of the kernel's code.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub ended: Ended,
+    pub asked: Asked,
+    /// The last faults it made, where they were watched for.
+    pub faults: Vec<Fault>,
+    pub counts: Counts,
+    pub controller: Option<Controller>,
+}
+
+/// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
+/// `watch` its last faults are kept, on a host that has a way for that.
+#[cfg(target_arch = "x86_64")]
+pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
-    let mut bare = Bare::new(memory, NAME).map_err(failed)?;
+    let made = match watch.is_some() {
+        true => match Bare::watching(memory, NAME) {
+            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory, NAME),
+            made => made,
+        },
+        false => Bare::new(memory, NAME),
+    };
+    let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
+    if let Some(watch) = &mut watch {
+        (watch.begins)(bare.stopper().ok());
+    }
     let mut asked = Asked::default();
+    let ran = |bare: &Bare<'_>, ended, asked: &Asked| Ran {
+        ended,
+        asked: asked.clone(),
+        faults: bare.faults(),
+        counts: bare.counts(),
+        controller: bare.controller(),
+    };
     let note = |list: &mut Vec<u32>, number: u32| {
         if !list.contains(&number) {
             list.push(number);
@@ -178,12 +234,26 @@ pub fn run(memory: &Pool, start: &Start) -> Result<(Ended, Asked)> {
     let why = loop {
         match bare.run().map_err(failed)? {
             // No device is at any port, which reads as all ones.
-            Left::PortRead { .. } => bare.give(u64::MAX).map_err(failed)?,
+            Left::PortRead { port, .. } => {
+                *asked.ports.entry(port).or_default() += 1;
+                bare.give(u64::MAX).map_err(failed)?;
+            }
             Left::PortWrite { port: RETURNED, .. } => {
                 let result = bare.standing().map_err(failed)?.result;
-                return Ok((Ended::Returned(result), asked));
+                return Ok(ran(&bare, Ended::Returned(result), &asked));
             }
-            Left::PortWrite { .. } | Left::Interrupted => {}
+            Left::PortWrite { port, .. } => *asked.ports.entry(port).or_default() += 1,
+            Left::Interrupted => {
+                let Some(watch) = &mut watch else {
+                    continue;
+                };
+                let standing = bare.standing().map_err(failed)?;
+                let why = "it was asked to".to_owned();
+                let so_far = ran(&bare, Ended::Stopped(why, standing), &asked);
+                if !(watch.stands)(&so_far) {
+                    return Ok(so_far);
+                }
+            }
             Left::RegisterRead { number } => match processor::register(number) {
                 Some(value) => bare.give(value).map_err(failed)?,
                 None => {
@@ -206,7 +276,7 @@ pub fn run(memory: &Pool, start: &Start) -> Result<(Ended, Asked)> {
         }
     };
     let standing = bare.standing().map_err(failed)?;
-    Ok((Ended::Stopped(why, standing), asked))
+    Ok(ran(&bare, Ended::Stopped(why, standing), &asked))
 }
 
 #[cfg(test)]
@@ -239,6 +309,50 @@ mod tests {
         Files([(KERNEL_FILE, own.file()), ("hal.dll", hal.file())].into())
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn w_fr1_a_kernel_that_goes_on_is_stopped_from_outside_and_says_where_it_stands() {
+        let memory = Pool::create(16 << 20).unwrap();
+        // `jmp` to itself, for ever.
+        let on = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xEB, 0xFE],
+            exports: vec![("On", Gives::At(CODE))],
+            ..Program::default()
+        };
+        let files = Files([("hal.dll", on.file())].into());
+        let ready = function(&memory, &files, "hal.dll", "On", &[]).unwrap();
+        let entry = ready.linked.libraries[0].export("On").unwrap();
+        let stops = std::cell::RefCell::new(None);
+        let mut heard = 0;
+        std::thread::scope(|threads| {
+            let ran = run(
+                &memory,
+                &ready.start,
+                Some(Watch {
+                    begins: &mut |stopper| {
+                        let stopper = stopper.unwrap();
+                        stops.replace(Some(stopper.clone()));
+                        threads.spawn(move || stopper.stop().unwrap());
+                    },
+                    stands: &mut |_| {
+                        heard += 1;
+                        if heard == 1 {
+                            let stopper: Stopper = stops.take().unwrap();
+                            stopper.stop().unwrap();
+                        }
+                        heard == 1
+                    },
+                }),
+            );
+            let Ended::Stopped(_, standing) = ran.unwrap().ended else {
+                panic!("it returned");
+            };
+            assert_eq!(standing.at, entry);
+        });
+        assert_eq!(heard, 2);
+    }
+
     /// Structures of our own, with the names of the fields that are filled in.
     fn structures() -> Vec<u8> {
         let list = |names: &[(u32, &str)]| {
@@ -267,8 +381,10 @@ mod tests {
                 (128, "NlsData"),
                 (136, "ArcDiskInformation"),
                 (144, "Extension"),
+                (152, "Prcb"),
+                (160, "Process"),
             ]),
-            structure(0, 0x1000, 160, "_LOADER_PARAMETER_BLOCK"),
+            structure(0, 0x1000, 168, "_LOADER_PARAMETER_BLOCK"),
             list(&[(0, "Size"), (8, "AcpiTable"), (16, "AcpiTableSize")]),
             structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
@@ -296,6 +412,17 @@ mod tests {
             structure(0, 0x1008, 40, "_MEMORY_ALLOCATION_DESCRIPTOR"),
             fields(&kinds),
             symbols::numbers(0x100A, "_TYPE_OF_MEMORY"),
+            list(&[
+                (0, "GdtBase"),
+                (8, "TssBase"),
+                (24, "Self"),
+                (32, "CurrentPrcb"),
+                (56, "IdtBase"),
+                (384, "Prcb"),
+            ]),
+            structure(0, 0x100C, 512, "_KPCR"),
+            list(&[(0, "Idt"), (4096, "Tss"), (12208, "Gdt")]),
+            structure(0, 0x100E, 20480, "_KPROCESSOR_DESCRIPTOR_AREA"),
         ])
     }
 
@@ -351,7 +478,7 @@ mod tests {
             }
         };
         let block = register(&ready.start, Reg::Rcx);
-        assert_eq!((number(block), number(block + 8)), (10, 160));
+        assert_eq!((number(block), number(block + 8)), (10, 168));
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
         assert_eq!(
             read(word(block + 80), number(block + 72) as usize),
@@ -361,6 +488,18 @@ mod tests {
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
         assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
         assert_eq!(read(word(word(block + 144) + 8), 8), b"RSD PTR ");
+
+        // What is kept of the first processor, by which GS begins as well.
+        let processor = register(&ready.start, Reg::GsBase);
+        assert_eq!(word(block + 152), processor + 384);
+        assert_eq!(
+            (word(processor + 24), word(processor + 32)),
+            (processor, processor + 384)
+        );
+        assert_eq!(word(processor), ready.start.segments.base);
+        let symbols = Symbols::read(&structures()).unwrap();
+        let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);
+        assert_eq!(names, ["Process"]);
 
         let libraries = parts(block + 16);
         assert_eq!(libraries.len(), 2);
@@ -583,7 +722,7 @@ mod tests {
             // SAFETY: the labels of one piece of code.
             let code = unsafe { between(&raw const dsw_nt_starts, &raw const dsw_nt_starts_end) };
             let ready = ready(&memory, code);
-            let (ended, asked) = run(&memory, &ready.start).unwrap();
+            let Ran { ended, asked, .. } = run(&memory, &ready.start, None).unwrap();
             assert_eq!(ended, Ended::Returned(100));
             assert_eq!(asked, Asked::default());
         }
@@ -594,7 +733,7 @@ mod tests {
             let memory = Pool::create(64 << 20).unwrap();
             let files = kernel(vec![0xF4]);
             let ready = function(&memory, &files, "hal.dll", "Twice", &[21]).unwrap();
-            let (ended, _) = run(&memory, &ready.start).unwrap();
+            let ended = run(&memory, &ready.start, None).unwrap().ended;
             assert_eq!(ended, Ended::Returned(42));
         }
 
@@ -619,12 +758,13 @@ mod tests {
             for (from, access) in maps {
                 (space.map_for_programs(PROGRAM + from, at + from, PAGE, access)).unwrap();
             }
-            let mut start = processor::start(&mut space, linked.libraries[0].entry).unwrap();
+            let mut start =
+                processor::start(&mut space, &Area::PLAIN, linked.libraries[0].entry).unwrap();
             processor::enter(&mut start, PROGRAM, stack + 4 * PAGE);
             start
                 .registers
                 .push((Reg::Rdx, Value::Word(PROGRAM + 2 * PAGE)));
-            let (ended, asked) = run(&memory, &start).unwrap();
+            let Ran { ended, asked, .. } = run(&memory, &start, None).unwrap();
             // The calls' sum; a read of a page that is there, by a program; and from ring 3. No call left
             // the compartment on the way, or its end would be here.
             let expected = 3 << 32 | 5 << 16 | (5 + 6 + 7);
@@ -640,8 +780,24 @@ mod tests {
             let memory = Pool::create(64 << 20).unwrap();
             // `ud2`, before the kernel has any gate.
             let ready = ready(&memory, vec![0x0F, 0x0B]);
-            let (ended, _) = run(&memory, &ready.start).unwrap();
-            assert!(matches!(ended, Ended::Stopped(..)), "{ended:?}");
+            let ran = run(
+                &memory,
+                &ready.start,
+                Some(Watch {
+                    begins: &mut |_| {},
+                    stands: &mut |_| true,
+                }),
+            )
+            .unwrap();
+            assert!(matches!(ran.ended, Ended::Stopped(..)), "{ran:?}");
+            // The first of its faults is the one that the others came of.
+            if cfg!(windows) {
+                let first = ran.faults[0];
+                assert_eq!(
+                    (first.vector, first.at),
+                    (6, ready.linked.libraries[0].entry)
+                );
+            }
             let code = ready
                 .start
                 .registers
