@@ -16,6 +16,10 @@
 //!                          opens a folder to the app or closes it, from its next start on
 //! dsw remove <id>          ends an app and removes it
 //! dsw system               says which files the guest's system is started from, and why
+//! dsw system ready [behind]
+//!                          makes ahead what the guest's first start would wait for, where its system is this
+//!                          computer's own: for whoever installs DSW, and after an update of Windows. With
+//!                          `behind` all other programs come first
 //! dsw system get           says why an image of it is needed and how large that is, and opens the page
 //!                          of its maker that gives it
 //! dsw system use <image> [<edition>]
