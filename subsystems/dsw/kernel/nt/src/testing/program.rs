@@ -32,6 +32,8 @@ pub struct Program {
     pub symbols: Option<[u8; 16]>,
     /// Where in the image its cookie is.
     pub cookie: Option<u32>,
+    /// The list of functions to choose from.
+    pub choices: Vec<u8>,
 }
 
 fn put(bytes: &mut [u8], at: usize, from: &[u8]) {
@@ -122,21 +124,32 @@ impl Program {
             say(6, lists.add(&entry), entry.len());
         }
         let mut addresses = self.addresses.clone();
-        if let Some(cookie) = self.cookie {
-            put(
-                &mut data,
-                (cookie - DATA) as usize,
-                &NO_COOKIE.to_le_bytes(),
-            );
-            let mut told = vec![0; 96];
-            put(&mut told, 0, &96u32.to_le_bytes());
-            put(
-                &mut told,
-                88,
-                &(self.base + u64::from(cookie)).to_le_bytes(),
-            );
+        if self.cookie.is_some() || !self.choices.is_empty() {
+            const TOLD: usize = 0xE8;
+            let mut told = vec![0; TOLD];
+            put(&mut told, 0, &(TOLD as u32).to_le_bytes());
+            if !self.choices.is_empty() {
+                let at = lists.add(&self.choices) - LISTS;
+                put(&mut told, 0xE0, &at.to_le_bytes());
+                // The lists are in the third section.
+                put(&mut told, 0xE4, &3u16.to_le_bytes());
+            }
+            if let Some(cookie) = self.cookie {
+                put(
+                    &mut data,
+                    (cookie - DATA) as usize,
+                    &NO_COOKIE.to_le_bytes(),
+                );
+                put(
+                    &mut told,
+                    88,
+                    &(self.base + u64::from(cookie)).to_le_bytes(),
+                );
+            }
             let at = lists.add(&told);
-            addresses.push(at + 88);
+            if self.cookie.is_some() {
+                addresses.push(at + 88);
+            }
             say(10, at, told.len());
         }
         let mut entries: Vec<u8> = (addresses.iter())
