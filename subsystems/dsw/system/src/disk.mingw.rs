@@ -669,7 +669,10 @@ mod tests {
         let own = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         let own = own.join("System32").join(letters::FILE);
         fs::copy(own, system.join("System32").join(letters::FILE)).unwrap();
-        fs::write(system.join("WinSxS/one.inf"), "one").unwrap();
+        fs::create_dir(system.join("WinSxS/amd64_part_1_none_2")).unwrap();
+        fs::write(system.join("WinSxS/amd64_part_1_none_2/one.inf"), "one").unwrap();
+        // What the installer wrote down beside the parts is this computer's.
+        fs::write(system.join("WinSxS").join("poqexec.log"), "of here").unwrap();
         let new =
             |system: &Path, kept: &str| Disk::new(system.to_owned(), top.join(kept), Box::new(Few));
         let disk = new(&system, "kept");
@@ -680,21 +683,22 @@ mod tests {
             all.map(|which| volume.table.path(which)).collect()
         };
         let first = disk.open(quiet).unwrap();
-        assert!(names(&first).contains(&r"Windows\WinSxS\one.inf".to_owned()));
+        assert!(names(&first).contains(&r"Windows\WinSxS\amd64_part_1_none_2\one.inf".to_owned()));
+        assert!(!names(&first).iter().any(|name| name.contains("poqexec")));
         let has_journal = State::read(&disk.folder).unwrap().seen.is_some();
         assert_eq!(disk.ready(quiet), Ok(!has_journal));
-        fs::write(system.join("WinSxS/two.inf"), "two").unwrap();
+        fs::write(system.join("WinSxS/amd64_part_1_none_2/two.inf"), "two").unwrap();
         // A guest still has the first one.
         let second = disk.open(quiet).unwrap();
-        assert!(names(&second).contains(&r"Windows\WinSxS\two.inf".to_owned()));
-        assert!(!names(&first).contains(&r"Windows\WinSxS\two.inf".to_owned()));
+        assert!(names(&second).contains(&r"Windows\WinSxS\amd64_part_1_none_2\two.inf".to_owned()));
+        assert!(!names(&first).contains(&r"Windows\WinSxS\amd64_part_1_none_2\two.inf".to_owned()));
         // Without a journal that goes back so far, the times of the folders say it.
         let mut state = State::read(&disk.folder).unwrap();
         state.seen = None;
         state.write(&disk.folder).unwrap();
-        fs::remove_file(system.join("WinSxS/one.inf")).unwrap();
+        fs::remove_file(system.join("WinSxS/amd64_part_1_none_2/one.inf")).unwrap();
         let third = disk.open(quiet).unwrap();
-        assert!(!names(&third).contains(&r"Windows\WinSxS\one.inf".to_owned()));
+        assert!(!names(&third).contains(&r"Windows\WinSxS\amd64_part_1_none_2\one.inf".to_owned()));
         // Whoever starts goes on meanwhile, and hears of what is wrong when it reads.
         let coming = new(&system, "kept").begin(|_| {});
         let mut boot = [0; 512];
@@ -730,7 +734,7 @@ mod tests {
         guest.read(begins, &mut now).unwrap();
         assert_eq!(now, again[..4096]);
         drop(guest);
-        fs::write(system.join("WinSxS/three.inf"), "three").unwrap();
+        fs::write(system.join("WinSxS/amd64_part_1_none_2/three.inf"), "three").unwrap();
         assert_eq!(disk.ready(quiet), Ok(true));
         let guest = first().unwrap();
         assert_eq!(guest.state().unwrap(), state);
