@@ -435,6 +435,7 @@ impl Offered {
         let told = lock(&self.0).tell(&of_share(GONE, &share));
         // No follower refuses this.
         let _ = wait(told);
+        lock(&self.0).brought.remove_all(name);
         true
     }
 
@@ -460,11 +461,16 @@ impl Offered {
         })
     }
 
-    /// Has the content of the file at `path` of the folder `folder`, one that is lent, brought by `by` as the
-    /// kernel's process reads it. `path` begins with a `/`. It is said before the folder is lent, and holds
-    /// until the folder is taken back.
+    /// Has the content of the file at `path` of the folder `folder`, lent or offered, brought by `by` as the
+    /// kernel's process reads it. `path` begins with a `/`. It is said before the kernel's process has the
+    /// folder, and holds until the folder is taken back or removed: nothing has the file open then.
     pub fn bring(&self, folder: &str, path: &str, by: Arc<Bringing>) {
         lock(&self.0).brought.add(folder, path, by);
+    }
+
+    /// Nobody brings the files of the folder `folder` any more, which no kernel's process got.
+    pub fn bring_no_more(&self, folder: &str) {
+        lock(&self.0).brought.remove_all(folder);
     }
 
     /// Has the kernel's process let go of the folder `name`, one it was lent or was started with.

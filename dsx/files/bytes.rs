@@ -31,6 +31,15 @@ pub trait Bytes: Send + Sync {
         }
         Ok(())
     }
+
+    /// What is best had together with `part`, which is in it: who reads a part of something soon reads the
+    /// rest, and has to wait only once then.
+    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+        Ok(part)
+    }
+
+    /// Nobody reads any of it for now, so what is held only to read faster may go.
+    fn rest(&self) {}
 }
 
 /// How long a stretch is, for memory to hold it.
@@ -66,5 +75,13 @@ impl<B: Bytes + ?Sized> Bytes for std::sync::Arc<B> {
 
     fn read_each(&self, wanted: &[Range<u64>], got: Taker<'_>) -> io::Result<()> {
         (**self).read_each(wanted, got)
+    }
+
+    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+        (**self).along(part)
+    }
+
+    fn rest(&self) {
+        (**self).rest();
     }
 }

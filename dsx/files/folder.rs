@@ -1140,6 +1140,11 @@ impl Sparse {
         Ok(())
     }
 
+    /// Has what was written on the disk.
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
     /// Makes the `length` bytes from `at` on zeros, whose room the host has back. No program may have
     /// them as its memory.
     pub fn clear(&self, at: u64, length: u64) -> io::Result<()> {

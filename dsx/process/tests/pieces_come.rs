@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -47,6 +48,8 @@ struct From {
     held: Mutex<BTreeMap<u64, bool>>,
     /// The computer has no connection.
     away: AtomicBool,
+    /// The pieces that belong together.
+    together: Range<u64>,
     changed: Condvar,
     /// How often each piece was read here.
     read: Mutex<BTreeMap<u64, usize>>,
@@ -85,6 +88,11 @@ impl Bytes for From {
         }
         self.file.read(at, into)
     }
+
+    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+        let is_of = part.start < self.together.end && self.together.start < part.end;
+        Ok(if is_of { self.together.clone() } else { part })
+    }
 }
 
 /// The two programs, and the file open in the kernel's.
@@ -114,6 +122,7 @@ fn both(name: &str) -> Both {
         file: whole.clone(),
         held: Mutex::default(),
         away: AtomicBool::new(false),
+        together: 14 * PIECE + 5..17 * PIECE - 5,
         changed: Condvar::new(),
         read: Mutex::default(),
     });
@@ -230,6 +239,39 @@ fn x_fr36_a_piece_that_does_not_come_is_an_error_and_can_be_asked_for_again() {
     both.from.let_go(5);
     assert_eq!(both.wait(5, &mut 0), Ok(1));
     assert!(both.is_whole(5));
+}
+
+#[test]
+fn x_fr36_with_a_piece_comes_what_belongs_to_it_and_nobody_waits_for_that() {
+    let both = both("along");
+    both.from.hold(16, false);
+    assert_eq!(both.wait(15, &mut 0), Ok(1));
+    // One of them is held, and no other piece is for that.
+    assert_eq!(both.wait(3, &mut 0), Ok(1));
+    let mut asked = 0;
+    assert_eq!(both.ready(16, &mut asked), Ok(None));
+    both.from.let_go(16);
+    assert_eq!(both.wait(16, &mut asked), Ok(1));
+    assert_eq!(both.wait(14, &mut 0), Ok(1));
+    for piece in 14..17 {
+        assert_eq!(both.from.times(piece), 1, "piece {piece} is asked for once");
+    }
+    assert_eq!((both.from.times(13), both.from.times(17)), (0, 0));
+}
+
+#[test]
+fn x_nfr11_a_folder_that_was_taken_back_can_go_while_a_piece_is_on_its_way() {
+    let both = both("back-again");
+    both.from.hold(3, false);
+    assert_eq!(both.ready(3, &mut 0), Ok(None));
+    let folder = both.scratch.0.join("system");
+    // The kernel has it open.
+    let busy = both.offered.take_back("a").unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::ResourceBusy);
+    both.folders.close(both.open);
+    both.offered.take_back("a").unwrap();
+    std::fs::rename(&folder, both.scratch.0.join("elsewhere")).unwrap();
+    both.from.let_go(3);
 }
 
 #[test]

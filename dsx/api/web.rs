@@ -105,8 +105,8 @@ impl Policy {
 enum What<'a> {
     /// All from this byte on.
     From(u64),
-    /// These parts, each with an answer of its own, one after the other.
-    Parts(&'a [Range<u64>]),
+    /// These parts: those of each group in one answer, and the answers one after the other.
+    Parts(&'a [&'a [Range<u64>]]),
 }
 
 impl What<'_> {
@@ -568,8 +568,12 @@ fn questions(
     match what {
         What::From(0) => vec![question(None)],
         What::From(from) => vec![question(Some(format!("{from}-")))],
-        What::Parts(parts) => (parts.iter())
-            .map(|part| question(Some(format!("{}-{}", part.start, part.end - 1))))
+        What::Parts(groups) => (groups.iter())
+            .map(|group| {
+                let parts = group.iter();
+                let parts = parts.map(|part| format!("{}-{}", part.start, part.end - 1));
+                question(Some(parts.collect::<Vec<_>>().join(",")))
+            })
             .collect(),
     }
 }
@@ -740,6 +744,8 @@ struct Head {
     location: Option<String>,
     /// The first byte of the part that it has of a file, and the one after its last.
     part: Option<(u64, u64)>,
+    /// What stands between the parts, when it has several.
+    boundary: Option<String>,
 }
 
 impl Head {
@@ -810,9 +816,26 @@ impl Head {
                 if name.eq_ignore_ascii_case("content-range") {
                     head.part = part_of(value.trim());
                 }
+                if name.eq_ignore_ascii_case("content-type") {
+                    head.boundary = boundary_of(value.trim());
+                }
             }
         }
     }
+}
+
+/// What `multipart/byteranges; boundary=it` says stands between the parts.
+fn boundary_of(value: &str) -> Option<String> {
+    let mut words = value.split(';').map(str::trim);
+    let kind = words.next()?;
+    if !kind.eq_ignore_ascii_case("multipart/byteranges") {
+        return None;
+    }
+    words.find_map(|word| {
+        let (name, value) = word.split_once('=')?;
+        let is_it = name.eq_ignore_ascii_case("boundary");
+        is_it.then(|| value.trim_matches('"').to_owned())
+    })
 }
 
 /// The part that `bytes 0-9/20` says.
@@ -886,7 +909,7 @@ mod tests {
     #[test]
     fn x_fr36_several_parts_are_asked_for_by_one_curl() {
         let proxy = Way::Http("proxy.example".into(), 8080);
-        let what = What::Parts(&[0..10, 20..21]);
+        let what = What::Parts(&[&[0..10, 40..50], &[20..21, 30..32]]);
         let url = "https://dsx.invalid/a\"b\\c";
         let asked = questions(
             url,
@@ -901,7 +924,9 @@ mod tests {
         assert_eq!(lines[..2], ["fail-early", "own"]);
         let next = lines.iter().position(|line| *line == "next").unwrap();
         let (first, second) = (&lines[..next], &lines[next + 1..]);
-        assert!(first.contains(&"range = \"0-9\"") && second.contains(&"range = \"20-20\""));
+        assert!(
+            first.contains(&"range = \"0-9,40-49\"") && second.contains(&"range = \"20-20,30-31\"")
+        );
         for each in [first, second] {
             for line in [
                 "url = \"https://dsx.invalid/a\\\"b\\\\c\"",
