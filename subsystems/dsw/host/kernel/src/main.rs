@@ -14,7 +14,8 @@
 //!                          `CmpMachineHiveList:_HIVE_LIST_ENTRY[7]`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
 //!                          what each returns, which takes many times as long; with
-//!                          `--from` it begins when the kernel first goes into that function, or with `#2`
+//!                          `--from` it begins when the kernel first goes into that function, or to the instruction
+//!                          at `Function+0x10`, or with `#2`
 //!                          behind it the second time. `--mark` puts a
 //!                          number of its own into every empty word of a structure, such as
 //!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it, but for
@@ -283,9 +284,10 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
     }
     let from = match &asked.from {
         Some((function, _)) => {
-            let found = stopped::function(ready, symbols, function);
+            let (function, inside) = function.split_once('+').unwrap_or((function, "0"));
+            let found = stopped::function(ready, symbols, function).zip(number(inside));
             let found = found.ok_or_else(|| format!("the kernel has no function {function}"))?;
-            Some(found + asked.touches.as_ref().map_or(0, |(_, begin, _)| *begin))
+            Some(found.0 + found.1 + asked.touches.as_ref().map_or(0, |(_, begin, _)| *begin))
         }
         None => None,
     };
