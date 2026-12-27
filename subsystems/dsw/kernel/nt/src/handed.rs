@@ -171,6 +171,19 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     if extension.has("KernelScpReserveSize") {
         extension.number("KernelScpReserveSize", given.linked.behind)?;
     }
+    if let Ok(layout) = symbols.layout("_RTL_FUNCTION_OVERRIDE_CAPABILITIES") {
+        // Images have some functions twice, the second time for processors that can do more, and the kernel
+        // asks here which kinds its loader has a say about, and which the user chose. Nothing is said of any,
+        // so none is claimed that the processor has not.
+        for field in [
+            "FunctionOverrideCapabilityMask",
+            "FunctionOverrideOptinCapabilities",
+        ] {
+            if extension.has(field) {
+                extension.word(field, space.give(&vec![0; layout.len], Holds::Heap)?)?;
+            }
+        }
+    }
     if extension.has("SystemTime") {
         extension.word("SystemTime", now())?;
     }
