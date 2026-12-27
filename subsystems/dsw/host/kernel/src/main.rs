@@ -179,6 +179,7 @@ fn start(asked: &Asked) -> Result<(), String> {
     let len = asked.memory.unwrap_or(MEMORY).checked_mul(1 << 20);
     let len = len.ok_or("that is more memory than there is")?;
     let memory = Pool::create(len).map_err(|why| format!("the guest's memory: {why}"))?;
+    let begun = std::time::Instant::now();
     let ready = match (&asked.call, &asked.symbols) {
         (Some((library, name, numbers)), _) => function(&memory, &*files, library, name, numbers)?,
         (None, Some(symbols)) => {
@@ -188,11 +189,22 @@ fn start(asked: &Asked) -> Result<(), String> {
         }
         (None, None) => return Err(USAGE.to_owned()),
     };
+    println!("it was ready after {:?}", begun.elapsed());
     for library in &ready.linked.libraries {
         println!("{:#x} {:#x} {}", library.base, library.len, library.name);
     }
     for missing in &ready.missing {
         println!("the installed system has no {missing}, a driver that begins with it");
+    }
+    for (driver, why) in &ready.refused {
+        println!("{driver}, a driver that begins with the system, was left out: {why}");
+    }
+    let unchecked = ready.linked.libraries.iter().filter(|one| !one.is_checked);
+    match unchecked.count() {
+        0 => {}
+        count => {
+            println!("nobody looked at who signed {count} of these: the files were named by hand")
+        }
     }
     for absent in &ready.linked.absent {
         println!("nothing stands for {absent}");

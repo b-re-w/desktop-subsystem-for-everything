@@ -28,11 +28,44 @@ pub trait Files {
         "system32"
     }
 
-    /// The driver whose file is at `path` below the system's folder, as the settings say it. `None` when it is not
-    /// there.
-    fn driver(&self, path: &str) -> Option<Vec<u8>> {
-        self.file(&path.rsplit('\\').next()?.to_ascii_lowercase())
+    /// The file `name` as a program that the guest's kernel is to run, itself or beside it. `None` when there is none,
+    /// and an error for one that is not the system's maker's.
+    fn program(&self, name: &str) -> Result<Option<Program>> {
+        Ok(self.file(name).map(Program::unchecked))
     }
+
+    /// The driver whose file is at `path` below the system's folder, as the settings say it, in the same way.
+    fn driver(&self, path: &str) -> Result<Option<Program>> {
+        let name = path.rsplit('\\').next().unwrap_or(path);
+        self.program(&name.to_ascii_lowercase())
+    }
+}
+
+/// A program's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub bytes: Vec<u8>,
+    /// It was found to be the system's maker's.
+    pub is_checked: bool,
+}
+
+impl Program {
+    pub fn unchecked(bytes: Vec<u8>) -> Program {
+        Program {
+            bytes,
+            is_checked: false,
+        }
+    }
+}
+
+/// What became of a driver that was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// It is this one of the libraries.
+    At(usize),
+    Missing,
+    /// It is not to be started, and why.
+    Refused(String),
 }
 
 /// A library that stands in the guest's memory.
@@ -46,6 +79,10 @@ pub struct Library {
     pub path: String,
     /// It is there because another one asked for it, and was not there before.
     pub is_asked_for: bool,
+    /// It was found to be the system's maker's.
+    pub is_checked: bool,
+    /// Its maker built it so that it is not to run unless its signature was looked at.
+    pub asks_for_check: bool,
     /// Which of them it asks for something.
     pub asks: Vec<usize>,
     /// The kernel's address of it.
@@ -80,8 +117,8 @@ pub struct Linked {
     /// How many bytes of addresses are left free behind each of them, for the kernel to put code of its own
     /// there.
     pub behind: u32,
-    /// Which of them is each driver that was asked for, and `None` for one whose file is not there.
-    pub drivers: Vec<Option<usize>>,
+    /// What became of each driver that was asked for.
+    pub drivers: Vec<Place>,
 }
 
 impl Linked {
@@ -141,8 +178,8 @@ pub fn link_with(
     drivers: &[&str],
     files: &dyn Files,
 ) -> Result<Linked> {
-    let sets = (files.file(API_SETS))
-        .map(|file| ApiSets::read(&file).map_err(|why| format!("{API_SETS}: {why}")))
+    let sets = (files.program(API_SETS)?)
+        .map(|file| ApiSets::read(&file.bytes).map_err(|why| format!("{API_SETS}: {why}")))
         .transpose()?;
     let mut linker = Linker {
         space,
@@ -268,7 +305,7 @@ impl Linker<'_, '_> {
             name.push_str(".dll");
             asked.push_str(".dll");
         }
-        let file = self.files.file(&name);
+        let file = self.files.program(&name)?;
         let file = file.ok_or_else(|| format!("the installed system has no {name}"))?;
         let path = format!(r"{}\{asked}", self.files.folder(&name));
         let index = self.add(&name, path, &file)?;
@@ -277,8 +314,8 @@ impl Linker<'_, '_> {
         Ok(Some(index))
     }
 
-    /// Where the driver whose file is at `path` is among the loaded ones. `None` when there is no such file.
-    fn driver(&mut self, path: &str) -> Result<Option<usize>> {
+    /// Where the driver whose file is at `path` is among the loaded ones, once it is.
+    fn driver(&mut self, path: &str) -> Result<Place> {
         let name = path
             .rsplit('\\')
             .next()
@@ -286,19 +323,21 @@ impl Linker<'_, '_> {
             .to_ascii_lowercase();
         // The kernel's libraries are drivers as well, some of them, and nothing is there twice.
         let known = self.loaded.iter().position(|one| one.library.name == name);
-        if known.is_some() {
-            return Ok(known);
+        if let Some(known) = known {
+            return Ok(Place::At(known));
         }
         match self.files.driver(path) {
-            Some(file) => self.add(&name, path.to_owned(), &file).map(Some),
-            None => Ok(None),
+            Ok(Some(file)) => self.add(&name, path.to_owned(), &file).map(Place::At),
+            Ok(None) => Ok(Place::Missing),
+            Err(why) => Ok(Place::Refused(why)),
         }
     }
 
-    fn add(&mut self, name: &str, path: String, file: &[u8]) -> Result<usize> {
-        let one = self.load(name, path, file);
-        self.loaded
-            .push(one.map_err(|why| format!("{name}: {why}"))?);
+    fn add(&mut self, name: &str, path: String, file: &Program) -> Result<usize> {
+        let one = self.load(name, path, &file.bytes);
+        let mut one = one.map_err(|why| format!("{name}: {why}"))?;
+        one.library.is_checked = file.is_checked;
+        self.loaded.push(one);
         Ok(self.loaded.len() - 1)
     }
 
@@ -339,6 +378,8 @@ impl Linker<'_, '_> {
                 name: name.to_owned(),
                 path,
                 is_asked_for: false,
+                is_checked: false,
+                asks_for_check: image.asks_for_check,
                 asks: Vec::new(),
                 base,
                 len: image.len,
@@ -513,7 +554,10 @@ mod tests {
                 (r"d\B.sys", false),
             ]
         );
-        assert_eq!(linked.drivers, [Some(1), Some(4), None, Some(3)]);
+        assert_eq!(
+            linked.drivers,
+            [Place::At(1), Place::At(4), Place::Missing, Place::At(3)]
+        );
         assert_eq!(linked.asked_by(&[1]), [2, 3].into());
         assert_eq!(linked.asked_by(&[4]), [2].into());
         assert!(linked.asked_by(&[3]).is_empty());
