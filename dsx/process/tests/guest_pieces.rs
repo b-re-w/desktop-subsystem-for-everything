@@ -104,6 +104,10 @@ impl Bytes for InOrder {
         let mut asked = self.asked.lock().unwrap();
         asked.insert(piece);
         self.more.notify_all();
+        // Nobody is there to say it in any order.
+        if piece == piece_of(SLOW) && AWAY.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::NetworkUnreachable.into());
+        }
         let after = [(FIRST, SLOW), (SLOW, SECOND)];
         for (_, before) in after.iter().filter(|(file, _)| piece_of(*file) == piece) {
             while !asked.contains(&piece_of(*before)) {
@@ -111,9 +115,6 @@ impl Bytes for InOrder {
             }
         }
         drop(asked);
-        if piece == piece_of(SLOW) && AWAY.load(Ordering::SeqCst) {
-            return Err(std::io::ErrorKind::NetworkUnreachable.into());
-        }
         if piece == piece_of(BROKEN) {
             return Err(std::io::ErrorKind::ConnectionReset.into());
         }
@@ -705,6 +706,8 @@ fn writing_program(fails: bool) -> Vec<u8> {
     let mut it = begun();
     let disk = put(&mut it.data, b"/written\0");
     let steps = &mut it.steps;
+    // Its piece comes while there is room for it.
+    reads(steps, SECOND, page(1), 8, 50);
     steps.write(page(0), 1);
     // The second disk that the kernel's command line names.
     steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8 | 1]);

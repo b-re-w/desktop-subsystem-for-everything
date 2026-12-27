@@ -1578,12 +1578,13 @@ impl Bringing {
             }
         }
         // What comes behind is likely to be read next when it has this one. It goes on beside it then. Else it is in
-        // the way.
+        // the way, unless little is left of it: to cut that off ends its connection, and a new one takes longer.
         if !these.is_empty() {
             let mut state = lock(&self.state);
             state.is_read = true;
             if !is_beside {
-                (state.streams.iter_mut()).for_each(|stream| stream.yields = true);
+                let long = state.streams.iter_mut().filter(|it| it.left.len() > SOON);
+                long.for_each(|stream| stream.yields = true);
             }
         }
         self.start(these);

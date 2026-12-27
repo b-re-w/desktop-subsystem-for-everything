@@ -82,6 +82,8 @@ message Starts {
   string distribution = 1;
   // Where each is, with no link on the way.
   repeated string files = 2;
+  // Those of which only the beginning and the end is read as they are loaded.
+  repeated string heads = 3;
 }
 
 // Changes the features of a distribution whose system comes in pieces. Opened says that all of it is done.

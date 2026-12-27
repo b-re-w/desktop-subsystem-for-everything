@@ -34,7 +34,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use dsl_integration_protocol::Installed;
+use dsl_integration_protocol::{Installed, Starts};
 use dsx_base::own_folder;
 use dsx_files::bytes::{length_of, Bytes, Taker};
 use dsx_files::feature_book::{Book, NAMED, NEEDED};
@@ -119,8 +119,8 @@ pub struct List {
 /// small files one after the other, each of which would be a wait of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Use {
-    /// The pieces that lead to the others: those of the package that has the program. Another program may read
-    /// some of the others as well, and nothing comes for that.
+    /// The pieces of the package that has the program. One of them leads to all the others. Another program may read
+    /// one of the others as well, so of those it takes two.
     pub by: Range<u64>,
     pub pieces: Vec<u64>,
 }
@@ -375,6 +375,8 @@ struct Made {
     /// The SHA-256 of the list of the features.
     features: Sum,
     uses: Vec<Use>,
+    /// The pieces that were waited for lately and are of some of these, by its number.
+    waited: Mutex<BTreeMap<usize, u64>>,
     alone: bool,
     /// The folder of the disk and what is beside it.
     system: PathBuf,
@@ -431,6 +433,7 @@ impl Made {
             tables,
             features,
             uses,
+            waited: Mutex::default(),
             alone,
             system: system.to_owned(),
             shown: RwLock::new(Shown::Not),
@@ -585,15 +588,24 @@ impl Bytes for Made {
 
     fn more(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         let piece = part.start / PIECE;
-        let uses = self.uses.iter().filter(|one| one.by.contains(&piece));
-        let pieces = uses.filter(|one| one.pieces.binary_search(&piece).is_ok());
-        let pieces = pieces.flat_map(|one| &one.pieces);
+        let mut waited = self.waited.lock().unwrap_or_else(PoisonError::into_inner);
+        // The package of the program may be there whole, so that nobody waits for any of it.
+        let begins = |(number, one): &(usize, &Use)| {
+            one.pieces.binary_search(&piece).is_ok()
+                && (*waited.entry(*number).or_insert(piece) != piece || one.by.contains(&piece))
+        };
+        let uses = self.uses.iter().enumerate().filter(begins);
+        let pieces = uses.flat_map(|(_, one)| &one.pieces);
         Ok(pieces
             .map(|piece| piece * PIECE..(piece + 1) * PIECE)
             .collect())
     }
 
     fn rest(&self) {
+        self.waited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.from.rest();
     }
 
@@ -939,6 +951,9 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
     by.leave(&gone, true).map(drop)
 }
 
+/// What a line begins with of a file of which only the ends are kept.
+const HEAD: &str = "ends of ";
+
 /// Who changes what a start may run holds it.
 static STARTS: Mutex<()> = Mutex::new(());
 
@@ -953,13 +968,13 @@ pub(crate) fn not_here_to_start(system: &Path, by: &Bringing) -> io::Result<Vec<
     Ok(first)
 }
 
-/// Keeps what of the system is in `files`, which a start may run, and `used`, which one read. They are of what the
-/// distribution starts with from now on, and never go. Returns once all of it is there, however long the computer has no
-/// connection.
+/// Keeps what of the system is in the files of `starts`, which a start may run, and `used`, which one read. They are of
+/// what the distribution starts with from now on, and never go. Returns once all of it is there, however long the
+/// computer has no connection.
 pub(crate) fn may_start(
     system: &Path,
     by: &Arc<Bringing>,
-    files: &[String],
+    starts: &Starts,
     used: BTreeSet<u64>,
 ) -> io::Result<()> {
     let absent = {
@@ -970,7 +985,10 @@ pub(crate) fn may_start(
             known => known?,
         };
         let mut known: BTreeSet<&str> = known.lines().collect();
-        let new: BTreeSet<&str> = (files.iter().map(String::as_str))
+        // A file of which only the ends are kept is another line than one that is whole.
+        let heads = starts.heads.iter().map(|file| format!("{HEAD}{file}"));
+        let all: Vec<String> = heads.chain(starts.files.iter().cloned()).collect();
+        let new: BTreeSet<&str> = (all.iter().map(String::as_str))
             .filter(|file| !file.contains('\n') && !known.contains(file))
             .collect();
         let record = Record::read(system)?;
@@ -988,10 +1006,25 @@ pub(crate) fn may_start(
             let lost: Vec<u64> = names.filter(|&piece| !by.pieces().has(piece)).collect();
             by.get_now(&lost)?;
             let disk = Mutex::new(File::open(system.join(SYSTEM_FILE))?);
-            for file in &new {
-                if let Some(data) = erofs::data_of(&disk, file.as_bytes())? {
-                    pieces.extend(data.start / PIECE..data.end.div_ceil(PIECE));
+            let says = beside(system, SAYS).exists();
+            for line in &new {
+                let head = line.strip_prefix(HEAD);
+                let file = head.unwrap_or(line);
+                let Some(data) = erofs::data_of(&disk, file.as_bytes())? else {
+                    continue;
+                };
+                let its = data.start / PIECE..data.end.div_ceil(PIECE);
+                if head.is_some() {
+                    pieces.extend([its.start, its.end - 1]);
+                    continue;
                 }
+                if says {
+                    eprintln!(
+                        "dsl: a start may run {file}: {} pieces",
+                        its.end - its.start
+                    );
+                }
+                pieces.extend(its);
             }
         }
         let absent = add_first(system, by, &pieces)?;
@@ -1228,6 +1261,14 @@ mod tests {
         for other in [1, 12, 3, 20] {
             assert_eq!(made(other), Vec::<u64>::new(), "{other}");
         }
+        // Two that others read too are of this program, until one ended.
+        let record = Record::read(&system).unwrap().unwrap();
+        let remote = |_: &str, _| -> Arc<dyn Bytes> { server(0) as _ };
+        let all = record.made(&system, &remote);
+        let more = |piece: u64| all.more(pieces::place(piece, u64::MAX)).unwrap().len();
+        assert_eq!([more(1), more(1), more(12)], [0, 0, 4]);
+        all.rest();
+        assert_eq!(more(12), 0);
         std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
     }
 
