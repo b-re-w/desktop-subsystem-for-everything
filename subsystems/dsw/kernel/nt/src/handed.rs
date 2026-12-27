@@ -3,6 +3,7 @@
 
 use crate::acpi::Tables;
 use crate::bytes::u32_at;
+use crate::drivers::{Driver, List};
 use crate::firmware;
 use crate::linked::Linked;
 use crate::space::{Holds, Space, KERNEL};
@@ -56,6 +57,8 @@ pub struct Given<'a> {
     pub settings: &'a [u8],
     pub letters: &'a Letters,
     pub faults: &'a Faults,
+    /// The drivers that begin with it, in their order, each with its number among the linked ones.
+    pub drivers: &'a [(&'a Driver, usize)],
     pub tables: Tables,
     /// The words of its command line.
     pub options: &'a str,
@@ -334,6 +337,23 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     let libraries = libraries(space, symbols, given.linked)?;
     let head = layout.field("LoadOrderListHead")? as u64;
     linked(space, block_at + head, &libraries)?;
+    let link = symbols
+        .layout("_KLDR_DATA_TABLE_ENTRY")?
+        .field("InLoadOrderLinks")? as u64;
+    for list in List::ALL {
+        if !layout.fields.contains_key(list.field()) {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for (driver, index) in given.drivers.iter().filter(|(one, _)| one.list == list) {
+            let library = libraries
+                .get(*index)
+                .ok_or("a driver is not among the linked")?;
+            parts.push(first_driver(space, driver, library - link)?);
+        }
+        let head = layout.field(list.field())? as u64;
+        linked(space, block_at + head, &parts)?;
+    }
     if more.fields.contains_key("AttachedHives") {
         let head = more.field("AttachedHives")? as u64;
         let hive = attached(space, given.settings, settings)?;
@@ -348,6 +368,32 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         stack,
         processor,
     })
+}
+
+/// What one of the lists of drivers has of `driver`, whose entry among the libraries is at `library`.
+///
+/// No symbols of the kernel tell what it is. Its first four fields are public by the older headers, and what may be
+/// behind them is zero.
+fn first_driver(space: &mut Space<'_>, driver: &Driver, library: u64) -> Result<u64> {
+    const LEN: usize = 0x100;
+    const FILE: usize = 16;
+    const SETTINGS: usize = 32;
+    const LIBRARY: usize = 48;
+    let mut part = vec![0; LEN];
+    let settings = r"\Registry\Machine\System\CurrentControlSet\Services\";
+    let settings = format!("{settings}{}", driver.service);
+    for (place, text) in [(FILE, &driver.path), (SETTINGS, &settings)] {
+        let units = text.encode_utf16().chain([0]);
+        let text: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+        let at = space.give(&text, Holds::Heap)?;
+        // How long it is, without the zero at its end and with it, and where it is.
+        let with = u16::try_from(text.len()).map_err(|_| "a driver's name is too long")?;
+        part[place..place + 2].copy_from_slice(&(with - 2).to_le_bytes());
+        part[place + 2..place + 4].copy_from_slice(&with.to_le_bytes());
+        part[place + 8..place + 16].copy_from_slice(&at.to_le_bytes());
+    }
+    part[LIBRARY..LIBRARY + 8].copy_from_slice(&library.to_le_bytes());
+    space.give(&part, Holds::Heap)
 }
 
 /// The part that the hive `SYSTEM`, whose bytes are `file` and which is at `at`, has in the list of hives that the
@@ -569,17 +615,16 @@ fn libraries(space: &mut Space<'_>, symbols: &Symbols, linked: &Linked) -> Resul
             let units = text.encode_utf16().chain([0]);
             units.flat_map(u16::to_le_bytes).collect()
         };
-        let folder = r"\SystemRoot\system32\";
-        let path = wide(&format!("{folder}{}", library.name));
+        let path = wide(&format!(r"\SystemRoot\{}", library.path));
         let at = space.give(&path, Holds::Heap)?;
         let mut entry = Filled::new(&layout);
         entry.word("DllBase", library.base)?;
         entry.word("EntryPoint", library.entry)?;
         entry.number("SizeOfImage", library.len)?;
         // Without the zero at its end.
-        let before = folder.len() * 2;
         entry.text("FullDllName", (path.len() - 2, at))?;
-        let name = (path.len() - 2 - before, at + before as u64);
+        let name = library.name.encode_utf16().count() * 2;
+        let name = (name, at + (path.len() - 2 - name) as u64);
         entry.text("BaseDllName", name)?;
         entry.put("LoadCount", &1u16.to_le_bytes())?;
         parts.push(space.give(&entry.bytes, Holds::Heap)? + link);

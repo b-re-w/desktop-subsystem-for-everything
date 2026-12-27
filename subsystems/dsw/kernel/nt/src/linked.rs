@@ -21,6 +21,18 @@ const FARTHEST: usize = 8;
 pub trait Files {
     /// The file `name` of the installed system, in small letters. `None` when it has none.
     fn file(&self, name: &str) -> Option<Vec<u8>>;
+
+    /// Which folder below the system's own has the file `name`: `system32` or `system32\drivers`.
+    fn folder(&self, name: &str) -> &'static str {
+        let _ = name;
+        "system32"
+    }
+
+    /// The driver whose file is at `path` below the system's folder, as the settings say it. `None` when it is not
+    /// there.
+    fn driver(&self, path: &str) -> Option<Vec<u8>> {
+        self.file(&path.rsplit('\\').next()?.to_ascii_lowercase())
+    }
 }
 
 /// A library that stands in the guest's memory.
@@ -28,6 +40,8 @@ pub trait Files {
 pub struct Library {
     /// Its file's name, in small letters.
     pub name: String,
+    /// Its file, below the folder of the system.
+    pub path: String,
     /// The kernel's address of it.
     pub base: u64,
     pub len: u32,
@@ -60,6 +74,8 @@ pub struct Linked {
     /// How many bytes of addresses are left free behind each of them, for the kernel to put code of its own
     /// there.
     pub behind: u32,
+    /// Which of them is each driver that was asked for, and `None` for one whose file is not there.
+    pub drivers: Vec<Option<usize>>,
 }
 
 /// A library whose addresses are not all filled in yet.
@@ -87,6 +103,16 @@ fn stem(name: &str) -> &str {
 
 /// Puts the kernel `kernel` and every library that it needs into `space`.
 pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Linked> {
+    link_with(space, kernel, &[], files)
+}
+
+/// As [`link`], with the drivers whose files are at `drivers` below the system's folder and what those need.
+pub fn link_with(
+    space: &mut Space<'_>,
+    kernel: &str,
+    drivers: &[&str],
+    files: &dyn Files,
+) -> Result<Linked> {
     let sets = (files.file(API_SETS))
         .map(|file| ApiSets::read(&file).map_err(|why| format!("{API_SETS}: {why}")))
         .transpose()?;
@@ -98,6 +124,8 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         behind: 0,
     };
     linker.library(&kernel.to_ascii_lowercase())?;
+    let drivers = drivers.iter().map(|path| linker.driver(path));
+    let drivers = drivers.collect::<Result<_>>()?;
     let mut absent: Vec<String> = Vec::new();
     // Those that are named on the way come behind, and have their turn as well.
     let mut index = 0;
@@ -144,6 +172,7 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         absent,
         sets: linker.sets.map(|sets| sets.list).unwrap_or_default(),
         behind: linker.behind,
+        drivers,
     })
 }
 
@@ -193,13 +222,36 @@ impl Linker<'_, '_> {
         }
         let file = self.files.file(&name);
         let file = file.ok_or_else(|| format!("the installed system has no {name}"))?;
-        let one = self.load(&name, &file);
-        self.loaded
-            .push(one.map_err(|why| format!("{name}: {why}"))?);
-        Ok(Some(self.loaded.len() - 1))
+        let path = format!(r"{}\{name}", self.files.folder(&name));
+        self.add(&name, path, &file).map(Some)
     }
 
-    fn load(&mut self, name: &str, file: &[u8]) -> Result<Loading> {
+    /// Where the driver whose file is at `path` is among the loaded ones. `None` when there is no such file.
+    fn driver(&mut self, path: &str) -> Result<Option<usize>> {
+        let name = path
+            .rsplit('\\')
+            .next()
+            .unwrap_or(path)
+            .to_ascii_lowercase();
+        // The kernel's libraries are drivers as well, some of them, and nothing is there twice.
+        let known = self.loaded.iter().position(|one| one.library.name == name);
+        if known.is_some() {
+            return Ok(known);
+        }
+        match self.files.driver(path) {
+            Some(file) => self.add(&name, path.to_owned(), &file).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn add(&mut self, name: &str, path: String, file: &[u8]) -> Result<usize> {
+        let one = self.load(name, path, file);
+        self.loaded
+            .push(one.map_err(|why| format!("{name}: {why}"))?);
+        Ok(self.loaded.len() - 1)
+    }
+
+    fn load(&mut self, name: &str, path: String, file: &[u8]) -> Result<Loading> {
         let image = Image::read(file)?;
         if self.loaded.is_empty() {
             let own = image.sections.iter().find(|one| one.name == BEHIND);
@@ -234,6 +286,7 @@ impl Linker<'_, '_> {
         Ok(Loading {
             library: Library {
                 name: name.to_owned(),
+                path,
                 base,
                 len: image.len,
                 entry: base + u64::from(image.entry),
@@ -315,6 +368,7 @@ mod tests {
         let linked = link(&mut space, "ntoskrnl.exe", &files).unwrap();
         let names: Vec<_> = linked.libraries.iter().map(|one| &*one.name).collect();
         assert_eq!(names, ["ntoskrnl.exe", "hal.dll"]);
+        assert_eq!(linked.libraries[1].path, r"system32\hal.dll");
         assert!(linked.absent.is_empty());
         let (kernel, hal) = (&linked.libraries[0], &linked.libraries[1]);
         let symbols = kernel.symbols.as_ref().unwrap();

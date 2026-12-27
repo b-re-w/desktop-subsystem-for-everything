@@ -191,6 +191,9 @@ fn start(asked: &Asked) -> Result<(), String> {
     for library in &ready.linked.libraries {
         println!("{:#x} {:#x} {}", library.base, library.len, library.name);
     }
+    for missing in &ready.missing {
+        println!("the installed system has no {missing}, a driver that begins with it");
+    }
     for absent in &ready.linked.absent {
         println!("nothing stands for {absent}");
     }
