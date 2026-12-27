@@ -203,7 +203,6 @@ struct Asks {
     /// libcurl has the addresses of both.
     came: *mut Came,
     error: *mut [u8; ERROR_SIZE],
-    url: String,
 }
 
 /// The answers of some questions, one after the other.
@@ -233,7 +232,6 @@ impl Asks {
             easy,
             came: Box::into_raw(Box::default()),
             error: Box::into_raw(Box::new([0; ERROR_SIZE])),
-            url: question.url.clone(),
         };
         match asks.say(library, question) {
             Some(()) => Some(asks),
@@ -313,7 +311,7 @@ impl Asks {
             }
         };
         Stopped {
-            why: format!("{}: {}", self.url, said.to_string_lossy()),
+            why: said.to_string_lossy().into_owned(),
             code,
         }
     }
@@ -349,23 +347,23 @@ impl All {
         };
         let (library, multi) = (self.multi().library, self.multi().handle);
         let Some(asks) = Asks::new(library, &question) else {
-            self.fail(&question.url);
+            self.fail();
             return false;
         };
         // SAFETY: both are open, and the first is in no other.
         if unsafe { (library.multi_add)(multi, asks.easy) } != 0 {
             asks.over(library);
-            self.fail(&question.url);
+            self.fail();
             return false;
         }
         self.now = Some(asks);
         true
     }
 
-    fn fail(&mut self, url: &str) {
+    fn fail(&mut self) {
         self.left.clear();
         self.stopped = Some(Stopped {
-            why: format!("{url}: libcurl does not take the question"),
+            why: "libcurl does not take the question".to_owned(),
             code: FAILED_INIT,
         });
     }
@@ -408,7 +406,7 @@ impl All {
                 };
             }
             if code != 0 {
-                let why = format!("{}: libcurl does not go on ({code})", asks.url);
+                let why = format!("libcurl does not go on ({code})");
                 return Some(Err(Stopped {
                     why,
                     code: FAILED_INIT,

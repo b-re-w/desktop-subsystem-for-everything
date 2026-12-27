@@ -39,6 +39,7 @@ pub struct Question {
 /// Why an answer ended early.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stopped {
+    /// Without the address, which may be one that nobody else is to see. Who asked knows it.
     pub why: String,
     /// The number that `curl` ends with for it.
     pub code: i32,
