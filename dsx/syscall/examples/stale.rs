@@ -7,6 +7,10 @@
 //! touches a page, the page goes in one of these ways, and a second processor reads and writes there. What it
 //! finds is the page's old memory, the new one, or nothing.
 //!
+//! The other half asks the same of a partition that is gone: each guest process has a partition of its own
+//! with its page tables at one and the same address, so partitions are made and go one after the other here,
+//! each with a page of its own there, and each has to find its own.
+//!
 //!   stale [<rounds>]
 //!
 //! What it finds does not make it fail.
@@ -23,7 +27,7 @@ fn main() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod probe {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::ptr::null;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
@@ -402,6 +406,53 @@ mod probe {
         found
     }
 
+    /// Makes `count` partitions, of which `ALIVE` are there at a time, and says how many found another page
+    /// than their own, had what they wrote go elsewhere, and had their page written to by a later one.
+    fn one_after_the_other(count: usize) -> [usize; 3] {
+        const ALIVE: usize = 8;
+        let mut alive: VecDeque<(Partition, *mut u8, u8)> = VecDeque::new();
+        // The pages of those that are gone stay for as long again, to see who writes there.
+        let mut gone: VecDeque<(*mut u8, u8)> = VecDeque::new();
+        let mut wrong = [0; 3];
+        // SAFETY: the page is this function's, its partition is gone, and it is not used after this.
+        let checked = |wrong: &mut [usize; 3], (memory, has): (*mut u8, u8)| unsafe {
+            wrong[2] += usize::from(memory.read_volatile() != has);
+            VirtualFree(memory.cast(), 0, MEM_RELEASE);
+        };
+        for number in 0..count {
+            // Neighbours in time differ, and a page of zeros is nobody's.
+            let has = (number % 100 + 1) as u8;
+            let writes = has + 100;
+            let memory = own(LEN);
+            // SAFETY: the page is new, and no processor has it yet.
+            unsafe { memory.write_volatile(has) };
+            let partition = Partition::new();
+            partition.attach(memory);
+            partition.make(0);
+            let (reason, al) = partition.run(0, 0, 0);
+            wrong[0] += usize::from(reason != WHvRunVpExitReasonX64Halt || al != has);
+            let (reason, _) = partition.run(0, 16, writes);
+            // SAFETY: the page is there, and the processor left.
+            let there = unsafe { memory.read_volatile() };
+            wrong[1] += usize::from(reason != WHvRunVpExitReasonX64Halt || there != writes);
+            alive.push_back((partition, memory, there));
+            if alive.len() > ALIVE {
+                let (partition, memory, has) = alive.pop_front().expect("there are some");
+                drop(partition);
+                gone.push_back((memory, has));
+            }
+            if gone.len() > ALIVE {
+                checked(&mut wrong, gone.pop_front().expect("there are some"));
+            }
+        }
+        for (partition, memory, has) in alive {
+            drop(partition);
+            gone.push_back((memory, has));
+        }
+        gone.into_iter().for_each(|one| checked(&mut wrong, one));
+        wrong
+    }
+
     pub fn main() {
         let rounds = std::env::args()
             .nth(1)
@@ -427,6 +478,12 @@ mod probe {
                 );
             }
         }
+        let count = rounds * 100;
+        let [found, wrote, written] = one_after_the_other(count);
+        println!(
+            "partitions one after the other, {count}: {found} found another page than their own, \
+             {wrote} wrote elsewhere, {written} pages were written to by another"
+        );
         println!("stale: {wrong} times another page than the one that is there");
     }
 }
