@@ -2056,13 +2056,15 @@ pub struct KernelMemory {
 }
 
 /// What is in the host's memory now, in bytes, each page once however many processes hold it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InMemory {
     /// Of the kernel's memory. A page that nobody touched, or that went back to the host, is not in
     /// it, though the host keeps room for it.
     pub kernel: u64,
     /// Of files.
     pub files: u64,
+    /// Which pages of the kernel's memory those are: for each piece of [`VIEW`] bytes a bit for each.
+    pub pieces: BTreeMap<u64, u16>,
 }
 
 /// The guest's processes on this host. One of these answers one kernel.
@@ -2783,12 +2785,15 @@ impl<H: Host> Guests<H> {
             *once.entry((one.file, one.at)).or_default() |= one.pages;
         }
         let mut all = InMemory::default();
-        for (&(file, _), pages) in &once {
-            let of = match file {
-                file::POOL => &mut all.kernel,
-                _ => &mut all.files,
-            };
-            *of += u64::from(pages.count_ones()) * PAGE;
+        for ((file, at), pages) in once {
+            let bytes = u64::from(pages.count_ones()) * PAGE;
+            match file {
+                file::POOL => {
+                    all.kernel += bytes;
+                    all.pieces.insert(at, pages);
+                }
+                _ => all.files += bytes,
+            }
         }
         all
     }
@@ -7457,9 +7462,10 @@ mod tests {
         let all = InMemory {
             kernel: 4 * PAGE,
             files: 6 * PAGE,
+            pieces: [(VIEW, 0b1110), (2 * VIEW, 1)].into(),
         };
         let held = |wait| guests.in_memory(wait).unwrap().ok();
-        assert_eq!(held(soon), Some(all));
+        assert_eq!(held(soon), Some(all.clone()));
         // One that does not answer holds up nobody, and is asked by one thread at most.
         let quiet = locked(&silent);
         assert_eq!(held(Duration::from_millis(50)), None);
