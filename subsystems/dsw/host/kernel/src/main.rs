@@ -32,6 +32,8 @@
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reads;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod reasons;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod trace;
