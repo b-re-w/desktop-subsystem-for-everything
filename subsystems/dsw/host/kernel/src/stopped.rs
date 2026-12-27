@@ -123,6 +123,13 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     }
 }
 
+/// Where the kernel's function `name` is.
+pub fn function(ready: &Ready, symbols: &[u8], name: &str) -> Option<u64> {
+    let kernel = ready.linked.libraries.first()?;
+    let inside = place_of(symbols, &kernel.sections, name)?;
+    Some(kernel.base + u64::from(inside))
+}
+
 /// The address that `place` is: a name of the symbols', a number, `gates` for where the processor's gates are
 /// `processor` for what the kernel keeps of it or `handed` for
 /// what the loader hands it, with `+` and a number behind it for what is further on.
@@ -154,11 +161,7 @@ pub fn address(
         "gates" => Some(ready.start.gates.base),
         "processor" => register(Reg::GsBase),
         "handed" => register(Reg::Rcx),
-        _ => number(place).or_else(|| {
-            let kernel = ready.linked.libraries.first()?;
-            let inside = place_of(symbols, &kernel.sections, place)?;
-            Some(kernel.base + u64::from(inside))
-        }),
+        _ => number(place).or_else(|| function(ready, symbols, place)),
     }
 }
 
