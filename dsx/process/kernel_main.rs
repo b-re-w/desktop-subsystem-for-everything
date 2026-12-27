@@ -1173,10 +1173,17 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     if let Some(place) = memory_place {
         answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
+    // At a mark of the start only the names are asked for: that every process looks at what it holds takes
+    // up to seconds there, and what the marks measure would be that.
     #[cfg(feature = "settle-dump")]
-    let say_spent = move || {
+    let say_spent = move |with_held: bool| {
         guests.say_spent(|| {
-            let (told, _) = asked(guests);
+            let told = match with_held {
+                true => asked(guests).0,
+                false => {
+                    dsx_kernel::start::census(CENSUS_WAIT, Default::default()).unwrap_or_default()
+                }
+            };
             (told.processes.into_iter())
                 .map(|process| (process.space, (process.pid, process.name)))
                 .collect()
@@ -1188,13 +1195,13 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         .spawn(move || {
             for mark in spent_at {
                 eprintln!("spent: until {mark}");
-                say_spent();
+                say_spent(false);
             }
         })
         .ok();
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]
-        say_spent();
+        say_spent(true);
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
