@@ -192,7 +192,13 @@ pub struct Watch<'a> {
     pub begins: &'a mut dyn FnMut(Option<Stopper>),
     /// Hears how the run stands whenever it was stopped so, and says whether it goes on.
     pub stands: &'a mut dyn FnMut(&Ran) -> bool,
+    /// Hears where the code goes on after every instruction, with how to learn how it stands. It takes many
+    /// times as long.
+    pub steps: Option<Steps<'a>>,
 }
+
+#[cfg(target_arch = "x86_64")]
+pub type Steps<'a> = &'a mut dyn FnMut(u64, &dyn Fn() -> Option<Standing>);
 
 /// A fault, with how the processor stood as it was made.
 #[cfg(target_arch = "x86_64")]
@@ -239,12 +245,12 @@ pub struct Ran {
 #[cfg(target_arch = "x86_64")]
 pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
-    let made = match watch.is_some() {
-        true => match Bare::watching(memory, NAME) {
+    let made = match &watch {
+        Some(watch) => match Bare::watching(memory, NAME, watch.steps.is_some()) {
             Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory, NAME),
             made => made,
         },
-        false => Bare::new(memory, NAME),
+        None => Bare::new(memory, NAME),
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
@@ -353,6 +359,12 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             Left::Fault(fault) => {
                 meet(&bare, &mut faults, fault)?;
             }
+            Left::Step { at } => {
+                let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
+                if let Some(steps) = steps {
+                    steps(at, &|| bare.standing().ok());
+                }
+            }
             Left::Halted => break "it stopped its processor".to_owned(),
             Left::Missing { at, write } => {
                 let what = if write { "wrote to" } else { "read" };
@@ -429,6 +441,7 @@ mod tests {
                         }
                         heard == 1
                     },
+                    steps: None,
                 }),
             );
             let Ended::Stopped(_, standing) = ran.unwrap().ended else {
@@ -840,6 +853,27 @@ mod tests {
             assert_eq!(ended, Ended::Returned(42));
         }
 
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_every_instruction_is_told_to_whoever_asks_for_it() {
+            let memory = Pool::create(64 << 20).unwrap();
+            let files = kernel(vec![0xF4]);
+            let ready = function(&memory, &files, "hal.dll", "Twice", &[21]).unwrap();
+            let mut told = Vec::new();
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: Some(&mut |at, standing| told.push((at, standing().unwrap().result))),
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(42));
+            // After the first instruction the code stands at the second one, with its result.
+            let entry = ready.linked.libraries[0].export("Twice").unwrap();
+            assert_eq!(told[0], (entry + 4, 42));
+            assert_eq!(told[1].1, 42);
+        }
+
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
         fn x_fr33_calls_and_faults_of_a_program_go_to_the_kernels_own_code_in_the_compartment() {
@@ -889,6 +923,7 @@ mod tests {
                 Some(Watch {
                     begins: &mut |_| {},
                     stands: &mut |_| true,
+                    steps: None,
                 }),
             )
             .unwrap();

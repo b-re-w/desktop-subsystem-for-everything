@@ -12,8 +12,9 @@ use dsx_syscall::bare::Start;
 
 /// How long the first stack is.
 const STACK: u64 = 6 * PAGE;
-/// How much room is behind it. The kernel goes on to more stacks of that length there, such as the one it is
-/// on while it looks after a fault, without a word in what it is handed: it was seen to use three.
+/// How much room is behind it. The kernel takes more stacks of that length there, for its faults and its
+/// interrupts, each behind a page that it leaves alone, without a word in what it is handed. It was seen to
+/// use two.
 const MORE_STACKS: u64 = 4 * STACK;
 
 /// The tables of letters: of the two old sets of them, and of small and large ones.

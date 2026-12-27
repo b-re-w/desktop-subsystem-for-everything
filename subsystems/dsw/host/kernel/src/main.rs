@@ -3,13 +3,15 @@
 //!
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
-//!            [--show <place>[:<structure>]]...
+//!            [--show <place>[:<structure>]]... [--trace <depth>]
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
 //!                          in that time, then how, and ends. `--show` has it say what is
 //!                          in a structure then, such as `KiInitialThread:_KTHREAD`,
 //!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
-//!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`
+//!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
+//!                          functions the kernel goes into, as many inside each other as `depth`, and
+//!                          what each returns, which takes many times as long
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -24,6 +26,8 @@
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod trace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -37,7 +41,7 @@ use dsx_memory::Pool;
 const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -51,6 +55,7 @@ struct Asked {
     about: bool,
     seconds: Option<u64>,
     show: Vec<String>,
+    trace: Option<u64>,
 }
 
 /// A number as it is typed, `0x` before one of base 16.
@@ -71,6 +76,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
+            "--trace" => asked.trace = Some(number(words.next()?)?),
             "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
             "--call" => {
@@ -215,12 +221,23 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         Some(stopper) => stop_when_asked(stopper, asked.seconds, says.clone()),
         None => println!("on this host the run cannot be stopped from outside"),
     };
+    let depth = asked.trace.and_then(|depth| usize::try_from(depth).ok());
+    let mut trace = depth.map(|depth| trace::Trace::new(ready, symbols, memory, depth));
+    let mut step = |at: u64, standing: &dyn Fn() -> Option<_>| {
+        if let Some(trace) = &mut trace {
+            trace.step(at, standing);
+        }
+    };
     // Only whoever has the symbols looks into a run.
     let watch = (!symbols.is_empty()).then_some(Watch {
         begins: &mut begins,
         stands: &mut stands,
+        steps: depth.is_some().then_some(&mut step),
     });
     let ran = run(memory, &ready.start, watch)?;
+    if let Some(trace) = &trace {
+        println!("{} instructions were gone through", trace.steps);
+    }
     match &ran.ended {
         Ended::Returned(result) => {
             println!("returned {result:#x}");
@@ -264,6 +281,8 @@ mod tests {
         assert_eq!(asked.seconds, Some(20));
         let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
         assert_eq!(asked.show, ["a:_B", "c:_D"]);
+        let asked = read(&words("--symbols k.pdb --trace 4")).unwrap();
+        assert_eq!(asked.trace, Some(4));
         for wrong in [
             "--system s",
             "--about --symbols k.pdb",

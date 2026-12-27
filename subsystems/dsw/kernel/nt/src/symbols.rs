@@ -275,6 +275,15 @@ pub fn place_of(file: &[u8], sections: &[u32], wanted: &str) -> Option<u32> {
     found
 }
 
+/// Every place with a public name, as [`name_of`] has places. None of a file that is not whole.
+pub fn names(file: &[u8], sections: &[u32]) -> Vec<(u32, String)> {
+    let mut all = Vec::new();
+    let _ = each_name(file, sections, |place, name| {
+        all.push((place, name.to_owned()))
+    });
+    all
+}
+
 /// Tells `each` of every place with a public name. `None` for a file that is not whole.
 fn each_name(file: &[u8], sections: &[u32], mut each: impl FnMut(u32, &str)) -> Option<()> {
     const PLACES: usize = 3;
