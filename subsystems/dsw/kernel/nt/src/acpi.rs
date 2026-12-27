@@ -57,8 +57,18 @@ fn facts(devices: u64) -> Vec<u8> {
     table(b"FACP", 6, &body)
 }
 
-/// The table of interrupt controllers: that of each of `processors`.
-fn controllers(processors: u8) -> Vec<u8> {
+/// What a unit for the interrupts of devices says of itself: its version, and the number of its last line.
+const UNIT: u32 = 0x20 | 23 << 16;
+/// Where that is read in its page.
+const WINDOW: usize = 0x10;
+
+/// The table of interrupt controllers: that of each of `processors`, and the unit for the interrupts of
+/// devices, whose page is at `unit`.
+///
+/// The kernel's HAL takes the processors' own controllers only together with such a unit, so one is there.
+/// No device is at any of its lines and none ever will be, so there is nothing for it to do: it is a page of
+/// memory that says how many lines it has when it is asked first, and keeps what is written to it last.
+fn controllers(processors: u8, unit: u32) -> Vec<u8> {
     let mut body = (dsx_syscall::bare::LOCAL_APIC as u32)
         .to_le_bytes()
         .to_vec();
@@ -68,6 +78,10 @@ fn controllers(processors: u8) -> Vec<u8> {
         body.extend([0, 8, number, number]);
         body.extend(1u32.to_le_bytes());
     }
+    // Its number and its first line are 0.
+    body.extend([1, 12, 0, 0]);
+    body.extend(unit.to_le_bytes());
+    body.extend(0u32.to_le_bytes());
     table(b"APIC", 5, &body)
 }
 
@@ -82,6 +96,9 @@ pub struct Tables {
 
 /// Puts the tables for `processors` into `space`.
 pub fn put(space: &mut Space<'_>, processors: u8) -> Result<Tables> {
+    let unit = space.take(PAGE, PAGE, Holds::Firmware)?;
+    space.put(unit + WINDOW as u64, &UNIT.to_le_bytes())?;
+    let unit = u32::try_from(unit).map_err(|_| "the interrupt unit is too far up in memory")?;
     // They name each other by their places in memory.
     let at = space.take(PAGE, PAGE, Holds::Firmware)?;
     let mut bytes = Vec::new();
@@ -92,7 +109,7 @@ pub fn put(space: &mut Space<'_>, processors: u8) -> Result<Tables> {
         place
     };
     let devices = add(table(b"DSDT", 2, &[]));
-    let listed = [add(facts(devices)), add(controllers(processors))];
+    let listed = [add(facts(devices)), add(controllers(processors, unit))];
     let list = add(table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat()));
     space.put(at, &bytes)?;
     space.map(KERNEL + at, at, PAGE, dsx_memory::Access::READ_WRITE)?;
@@ -130,6 +147,13 @@ mod tests {
         assert_eq!(&table(u64_at(&facts, 140).unwrap())[..4], b"DSDT");
         let controllers = table(u64_at(&all, HEADER + 8).unwrap());
         assert_eq!(&controllers[..4], b"APIC");
-        assert_eq!(controllers.len(), HEADER + 8 + 2 * 8);
+        assert_eq!(controllers.len(), HEADER + 8 + 2 * 8 + 12);
+        // The unit is in memory that nobody else gets, and has 24 lines.
+        let unit = &controllers[HEADER + 8 + 2 * 8..];
+        assert_eq!(unit[..4], [1, 12, 0, 0]);
+        let at = place(unit, 4).unwrap() as u64;
+        assert_eq!(read(at + 0x10, 4), [0x20, 0, 23, 0]);
+        let taken = space.taken().iter().find(|one| one.at == at).unwrap();
+        assert_eq!((taken.len, taken.holds), (PAGE, Holds::Firmware));
     }
 }
