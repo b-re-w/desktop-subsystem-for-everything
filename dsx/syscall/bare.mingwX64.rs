@@ -8,10 +8,11 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use crate::bare::{described, Left, Standing, Start, Table};
+use crate::bare::{described, Fault, Left, Standing, Start, Table};
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, VIEW};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use windows_sys::Win32::System::Hypervisor::*;
@@ -59,10 +60,18 @@ pub struct Bare<'a> {
     /// Which pieces of the pool the partition has.
     has: Vec<bool>,
     asked: Asked,
+    /// The last faults, where they are asked for.
+    faults: VecDeque<Fault>,
 }
 
+/// How many faults are kept.
+const KEPT: usize = 32;
+/// The exceptions that are faults: not those of a debugger, and not the interrupt that nothing keeps off.
+const FAULTS: u64 = 0xFFFF_FFFF & !(1 << 1 | 1 << 2 | 1 << 3);
+const PAGE_FAULT: u8 = 14;
+
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, name: [u8; 12]) -> Result<Self> {
+    pub fn new(pool: &'a Pool, name: [u8; 12], watch: bool) -> Result<Self> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: room for the handle.
         check("WHvCreatePartition", unsafe {
@@ -76,7 +85,22 @@ impl<'a> Bare<'a> {
             })
         };
         property(WHvPartitionPropertyCodeProcessorCount, 1, 4)?;
-        property(WHvPartitionPropertyCodeExtendedVmExits, EXITS, 8)?;
+        if watch {
+            let (mut can, mut written) = (0u64, 0u32);
+            // SAFETY: room for the eight bytes that the capability has.
+            check("WHvGetCapability", unsafe {
+                WHvGetCapability(
+                    WHvCapabilityCodeExceptionExitBitmap,
+                    (&raw mut can).cast(),
+                    8,
+                    &mut written,
+                )
+            })?;
+            let faults = can & FAULTS;
+            property(WHvPartitionPropertyCodeExceptionExitBitmap, faults, 8)?;
+        }
+        let exits = if watch { EXITS | 1 << 2 } else { EXITS };
+        property(WHvPartitionPropertyCodeExtendedVmExits, exits, 8)?;
         property(
             WHvPartitionPropertyCodeLocalApicEmulationMode,
             WHvX64LocalApicEmulationModeXApic as u64,
@@ -96,7 +120,12 @@ impl<'a> Bare<'a> {
             name,
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
+            faults: VecDeque::new(),
         })
+    }
+
+    pub fn faults(&self) -> Vec<Fault> {
+        self.faults.iter().copied().collect()
     }
 
     fn set(&self, name: WHV_REGISTER_NAME, value: WHV_REGISTER_VALUE) -> Result<()> {
@@ -221,7 +250,8 @@ impl<'a> Bare<'a> {
                         let asked = &context.Anonymous.CpuidAccess;
                         let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
                         let values = host_cpuid(leaf, subleaf);
-                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, &self.name);
+                        let on = self.word(WHvX64RegisterCr4)?;
+                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, &self.name, on);
                         self.set_word(WHvX64RegisterRax, eax.into())?;
                         self.set_word(WHvX64RegisterRbx, ebx.into())?;
                         self.set_word(WHvX64RegisterRcx, ecx.into())?;
@@ -269,6 +299,18 @@ impl<'a> Bare<'a> {
                         let value = access.Rdx << 32 | access.Rax & mask(4);
                         return Ok(Left::RegisterWrite { number, value });
                     }
+                    WHvRunVpExitReasonException => {
+                        let told = &context.Anonymous.VpException;
+                        let fault = Fault {
+                            vector: told.ExceptionType,
+                            code: told.ErrorCode,
+                            address: told.ExceptionParameter,
+                            at,
+                        };
+                        // The lowest bit says that it brings a code.
+                        let has_code = told.ExceptionInfo.AsUINT32 & 1 != 0;
+                        self.go_on_to(&fault, has_code)?;
+                    }
                     WHvRunVpExitReasonX64Halt => return Ok(Left::Halted),
                     WHvRunVpExitReasonCanceled => return Ok(Left::Interrupted),
                     WHvRunVpExitReasonUnrecoverableException => {
@@ -280,6 +322,27 @@ impl<'a> Bare<'a> {
                 }
             }
         }
+    }
+
+    /// Has the processor go to the code's own handler of `fault`, as if nothing had been told.
+    fn go_on_to(&mut self, fault: &Fault, has_code: bool) -> Result<()> {
+        if self.faults.len() == KEPT {
+            self.faults.pop_front();
+        }
+        let address = if fault.vector == PAGE_FAULT {
+            fault.address
+        } else {
+            0
+        };
+        self.faults.push_back(Fault { address, ..*fault });
+        if fault.vector == PAGE_FAULT {
+            self.set_word(WHvX64RegisterCr2, fault.address)?;
+        }
+        let mut waits = 1 | 3 << 1 | u64::from(fault.vector) << 16;
+        if has_code {
+            waits |= 1 << 4 | u64::from(fault.code) << 32;
+        }
+        self.set_word(WHvRegisterPendingInterruption, waits)
     }
 
     pub fn give(&mut self, value: u64) -> Result<()> {

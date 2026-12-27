@@ -3,7 +3,7 @@
 //! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
 //! sleeps in the host until there is something for it.
 
-use crate::bare::{described, Left, Standing, Start, Table, HYPERVISOR};
+use crate::bare::{described, Fault, Left, Standing, Start, Table, HYPERVISOR};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
     CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_VCPU_MMAP_SIZE, SET_CPUID2,
@@ -67,7 +67,14 @@ impl Drop for Bare<'_> {
 }
 
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, name: [u8; 12]) -> Result<Self> {
+    /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
+    pub fn new(pool: &'a Pool, name: [u8; 12], watch: bool) -> Result<Self> {
+        if watch {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the host's KVM does not tell of the faults that the code handles itself",
+            ));
+        }
         let kvm = kvm()?;
         // SAFETY (each request below): it takes the number or the structure it is given.
         let vm = owned(unsafe { asked(kvm.as_raw_fd(), CREATE_VM, 0)? });
@@ -121,6 +128,10 @@ impl<'a> Bare<'a> {
             asked: Asked::Nothing,
             _memory: PhantomData,
         })
+    }
+
+    pub fn faults(&self) -> Vec<Fault> {
+        Vec::new()
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {
@@ -253,19 +264,19 @@ fn nothing_asked() -> Error {
     Error::other("the code asked for nothing that could be answered so")
 }
 
-/// Changes what KVM says of a processor to what it says of the one here: a count, a gap, and entries of
+/// Changes what KVM says of a processor, but for what the code turns on, which KVM says itself, to what it says of the one here: a count, a gap, and entries of
 /// ten words, the leaf, the one below it, flags, four values, and room.
 fn describe(leaves: &mut Vec<u32>, name: &[u8; 12]) {
     let count = leaves[0] as usize;
     let mut is_named = false;
     for entry in leaves[2..][..count * 10].chunks_exact_mut(10) {
         let values = [entry[3], entry[4], entry[5], entry[6]];
-        let values = described(entry[0], entry[1], values, name);
+        let values = described(entry[0], entry[1], values, name, 0);
         entry[3..7].copy_from_slice(&values);
         is_named |= entry[0] == HYPERVISOR;
     }
     if !is_named {
-        let [a, b, c, d] = described(HYPERVISOR, 0, [0; 4], name);
+        let [a, b, c, d] = described(HYPERVISOR, 0, [0; 4], name, 0);
         leaves.truncate(2 + count * 10);
         leaves.extend([HYPERVISOR, 0, 0, a, b, c, d, 0, 0, 0]);
         leaves[0] += 1;

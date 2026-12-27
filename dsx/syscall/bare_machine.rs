@@ -1,6 +1,6 @@
 //! The compartment itself, on a host that can make one ([`crate::bare`]).
 
-use super::{Left, Standing, Start, LOCAL_APIC};
+use super::{Fault, Left, Standing, Start, LOCAL_APIC};
 use dsx_memory::Pool;
 use std::io::{Error, Result};
 
@@ -20,14 +20,30 @@ impl<'a> Bare<'a> {
     /// One whose memory is `pool`, from address 0. `name` is the hypervisor's, as the code reads it.
     /// Nothing of the pool is taken for it: what is not there yet comes as the code reaches for it.
     pub fn new(pool: &'a Pool, name: &[u8; 12]) -> Result<Self> {
+        Self::made(pool, name, false)
+    }
+
+    /// As [`Bare::new`], with the last faults of the code kept ([`Bare::faults`]), for whoever looks into it.
+    /// Each leaves the compartment and goes back to the code, which costs time. An error of the kind
+    /// [`std::io::ErrorKind::Unsupported`] where the host has no way for it.
+    pub fn watching(pool: &'a Pool, name: &[u8; 12]) -> Result<Self> {
+        Self::made(pool, name, true)
+    }
+
+    fn made(pool: &'a Pool, name: &[u8; 12], watch: bool) -> Result<Self> {
         if pool.len() > LOCAL_APIC {
             return Err(Error::other(
                 "the guest's memory reaches the address of the processor's own interrupt controller",
             ));
         }
         Ok(Self {
-            host: host::Bare::new(pool, *name)?,
+            host: host::Bare::new(pool, *name, watch)?,
         })
+    }
+
+    /// The last faults, the oldest first. None where they are not kept.
+    pub fn faults(&self) -> Vec<Fault> {
+        self.host.faults()
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {

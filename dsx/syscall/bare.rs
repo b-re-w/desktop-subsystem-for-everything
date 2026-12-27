@@ -68,6 +68,18 @@ pub enum Left {
     Broken(String),
 }
 
+/// A fault that the code made, which went on to the code's own handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    /// Its number, and the code that some have.
+    pub vector: u8,
+    pub code: u32,
+    /// What a page fault was at.
+    pub address: u64,
+    /// The instruction that made it.
+    pub at: u64,
+}
+
 /// The registers of the processor, as a report has them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Standing {
@@ -97,7 +109,8 @@ pub const LOCAL_APIC: u64 = 0xFEE0_0000;
 const HYPERVISOR: u32 = 0x4000_0000;
 
 /// What `cpuid` says of the one processor of such a compartment, for the four `values` that the host's
-/// own says for the leaf: eax, ebx, ecx and edx.
+/// own says for the leaf: eax, ebx, ecx and edx. `on` is what the code turned on (CR4), of which two bits
+/// say.
 // It is the same on every host, and used on those that make such a compartment.
 #[cfg_attr(
     not(all(
@@ -106,12 +119,21 @@ const HYPERVISOR: u32 = 0x4000_0000;
     )),
     allow(dead_code)
 )]
-fn described(leaf: u32, subleaf: u32, values: [u32; 4], name: &[u8; 12]) -> [u32; 4] {
+fn described(leaf: u32, subleaf: u32, values: [u32; 4], name: &[u8; 12], on: u64) -> [u32; 4] {
     let [eax, ebx, ecx, edx] = values;
     let word = |at: usize| u32::from_le_bytes([name[at], name[at + 1], name[at + 2], name[at + 3]]);
+    let follows =
+        |word: u32, bit: u32, of: u32| word & !(1 << bit) | ((on >> of & 1) as u32) << bit;
     match (leaf, subleaf) {
-        // One processor, the first, and a hypervisor under it.
-        (1, _) => [eax, (ebx & 0xFFFF) | 1 << 16, ecx | 1 << 31, edx],
+        // One processor, the first, and a hypervisor under it. Whether the extended state is on is the
+        // code's own to turn on, and so is the use of protection keys.
+        (1, _) => [
+            eax,
+            (ebx & 0xFFFF) | 1 << 16,
+            follows(ecx | 1 << 31, 27, 18),
+            edx,
+        ],
+        (7, 0) => [eax, ebx, follows(ecx, 4, 22), edx],
         // The caches are shared with no other processor.
         (4, _) => [eax & 0x3FFF, ebx, ecx, edx],
         // A core of one thread, and a package of one core.
@@ -137,19 +159,28 @@ mod tests {
     fn x_fr24_the_one_processor_is_the_hosts_and_says_that_a_hypervisor_is_there() {
         let name = b"DSX DSX DSX ";
         let all = [u32::MAX; 4];
-        let [eax, ebx, ecx, edx] = described(1, 0, [7, 0x1234_5678, 1 << 5, 9], name);
+        let [eax, ebx, ecx, edx] = described(1, 0, [7, 0x1234_5678, 1 << 5, 9], name, 0);
         assert_eq!((eax, edx), (7, 9));
         assert_eq!(ebx, 0x0001_5678);
         assert_eq!(ecx, 1 << 31 | 1 << 5);
-        let [last, a, b, c] = described(HYPERVISOR, 0, all, name);
+        let [last, a, b, c] = described(HYPERVISOR, 0, all, name, 0);
         assert_eq!(last, HYPERVISOR);
         assert_eq!([a, b, c].map(u32::to_le_bytes).concat(), name);
-        assert_eq!(described(HYPERVISOR + 1, 0, all, name), [0; 4]);
+        assert_eq!(described(HYPERVISOR + 1, 0, all, name, 0), [0; 4]);
         // A processor alone in its core, which is alone in its package.
-        assert_eq!(described(0xB, 0, all, name)[1], 1);
-        assert_eq!(described(0xB, 1, all, name)[2] >> 8, 2);
-        assert_eq!(described(0xB, 2, all, name), [0, 0, 2, 0]);
-        // What it can do is the host's.
-        assert_eq!(described(7, 0, all, name), all);
+        assert_eq!(described(0xB, 0, all, name, 0)[1], 1);
+        assert_eq!(described(0xB, 1, all, name, 0)[2] >> 8, 2);
+        assert_eq!(described(0xB, 2, all, name, 0), [0, 0, 2, 0]);
+        // What it can do is the host's, and what is turned on is the code's.
+        assert_eq!(described(7, 1, all, name, 0), all);
+        let keys = 1 << 4;
+        assert_eq!(described(7, 0, all, name, 0)[2], !keys);
+        assert_eq!(described(7, 0, all, name, 1 << 22)[2], u32::MAX);
+        let extended = 1 << 27;
+        assert_eq!(described(1, 0, all, name, 0)[2] & extended, 0);
+        assert_eq!(
+            described(1, 0, [0; 4], name, 1 << 18)[2] & extended,
+            extended
+        );
     }
 }
