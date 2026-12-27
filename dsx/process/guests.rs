@@ -53,6 +53,7 @@ use crate::kernel::wait_of;
 use crate::named::{Named, Program};
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
+use dsx_base::allowed::{Allowed, Use};
 use dsx_kernel::apart::{Done, Later};
 use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_kernel::lock_wait;
@@ -1726,6 +1727,8 @@ pub struct Guests<H: Host = ThisHost> {
     not_found: AtomicU64,
     /// The kernel's code runs in the compartments of the processes too ([`Spaces::kernel_inside`]).
     inside: AtomicBool,
+    /// What each process may use of the host, by its space. `None` where nothing is refused by app.
+    allowed: Option<Arc<Allowed>>,
     /// Where the time of the guest's threads went since it was said before. Nothing else is
     /// locked under it.
     #[cfg(feature = "settle-dump")]
@@ -1805,6 +1808,7 @@ impl<H: Host> Guests<H> {
             not_through: Mutex::default(),
             not_found: AtomicU64::new(0),
             inside: AtomicBool::new(false),
+            allowed: None,
             #[cfg(feature = "settle-dump")]
             spent: Arc::default(),
             #[cfg(feature = "settle-dump")]
@@ -1818,6 +1822,30 @@ impl<H: Host> Guests<H> {
     pub fn with_ahead(mut self, mode: Mode) -> Self {
         self.ahead = makes_ahead(mode, &self.host, &self.memory, &self.named);
         self
+    }
+
+    /// The same with `allowed` asked before a process has a socket of the host's or anything else that
+    /// leads to a network. It goes by the numbers of the spaces, and whoever starts an app says of its
+    /// first one what the app may use. A process that another one starts has what that one has.
+    pub fn with_allowed(mut self, allowed: Arc<Allowed>) -> Self {
+        self.allowed = Some(allowed);
+        self
+    }
+
+    /// Whether the process of `thread` may use the host's network.
+    fn may_use_network(&self, thread: u64) -> std::io::Result<()> {
+        let Some(allowed) = &self.allowed else {
+            return Ok(());
+        };
+        let space = self.held().threads.get(&thread).map(|(space, _)| *space);
+        allowed.check(space.ok_or(std::io::ErrorKind::NotFound)?, Use::Network)
+    }
+
+    /// `space` is of a process that `maker` started, or that goes on with another program.
+    fn is_made_by(&self, space: u64, maker: u64) {
+        if let Some(allowed) = &self.allowed {
+            allowed.born(space, maker);
+        }
     }
 
     /// The user opened the app whose processes go by `name`, or without one a program that runs from
@@ -4186,6 +4214,7 @@ impl<H: Host> Spaces for Guests<H> {
         kind: spaces::SocketKind,
         count: usize,
     ) -> std::io::Result<bool> {
+        self.may_use_network(thread)?;
         let gone = std::io::ErrorKind::NotFound;
         let kind = socket_of(kind);
         let (_, known) = (self.thread(thread)).ok_or(gone)?;
@@ -4227,6 +4256,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn sockets(&self, thread: u64, kind: spaces::SocketKind) -> std::io::Result<Later> {
+        self.may_use_network(thread)?;
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
@@ -4247,6 +4277,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn socket(&self, thread: u64, kind: spaces::SocketKind) -> std::io::Result<usize> {
+        self.may_use_network(thread)?;
         let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
         let mut known = locked(&known);
         let kind = socket_of(kind);
@@ -4256,6 +4287,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<PipeEnd> {
+        self.may_use_network(thread)?;
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
@@ -4265,6 +4297,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn proxy(&self, thread: u64) -> std::io::Result<(PipeEnd, Fetch)> {
+        self.may_use_network(thread)?;
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
@@ -4696,6 +4729,9 @@ impl<H: Host> Spaces for Guests<H> {
         };
         self.ahead.closes(space);
         self.named.forget(space);
+        if let Some(allowed) = &self.allowed {
+            allowed.ended(space);
+        }
         #[cfg(feature = "settle-dump")]
         for (_, known) in gone.0.values() {
             self.spent_by(&locked(known));
@@ -4959,6 +4995,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn pass(&self, from: u64, to: u64, thread: u64) {
+        self.is_made_by(to, from);
         let _timed = Timed::Renew {
             from,
             to,
@@ -5550,6 +5587,10 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn begins(&self, space: u64, maker: u64, name: Option<&str>) -> bool {
+        // Nobody makes the one of a process that takes a new program: that is told as it passes.
+        if maker != 0 {
+            self.is_made_by(space, maker);
+        }
         self.ahead.begins(space, maker, name)
     }
 
@@ -7615,6 +7656,68 @@ mod tests {
         }
         let begins = locked(&guests.host.0);
         assert_eq!((begins[0].barriers, begins[1].barriers), (0, 1 << 4));
+    }
+
+    /// The switches of an app hold for every process it has, and a thread is asked by the process it is
+    /// in. Without switches nothing is refused.
+    #[test]
+    fn x_fr34_a_process_has_no_socket_of_the_hosts_when_its_app_may_not_use_the_network() {
+        let allowed = Arc::new(Allowed::new());
+        let guests = Guests::with_host(AskedToStart::default()).with_allowed(allowed.clone());
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        assert!(guests.memory.set(pool).is_ok());
+        let mut network = dsx_base::allowed::Grants::default();
+        network.set(Use::Network, true);
+        let kind = spaces::SocketKind {
+            ipv6: false,
+            datagrams: false,
+            echoes: false,
+        };
+        let refused = std::io::ErrorKind::PermissionDenied;
+        for (at, (grants, may)) in [(network, true), (Default::default(), false)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = at as u64 * 3 * PAGE;
+            let app = guests.open(at, 1).unwrap();
+            allowed.begins(app, grants);
+            let child = guests.open(at + PAGE, 1).unwrap();
+            guests.begins(child, app, None);
+            let again = guests.open(at + 2 * PAGE, 1).unwrap();
+            guests.pass(child, again, 0);
+            for space in [app, child, again] {
+                let known = Thread {
+                    guest: Arc::new(NoProcess::default()),
+                    channel: Arc::new(Channel::create(Channel::SPIN).unwrap()),
+                    begins: false,
+                    place: Some(0),
+                    host_at: None,
+                    owed: Owed::Nothing,
+                    debug: None,
+                    making: None,
+                    made: Vec::new(),
+                    renewed: false,
+                    inside: None,
+                    end: None,
+                    door: 0,
+                };
+                let thread = guests.held().add(space, Arc::new(Mutex::new(known)));
+                let answers = [
+                    guests.socket(thread, kind).unwrap_err().kind(),
+                    guests.names(thread, true).map(drop).unwrap_err().kind(),
+                    guests.proxy(thread).map(drop).unwrap_err().kind(),
+                    guests.sockets(thread, kind).map(drop).unwrap_err().kind(),
+                ];
+                // What is allowed is asked of the process, which has made nothing here.
+                assert_eq!(answers.contains(&refused), !may, "{answers:?}");
+                let asked = guests
+                    .make_several(thread, kind, 1)
+                    .map_err(|why| why.kind());
+                assert_eq!(asked == Err(refused), !may);
+            }
+            guests.close(again, false);
+            assert!(allowed.check(again, Use::Network).is_err());
+        }
     }
 
     /// A host that says what it was asked for and starts nothing that lives.
