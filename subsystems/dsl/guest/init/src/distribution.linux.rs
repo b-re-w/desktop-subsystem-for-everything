@@ -334,6 +334,7 @@ impl Distribution<'_> {
                 _ => {}
             }
         }
+        say_updated(&added, &system)?;
         keep_times(&added, &system)?;
         mount(
             "overlay",
@@ -810,6 +811,31 @@ fn place_of(added: &Path, system: &Path, path: &str) -> io::Result<PathBuf> {
     Ok(added.join(&real))
 }
 
+/// What systemd looks at for whether it is to do what follows an update, and what the publisher's image has once that
+/// was done for it.
+const UPDATED: [(&str, &str); 2] = [
+    ("etc/.updated", "etc/ld.so.cache"),
+    ("var/.updated", "var/lib/systemd/catalog/database"),
+];
+
+/// Says for an image whose publisher did what follows an update that this was done. Without it systemd does all of it
+/// again at the first start, and that waits for it: `ldconfig` alone reads some of every library there is. What the
+/// user has of these files, as after an update, comes before this.
+fn say_updated(added: &Path, system: &Path) -> io::Result<()> {
+    let usr = fs::symlink_metadata(system.join("usr"))?.modified()?;
+    for (file, made) in UPDATED {
+        let is_there = |path: &str| fs::symlink_metadata(system.join(path)).is_ok();
+        if !is_there(made) || is_there(file) {
+            continue;
+        }
+        add(added, system, &format!("/{file}"), b"", 0o644)?;
+        let times = fs::FileTimes::new().set_modified(usr + std::time::Duration::from_secs(1));
+        let file = fs::File::options().write(true).open(added.join(file))?;
+        file.set_times(times)?;
+    }
+    Ok(())
+}
+
 /// Gives the folders of what DSL adds, once all of it is there, the times of the publisher's. A start
 /// changes nothing of the system for the distribution's programs: systemd takes a newer `/usr` for a
 /// system that was updated, and does again what follows an update.
@@ -958,6 +984,29 @@ mod tests {
         assert!(!has_ended("Name:\tsh\nState:\tS (sleeping)\nThreads:\t1\n"));
         // Its first thread has ended, and two others run.
         assert!(!has_ended("Name:\tsh\nState:\tZ (zombie)\nThreads:\t3\n"));
+    }
+
+    #[test]
+    fn x_fr36_what_the_publisher_did_after_an_update_is_not_done_again() {
+        let base = std::env::temp_dir().join(format!("dsl-updated-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (added, system) = (base.join("added"), base.join("system"));
+        for folder in ["usr", "etc", "var/lib/systemd/catalog"] {
+            fs::create_dir_all(system.join(folder)).unwrap();
+        }
+        fs::create_dir_all(&added).unwrap();
+        fs::write(system.join("etc/ld.so.cache"), "").unwrap();
+        say_updated(&added, &system).unwrap();
+        let time = |path: PathBuf| fs::symlink_metadata(path).unwrap().modified().unwrap();
+        assert!(time(added.join("etc/.updated")) > time(system.join("usr")));
+        // An image without it has it made at its first start.
+        assert!(!added.join("var").exists());
+        // The image's own word stands.
+        fs::remove_dir_all(added.join("etc")).unwrap();
+        fs::write(system.join("etc/.updated"), "").unwrap();
+        say_updated(&added, &system).unwrap();
+        assert!(!added.join("etc").exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
