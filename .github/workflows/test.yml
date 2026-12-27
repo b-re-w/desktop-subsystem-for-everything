@@ -112,6 +112,23 @@ jobs:
         working-directory: subsystems/dsl
         run: cargo test --no-fail-fast --workspace
 
+  scripts:
+    name: Test the scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every one runs even after one fails, so one run reports all that fail.
+      - name: Run every test of scripts/tests
+        run: |
+          failed=0
+          for test in scripts/tests/*.test.sh; do
+            echo "== $test"
+            bash "$test" || { echo "::error::$test failed"; failed=1; }
+          done
+          [ "$failed" = 0 ]
+
   settings:
     name: Test the settings app (${{ matrix.os }})
     strategy:

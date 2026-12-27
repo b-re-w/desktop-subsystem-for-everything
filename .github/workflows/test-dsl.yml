@@ -47,6 +47,11 @@ on:
         type: boolean
         required: false
         default: false
+      kernel_source:
+        description: "Also keep the source of each kernel, which a release has beside its packages"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -156,6 +161,22 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
+
+      - name: Pack the kernel's source
+        if: inputs.kernel_source
+        run: |
+          bash .github/scripts/kernel/source-bundle.sh "${{ matrix.arch }}${{ matrix.host && format('-{0}', matrix.host) }}" \
+            "$DSX_KERNEL_OUT/.config" "$RUNNER_TEMP/kernel-source.tar.gz"
+
+      - name: Upload the kernel's source
+        if: inputs.kernel_source
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-kernel-source-${{ matrix.arch }}${{ matrix.host && format('-{0}', matrix.host) }}
+          path: ${{ runner.temp }}/kernel-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
       # Saved when the build failed too: what it compiled before the error is not compiled again
       # by the run that fixes it.
