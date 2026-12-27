@@ -822,7 +822,12 @@ mod tests {
             let ready = ready(&memory, code);
             let Ran { ended, asked, .. } = run(&memory, &ready.start, None).unwrap();
             assert_eq!(ended, Ended::Returned(100));
-            assert_eq!(asked, Asked::default());
+            // It reads one port, where no device is.
+            let ports = Asked {
+                ports: [(0x71, 1)].into(),
+                ..Asked::default()
+            };
+            assert_eq!(asked, ports);
         }
 
         #[test]
