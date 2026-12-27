@@ -728,6 +728,17 @@ impl std::fmt::Display for Told<'_> {
                  {applying} applying changes, {attaching} attaching pieces, {running} in its code"
             )?;
         }
+        if count(Work::ProcessorsRan) != 0 {
+            write!(
+                to,
+                ", its processors ran {} us by the hypervisor's count, {} us of them in the hypervisor \
+                 itself, {} pages taken up at a touch in {} us",
+                us(Work::ProcessorsRan),
+                us(Work::HypervisorRan),
+                count(Work::PagesMissed),
+                us(Work::PagesMissing)
+            )?;
+        }
         if count(Work::LongRuns) != 0 {
             write!(
                 to,
@@ -945,6 +956,9 @@ mod tests {
         channel.did(Work::LeftStopped, 1);
         channel.did(Work::ClockAsked, 7);
         channel.did(Work::ClockUnsure, 1);
+        channel.did(Work::ProcessorsRan, 9_000);
+        channel.did(Work::HypervisorRan, 4_000);
+        channel.did(Work::PagesMissed, 2);
         let passes = Passes {
             times: 1,
             changes: 6,
@@ -965,6 +979,12 @@ mod tests {
             "{second}"
         );
         assert!(second.contains(", 3 in its code,"), "{second}");
+        assert!(
+            second.contains(
+                "ran 9 us by the hypervisor's count, 4 us of them in the hypervisor itself, 2 pages"
+            ),
+            "{second}"
+        );
         assert!(
             second.contains(": 0 there, 4 asked for (0 of its code and constants, 2 of the rest"),
             "{second}"

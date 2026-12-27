@@ -2,7 +2,7 @@
 //! they move into the pool, and that the host has them back.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, Step, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Changes, Memory, Pool, Step, PAGE};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
@@ -404,6 +404,62 @@ fn nfr1_words_are_read_only_from_pages_of_its_own_that_may_be_read() {
     }
 }
 
+/// The kernel's code attaches further pages of a piece by itself once the process has room for all of it. The
+/// process hears of them later, and takes them away as any other.
+#[test]
+fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
+    let (_pool, mut space, code) = space();
+    let whole = |guest: u64, at: u64| Change::Whole {
+        guest,
+        at: at * PAGE,
+        own: at * PAGE,
+    };
+    space
+        .apply(&code, [own(AT, 1, 1, Access::READ_WRITE), whole(AT, 1)])
+        .unwrap();
+    code.write(AT, 7);
+    // As the kernel's code does: the page two further on in the piece, at another address.
+    let there = AT + 9 * PAGE;
+    let place = code.0.borrow()[&AT].0 + 2 * PAGE as usize;
+    code.0
+        .borrow_mut()
+        .insert(there, (place, Access::READ_WRITE));
+    assert_eq!(code.read(there), 0, "a new page is zeros");
+    code.write(there, 9);
+    let noted = Change::Noted {
+        guest: there,
+        pages: 1,
+        at: 3 * PAGE,
+        own: 3 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    let forked = Change::ReadOnly {
+        guest: there,
+        pages: 1,
+    };
+    space.apply(&code, [noted, forked]).unwrap();
+    assert_eq!(code.0.borrow()[&there], (place, Access::READ));
+    assert_eq!((code.read(AT), code.read(there)), (7, 9));
+
+    // It goes, and the page comes anew.
+    let gone = [
+        Change::Unmap {
+            guest: there,
+            pages: 1,
+        },
+        Change::Drop {
+            pages: 1,
+            at: 3 * PAGE,
+            own: 3 * PAGE,
+        },
+        own(there, 1, 3, Access::READ_WRITE),
+    ];
+    space.apply(&code, gone).unwrap();
+    assert_eq!(code.read(there), 0);
+    // There is no room to speak of where the page is not.
+    space.apply(&code, [whole(AT + 4 * PAGE, 1)]).unwrap();
+}
+
 /// A compartment that counts how often the host is asked to have pages of the process's own be there.
 struct Asks<'a>(&'a Pages, Cell<u32>);
 
@@ -474,6 +530,32 @@ fn nfr4_a_copy_is_not_asked_for_again_as_it_is_mapped() {
     space.apply(&asks, [copy(23), gone, maps(11, 23)]).unwrap();
     assert_eq!(asks.1.take(), 3);
     assert_eq!(code.read(AT + 11 * PAGE + 3), 0);
+}
+
+/// Another program comes before the process heard of what the kernel's code attached last: that goes with
+/// all the rest.
+#[test]
+fn nfr4_what_the_kernels_code_attached_last_is_not_there_for_the_next_program() {
+    let (pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 1, 1, Access::READ_WRITE)])
+        .unwrap();
+    let there = AT + 9 * PAGE;
+    let place = code.0.borrow()[&AT].0 + 2 * PAGE as usize;
+    code.0
+        .borrow_mut()
+        .insert(there, (place, Access::READ_WRITE));
+    let queue = Changes::new(pool, 0, 1);
+    assert!(queue.push(Change::Noted {
+        guest: there,
+        pages: 1,
+        at: 3 * PAGE,
+        own: 3 * PAGE,
+        access: Access::READ_WRITE,
+    }));
+    assert!(queue.hold(), "nobody waits for it");
+    space.clear_with(&code, &queue).unwrap();
+    assert!(code.0.borrow().is_empty(), "the next program has a page");
 }
 
 /// The process copies a page of its own among the changes: the copy has what the page held then,

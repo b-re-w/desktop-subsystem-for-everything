@@ -1487,6 +1487,14 @@ impl Thread<'_> {
         self.host.clock_asked()
     }
 
+    /// What the hypervisor counted for the processors that the thread ran on since this was asked before, in
+    /// nanoseconds: how long they ran, how much of that was the hypervisor's own code, how often code touched a
+    /// page that the hypervisor had yet to take up, and how long that took. All 0 where it counts nothing.
+    #[cfg(feature = "counts")]
+    pub fn hypervisor_counted(&self) -> [u64; 4] {
+        self.host.hypervisor_counted()
+    }
+
     /// The values of `registers`, in their order.
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
         let mut values = self.host.get(registers)?;
@@ -1670,6 +1678,14 @@ impl dsx_memory::Attach for Compartment {
 
     fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         self.host.settle_after(asked)
+    }
+
+    fn noted(&self, guest: u64, len: u64) {
+        self.host.noted(guest, len);
+    }
+
+    fn has_room(&self, guest: u64) {
+        self.host.has_room(guest);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {
