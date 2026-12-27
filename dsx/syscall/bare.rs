@@ -74,8 +74,8 @@ pub enum Left {
         from: u64,
         /// It reads the instruction itself there.
         runs: bool,
-        /// The address that the code has for what it wants, where the host tells it. The processor also touches
-        /// the tables that lead there, for the same address.
+        /// The address that the code has for what it wants, where the host tells it: no hypervisor on AMD's
+        /// processors does. The processor also touches the tables that lead there, for the same address.
         address: Option<u64>,
     },
     /// It reached for memory where the compartment has none.
@@ -183,6 +183,8 @@ fn then(first: u8, next: u8) -> Then {
 #[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Way {
+    /// The number of the handler's fault.
+    vector: u8,
     gate: u64,
     segments: Table,
     task: Table,
@@ -196,8 +198,14 @@ struct Way {
 fn is_on_way(fault: &Fault, way: &Way) -> bool {
     let within = |base: u64, len: u64| fault.address.wrapping_sub(base) < len;
     match fault.vector {
-        // Their code says that it was nothing that the instruction itself did.
-        10..=13 => fault.code & 1 != 0,
+        // Their code says that it was nothing that the instruction itself did. AMD's processors do not say that where the
+        // hypervisor sent them to the handler, but which gate was wrong: that of the handler.
+        10..=13 => {
+            const NOT_ITS_OWN: u32 = 1;
+            const A_GATE: u32 = 1 << 1;
+            fault.code & NOT_ITS_OWN != 0
+                || fault.code & A_GATE != 0 && fault.code >> 3 == u32::from(way.vector)
+        }
         PAGE_FAULT => {
             // Five words and a code are put on the stack, which begins at a multiple of 16.
             const FRAME: u64 = 6 * 8;
@@ -290,6 +298,7 @@ mod tests {
     fn x_nfr7_a_fault_that_comes_again_is_not_one_on_the_way() {
         let table = |base, limit| Table { base, limit };
         let way = Way {
+            vector: 14,
             gate: 0x1000 + 14 * 16,
             segments: table(0x3000, 87),
             task: table(0x4000, 103),
@@ -304,6 +313,8 @@ mod tests {
         let is = |vector, code, address| is_on_way(&fault(vector, code, address), &way);
         // No gate for number 6, and a segment that the instruction itself named.
         assert!(is(13, 6 << 3 | 3, 0));
+        // As AMD says it, and an interrupt of the code's own whose gate is not there.
+        assert!(is(13, 14 << 3 | 2, 0) && !is(13, 6 << 3 | 2, 0));
         assert!(!is(13, 0x18, 0) && !is(13, 0, 0) && !is(6, 0, 0) && !is(0, 0, 0));
         for address in [0x10E0, 0x10EF, 0x3010, 0x4004, 0x8FD0, 0x8FFF] {
             assert!(is(14, 2, address), "{address:#x}");

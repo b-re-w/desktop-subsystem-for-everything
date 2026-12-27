@@ -723,6 +723,7 @@ impl<'a> Bare<'a> {
             None => stack,
         };
         Ok(Way {
+            vector,
             gate,
             segments: Table {
                 base: segments.Base,
