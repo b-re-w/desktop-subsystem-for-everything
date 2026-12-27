@@ -6,7 +6,7 @@
 //! guest's tables say, page by page, so whole pages may later be shown there instead of copied.
 
 use crate::hive::Hive;
-use crate::settings::{self, Settings, BYTES, TEXTS};
+use crate::settings::{self, Settings, BYTES, EXPANDING_TEXT, TEXTS};
 use dsx_memory::Pool;
 use std::collections::VecDeque;
 
@@ -167,6 +167,36 @@ pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
     memory.set("PagingFiles", TEXTS, vec![0; 2]);
     installed(&hive, &mut more, &set);
+    settings::with(file, &more)
+}
+
+/// The settings `file` with the drivers that are in folders of their own where the settings `own` have them.
+pub fn with_drivers_of(file: &[u8], own: &[u8]) -> Result<Vec<u8>, String> {
+    const FOLDERS: &str = r"\driverstore\filerepository\";
+    const PLACE: &str = "ImagePath";
+    let (hive, own) = (Hive::read(file)?, Hive::read(own)?);
+    let services = |hive: &Hive<'_>| -> Result<Vec<(String, String)>, String> {
+        let all = hive.key(&format!(r"{}\Services", current(hive)?));
+        let all = all
+            .and_then(|all| all.keys())
+            .unwrap_or_default()
+            .into_iter();
+        let places = all.filter_map(|one| Some((one.name(), one.text(PLACE)?)));
+        let places = places.filter(|(_, place)| place.to_lowercase().contains(FOLDERS));
+        Ok(places.collect())
+    };
+    let own = services(&own)?;
+    let mut more = Settings::default();
+    let set = current(&hive)?;
+    for (service, _) in services(&hive)? {
+        let same = own
+            .iter()
+            .find(|(one, _)| one.eq_ignore_ascii_case(&service));
+        if let Some((_, place)) = same {
+            let service = more.key(&format!(r"{set}\Services\{service}"));
+            service.set(PLACE, EXPANDING_TEXT, settings::wide(place));
+        }
+    }
     settings::with(file, &more)
 }
 
@@ -347,6 +377,32 @@ mod tests {
     use super::*;
     use crate::drivers::{first, List};
     use crate::made;
+
+    #[test]
+    fn w_fr8_a_driver_in_a_folder_of_its_own_is_where_this_computer_has_it() {
+        let system = |folder: &str| {
+            let mut all = Settings::default();
+            all.key("Select").number("Current", 1);
+            let place = format!(r"\SystemRoot\System32\DriverStore\FileRepository\{folder}\a.sys");
+            for (service, place) in [("A", &*place), ("B", r"System32\drivers\b.sys")] {
+                let service = all.key(&format!(r"ControlSet001\Services\{service}"));
+                service.set("ImagePath", EXPANDING_TEXT, settings::wide(place));
+                service.number("Start", 1);
+            }
+            all.file("SYSTEM")
+        };
+        let both = with_drivers_of(&system("a.inf_1"), &system("a.inf_2")).unwrap();
+        let both = Hive::read(&both).unwrap();
+        let place = |service: &str| {
+            let service = both
+                .key(&format!(r"ControlSet001\Services\{service}"))
+                .unwrap();
+            assert_eq!(service.number("Start"), Some(1));
+            service.text("ImagePath").unwrap()
+        };
+        assert!(place("A").ends_with(r"\a.inf_2\a.sys"));
+        assert_eq!(place("B"), r"System32\drivers\b.sys");
+    }
 
     #[test]
     fn w_fr8_the_disks_driver_begins_with_the_kernel_by_the_settings() {
