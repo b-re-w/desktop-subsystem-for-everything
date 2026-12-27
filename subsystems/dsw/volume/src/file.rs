@@ -1,6 +1,7 @@
 //! A file of the volume as it is now, with what a guest wrote: for what a start has to know before there is a file system
 //! that reads it. It is found by its record, which stays the same as long as the file exists.
 
+use std::collections::HashMap;
 use std::io;
 
 use dsx_files::bytes::Bytes;
@@ -94,6 +95,103 @@ fn stretches(list: &[u8]) -> io::Result<Vec<(Option<u64>, u64)>> {
         all.push((begins, count.checked_mul(CLUSTER).ok_or_else(cut)?));
         at += 1 + long + far;
     }
+}
+
+/// A file or a folder that a volume has now, by its way from the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub path: String,
+    /// Where its record is, and which of those that had it the file is.
+    pub at: u64,
+    pub sequence: u16,
+    pub is_folder: bool,
+}
+
+/// All files that `volume` has now, by going through the records of all: also those that whoever wrote to it made.
+pub fn all(volume: &dyn Bytes) -> io::Result<Vec<Kept>> {
+    const NAME: usize = 0x30;
+    const TOP: u64 = 5;
+    const NUMBER: u64 = (1 << 48) - 1;
+    /// How many folders are in each other at most.
+    const DEEP: usize = 256;
+    let boot = volume.take(0, SECTOR as usize)?;
+    let first = number::<8>(&boot, 0x30)?.checked_mul(CLUSTER);
+    let records = Place::read(volume, first.ok_or_else(cut)?, 1)?.ok_or_else(cut)?;
+    // By its number: where its record is, which one that had it, and whether it is a folder. And the folder that it is in,
+    // with the first of its names.
+    let mut kept: HashMap<u64, (u64, u16, bool)> = HashMap::new();
+    let mut names: HashMap<u64, (u64, String)> = HashMap::new();
+    for (at, from, len) in records.parts(records.written) {
+        let Some(at) = at else {
+            continue;
+        };
+        for behind in (0..len).step_by(CLUSTER as usize) {
+            let part = volume.take(at + behind, CLUSTER as usize)?;
+            for (index, record) in part.chunks_exact(RECORD).enumerate() {
+                let place = behind + (index * RECORD) as u64;
+                let mut record = record.to_vec();
+                // One that was never a file's is empty.
+                if opened(&mut record).is_err() || half(&record, 0x16)? & 1 == 0 {
+                    continue;
+                }
+                let base = number::<8>(&record, 0x20)? & NUMBER;
+                let of = if base == 0 {
+                    (from + place) / RECORD as u64
+                } else {
+                    base
+                };
+                if base == 0 {
+                    let is_folder = half(&record, 0x16)? & 2 != 0;
+                    let sequence = half(&record, 0x10)? as u16;
+                    kept.insert(of, (at + place, sequence, is_folder));
+                }
+                let mut one = half(&record, 0x14)?;
+                while let Ok(kind) = number::<4>(&record, one) {
+                    let len = number::<4>(&record, one + 4).unwrap_or(0) as usize;
+                    if kind as usize > NAME || len < 0x18 {
+                        break;
+                    }
+                    if kind as usize == NAME {
+                        let value = one + half(&record, one + 0x14)?;
+                        let above = number::<8>(&record, value)? & NUMBER;
+                        let long = usize::from(*record.get(value + 64).ok_or_else(cut)?);
+                        let is_short = record.get(value + 65) == Some(&2);
+                        let name = record.get(value + 66..value + 66 + long * 2);
+                        if !is_short {
+                            let units = name.ok_or_else(cut)?.chunks_exact(2);
+                            let units: Vec<u16> =
+                                units.map(|it| u16::from_le_bytes([it[0], it[1]])).collect();
+                            let name = String::from_utf16_lossy(&units);
+                            names.entry(of).or_insert((above, name));
+                        }
+                    }
+                    one += len;
+                }
+            }
+        }
+    }
+    let path = |of: u64| {
+        let (mut way, mut now) = (Vec::new(), of);
+        while now != TOP && way.len() < DEEP {
+            let (above, name) = names.get(&now)?;
+            way.push(&**name);
+            now = *above;
+        }
+        way.reverse();
+        Some(way.join("\\"))
+    };
+    let all = kept.iter().filter(|(of, _)| **of != TOP);
+    let all = all.filter_map(|(of, (at, sequence, is_folder))| {
+        Some(Kept {
+            path: path(*of)?,
+            at: *at,
+            sequence: *sequence,
+            is_folder: *is_folder,
+        })
+    });
+    let mut all: Vec<Kept> = all.collect();
+    all.sort_by(|one, other| one.path.cmp(&other.path));
+    Ok(all)
 }
 
 impl Place {

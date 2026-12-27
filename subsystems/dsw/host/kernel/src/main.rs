@@ -75,7 +75,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--threads] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--again] [--threads] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -94,6 +94,7 @@ struct Asked {
     from: Option<(String, u32)>,
     touches: Option<(String, u64, u64)>,
     no_disk: bool,
+    again: bool,
     threads: bool,
     add: Vec<String>,
     word: Vec<String>,
@@ -127,6 +128,7 @@ fn read(words: &[String]) -> Option<Asked> {
             }
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--no-disk" => asked.no_disk = true,
+            "--again" => asked.again = true,
             "--threads" => asked.threads = true,
             "--touches" => {
                 let said = words.next()?;
@@ -251,7 +253,11 @@ fn start(asked: &Asked) -> Result<(), String> {
             "the guest starts again, as it asked to after {:?}",
             begun.elapsed()
         );
-        // One that never ends to be the first would start for ever.
+        // One that never ends to be the first would start for ever. Whoever looks for why may want just that.
+        if asked.again {
+            begun = std::time::Instant::now();
+            continue;
+        }
         if let Some(settings) = disk.as_ref().and_then(|disk| disk.settings()) {
             if is_first_start(&settings?)? {
                 return Err("the guest's first start did not come to its end".to_owned());
@@ -384,6 +390,8 @@ fn run(
     use dsw_nt::start::{run_from, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
+    // The programs that were there at a look. One that is gone at the end was perhaps what mattered.
+    let mut seen = std::collections::HashSet::new();
     let mut stands = |ran: &Ran| {
         let Ended::Stopped(_, standing) = &ran.ended else {
             return true;
@@ -392,7 +400,18 @@ fn run(
         // Two that came together stop it once.
         for why in hears.try_iter() {
             match why {
-                Why::Look => println!("at {}", stopped::stands(ready, symbols, standing)),
+                Why::Look => {
+                    println!("at {}", stopped::stands(ready, symbols, standing));
+                    let all = match asked.threads {
+                        true => programs::all(ready, symbols, memory, standing.tables),
+                        false => Ok(Vec::new()),
+                    };
+                    for one in all.unwrap_or_default() {
+                        if seen.insert(one.at) {
+                            println!("  new: {}, {}", one.name, one.origin());
+                        }
+                    }
+                }
                 Why::Asked => {
                     let place = stopped::told(ready, symbols, memory, ran, standing);
                     println!("it goes on at {place}");
