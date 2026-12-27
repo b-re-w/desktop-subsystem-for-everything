@@ -838,6 +838,7 @@ impl<'a> Bare<'a> {
                 self.word(WHvX64RegisterR15)?,
             ],
             tables: self.word(WHvX64RegisterCr3)?,
+            modes: self.word(WHvX64RegisterEfer)?,
             fault: self.word(WHvX64RegisterCr2)?,
             program: selector & 3 != 0,
         })

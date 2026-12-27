@@ -9,7 +9,7 @@ use crate::handed::{hand, Faults, Given, Letters, TESTSIGNING};
 use crate::hive::Hive;
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
-use crate::release;
+use crate::release::Release;
 use crate::settings::{self, Settings};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
@@ -26,9 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The kernel's file.
 pub const KERNEL_FILE: &str = "ntoskrnl.exe";
-/// The two hives the start reads: of the system, and of its programs, which has the release.
+/// The settings of the system, which the start reads.
 const SYSTEM: &str = "system";
-const SOFTWARE: &str = "software";
 
 /// The port that our own page writes to once the function that was called returns. A kernel that runs
 /// by itself never returns, and what it writes to any port goes nowhere.
@@ -104,9 +103,7 @@ pub fn prepare(
 ) -> Result<Ready> {
     let begun = Instant::now();
     let said = |name: &str, why: String| format!("{name}: {why}");
-    let programs = needed(files, SOFTWARE)?;
-    let programs = Hive::read(&programs).map_err(|why| said(SOFTWARE, why))?;
-    release::of(&programs)?;
+    files.release()?;
     let mut settings = needed(files, SYSTEM)?;
     let mut options = options.to_owned();
     if own.is_some() {
@@ -143,6 +140,10 @@ struct WithOwn<'a> {
 impl Files for WithOwn<'_> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         self.files.file(name)
+    }
+
+    fn release(&self) -> Result<Release> {
+        self.files.release()
     }
 
     fn folder(&self, name: &str) -> &'static str {
@@ -471,6 +472,25 @@ impl Place {
     }
 }
 
+/// What the instruction at `stands` touched itself, of all that was `touched` until it was done. Where the host tells no
+/// addresses, the tables on the way look like anything else that is touched.
+#[cfg(target_arch = "x86_64")]
+fn its_own(
+    memory: &Pool,
+    tables: u64,
+    are_told: bool,
+    stands: u64,
+    mut touched: Vec<(Touch, u64)>,
+) -> Vec<(Touch, u64)> {
+    if !are_told {
+        let ways = touched.iter().map(|(_, address)| *address).chain([stands]);
+        let ways = ways.flat_map(|it| crate::space::tables_to(memory, tables, it));
+        let ways: Vec<u64> = ways.collect();
+        touched.retain(|(touch, _)| !ways.contains(&(touch.at - touch.at % PAGE)));
+    }
+    touched
+}
+
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
@@ -529,7 +549,11 @@ pub fn run_from(
     let gates = start.gates.base..=start.gates.base + u64::from(start.gates.limit);
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
-            faults.remove(FIRST);
+            // Page faults are ordinary and many, so one of them goes before any other.
+            const PAGE_FAULT: u8 = 14;
+            let mut later = faults[FIRST..].iter();
+            let ordinary = later.position(|met| met.fault.vector == PAGE_FAULT);
+            faults.remove(FIRST + ordinary.unwrap_or(0));
         }
         let standing = bare.standing().map_err(failed)?;
         let stack = stack(memory, &standing);
@@ -642,19 +666,13 @@ pub fn run_from(
                 else {
                     continue;
                 };
-                // Where the host tells no addresses, the tables on the way look like anything else that is touched.
                 let tables = bare.standing().map_err(failed)?.tables;
-                let ways = touched.iter().map(|(_, address)| *address).chain([stands]);
-                let ways = ways
-                    .filter(|_| !are_told)
-                    .flat_map(|it| crate::space::tables_to(memory, tables, it));
-                let ways: Vec<u64> = ways.collect();
+                let touched = its_own(memory, tables, are_told, stands, touched);
                 let within = watch.as_mut().and_then(|watch| {
                     let from = watch.from?;
                     let (end, tells) = watch.within.as_mut()?;
                     touched
                         .iter()
-                        .filter(|(touch, _)| !ways.contains(&(touch.at - touch.at % PAGE)))
                         .for_each(|(touch, address)| tells(touch, *address));
                     (from..*end).contains(&at).then_some(())
                 });
@@ -726,8 +744,33 @@ pub fn run_from(
                 }
                 if is_sent || runs && from != *stands {
                     // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
-                    // did so far is done again when the handler is ready.
-                    let (stands, sent) = (*stands, *sent + 1);
+                    // did so far is done again when the handler is ready. But where the host does an instruction in
+                    // the processor's place, such as one that asks for an interrupt, the interrupt comes right behind
+                    // it and nothing is said: then the code comes back to the next one.
+                    let mut back = *stands;
+                    let mut sent = *sent + 1;
+                    let stretch = watch.as_mut().and_then(|watch| {
+                        let (end, tells) = watch.within.as_mut()?;
+                        Some((watch.from?..*end, tells))
+                    });
+                    if let Some((stretch, tells)) = stretch {
+                        // On the way to the gate it stands there still. In the handler that is on its stack, under
+                        // the fault's code where there is one.
+                        let on_stack = [0, 8].map(|at| standing.stack.wrapping_add(at));
+                        let on_stack = on_stack.map(|at| crate::space::read(memory, tables, at));
+                        let found = match is_sent {
+                            true => [Some(from), None],
+                            false => on_stack,
+                        };
+                        let mut found = found.into_iter().flatten();
+                        if let Some(next) = found.find(|at| stretch.contains(at) && at != stands) {
+                            its_own(memory, tables, are_told, *stands, std::mem::take(touched))
+                                .iter()
+                                .for_each(|(touch, address)| tells(touch, *address));
+                            (back, sent) = (next, 1);
+                        }
+                    }
+                    let stands = back;
                     interrupted.set(interrupted.get() + 1);
                     bare.look_at_all(false).map_err(failed)?;
                     place = Place::Outside;
@@ -1390,11 +1433,8 @@ mod tests {
             "mov word ptr [rsp + 8], 0xFFF",
             "mov [rsp + 10], rdi",
             "lidt [rsp + 8]",
-            // Where calls go: the segments, the address, and the flags that are off.
-            "mov ecx, 0xC0000080",
-            "rdmsr",
-            "or eax, 1",
-            "wrmsr",
+            // Where calls go: the segments, the address, and the flags that are off. That there are calls at all is
+            // the loader's to turn on, as the system's kernel has it.
             "mov ecx, 0xC0000081",
             "xor eax, eax",
             "mov edx, 0x230010",
@@ -1963,7 +2003,6 @@ mod tests {
         #[ignore = "needs a hypervisor of the host's"]
         fn w_fr8_the_disk_is_read_into_the_memory_that_its_driver_names() {
             const LEN: u64 = 3 * PAGE;
-            let memory = Pool::create(64 << 20).unwrap();
             // `in eax, port`, `ret`, as the driver has it.
             let own = Program {
                 base: 0x1_8000_0000,
@@ -1974,6 +2013,8 @@ mod tests {
             let files = Files([("hal.dll", own.file())].into());
             let disk = Counted::new(1 << 20);
             let asks = |what: u64, at: u64, len: u64| {
+                // Memory is new at each start.
+                let memory = Pool::create(64 << 20).unwrap();
                 let mut ready =
                     function(&memory, &files, "hal.dll", "Own", &[what, at, len]).unwrap();
                 // The stack has room below what is used of it, which is not on the edge of a page.

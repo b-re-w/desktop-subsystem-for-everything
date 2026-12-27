@@ -45,6 +45,8 @@
 //! were wrong, and with 1 otherwise: a system that runs does not end by itself so far.
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod programs;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reads;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reasons;
@@ -54,6 +56,8 @@ mod stopped;
 mod threads;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod trace;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod used;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -410,8 +414,11 @@ fn run(
         before: asked.from.as_ref().map_or(0, |(_, time)| time - 1),
         looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
+    let used = disk.map(used::Used::new);
+    let disk = used.as_ref().map(|used| used as &dyn Disk);
     let ran = run_from(memory, &ready.start, watch, disk)?;
-    if disk.is_some() {
+    if let Some(used) = &used {
+        used.tell();
         let counts = &ran.asked.disk;
         println!(
             "the disk was read {} times, {} KiB in all",

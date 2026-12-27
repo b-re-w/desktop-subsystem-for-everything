@@ -1,0 +1,207 @@
+//! The guest's programs as its kernel keeps them, for whoever looks for why one of them ended: what each ended with, the
+//! last thing that the kernel refused it, and which file a place in it belongs to.
+
+use dsw_nt::space;
+use dsw_nt::start::Ready;
+use dsw_nt::symbols::Symbols;
+use dsx_memory::Pool;
+
+use crate::stopped::function;
+use crate::threads::listed;
+
+/// A program that runs or has just ended.
+pub struct Program {
+    /// Where the kernel keeps what it has of it.
+    pub at: u64,
+    pub name: String,
+    /// What it ended with, or that it goes on.
+    pub ended: u32,
+    /// Its tables: those with the kernel, and those that it has by itself, where the two differ.
+    tables: [u64; 2],
+    /// The files that are in it, each with its first address and its length. None before it has got itself ready.
+    files: Vec<(u64, u64, String)>,
+    /// Its threads: what each ended with, and what the kernel answered last that was no success.
+    pub threads: Vec<(u64, u32, Option<u32>)>,
+}
+
+/// What is said of one that did not end.
+const GOES_ON: u32 = 0x103;
+
+/// What a program ended with, by the names of the public headers.
+pub fn status(number: u32) -> String {
+    let name = match number {
+        0 => "SUCCESS",
+        GOES_ON => "it goes on",
+        0x8000_0003 => "BREAKPOINT",
+        0xC000_0005 => "ACCESS_VIOLATION",
+        0xC000_000D => "INVALID_PARAMETER",
+        0xC000_001D => "ILLEGAL_INSTRUCTION",
+        0xC000_0022 => "ACCESS_DENIED",
+        0xC000_0034 => "OBJECT_NAME_NOT_FOUND",
+        0xC000_003A => "OBJECT_PATH_NOT_FOUND",
+        0xC000_007B => "INVALID_IMAGE_FORMAT",
+        0xC000_0096 => "PRIVILEGED_INSTRUCTION",
+        0xC000_009A => "INSUFFICIENT_RESOURCES",
+        0xC000_00FD => "STACK_OVERFLOW",
+        0xC000_0135 => "DLL_NOT_FOUND",
+        0xC000_0139 => "ENTRYPOINT_NOT_FOUND",
+        0xC000_0142 => "DLL_INIT_FAILED",
+        0xC000_0409 => "STACK_BUFFER_OVERRUN",
+        0xC000_0428 => "INVALID_IMAGE_HASH",
+        _ => return format!("{number:#x}"),
+    };
+    format!("{number:#x} ({name})")
+}
+
+/// All of them, first to last. `tables` are any that the kernel is in.
+pub fn all(
+    ready: &Ready,
+    symbols: &[u8],
+    memory: &Pool,
+    tables: u64,
+) -> dsw_nt::Result<Vec<Program>> {
+    let known = Symbols::read(symbols)?;
+    let head = function(ready, symbols, "PsActiveProcessHead");
+    let head = head.ok_or("the symbols do not say where the list of processes is")?;
+    let [process, own, thread, runs] =
+        ["_EPROCESS", "_KPROCESS", "_ETHREAD", "_KTHREAD"].map(|name| known.layout(name));
+    let (process, own, thread, runs) = (process?, own?, thread?, runs?);
+    let [about, loaded, file, block] =
+        ["_PEB", "_PEB_LDR_DATA", "_LDR_DATA_TABLE_ENTRY", "_TEB"].map(|name| known.layout(name));
+    let (about, loaded, file, block) = (about?, loaded?, file?, block?);
+    let next = process.field("ActiveProcessLinks")? as u64;
+    let read = |at: u64| space::read(memory, tables, at);
+    let mut found = Vec::new();
+    for at in listed(&read, head) {
+        let at = at.wrapping_sub(next);
+        let word = |of: usize| read(at + of as u64).unwrap_or(0);
+        let name = word_bytes(memory, tables, at + process.field("ImageFileName")? as u64);
+        let tables = [
+            word(own.field("DirectoryTableBase")?),
+            word(own.field("UserDirectoryTableBase")?),
+        ];
+        // What is the program's own is at the same addresses in every program.
+        let its = |at: u64| space::read(memory, tables[0], at);
+        let list = Some(word(process.field("Peb")?)).filter(|peb| *peb != 0);
+        let list = list.and_then(|peb| its(peb + about.fields.get("Ldr").copied()? as u64));
+        let mut files = Vec::new();
+        if let Some(list) = list.filter(|list| *list != 0) {
+            let links = file.field("InLoadOrderLinks")? as u64;
+            for at in listed(&its, list + loaded.field("InLoadOrderModuleList")? as u64) {
+                let at = at.wrapping_sub(links);
+                let word = |of: usize| its(at + of as u64).unwrap_or(0);
+                let name = file.field("BaseDllName")?;
+                // A length in bytes, and behind it where the text is.
+                let (len, text) = (word(name) as u16, word(name + 8));
+                let mut bytes = vec![0; len.into()];
+                let text = space::read_all(memory, tables[0], text, &mut bytes)
+                    .map_or("?".to_owned(), |()| dsw_nt::bytes::wide(&bytes));
+                let long = word(file.field("SizeOfImage")?) as u32;
+                files.push((word(file.field("DllBase")?), long.into(), text));
+            }
+        }
+        let mut threads = Vec::new();
+        let links = thread.field("ThreadListEntry")? as u64;
+        for at in listed(&read, at + process.field("ThreadListHead")? as u64) {
+            let at = at.wrapping_sub(links);
+            let ended = read(at + thread.field("ExitStatus")? as u64).unwrap_or(0) as u32;
+            let last = read(at + runs.field("Teb")? as u64).filter(|teb| *teb != 0);
+            let last = last
+                .and_then(|teb| its(teb + block.fields.get("LastStatusValue").copied()? as u64));
+            threads.push((at, ended, last.map(|word| word as u32)));
+        }
+        found.push(Program {
+            at,
+            name,
+            ended: word(process.field("ExitStatus")?) as u32,
+            tables,
+            files,
+            threads,
+        });
+    }
+    Ok(found)
+}
+
+/// The text of at most 15 letters at `at`.
+fn word_bytes(memory: &Pool, tables: u64, at: u64) -> String {
+    let mut bytes = [0; 15];
+    let read = space::read_all(memory, tables, at, &mut bytes);
+    let letters = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
+    read.map_or("?".to_owned(), |()| {
+        String::from_utf8_lossy(letters).into_owned()
+    })
+}
+
+/// What is at `at` for whoever has the tables at `tables`: a file of the program that they are of, or only the program.
+pub fn place(all: &[Program], tables: u64, at: u64) -> Option<String> {
+    /// The addresses that a program can have.
+    const PROGRAMS: u64 = 1 << 47;
+    /// What of the register is where the tables are.
+    const WHERE: u64 = 0x000F_FFFF_FFFF_F000;
+    if at >= PROGRAMS {
+        return None;
+    }
+    let is_its = |one: &&Program| {
+        let mut own = one.tables.iter().filter(|own| **own & WHERE != 0);
+        own.any(|own| own & WHERE == tables & WHERE)
+    };
+    let one = all.iter().find(is_its)?;
+    let file = (one.files.iter()).find(|(base, len, _)| (*base..base + len).contains(&at));
+    Some(match file {
+        Some((base, _, name)) => format!("{at:#x}, {name}+{:#x} in {}", at - base, one.name),
+        None => format!("{at:#x} in {}", one.name),
+    })
+}
+
+/// Says why the program at `at` ended.
+pub fn tell(all: &[Program], at: u64) {
+    let Some(one) = all.iter().find(|one| one.at == at) else {
+        return println!("no program of the kernel's list is at {at:#x}");
+    };
+    println!("{} ended with {}", one.name, status(one.ended));
+    for (at, ended, last) in &one.threads {
+        let last = last.map_or("nothing that can be read".to_owned(), status);
+        println!(
+            "  its thread {at:#x}: {}; the last that it was refused: {last}",
+            status(*ended)
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr1_a_place_in_a_program_is_told_by_its_file() {
+        let one = |name: &str, tables, files| Program {
+            at: 1,
+            name: name.to_owned(),
+            ended: GOES_ON,
+            tables,
+            files,
+            threads: Vec::new(),
+        };
+        let library = (0x7FF8_0000_0000, 0x1000, "a.dll".to_owned());
+        let all = [
+            one("System", [0x1000, 0], Vec::new()),
+            one("b.exe", [0x2002, 0x3000], vec![library]),
+        ];
+        let told = |tables, at| place(&all, tables, at);
+        let within = "0x7ff800000010, a.dll+0x10 in b.exe";
+        for tables in [0x2000, 0x3001] {
+            assert_eq!(told(tables, 0x7FF8_0000_0010).as_deref(), Some(within));
+        }
+        assert_eq!(told(0x2000, 0x10).as_deref(), Some("0x10 in b.exe"));
+        // Of nobody's tables nothing is known, and what is the kernel's is told otherwise.
+        assert_eq!(told(0x4000, 0x10), None);
+        assert_eq!(told(0, 0x10), None);
+        assert_eq!(told(0x2000, 0xFFFF_F800_0000_0000), None);
+    }
+
+    #[test]
+    fn w_fr1_what_a_program_ended_with_is_told_by_its_name() {
+        assert_eq!(status(0xC000_001D), "0xc000001d (ILLEGAL_INSTRUCTION)");
+        assert_eq!(status(0xC123_4567), "0xc1234567");
+    }
+}

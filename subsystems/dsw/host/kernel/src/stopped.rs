@@ -11,9 +11,12 @@ use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
 use crate::number;
+use crate::programs::{self, Program};
 use crate::reasons::{advice, name};
 
 const PAGE_FAULT: u8 = 14;
+/// Why the kernel gives up when a program ends that it cannot be without. The first word is where it keeps that one.
+const PROGRAM_DIED: u64 = 0xEF;
 /// How many faults are told with their stacks beside the first one: of those that only a mistake makes.
 const WHOLE: usize = 4;
 
@@ -80,9 +83,19 @@ fn region(ready: &Ready, symbols: &[u8], at: u64) -> String {
     known.unwrap_or_else(|| "nothing of the start's".to_owned())
 }
 
-/// A fault in words.
-fn fault(ready: &Ready, symbols: &[u8], fault: &Fault) -> String {
-    let from = region(ready, symbols, fault.at);
+/// A fault in words, made by whoever had the tables at `tables`.
+fn fault(
+    ready: &Ready,
+    symbols: &[u8],
+    programs: &[Program],
+    tables: u64,
+    fault: &Fault,
+) -> String {
+    let region = |at: u64| {
+        let known = programs::place(programs, tables, at);
+        known.unwrap_or_else(|| region(ready, symbols, at))
+    };
+    let from = region(fault.at);
     let mut said = format!("fault {} (code {:#x}) at {from}", fault.vector, fault.code);
     if fault.vector == PAGE_FAULT {
         let bit = |bit: u32| fault.code >> bit & 1 != 0;
@@ -96,7 +109,7 @@ fn fault(ready: &Ready, symbols: &[u8], fault: &Fault) -> String {
         } else {
             "where no page is"
         };
-        let what = region(ready, symbols, fault.address);
+        let what = region(fault.address);
         said += &format!(": it {did} {:#x}, {why}: {what}", fault.address);
     }
     said
@@ -127,7 +140,7 @@ fn callers(ready: &Ready, symbols: &[u8], stack: &[u64]) {
 }
 
 /// Says why the kernel gave up, if it did: it keeps the number of the reason and four more there.
-fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
+fn gave_up(ready: &Ready, symbols: &[u8], programs: &[Program], read: &dyn Fn(u64) -> Option<u64>) {
     let Some(kernel) = ready.linked.libraries.first() else {
         return;
     };
@@ -150,6 +163,9 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
             }
             if let Some(advice) = advice {
                 println!("{advice}");
+            }
+            if *why == PROGRAM_DIED {
+                programs::tell(programs, word(0));
             }
         }
         _ => println!("why the kernel gave up cannot be read"),
@@ -437,6 +453,12 @@ pub fn told(
     ran: &Ran,
     standing: &Standing,
 ) -> String {
+    // Those that there were at the end: the file of a fault is found where its program is still there.
+    let programs = programs::all(ready, symbols, memory, standing.tables);
+    let programs = programs.unwrap_or_else(|why| {
+        println!("the programs: {why}");
+        Vec::new()
+    });
     let mut whole = 0;
     for (
         index,
@@ -447,7 +469,8 @@ pub fn told(
         },
     ) in ran.faults.iter().enumerate()
     {
-        println!("{}", fault(ready, symbols, one));
+        let tables = standing.tables;
+        println!("{}", fault(ready, symbols, &programs, tables, one));
         if index == 0 || (whole < WHOLE && is_wrong(one)) {
             whole += 1;
             let [rcx, rdx, r8, r9] = standing.given;
@@ -465,16 +488,15 @@ pub fn told(
                 word_told(ready, symbols, standing.stack)
             );
             for (index, word) in stack.iter().enumerate() {
-                println!(
-                    "  stack+{:#x}: {}",
-                    index * 8,
-                    word_told(ready, symbols, *word)
-                );
+                let known = programs::place(&programs, tables, *word);
+                let known = known.filter(|known| known.contains('+'));
+                let told = known.unwrap_or_else(|| word_told(ready, symbols, *word));
+                println!("  stack+{:#x}: {told}", index * 8);
             }
         }
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
-    gave_up(ready, symbols, &read);
+    gave_up(ready, symbols, &programs, &read);
     let asked = &ran.asked;
     println!("left the compartment so far: {:?}", ran.counts);
     if ran.interrupted > 0 {
@@ -498,12 +520,13 @@ pub fn told(
         None => println!("this host does not tell of its interrupt controller"),
     }
     println!(
-        "stands at {:#x}, stack {:#x}, flags {:#x}, rax {:#x}, tables {:#x}, last fault at {:#x}",
+        "stands at {:#x}, stack {:#x}, flags {:#x}, rax {:#x}, tables {:#x}, modes {:#x}, last fault at {:#x}",
         standing.at,
         standing.stack,
         standing.flags,
         standing.result,
         standing.tables,
+        standing.modes,
         standing.fault
     );
     callers(ready, symbols, &stack(memory, standing));
