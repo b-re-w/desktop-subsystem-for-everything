@@ -33,6 +33,7 @@ mod user_files;
 mod windows;
 #[cfg(windows)]
 mod windows_programs;
+mod zones;
 
 /// What may run while no app window is open: systemd, the journal and D-Bus.
 const ALWAYS: [&str; 3] = ["systemd", "systemd-journal", "dbus-daemon"];
