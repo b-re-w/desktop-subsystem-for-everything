@@ -5,7 +5,7 @@ use crate::bytes::{array, part, place, u16_at, u32_at, wide};
 use crate::Result;
 
 /// Where the cells begin in the file.
-pub(crate) const CELLS: usize = 0x1000;
+pub const CELLS: usize = 0x1000;
 /// The deepest list of lists. The system makes no more than two.
 const DEEPEST: u32 = 4;
 
