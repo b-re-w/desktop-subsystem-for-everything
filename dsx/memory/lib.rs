@@ -40,6 +40,9 @@ pub mod calls;
 pub mod changes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod code;
+#[cfg(windows)]
+#[path = "elsewhere.mingw.rs"]
+pub mod elsewhere;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod file;
 #[cfg(target_os = "linux")]
