@@ -101,6 +101,8 @@ pub struct Counts {
     pub registers: u64,
     /// It made a fault, where they are watched for.
     pub faults: u64,
+    /// It went on without telling of its instructions, and was found to and told to go on telling.
+    pub lost: u64,
 }
 
 /// The processor's own interrupt controller, as a report has it.

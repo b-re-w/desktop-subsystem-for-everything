@@ -57,9 +57,6 @@ impl<'a> Trace<'a> {
                 println!("{}= {:#x}", "  ".repeat(self.frames.len() + 1), now.result);
             }
         }
-        if self.frames.len() >= self.depth {
-            return;
-        }
         let Some(name) = self.names.get(&at) else {
             return;
         };
@@ -69,6 +66,10 @@ impl<'a> Trace<'a> {
         // One that went on to another function without coming back leaves its place to it.
         while (self.frames.last()).is_some_and(|last| last.stack <= now.stack) {
             self.frames.pop();
+        }
+        // Only here: some names are of places inside a function, which never return by themselves.
+        if self.frames.len() >= self.depth {
+            return;
         }
         let [a, b, c, d] = now.given;
         println!(
@@ -80,5 +81,36 @@ impl<'a> Trace<'a> {
             stack: now.stack,
             back: back.unwrap_or(0),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr1_a_place_inside_a_function_does_not_keep_others_from_being_told() {
+        let memory = Pool::create(16 << 20).unwrap();
+        let names = [(1, "Outer"), (2, "Inner"), (3, "InnerAgain"), (4, "Next")];
+        let mut trace = Trace {
+            memory: &memory,
+            names: names.map(|(at, name)| (at, name.to_owned())).into(),
+            depth: 3,
+            frames: Vec::new(),
+            steps: 0,
+        };
+        // The third has kept a register of its own by then, so it is no function that took the place of the
+        // second. The last comes when both are over.
+        for (at, stack) in [(1, 0x100), (2, 0xF0), (3, 0xE0), (4, 0xF0)] {
+            let standing = Standing {
+                at,
+                stack,
+                ..Standing::default()
+            };
+            trace.step(at, &|| Some(standing));
+        }
+        let stacks: Vec<u64> = trace.frames.iter().map(|frame| frame.stack).collect();
+        assert_eq!(stacks, [0x100, 0xF0]);
+        assert_eq!(trace.steps, 4);
     }
 }

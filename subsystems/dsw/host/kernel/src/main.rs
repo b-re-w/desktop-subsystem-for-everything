@@ -13,7 +13,8 @@
 //!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
 //!                          what each returns, which takes many times as long; with
-//!                          `--from` it begins when the kernel first goes into that function. `--mark` puts a
+//!                          `--from` it begins when the kernel first goes into that function, or with `#2`
+//!                          behind it the second time. `--mark` puts a
 //!                          number of its own into every empty word of a structure, such as
 //!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it, but for
 //!                          the fields that are named. `--reads` has it say which fields of a structure
@@ -52,7 +53,7 @@ use dsx_memory::Pool;
 const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>]] \
+    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
     [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
@@ -69,7 +70,7 @@ struct Asked {
     seconds: Option<u64>,
     show: Vec<String>,
     trace: Option<u64>,
-    from: Option<String>,
+    from: Option<(String, u32)>,
     mark: Vec<String>,
     reads: Vec<String>,
 }
@@ -93,7 +94,11 @@ fn read(words: &[String]) -> Option<Asked> {
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
-            "--from" => asked.from = Some(words.next()?.clone()),
+            "--from" => {
+                let said = words.next()?;
+                let (name, time) = said.rsplit_once('#').unwrap_or((said, "1"));
+                asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
+            }
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--reads" => asked.reads.push(words.next()?.clone()),
             "--mark" => asked.mark.push(words.next()?.clone()),
@@ -248,7 +253,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         stopped::mark(ready, symbols, memory, one, &mut marks);
     }
     let from = match &asked.from {
-        Some(function) => {
+        Some((function, _)) => {
             let found = stopped::function(ready, symbols, function);
             Some(found.ok_or_else(|| format!("the kernel has no function {function}"))?)
         }
@@ -270,6 +275,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         stands: &mut stands,
         steps: depth.is_some().then_some(&mut step),
         from,
+        before: asked.from.as_ref().map_or(0, |(_, time)| time - 1),
         looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
     let ran = run(memory, &ready.start, watch)?;
@@ -324,7 +330,10 @@ mod tests {
         let asked = read(&words("--symbols k.pdb --trace 4")).unwrap();
         assert_eq!(asked.trace, Some(4));
         let asked = read(&words("--symbols k.pdb --trace 4 --from F")).unwrap();
-        assert_eq!(asked.from.as_deref(), Some("F"));
+        assert_eq!(asked.from, Some(("F".to_owned(), 1)));
+        let asked = read(&words("--symbols k.pdb --trace 4 --from F#2")).unwrap();
+        assert_eq!(asked.from, Some(("F".to_owned(), 2)));
+        assert!(read(&words("--symbols k.pdb --trace 4 --from F#0")).is_none());
         let asked = read(&words("--symbols k.pdb --mark handed:_B")).unwrap();
         assert_eq!(asked.mark, ["handed:_B"]);
         let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();

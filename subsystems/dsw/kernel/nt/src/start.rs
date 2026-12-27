@@ -195,6 +195,8 @@ pub struct Watch<'a> {
     /// The address of the function that `steps` hears from on, once the code goes into it. Until then it runs
     /// as fast as ever.
     pub from: Option<u64>,
+    /// How many times the code goes into it before that.
+    pub before: u32,
     /// The stretches of memory that are looked at, and who hears of every touch of their pages. Not together
     /// with `from`.
     pub looks: Option<Looks<'a>>,
@@ -394,6 +396,15 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                     steps(at, &|| bare.standing().ok());
                 }
             }
+            Left::Touch { from, .. }
+                if watch
+                    .as_ref()
+                    .is_some_and(|it| it.from == Some(from) && it.before > 0) =>
+            {
+                if let Some(watch) = &mut watch {
+                    watch.before -= 1;
+                }
+            }
             Left::Touch { from, .. } if watch.as_ref().is_some_and(|it| it.from == Some(from)) => {
                 bare.tell_steps().map_err(failed)?;
                 let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
@@ -503,6 +514,7 @@ mod tests {
                     },
                     steps: None,
                     from: None,
+                    before: 0,
                     looks: None,
                 }),
             );
@@ -998,6 +1010,7 @@ mod tests {
                 stands: &mut |_| true,
                 steps: None,
                 from: None,
+                before: 0,
                 looks: Some((vec![(data - KERNEL, 8)], &mut |touch| {
                     told.push((touch.had, touch.write))
                 })),
@@ -1073,6 +1086,7 @@ mod tests {
                     stands: &mut |_| false,
                     steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
                     from: None,
+                    before: 0,
                     looks: None,
                 };
                 let ran = run(&memory, &ready.start, Some(watch)).unwrap();
@@ -1107,11 +1121,44 @@ mod tests {
                 stands: &mut |_| true,
                 steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
                 from: Some(entry + 16),
+                before: 0,
                 looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
             assert_eq!(ended, Ended::Returned(7));
             assert_eq!(told[..4], [16, 21, 7, told[3]]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_instructions_are_told_from_the_second_time_on() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // Two times `call` to the byte 16, and `ret`; and there `mov eax, 7`, `ret`.
+            let mut code = vec![0xE8, 11, 0, 0, 0, 0xE8, 6, 0, 0, 0, 0xC3];
+            code.resize(16, 0xCC);
+            code.extend([0xB8, 7, 0, 0, 0, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
+                from: Some(entry + 16),
+                before: 1,
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            assert_eq!(told[..3], [16, 21, 10]);
         }
 
         #[cfg(windows)]
@@ -1127,6 +1174,7 @@ mod tests {
                 stands: &mut |_| true,
                 steps: Some(&mut |at, standing| told.push((at, standing().unwrap().result))),
                 from: None,
+                before: 0,
                 looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
@@ -1208,6 +1256,7 @@ mod tests {
                 stands: &mut |_| true,
                 steps: None,
                 from: None,
+                before: 0,
                 looks: None,
             };
             let ran = run(&memory, &ready.start, Some(watch)).unwrap();
@@ -1232,6 +1281,7 @@ mod tests {
                     stands: &mut |_| true,
                     steps: None,
                     from: None,
+                    before: 0,
                     looks: None,
                 }),
             )
