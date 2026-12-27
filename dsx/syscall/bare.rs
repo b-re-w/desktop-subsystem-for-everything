@@ -119,6 +119,8 @@ pub struct Standing {
     pub result: u64,
     /// The first four of a function on Windows: rcx, rdx, r8 and r9.
     pub given: [u64; 4],
+    /// Those that a function there leaves as they were: rbx, rbp, rsi, rdi and r12 to r15.
+    pub kept: [u64; 8],
     pub tables: u64,
     /// The last address that a page fault was at.
     pub fault: u64,
