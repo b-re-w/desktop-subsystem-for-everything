@@ -158,7 +158,8 @@ struct Asks {
     /// The answer's head, and how much of it was read.
     head: Vec<u8>,
     read: usize,
-    url: String,
+    /// How much of the body is still to come, where the server said how long it is.
+    left: Option<u64>,
 }
 
 /// Why a question has no answer.
@@ -275,13 +276,18 @@ impl Asks {
             .split(' ')
             .nth(1)
             .and_then(|status| status.parse().ok());
+        let left = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            let is_length = name.trim().eq_ignore_ascii_case("content-length");
+            is_length.then(|| value.trim().parse().ok())?
+        });
         Ok(Asks {
             request,
             _server: server,
+            left,
             status: status.unwrap_or(0),
             head: head.into_bytes(),
             read: 0,
-            url: question.url.clone(),
         })
     }
 
@@ -301,6 +307,12 @@ impl Asks {
                     &mut read,
                 ))?;
             }
+        }
+        match &mut self.left {
+            // Windows says of a connection that ended early only that nothing more is there.
+            Some(1..) if read == 0 => return Err(ERROR_WINHTTP_CONNECTION_ERROR),
+            Some(left) => *left = left.saturating_sub(read.into()),
+            None => {}
         }
         Ok(read as usize)
     }
@@ -361,12 +373,12 @@ impl All {
         };
         match begun {
             Ok(asks) => self.now = Some(asks),
-            Err(why) => self.stop(&question.url, why, false),
+            Err(why) => self.stop(why, false),
         }
     }
 
-    fn stop(&mut self, url: &str, why: Why, has_begun: bool) {
-        let (code, said) = match why {
+    fn stop(&mut self, why: Why, has_begun: bool) {
+        let (code, why) = match why {
             Why::Address => (NOT_STARTED, "it is no address to ask".to_owned()),
             Why::Error(error) => {
                 let (code, said) = match error {
@@ -392,10 +404,7 @@ impl All {
         };
         self.now = None;
         self.left.clear();
-        self.stopped = Some(Stopped {
-            why: format!("{url}: {said}"),
-            code,
-        });
+        self.stopped = Some(Stopped { why, code });
     }
 }
 
@@ -416,10 +425,7 @@ impl Read for All {
             match asks.body(into) {
                 Ok(0) => self.next(),
                 Ok(length) => return Ok(length),
-                Err(why) => {
-                    let url = std::mem::take(&mut asks.url);
-                    self.stop(&url, Why::Error(why), true);
-                }
+                Err(why) => self.stop(Why::Error(why), true),
             }
         }
         Ok(0)
