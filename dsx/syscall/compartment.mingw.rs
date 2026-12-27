@@ -2230,6 +2230,135 @@ mod tests {
         });
     }
 
+    /// Puts `words` at `at` of the kernel's addresses, in its data.
+    fn puts(data: &Pages, kernel: &Kernel, at: u64, words: &[u64]) -> bool {
+        let from = (at - kernel.base - DATA) as usize;
+        assert!(from + words.len() * 8 <= STACK as usize);
+        for (index, word) in words.iter().enumerate() {
+            let to = data.bytes()[from + index * 8..].as_ptr().cast_mut();
+            // SAFETY: inside the pages, which are the host's to be written, and no code runs.
+            unsafe { to.cast::<u64>().write_volatile(*word) };
+        }
+        true
+    }
+
+    /// The kernel's code touches what is not there in each call, and whoever has its memory finishes the call.
+    /// The program: mov rcx, [rbx]; syscall; mov rdx, [rbx]; ud2
+    const LOOKS_TWICE: &[u8] = &[0x48, 0x8B, 0x0B, 0x0F, 0x05, 0x48, 0x8B, 0x13, 0x0F, 0x0B];
+
+    fn faulting() -> Vec<u8> {
+        // mov rax, imm64 (nowhere); mov [rax], rbx
+        let mut code = vec![0x48, 0xB8];
+        code.extend((0x12_3456_0000u64 - 8).to_le_bytes());
+        code.extend([0x48, 0x89, 0x18]);
+        code
+    }
+
+    /// A thread whose call somebody else finished goes on by itself, with every register it is given, and
+    /// with the memory that its process has by then.
+    #[test]
+    fn nfr4_a_thread_goes_back_from_the_kernels_code_with_what_is_on_its_stack() {
+        with_door(
+            &faulting(),
+            LOOKS_TWICE,
+            |compartment, thread, kernel, data| {
+                let mut pages = [Pages::new(PAGE as usize), Pages::new(PAGE as usize)];
+                for (page, value) in pages.iter_mut().zip([55u64, 66]) {
+                    page.bytes_mut()[..8].copy_from_slice(&value.to_le_bytes());
+                }
+                let mut attach = |which: usize| {
+                    let memory = pages[which].bytes_mut().as_mut_ptr();
+                    // SAFETY: the page is taken away again before it goes.
+                    unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, Access::READ) }
+                        .unwrap();
+                };
+                let mut start = thread.frame().unwrap();
+                for (index, word) in start.iter_mut().enumerate() {
+                    if ![4, 16, 17, 18, 19].contains(&index) {
+                        *word = 0x1000 + index as u64;
+                    }
+                }
+                (start[3], start[18], start[19]) = (TOUCHED_AT, 0x7000, 0x8000);
+                // As a call that leaves the rest as it was, and with registers that only `iretq` gives.
+                for whole in [false, true] {
+                    attach(0);
+                    thread.set_frame(&start).unwrap();
+                    let fault = thread.run().unwrap();
+                    assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+                    let words = thread.left_words(5, 0b10).unwrap().unwrap();
+                    assert_eq!(words[20..], [0x7000, 0x8000]);
+                    let mut frame = start;
+                    (frame[0], frame[16], frame[17]) = (0x99, start[16] + 5, 0x202);
+                    (frame[1], frame[11]) = match whole {
+                        false => (frame[16], frame[17]),
+                        true => (0x77, 0x88),
+                    };
+                    attach(1);
+                    compartment.settle().unwrap();
+                    // The bases are the one thing that this way does not give it.
+                    let mut based = frame;
+                    based[19] += 8;
+                    assert!(!thread.goes_back(&based, |_, _| panic!("nothing is written")));
+                    assert!(!thread.goes_back(&frame, |_, _| false), "the stack is away");
+                    assert!(thread.goes_back(&frame, |at, words| puts(data, kernel, at, words)));
+                    assert_eq!(thread.frame().unwrap(), frame);
+
+                    assert_eq!(thread.run().unwrap(), RETURNED);
+                    let mut after = thread.frame().unwrap();
+                    assert_eq!(after[2], 66, "it has the memory from before");
+                    after[17] &= !crate::x86_64::RESUME_FLAG;
+                    (frame[2], frame[16]) = (66, frame[16] + 3);
+                    assert_eq!(after, frame);
+                    assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+                }
+                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+            },
+        );
+    }
+
+    /// What is done to a thread that is about to go back by itself is done as to any other.
+    #[test]
+    fn nfr4_a_thread_that_is_to_go_back_is_stopped_and_given_registers_as_any_other() {
+        with_door(&faulting(), CALLS, |compartment, thread, kernel, data| {
+            let start = thread.frame().unwrap();
+            let leaves = |thread: &mut crate::Thread, rax| {
+                thread.set_frame(&start).unwrap();
+                let fault = thread.run().unwrap();
+                assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+                thread.left_words(5, 0b10).unwrap().unwrap();
+                let mut frame = start;
+                (frame[0], frame[16]) = (rax, start[16] + 2);
+                assert!(thread.goes_back(&frame, |at, words| puts(data, kernel, at, words)));
+                frame
+            };
+            // One register alone: the others are those it was to go back with.
+            let mut frame = leaves(thread, 5);
+            thread.set(&[(Reg::Rbx, Value::Word(9))]).unwrap();
+            frame[3] = 9;
+            assert_eq!(thread.frame().unwrap(), frame);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let after = thread.frame().unwrap();
+            assert_eq!((after[0], after[3], after[16]), (5, 9, frame[16]));
+
+            // Another frame altogether, and nothing of the first is left for the next fault.
+            leaves(thread, 6);
+            thread.set_frame(&start).unwrap();
+            for _ in 0..2 {
+                let fault = thread.run().unwrap();
+                assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+            }
+
+            // A stop is told once it is in its own code, with its registers.
+            let frame = leaves(thread, 7);
+            compartment.stop(thread.place()).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
+            let mut after = thread.frame().unwrap();
+            after[17] = frame[17];
+            assert_eq!(after, frame);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+        });
+    }
+
     /// The processor writes the selectors of the code that faulted where the way back has the
     /// thread's own. After a page fault of the kernel's code they are ring 0's.
     #[test]
