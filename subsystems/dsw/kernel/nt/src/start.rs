@@ -1390,11 +1390,8 @@ mod tests {
             "mov word ptr [rsp + 8], 0xFFF",
             "mov [rsp + 10], rdi",
             "lidt [rsp + 8]",
-            // Where calls go: the segments, the address, and the flags that are off.
-            "mov ecx, 0xC0000080",
-            "rdmsr",
-            "or eax, 1",
-            "wrmsr",
+            // Where calls go: the segments, the address, and the flags that are off. That there are calls at all is
+            // the loader's to turn on, as the system's kernel has it.
             "mov ecx, 0xC0000081",
             "xor eax, eax",
             "mov edx, 0x230010",

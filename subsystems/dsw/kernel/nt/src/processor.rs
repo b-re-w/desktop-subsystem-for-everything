@@ -48,8 +48,10 @@ fn segments(task: u64) -> [u64; 11] {
 const CR0: u64 = 0x8005_0033;
 /// PAE, OSFXSR and OSXMMEXCPT. The kernel turns on what else the processor has.
 const CR4: u64 = 0x620;
-/// LME, LMA and NXE.
-const EFER: u64 = 1 << 8 | 1 << 10 | 1 << 11;
+/// SCE, LME, LMA and NXE. The first lets programs call the kernel (`syscall`). The kernel only says where such calls go
+/// and leaves it to the loader to turn them on: without it, the first call of the first program is an instruction that
+/// the processor does not know.
+const EFER: u64 = 1 | 1 << 8 | 1 << 10 | 1 << 11;
 
 /// What is left of a stack for the function that is entered: room for its arguments in registers, and the
 /// address it would return to, which is none.
