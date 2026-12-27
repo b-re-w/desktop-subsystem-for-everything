@@ -794,10 +794,11 @@ fn w_fr8_windows_finds_nothing_wrong_with_a_volume() {
     file.write_all(&dsw_volume::disk::end_of_vhd(len, [7; 16]))
         .unwrap();
     drop(file);
+    // Windows may write to it, as to every disk: it has no journal of NTFS's yet, and is not looked into without one.
     let script = r#"
         $ErrorActionPreference = 'Stop'
         $image = $env:DSW_VOLUME
-        $disk = Mount-DiskImage -ImagePath $image -StorageType VHD -Access ReadOnly -PassThru | Get-Disk
+        $disk = Mount-DiskImage -ImagePath $image -StorageType VHD -PassThru | Get-Disk
         try {
             $letter = ($disk | Get-Partition | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
             if (-not $letter) { throw 'Windows gave the volume no letter' }
