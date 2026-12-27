@@ -665,17 +665,28 @@ fn w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes() {
         for (at, what) in [(13, "sectors"), (0x40, "record"), (0x44, "block")] {
             println!("boot: {what}: ours and Windows' {:#x}", boot[at]);
         }
-        let records = |volume: &dyn Bytes| -> io::Result<Vec<Vec<u8>>> {
+        // None for one that was never written.
+        let records = |volume: &dyn Bytes| -> io::Result<Vec<Option<Vec<u8>>>> {
             let first = word(&volume.take(0, 512)?, 0x30) * 4096;
             let all = volume.take(first, 32 * 1024)?;
-            Ok(all
-                .chunks(1024)
-                .map(|one| opened(one.to_vec(), b"FILE"))
-                .collect())
+            let all = all.chunks(1024).map(|one| {
+                let is_there = one.starts_with(b"FILE");
+                is_there.then(|| opened(one.to_vec(), b"FILE"))
+            });
+            Ok(all.collect())
         };
         let (own, other) = (records(&ours)?, records(&theirs)?);
         let mut different = 0;
         for (index, (own, other)) in own.iter().zip(&other).enumerate() {
+            let (Some(own), Some(other)) = (own, other) else {
+                let is = |one: &Option<_>| if one.is_some() { "a record" } else { "nothing" };
+                println!(
+                    "record {index:#x}: ours {}, Windows' {}",
+                    is(own),
+                    is(other)
+                );
+                continue;
+            };
             let (own, other) = (told(own), told(other));
             let all: std::collections::BTreeSet<_> = own.keys().chain(other.keys()).collect();
             for what in all {
@@ -702,7 +713,10 @@ fn w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes() {
                 .find(|(kind, _, one)| *kind == 0x80 && one[9] == 0);
             reader.value(data.unwrap().2)
         };
-        let (own, other) = (letters(&ours, &own[10]), letters(&theirs, &other[10]));
+        let (own, other) = (
+            letters(&ours, own[10].as_ref().unwrap()),
+            letters(&theirs, other[10].as_ref().unwrap()),
+        );
         println!(
             "letters: ours {} bytes, Windows' {}",
             own.len(),
