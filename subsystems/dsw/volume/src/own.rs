@@ -1,4 +1,13 @@
 //! The files of NTFS itself, which every volume has: what is always the same in them.
+//!
+//! They are as on a volume that Windows formats, but for these, which no reader asks about:
+//!
+//! - Files that hold the bookkeeping of transactions and of repairs, in the folder `$Extend`, are not there. Windows makes
+//!   them when it first writes to a volume.
+//! - All of them have the same rights, by number. Windows gives the oldest ones their rights in their own records, as
+//!   volumes had it before there were numbers.
+//! - Lists that fit are in the record, also the one of rights, which Windows has in a block.
+//! - Records that were never used say that they are free. Windows leaves them empty.
 
 use crate::{units, CLUSTER, SECTOR};
 
@@ -34,17 +43,13 @@ pub const FIRST: u32 = 64;
 
 pub const HIDDEN_OF_SYSTEM: u32 = 6;
 
-/// What Windows says of the file `index`. Those with lists that are of no folder say so, and those of the last folder are
-/// to be archived as well.
+/// What Windows says of the file `index`. Those with lists that are of no folder say so.
 pub fn attributes(index: usize) -> u32 {
     const WITH_LISTS: u32 = 0x2000_0000;
-    const TO_BE_ARCHIVED: u32 = 0x20;
-    HIDDEN_OF_SYSTEM
-        | match index {
-            RIGHTS => WITH_LISTS,
-            _ if IN_MORE.contains(&index) => WITH_LISTS | TO_BE_ARCHIVED,
-            _ => 0,
-        }
+    match index == RIGHTS || IN_MORE.contains(&index) {
+        true => HIDDEN_OF_SYSTEM | WITH_LISTS,
+        false => HIDDEN_OF_SYSTEM,
+    }
 }
 
 /// What is said of the table of large letters beside it: how long this is, and the sum of the table (a CRC of 64 bits, as
