@@ -48,6 +48,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
+    # The country the user lives in, which one name of a time zone goes by.
+    "Win32_Globalization",
     # The message-only window raw input comes to: its class names a brush.
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
@@ -65,6 +67,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_UI_Input",
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
