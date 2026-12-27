@@ -548,7 +548,11 @@ mod tests {
                 (168, "ConfigurationRoot"),
             ]),
             structure(0, 0x1000, 176, "_LOADER_PARAMETER_BLOCK"),
-            list(&[(0, "Size"), (24, "MajorRelease")]),
+            list(&[
+                (0, "Size"),
+                (20, "KernelLargeStackSize"),
+                (24, "MajorRelease"),
+            ]),
             structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
                 (0, "AnsiCodePageData"),
@@ -700,6 +704,8 @@ mod tests {
         assert_eq!(word(ready.start.task.1.base + 4), idle);
         // The release that the kernel says it is.
         assert_eq!(number(word(block + 144) + 24), 0x0A00_0010);
+        // What the maker's public header says of large stacks.
+        assert_eq!(number(word(block + 144) + 20), 0x12000);
         assert_eq!(read(idle - 8, 8), [0; 8]);
         let symbols = Symbols::read(&structures()).unwrap();
         let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);
