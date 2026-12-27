@@ -35,7 +35,8 @@ $bin = "$($tools.FullName)\bin\Hostx64\x64"
 $kitBin = "$kits\bin\$Kit\x64"
 Write-Host "the driver kit $Kit and the compiler $($tools.Name)"
 
-$include = @("$($tools.FullName)\include") + ('km', 'km\crt', 'shared', 'um' | ForEach-Object { "$kits\Include\$Kit\$_" })
+# The kit's own C headers come first: those of the compiler are for programs.
+$include = @('km\crt', 'km', 'shared', 'um' | ForEach-Object { "$kits\Include\$Kit\$_" }) + "$($tools.FullName)\include"
 $include = $include | Where-Object { Test-Path $_ } | ForEach-Object { "/I$_" }
 $compile = '/nologo', '/c', '/kernel', '/W4', '/WX', '/wd4201', '/wd4214', '/wd4324', '/O1', '/GS', '/guard:cf', '/Zi', "/Fd$Out\compiled.pdb",
     '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DNTDDI_VERSION=0x0A000000', '/D_WIN32_WINNT=0x0A00', '/DDEPRECATE_DDK_FUNCTIONS=1'
