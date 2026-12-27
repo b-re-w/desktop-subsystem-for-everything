@@ -35,6 +35,21 @@ pub const APP_WINDOW_LOG: LogNames = LogNames {
     ..MANAGER_LOG
 };
 
+/// The property of the window manager's window that says which program of a distribution the window `task` is of,
+/// as [`program_mark`].
+pub fn program_property(task: i32) -> String {
+    format!("DslProgram{task}")
+}
+
+/// A program, by its number in its distribution, which is not 0.
+pub fn program_mark(distribution: &str, number: u32) -> isize {
+    // FNV-1a: it only tells a few names apart.
+    let name = distribution.bytes().fold(0x811c_9dc5_u32, |sum, byte| {
+        (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    (u64::from(name) << 32 | u64::from(number)) as isize
+}
+
 /// The program that shows every app's windows, beside the service.
 pub const MANAGER: &str = "dsl-wm.exe";
 

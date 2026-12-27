@@ -142,6 +142,18 @@ public final class SettingsModel: ObservableObject {
         await change(item, item.instance.share(what, on))
     }
 
+    public func feature(_ name: String, of item: Item, adds: Bool) async {
+        await change(item, item.instance.feature(name, adds: adds))
+    }
+
+    public func useOffline(_ on: Bool, of item: Item) async {
+        await change(item, item.instance.useOffline(on))
+    }
+
+    public func removeUnchosen(of item: Item) async {
+        await change(item, item.instance.removeUnchosen())
+    }
+
     /// Does what the button of a subsystem's version says.
     public func update(_ kind: Kind) async {
         guard let index = sources.firstIndex(where: { $0.kind == kind }),

@@ -69,7 +69,10 @@ impl Control {
             tell_idle(&shells);
             while let Ok(frame) = guest.recv(None) {
                 match decode(&frame) {
-                    Ok(Body::DistributionUp(up)) => session.up(&up.id),
+                    Ok(Body::DistributionUp(up)) => {
+                        session.up(&up.id);
+                        power.is_up(&up.id);
+                    }
                     Ok(Body::DistributionEnded(ended)) => power.ended(&ended.id, &ended.failure),
                     Ok(Body::ShellNotOpened(shell)) => {
                         shells.opened(shell.shell, Err(shell.failure));

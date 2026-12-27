@@ -117,6 +117,114 @@ public class SettingsModelTests
         Assert.True(model.IsEmpty);
     }
 
+    private static object Feature(string name, string state, bool chosen, long size, string? last = null) => new
+    {
+        name,
+        state,
+        chosen,
+        size,
+        frees = size,
+        comes = 4L << 20,
+        last_used = last,
+    };
+
+    private static object InPieces(params object[] features) => InPieces(false, features);
+
+    private static object InPieces(bool offline, object[] features) => new
+    {
+        id = "ubuntu",
+        name = "UBUNTU",
+        sandbox = false,
+        @default = true,
+        state = "running",
+        problem = "",
+        options = Array.Empty<object>(),
+        shares = Array.Empty<object>(),
+        folders = Array.Empty<string>(),
+        ports = Array.Empty<object>(),
+        features = new
+        {
+            always = 2L << 20,
+            shared = 0,
+            options = new[]
+            {
+                new { name = "unused-features", @switch = true, value = "on" },
+                new { name = "days-once", @switch = false, value = "7" },
+            },
+            features,
+            offline = new { on = offline, here = 3L << 20, whole = 8L << 20 },
+        },
+    };
+
+    [Fact]
+    public async Task x_fr38_features_are_shown_found_added_and_removed()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("zorin"), InPieces(Feature("bash", "always", false, 0),
+            Feature("less", "as used", false, 1536 << 10, "2026-12-27"), Feature("python3", "none", true, 0)));
+        // One that was installed whole has none.
+        Assert.False(model.Instances[0].Features.IsShown);
+        var features = model.Instances[1].Features;
+        Assert.True(features.IsShown);
+        Assert.Equal("2 MB", features.AlwaysSize);
+        Assert.Equal(new[] { "Remove unused features", "Days after one day of use" }, features.Options.Select(one => one.Title));
+
+        // What is on this computer, and every one that a search finds.
+        var less = Assert.Single(features.Rows);
+        Assert.Equal("less", less.Title);
+        Assert.StartsWith("On this computer as far as it was used, Last used on ", less.Detail);
+        Assert.True(less.OffersAdd && less.OffersRemove && features.CanRemoveUnchosen);
+        features.Search = " S";
+        Assert.Equal(new[] { "bash", "less" }, features.Rows.Select(one => one.Title));
+        Assert.False(features.Rows[0].OffersAdd || features.Rows[0].OffersRemove);
+        features.Search = "nothing";
+        Assert.True(features.HasNoMatch);
+        features.Search = "py";
+        var python = Assert.Single(features.Rows);
+        Assert.Equal("Not on this computer, Chosen by you", python.Detail);
+        Assert.Equal("Adding it downloads 4 MB", python.AddTip);
+
+        await python.AddAsync();
+        await less.RemoveAsync();
+        await features.RemoveUnchosenAsync();
+        await features.Options[1].SetTextAsync("3");
+        Assert.Equal(new[]
+        {
+            "features ubuntu add python3", "features ubuntu remove less",
+            "features ubuntu remove --unchosen", "option ubuntu days-once 3",
+        }, program.Asked);
+    }
+
+    [Fact]
+    public async Task x_fr37_how_much_is_to_come_is_shown_before_all_is_used_offline()
+    {
+        var (model, program) = Opened();
+        program.Say(false, InPieces(false, new[] { Feature("less", "as used", false, 1) }));
+        var features = model.Instances[0].Features;
+        Assert.StartsWith("Downloads another 5 MB.", features.OfflineText);
+        Assert.True(!features.IsOffline && features.CanRemoveUnchosen);
+        await features.SetOfflineAsync(true);
+        program.Say(false, InPieces(true, new[] { Feature("less", "always", false, 1) }));
+        Assert.StartsWith("3 MB of 8 MB are on this computer.", features.OfflineText);
+        Assert.True(features.IsOffline && features.CanSetOffline);
+        // Nothing goes before that ends.
+        Assert.False(features.CanRemoveUnchosen || features.Rows[0].OffersRemove);
+        await features.SetOfflineAsync(false);
+        Assert.Equal(new[] { "option ubuntu offline on", "option ubuntu offline off" }, program.Asked);
+    }
+
+    [Fact]
+    public void x_fr38_many_features_are_drawn_a_part_at_a_time()
+    {
+        var (model, program) = Opened();
+        program.Say(false, InPieces(Enumerable.Range(0, 250).Select(i => Feature($"one{i:000}", "as used", false, 1)).ToArray()));
+        var features = model.Instances[0].Features;
+        Assert.Equal((100, true, "100 of 250 shown"), (features.Rows.Count, features.HasMore, features.Count));
+        features.ShowMore();
+        features.ShowMore();
+        Assert.Equal((250, false), (features.Rows.Count, features.HasMore));
+    }
+
     [Fact]
     public async Task x_fr20_sharing_a_folder_is_asked_of_that_distribution_alone()
     {

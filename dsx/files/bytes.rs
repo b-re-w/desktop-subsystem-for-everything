@@ -32,10 +32,15 @@ pub trait Bytes: Send + Sync {
         Ok(())
     }
 
-    /// What is best had together with `part`, which is in it: who reads a part of something soon reads the
-    /// rest, and has to wait only once then.
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
-        Ok(part)
+    /// The files that `part` has some of, each where all of it is.
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        Ok(vec![part])
+    }
+
+    /// What is known to be read after `part`, as nobody waits for it yet: what the program reads that begins with
+    /// it.
+    fn more(&self, _part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        Ok(Vec::new())
     }
 
     /// Nobody reads any of it for now, so what is held only to read faster may go.
@@ -77,8 +82,12 @@ impl<B: Bytes + ?Sized> Bytes for std::sync::Arc<B> {
         (**self).read_each(wanted, got)
     }
 
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         (**self).along(part)
+    }
+
+    fn more(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        (**self).more(part)
     }
 
     fn rest(&self) {

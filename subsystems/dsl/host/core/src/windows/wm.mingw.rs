@@ -8,7 +8,7 @@
 //! One thread decides everything; the others wait for one thing each and tell it. The program
 //! runs while a distribution has a window to show or may have one, and no longer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -54,8 +54,9 @@ use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, GetMessageW, GetPropW, GetWindow, PostThreadMessageW,
-    TranslateMessage, WindowFromPoint, GW_OWNER, MSG, WM_QUIT,
+    DispatchMessageW, FindWindowExW, GetCursorPos, GetMessageW, GetPropW, GetWindow,
+    GetWindowThreadProcessId, PostThreadMessageW, RemovePropW, SetPropW, TranslateMessage,
+    WindowFromPoint, GW_OWNER, MSG, WM_QUIT,
 };
 
 use super::clips::{self, Clips, Gives, HostRead};
@@ -197,6 +198,8 @@ struct Manager {
     /// The window a button is down in, and how each window's pointer looks.
     pressed: Option<i32>,
     looks: HashMap<i32, PointerLook>,
+    /// The windows whose program is noted ([`set_program`]).
+    programs: HashSet<i32>,
     /// The connections that were handed over and have not said who they are.
     waiting: usize,
     /// One was handed over since the start.
@@ -294,6 +297,7 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
         drag: None,
         pressed: None,
         looks: HashMap::new(),
+        programs: HashSet::new(),
         waiting: 0,
         came: false,
         service_gone: false,
@@ -503,6 +507,43 @@ impl Drop for Desktop {
     fn drop(&mut self) {
         // SAFETY: takes no pointers. The thread has a queue, as it has windows.
         unsafe { PostThreadMessageW(self.0, WM_QUIT, 0, 0) };
+    }
+}
+
+/// Notes which program the window `number` is of ([`names::program_property`]), or that it is gone.
+fn set_program(number: i32, mark: Option<isize>) {
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let class = wide(WINDOW_NAMES.window_manager_class);
+    let property = wide(&names::program_property(number));
+    let mut window = std::ptr::null_mut();
+    loop {
+        let mut process = 0;
+        // SAFETY: the names live through the calls, which write the local at the most. A window that is gone
+        // fails them.
+        unsafe {
+            window = FindWindowExW(
+                std::ptr::null_mut(),
+                window,
+                class.as_ptr(),
+                std::ptr::null(),
+            );
+            if window.is_null() {
+                return;
+            }
+            GetWindowThreadProcessId(window, &mut process);
+            if process != std::process::id() {
+                continue;
+            }
+            match mark {
+                Some(mark) => {
+                    SetPropW(window, property.as_ptr(), mark as *mut _);
+                }
+                None => {
+                    RemovePropW(window, property.as_ptr());
+                }
+            }
+        }
+        return;
     }
 }
 
@@ -795,10 +836,29 @@ impl Manager {
                     self.drag_tells(told);
                 }
             }
+            Body::WindowUpdated(told) => {
+                let id = told.window.as_ref().map(|window| window.task_id);
+                let program = told.process_id;
+                let done = self.tasks.said(guest, Body::WindowUpdated(told));
+                self.carry_out(done.unwrap_or_default());
+                self.mark_program(guest, id, program);
+            }
             body => match self.tasks.said(guest, body) {
                 Some(done) => self.carry_out(done),
                 None => eprintln!("dsl-wm: a distribution said something that is not for a host"),
             },
+        }
+    }
+
+    /// Says on this program's own window which program a guest's window is of, for a notice about it.
+    fn mark_program(&mut self, guest: u32, id: Option<i32>, program: u32) {
+        let number = id.and_then(|id| self.tasks.number(guest, id));
+        let (Some(number), Some(peer)) = (number, self.peers.get(&guest)) else {
+            return;
+        };
+        if program != 0 && self.programs.insert(number) {
+            let mark = names::program_mark(&peer.guest.distribution, program);
+            set_program(number, Some(mark));
         }
     }
 
@@ -821,6 +881,9 @@ impl Manager {
                 tasks::Do::Ended(display) => {
                     self.drawers.remove(&display);
                     self.looks.remove(&(display as i32));
+                    if self.programs.remove(&(display as i32)) {
+                        set_program(display as i32, None);
+                    }
                     for peer in self.peers.values_mut() {
                         peer.pictures.close(display);
                     }

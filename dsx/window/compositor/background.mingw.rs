@@ -309,7 +309,7 @@ pub fn stop_answer(answer: Answer) -> StopAnswer {
     match answer {
         Answer::Confirmed { checked: true } => StopAnswer::StopAndNeverAsk,
         Answer::Confirmed { checked: false } => StopAnswer::Stop,
-        Answer::Cancelled => StopAnswer::Cancel,
+        Answer::Declined | Answer::Cancelled => StopAnswer::Cancel,
     }
 }
 
@@ -1587,6 +1587,7 @@ pub mod win {
                         crate::compositor::fluent_dialog::Request {
                             text: &text,
                             timeout: None,
+                            over: None,
                         },
                     ))
                 });

@@ -251,20 +251,24 @@ pub fn read<W: Write + Seek>(
     walk(file, begin, image, None).map(drop)
 }
 
+/// Hears the path of each file, and its number, or the path that it is another name of.
+pub(super) type Named<'a> = &'a mut dyn FnMut(&[u8], Result<u64, &[u8]>);
+
 /// Adds every file of the squashfs in `file` to `image`, each with its data to come later
 /// ([`Kind::Later`]) and known by its place in what this gives.
 pub(super) fn lay<W: Write + Seek>(
     file: &dyn Bytes,
     image: &mut Writer<W>,
+    named: Named<'_>,
 ) -> io::Result<Contents> {
-    walk(file, 0, image, Some(Vec::new()))
+    walk(file, 0, image, Some((Vec::new(), named)))
 }
 
-fn walk<W: Write + Seek>(
-    file: &dyn Bytes,
+fn walk<'a, W: Write + Seek>(
+    file: &'a dyn Bytes,
     begin: u64,
     image: &mut Writer<W>,
-    later: Option<Vec<Data>>,
+    later: Option<(Vec<Data>, Named<'a>)>,
 ) -> io::Result<Contents> {
     let mut source = Source {
         file,
@@ -345,7 +349,7 @@ fn walk<W: Write + Seek>(
     };
     walk.add(root >> 16, root & 0xffff, &mut Vec::new(), 0, image)?;
     Ok(Contents {
-        files: walk.later.unwrap_or_default(),
+        files: walk.later.map(|(files, _)| files).unwrap_or_default(),
         ends: walk.ends.blocks,
         whole: block,
         how: compression,
@@ -358,8 +362,8 @@ struct Walk<'a> {
     ends: Ends,
     /// The first path of each file that has several, by its number.
     named: BTreeMap<u64, Vec<u8>>,
-    /// The files whose data is not read now, when none is.
-    later: Option<Vec<Data>>,
+    /// The files whose data is not read now, when none is, and who hears of them.
+    later: Option<(Vec<Data>, Named<'a>)>,
 }
 
 /// A file's data: where it begins, the length word of each block, and its end.
@@ -462,11 +466,15 @@ impl Walk<'_> {
                 };
                 if names > 1 {
                     if let Some(first) = self.named.get(&own) {
+                        if let Some((_, named)) = &mut self.later {
+                            named(path, Err(first));
+                        }
                         return image.add(path, about, Kind::Same(first));
                     }
                     self.named.insert(own, path.clone());
                 }
-                if let Some(later) = &mut self.later {
+                if let Some((later, named)) = &mut self.later {
+                    named(path, Ok(later.len() as u64));
                     let kind = Kind::Later {
                         size: data.size,
                         file: later.len() as u64,
@@ -790,6 +798,115 @@ pub(crate) mod tests {
         );
         image[..96].copy_from_slice(&superblock);
         (image, [&whole[..], b"the end"].concat())
+    }
+
+    /// An image of these files, whose paths are in the order that a squashfs has them. Nothing is compressed.
+    pub(crate) fn of_files(files: &[(&str, &[u8])]) -> Vec<u8> {
+        #[derive(Default)]
+        struct Made {
+            data: Vec<u8>,
+            inodes: Vec<u8>,
+            folders: Vec<u8>,
+            count: u64,
+        }
+
+        /// Adds a folder with these, and gives where its inode is.
+        fn folder(made: &mut Made, files: &[(&str, &[u8])]) -> u64 {
+            let mut entries = Vec::new();
+            for all in files.chunk_by(|one, next| {
+                let first = |path: &str| path.split_once('/').map(|(first, _)| first.to_owned());
+                first(one.0).is_some() && first(one.0) == first(next.0)
+            }) {
+                let (name, inode, kind) = match all[0].0.split_once('/') {
+                    Some((name, _)) => {
+                        let inside: Vec<_> = (all.iter())
+                            .map(|(path, data)| (&path[name.len() + 1..], *data))
+                            .collect();
+                        (name, folder(made, &inside), 1)
+                    }
+                    None => (all[0].0, file(made, all[0].1), 2),
+                };
+                entries.push((name, inode, kind));
+            }
+            let from = made.folders.len() as u64;
+            put(
+                &mut made.folders,
+                &[(entries.len() as u64 - 1, 4), (0, 4), (1, 4)],
+            );
+            for (name, inode, kind) in entries {
+                let length = name.len() as u64 - 1;
+                put(
+                    &mut made.folders,
+                    &[(inode, 2), (0, 2), (kind, 2), (length, 2)],
+                );
+                made.folders.extend(name.as_bytes());
+            }
+            let size = made.folders.len() as u64 - from + 3;
+            let at = begin(made, 1, 0o755);
+            put(
+                &mut made.inodes,
+                &[(0, 4), (2, 4), (size, 2), (from, 2), (1, 4)],
+            );
+            at
+        }
+
+        fn begin(made: &mut Made, kind: u64, mode: u64) -> u64 {
+            let at = made.inodes.len() as u64;
+            made.count += 1;
+            let number = made.count;
+            put(
+                &mut made.inodes,
+                &[(kind, 2), (mode, 2), (0, 2), (0, 2), (7, 4), (number, 4)],
+            );
+            at
+        }
+
+        fn file(made: &mut Made, data: &[u8]) -> u64 {
+            let at = begin(made, 2, 0o644);
+            let place = 96 + made.data.len() as u64;
+            made.data.extend(data);
+            put(
+                &mut made.inodes,
+                &[(place, 4), (NONE, 4), (0, 4), (data.len() as u64, 4)],
+            );
+            for block in data.chunks(4096) {
+                put(&mut made.inodes, &[(block.len() as u64 | 1 << 24, 4)]);
+            }
+            at
+        }
+
+        let mut made = Made::default();
+        let root = folder(&mut made, files);
+        assert!(made.inodes.len() < 8192 && made.folders.len() < 8192);
+        let mut image = vec![0; 96];
+        image.extend(&made.data);
+        let mut add = |bytes: Vec<u8>| {
+            let at = image.len() as u64;
+            image.extend(bytes);
+            at
+        };
+        let inode_at = add(table(&made.inodes));
+        let folder_at = add(table(&made.folders));
+        let owners_at = add(table(&[0; 4]));
+        let owner_index = add(owners_at.to_le_bytes().to_vec());
+        let used = image.len() as u64;
+        let mut superblock = Vec::new();
+        put(
+            &mut superblock,
+            &[(MAGIC, 4), (made.count, 4), (7, 4), (4096, 4), (0, 4)],
+        );
+        put(
+            &mut superblock,
+            &[(ZSTD, 2), (12, 2), (0, 2), (1, 2), (4, 4)],
+        );
+        put(&mut superblock, &[(root, 8), (used, 8), (owner_index, 8)]);
+        put(&mut superblock, &[(NO_TABLE, 8), (inode_at, 8)]);
+        put(
+            &mut superblock,
+            &[(folder_at, 8), (NO_TABLE, 8), (NO_TABLE, 8)],
+        );
+        image[..96].copy_from_slice(&superblock);
+        image
     }
 
     #[test]

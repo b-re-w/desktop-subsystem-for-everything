@@ -352,6 +352,14 @@ struct hosted_network {
 #define HOSTED_IRQ_GONE		1048576UL
 /* A piece of a file came, or did not (file_ready). Only the first processor gets it. */
 #define HOSTED_IRQ_PIECES	2097152UL
+/* The host wants pieces of a file to go (file_goes). Only the first processor gets it. */
+#define HOSTED_IRQ_GOES		4194304UL
+/* In a number that file_goes gives: the piece stays when a program has it in its memory. */
+#define HOSTED_PIECE_UNUSED	(1UL << 63)
+/* How a program waits for a piece that cannot come now (file_waits). */
+#define HOSTED_WAITS_TERMINAL	1UL
+#define HOSTED_WAITS_BEGINS	2UL
+#define HOSTED_WAITS_ENDS	4UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, one
@@ -510,9 +518,44 @@ void hosted_gone_interrupt(void);
 #ifdef CONFIG_HOSTED_DISK
 /* In fs/pieces.c. */
 void hosted_pieces_interrupt(void);
+/* Says what files that come `mm`, which nobody has any more, had in its memory. */
+void hosted_pieces_exit(struct mm_struct *mm);
+void hosted_goes_interrupt(void);
+
+/*
+ * As the host's calls of these names. When its volume is full, pieces of files that can come again go first, and
+ * the call is made again: it fails only once nothing of that is left. May wait.
+ */
+long hosted_file_write(unsigned long open, unsigned long at, const char *bytes, unsigned long length);
+long hosted_file_reserve(unsigned long open, unsigned long at, unsigned long length);
+long hosted_file_fill(unsigned long open, unsigned long at, unsigned long length);
+long hosted_file_skip(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
+long hosted_file_make(unsigned long folder, const char *path, unsigned long length, unsigned long kind,
+		      struct hosted_about *about);
+/* The same for `call(of)`, which needs `bytes` where the host's folder `folder` is. */
+long hosted_with_room(unsigned long folder, u64 bytes, long (*call)(void *), void *of);
 #else
 static inline void hosted_pieces_interrupt(void)
 {
+}
+
+static inline void hosted_pieces_exit(struct mm_struct *mm)
+{
+}
+
+static inline void hosted_goes_interrupt(void)
+{
+}
+
+#define hosted_file_write	hosted_host->file_write
+#define hosted_file_reserve	hosted_host->file_reserve
+#define hosted_file_fill	hosted_host->file_fill
+#define hosted_file_skip	hosted_host->file_skip
+#define hosted_file_make	hosted_host->file_make
+
+static inline long hosted_with_room(unsigned long folder, u64 bytes, long (*call)(void *), void *of)
+{
+	return call(of);
 }
 #endif
 /* The host's process of `task`'s program, whose space is `space`, is gone. */

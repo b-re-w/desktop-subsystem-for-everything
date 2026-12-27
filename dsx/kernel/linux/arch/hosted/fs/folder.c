@@ -547,7 +547,7 @@ static ssize_t file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			answer = -EFAULT;
 			break;
 		}
-		answer = hosted_host->file_write(open, at_end ? HOSTED_END : iocb->ki_pos, bytes,
+		answer = hosted_file_write(open, at_end ? HOSTED_END : iocb->ki_pos, bytes,
 						 copied);
 		if (answer <= 0)
 			break;
@@ -580,7 +580,7 @@ static long file_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 	inode_lock(inode);
 	answer = folder_is_gone(inode) ? -EIO : inode_newsize_ok(inode, offset + length);
 	if (!answer)
-		answer = hosted_host->file_reserve((unsigned long)file->private_data, offset,
+		answer = hosted_file_reserve((unsigned long)file->private_data, offset,
 						   length);
 	if (!answer)
 		answer = folder_refresh(file);

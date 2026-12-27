@@ -208,7 +208,7 @@ int room_clear(struct room *room, u64 at, u64 length)
 			at = round_down(at, (u64)PIECE) + PIECE - PAGE_SIZE;
 			continue;
 		}
-		done = hosted_host->file_write(room->spare, place_at(place) + at % PIECE,
+		done = hosted_file_write(room->spare, place_at(place) + at % PIECE,
 					       page_address(ZERO_PAGE(0)), PAGE_SIZE);
 		if (done != PAGE_SIZE)
 			return done < 0 ? done : -EIO;
@@ -232,7 +232,7 @@ static int room_fill(struct room *room, u64 at, u64 length)
 		long error;
 
 		down_write(&room->lock);
-		error = hosted_host->file_fill(room->open, at, next - at);
+		error = hosted_file_fill(room->open, at, next - at);
 		up_write(&room->lock);
 		if (error)
 			return error == -EDQUOT ? -ENOSPC : error;
@@ -253,7 +253,7 @@ static int room_copy(struct room *room, unsigned long from, u64 from_at, unsigne
 		if (some < 0)
 			return some;
 		memset(room->page + some, 0, PAGE_SIZE - some);
-		some = hosted_host->file_write(to, to_at + done, room->page, PAGE_SIZE);
+		some = hosted_file_write(to, to_at + done, room->page, PAGE_SIZE);
 		if (some != PAGE_SIZE)
 			return some < 0 ? some : -EIO;
 	}
@@ -263,7 +263,7 @@ static int room_copy(struct room *room, unsigned long from, u64 from_at, unsigne
 /* Writes the first page of the file beside the disk's, for good. */
 static int room_say(struct room *room)
 {
-	long done = hosted_host->file_write(room->spare, 0, (void *)room->head, PAGE_SIZE);
+	long done = hosted_file_write(room->spare, 0, (void *)room->head, PAGE_SIZE);
 
 	if (done != PAGE_SIZE)
 		return done < 0 ? done : -EIO;
@@ -511,7 +511,7 @@ static int room_open_spare(struct room *room)
 	answer = folder = inside ? hosted_host->folder_find(path, inside - path) : -EINVAL;
 	if (folder < 0)
 		goto free;
-	answer = hosted_host->file_make(folder, inside, strlen(inside), HOSTED_FILE, &about);
+	answer = hosted_file_make(folder, inside, strlen(inside), HOSTED_FILE, &about);
 	if (answer && answer != -EEXIST)
 		goto free;
 	answer = hosted_host->file_open(folder, inside, strlen(inside), HOSTED_READ | HOSTED_WRITE,
@@ -553,7 +553,7 @@ static int room_settle(struct room *room)
 	if (!error)
 		error = room_go_back(room);
 	if (!error && !room->ready) {
-		error = hosted_host->file_reserve(room->spare, 0, SPARE);
+		error = hosted_file_reserve(room->spare, 0, SPARE);
 		if (!error) {
 			room->head->magic = SPARE_MAGIC;
 			error = room_say(room);

@@ -9,7 +9,9 @@
 //! The distributions' folders stay, and nothing in them names DSL any more: the container of that user's
 //! kernel, which was let into them, is taken out of who may use them.
 
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::process::Command;
 use std::ptr::null_mut;
 
 use dsl_host_core::{container, layout};
@@ -25,7 +27,9 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Registry::{RegLoadKeyW, RegUnLoadKeyW, HKEY_USERS};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcessToken, CREATE_NO_WINDOW,
+};
 
 use crate::pinned::Pinned;
 use crate::registry::{wide, Key, COMPUTER, USERS};
@@ -50,6 +54,7 @@ const LOADED: &str = "DSL-Setup";
 pub fn remove_every_users_data() -> Vec<String> {
     let mut problems = Vec::new();
     for (sid, profile) in profiles() {
+        forget_task(&sid);
         let result = match user_token(&sid) {
             Ok(user) => remove_signed_in(&sid, &user),
             Err(_) => remove_signed_out(&sid, &profile),
@@ -57,6 +62,18 @@ pub fn remove_every_users_data() -> Vec<String> {
         problems.extend(result.into_iter().map(|why| format!("{sid}: {why}")));
     }
     problems
+}
+
+/// Removes the task by which Windows runs DSL once for a user, when there is one (`maintenance.mingw.rs` of the
+/// host's core).
+fn forget_task(sid: &str) {
+    let name = format!("DSL unused features {sid}");
+    let program = expanded(r"%SystemRoot%\System32\schtasks.exe");
+    // It fails when there is none, as for most.
+    let _ = Command::new(program)
+        .args(["/Delete", "/F", "/TN", &name])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
 }
 
 /// Every person with a profile on the computer, and where it is.

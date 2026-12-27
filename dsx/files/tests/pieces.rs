@@ -233,6 +233,30 @@ fn x_nfr11_what_the_user_chose_goes_only_when_the_user_says_so() {
 }
 
 #[test]
+fn x_fr37_what_is_all_kept_stays_and_what_the_user_chose_is_known_after() {
+    let scratch = Scratch::new("all-kept");
+    let whole = whole();
+    let from = From::new(&whole);
+    let (file, known) = make(&scratch.file(), &whole);
+    file.keep(&[2], true).unwrap();
+    bring(&file, &[1, 2], &from);
+    file.keep_all(true).unwrap();
+    drop(file);
+    let length = whole.len() as u64;
+    assert!(Pieces::looks_all_kept(&scratch.file(), length).unwrap());
+    let file = Pieces::open(&scratch.file(), &known).unwrap();
+    // Also one that comes later.
+    bring(&file, &[3], &from);
+    assert!(file.keeps_all() && file.kept().has(1) && file.kept().has(19));
+    assert_eq!(file.leave_unused(&[1, 2, 3]).unwrap(), 0);
+    let (_, chosen) = Pieces::look(&scratch.file(), length).unwrap();
+    assert_eq!(chosen.count(), 1, "the user chose one");
+    file.keep_all(false).unwrap();
+    assert_eq!(file.leave_unused(&[1, 2, 3]).unwrap(), 2);
+    assert!(file.has(2));
+}
+
+#[test]
 fn x_nfr11_nothing_goes_of_a_file_that_a_kernel_has() {
     let scratch = Scratch::new("lent");
     let whole = whole();

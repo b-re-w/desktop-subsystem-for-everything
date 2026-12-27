@@ -123,6 +123,9 @@ message StartDistribution {
   bool export = 5;
   // From a host of Windows alone: what the distribution needs to run its programs.
   WindowsPrograms windows_programs = 6;
+  // Its system comes to the host in pieces, and the host hears what its user installs
+  // (packages.rs of the integration).
+  bool in_pieces = 7;
 }
 
 message WindowsPrograms {

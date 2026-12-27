@@ -26,6 +26,82 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var shares: [Share]
     public var folders: [String]
     public var ports: [GuestPort]
+    /// Nil for a system that was installed whole.
+    public var features: Features?
+}
+
+/// What a system comes with, piece by piece: its features, and how they go.
+public struct Features: Decodable, Equatable, Sendable {
+    /// How many bytes it takes to start, and how many are of no feature.
+    public var always: Int64
+    public var shared: Int64
+    public var options: [Setting]
+    public var all: [Feature]
+    public var offline: Offline
+
+    enum CodingKeys: String, CodingKey {
+        case always, shared, options, offline
+        case all = "features"
+    }
+
+    /// Those that are on this computer, or every one that `search` finds.
+    public func found(_ search: String) -> [Feature] {
+        let search = search.trimmingCharacters(in: .whitespaces)
+        if search.isEmpty { return all.filter { $0.size > 0 } }
+        return all.filter { $0.name.range(of: search, options: .caseInsensitive) != nil }
+    }
+
+    /// Whether any came by itself.
+    public var hasUnchosen: Bool { !offline.on && all.contains { $0.size > 0 && !$0.chosen } }
+}
+
+/// Whether everything is to be on this computer, for use without the internet, and how many of its bytes are.
+public struct Offline: Decodable, Equatable, Sendable {
+    public var on: Bool
+    public var here: Int64
+    public var whole: Int64
+
+    /// What turning it on brings, how far that is, or that it is done. `size` writes a number of bytes.
+    public func text(_ texts: Texts, size: (Int64) -> String) -> String {
+        if !on { return texts.fill("Offline_Off", size(whole - here)) }
+        if here < whole { return texts.fill("Offline_Coming", size(here), size(whole)) }
+        return texts.fill("Offline_All", size(whole))
+    }
+}
+
+/// A feature of a system: a package it comes with. The sizes are in bytes.
+public struct Feature: Decodable, Equatable, Sendable {
+    public var name: String
+    /// "none", "as used", "all" or "always".
+    public var state: String
+    /// The user chose it, so it does not go by itself.
+    public var chosen: Bool
+    public var size: Int64
+    /// How much comes back when it is removed, and how much comes when it is added.
+    public var frees: Int64
+    public var comes: Int64
+    /// As "2026-12-27".
+    public var lastUsed: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, state, chosen, size, frees, comes
+        case lastUsed = "last_used"
+    }
+
+    public var offersAdd: Bool { ["none", "as used"].contains(state) }
+    public var offersRemove: Bool { ["as used", "all"].contains(state) }
+
+    /// How it is, whose choice that was, and when it was used last, a day that `date` writes.
+    public func text(_ texts: Texts, date: (String) -> String) -> String {
+        var text = texts["Feature_\(state)"]
+        if chosen && state != "always" {
+            text = texts.fill("Item_Name", text, texts["Feature_Chosen"])
+        }
+        if let lastUsed {
+            text = texts.fill("Item_Name", text, texts.fill("Feature_Last", date(lastUsed)))
+        }
+        return text
+    }
 }
 
 /// A setting of a system: a switch, which is "on" or "off", or a text.
@@ -99,6 +175,9 @@ extension Instance {
         ["option", id, setting.name, on ? "on" : "off"]
     }
 
+    /// The words that have everything be on this computer, for use without the internet, or no more.
+    public func useOffline(_ on: Bool) -> [String] { ["option", id, "offline", on ? "on" : "off"] }
+
     /// The words that give a setting the text that was typed, or nil when it has that already. An
     /// empty one is what it is without a choice, except for a command, which there is then none of.
     public func set(_ setting: Setting, to typed: String) -> [String]? {
@@ -107,6 +186,14 @@ extension Instance {
         let none = typed.isEmpty && setting.name != "boot-command"
         return ["option", id, setting.name, none ? "--reset" : typed]
     }
+
+    /// The words that add a feature, or remove it.
+    public func feature(_ name: String, adds: Bool) -> [String] {
+        ["features", id, adds ? "add" : "remove", name]
+    }
+
+    /// The words that remove every feature that came by itself.
+    public func removeUnchosen() -> [String] { ["features", id, "remove", "--unchosen"] }
 
     /// The words that share a folder of the host's, by its name or its path, or end that.
     public func share(_ what: String, _ on: Bool) -> [String] { ["share", id, what, on ? "on" : "off"] }

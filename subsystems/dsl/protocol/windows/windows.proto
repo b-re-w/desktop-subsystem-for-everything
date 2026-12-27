@@ -180,6 +180,9 @@ message WindowUpdated {
   // Set for a popup (a menu, a tooltip, a completion list): it stays at this place of its
   // parent's window, moves with it, and has no title bar and no taskbar button.
   Popup popup = 5;
+  // The program it is of, by the number that programs of its distribution know it by; 0 when that is
+  // not known.
+  uint32 process_id = 6;
 }
 
 message Popup {

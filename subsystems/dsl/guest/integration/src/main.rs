@@ -1,5 +1,5 @@
-//! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`
-//! and `sound`.
+//! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
+//! `sound`, `installed` and `starts`.
 
 use std::process::ExitCode;
 
@@ -13,7 +13,15 @@ fn main() -> ExitCode {
         Some((Some("open"), [])) => dsl_integration::open::main(),
         Some((Some("start"), line)) => dsl_integration::open::session(line),
         Some((Some("sound"), [])) => sound(),
-        _ => Err("usage: dsl-integration open | start <program> [<argument>]... | sound".into()),
+        Some((Some("installed"), [])) => {
+            dsl_integration::installed::main();
+            Ok(())
+        }
+        Some((Some("starts"), [])) => dsl_integration::starts::main(),
+        _ => Err(
+            "usage: dsl-integration open | start <program> [<argument>]... | sound | installed | starts"
+                .into(),
+        ),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

@@ -28,7 +28,7 @@ use crate::looking::{Looking, Looks};
 use crate::programs::Programs;
 use crate::session::{KeptOff, NoStart, Session};
 use crate::shells::Shells;
-use crate::{install, own_settings};
+use crate::{install, layout, own_settings, system_pieces};
 
 /// Gives what a distribution sees of the host's folders, as words for the guest.
 type SharesOf = dyn Fn(&str) -> Vec<String> + Send + Sync;
@@ -109,6 +109,22 @@ impl Power {
         let _ = self.held.set(held);
     }
 
+    /// A distribution is up.
+    pub fn is_up(&self, id: &str) {
+        let Some(held) = self.held.get() else {
+            return;
+        };
+        if held.has_started(id) {
+            self.session.lacks(id);
+        }
+    }
+
+    /// A start of a distribution may run these files.
+    pub fn may_start(&self, starts: &dsl_integration_protocol::Starts) -> Result<(), String> {
+        let held = self.held.get();
+        held.map_or(Ok(()), |held| held.may_start(starts))
+    }
+
     /// Passes the tarballs on that the guest writes.
     pub fn exports(&self) -> &Arc<Exports> {
         &self.exports
@@ -179,8 +195,27 @@ impl Power {
             shares: shares.unwrap_or_default(),
             export,
             windows_programs,
+            in_pieces: system_pieces::is_in_pieces(&layout::system(&self.state, id)),
         };
         self.shells.tell_guest(Body::StartDistribution(start));
+    }
+
+    /// The user of a distribution installed something there.
+    pub fn user_installed(
+        &self,
+        installed: &dsl_integration_protocol::Installed,
+    ) -> Result<(), String> {
+        let held = self.held.get();
+        held.map_or(Ok(()), |held| held.user_installed(installed))
+    }
+
+    /// Changes the features of a distribution, whether it runs or not.
+    pub fn change_features(
+        &self,
+        asked: &dsl_integration_protocol::ChangeFeatures,
+    ) -> Result<(), String> {
+        let held = self.held.get().ok_or("DSL has no distribution yet")?;
+        held.change_features(asked)
     }
 
     /// Has the distribution `id` run, and waits until it is up.
@@ -395,7 +430,19 @@ impl Power {
     /// power button.
     pub fn ended(&self, id: &str, failure: &str) {
         let exported = self.exports.ended(id, failure);
-        let is_last = self.session.ended(id, failure);
+        let held = self.held.get();
+        let lacks = held.is_some_and(|held| held.has_started(id));
+        let failure = match lacks && !failure.is_empty() {
+            true => format!(
+                "it could not start without the internet, as some of its parts are not on this computer yet. \
+                 They come once there is a connection ({failure})"
+            ),
+            false => failure.to_owned(),
+        };
+        let is_last = self.session.ended(id, &failure);
+        if let Some(held) = held {
+            held.look_for_unused(id);
+        }
         // Whoever exported it may ask for its start next, which it can have only now.
         if let Some(exported) = exported {
             exported.say();

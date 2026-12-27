@@ -47,7 +47,13 @@ final class SettingsTests: XCTestCase {
         "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
         "taken":false,"changeable":true},\
         {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,\
-        "taken":true,"changeable":true}]},\
+        "taken":true,"changeable":true}],\
+        "features":{"always":2097152,"shared":4096,\
+        "options":[{"name":"unused-features","switch":true,"value":"on"},{"name":"days-once","switch":false,"value":"7"}],\
+        "features":[{"name":"bash","state":"always","chosen":false,"size":0,"frees":0,"comes":0,"last_used":null},\
+        {"name":"less","state":"as used","chosen":false,"size":65536,"frees":65536,"comes":131072,"last_used":"2026-12-27"},\
+        {"name":"python3","state":"none","chosen":true,"size":0,"frees":0,"comes":4194304,"last_used":null}],\
+        "offline":{"on":false,"here":3145728,"whole":8388608}}},\
         {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,\
         "state":"stopped","problem":"","options":[],"shares":[],"folders":[],"ports":[]}]}
         """
@@ -70,6 +76,51 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(model.items[0].instance.ports.count, 2)
         XCTAssertTrue(model.items[1].instance.ports.isEmpty)
         XCTAssertNil(model.notice)
+    }
+
+    func test_x_fr38_features_are_shown_found_added_and_removed() async throws {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let ubuntu = model.items[0]
+        // One that was installed whole has none.
+        XCTAssertNil(model.items[1].instance.features)
+        let features = try XCTUnwrap(ubuntu.instance.features)
+        XCTAssertEqual(features.found("").map(\.name), ["less"])
+        XCTAssertEqual(features.found(" S").map(\.name), ["bash", "less"])
+        XCTAssertTrue(features.hasUnchosen)
+        XCTAssertEqual(features.all.map { $0.text(texts, date: { "<\($0)>" }) }, [
+            "Always on this computer",
+            "On this computer as far as it was used, Last used on <2026-12-27>",
+            "Not on this computer, Chosen by you",
+        ])
+        XCTAssertEqual(features.all.map(\.offersAdd), [false, true, true])
+        XCTAssertEqual(features.all.map(\.offersRemove), [false, true, false])
+        await model.feature("python3", of: ubuntu, adds: true)
+        await model.feature("less", of: ubuntu, adds: false)
+        await model.removeUnchosen(of: ubuntu)
+        await model.set(features.options[1], of: ubuntu, to: "3")
+        XCTAssertEqual(subsystem.asked, [
+            ["features", "ubuntu-24.04", "add", "python3"],
+            ["features", "ubuntu-24.04", "remove", "less"],
+            ["features", "ubuntu-24.04", "remove", "--unchosen"],
+            ["option", "ubuntu-24.04", "days-once", "3"],
+        ])
+    }
+
+    func test_x_fr37_how_much_is_to_come_is_shown_before_all_is_used_offline() async throws {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let ubuntu = model.items[0]
+        var features = try XCTUnwrap(ubuntu.instance.features)
+        func text() -> String { features.offline.text(texts, size: { "\($0 >> 20) MB" }) }
+        XCTAssertTrue(text().hasPrefix("Downloads another 5 MB."))
+        features.offline.on = true
+        XCTAssertTrue(text().hasPrefix("3 MB of 8 MB are on this computer."))
+        XCTAssertFalse(features.hasUnchosen)
+        features.offline.here = features.offline.whole
+        XCTAssertTrue(text().contains("(8 MB)"))
+        await model.useOffline(true, of: ubuntu)
+        XCTAssertEqual(subsystem.asked, [["option", "ubuntu-24.04", "offline", "on"]])
     }
 
     func test_l_fr10_l_fr19_a_setting_is_asked_of_its_distribution_alone() async {

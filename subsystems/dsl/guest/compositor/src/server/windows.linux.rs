@@ -20,7 +20,7 @@ use smithay::reexports::wayland_protocols_misc::server_decoration::server::org_k
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::WEnum;
+use smithay::reexports::wayland_server::{Resource, WEnum};
 use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::{send_surface_state, with_states, with_surface_tree_downward, TraversalAction};
 use smithay::wayland::fractional_scale::with_fractional_scale;
@@ -393,6 +393,9 @@ impl State {
                     (now.min_size, now.max_size)
                 });
                 limits(least, most);
+                let client = toplevel.wl_surface().client();
+                let program = client.and_then(|one| one.get_credentials(&self.display).ok());
+                told.process_id = program.map_or(0, |one| one.pid as u32);
                 with_states(toplevel.wl_surface(), |states| {
                     if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
                         if let Ok(data) = data.lock() {
@@ -430,25 +433,29 @@ impl State {
                     popup.offset_y = host(wanted.offset.y);
                     popup.adjust = wanted.constraint_adjustment.bits();
                 }
-                told.popup = Some(popup);
+                told.popup = Some(popup.into());
             }
             Role::X11(x11) => {
                 limits(
                     x11.min_size().unwrap_or_default(),
                     x11.max_size().unwrap_or_default(),
                 );
+                told.process_id = x11.pid().unwrap_or(0);
                 about.label = x11.title();
                 about.package_name = x11.class();
                 if window.is_popup() {
                     let at = x11.geometry().loc;
                     let parent = self.windows.get(&window.parent);
                     let (left, top) = parent.map_or((0, 0), |parent| parent.place);
-                    told.popup = Some(Popup {
-                        left: (f64::from(at.x) * scale).round() as i32 - left,
-                        top: (f64::from(at.y) * scale).round() as i32 - top,
-                        touchable: !self.passes_input(x11),
-                        ..Default::default()
-                    });
+                    told.popup = Some(
+                        Popup {
+                            left: (f64::from(at.x) * scale).round() as i32 - left,
+                            top: (f64::from(at.y) * scale).round() as i32 - top,
+                            touchable: !self.passes_input(x11),
+                            ..Default::default()
+                        }
+                        .into(),
+                    );
                 }
             }
         }

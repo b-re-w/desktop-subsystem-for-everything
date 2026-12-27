@@ -290,7 +290,7 @@ static int disk_move(struct disk *disk, char *bytes, unsigned long at, unsigned 
 		if (disk->room)
 			some = room_find(disk->room, from, some, &open, &from);
 		if (write)
-			moved = hosted_host->file_write(open, from, bytes + done, some);
+			moved = hosted_file_write(open, from, bytes + done, some);
 		else
 			moved = hosted_host->file_read(open, from, bytes + done, some);
 		/* The host's volume was full after some of it: the next call says so. */
@@ -522,7 +522,7 @@ static int disk_zeros(struct disk *disk, u64 at, u64 length)
 		}
 		for (; !error && at < next; at += min_t(u64, next - at, PAGE_SIZE << order)) {
 			unsigned long some = min_t(u64, next - at, PAGE_SIZE << order);
-			long put = hosted_host->file_write(disk->open, at, page_address(pages), some);
+			long put = hosted_file_write(disk->open, at, page_address(pages), some);
 
 			if (put != some)
 				error = put < 0 ? put : -EIO;
@@ -611,9 +611,15 @@ static int disk_change(struct disk *disk, struct bio *bio)
 /* Reads what `bio` asks for. */
 static int disk_read(struct disk *disk, struct bio *bio)
 {
+	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
 	int error;
 
-	error = pieces_ready(&disk->pieces, bio->bi_iter.bi_sector << SECTOR_SHIFT, bio->bi_iter.bi_size);
+	/* Between the two they may have gone again. */
+	do {
+		error = pieces_ready(&disk->pieces, at, length);
+		if (!error)
+			error = pieces_use(&disk->pieces, at, length);
+	} while (error == -EAGAIN);
 	if (error)
 		return error;
 	if (disk->room)
@@ -621,6 +627,7 @@ static int disk_read(struct disk *disk, struct bio *bio)
 	error = disk_transfer(disk, bio, false);
 	if (disk->room)
 		room_use_end(disk->room);
+	pieces_use_end(&disk->pieces);
 	return error;
 }
 
@@ -943,7 +950,10 @@ static int disk_add(struct device *parent, const char *name, const char *path, b
 			error = come;
 			goto end;
 		}
-		disk->pieces.come = come;
+		if (come)
+			error = pieces_come(&disk->pieces);
+		if (error)
+			goto end;
 	}
 	if (writable) {
 		disk->cipher = disk_cipher(name);

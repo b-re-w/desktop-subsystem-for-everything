@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! pieces of <squashfs> <list>       makes the list, and says the SHA-256 of the squashfs
-//! pieces disk <squashfs> <disk>      writes all of the disk, for who compares it with the squashfs
+//! pieces disk <squashfs> <list> <disk>   writes all of the disk, for who compares it with the squashfs
 //! pieces first <system> <list>      notes in it which pieces are there in the folder of a system that
 //!                                   started once with this list, which are those a first start reads
 //! ```
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use dsl_host_core::image::comes::{Ahead, Disk};
 use dsl_host_core::kernel::SYSTEM_FILE;
 use dsl_host_core::system_pieces::List;
+use dsx_files::features::Features;
 use dsx_files::pieces::Pieces;
 use sha2::{Digest, Sha256};
 
@@ -35,9 +36,11 @@ fn main() -> io::Result<()> {
             println!("{sum}");
             (List::of(sum, Arc::new(Mutex::new(file)))?, path)
         }
-        ["disk", image, path] => {
+        ["disk", image, list, path] => {
             let image = Arc::new(Mutex::new(std::fs::File::open(image)?));
-            let disk = Disk::of(Ahead::of(image)?)?;
+            let list = List::read(&std::fs::read(list)?)?;
+            let places = Features::open(list.features)?.places()?;
+            let disk = Disk::of(Ahead::of(image)?, Some(&places))?;
             return io::copy(&mut disk.whole(), &mut std::fs::File::create(path)?).map(drop);
         }
         ["first", system, path] => {
@@ -49,7 +52,7 @@ fn main() -> io::Result<()> {
             (list, path)
         }
         _ => {
-            eprintln!("usage: pieces of <squashfs> <list> | pieces disk <squashfs> <disk> | pieces first <system> <list>");
+            eprintln!("usage: pieces of <squashfs> <list> | pieces disk <squashfs> <list> <disk> | pieces first <system> <list>");
             std::process::exit(2);
         }
     };

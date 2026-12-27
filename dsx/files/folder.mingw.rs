@@ -99,6 +99,16 @@ pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
         .open(path)
 }
 
+/// The number of the volume that a file is on.
+pub(super) fn volume(file: &File) -> Result<u64> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: an open file, and room for what is said of it.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(info.dwVolumeSerialNumber.into())
+}
+
 /// Where the host says the file is, with every link on the way followed. The form is only for
 /// comparing: the volume goes by its device, and names as they were opened, since a program in
 /// a container may not ask for either the drive's letter or the names of folders above its own.

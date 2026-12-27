@@ -40,7 +40,7 @@ use crate::spaces::{
     KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time, Words};
-use dsx_files::folder::{About, Errno, Folders};
+use dsx_files::folder::{About, Errno, Folders, PieceNews};
 pub use dsx_files::folder::{Connect, EVERY_DRIVE};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
@@ -2741,6 +2741,63 @@ fn file_ready(open: u64, at: u64, length: u64, asked: *mut u64) -> i64 {
 }
 }
 
+/// The interrupt that tells the kernel that pieces of a file are to go.
+const IRQ_GOES: u64 = 4194304;
+
+kernel_abi! {
+fn file_goes(open: u64, pieces: *mut u64, capacity: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes room of its own for so many numbers, which nothing else uses meanwhile.
+        let pieces = unsafe { std::slice::from_raw_parts_mut(pieces, capacity as usize) };
+        folders.goes(open, pieces).map(|count| count as u64)
+    })
+}
+}
+
+kernel_abi! {
+fn file_left(open: u64, piece: u64, gone: u64) {
+    with_folders(|folders| folders.left(open, piece, gone != 0).map(|()| 0));
+}
+}
+
+kernel_abi! {
+fn file_used(open: u64, piece: u64, ends: u64) {
+    with_folders(|folders| folders.used(open, piece, ends != 0).map(|()| 0));
+}
+}
+
+kernel_abi! {
+fn file_waits(open: u64, number: u64, seen: u64, how: u64, name: *const u8) -> i64 {
+    // SAFETY: the kernel passes text of its own that ends with a zero, which nothing changes meanwhile.
+    let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) };
+    with_folders(|folders| {
+        let closes = folders.waits(open, (number, seen), how, name.to_bytes())?;
+        Ok(closes.into())
+    })
+}
+}
+
+kernel_abi! {
+fn room_want(open: u64, folder: u64, bytes: u64) -> i64 {
+    with_folders(|folders| folders.want_room(open, folder as usize, bytes))
+}
+}
+
+kernel_abi! {
+fn room_made(number: u64) -> i64 {
+    let made = with_folders(|folders| {
+        let made = folders.room_made(number);
+        Ok(made.map_or(0, |made| if made { 1 } else { 2 }))
+    });
+    // One that nobody knows was not made.
+    if made == 1 || made == 0 {
+        made
+    } else {
+        -1
+    }
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -4931,7 +4988,15 @@ fn run_from(
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     folders.on_pieces({
         let time = time.share();
-        move || time.raise(0, IRQ_PIECES)
+        move |news| {
+            time.raise(
+                0,
+                match news {
+                    PieceNews::Came => IRQ_PIECES,
+                    PieceNews::Goes => IRQ_GOES,
+                },
+            )
+        }
     });
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
     let links = Links::new(&options.links, {

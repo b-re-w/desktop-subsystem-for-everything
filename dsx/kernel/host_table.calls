@@ -1117,5 +1117,28 @@ value empties_for_all u64
 /// their list for it, which it does once for each. The host sets HOSTED_IRQ_PIECES in the first processor's word
 /// whenever a piece came or did not, and the kernel asks again then. `asked` is 0 the first time and is left as it is
 /// after that: a piece that did not come since the first time fails, and one that did not before is asked for anew.
+/// -EAGAIN is as 0, where one of them cannot come now, as the computer has no connection.
 call file_comes(open: u64) -> i64
 call file_ready(open: u64, at: u64, length: u64, asked: words_out) -> i64
+/// The host wants pieces of a file that comes to go again, since nobody uses them or the user said so.
+/// file_goes gives the numbers of `capacity` of them at most, and how many; with HOSTED_PIECE_UNUSED in it, one that
+/// is to stay when a program has it in its memory. The host sets HOSTED_IRQ_GOES in the first processor's word when
+/// there are some. The kernel says with file_left of each whether it is gone (1): nothing of it is shown, and nobody
+/// reads or shows it again before file_ready says that it is there. Or that somebody uses it (0), and it stays.
+///
+/// file_used says that a program used piece `piece`: as it is shown first, and with `ends` as a program that had the
+/// file in its memory ends, once a day for each.
+call file_goes(open: u64, pieces: words_out, capacity: u64) -> i64
+call file_left(open: u64, piece: u64, gone: u64)
+call file_used(open: u64, piece: u64, ends: u64)
+/// The host's volume is full. room_want asks whoever has files that come let some of what nobody uses go, for `bytes`
+/// at least, on the volume of the open file `open`, or of the folder `folder` when `open` is 0. It gives a number, or 0
+/// when there is nothing. room_made says with it whether room was made (1), none could be (-1), or that is not known
+/// yet (0): the host sets HOSTED_IRQ_PIECES once it is.
+call room_want(open: u64, folder: u64, bytes: u64) -> i64
+call room_made(number: u64) -> i64
+/// A program waits for a piece of which file_ready said -EAGAIN. `number` is the program's, and `seen` the one that it
+/// has in its own namespace. `how` is HOSTED_WAITS_BEGINS as a thread of it begins to, HOSTED_WAITS_ENDS as it no longer
+/// does, and 0 whenever HOSTED_IRQ_PIECES woke it in between, with HOSTED_WAITS_TERMINAL when the program has a
+/// terminal. `name` ends with a zero and has 16 bytes at the most. 1 when the user has the program ended, or 0.
+call file_waits(open: u64, number: u64, seen: u64, how: u64, name: text) -> i64

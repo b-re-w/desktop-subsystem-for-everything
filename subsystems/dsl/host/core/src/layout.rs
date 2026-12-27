@@ -15,6 +15,7 @@
 //! installing/<id>/                   a distribution that is being installed
 //! updating                           held by a command that updates DSL
 //! update/                            the setup file of a newer DSL
+//! maintenance                        the day on which the host has unused features go, when there is one
 //! update.log                         what DSL's setup said of the last update (Windows)
 //! distros/<id>/system/system.erofs   a distribution's user space as its publisher made it
 //! distros/<id>/files/names.img       the names, owners and modes of all that changed (ext4)
@@ -24,6 +25,7 @@
 //! distros/<id>/settings              which folders and drives of the host it sees
 //! distros/<id>/options               its other settings that the user chose
 //! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
+//! distros/<id>/features-after        after how many days what nobody uses of its system goes
 //! distros/<id>/imported              there when it came with users of its own
 //! distros/<id>/asking                held by the window that asks for its default user
 //! distros/<id>/ports                 which of its ports the user changed
@@ -51,7 +53,7 @@ pub const FILES: &str = "files";
 pub const OLD_DATA: &str = "data";
 
 /// All that DSL keeps in a distribution's folder, which may be one that the user chose.
-pub const OF_A_DISTRIBUTION: [&str; 10] = [
+pub const OF_A_DISTRIBUTION: [&str; 11] = [
     SYSTEM,
     FILES,
     OLD_DATA,
@@ -60,6 +62,7 @@ pub const OF_A_DISTRIBUTION: [&str; 10] = [
     "ports",
     "options",
     "first-values",
+    "features-after",
     IMPORTED,
     "asking",
 ];
@@ -223,6 +226,16 @@ pub fn default_distribution(state: &Path) -> PathBuf {
 /// The other settings that the user chose for that distribution.
 pub fn options(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("options")
+}
+
+/// After how many days what nobody uses of its system goes, when the user chose that.
+pub fn features_after(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("features-after")
+}
+
+/// On which day the host's own maintenance runs DSL's.
+pub fn maintenance(state: &Path) -> PathBuf {
+    state.join("maintenance")
 }
 
 /// What the distribution's own `/etc/wsl.conf` said when it last started.

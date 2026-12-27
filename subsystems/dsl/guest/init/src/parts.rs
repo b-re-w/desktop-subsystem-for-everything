@@ -23,6 +23,24 @@ pub fn additions() -> Vec<Addition> {
     additions
 }
 
+/// What tells the host what the user installs and what a start runs, in a distribution whose system comes in
+/// pieces.
+pub fn in_pieces() -> impl Iterator<Item = Addition> {
+    let files = dsl_integration::units::after_installing().into_iter();
+    let files = files.map(|(path, text)| Addition::File {
+        path: path.to_owned(),
+        bytes: text.into_bytes(),
+        mode: 0o644,
+    });
+    let units = dsl_integration::units::in_pieces().into_iter();
+    files.chain(units.map(|(name, text, started)| Addition::Unit {
+        scope: Scope::System,
+        name: name.to_owned(),
+        text,
+        started,
+    }))
+}
+
 /// The apps' windows on the host.
 fn windows() -> [Addition; 2] {
     [

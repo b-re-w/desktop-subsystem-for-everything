@@ -499,6 +499,7 @@ impl Guest {
             id,
             chosen: &start.chosen.clone().unwrap_or_default(),
             sandbox: start.sandbox,
+            in_pieces: start.in_pieces,
             shares: &start.shares,
             programs: start.windows_programs.as_ref(),
             others: &others,

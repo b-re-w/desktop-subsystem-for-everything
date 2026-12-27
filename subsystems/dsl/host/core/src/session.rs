@@ -210,6 +210,17 @@ impl Session {
         });
     }
 
+    /// The distribution `id` started, and some of its programs did not, as what they need is not on this computer.
+    pub fn lacks(&self, id: &str) {
+        let why = "it started without some of its parts. They are not on this computer yet, and there was no \
+                   internet connection. They come once there is one, and the next start has them";
+        eprintln!("dsl-hostd: {id}: {why}");
+        self.change(|now| {
+            now.failures.insert(id.to_owned(), why.to_owned());
+            now.status.problem = now.problem();
+        });
+    }
+
     /// These are the distributions of the guest from now on.
     pub fn set_all(&self, distributions: &[String]) {
         self.change(|now| {
@@ -340,7 +351,11 @@ impl Session {
     pub fn ended(&self, id: &str, failure: &str) -> bool {
         let mut last = false;
         self.change(|now| {
-            if !failure.is_empty() {
+            if failure.is_empty() {
+                // What it did without as it started counts no more.
+                now.failures.remove(id);
+                now.status.problem = now.problem();
+            } else {
                 now.status.problem = format!("{id}: {failure}");
                 now.failures.insert(id.to_owned(), failure.to_owned());
             }

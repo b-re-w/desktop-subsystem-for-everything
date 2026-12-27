@@ -9,7 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::report::{Instance, Port, Report, Setting};
+use crate::report::{Feature, Features, Instance, Port, Report, Setting};
 use crate::subsystem::{Following, Program, KINDS};
 use crate::texts::{markup, resolve, Texts};
 use crate::update::Update;
@@ -445,6 +445,16 @@ impl App {
     /// Has a system's program make a change. It is told as any other change is; one that was
     /// refused is said, and everything is shown as it still is.
     fn change(self: &Rc<Self>, kind: usize, words: Vec<String>) {
+        self.change_then(kind, words, || {});
+    }
+
+    /// The same, and calls `ended` when it was made or refused.
+    fn change_then(
+        self: &Rc<Self>,
+        kind: usize,
+        words: Vec<String>,
+        ended: impl FnOnce() + 'static,
+    ) {
         let program = self.sources.borrow()[kind].program.clone();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -452,6 +462,7 @@ impl App {
             if let (Some(own), Ok(Err(why))) = (weak.upgrade(), done) {
                 own.refuse(&why);
             }
+            ended();
         });
     }
 
@@ -482,6 +493,7 @@ struct Page {
     folders: adw::PreferencesGroup,
     share_rows: RefCell<BTreeMap<String, Rc<SwitchRow>>>,
     folder_rows: RefCell<BTreeMap<String, adw::ActionRow>>,
+    features: FeatureList,
 }
 
 impl Page {
@@ -528,6 +540,10 @@ impl Page {
         content.add(&options);
         content.add(&ports);
         content.add(&folders);
+        let features = FeatureList::new(app, &key);
+        for group in [&features.about, &features.search, &features.list] {
+            content.add(group);
+        }
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&content));
@@ -544,6 +560,7 @@ impl Page {
             folders,
             share_rows: RefCell::default(),
             folder_rows: RefCell::default(),
+            features,
         }
     }
 
@@ -554,21 +571,11 @@ impl Page {
         self.default.show(instance.default);
         // Another one is made the default there, so this one is never turned off.
         self.default.switch.set_sensitive(!instance.default);
-        self.show_options(app, instance);
+        let mut rows = self.option_rows.borrow_mut();
+        show_options(app, &self.key, &self.options, &mut rows, &instance.options);
         self.show_ports(app, instance);
         self.show_folders(app, instance);
-    }
-
-    fn show_options(&self, app: &Rc<App>, instance: &Instance) {
-        let mut rows = self.option_rows.borrow_mut();
-        for setting in &instance.options {
-            if !rows.contains_key(&setting.name) {
-                let row = OptionRow::new(app, &self.key, setting);
-                self.options.add(row.widget());
-                rows.insert(setting.name.clone(), row);
-            }
-            rows[&setting.name].show(setting);
-        }
+        (self.features).show(app, &self.key, instance.features.as_ref());
     }
 
     fn show_ports(&self, app: &Rc<App>, instance: &Instance) {
@@ -625,7 +632,10 @@ impl Page {
     /// Shows again what each row has, over what was typed or switched.
     fn reset(&self) {
         self.default.show(self.default.on.get());
-        for row in self.option_rows.borrow().values() {
+        let offline = &self.features.offline;
+        offline.show(offline.on.get());
+        let features = self.features.options.borrow();
+        for row in self.option_rows.borrow().values().chain(features.values()) {
             row.reset();
         }
         for row in self.port_rows.borrow().values() {
@@ -635,6 +645,256 @@ impl Page {
             row.show(row.on.get());
         }
     }
+}
+
+fn show_options(
+    app: &Rc<App>,
+    key: &Key,
+    group: &adw::PreferencesGroup,
+    rows: &mut BTreeMap<String, OptionRow>,
+    settings: &[Setting],
+) {
+    for setting in settings {
+        if !rows.contains_key(&setting.name) {
+            let row = OptionRow::new(app, key, setting);
+            group.add(row.widget());
+            rows.insert(setting.name.clone(), row);
+        }
+        rows[&setting.name].show(setting);
+    }
+}
+
+/// The features of a system: those that are on this computer, or every one that a search finds.
+struct FeatureList {
+    about: adw::PreferencesGroup,
+    options: RefCell<BTreeMap<String, OptionRow>>,
+    offline: Rc<SwitchRow>,
+    always: gtk::Label,
+    shared: gtk::Label,
+    unchosen: gtk::Button,
+    search: adw::PreferencesGroup,
+    entry: gtk::SearchEntry,
+    list: adw::PreferencesGroup,
+    none: adw::ActionRow,
+    rows: RefCell<Vec<FeatureRow>>,
+    more: gtk::Button,
+    /// How many rows there are at the most.
+    most: Cell<usize>,
+}
+
+/// How many rows are drawn at once, and more each time the user asks.
+const FEATURES: usize = 100;
+
+impl FeatureList {
+    fn new(app: &Rc<App>, key: &Key) -> FeatureList {
+        let texts = &app.texts;
+        let about = adw::PreferencesGroup::builder()
+            .title(markup(&texts.get("Features_Title")))
+            .description(markup(&texts.get("Features_Text")))
+            .build();
+        let unchosen = gtk::Button::builder()
+            .label(texts.get("Features_RemoveUnchosen"))
+            .halign(gtk::Align::Start)
+            .margin_top(12)
+            .build();
+        about.add(&unchosen);
+        let title = texts.get("Offline_Title");
+        let offline = SwitchRow::new(app, key, &title, |instance, on| {
+            instance.turn("offline", on)
+        });
+        about.add(&offline.row);
+        let of_part = |title: &str| {
+            let size = gtk::Label::new(None);
+            size.add_css_class("dim-label");
+            let row = adw::ActionRow::builder()
+                .title(markup(&texts.get(title)))
+                .build();
+            row.add_suffix(&size);
+            about.add(&row);
+            size
+        };
+        let (always, shared) = (of_part("Features_Always"), of_part("Features_Shared"));
+        let search = adw::PreferencesGroup::new();
+        let words = texts.get("Features_Search");
+        let entry = gtk::SearchEntry::builder().placeholder_text(&words).build();
+        name(&entry, &words);
+        search.add(&entry);
+        let list = adw::PreferencesGroup::new();
+        let none = adw::ActionRow::builder()
+            .title(markup(&texts.get("Features_None")))
+            .build();
+        list.add(&none);
+        let more = gtk::Button::builder()
+            .label(texts.get("Features_More"))
+            .halign(gtk::Align::Start)
+            .margin_top(12)
+            .build();
+        list.add(&more);
+        {
+            let (weak, key) = (Rc::downgrade(app), key.clone());
+            unchosen.connect_clicked(move |button| {
+                let Some(app) = weak.upgrade() else { return };
+                let Some(instance) = now(&app, &key) else {
+                    return;
+                };
+                change_by(&app, &key, button, instance.remove_unchosen());
+            });
+        }
+        let look = |most: fn(usize) -> usize| {
+            let (weak, key) = (Rc::downgrade(app), key.clone());
+            move || {
+                let Some(app) = weak.upgrade() else { return };
+                let instance = now(&app, &key);
+                if let (Some(page), Some(instance)) = (app.open.borrow().as_ref(), instance) {
+                    let own = &page.features;
+                    own.most.set(most(own.most.get()));
+                    own.show(&app, &key, instance.features.as_ref());
+                };
+            }
+        };
+        let (searched, asked) = (look(|_| FEATURES), look(|most| most + FEATURES));
+        entry.connect_search_changed(move |_| searched());
+        more.connect_clicked(move |_| asked());
+        FeatureList {
+            about,
+            options: RefCell::default(),
+            offline,
+            always,
+            shared,
+            unchosen,
+            search,
+            entry,
+            list,
+            none,
+            rows: RefCell::default(),
+            more,
+            most: Cell::new(FEATURES),
+        }
+    }
+
+    fn show(&self, app: &Rc<App>, key: &Key, features: Option<&Features>) {
+        for group in [&self.about, &self.search, &self.list] {
+            group.set_visible(features.is_some());
+        }
+        let Some(features) = features else { return };
+        show_options(
+            app,
+            key,
+            &self.about,
+            &mut self.options.borrow_mut(),
+            &features.options,
+        );
+        self.offline.show(features.offline.on);
+        let text = features.offline.text(&app.texts, size_text);
+        self.offline.row.set_subtitle(&markup(&text));
+        self.always.set_label(&glib::format_size(features.always));
+        self.shared.set_label(&glib::format_size(features.shared));
+        self.unchosen.set_visible(features.has_unchosen());
+        let found = features.found(&self.entry.text());
+        let shown = &found[..found.len().min(self.most.get())];
+        let count = [shown.len().to_string(), found.len().to_string()];
+        let count = app.texts.fill("Features_Count", &[&count[0], &count[1]]);
+        self.search.set_description(Some(&markup(&count)));
+        self.none
+            .set_visible(found.is_empty() && !self.entry.text().is_empty());
+        self.more.set_visible(shown.len() < found.len());
+        let mut rows = self.rows.borrow_mut();
+        // The rows stay while the features do, so that the keyboard's focus stays too.
+        let names = rows.iter().map(|row| &row.name);
+        if !names.eq(shown.iter().map(|one| &one.name)) {
+            for row in rows.drain(..) {
+                self.list.remove(&row.row);
+            }
+            for one in shown {
+                let row = FeatureRow::new(app, key, &one.name);
+                self.list.add(&row.row);
+                rows.push(row);
+            }
+        }
+        for (row, one) in rows.iter().zip(shown) {
+            row.show(app, one);
+        }
+    }
+}
+
+struct FeatureRow {
+    name: String,
+    row: adw::ActionRow,
+    size: gtk::Label,
+    add: gtk::Button,
+    remove: gtk::Button,
+}
+
+impl FeatureRow {
+    fn new(app: &Rc<App>, key: &Key, feature: &str) -> FeatureRow {
+        let row = adw::ActionRow::builder().title(markup(feature)).build();
+        let size = gtk::Label::new(None);
+        size.add_css_class("dim-label");
+        row.add_suffix(&size);
+        let button = |label: &str, adds: bool| {
+            let label = app.texts.get(label);
+            let button = gtk::Button::builder()
+                .label(&label)
+                .valign(gtk::Align::Center)
+                .build();
+            name(&button, &app.texts.fill("Item_Name", &[&label, feature]));
+            let (weak, key, feature) = (Rc::downgrade(app), key.clone(), feature.to_owned());
+            button.connect_clicked(move |button| {
+                let Some(app) = weak.upgrade() else { return };
+                if let Some(instance) = now(&app, &key) {
+                    change_by(&app, &key, button, instance.feature(&feature, adds));
+                }
+            });
+            row.add_suffix(&button);
+            button
+        };
+        let (add, remove) = (button("Feature_Add", true), button("Feature_Remove", false));
+        FeatureRow {
+            name: feature.to_owned(),
+            row,
+            size,
+            add,
+            remove,
+        }
+    }
+
+    fn show(&self, app: &App, feature: &Feature) {
+        let texts = &app.texts;
+        self.row.set_subtitle(&markup(&feature.text(texts, date)));
+        let size = Some(feature.size).filter(|size| *size > 0);
+        self.size
+            .set_label(&size.map(glib::format_size).unwrap_or_default());
+        self.add.set_visible(feature.offers_add());
+        self.remove.set_visible(feature.offers_remove());
+        let tip = |key: &str, size: u64| texts.fill(key, &[&glib::format_size(size)]);
+        self.add
+            .set_tooltip_text(Some(&tip("Feature_Comes", feature.comes)));
+        self.remove
+            .set_tooltip_text(Some(&tip("Feature_Frees", feature.frees)));
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    glib::format_size(bytes).to_string()
+}
+
+/// Has a change made that may take a while: its button waits for it.
+fn change_by(app: &Rc<App>, key: &Key, button: &gtk::Button, words: Vec<String>) {
+    button.set_sensitive(false);
+    let button = button.clone();
+    app.change_then(key.0, words, move || button.set_sensitive(true));
+}
+
+/// A day such as `2026-12-27` as the user's locale writes it.
+fn date(day: &str) -> String {
+    let mut parts = day.split('-').map(str::parse::<i32>);
+    let mut part = || parts.next()?.ok();
+    let mut written = || {
+        let (year, month, day) = (part()?, part()?, part()?);
+        let day = glib::DateTime::from_utc(year, month, day, 0, 0, 0.0).ok()?;
+        day.format("%x").ok()
+    };
+    written().map_or_else(|| day.to_owned(), |text| text.to_string())
 }
 
 /// A switch that asks for a change when the user turns it, and not when it shows one.
