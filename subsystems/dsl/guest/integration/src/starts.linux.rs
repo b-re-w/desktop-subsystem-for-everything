@@ -174,6 +174,19 @@ fn roots(root: &Path, not_these: &[OsString]) -> BTreeSet<PathBuf> {
     for program in programs(root, not_these) {
         add(&program);
     }
+    for file in locales(root) {
+        add(&file);
+    }
+    // What says who a user is and where a host is is loaded by its name here, and no program names it.
+    let sources = std::fs::read_to_string(below(root, Path::new("/etc/nsswitch.conf")));
+    let sources = sources.unwrap_or_default();
+    let sources = sources.lines().filter(|line| !line.starts_with('#'));
+    let sources = sources.filter_map(|line| line.split_once(':'));
+    for source in sources.flat_map(|(_, sources)| sources.split_whitespace()) {
+        for folder in libraries(root) {
+            add(&folder.join(format!("libnss_{source}.so.2")));
+        }
+    }
     // What lets a user in names its own parts.
     let pam = Path::new("/etc/pam.d");
     for name in names(&below(root, pam)) {
@@ -188,6 +201,33 @@ fn roots(root: &Path, not_these: &[OsString]) -> BTreeSet<PathBuf> {
         }
     }
     found
+}
+
+/// The files of the language that the system is set to, and of the one that programs have without that. Every program
+/// that prints anything has them in its memory, and reads the pages of what it prints.
+fn locales(root: &Path) -> Vec<PathBuf> {
+    const PLACE: &str = "/usr/lib/locale";
+    let mut names_of = BTreeSet::from(["C.utf8".to_owned()]);
+    for file in ["/etc/locale.conf", "/etc/default/locale"] {
+        let text = std::fs::read_to_string(below(root, Path::new(file))).unwrap_or_default();
+        for (key, name) in text.lines().filter_map(|line| line.split_once('=')) {
+            let name = name.trim().trim_matches(['"', '\'']);
+            if (key == "LANG" || key.starts_with("LC_")) && !name.contains('/') {
+                names_of.insert(name.replace("UTF-8", "utf8"));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for name in names_of.iter().filter(|name| !name.is_empty()) {
+        let folder = Path::new(PLACE).join(name);
+        for one in names(&below(root, &folder)) {
+            let path = folder.join(one);
+            // One of them is a folder with a file in it.
+            files.extend(names(&below(root, &path)).map(|one| path.join(one)));
+            files.push(path);
+        }
+    }
+    files
 }
 
 /// The programs of every unit that a start or an end leads to.
@@ -528,6 +568,41 @@ mod tests {
                 "/usr/sbin/getty",
             ]
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn x_fr37_a_start_has_the_files_of_its_language_and_what_says_who_a_user_is() {
+        let root = system(
+            "language",
+            &[
+                (
+                    "etc/default/locale",
+                    "LANG=\"ko_KR.UTF-8\"\nLANGUAGE=../..\n",
+                ),
+                ("etc/ld.so.conf.d/a.conf", "/usr/lib/a\n"),
+                (
+                    "etc/nsswitch.conf",
+                    "# passwd: nis\npasswd: files systemd\nhosts: files [NOTFOUND=return] dns\n",
+                ),
+                ("usr/lib/a/libnss_systemd.so.2", "s"),
+                ("usr/lib/a/libnss_nis.so.2", "n"),
+                ("usr/lib/libnss_dns.so.2", "d"),
+                ("usr/lib/locale/C.utf8/LC_CTYPE", "c"),
+                ("usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES", "m"),
+                ("usr/lib/locale/de_DE.utf8/LC_CTYPE", "c"),
+                ("usr/lib/locale/ko_KR.utf8/LC_CTYPE", "c"),
+            ],
+        );
+        let found: Vec<_> = roots(&root, &[]).into_iter().collect();
+        let wanted = [
+            "/usr/lib/a/libnss_systemd.so.2",
+            "/usr/lib/libnss_dns.so.2",
+            "/usr/lib/locale/C.utf8/LC_CTYPE",
+            "/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES",
+            "/usr/lib/locale/ko_KR.utf8/LC_CTYPE",
+        ];
+        assert_eq!(found, wanted.map(PathBuf::from));
         std::fs::remove_dir_all(root).unwrap();
     }
 
