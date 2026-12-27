@@ -7,8 +7,14 @@ use dsw_nt::linked::Files;
 /// The system's folder, in which `System32` is.
 pub struct Installed(pub PathBuf);
 
-/// Where a start looks: the libraries, the drivers, and the settings.
-const PLACES: [&str; 3] = ["System32", "System32/drivers", "System32/config"];
+/// Where a start looks: the libraries, the drivers, the settings, and the lists of faults of computers and drivers.
+const PLACES: [&str; 5] = [
+    "System32",
+    "System32/drivers",
+    "System32/config",
+    "INF",
+    "apppatch",
+];
 
 /// What is called `name` in `folder`, however the case of its letters is: the system's own file system
 /// takes any, and the one of this host may not.

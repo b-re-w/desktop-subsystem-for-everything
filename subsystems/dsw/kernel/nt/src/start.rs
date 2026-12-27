@@ -3,7 +3,7 @@
 use crate::acpi;
 #[cfg(target_arch = "x86_64")]
 use crate::firmware;
-use crate::handed::{hand, Given, Letters};
+use crate::handed::{hand, Faults, Given, Letters};
 use crate::hive::Hive;
 use crate::linked::{link, Files, Linked};
 use crate::processor::{self, Area};
@@ -44,12 +44,29 @@ fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
     (files.file(name)).ok_or_else(|| format!("the installed system has no {name}"))
 }
 
-/// The tables of letters that the settings name.
-fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
+/// The path of `below` in the set of settings that holds.
+fn control(settings: &Hive<'_>, below: &str) -> Result<String> {
     let set = (settings.key("Select"))
         .and_then(|select| select.number("Current"))
         .ok_or("the settings do not say which set of them holds")?;
-    let pages = settings.key(&format!(r"ControlSet{set:03}\Control\Nls\CodePage"));
+    Ok(format!(r"ControlSet{set:03}\Control\{below}"))
+}
+
+/// The lists of faults. The settings may name the one of computers.
+fn faults(settings: &Hive<'_>, files: &dyn Files) -> Result<Faults> {
+    let errata = settings.key(&control(settings, "Errata")?);
+    let named = errata.and_then(|errata| errata.text("InfName"));
+    let named = named.unwrap_or_else(|| "errata.inf".to_owned());
+    Ok(Faults {
+        computers: needed(files, &named.to_ascii_lowercase())?,
+        drivers: needed(files, "drvmain.sdb")?,
+        more_drivers: files.file("drvpatch.sdb").unwrap_or_default(),
+    })
+}
+
+/// The tables of letters that the settings name.
+fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
+    let pages = settings.key(&control(settings, r"Nls\CodePage")?);
     let pages = pages.ok_or("the settings name no tables of letters")?;
     let table = |which: &str| {
         let number = pages.text(which);
@@ -74,16 +91,28 @@ pub fn prepare(memory: &Pool, files: &dyn Files, symbols: &[u8], options: &str) 
     let settings = needed(files, SYSTEM)?;
     let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
     let letters = letters(&hive, files)?;
-    make_ready(memory, files, symbols, &settings, &letters, options)
+    let found = Found {
+        settings: &settings,
+        letters: &letters,
+        faults: &faults(&hive, files)?,
+    };
+    make_ready(memory, files, symbols, found, options)
 }
 
-/// As [`prepare`], with what that finds in the settings.
+/// What [`prepare`] finds in the settings and by them.
+#[derive(Clone, Copy)]
+pub struct Found<'a> {
+    pub settings: &'a [u8],
+    pub letters: &'a Letters,
+    pub faults: &'a Faults,
+}
+
+/// As [`prepare`], with what that finds.
 pub fn make_ready(
     memory: &Pool,
     files: &dyn Files,
     symbols: &[u8],
-    settings: &[u8],
-    letters: &Letters,
+    found: Found<'_>,
     options: &str,
 ) -> Result<Ready> {
     let mut space = Space::new(memory)?;
@@ -105,8 +134,9 @@ pub fn make_ready(
     space.lowest()?;
     let given = Given {
         linked: &linked,
-        settings,
-        letters,
+        settings: found.settings,
+        letters: found.letters,
+        faults: found.faults,
         tables,
         options,
         processor: &start,
@@ -584,7 +614,7 @@ mod tests {
 
     fn kernel(code: Vec<u8>) -> Files {
         // The form, the version, the release, and how long the two structures are.
-        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 48];
+        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 80];
         let own = Program {
             base: BASE,
             code,
@@ -700,8 +730,12 @@ mod tests {
                 (20, "KernelLargeStackSize"),
                 (24, "MajorRelease"),
                 (32, "AttachedHives"),
+                (48, "EmInfFileImage"),
+                (56, "EmInfFileSize"),
+                (64, "DrvDBImage"),
+                (72, "DrvDBSize"),
             ]),
-            structure(0, 0x1002, 48, "_LOADER_PARAMETER_EXTENSION"),
+            structure(0, 0x1002, 80, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
                 (0, "AnsiCodePageData"),
                 (8, "OemCodePageData"),
@@ -781,15 +815,17 @@ mod tests {
 
     fn ready(memory: &Pool, code: Vec<u8>) -> Ready {
         let (files, letters) = (kernel(code), letters_of_ours());
-        make_ready(
-            memory,
-            &files,
-            &structures(),
-            &settings(),
-            &letters,
-            "WORDS",
-        )
-        .unwrap()
+        let faults = Faults {
+            computers: b"computers".to_vec(),
+            drivers: b"drivers".to_vec(),
+            more_drivers: Vec::new(),
+        };
+        let found = Found {
+            settings: &settings(),
+            letters: &letters,
+            faults: &faults,
+        };
+        make_ready(memory, &files, &structures(), found, "WORDS").unwrap()
     }
 
     fn register(start: &Start, wanted: Reg) -> u64 {
@@ -839,6 +875,12 @@ mod tests {
             settings()
         );
         assert_eq!(read(word(block + 120), 6), b"WORDS\0");
+        // The lists of faults, as they are in their files.
+        for (place, file) in [(48, &b"computers"[..]), (64, b"drivers")] {
+            let at = word(block + 144) + place;
+            assert_eq!(number(at + 8) as usize, file.len());
+            assert_eq!(read(word(at), file.len()), file);
+        }
         // The settings are among the hives that are attached, by the name of their file and with nothing changed.
         let hives = parts(word(block + 144) + 32);
         assert_eq!(hives.len(), 1);
@@ -846,7 +888,8 @@ mod tests {
         assert_eq!(wide(&read(word(hives[0] + 0x38), 16)), "MACHINE\\");
         assert_eq!(wide(&read(word(hives[0] + 0x30), 12)), "SYSTEM");
         assert_eq!(word(hives[0] + 0x20), word(block + 80));
-        assert_eq!(word(hives[0] + 0x18), 0);
+        // It is the system's own.
+        assert_eq!(word(hives[0] + 0x18), 1);
         for (place, count) in [(0x68, 0x70), (0x78, 0x80)] {
             // One for each 512 bytes of what the file says is its length.
             assert_eq!(word(hives[0] + count), 24);
@@ -922,6 +965,35 @@ mod tests {
     }
 
     #[test]
+    fn w_fr1_a_system_without_its_lists_of_faults_is_not_started_and_the_file_is_named() {
+        let mut settings = crate::settings::Settings::default();
+        settings.key("Select").number("Current", 1);
+        let named = |settings: &crate::settings::Settings, files: Files| {
+            let file = settings.file("SYSTEM");
+            faults(&Hive::read(&file).unwrap(), &files)
+        };
+        let both = || Files([("errata.inf", vec![1]), ("drvmain.sdb", vec![2])].into());
+        let found = named(&settings, both()).unwrap();
+        assert_eq!((found.computers, found.drivers), (vec![1], vec![2]));
+        // What an update brings is not in every system.
+        assert!(found.more_drivers.is_empty());
+        let mut updated = both();
+        updated.0.insert("drvpatch.sdb", vec![3]);
+        assert_eq!(named(&settings, updated).unwrap().more_drivers, [3]);
+        for name in ["errata.inf", "drvmain.sdb"] {
+            let mut files = both();
+            files.0.remove(name);
+            let why = named(&settings, files).unwrap_err();
+            assert!(why.contains(name), "{why}");
+        }
+        // The settings may name another one.
+        let errata = settings.key(r"ControlSet001\Control\Errata");
+        errata.text("InfName", "Other.inf");
+        let why = named(&settings, both()).unwrap_err();
+        assert!(why.contains("other.inf"), "{why}");
+    }
+
+    #[test]
     fn w_fr1_symbols_of_another_kernel_are_refused() {
         let memory = Pool::create(64 << 20).unwrap();
         let mut files = kernel(vec![0xF4]);
@@ -932,7 +1004,12 @@ mod tests {
             ..Program::default()
         };
         files.0.insert(KERNEL_FILE, other.file());
-        let made = make_ready(&memory, &files, &structures(), b"", &letters_of_ours(), "");
+        let found = Found {
+            settings: b"",
+            letters: &letters_of_ours(),
+            faults: &Faults::default(),
+        };
+        let made = make_ready(&memory, &files, &structures(), found, "");
         assert!(made.err().unwrap().contains("own.pdb"));
     }
 

@@ -38,12 +38,24 @@ pub struct Letters {
     pub cases: Vec<u8>,
 }
 
+/// What the system's maker knows of faults of others, each a file as it is.
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// Of computers and their firmware. The kernel does not start without it.
+    pub computers: Vec<u8>,
+    /// Of drivers: which of them are not to be loaded.
+    pub drivers: Vec<u8>,
+    /// What an update added to the list of drivers. Empty where none did.
+    pub more_drivers: Vec<u8>,
+}
+
 /// What the kernel is handed beside itself.
 pub struct Given<'a> {
     pub linked: &'a Linked,
     /// The hive `SYSTEM`, whole.
     pub settings: &'a [u8],
     pub letters: &'a Letters,
+    pub faults: &'a Faults,
     pub tables: Tables,
     /// The words of its command line.
     pub options: &'a str,
@@ -183,6 +195,20 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     }
     if extension.has("KernelScpReserveSize") {
         extension.number("KernelScpReserveSize", given.linked.behind)?;
+    }
+    for (at, len, file) in [
+        ("EmInfFileImage", "EmInfFileSize", &given.faults.computers),
+        ("DrvDBImage", "DrvDBSize", &given.faults.drivers),
+        (
+            "DrvDBPatchImage",
+            "DrvDBPatchSize",
+            &given.faults.more_drivers,
+        ),
+    ] {
+        if extension.has(at) && !file.is_empty() {
+            extension.word(at, space.give(file, Holds::Settings)?)?;
+            extension.number(len, file.len() as u32)?;
+        }
     }
     if let Ok(layout) = symbols.layout("_RTL_FUNCTION_OVERRIDE_CAPABILITIES") {
         // Images have some functions twice, the second time for processors that can do more, and the kernel
@@ -338,10 +364,13 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     /// is mounted. It asks for nothing where one is zero.
     const PLACE: [(usize, &str); 2] = [(0x38, "MACHINE\\\0"), (0x30, "SYSTEM\0")];
     /// Where the hive is, with its first page. The kernel sums that page up and copies from behind it.
-    ///
-    /// The word before it, at 0x18, is zero here and not known yet. It is no address: the kernel took one that leads
-    /// nowhere just as well, and it reads it in six places without going there.
     const HIVE: usize = 0x20;
+    /// What the hive is: bits, of which the lowest says that it is `SYSTEM` itself. With it the kernel's
+    /// `CmpInitializeSystemHive` reads the hive, and `CmpMachineHiveList` has it as that one. Without it the hive is
+    /// mounted as any other, and the kernel ends with `CONFIG_INITIALIZATION_FAILED` for want of `SYSTEM`. Each of the
+    /// other 31 was tried alone and does not change that. What they say is not known.
+    const KIND: usize = 0x18;
+    const IS_SYSTEM: u64 = 1;
     /// Where bits are, twice, each with a word behind it. The kernel copied a bit for each 512 bytes of the hive from
     /// what the first said, whatever was in the word behind it. That one is taken to be how many bits there are, and
     /// the bits to say which parts the loader changed and the file does not have yet, as `DirtyVector` and
@@ -357,6 +386,7 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
         put(place, space.give(&text, Holds::Heap)?);
     }
     put(HIVE, at);
+    put(KIND, IS_SYSTEM);
     for (place, count) in BITS {
         // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
         let none = vec![0; bits.div_ceil(64) as usize * 8];

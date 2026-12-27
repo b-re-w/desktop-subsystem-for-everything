@@ -45,8 +45,9 @@ impl Own {
 const SYSTEM: &str = "system";
 const SOFTWARE: &str = "software";
 
-/// Where a guest's files may come from: the libraries, and the drivers.
-const PLACES: [&str; 2] = ["System32", "System32/drivers"];
+/// Where a guest's files may come from: the libraries, the drivers, and the maker's lists of faults of computers and
+/// of drivers.
+const PLACES: [&str; 4] = ["System32", "System32/drivers", "INF", "apppatch"];
 
 impl Files for Own {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
@@ -69,9 +70,11 @@ mod tests {
         let top = std::env::temp_dir().join(format!("dsw-own-{}", std::process::id()));
         fs::create_dir_all(top.join("System32/config")).unwrap();
         fs::create_dir_all(top.join("System32/drivers")).unwrap();
+        fs::create_dir_all(top.join("INF")).unwrap();
         for (file, text) in [
             ("System32/ntoskrnl.exe", "kernel"),
             ("System32/drivers/tm.sys", "driver"),
+            ("INF/errata.inf", "faults"),
             ("System32/config/SYSTEM", "of the host"),
             ("System32/config/SAM", "of its users"),
         ] {
@@ -85,6 +88,7 @@ mod tests {
         };
         assert_eq!(own.file("ntoskrnl.exe").unwrap(), b"kernel");
         assert_eq!(own.file("tm.sys").unwrap(), b"driver");
+        assert_eq!(own.file("errata.inf").unwrap(), b"faults");
         assert_eq!(own.file("sam"), None);
         let settings = own.file("system").unwrap();
         assert!(Hive::read(&settings).unwrap().key("Select").is_some());
