@@ -21,10 +21,10 @@ use windows_sys::Win32::Security::{
     LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileBasicInfo, FileIdBothDirectoryInfo, FileIdInfo, FileStandardInfo,
+    FileBasicInfo, FileIdExtdDirectoryInfo, FileIdInfo, FileStandardInfo,
     GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
+    FILE_ID_EXTD_DIR_INFO, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     READ_CONTROL,
 };
@@ -257,6 +257,9 @@ fn node(path: &Path, known: &Known) -> io::Result<Node> {
 
 /// The names in the folder at `path`, with how each file is as far as the folder says it: not its rights. For a file with
 /// more names the folder may say how it once was.
+///
+/// Short names of the DOS kind are not asked for: NTFS looks up each by itself, which took 160 seconds for the 37,000 names
+/// of one folder of the system's, and without them it is 50 milliseconds.
 fn names(path: &Path) -> io::Result<Vec<(String, Node)>> {
     let folder = open(path, FILE_LIST_DIRECTORY)?;
     let mut room = vec![0u64; 8 << 10];
@@ -267,7 +270,7 @@ fn names(path: &Path) -> io::Result<Vec<(String, Node)>> {
         let done = unsafe {
             GetFileInformationByHandleEx(
                 folder.as_raw_handle(),
-                FileIdBothDirectoryInfo,
+                FileIdExtdDirectoryInfo,
                 room.as_mut_ptr().cast(),
                 len as u32,
             )
@@ -287,7 +290,7 @@ fn names(path: &Path) -> io::Result<Vec<(String, Node)>> {
                     .as_ptr()
                     .cast::<u8>()
                     .add(at)
-                    .cast::<FILE_ID_BOTH_DIR_INFO>();
+                    .cast::<FILE_ID_EXTD_DIR_INFO>();
                 let units = std::slice::from_raw_parts(
                     (&raw const (*entry).FileName).cast::<u16>(),
                     (*entry).FileNameLength as usize / 2,
@@ -309,7 +312,7 @@ fn names(path: &Path) -> io::Result<Vec<(String, Node)>> {
                         read: (*entry).LastAccessTime as u64,
                     },
                     rights: 0,
-                    id: (*entry).FileId as u64,
+                    id: low(&(*entry).FileId.Identifier),
                 };
                 ((*entry).NextEntryOffset, node, name)
             };
