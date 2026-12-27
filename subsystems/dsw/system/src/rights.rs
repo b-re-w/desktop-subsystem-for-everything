@@ -37,6 +37,12 @@ pub struct Rights {
     is_protected: bool,
 }
 
+/// Whether `who` begins with one whose number is of some computer or domain.
+fn is_account(who: &[u8]) -> bool {
+    const OF_A_COMPUTER: [u8; 10] = [0, 0, 0, 0, 0, 5, 21, 0, 0, 0];
+    who.len() >= 12 && who[0] == 1 && who[2..12] == OF_A_COMPUTER
+}
+
 /// What may be done with a file, for what may be done with anything: Windows writes it so once a file has it.
 fn of_files(may: u32) -> u32 {
     let all = [
@@ -83,6 +89,17 @@ impl Rights {
             rules,
             is_protected: u16_at(bytes, 2)? & PROTECTED != 0,
         })
+    }
+
+    /// These without anybody whom only one computer knows: its users, and accounts and groups that somebody made there.
+    pub fn without_accounts(mut self) -> Rights {
+        for who in [&mut self.owner, &mut self.group] {
+            if is_account(who) {
+                *who = SYSTEM.to_vec();
+            }
+        }
+        self.rules.retain(|rule| !is_account(&rule.rest));
+        self
     }
 
     /// What a new file or folder in one with these gets, beside `own` ones that it is made with.
@@ -231,6 +248,19 @@ mod tests {
             ..own
         };
         assert_eq!(above.below(Some(own.clone()), true), own);
+    }
+
+    #[test]
+    fn w_fr8_nobody_whom_this_computer_alone_knows_is_in_the_rights() {
+        let mut user = vec![1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0];
+        user.extend([7; 16]);
+        let mut all = rights(vec![rule(0, 1, &user), rule(0, 2, EVERYBODY)], true);
+        all.owner = user;
+        let left = Rights::read(&all.bytes()).unwrap().without_accounts();
+        assert_eq!(
+            (left.owner, left.rules),
+            (SYSTEM.to_vec(), vec![rule(0, 2, EVERYBODY)])
+        );
     }
 
     #[test]

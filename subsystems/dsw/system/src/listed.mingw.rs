@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::journal::low;
+use crate::parts::each;
+use crate::rights::Rights;
 use dsw_volume::table::Table;
 use dsw_volume::tree::{Contents, Name, Node, Times, Tree, Which, TOP};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES};
@@ -514,13 +516,19 @@ pub fn list(system: &Path, folders: &[&str], before: Option<&Before<'_>>) -> io:
         waiting = below;
     }
     if folders.contains(&PARTS) {
-        keep_systems(&mut tree, &packages(system)?, &mut left_out);
+        keep_systems(&mut tree, system, &packages(system)?, &mut left_out);
     }
     let rights = known.rights.into_inner();
     let rights = rights.unwrap_or_else(PoisonError::into_inner);
     let mut rights: Vec<(Vec<u8>, u32)> = rights.into_iter().collect();
     rights.sort_by_key(|(_, number)| *number);
-    tree.rights = rights.into_iter().map(|(one, _)| one).collect();
+    // No account of this computer is one of the guest's.
+    let without_accounts = |one: Vec<u8>| match Rights::read(&one) {
+        Some(read) if read.clone().without_accounts() != read => read.without_accounts().bytes(),
+        _ => one,
+    };
+    let rights = rights.into_iter().map(|(one, _)| one);
+    tree.rights = rights.map(without_accounts).collect();
     Ok(Listed {
         tree,
         left_out,
@@ -549,28 +557,66 @@ fn stem(name: &str) -> String {
 /// Leaves in `tree` what is the system's own, and nothing that somebody installed on this computer: drivers of other makers
 /// with who signed them, their libraries, fonts, and what was written down here.
 ///
-/// The system's files are those of its parts, by another name or as a copy that may be changed, and the lists of who
-/// signed what that its packages have. A folder goes with the last of its files.
+/// The system's files are those of its parts, by another name or as a copy that holds the same, and the lists of who
+/// signed what that its packages have. Of a copy the guest gets the part's own file. A folder goes with the last of its
+/// files.
 fn keep_systems(
     tree: &mut Tree,
+    system: &Path,
     packages: &HashSet<String>,
     left_out: &mut Vec<(PathBuf, String)>,
 ) {
     const LISTS: &str = "catroot";
     let count = tree.nodes.len();
     let (mut is_parts, mut has_lists) = (vec![false; count], vec![false; count]);
-    let mut copies: HashSet<(String, u64)> = HashSet::new();
+    let mut copies: HashMap<(String, u64), Vec<Which>> = HashMap::new();
+    // Below the folder of the system.
+    let mut paths = vec![PathBuf::new(); count];
+    let mut first_name = vec![PathBuf::new(); count];
     // A folder is told of before what is in it.
     for one in &tree.names {
         let (folder, of) = (one.folder as usize, one.of as usize);
         let node = &tree.nodes[of];
+        if node.is_folder && one.folder != TOP {
+            paths[of] = paths[folder].join(&one.name);
+        }
         if node.is_folder {
             is_parts[of] = is_parts[folder] || one.name == PARTS;
             has_lists[of] = has_lists[folder] || one.name.eq_ignore_ascii_case(LISTS);
-        } else if is_parts[folder] {
+        } else if is_parts[folder] && paths[folder] != Path::new(PARTS) {
+            // What is beside the parts is what the installer wrote down of its work here.
             is_parts[of] = true;
-            copies.insert((one.name.to_lowercase(), node.len));
+            first_name[of] = paths[folder].join(&one.name);
+            let same = copies.entry((one.name.to_lowercase(), node.len));
+            same.or_default().push(one.of);
         }
+    }
+    // One that is no part's by its number may be a copy, or hold what this computer's user wrote into it.
+    let mut asked = Vec::new();
+    for (index, one) in tree.names.iter().enumerate() {
+        let (folder, of) = (one.folder as usize, one.of as usize);
+        let node = &tree.nodes[of];
+        if node.is_folder || is_parts[of] || has_lists[folder] {
+            continue;
+        }
+        if let Some(same) = copies.get(&(one.name.to_lowercase(), node.len)) {
+            asked.push((index, paths[folder].join(&one.name), same));
+        }
+    }
+    let found = each(&asked, |(index, path, same)| {
+        // One that cannot be read is none of the system's to the guest.
+        let Ok(own) = std::fs::read(system.join(path)) else {
+            return Ok(None);
+        };
+        let mut same = same.iter().copied();
+        let same = same.find(|one| {
+            let part = std::fs::read(system.join(&first_name[*one as usize]));
+            part.is_ok_and(|part| part == own)
+        });
+        Ok(same.map(|same| (*index, same)))
+    });
+    for (index, same) in found.unwrap_or_default().into_iter().flatten() {
+        tree.names[index].of = same;
     }
     let mut had = vec![false; count];
     let mut has = vec![false; count];
@@ -582,7 +628,6 @@ fn keep_systems(
             let node = &tree.nodes[of];
             let is_kept = node.is_folder
                 || is_parts[of]
-                || copies.contains(&(one.name.to_lowercase(), node.len))
                 || has_lists[folder] && packages.contains(&stem(&one.name));
             if node.is_folder {
                 above[of] = one.folder;
@@ -765,6 +810,8 @@ mod tests {
             ("servicing/Packages/Own~1.mum", ""),
             // A copy that may be changed, and one that was.
             ("System32/b.xml", "words"),
+            ("System32/drivers/etc/b.xml", "sworn"),
+            ("WinSxS/poqexec.log", "of here"),
             ("System32/other/b.xml", "others"),
             ("System32/nvidia.dll", "of another maker"),
             ("System32/CatRoot/{1}/Own~1.cat", "signed"),
@@ -806,6 +853,11 @@ mod tests {
                 "empty",
             ]
         );
+        // The copy is the part's own file, which nobody here can have changed.
+        let which = |path: &str| table.find(path).map(|one| table.node(one).id);
+        let copy = which(r"Windows\System32\b.xml");
+        assert!(copy.is_some() && copy == which(r"Windows\WinSxS\part\b.xml"));
+        assert_eq!(which(r"Windows\WinSxS\poqexec.log"), None);
         fs::remove_dir_all(system).unwrap();
     }
 
@@ -873,5 +925,81 @@ mod tests {
             assert!(held.read(&table, changed, 0, &mut read).is_err());
         }
         fs::remove_dir_all(system).unwrap();
+    }
+
+    /// Every folder where a system keeps what is its computer's or its users', on the computer that this runs on.
+    #[test]
+    #[ignore = "looks through all of this computer's system"]
+    fn w_fr8_nothing_of_this_computer_and_its_users_is_the_guests() {
+        const ITS: [&str; 24] = [
+            r"System32\config",
+            r"SysWOW64\config",
+            r"System32\LogFiles",
+            r"System32\winevt\Logs",
+            r"System32\sru",
+            r"System32\wbem\Repository",
+            r"System32\wbem\AutoRecover",
+            r"System32\wbem\Logs",
+            r"System32\Tasks",
+            r"SysWOW64\Tasks",
+            r"System32\catroot2",
+            r"System32\spool",
+            r"System32\spp\store",
+            r"System32\WinBioDatabase",
+            r"System32\Microsoft\Protect",
+            r"System32\SMI\Store",
+            r"System32\wdi",
+            r"System32\NDF",
+            r"System32\SleepStudy",
+            r"System32\Recovery",
+            r"System32\networklist\signatures",
+            r"System32\LxssManager",
+            r"WinSxS\Temp",
+            r"WinSxS\InstallTemp",
+        ];
+        let system = crate::facts().windows.unwrap().folder;
+        let listed = list(&system, &FOLDERS, None).unwrap();
+        for (path, why) in &listed.left_out {
+            println!("left out: {} {why}", path.display());
+        }
+        for rights in &listed.tree.rights {
+            let read = Rights::read(rights).unwrap();
+            assert_eq!(read.clone().without_accounts(), read);
+        }
+        let table = Table::new(listed.tree, form()).unwrap();
+        let (mut count, mut wrong) = (0, Vec::new());
+        let mut inside: HashMap<&str, usize> = HashMap::new();
+        for which in 0..table.count() {
+            if table.node(which).is_folder {
+                continue;
+            }
+            count += 1;
+            let names = table.names_of(which).into_iter();
+            let paths = names.map(|(folder, name)| format!(r"{}\{name}", table.path(folder)));
+            let paths: Vec<_> = paths.map(|path| path.to_lowercase()).collect();
+            // A part's own file may have any name.
+            let is_part = paths.iter().any(|path| {
+                let inside = path.strip_prefix(r"windows\winsxs\");
+                inside.is_some_and(|inside| inside.contains('\\'))
+            });
+            let is_list = |path: &String| path.starts_with(r"windows\system32\catroot\");
+            for path in paths {
+                let is_in = |folder: &&&str| {
+                    path.starts_with(&format!(r"windows\{}\", folder.to_lowercase()))
+                };
+                for folder in ITS.iter().filter(is_in) {
+                    *inside.entry(*folder).or_default() += 1;
+                }
+                if !is_part && !is_list(&path) {
+                    wrong.push(path);
+                }
+            }
+        }
+        for folder in ITS {
+            let count = inside.get(folder).copied().unwrap_or(0);
+            println!("{folder}: {count} files, each of a part");
+        }
+        println!("{count} files, and of this computer: {wrong:?}");
+        assert!(count > 0 && wrong.is_empty());
     }
 }

@@ -19,9 +19,10 @@ use dsw_volume::disk::{sectors_of_volume, BEFORE};
 use dsw_volume::file::Place;
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
+use dsw_volume::tree::Tree;
 use dsw_volume::volume::Volume;
 use dsw_volume::written::{belongs_to, Start, Written};
-use dsw_volume::SECTOR;
+use dsw_volume::{CLUSTER, SECTOR};
 use dsx_files::bytes::Bytes;
 use dsx_memory::ShownFile;
 use windows_sys::Wdk::System::SystemInformation::{
@@ -47,7 +48,7 @@ const MARKS: &str = "written.marks";
 /// What the disk was given beside the files of this computer's system, for each table.
 const GIVEN: &str = "given-";
 /// Raised when the same files are to give another table.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Whoever is told what goes on, a line at a time.
 pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -305,8 +306,8 @@ fn host_start() -> io::Result<Start> {
     Ok(start)
 }
 
-/// How large the disk with `folder` is: the guest sees a disk as large as the one that has what it writes.
-fn len_of_disk(folder: &Path) -> io::Result<u64> {
+/// How much room is left on the disk with `folder`, which has what the guest writes.
+fn room_on_disk(folder: &Path) -> io::Result<u64> {
     let mut name: Vec<u16> = folder.to_string_lossy().encode_utf16().collect();
     name.push(0);
     let mut len = 0;
@@ -314,8 +315,8 @@ fn len_of_disk(folder: &Path) -> io::Result<u64> {
     let done = unsafe {
         GetDiskFreeSpaceExW(
             name.as_ptr(),
-            std::ptr::null_mut(),
             &mut len,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
     };
@@ -551,7 +552,7 @@ impl Disk {
         let old = before.as_ref().map(|it| it.table);
         let form = match old {
             Some(old) => old.form(),
-            None => self.form(found.tree.nodes[0].times.made)?,
+            None => self.form(&found.tree)?,
         };
         let file = Table::file(found.tree, form, old)?;
         let path = self.table(number);
@@ -604,11 +605,21 @@ impl Disk {
         }
     }
 
-    fn form(&self, made: u64) -> Result<Form, String> {
+    /// A volume as large as its files and what is free on the host's disk: what the guest sees as free is what there is.
+    /// NTFS reads what says which parts are in use when it begins, so a larger one costs something at each start.
+    fn form(&self, tree: &Tree) -> Result<Form, String> {
+        /// What NTFS keeps of each file, twice for those that come, and what it has beside that.
+        const EACH: u64 = 4096;
+        const BESIDE: u64 = 1 << 30;
         let large = fs::read(self.system.join("System32").join(letters::FILE));
         let large = large.ok().and_then(|file| letters::large(&file));
-        let len = len_of_disk(&self.folder);
-        let len = len.map_err(|why| format!("the disk of {}: {why}", self.folder.display()))?;
+        let room = room_on_disk(&self.folder);
+        let room = room.map_err(|why| format!("the disk of {}: {why}", self.folder.display()))?;
+        let files = tree.nodes.iter();
+        let files: u64 = files
+            .map(|one| one.len.next_multiple_of(CLUSTER) + EACH)
+            .sum();
+        let len = (files + BESIDE + room).next_multiple_of(1 << 20);
         let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
         Ok(Form {
             sectors: sectors_of_volume(len).ok_or("the disk is too small")?,
@@ -617,7 +628,7 @@ impl Disk {
             serial: now.unwrap_or_default().as_nanos() as u64,
             name: "Windows".to_owned(),
             letters: large.ok_or_else(|| format!("the system has no {}", letters::FILE))?,
-            made,
+            made: tree.nodes[0].times.made,
         })
     }
 }
@@ -658,7 +669,10 @@ mod tests {
         let own = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         let own = own.join("System32").join(letters::FILE);
         fs::copy(own, system.join("System32").join(letters::FILE)).unwrap();
-        fs::write(system.join("WinSxS/one.inf"), "one").unwrap();
+        fs::create_dir(system.join("WinSxS/amd64_part_1_none_2")).unwrap();
+        fs::write(system.join("WinSxS/amd64_part_1_none_2/one.inf"), "one").unwrap();
+        // What the installer wrote down beside the parts is this computer's.
+        fs::write(system.join("WinSxS").join("poqexec.log"), "of here").unwrap();
         let new =
             |system: &Path, kept: &str| Disk::new(system.to_owned(), top.join(kept), Box::new(Few));
         let disk = new(&system, "kept");
@@ -669,21 +683,22 @@ mod tests {
             all.map(|which| volume.table.path(which)).collect()
         };
         let first = disk.open(quiet).unwrap();
-        assert!(names(&first).contains(&r"Windows\WinSxS\one.inf".to_owned()));
+        assert!(names(&first).contains(&r"Windows\WinSxS\amd64_part_1_none_2\one.inf".to_owned()));
+        assert!(!names(&first).iter().any(|name| name.contains("poqexec")));
         let has_journal = State::read(&disk.folder).unwrap().seen.is_some();
         assert_eq!(disk.ready(quiet), Ok(!has_journal));
-        fs::write(system.join("WinSxS/two.inf"), "two").unwrap();
+        fs::write(system.join("WinSxS/amd64_part_1_none_2/two.inf"), "two").unwrap();
         // A guest still has the first one.
         let second = disk.open(quiet).unwrap();
-        assert!(names(&second).contains(&r"Windows\WinSxS\two.inf".to_owned()));
-        assert!(!names(&first).contains(&r"Windows\WinSxS\two.inf".to_owned()));
+        assert!(names(&second).contains(&r"Windows\WinSxS\amd64_part_1_none_2\two.inf".to_owned()));
+        assert!(!names(&first).contains(&r"Windows\WinSxS\amd64_part_1_none_2\two.inf".to_owned()));
         // Without a journal that goes back so far, the times of the folders say it.
         let mut state = State::read(&disk.folder).unwrap();
         state.seen = None;
         state.write(&disk.folder).unwrap();
-        fs::remove_file(system.join("WinSxS/one.inf")).unwrap();
+        fs::remove_file(system.join("WinSxS/amd64_part_1_none_2/one.inf")).unwrap();
         let third = disk.open(quiet).unwrap();
-        assert!(!names(&third).contains(&r"Windows\WinSxS\one.inf".to_owned()));
+        assert!(!names(&third).contains(&r"Windows\WinSxS\amd64_part_1_none_2\one.inf".to_owned()));
         // Whoever starts goes on meanwhile, and hears of what is wrong when it reads.
         let coming = new(&system, "kept").begin(|_| {});
         let mut boot = [0; 512];
@@ -719,7 +734,7 @@ mod tests {
         guest.read(begins, &mut now).unwrap();
         assert_eq!(now, again[..4096]);
         drop(guest);
-        fs::write(system.join("WinSxS/three.inf"), "three").unwrap();
+        fs::write(system.join("WinSxS/amd64_part_1_none_2/three.inf"), "three").unwrap();
         assert_eq!(disk.ready(quiet), Ok(true));
         let guest = first().unwrap();
         assert_eq!(guest.state().unwrap(), state);

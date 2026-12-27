@@ -83,10 +83,6 @@ fn key(path: &str, is_short: bool) -> Option<(File, String)> {
         }
     };
     if let Some(rest) = cut(path, r"HKEY_LOCAL_MACHINE\SYSTEM") {
-        // Which drivers fit which devices. It is a file of its own, for who installs a driver.
-        if cut(&rest, "DriverDatabase").is_some() {
-            return None;
-        }
         let key = cut(&rest, CURRENT).map(|below| format!(r"ControlSet001\{below}"));
         return Some((File::System, key.unwrap_or(rest)));
     }
@@ -604,7 +600,7 @@ mod tests {
             <registryKey keyName="HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft"/>
         </registryKeys></assembly>"#;
         let system = settings(told, false, File::System);
-        assert!(system.at("DriverDatabase").is_none() && system.keys.len() == 1);
+        assert!(system.at(r"DriverDatabase\X").is_some() && system.keys.len() == 2);
         let key = system.at(r"ControlSet001\Control\Nls").unwrap();
         let has = |name: &str| key.value(name).unwrap().clone();
         assert_eq!(has("1252"), (TEXT, wide("c_1252.nls")));

@@ -8,10 +8,12 @@
 //! - [`packed`]: the files as their maker packs them.
 //! - [`chosen`]: which parts a new system of an edition has, and which version of each.
 //! - [`says`]: what a part sets.
+//! - [`drivers`]: which drivers are for which devices, in the two files that a system has of that.
 //! - [`places`]: which folders and files a part has, and where.
 //! - [`made`]: the settings of all of them, kept for the guest.
 
 pub mod chosen;
+pub mod drivers;
 pub mod made;
 pub mod packed;
 pub mod places;
@@ -109,7 +111,7 @@ pub fn version(text: &str) -> Option<Version> {
 }
 
 /// Does `work` for each of `all` on all processors, and gives what came out in the order of `all`.
-fn each<I: Sync, O: Send>(
+pub(crate) fn each<I: Sync, O: Send>(
     all: &[I],
     work: impl Fn(&I) -> Result<O, String> + Sync,
 ) -> Result<Vec<O>, String> {

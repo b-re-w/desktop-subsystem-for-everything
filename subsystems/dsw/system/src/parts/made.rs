@@ -17,6 +17,7 @@ use dsw_nt::release::Release;
 use dsw_nt::settings::Settings;
 
 use super::chosen::{choose, Part};
+use super::drivers;
 use super::packed::common;
 use super::places::{self, Place};
 use super::says::File;
@@ -29,6 +30,8 @@ pub struct New {
     pub software: Settings,
     pub default: Settings,
     pub user: Settings,
+    /// Which drivers are for which devices, but for those that a start needs.
+    pub drivers: Settings,
     pub places: Vec<Place>,
     /// How many parts it has.
     pub parts: usize,
@@ -60,6 +63,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         }
         new.places.extend(part.places);
     }
+    new.drivers = drivers::apart(&mut new.system);
     Ok(new)
 }
 
@@ -69,9 +73,10 @@ const SOFTWARE: &str = "software";
 /// Those of whoever works before a user came, and those that a new user begins with.
 const DEFAULT: &str = "default";
 const USER: &str = "ntuser.dat";
+const DRIVERS: &str = "drivers";
 /// Which folders and files a new system has.
 const PLACES: &str = "places";
-const ALL: [&str; 5] = [SYSTEM, SOFTWARE, DEFAULT, USER, PLACES];
+const ALL: [&str; 6] = [SYSTEM, SOFTWARE, DEFAULT, USER, DRIVERS, PLACES];
 /// What says of which state they are.
 const STATE: &str = "state";
 /// Whoever makes them has this file for itself meanwhile.
@@ -103,7 +108,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 2;
+        const FORM: u32 = 3;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -151,6 +156,7 @@ impl Made {
             (SOFTWARE, new.software),
             (DEFAULT, new.default),
             (USER, new.user),
+            (DRIVERS, new.drivers),
         ] {
             let settings = settings.file(&name.to_uppercase());
             put(&self.folder.join(name), &settings).map_err(kept)?;
@@ -213,7 +219,7 @@ pub(crate) fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 impl Files for Made {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
-        if !matches!(name, SYSTEM | SOFTWARE | DEFAULT | USER) {
+        if !matches!(name, SYSTEM | SOFTWARE | DEFAULT | USER | DRIVERS) {
             return None;
         }
         let is_there = self.is_there.get_or_init(|| {
@@ -367,8 +373,39 @@ mod tests {
         ];
         let mut real =
             ["system", "software"].map(|name| flat(&system.read(name).unwrap().unwrap()));
-        // What is not said by any part: the lists of drivers, which are a file of their own here, and what the
-        // installer of parts and apps wrote down of its own work.
+        // A driver is in the same of the two files as there.
+        let packages = |all: &Flat| -> Vec<String> {
+            let names = all.keys();
+            let names =
+                names.filter_map(|path| path.strip_prefix(r"\driverdatabase\driverpackages\"));
+            names
+                .filter(|name| !name.contains('\\'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let drivers = flat(&system.read("drivers").unwrap().unwrap());
+        let ours = flat(&new.drivers.file("DRIVERS"));
+        let theirs = [packages(&real[0]), packages(&drivers)];
+        let ours = [packages(&made[0]), packages(&ours)];
+        for (which, ours) in ours.iter().enumerate() {
+            let same = ours
+                .iter()
+                .filter(|one| theirs[which].contains(one))
+                .count();
+            println!(
+                "drivers: {same} of {} are there as well, which has {}",
+                ours.len(),
+                theirs[which].len()
+            );
+            let wrong: Vec<_> = ours
+                .iter()
+                .filter(|one| theirs[1 - which].contains(one))
+                .collect();
+            assert!(wrong.is_empty(), "{wrong:?}");
+            assert!(same * 10 >= theirs[which].len() * 9);
+        }
+        // The lists of drivers were looked at above. The rest is what the installer of parts and apps wrote down of its own
+        // work, which no part says.
         const APART: [&str; 4] = [
             r"\driverdatabase",
             r"\microsoft\windows\currentversion\sidebyside",
@@ -465,7 +502,7 @@ mod tests {
         assert!(!folder.join(SYSTEM).exists() && !folder.join(STATE).exists());
         fs::write(folder.join(SYSTEM), "kept").unwrap();
         fs::write(folder.join(SOFTWARE), "too").unwrap();
-        for name in [DEFAULT, USER] {
+        for name in [DEFAULT, USER, DRIVERS] {
             fs::write(folder.join(name), "").unwrap();
         }
         fs::write(folder.join(PLACES), "F\ta\tb\n").unwrap();
