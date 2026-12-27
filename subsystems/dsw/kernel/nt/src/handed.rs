@@ -2,6 +2,7 @@
 //! where the settings and the tables of letters are. Where each field is, the kernel's own symbols say.
 
 use crate::acpi::Tables;
+use crate::firmware;
 use crate::linked::Linked;
 use crate::space::{Holds, Space, KERNEL};
 use crate::symbols::{Layout, Symbols};
@@ -225,6 +226,13 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         let computer = space.give(&vec![0; layout.len], Holds::Heap)?;
         block.word("ConfigurationRoot", computer)?;
     }
+    let mut resources = None;
+    if block.has("FirmwareInformation") {
+        if let Some((told, list)) = firmware::put(space, symbols)? {
+            block.put("FirmwareInformation", &told)?;
+            resources = Some(block_at + (layout.field("FirmwareInformation")? + list) as u64);
+        }
+    }
     block.word("Extension", more_at)?;
 
     space.change(block_at - KERNEL, &block.bytes)?;
@@ -237,6 +245,17 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         for (_, field) in layout.fields.iter().filter(|(name, _)| is_list(name)) {
             linked(space, at + *field as u64, &[])?;
         }
+    }
+    // So it is with those inside its parts, which their own fields tell.
+    for (at, name) in [(block_at, &layout.name), (more_at, &more.name)] {
+        for (field, place) in symbols.addresses(name) {
+            if field.ends_with(".Flink") {
+                linked(space, at + place as u64, &[])?;
+            }
+        }
+    }
+    if let Some(list) = resources {
+        linked(space, list, &[])?;
     }
     let libraries = libraries(space, symbols, given.linked)?;
     let head = layout.field("LoadOrderListHead")? as u64;

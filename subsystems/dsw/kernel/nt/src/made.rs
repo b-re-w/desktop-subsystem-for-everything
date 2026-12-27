@@ -44,6 +44,12 @@ pub fn system() -> Vec<u8> {
         key("Nls", vec![], nls),
         key("ProductOptions", kind, vec![]),
         key("Session Manager", vec![], vec![memory]),
+        // The firmware's clock has the time of Greenwich.
+        key(
+            "TimeZoneInformation",
+            vec![("RealTimeIsUniversal", Number(1))],
+            vec![],
+        ),
     ];
     let set = vec![
         key("Control", vec![], control),

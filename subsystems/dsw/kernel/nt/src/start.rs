@@ -1,6 +1,8 @@
 //! The start: the files of an installed system become a kernel that is ready to run, and it runs.
 
 use crate::acpi;
+#[cfg(target_arch = "x86_64")]
+use crate::firmware;
 use crate::handed::{hand, Given, Letters};
 use crate::hive::Hive;
 use crate::linked::{link, Files, Linked};
@@ -15,6 +17,8 @@ use dsx_syscall::bare::Start;
 use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
 use std::collections::BTreeMap;
+#[cfg(target_arch = "x86_64")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The kernel's file.
 pub const KERNEL_FILE: &str = "ntoskrnl.exe";
@@ -262,6 +266,25 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
     };
     let why = loop {
         match bare.run().map_err(failed)? {
+            Left::PortRead {
+                port: firmware::TIME,
+                ..
+            } => {
+                let standing = bare.standing().map_err(failed)?;
+                let since = SystemTime::now().duration_since(UNIX_EPOCH);
+                let time = firmware::time(since.unwrap_or_default());
+                let [into, ..] = standing.given;
+                let done = crate::space::write(memory, standing.tables, into, &time);
+                let answer = u64::from(done.is_none());
+                bare.give(answer).map_err(failed)?;
+            }
+            Left::PortRead {
+                port: firmware::END,
+                ..
+            } => {
+                let [kind, ..] = bare.standing().map_err(failed)?.given;
+                break firmware::end(kind).to_owned();
+            }
             // No device is at any port, which reads as all ones.
             Left::PortRead { port, .. } => {
                 *asked.ports.entry(port).or_default() += 1;
