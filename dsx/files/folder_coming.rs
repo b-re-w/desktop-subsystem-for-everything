@@ -965,6 +965,12 @@ impl Brings {
         self.getting == 0 && !self.holds && !self.is_over && !self.queue.is_empty()
     }
 
+    /// Whether a piece is to come. One that waited for a connection and is asked for again is in nobody's hands for a
+    /// moment: noted as asked for, and not got yet.
+    fn is_wanted(&self) -> bool {
+        !self.asked.is_empty() || !self.queue.is_empty()
+    }
+
     /// Has `these`, of which nobody asked for any, come once nobody waits for another.
     fn queue_up(&mut self, these: impl Iterator<Item = u64>) {
         let these: Vec<u64> = these.filter(|&piece| self.more.insert(piece)).collect();
@@ -1402,6 +1408,8 @@ impl Bringing {
     fn is_connected(self: &Arc<Self>, follow: u64, is_so: bool) {
         {
             let mut state = lock(&self.state);
+            // Who followed before says nothing that counts. Whoever follows since is told how it is now, and of each
+            // change after that, so no last word is passed over here.
             if state.follow != Some(follow) {
                 return;
             }
@@ -1470,8 +1478,8 @@ impl Bringing {
             let mut state = lock(&self.state);
             // As the guest starts the next is wanted at once.
             let rests = state.getting == 0 && !state.is_queued && !state.holds;
-            let waits = !state.away.is_empty() || !state.later.is_empty();
-            // One that the host is only about to follow is of somebody who still gets some.
+            let waits = state.is_wanted() || !state.later.is_empty();
+            // While it is only about to be followed, somebody still gets some.
             let over = match !waits && rests && state.follows.is_some() {
                 true => state.follow_no_more(),
                 false => None,
@@ -1491,7 +1499,8 @@ impl Bringing {
     fn let_source_rest(&self) {
         let rests = {
             let state = lock(&self.state);
-            state.getting == 0 && !state.is_queued && !state.holds && !state.is_read
+            let nobody_gets = state.getting == 0 && !state.is_queued && !state.is_wanted();
+            nobody_gets && !state.holds && !state.is_read
         };
         if rests {
             self.from.rest();
@@ -1637,8 +1646,6 @@ impl Bringing {
                 if !state.asked.insert(number) {
                     continue;
                 }
-                // It is no more one that nobody waits for: if it fails it may be asked to come anew.
-                state.more.remove(&number);
                 let on_its_way = state.joins(number);
                 is_beside |= on_its_way.is_some();
                 if on_its_way != Some(true) {
@@ -1885,8 +1892,8 @@ impl Bringing {
                 let mut these = Vec::new();
                 while these.is_empty() && state.may_have_more() {
                     these = state.queue.pop_front().unwrap_or_default();
-                    // One that somebody asked for since then came for that one, or did not.
-                    these.retain(|piece| state.more.contains(piece));
+                    // Somebody asks for it already.
+                    these.retain(|piece| !state.asked.contains(piece));
                 }
                 if these.is_empty() {
                     state.is_queued = false;

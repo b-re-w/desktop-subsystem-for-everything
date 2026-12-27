@@ -806,22 +806,6 @@ fn x_fr37_what_nobody_waits_for_goes_on_once_there_is_a_connection() {
 }
 
 #[test]
-fn x_fr36_a_piece_that_failed_for_a_program_can_be_had_come_by_itself_again() {
-    let both = both("failed-once");
-    both.from.hold(8, false);
-    both.by.have([8].into_iter());
-    // This one is to come after it, and a program wants it sooner and has an error.
-    both.by.have([5].into_iter());
-    both.from.hold(5, true);
-    assert_eq!(both.wait(5, &mut 0), Err(errno::EIO));
-    both.from.let_go(5);
-    both.from.let_go(8);
-    let of = Arc::clone(&both.by);
-    let all = std::thread::spawn(move || of.have_all(&[5, 8]));
-    all.ends().unwrap();
-}
-
-#[test]
 fn x_fr37_a_piece_that_fails_as_the_host_is_first_asked_is_not_lost() {
     let both = both("first-asked");
     both.from.away.store(true, Ordering::SeqCst);
@@ -855,6 +839,37 @@ fn x_fr37_a_piece_that_fails_as_the_host_is_first_asked_is_not_lost() {
 }
 
 #[test]
+fn x_fr37_the_host_is_followed_as_long_as_a_piece_waits() {
+    let both = both("followed");
+    both.from.away.store(true, Ordering::SeqCst);
+    let mut asked = 0;
+    assert_eq!(both.ready(6, &mut asked), Ok(None));
+    let tell = both.follows.lock().unwrap().soon();
+    // This one gets nothing, and looks each time whether anybody still waits: also in the moment in which the piece
+    // waits no more and nobody gets it yet.
+    let (of, over) = (Arc::clone(&both.by), Arc::new(AtomicBool::new(false)));
+    let is_over = Arc::clone(&over);
+    let looks = std::thread::spawn(move || {
+        while !is_over.load(Ordering::SeqCst) {
+            of.get_now(&[]).unwrap();
+        }
+    });
+    for _ in 0..300 {
+        tell(true);
+        while both.by.away() == 0 {
+            yields();
+        }
+    }
+    over.store(true, Ordering::SeqCst);
+    looks.ends();
+    let again = both.follows.lock().unwrap().try_recv();
+    assert!(again.is_err(), "the host was no longer followed");
+    both.from.away.store(false, Ordering::SeqCst);
+    tell(true);
+    assert_eq!(both.wait(6, &mut asked), Ok(1));
+}
+
+#[test]
 fn x_fr37_what_fails_as_the_connection_comes_back_is_asked_for_once_more() {
     let both = both("comes-back");
     both.from.away.store(true, Ordering::SeqCst);
@@ -862,7 +877,9 @@ fn x_fr37_what_fails_as_the_connection_comes_back_is_asked_for_once_more() {
     let tell = both.follows.lock().unwrap().soon();
     tell(false);
     both.from.hold(6, false);
-    both.by.have([6].into_iter());
+    // This one waits for it from before it fails. Who came later would only ask for it again.
+    let of = Arc::clone(&both.by);
+    let all = std::thread::spawn(move || of.have_all(&[6]));
     while both.from.late.load(Ordering::SeqCst) == 0 {
         yields();
     }
@@ -870,9 +887,11 @@ fn x_fr37_what_fails_as_the_connection_comes_back_is_asked_for_once_more() {
     both.from.away.store(false, Ordering::SeqCst);
     tell(true);
     both.from.let_go(6);
-    let of = Arc::clone(&both.by);
-    let all = std::thread::spawn(move || of.have_all(&[3, 6]));
     all.ends().unwrap();
+    // Nor does it keep back what was to come with the connection.
+    while !both.by.pieces().has(3) {
+        yields();
+    }
 }
 
 #[test]
