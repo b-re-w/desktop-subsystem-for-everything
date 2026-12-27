@@ -251,15 +251,39 @@ impl<'a> Store<'a> {
             })?;
             book = self.book()?;
         }
-        self.leave(&book, &book.expired(today(), after), true)
+        let mut going = book.expired(today(), after);
+        if let Files::Brought(by) = &self.files {
+            // What the guest was shown it may still read, which nobody hears of.
+            let is_new = |one: &&u32| !book.is_on_trial(**one);
+            let new: BTreeSet<u32> = going.iter().filter(is_new).copied().collect();
+            let shown = by.rest_all(&book.pieces(&new))?;
+            let shown = new.into_iter().filter(|&one| {
+                let pieces = &book.feature(one).pieces;
+                shown.range(pieces.clone()).next().is_some()
+            });
+            let shown: BTreeSet<u32> = shown.collect();
+            write_uses(&self.system, &shown, |one| one.on_trial(today()))?;
+            going.retain(|one| !shown.contains(one));
+        }
+        self.leave(&book, &going, true)
     }
 
     /// Makes `bytes` of room with what nobody uses now, whenever that was used last. Whether it made any.
     fn make_room(&self, bytes: u64) -> io::Result<bool> {
         let book = self.book()?;
         let before = self.files.pieces().room();
-        self.leave(&book, &book.for_room(bytes), true)?;
-        Ok(self.files.pieces().room() < before)
+        let made = || before.saturating_sub(self.files.pieces().room());
+        // A program may have some of it in its memory, which stays. So one after the other goes until it is enough.
+        for one in book.for_room() {
+            if made() >= bytes {
+                break;
+            }
+            self.leave(&book, &[one].into(), true)?;
+        }
+        if made() == 0 {
+            self.files.leave(&book.nobodys(), true)?;
+        }
+        Ok(made() > 0)
     }
 }
 
@@ -345,9 +369,25 @@ impl Keeper {
     }
 }
 
-/// Looks after the features of the distribution `id`, whose pieces `by` brings, for as long as it does. What
-/// this gives looks for what nobody uses, whenever it is called.
-pub fn look_after(state: &Path, id: &str, by: &Arc<Bringing>) -> impl Fn() + Send + Sync {
+/// What looks after the features of a distribution.
+#[derive(Clone)]
+pub struct Looks(Arc<Keeper>);
+
+impl Looks {
+    /// Looks for what nobody uses, on a thread of its own.
+    pub fn look(&self) {
+        self.0.look(false);
+    }
+
+    /// Makes `bytes` of room. Whether it made any.
+    pub fn make_room(&self, bytes: u64) -> bool {
+        let made = self.0.with(|store| store.make_room(bytes));
+        made.unwrap_or(false)
+    }
+}
+
+/// Looks after the features of the distribution `id`, whose pieces `by` brings, for as long as it does.
+pub fn look_after(state: &Path, id: &str, by: &Arc<Bringing>) -> Looks {
     let keeper = Arc::new(Keeper {
         state: state.to_owned(),
         id: id.to_owned(),
@@ -362,14 +402,7 @@ pub fn look_after(state: &Path, id: &str, by: &Arc<Bringing>) -> impl Fn() + Sen
             keeper.look(keeper.has_new());
         }
     });
-    by.on_full({
-        let keeper = Arc::clone(&keeper);
-        move |bytes| {
-            let made = keeper.with(|store| store.make_room(bytes));
-            made.unwrap_or(false)
-        }
-    });
-    move || keeper.look(false)
+    Looks(keeper)
 }
 
 fn whole(id: &str) -> String {

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use dsl_integration_protocol::{ChangeFeatures, Installed};
-use dsx_files::folder::{Bringing, Offered};
+use dsx_files::folder::{is_same_volume, Bringing, Offered};
 use dsx_process::admissions::Admissions;
 
 use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FILE, SYSTEM_FOLDER};
@@ -46,13 +46,37 @@ pub struct Held {
     offered: Arc<Offered>,
     admissions: Admissions,
     now: Mutex<BTreeMap<String, Vec<Folder>>>,
-    brings: Mutex<BTreeMap<String, Brings>>,
+    brings: All,
 }
 
-/// Who brings the pieces of a system, by the folder's name, and what looks for features that nobody uses.
+/// Who brings the pieces of a system, and what looks after its features.
+#[derive(Clone)]
 struct Brings {
     by: Weak<Bringing>,
-    look: Box<dyn Fn() + Send + Sync>,
+    looks: features::Looks,
+    /// The volume that the system is on.
+    path: PathBuf,
+}
+
+/// All of them, by the folders' names.
+type All = Arc<Mutex<BTreeMap<String, Brings>>>;
+
+/// Makes `bytes` of room for the distribution of the folder `name`: with what nobody uses of its own first, and
+/// then with that of the others on the same volume. Whether there is any now.
+fn make_room(all: &All, name: &str, bytes: u64) -> bool {
+    let (own, others): (Vec<_>, Vec<_>) = {
+        let all = all.lock().unwrap_or_else(PoisonError::into_inner);
+        let all = all.iter().map(|(name, one)| (name.clone(), one.clone()));
+        all.partition(|(one, _)| one == name)
+    };
+    let Some((_, own)) = own.into_iter().next() else {
+        return false;
+    };
+    if own.looks.make_room(bytes) {
+        return true;
+    }
+    let mut others = others.into_iter().map(|(_, one)| one);
+    others.any(|one| is_same_volume(&own.path, &one.path) && one.looks.make_room(bytes))
 }
 
 /// The names and the places of a distribution's folders.
@@ -90,27 +114,32 @@ pub fn at_start(state: &Path, ids: &[String]) -> Vec<Distribution> {
 }
 
 /// Has the pieces of the folder `name`, when it is a system that comes in pieces, brought from now on.
-fn bring(
-    offered: &Offered,
-    brings: &Mutex<BTreeMap<String, Brings>>,
-    state: &Path,
-    name: &str,
-    path: &Path,
-) -> io::Result<()> {
+fn bring(offered: &Offered, brings: &All, state: &Path, name: &str, path: &Path) -> io::Result<()> {
     let Some(id) = name.strip_prefix(SYSTEM_FOLDER) else {
         return Ok(());
     };
     let Some(by) = system_pieces::bringing(path)? else {
         return Ok(());
     };
+    let looks = features::look_after(state, id, &by);
     let one = Brings {
         by: Arc::downgrade(&by),
-        look: Box::new(features::look_after(state, id, &by)),
+        looks: looks.clone(),
+        path: path.to_owned(),
     };
+    by.on_full({
+        let (all, name) = (Arc::downgrade(brings), name.to_owned());
+        move |bytes| {
+            all.upgrade()
+                .is_some_and(|all| make_room(&all, &name, bytes))
+        }
+    });
+    // Before the kernel has the file, which may want room at once.
+    let mut all = brings.lock().unwrap_or_else(PoisonError::into_inner);
+    all.insert(name.to_owned(), one);
+    drop(all);
     offered.bring(name, &format!("/{SYSTEM_FILE}"), by);
-    (one.look)();
-    let mut brings = brings.lock().unwrap_or_else(PoisonError::into_inner);
-    brings.insert(name.to_owned(), one);
+    looks.look();
     Ok(())
 }
 
@@ -122,7 +151,7 @@ impl Held {
         offered: Arc<Offered>,
         admissions: Admissions,
     ) -> Held {
-        let brings = Mutex::default();
+        let brings = All::default();
         let own = |(name, path): (String, PathBuf)| {
             if let Err(why) = bring(&offered, &brings, state, &name, &path) {
                 // The kernel cannot read it then, and says so as the distribution starts.
@@ -179,7 +208,7 @@ impl Held {
     pub fn look_for_unused(&self, id: &str) {
         let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(one) = brings.get(&format!("{SYSTEM_FOLDER}{id}")) {
-            (one.look)();
+            one.looks.look();
         }
     }
 

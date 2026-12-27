@@ -60,6 +60,18 @@ fn python(shell: &Shell) -> Duration {
     begin.elapsed()
 }
 
+/// How long a program takes from its start to its end that does nothing, in microseconds: of a thousand, one
+/// after the other. The kernel looks at what each had in its memory as it ends.
+fn start_and_end(shell: &Shell) -> u64 {
+    let done = shell.feed(
+        &["sh"],
+        "from=$(date +%s%N); i=0; while [ $i -lt 1000 ]; do /bin/true; i=$((i + 1)); done; \
+         echo $((($(date +%s%N) - from) / 1000000))",
+    );
+    let said = String::from_utf8_lossy(&done.stdout);
+    said.trim().parse().unwrap()
+}
+
 fn system(shell: &Shell) -> PathBuf {
     layout::system(&shell.state, &shell.id)
 }
@@ -114,6 +126,8 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         "whole: {whole_took:?}, of it the install {whole_installed:?}; {} MiB",
         taken(&whole)
     );
+    start_and_end(&whole);
+    let ends_whole = start_and_end(&whole);
     let release = whole.must(&["cat", "/etc/os-release"]);
     let packages = whole.must(&["dpkg-query", "--show"]);
     let state = whole.state.clone();
@@ -128,6 +142,11 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     assert_eq!(shell.must(&["cat", "/etc/os-release"]), release);
     assert_eq!(shell.must(&["dpkg-query", "--show"]), packages);
     // A program that no start reads comes now, and is there the next time, also after a new start.
+    start_and_end(&shell);
+    println!(
+        "a program that does nothing takes {} us from its start to its end, and {ends_whole} us where all is there",
+        start_and_end(&shell)
+    );
     look_and_run(&shell);
     let again = python(&shell);
     shell.power_off();
