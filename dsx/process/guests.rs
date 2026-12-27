@@ -3777,8 +3777,12 @@ impl<H: Host> Guests<H> {
         if H::OWN_UNPLACED
             && matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space)
         {
-            if guest.own_have(to).is_err() {
-                return false;
+            {
+                #[cfg(feature = "settle-dump")]
+                let _given = self.reached.given();
+                if guest.own_have(to).is_err() {
+                    return false;
+                }
             }
             locked(&its).change(Change::Copy { at: to, from });
             owners.set(to, Owner::Space { space, guest: 0 });
@@ -3915,7 +3919,8 @@ impl<H: Host> Guests<H> {
             let known = locked(known);
             (known.guest.clone(), known.channel.clone())
         };
-        let said = (self.bursts).copied(space, how, took, guest.passes(), || {
+        let copier = crate::spent_since::Copier::of(&channel, guest.passes());
+        let said = (self.bursts).copied(space, how, took, copier, || {
             (guest.host_id(), channel.counts().guest_thread)
         });
         if !said.is_empty() {
