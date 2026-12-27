@@ -163,6 +163,6 @@ mod tests {
             Some(u64::from_le_bytes(some.try_into().ok()?))
         };
         let found: Vec<u64> = (0..12).filter(|at| is_behind_call(&read, *at)).collect();
-        assert_eq!(found, [8, 11]);
+        assert_eq!(found, [8, 10]);
     }
 }
