@@ -1578,6 +1578,12 @@ impl Thread<'_> {
         self.host.hypervisor_counted()
     }
 
+    /// How many runs that is of, since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn runs_looked(&self) -> u64 {
+        self.host.runs_looked()
+    }
+
     /// The values of `registers`, in their order.
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
         let mut values = self.host.get(registers)?;

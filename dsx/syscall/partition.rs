@@ -1017,6 +1017,8 @@ impl<H: Hypervisor> Compartment<H> {
             clock_asked: std::cell::Cell::default(),
             #[cfg(feature = "counts")]
             hypervisor_counted: std::cell::Cell::default(),
+            #[cfg(feature = "counts")]
+            runs_looked: std::cell::Cell::default(),
         })
     }
 
@@ -1112,6 +1114,9 @@ pub struct Thread<'a, H: Hypervisor> {
     /// What [`Thread::hypervisor_counted`] says.
     #[cfg(feature = "counts")]
     hypervisor_counted: std::cell::Cell<[u64; 4]>,
+    /// What [`Thread::runs_looked`] says.
+    #[cfg(feature = "counts")]
+    runs_looked: std::cell::Cell<u64>,
 }
 
 impl<H: Hypervisor> Thread<'_, H> {
@@ -1128,6 +1133,12 @@ impl<H: Hypervisor> Thread<'_, H> {
     #[cfg(feature = "counts")]
     pub fn clock_asked(&self) -> [u64; 3] {
         self.clock_asked.take()
+    }
+
+    /// How many runs what [`Thread::hypervisor_counted`] says is of, since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn runs_looked(&self) -> u64 {
+        self.runs_looked.take()
     }
 
     /// What the hypervisor counted for the processors that this thread ran on, as [`Hypervisor::counted`]
@@ -1150,6 +1161,7 @@ impl<H: Hypervisor> Thread<'_, H> {
         let Some(now) = held.partition().hypervisor.counted(held.index) else {
             return;
         };
+        self.runs_looked.set(self.runs_looked.get() + RUNS);
         let mut all = self.hypervisor_counted.get();
         for (which, now) in now.into_iter().enumerate() {
             let before = processor.counted[which].swap(now, Ordering::Relaxed);
