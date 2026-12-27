@@ -307,9 +307,23 @@ fn word_in(memory: &Pool, at: u64) -> Result<u64> {
 
 /// Where `address` leads in `memory` by the tables whose first is at `top`.
 fn found(memory: &Pool, top: u64, address: u64) -> Result<Option<u64>> {
+    walk(memory, top, address, &mut |_| {})
+}
+
+/// The pages of the tables that a processor with those at `top` reads for `address`.
+pub fn tables_to(memory: &Pool, top: u64, address: u64) -> Vec<u64> {
+    let mut tables = Vec::new();
+    // One that leads nowhere has some all the same.
+    let _ = walk(memory, top, address, &mut |table| tables.push(table));
+    tables
+}
+
+/// As [`found`]. `reads` is told of each table on the way.
+fn walk(memory: &Pool, top: u64, address: u64, reads: &mut dyn FnMut(u64)) -> Result<Option<u64>> {
     const IS_LARGE: u64 = 1 << 7;
     let mut table = leads_to(top);
     for shift in [39, 30, 21, 12] {
+        reads(table);
         let held = word_in(memory, table + (address >> shift & 511) * 8)?;
         if held & 1 == 0 {
             return Ok(None);

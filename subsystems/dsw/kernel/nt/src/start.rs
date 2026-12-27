@@ -336,6 +336,21 @@ pub struct Ran {
     pub interrupted: u32,
 }
 
+/// An address that leads to `at` for a processor that stands so, where the host does not tell it: one near what the
+/// registers have, or the one at which the start put it. `None` for what neither leads to.
+#[cfg(target_arch = "x86_64")]
+fn address_of(memory: &Pool, standing: &Standing, at: u64) -> Option<u64> {
+    let leads = |address: u64| {
+        let page = (address & !(PAGE - 1)) | (at % PAGE);
+        let found = crate::space::leads_from(memory, standing.tables, page);
+        (found == Some(at)).then_some(page)
+    };
+    let registers = [standing.stack, standing.result].into_iter();
+    let registers = registers.chain(standing.given).chain(standing.kept);
+    let near = registers.flat_map(|it| [it, it.wrapping_sub(PAGE), it.wrapping_add(PAGE)]);
+    near.chain([KERNEL + at]).find_map(leads)
+}
+
 /// How long an instruction can be.
 #[cfg(target_arch = "x86_64")]
 const LONGEST: u64 = 15;
@@ -417,6 +432,8 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
     };
     let is_watched = watch.is_some();
     let mut place = Place::Outside;
+    // Whether the host tells addresses.
+    let mut are_told = false;
     let gates = start.gates.base..=start.gates.base + u64::from(start.gates.limit);
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
@@ -517,11 +534,19 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 else {
                     continue;
                 };
+                // Where the host tells no addresses, the tables on the way look like anything else that is touched.
+                let tables = bare.standing().map_err(failed)?.tables;
+                let ways = touched.iter().map(|(_, address)| *address).chain([stands]);
+                let ways = ways
+                    .filter(|_| !are_told)
+                    .flat_map(|it| crate::space::tables_to(memory, tables, it));
+                let ways: Vec<u64> = ways.collect();
                 let within = watch.as_mut().and_then(|watch| {
                     let from = watch.from?;
                     let (end, tells) = watch.within.as_mut()?;
                     touched
                         .iter()
+                        .filter(|(touch, _)| !ways.contains(&(touch.at - touch.at % PAGE)))
                         .for_each(|(touch, address)| tells(touch, *address));
                     (from..*end).contains(&at).then_some(())
                 });
@@ -574,8 +599,11 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 else {
                     continue;
                 };
-                let tables = bare.standing().map_err(failed)?.tables;
+                let standing = bare.standing().map_err(failed)?;
+                let tables = standing.tables;
                 let leads = |address: u64| crate::space::leads_from(memory, tables, address);
+                are_told |= address.is_some();
+                let address = address.or_else(|| address_of(memory, &standing, at));
                 // Whoever is interrupted reads its gate first. Its handler may be in the page of the instruction, and
                 // is not seen to begin then. An instruction that reads a gate itself looks the same and would be
                 // sent away for ever: after so many times in a row it is taken for one.
