@@ -111,6 +111,11 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// Whether a processor that is made has [`Hypervisor::forget`] run before its first code.
     const FORGETS_FIRST: bool;
 
+    /// Whether a processor that is made after memory went from the partition, or was replaced under it, may
+    /// still reach the old memory, until one that was there before ran an instruction
+    /// ([`Hypervisor::passes`]).
+    const LATER_ONES_REMEMBER: bool = false;
+
     /// The size of the host's pages: where memory that [`Hypervisor::map`] takes starts and ends.
     const GRAIN: u64;
 
@@ -171,6 +176,12 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// own kernel tells it to. `Some` with an address of the compartment where the partition has
     /// no memory that it needs for that; it forgets once that is attached.
     fn forget(&self, index: u32) -> Result<Option<u64>, Error>;
+
+    /// Has processor `index` run an instruction of the compartment's own, and leaves its registers as they
+    /// were. A cancel that comes meanwhile is lost.
+    fn passes(&self, _index: u32) -> Result<(), Error> {
+        Ok(())
+    }
 
     /// Why the thread on processor `index` left, when a stop takes it out before its code runs.
     fn stopped(&self, index: u32) -> Result<Self::Left, Error>;
@@ -389,7 +400,7 @@ impl<H: Hypervisor> Partition<H> {
     fn new(trap: SyscallTrap) -> Result<Self, Error> {
         Ok(Partition {
             hypervisor: H::new(trap)?,
-            processors: Processors::new(H::most(), H::BOUND, H::FORGETS_FIRST),
+            processors: Processors::new::<H>(),
             clock_made: H::clock().into(),
             clock_wanted: AtomicU64::new(UNSET),
             clock_missed: AtomicU64::new(0),
@@ -1194,17 +1205,67 @@ impl<H: Hypervisor> Thread<'_, H> {
         }
     }
 
+    /// Has the processor ready for the thread's code: it reaches no memory that went before it was made,
+    /// and follows what the processors were told.
+    fn ready(&self, held: &Held<H>) -> Result<(), Error> {
+        let processor = held.processor();
+        let Partition {
+            hypervisor,
+            processors,
+            ..
+        } = held.partition();
+        // The thread is in none of its code for as long as another instruction runs or is waited for, so
+        // nobody has to wait for it either.
+        let aside = |does: &dyn Fn() -> Result<(), Error>| {
+            processor.inside.store(false, Ordering::SeqCst);
+            self.compartment.moved();
+            let done = does();
+            processor.inside.store(true, Ordering::SeqCst);
+            done
+        };
+        if let Some(wanted) = processor.waits_for() {
+            let seats = &self.compartment.seats;
+            let pass = |index| hypervisor.passes(index);
+            aside(&|| processors.old_ones_pass(hypervisor, seats, &self.seat, wanted, pass))?;
+            processor.waited();
+        }
+        processor.runs();
+        loop {
+            self.follow(held)?;
+            if processors.is_to_pass() {
+                let wanted = processors.wanted();
+                aside(&|| hypervisor.passes(held.index))?;
+                processors.passed(wanted);
+            } else if processor.forgot.load(Ordering::Relaxed)
+                == self.compartment.forgets.load(Ordering::SeqCst)
+            {
+                // Whoever tells or asks from here on takes the code out of its run. A cancel from before
+                // may have ended with what ran above.
+                return Ok(());
+            }
+        }
+    }
+
     fn run_inside(&self, held: &Held<H>) -> Result<H::Left, Error> {
-        let hypervisor = &held.partition().hypervisor;
+        let Partition {
+            hypervisor,
+            processors,
+            ..
+        } = held.partition();
         let mut tried = None;
         let left = loop {
-            self.follow(held)?;
+            self.ready(held)?;
             // The cancel of a stop asked before the thread came to this processor is on
             // another one. That of a stop asked from here on is on this one.
             if self.seat.take_stop() {
                 return hypervisor.stopped(held.index);
             }
+            let wanted = processors.wanted();
             let ran = hypervisor.run(held.index)?;
+            // One that was canceled may have run nothing.
+            if !matches!(ran, Ran::Canceled { .. }) {
+                processors.passed(wanted);
+            }
             #[cfg(feature = "counts")]
             self.left_for_host.set(self.left_for_host.get() + 1);
             match ran {
@@ -1298,6 +1359,8 @@ mod tests {
         static UNSURE: Cell<bool> = const { Cell::new(false) };
         /// The calls that had pages taken up.
         static TAKEN_UP: RefCell<Vec<TakenUp>> = const { RefCell::new(Vec::new()) };
+        /// The processors that ran an instruction of the compartment's own.
+        static PASSES: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     }
 
     /// A hypervisor that runs nothing, whose processors are bound to a host thread or not.
@@ -1313,6 +1376,7 @@ mod tests {
         type Affinity = ();
         const BOUND: bool = BOUND;
         const FORGETS_FIRST: bool = false;
+        const LATER_ONES_REMEMBER: bool = !BOUND;
         const GRAIN: u64 = PAGE;
 
         fn available() -> bool {
@@ -1364,6 +1428,10 @@ mod tests {
         }
         fn forget(&self, _: u32) -> Result<Option<u64>, Error> {
             Ok(None)
+        }
+        fn passes(&self, index: u32) -> Result<(), Error> {
+            PASSES.with_borrow_mut(|passes| passes.push(index));
+            Ok(())
         }
         fn stopped(&self, _: u32) -> Result<(), Error> {
             Ok(())
@@ -1522,6 +1590,34 @@ mod tests {
             }
         }
         assert_eq!(compartment.processors(), 1);
+    }
+
+    /// A processor that is made later may remember memory that went, until one that code ran on before has
+    /// run something. That is once for each that is made, and nothing where there is one processor.
+    #[test]
+    fn x_fr2_a_processor_that_is_made_later_runs_after_one_that_was_there_did() {
+        MOST.set(2);
+        // A thread takes the other one's processor when that rested for long, as on a busy computer.
+        let two = (0..1000).any(|_| {
+            let (compartment, _page) = with_a_page::<false>();
+            let mut first = compartment.thread().unwrap();
+            let mut second = compartment.thread().unwrap();
+            first.run().unwrap();
+            first.run().unwrap();
+            assert!(PASSES.take().is_empty(), "there is no later one");
+            second.run().unwrap();
+            if compartment.processors() < 2 {
+                assert!(PASSES.take().is_empty());
+                return false;
+            }
+            assert_eq!(PASSES.take(), [0]);
+            for thread in [&mut first, &mut second] {
+                thread.run().unwrap();
+            }
+            assert!(PASSES.take().is_empty(), "it is over");
+            true
+        });
+        assert!(two, "the threads always shared a processor");
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something

@@ -263,7 +263,7 @@ impl Partition {
         // SAFETY: the line outlives its place in the partition, which ends below. What both
         // sides write in it is atomic.
         unsafe { partition::Hypervisor::map(self, 0, at, len, true) }?;
-        let found = asks(&line, &mut || self.halts(index));
+        let found = asks(&line, &mut || self.halts(index, 0));
         partition::Hypervisor::unmap(self, 0, len)?;
         self.set_values(index, &kept)?;
         Ok(found)
@@ -331,8 +331,8 @@ impl Partition {
         )
     }
 
-    /// Runs the code at address 0 in real mode until it halts.
-    fn halts(&self, index: u32) -> Result<(), Error> {
+    /// Runs the code at `at` of the compartment, in its first 64 KiB, in real mode until it halts.
+    fn halts(&self, index: u32, at: u64) -> Result<(), Error> {
         let segment = |attributes| {
             let mut held = WHV_X64_SEGMENT_REGISTER {
                 Limit: 0xFFFF,
@@ -349,7 +349,7 @@ impl Partition {
             (WHvX64RegisterEfer, word(0)),
             (WHvX64RegisterCs, segment(0x9B)),
             (WHvX64RegisterSs, segment(0x93)),
-            (WHvX64RegisterRip, word(0)),
+            (WHvX64RegisterRip, word(at)),
             (WHvX64RegisterRflags, word(2)),
             (WHvX64RegisterDr7, word(crate::x86_64::DR7_FIXED)),
         ];
@@ -375,7 +375,7 @@ impl Partition {
                 Ran::Canceled { .. } | Ran::Again => {}
                 _ => {
                     return Err(Error {
-                        call: "reading the counter in the compartment",
+                        call: "running the compartment's own instructions",
                         code: 0,
                     })
                 }
@@ -465,6 +465,9 @@ unsafe impl partition::Hypervisor for Partition {
 
     const BOUND: bool = false;
     const FORGETS_FIRST: bool = false;
+    /// Seen on AMD's processors where Windows itself runs in a virtual machine, every time, and on no other
+    /// computer that was tried. Nothing says which computers do it.
+    const LATER_ONES_REMEMBER: bool = true;
     const GRAIN: u64 = 0x1000;
 
     fn available() -> bool {
@@ -780,6 +783,16 @@ unsafe impl partition::Hypervisor for Partition {
         };
         partition::Hypervisor::set(self, index, &[(Reg::Cr3, Value::Word(table))])?;
         Ok(None)
+    }
+
+    /// The entry page begins with a `hlt` and is there for as long as the partition.
+    fn passes(&self, index: u32) -> Result<(), Error> {
+        let kept = self.values(index)?;
+        // They are the thread's, and not for this.
+        self.set_word(index, WHvRegisterPendingInterruption, 0)?;
+        self.set_word(index, WHvRegisterPendingEvent, 0)?;
+        self.halts(index, crate::x86_64::ENTRY_PAGE)?;
+        self.set_values(index, &kept)
     }
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {
@@ -1281,6 +1294,124 @@ mod tests {
             *missed = pages_missed(&thread) - before;
         }
         assert!(missed[0] < PAGES, "missed {missed:?}");
+    }
+
+    const CODE: u64 = 0x40_0000;
+    /// Where the code is that stays, behind the code that leaves.
+    const STAYS: u64 = 0x100;
+    const SWAPPED: u64 = 0x60_0000;
+    /// What the page has before it goes and after, and what the later thread writes.
+    const OLD: u8 = 0x11;
+    const NEW: u8 = 0x22;
+    const WROTE: u8 = 0x33;
+
+    /// A compartment with code that reads a byte of a page into `al` and writes `cl` there. Then it does a
+    /// system call, or, at [`STAYS`], says so in the page behind and goes on for ever.
+    fn with_a_page_that_goes() -> (crate::Compartment, Pages, Pages) {
+        let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
+        let mut text = Pages::new(1);
+        let leaves = [0x8A, 0x03, 0x88, 0x0B, 0x0F, 0x05];
+        let stays = [
+            0x8A, 0x03, 0x88, 0x0B, 0xC6, 0x83, 0, 0x10, 0, 0, 1, 0xEB, 0xFE,
+        ];
+        text.bytes_mut()[..leaves.len()].copy_from_slice(&leaves);
+        text.bytes_mut()[STAYS as usize..][..stays.len()].copy_from_slice(&stays);
+        let mut data = Pages::new(2 * PAGE as usize);
+        data.bytes_mut()[0] = OLD;
+        // SAFETY: both allocations are returned with the compartment and outlive its use.
+        unsafe {
+            for (at, pages, access) in [
+                (CODE, &mut text, Access::READ_EXECUTE),
+                (SWAPPED, &mut data, Access::READ_WRITE),
+            ] {
+                let len = pages.len();
+                let memory = pages.bytes_mut().as_mut_ptr();
+                compartment.attach(at, memory, len, access).unwrap();
+            }
+        }
+        (compartment, text, data)
+    }
+
+    /// A thread at `code` that writes `writes`.
+    fn swaps(compartment: &crate::Compartment, code: u64, writes: u8) -> crate::Thread<'_> {
+        let thread = compartment.thread(CODE + code, SWAPPED).unwrap();
+        let registers = [
+            (Reg::Rbx, Value::Word(SWAPPED)),
+            (Reg::Rcx, Value::Word(writes.into())),
+        ];
+        thread.set(&registers).unwrap();
+        thread
+    }
+
+    /// The host has the first page back, and another one comes to be in its place, under what is attached.
+    fn goes(data: &Pages) {
+        use windows_sys::Win32::System::Memory::{
+            VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_DECOMMIT, PAGE_READWRITE,
+        };
+        let at = data.start.cast::<c_void>();
+        // SAFETY: the page is the test's own, and is there again before anybody looks.
+        unsafe {
+            assert_ne!(VirtualFree(at, PAGE as usize, MEM_DECOMMIT), 0);
+            assert!(!VirtualAlloc(at, PAGE as usize, MEM_COMMIT, PAGE_READWRITE).is_null());
+            data.start.write_volatile(NEW);
+        }
+    }
+
+    /// A thread that begins now finds the page that is there, and writes to that one.
+    fn a_later_thread_has_the_new_page(compartment: &crate::Compartment, data: &Pages) {
+        let mut later = swaps(compartment, 0, WROTE);
+        assert_eq!(later.run().unwrap(), Exit::Syscall);
+        let found = later.get(&[Reg::Rax]).unwrap()[0] as u8;
+        assert_eq!(found, NEW, "it found the page that went");
+        // SAFETY: the page is there, and only that thread wrote to it.
+        let there = unsafe { data.start.read_volatile() };
+        assert_eq!(there, WROTE, "it wrote to the page that went");
+    }
+
+    #[test]
+    fn x_fr2_a_later_thread_reaches_no_page_that_went_while_the_others_wait() {
+        let Some(_turn) = hypervisor() else { return };
+        let mut two = 0;
+        for _ in 0..20 {
+            let (compartment, _text, data) = with_a_page_that_goes();
+            let mut first = swaps(&compartment, 0, OLD);
+            assert_eq!(first.run().unwrap(), Exit::Syscall);
+            goes(&data);
+            a_later_thread_has_the_new_page(&compartment, &data);
+            // It goes on with its own registers, whoever had its processor.
+            assert_eq!(first.get(&[Reg::Rbx, Reg::Rcx]).unwrap()[0], SWAPPED);
+            first.set(&[(Reg::Rip, Value::Word(CODE))]).unwrap();
+            assert_eq!(first.run().unwrap(), Exit::Syscall);
+            assert_eq!(first.get(&[Reg::Rax]).unwrap()[0] as u8, WROTE);
+            two += usize::from(compartment.processors() == 2);
+        }
+        assert_ne!(two, 0, "the threads always shared a processor");
+    }
+
+    #[test]
+    fn x_fr2_a_later_thread_reaches_no_page_that_went_while_the_others_run() {
+        let Some(_turn) = hypervisor() else { return };
+        for _ in 0..20 {
+            let (compartment, _text, data) = with_a_page_that_goes();
+            let (says, place) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                let runs = scope.spawn(|| {
+                    let mut first = swaps(&compartment, STAYS, OLD);
+                    says.send(first.place()).unwrap();
+                    first.run().unwrap()
+                });
+                // SAFETY: the page behind is there, and the code writes one byte of it.
+                while unsafe { data.start.add(PAGE as usize).read_volatile() } == 0 {
+                    std::thread::yield_now();
+                }
+                goes(&data);
+                a_later_thread_has_the_new_page(&compartment, &data);
+                assert_eq!(compartment.processors(), 2);
+                assert!(!runs.is_finished(), "it goes on by itself");
+                compartment.stop(place.recv().unwrap()).unwrap();
+                assert_eq!(runs.join().unwrap(), Exit::Stopped);
+            });
+        }
     }
 
     use crate::door::Door;
