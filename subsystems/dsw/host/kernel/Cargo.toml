@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 dsw-nt = { path = "../../kernel/nt" }
+dsw-system = { path = "../../system" }
 dsx-memory = { path = "../../../../dsx/memory" }
 
 [build-dependencies]

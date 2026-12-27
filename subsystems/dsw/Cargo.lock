@@ -339,6 +339,7 @@ version = "0.1.0"
 dependencies = [
  "dsw-exe-resources",
  "dsw-nt",
+ "dsw-system",
  "dsx-memory",
 ]
 
@@ -356,6 +357,15 @@ version = "0.1.0"
 dependencies = [
  "dsx-base",
  "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsw-system"
+version = "0.1.0"
+dependencies = [
+ "dsw-nt",
+ "dsx-base",
  "windows-sys 0.61.2",
 ]
 

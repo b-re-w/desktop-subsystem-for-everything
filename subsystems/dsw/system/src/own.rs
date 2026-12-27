@@ -1,0 +1,89 @@
+//! The files of this computer's own system, for a guest.
+//!
+//! The guest gets the system's programs and libraries where they are, to read. It gets nothing that
+//! belongs to this computer's users or says anything of them: the settings of this system hold its
+//! accounts, its secrets and what every user installed, so no file of them is ever opened. The guest has
+//! settings of its own ([`dsw_nt::made`]).
+
+use std::path::PathBuf;
+
+use dsw_nt::linked::Files;
+use dsw_nt::made;
+use dsw_nt::release::Release;
+
+use crate::folder;
+
+/// This computer's system in `folder`, which is `release`.
+pub struct Own {
+    pub folder: PathBuf,
+    pub release: Release,
+}
+
+/// Where a guest's files may come from: the libraries, and the drivers.
+const PLACES: [&str; 2] = ["System32", "System32/drivers"];
+
+impl Files for Own {
+    fn file(&self, name: &str) -> Option<Vec<u8>> {
+        match name {
+            "system" => Some(made::system()),
+            "software" => Some(made::software(&self.release)),
+            _ => folder::read(&self.folder, &PLACES, name),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsw_nt::hive::Hive;
+    use dsw_nt::release;
+    use std::fs;
+
+    #[test]
+    fn w_fr4_a_guest_has_this_systems_programs_and_none_of_its_settings() {
+        let top = std::env::temp_dir().join(format!("dsw-own-{}", std::process::id()));
+        fs::create_dir_all(top.join("System32/config")).unwrap();
+        fs::create_dir_all(top.join("System32/drivers")).unwrap();
+        for (file, text) in [
+            ("System32/ntoskrnl.exe", "kernel"),
+            ("System32/drivers/tm.sys", "driver"),
+            ("System32/config/SYSTEM", "of the host"),
+            ("System32/config/SAM", "of its users"),
+        ] {
+            fs::write(top.join(file), text).unwrap();
+        }
+        let before = everything(&top);
+        let own = Own {
+            folder: top.clone(),
+            release: release::SUPPORTED[0],
+        };
+        assert_eq!(own.file("ntoskrnl.exe").unwrap(), b"kernel");
+        assert_eq!(own.file("tm.sys").unwrap(), b"driver");
+        assert_eq!(own.file("sam"), None);
+        let settings = own.file("system").unwrap();
+        assert!(Hive::read(&settings).unwrap().key("Select").is_some());
+        let programs = own.file("software").unwrap();
+        let hive = Hive::read(&programs).unwrap();
+        assert_eq!(release::of(&hive), Ok(own.release));
+        // Nothing there is another than before.
+        assert_eq!(everything(&top), before);
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    fn everything(top: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut all = Vec::new();
+        let mut waiting = vec![top.to_owned()];
+        while let Some(folder) = waiting.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    waiting.push(path);
+                } else {
+                    all.push((path.clone(), fs::read(path).unwrap()));
+                }
+            }
+        }
+        all.sort();
+        all
+    }
+}

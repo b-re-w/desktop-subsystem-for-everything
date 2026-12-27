@@ -72,7 +72,20 @@ pub enum Export {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolsOf {
     pub id: [u8; 16],
+    /// How often the file was written anew.
+    pub age: u32,
     pub name: String,
+}
+
+impl SymbolsOf {
+    /// What its maker's server of symbols knows it by: the first three numbers of the id, which have their
+    /// highest byte last in a file, and the rest as it is.
+    pub fn key(&self) -> String {
+        let id = &self.id;
+        let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+        let id: String = order.map(|at| format!("{:02X}", id[at])).concat();
+        format!("{id}{:X}", self.age)
+    }
 }
 
 /// A program file.
@@ -312,6 +325,7 @@ impl<'a> Image<'a> {
                 let known = array(bytes, told) == Some(*b"RSDS");
                 Some(SymbolsOf {
                     id: array(bytes, told + 4).filter(|_| known)?,
+                    age: u32_at(bytes, told + 20)?,
                     name: text(bytes, told + 24)?.to_owned(),
                 })
             })

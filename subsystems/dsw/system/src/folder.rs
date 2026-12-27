@@ -23,19 +23,25 @@ fn find(folder: &Path, name: &str) -> Option<PathBuf> {
     Some(folder.join(found))
 }
 
+/// The file `name` of the first of `places` in `system` that has it. It is opened to be read alone, and
+/// whoever uses it goes on using it.
+pub(crate) fn read(system: &Path, places: &[&str], name: &str) -> Option<Vec<u8>> {
+    // A name out of a file is a name, and never a way elsewhere.
+    if name.contains(['/', '\\', ':']) || name == ".." {
+        return None;
+    }
+    places.iter().find_map(|place| {
+        let folder = place
+            .split('/')
+            .try_fold(system.to_owned(), |folder, name| find(&folder, name))?;
+        let file = find(&folder, name).filter(|file| file.is_file())?;
+        std::fs::read(file).ok()
+    })
+}
+
 impl Files for Installed {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
-        // A name out of a file is a name, and never a way elsewhere.
-        if name.contains(['/', '\\', ':']) || name == ".." {
-            return None;
-        }
-        PLACES.iter().find_map(|place| {
-            let folder = place
-                .split('/')
-                .try_fold(self.0.clone(), |folder, name| find(&folder, name))?;
-            let file = find(&folder, name).filter(|file| file.is_file())?;
-            std::fs::read(file).ok()
-        })
+        read(&self.0, &PLACES, name)
     }
 }
 

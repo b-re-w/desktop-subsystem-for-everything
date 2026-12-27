@@ -241,7 +241,9 @@ mod tests {
         assert_eq!(names, ["ntoskrnl.exe", "hal.dll"]);
         assert!(linked.absent.is_empty());
         let (kernel, hal) = (&linked.libraries[0], &linked.libraries[1]);
-        assert_eq!(kernel.symbols.as_ref().unwrap().name, "own.pdb");
+        let symbols = kernel.symbols.as_ref().unwrap();
+        assert_eq!(symbols.name, "own.pdb");
+        assert_eq!(symbols.key(), format!("{}1", "07".repeat(16)));
         assert_eq!(kernel.entry, kernel.base + u64::from(CODE));
         assert_eq!(kernel.export("KeOwn"), Some(kernel.base + 0x1008));
         assert_eq!(hal.export("Far"), None);

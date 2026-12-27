@@ -1,0 +1,21 @@
+[package]
+name = "dsw-system"
+version = "0.1.0"
+description = "Where the files of the guest's system come from: this computer's own Windows, or an image of the user's"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Which release may be started, and what the start asks files for.
+dsw-nt = { path = "../kernel/nt" }
+
+[target.'cfg(windows)'.dependencies]
+dsx-base = { path = "../../../dsx/base" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
