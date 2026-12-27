@@ -226,7 +226,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 10;
+        const FORM: u32 = 11;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -585,6 +585,7 @@ mod tests {
     fn w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts() {
         let windows = crate::facts().windows.unwrap();
         let begun = std::time::Instant::now();
+        use dsw_nt::closed;
         let mut new = settings(&Installed(windows.folder), &windows.edition, &|_| {}).unwrap();
         println!("{} kinds of rights not understood", give_rights(&mut new));
         let made = begun.elapsed();
@@ -604,6 +605,13 @@ mod tests {
         ] {
             let whole = dsw_nt::whole::check(&settings.file(name));
             whole.unwrap_or_else(|why| panic!("{name}: {why}"));
+            // A guest ends at once where its first program may not read what it starts by.
+            let closed = closed::to_the_system(&settings.file(name)).unwrap();
+            println!("{name}: {} keys that the system may not read", closed.len());
+            let needed = r"controlset001\control\session manager";
+            let wrong = |path: &&String| path.is_empty() || path.starts_with(needed);
+            let wrong: Vec<_> = closed.iter().filter(wrong).collect();
+            assert!(wrong.is_empty(), "{name}: {wrong:?}");
         }
     }
 

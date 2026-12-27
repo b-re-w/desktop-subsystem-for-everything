@@ -28,6 +28,7 @@
 pub mod acpi;
 pub mod api_sets;
 pub mod bytes;
+pub mod closed;
 pub mod disk;
 pub mod drivers;
 pub mod firmware;

@@ -90,6 +90,12 @@ impl<'a> Key<'a> {
         name(bytes, u16_at(self.cell, 2).unwrap_or(0) & 0x20 != 0)
     }
 
+    /// Who may do what with it, as the file has it.
+    pub fn rights(&self) -> Option<&'a [u8]> {
+        let rights = cell(self.file, place(self.cell, 0x2C)?)?;
+        part(rights, 20, place(rights, 16)?)
+    }
+
     /// The keys right below this one.
     pub fn keys(&self) -> Option<Vec<Key<'a>>> {
         let mut found = Vec::new();

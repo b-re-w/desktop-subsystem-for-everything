@@ -5,6 +5,7 @@
 //! dsw-disk measure [<folder>]...
 //! dsw-disk start
 //! dsw-disk unread
+//! dsw-disk closed <settings> [<settings that are right>]
 //! dsw-disk look <words>
 //! dsw-disk take <file of the guest's> <file>
 //! dsw-disk make <file> [<folder>]...
@@ -18,12 +19,19 @@
 //!
 //! `unread` tells what the parts of this computer's system say that nothing here reads, by the names of the elements.
 //!
+//! `closed` tells which keys in a file of settings the system itself and its administrators may not read, and with a second
+//! file only those that they may read there: a start ends where the system is refused its own.
+//!
 //! `start` gets the disk ready as a guest's start does, with what is kept of it for this user, and says how long it took.
 
+use std::path::Path;
 use std::process::ExitCode;
 
+use dsw_nt::closed::{to_administrators, to_the_system};
+use dsw_nt::hive::Hive;
+
 const USAGE: &str =
-    "usage: dsw-disk measure [<folder>]...\n       dsw-disk start\n       dsw-disk unread\n       dsw-disk look <words>\n       dsw-disk take <file of the guest's> <file>\n       dsw-disk make <file> [<folder>]...";
+    "usage: dsw-disk measure [<folder>]...\n       dsw-disk start\n       dsw-disk unread\n       dsw-disk closed <settings> [<settings that are right>]\n       dsw-disk look <words>\n       dsw-disk take <file of the guest's> <file>\n       dsw-disk make <file> [<folder>]...";
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +39,8 @@ fn main() -> ExitCode {
     let done = match words.as_slice() {
         ["start"] => work::as_a_guest(),
         ["unread"] => unread(),
+        ["closed", file] => closed(file.as_ref(), None),
+        ["closed", file, right] => closed(file.as_ref(), Some(right.as_ref())),
         ["look", words] => work::look(words),
         ["take", path, file] => work::take(path, file.as_ref()),
         ["measure", folders @ ..] => work::start(None, folders),
@@ -53,6 +63,32 @@ fn unread() -> Result<(), String> {
     println!("parts, times, what");
     for (what, (parts, times)) in dsw_system::unread()? {
         println!("{parts:7} {times:7} {what}");
+    }
+    Ok(())
+}
+
+fn closed(file: &Path, right: Option<&Path>) -> Result<(), String> {
+    type Asks = fn(&[u8]) -> dsw_nt::Result<Vec<String>>;
+    let read =
+        |file: &Path| std::fs::read(file).map_err(|why| format!("{}: {why}", file.display()));
+    let file = read(file)?;
+    let right = right.map(read).transpose()?;
+    let whom: [(&str, Asks); 2] = [
+        ("the system", to_the_system),
+        ("its administrators", to_administrators),
+    ];
+    for (who, ask) in whom {
+        let mut all = ask(&file)?;
+        println!("{} keys that {who} may not read", all.len());
+        if let Some(right) = &right {
+            let there = ask(right)?;
+            println!("and {} in the settings that are right", there.len());
+            let hive = Hive::read(right)?;
+            all.retain(|path| there.binary_search(path).is_err() && hive.key(path).is_some());
+        }
+        for path in all {
+            println!("  {path}");
+        }
     }
     Ok(())
 }

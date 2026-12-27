@@ -74,15 +74,15 @@ impl Rights {
         Self::of(bytes, OF_KEYS)
     }
 
-    /// What a key gets that `said` is said of, below one with these. What is said holds alone, but where it says that what
-    /// is above goes on there. With no rules in it, it says nothing.
+    /// What a key gets that `said` is said of, below one with these. What is above goes on there, behind what is said, but
+    /// where that is protected. With no rules in it, it says nothing.
     pub fn below_key(&self, said: Option<&[u8]>) -> Option<Rights> {
         let how = said.map_or(Some(0), |said| u16_at(said, 2))?;
-        match said.filter(|_| how & HAS_RULES != 0) {
-            Some(said) if how & CAME == 0 => Self::of_key(said),
-            Some(said) => Some(self.below(Some(Self::of_key(said)?), true)),
-            None => Some(self.below(None, true)),
-        }
+        let own = match said.filter(|_| how & HAS_RULES != 0) {
+            Some(said) => Some(Self::of_key(said)?),
+            None => None,
+        };
+        Some(self.below(own, true))
     }
 
     fn of(bytes: &[u8], kind: [(u32, u32); 4]) -> Option<Rights> {
@@ -315,19 +315,21 @@ mod tests {
     }
 
     #[test]
-    fn w_fr1_a_key_has_what_is_said_of_it_alone_or_what_the_one_above_gives() {
+    fn w_fr1_a_key_has_what_the_one_above_gives_but_where_what_is_said_of_it_is_protected() {
         const IN_THEM: u8 = FOLDERS;
         let above = rights(vec![rule(IN_THEM, 1, EVERYBODY)], true);
         let came = rule(IN_THEM | FROM_ABOVE, 1, EVERYBODY);
         let none = above.below_key(None).unwrap();
         assert_eq!(none.rules, std::slice::from_ref(&came));
-        // `bytes` say of themselves that some came from above, where they are not protected.
         let own = rights(vec![rule(IN_THEM, 1 << 31, SYSTEM)], false);
         let read = rule(IN_THEM, 0x2_0019, SYSTEM);
         let with_above = above.below_key(Some(&own.bytes())).unwrap();
         assert_eq!(with_above.rules, [read.clone(), came]);
+        // So it is as well where nothing says that some came from above: a part writes `D:(A;...)` for both.
         let mut alone = own.bytes();
         alone[2..4].copy_from_slice(&(IN_ONE | HAS_RULES).to_le_bytes());
+        assert_eq!(above.below_key(Some(&alone)), Some(with_above));
+        alone[2..4].copy_from_slice(&(IN_ONE | HAS_RULES | PROTECTED).to_le_bytes());
         assert_eq!(above.below_key(Some(&alone)).unwrap().rules, [read]);
         // Only what is to be written down is said there.
         alone[2..4].copy_from_slice(&IN_ONE.to_le_bytes());
