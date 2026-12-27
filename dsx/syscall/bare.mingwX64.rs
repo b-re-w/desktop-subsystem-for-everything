@@ -12,7 +12,6 @@ use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, T
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, VIEW};
-use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -42,6 +41,20 @@ enum Asked {
     Port { len: u8, rax: u64, next: u64 },
     ReadRegister { next: u64 },
     WroteRegister { at: u64 },
+}
+
+pub fn ticks() -> Result<u64> {
+    let (mut ticks, mut written) = (0u64, 0u32);
+    // SAFETY: room for the eight bytes that the capability has.
+    check("WHvGetCapability", unsafe {
+        WHvGetCapability(
+            WHvCapabilityCodeProcessorClockFrequency,
+            (&raw mut ticks).cast(),
+            8,
+            &mut written,
+        )
+    })?;
+    Ok(ticks)
 }
 
 /// A partition, which goes with this value.
@@ -81,13 +94,9 @@ pub struct Bare<'a> {
     /// Which pieces of the pool the partition has.
     has: Vec<bool>,
     asked: Asked,
-    /// The last faults, where they are asked for.
-    faults: VecDeque<Fault>,
     counts: Counts,
 }
 
-/// How many faults are kept.
-const KEPT: usize = 32;
 /// The exceptions that are faults: not those of a debugger, and not the interrupt that nothing keeps off.
 const FAULTS: u64 = 0xFFFF_FFFF & !(1 << 1 | 1 << 2 | 1 << 3);
 const PAGE_FAULT: u8 = 14;
@@ -142,13 +151,8 @@ impl<'a> Bare<'a> {
             name,
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
-            faults: VecDeque::new(),
             counts: Counts::default(),
         })
-    }
-
-    pub fn faults(&self) -> Vec<Fault> {
-        self.faults.iter().copied().collect()
     }
 
     pub fn stopper(&self) -> Result<Stopper> {
@@ -160,12 +164,27 @@ impl<'a> Bare<'a> {
     }
 
     pub fn controller(&self) -> Option<Controller> {
-        let word = |name| self.word(name).ok().map(|word| word as u32);
+        // Its registers are where they are in its own page.
+        const LEN: usize = 4096;
+        let mut page = vec![0u32; LEN / 4];
+        let mut written = 0;
+        // SAFETY: room for as many bytes as the call is told.
+        let code = unsafe {
+            WHvGetVirtualProcessorInterruptControllerState2(
+                self.partition.0,
+                0,
+                page.as_mut_ptr().cast(),
+                LEN as u32,
+                &mut written,
+            )
+        };
+        let word = |at: usize| (at + 4 <= written as usize).then(|| page[at / 4]);
+        check("WHvGetVirtualProcessorInterruptControllerState2", code).ok()?;
         Some(Controller {
-            on: word(WHvX64RegisterApicSpurious)?,
-            timer: word(WHvX64RegisterApicLvtTimer)?,
-            begun: word(WHvX64RegisterApicInitCount)?,
-            left: word(WHvX64RegisterApicCurrentCount)?,
+            on: word(0xF0)?,
+            timer: word(0x320)?,
+            begun: word(0x380)?,
+            left: word(0x390)?,
         })
     }
 
@@ -353,12 +372,17 @@ impl<'a> Bare<'a> {
                         let fault = Fault {
                             vector: told.ExceptionType,
                             code: told.ErrorCode,
-                            address: told.ExceptionParameter,
+                            // Only a page fault is at an address.
+                            address: match told.ExceptionType {
+                                PAGE_FAULT => told.ExceptionParameter,
+                                _ => 0,
+                            },
                             at,
                         };
                         // The lowest bit says that it brings a code.
                         let has_code = told.ExceptionInfo.AsUINT32 & 1 != 0;
                         self.go_on_to(&fault, has_code)?;
+                        return Ok(Left::Fault(fault));
                     }
                     WHvRunVpExitReasonX64Halt => return Ok(Left::Halted),
                     WHvRunVpExitReasonCanceled => return Ok(Left::Interrupted),
@@ -375,15 +399,6 @@ impl<'a> Bare<'a> {
 
     /// Has the processor go to the code's own handler of `fault`, as if nothing had been told.
     fn go_on_to(&mut self, fault: &Fault, has_code: bool) -> Result<()> {
-        if self.faults.len() == KEPT {
-            self.faults.pop_front();
-        }
-        let address = if fault.vector == PAGE_FAULT {
-            fault.address
-        } else {
-            0
-        };
-        self.faults.push_back(Fault { address, ..*fault });
         if fault.vector == PAGE_FAULT {
             self.set_word(WHvX64RegisterCr2, fault.address)?;
         }
@@ -442,6 +457,12 @@ impl<'a> Bare<'a> {
             stack: self.word(WHvX64RegisterRsp)?,
             flags: self.word(WHvX64RegisterRflags)?,
             result: self.word(WHvX64RegisterRax)?,
+            given: [
+                self.word(WHvX64RegisterRcx)?,
+                self.word(WHvX64RegisterRdx)?,
+                self.word(WHvX64RegisterR8)?,
+                self.word(WHvX64RegisterR9)?,
+            ],
             tables: self.word(WHvX64RegisterCr3)?,
             fault: self.word(WHvX64RegisterCr2)?,
             program: selector & 3 != 0,

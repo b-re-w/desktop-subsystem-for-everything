@@ -3,11 +3,11 @@
 //! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
 //! sleeps in the host until there is something for it.
 
-use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, Table, HYPERVISOR};
+use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISOR};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
-    CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_VCPU_MMAP_SIZE, SET_CPUID2,
-    SET_USER_MEMORY_REGION,
+    CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_TSC_KHZ, GET_VCPU_MMAP_SIZE,
+    SET_CPUID2, SET_USER_MEMORY_REGION,
 };
 use crate::compartment::{set_msrs, Segment};
 use crate::x86_64::{Reg, Value};
@@ -47,6 +47,18 @@ enum Asked {
     /// Where in the shared page the answer goes, and how long it is.
     Port(usize, usize),
     Register,
+}
+
+/// What KVM says of a processor of its own.
+pub fn ticks() -> Result<u64> {
+    let kvm = kvm()?;
+    // SAFETY: each request takes a number.
+    let thousands = unsafe {
+        let vm = owned(asked(kvm.as_raw_fd(), CREATE_VM, 0)?);
+        let vcpu = owned(asked(vm.as_raw_fd(), CREATE_VCPU, 0)?);
+        asked(vcpu.as_raw_fd(), GET_TSC_KHZ, 0)?
+    };
+    Ok(thousands as u64 * 1000)
 }
 
 /// Never made.
@@ -140,10 +152,6 @@ impl<'a> Bare<'a> {
             counts: Counts::default(),
             _memory: PhantomData,
         })
-    }
-
-    pub fn faults(&self) -> Vec<Fault> {
-        Vec::new()
     }
 
     /// KVM ends a run for another thread only by a signal to the one that runs it, and this module takes
@@ -289,6 +297,12 @@ impl<'a> Bare<'a> {
             stack: state.regs.rsp,
             flags: state.regs.rflags,
             result: state.regs.rax,
+            given: [
+                state.regs.rcx,
+                state.regs.rdx,
+                state.regs.r[0],
+                state.regs.r[1],
+            ],
             tables: state.sregs.cr3,
             fault: state.sregs.cr2,
             program: !state.in_kernel(),

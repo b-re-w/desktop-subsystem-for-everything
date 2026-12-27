@@ -1,6 +1,6 @@
 //! The compartment itself, on a host that can make one ([`crate::bare`]).
 
-use super::{Controller, Counts, Fault, Left, Standing, Start, LOCAL_APIC};
+use super::{Controller, Counts, Left, Standing, Start, LOCAL_APIC};
 use dsx_memory::Pool;
 use std::io::{Error, Result};
 
@@ -10,6 +10,11 @@ mod host;
 #[cfg(windows)]
 #[path = "bare.mingwX64.rs"]
 mod host;
+
+/// How many ticks the processor's own counter has in a second. `None` when the host does not say.
+pub fn ticks() -> Option<u64> {
+    host::ticks().ok().filter(|ticks| *ticks != 0)
+}
 
 /// Stops a compartment's run from another thread ([`Bare::stopper`]). It may outlive the compartment.
 #[derive(Clone)]
@@ -35,8 +40,8 @@ impl<'a> Bare<'a> {
         Self::made(pool, name, false)
     }
 
-    /// As [`Bare::new`], with the last faults of the code kept ([`Bare::faults`]), for whoever looks into it.
-    /// Each leaves the compartment and goes back to the code, which costs time. An error of the kind
+    /// As [`Bare::new`], with a run ending at every fault of the code ([`Left::Fault`]), for whoever looks
+    /// into it. An error of the kind
     /// [`std::io::ErrorKind::Unsupported`] where the host has no way for it.
     pub fn watching(pool: &'a Pool, name: &[u8; 12]) -> Result<Self> {
         Self::made(pool, name, true)
@@ -51,11 +56,6 @@ impl<'a> Bare<'a> {
         Ok(Self {
             host: host::Bare::new(pool, *name, watch)?,
         })
-    }
-
-    /// The last faults, the oldest first. None where they are not kept.
-    pub fn faults(&self) -> Vec<Fault> {
-        self.host.faults()
     }
 
     /// What stops its run from another thread. An error of the kind [`std::io::ErrorKind::Unsupported`] on a

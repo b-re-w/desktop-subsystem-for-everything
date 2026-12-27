@@ -24,7 +24,7 @@ mod machine;
     target_arch = "x86_64",
     any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
 ))]
-pub use machine::{Bare, Stopper};
+pub use machine::{ticks, Bare, Stopper};
 
 /// Where a table of the processor's is, and its last byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +60,9 @@ pub enum Left {
     RegisterRead { number: u32 },
     /// It wrote one. [`Bare::refuse`] says that there is none.
     RegisterWrite { number: u32, value: u64 },
+    /// It made a fault, where they are watched for ([`Bare::watching`]). It stands there still, and the next
+    /// run goes on to its own handler.
+    Fault(Fault),
     /// It reached for memory where the compartment has none.
     Missing { at: u64, write: bool },
     /// Whoever runs it was interrupted ([`Error`]'s kind of the same name).
@@ -113,6 +116,8 @@ pub struct Standing {
     pub flags: u64,
     /// The first argument and the result of a function.
     pub result: u64,
+    /// The first four of a function on Windows: rcx, rdx, r8 and r9.
+    pub given: [u64; 4],
     pub tables: u64,
     /// The last address that a page fault was at.
     pub fault: u64,
