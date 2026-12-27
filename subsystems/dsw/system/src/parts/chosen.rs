@@ -25,10 +25,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use roxmltree::{Document, Node};
 
 use super::beside::winner;
+use super::doors::doors;
+use super::events::{publishers, Publisher};
 use super::network::{components, Component};
 use super::packed::text;
 use super::places::{places, Place};
 use super::says::{says, Says};
+use super::sockets::{sockets, Sockets};
 use super::{each, version, Hears, Store, Told, Version};
 
 /// What a part or a package is, whichever its version. All in small letters.
@@ -81,6 +84,9 @@ pub struct Part {
     pub places: Vec<Place>,
     /// What it has of the network.
     pub network: Vec<Component>,
+    /// Who writes events down, and what it has for sockets.
+    pub publishers: Vec<Publisher>,
+    pub sockets: Sockets,
     /// How many of its values are not understood.
     pub left: usize,
     needs: Vec<Id>,
@@ -255,12 +261,24 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         says: Vec::new(),
         places: Vec::new(),
         network: Vec::new(),
+        publishers: Vec::new(),
+        sockets: Sockets::default(),
         left: 0,
     };
     (part.says, part.left) = says(root, part.is_short());
     let named = below(root, NAMED).next();
     let winner = named.and_then(|named| winner(&part.id, named));
     part.says.extend(winner);
+    // These are the system's, and a part for programs of 32 bits has none of its own.
+    if !part.is_short() {
+        let (doors, left) = doors(root);
+        part.says.extend(doors);
+        part.left += left;
+        part.publishers = publishers(root);
+        let (sockets, left) = sockets(root);
+        part.sockets = sockets;
+        part.left += left;
+    }
     part.network = components(root);
     part.places = places(root, file, part.is_short());
     Ok(Some(part))

@@ -10,6 +10,7 @@ use dsw_nt::settings::{wide, Settings, BYTES, EXPANDING_TEXT, LONG_NUMBER, NUMBE
 use roxmltree::Node;
 
 use super::chosen::below;
+use crate::rights::of_text;
 
 /// The files of settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Says {
     pub file: File,
     key: String,
     values: Vec<(String, Value, Goes)>,
+    /// Who may do what with the key, as the part says it (SDDL).
+    rights: Option<String>,
     /// It adds to what others set, whichever part these are of. So it has its turn when all of them had theirs.
     pub is_last: bool,
 }
@@ -66,12 +69,17 @@ impl Says {
             values: values
                 .map(|(name, value)| (name, value, Goes::Instead))
                 .collect(),
+            rights: None,
             is_last: false,
         }
     }
 
+    /// Puts it into `settings`. The rights stay the text that they are until all parts had their turn.
     pub fn put(self, settings: &mut Settings) {
         let key = settings.key(&self.key);
+        if let Some(rights) = self.rights {
+            key.rights = Some(rights.into_bytes().into());
+        }
         for (name, (kind, bytes), goes) in self.values {
             if let Goes::First(letter) | Goes::Last(letter) = goes {
                 let is_first = matches!(goes, Goes::First(_));
@@ -110,6 +118,19 @@ fn key(path: &str, is_short: bool) -> Option<(File, String)> {
         "Media Type",
         "MediaFoundation",
     ];
+    /// The files' names, which some call by the first letters.
+    const SHORT: [(&str, &str); 4] = [
+        ("HKLM", "HKEY_LOCAL_MACHINE"),
+        ("HKCR", "HKEY_CLASSES_ROOT"),
+        ("HKCU", "HKEY_CURRENT_USER"),
+        ("HKU", "HKEY_USERS"),
+    ];
+    let path = path.trim_end_matches('\\');
+    let (first, rest) = path.split_once('\\').unwrap_or((path, ""));
+    let long = SHORT
+        .iter()
+        .find(|(short, _)| short.eq_ignore_ascii_case(first));
+    let path = &long.map_or(path.to_owned(), |(_, long)| format!(r"{long}\{rest}"));
     let path = path.trim_end_matches('\\');
     let cut = |path: &str, first: &str| -> Option<String> {
         let rest = path.get(first.len()..)?;
@@ -211,8 +232,7 @@ fn texts<'a>(all: impl IntoIterator<Item = &'a str>) -> Value {
     (TEXTS, bytes)
 }
 
-/// The texts of `"a","b"`, in which a `"` of a text is written twice. One without any `"` is a text by itself. Who
-/// installs a part writes each down once, however often it is there.
+/// The texts of `"a","b"`, in which a `"` of a text is written twice. One without any `"` is a text by itself.
 fn quoted(list: &str) -> Vec<String> {
     if !list.contains('"') {
         return vec![list.to_owned()];
@@ -227,14 +247,12 @@ fn quoted(list: &str) -> Vec<String> {
             }
             text.push(letter);
         }
-        if !all.contains(&text) {
-            all.push(text);
-        }
+        all.push(text);
     }
     all
 }
 
-fn number(text: &str) -> Option<u64> {
+pub(super) fn number(text: &str) -> Option<u64> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(digits) => u64::from_str_radix(digits, 16).ok(),
         None => (text.parse().ok()).or_else(|| Some(text.parse::<i64>().ok()? as u64)),
@@ -301,6 +319,7 @@ impl All {
             file,
             key,
             values: Vec::new(),
+            rights: None,
             is_last: false,
         });
     }
@@ -366,13 +385,20 @@ impl All {
         }
     }
 
-    fn keys(&mut self, node: Node, is_short: bool) {
+    fn keys(&mut self, node: Node, is_short: bool, rights: &HashMap<&str, &str>) {
         for one in below(node, "registryKey") {
             let path = one.attribute("keyName").unwrap_or_default();
             let Some(place) = key(path, is_short) else {
                 continue;
             };
             self.key(place);
+            if let Some(says) = self.says.last_mut() {
+                let said = below(one, "securityDescriptor").next();
+                let said = said.and_then(|said| rights.get(said.attribute("name")?));
+                // What says so by a word has what the key above gives, as one that nothing is said of.
+                let said = said.filter(|said| !said.eq_ignore_ascii_case("(inherit)"));
+                says.rights = said.map(|said| (*said).to_owned());
+            }
             for has in below(one, "registryValue") {
                 let read = |name: &str| has.attribute(name).unwrap_or_default();
                 let goes = match read("operationHint") {
@@ -463,7 +489,7 @@ impl All {
         }
     }
 
-    fn service(&mut self, node: Node) {
+    fn service(&mut self, node: Node, rights: &HashMap<&str, &str>) {
         let read = |name: &str| node.attribute(name).filter(|said| !said.is_empty());
         let Some(name) = read("name") else {
             self.left += 1;
@@ -535,6 +561,17 @@ impl All {
                     put(name, Some((TEXT, wide(said))));
                 }
             }
+        }
+        let said = below(node, "securityDescriptor").next();
+        if let Some(said) = said.and_then(|said| rights.get(said.attribute("name")?)) {
+            // Whoever starts the services wants to be told whose each is.
+            let said = match said.starts_with("O:") {
+                true => (*said).to_owned(),
+                false => format!("O:SYG:SY{said}"),
+            };
+            self.key((File::System, format!(r"{key}\Security")));
+            let said = of_text(&said).ok().map(|said| (BYTES, said));
+            self.put("Security", said, Goes::Instead);
         }
         for (index, trigger) in below(node, "serviceTrigger").enumerate() {
             self.key((File::System, format!(r"{key}\TriggerInfo\{index}")));
@@ -697,6 +734,11 @@ fn trigger_values(node: Node) -> Option<Vec<(String, Value)>> {
 /// understood. It is one for programs of 32 bits when `is_short`.
 pub fn says(root: Node, is_short: bool) -> (Vec<Says>, usize) {
     let mut all = All::default();
+    // Who may do what is said by names, all of them in one place.
+    let rights = below(root, "trustInfo").flat_map(|one| one.descendants());
+    let rights = rights.filter(|one| one.tag_name().name() == "securityDescriptorDefinition");
+    let rights = rights.filter_map(|one| Some((one.attribute("name")?, one.attribute("sddl")?)));
+    let rights: HashMap<&str, &str> = rights.collect();
     // What is set outright comes last: it is what holds.
     for node in below(root, "configuration") {
         all.defaults(node, is_short);
@@ -704,7 +746,7 @@ pub fn says(root: Node, is_short: bool) -> (Vec<Says>, usize) {
     for node in below(root, "memberships") {
         let services = node.descendants();
         for service in services.filter(|one| one.tag_name().name() == "serviceData") {
-            all.service(service);
+            all.service(service, &rights);
         }
         // A program that several services share is one of 64 bits, and so are the lists here.
         if !is_short {
@@ -714,7 +756,7 @@ pub fn says(root: Node, is_short: bool) -> (Vec<Says>, usize) {
         }
     }
     for node in below(root, "registryKeys") {
-        all.keys(node, is_short);
+        all.keys(node, is_short, &rights);
     }
     (all.says, all.left)
 }
@@ -768,7 +810,7 @@ mod tests {
         assert_eq!(has("Number"), word(u32::MAX - 1));
         assert_eq!(has("Long"), (LONG_NUMBER, 1u64.to_le_bytes().to_vec()));
         assert_eq!(has("Odd"), (0xFFFF_0012, vec![0x41, 0]));
-        assert_eq!(has("List"), texts(["a", "b\"c", "d"]));
+        assert_eq!(has("List"), texts(["a", "a", "b\"c", "d"]));
         assert_eq!(has("Alone"), texts([r"C:\Windows\a, b"]));
         assert_eq!(has("Empty"), texts([""]));
         let software = settings(told, false, File::Software);
@@ -786,6 +828,22 @@ mod tests {
         }
         let short = with_folders("$(runtime.system32)", true);
         assert_eq!(short, r"C:\Windows\SysWOW64");
+    }
+
+    #[test]
+    fn w_fr1_a_key_has_the_rights_that_its_part_says() {
+        let told = r#"<assembly><registryKeys>
+            <registryKey keyName="HKLM\Software\A"><securityDescriptor name="Own"/></registryKey>
+            <registryKey keyName="HKLM\Software\B"><securityDescriptor name="Above"/></registryKey>
+            <registryKey keyName="HKLM\Software\A"/>
+            </registryKeys><trustInfo><security><accessControl><securityDescriptorDefinitions>
+            <securityDescriptorDefinition name="Own" sddl="D:P(A;CI;GA;;;SY)"/>
+            <securityDescriptorDefinition name="Above" sddl="(inherit)"/>
+            </securityDescriptorDefinitions></accessControl></security></trustInfo></assembly>"#;
+        let software = settings(told, false, File::Software);
+        let own = software.at("A").unwrap().rights.as_deref();
+        assert_eq!(own, Some(&b"D:P(A;CI;GA;;;SY)"[..]));
+        assert!(software.at("B").unwrap().rights.is_none());
     }
 
     #[test]

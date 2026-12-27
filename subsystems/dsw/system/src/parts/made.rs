@@ -5,23 +5,27 @@
 //! did. What was made says of which state of the computer's system it is. Every part or package that comes or goes
 //! changes that state, and then they are made anew: what was made before is not used any more.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use dsw_nt::linked::Files;
 use dsw_nt::made::{add_to_software, add_to_system};
 use dsw_nt::release::Release;
-use dsw_nt::settings::Settings;
+use dsw_nt::settings::{rights, Settings};
 
 use super::chosen::{choose, Part};
-use super::drivers;
-use super::packed::common;
+use super::packed::{common, text};
 use super::places::{self, Place};
 use super::says::{File, Says};
+use super::sockets::Sockets;
+use super::unread::{count, Unread};
+use super::{drivers, events};
 use super::{Hears, Installed, Store, Told};
+use crate::rights::{of_text, Rights};
 
 /// The settings that the parts of a system say.
 #[derive(Default)]
@@ -63,6 +67,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
     };
     // Where two say something else of the same, the one for programs of 64 bits holds.
     let mut last = Vec::new();
+    let (mut publishers, mut sockets) = (Vec::new(), Sockets::default());
     let (order, others): (Vec<_>, Vec<_>) = parts.into_iter().partition(Part::is_short);
     for part in order.into_iter().chain(others) {
         new.left += part.left;
@@ -78,10 +83,80 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
             part.network.iter().for_each(|one| one.put(&mut new.system));
         }
         new.places.extend(part.places);
+        publishers.extend(part.publishers);
+        sockets.add(part.sockets);
     }
     last.into_iter().for_each(|one| new.put(one));
+    // These are one list each of what all parts have.
+    events::put(publishers, &mut new.system, &mut new.software);
+    sockets.put(&mut new.system);
     new.drivers = drivers::apart(&mut new.system);
     Ok(new)
+}
+
+/// Rights, or how a part says them.
+type Text = Arc<[u8]>;
+
+/// Gives each key its rights: what its part says, and else what it has from the key above.
+#[derive(Default)]
+struct Given {
+    /// What came out for what is above and what is said.
+    known: HashMap<(Text, Option<Text>), Text>,
+    /// How many were said in a way that is not understood. Those have what is above.
+    left: usize,
+}
+
+impl Given {
+    fn to(&mut self, settings: &mut Settings) {
+        self.below(settings, &rights().into());
+    }
+
+    fn below(&mut self, key: &mut Settings, above: &Arc<[u8]>) {
+        for one in key.keys.values_mut() {
+            let own = self.of(above, one.rights.take());
+            self.below(one, &own);
+            one.rights = Some(own);
+        }
+    }
+
+    fn of(&mut self, above: &Arc<[u8]>, said: Option<Arc<[u8]>>) -> Arc<[u8]> {
+        let both = (above.clone(), said);
+        if let Some(known) = self.known.get(&both) {
+            return known.clone();
+        }
+        let from = Rights::of_key(above);
+        let said = both.1.as_deref().map(|said| {
+            let text = std::str::from_utf8(said).ok()?;
+            of_text(text).ok()
+        });
+        let own = match said {
+            Some(None) => {
+                self.left += 1;
+                None
+            }
+            said => said.flatten(),
+        };
+        let given = from.and_then(|from| from.below_key(own.as_deref()));
+        let given = given.map_or(above.clone(), |given| given.bytes().into());
+        self.known.insert(both, given.clone());
+        given
+    }
+}
+
+/// What the parts of a new system of `edition` say that is not read here.
+pub fn unread(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Unread, String> {
+    let unpacker = store.unpacker();
+    let unpacker = unpacker.map_err(|why| format!("the library that unpacks its files: {why}"))?;
+    let common = common(&unpacker)?;
+    let mut all = Unread::new();
+    for part in choose(store, &common, edition, hears)? {
+        let failed = |why: String| format!("{}: {why}", part.file);
+        let read = store.read(Told::Parts, &part.file);
+        let read = read.map_err(|why| failed(why.to_string()))?;
+        let told = text(&common, read).map_err(failed)?;
+        count(&told, &mut all).map_err(failed)?;
+    }
+    Ok(all)
 }
 
 /// The files of a guest's settings, as whoever starts it asks for them.
@@ -125,7 +200,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 8;
+        const FORM: u32 = 9;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -163,6 +238,22 @@ impl Made {
         let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
+        let mut given = Given::default();
+        for settings in [
+            &mut new.system,
+            &mut new.software,
+            &mut new.default,
+            &mut new.user,
+            &mut new.drivers,
+        ] {
+            given.to(settings);
+        }
+        if given.left > 0 {
+            says(&format!(
+                "the rights of {} kinds of keys are not understood",
+                given.left
+            ));
+        }
         // It is said last what they are of, so that a half of them is never taken for all.
         match fs::remove_file(&said) {
             Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(kept(why)),

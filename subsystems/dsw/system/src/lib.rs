@@ -186,6 +186,18 @@ pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
     }
 }
 
+/// What the parts of this computer's system say that nothing here reads: how many of them, and how often.
+pub fn unread() -> Result<parts::unread::Unread, String> {
+    match source::choose(&facts())? {
+        source::Source::Host {
+            folder, edition, ..
+        } => parts::made::unread(&parts::Installed(folder), &edition, &|_| {}),
+        source::Source::Image { why } => {
+            Err(format!("this computer's own files cannot be used: {why}"))
+        }
+    }
+}
+
 /// Has this program work behind all others from here on: its processors, its disk and its memory come last.
 pub fn go_behind() -> Result<(), String> {
     #[cfg(windows)]

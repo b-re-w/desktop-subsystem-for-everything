@@ -15,12 +15,16 @@
 
 pub mod beside;
 pub mod chosen;
+pub mod doors;
 pub mod drivers;
+pub mod events;
 pub mod made;
 pub mod network;
 pub mod packed;
 pub mod places;
 pub mod says;
+pub mod sockets;
+pub mod unread;
 
 use std::io;
 use std::path::PathBuf;
