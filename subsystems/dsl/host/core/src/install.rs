@@ -9,6 +9,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
+use std::sync::Mutex;
 
 use dsx_base::own_folder;
 use dsx_files::file_write::{replace_on_disk, sync_folder};
@@ -323,7 +324,8 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
         "iso" => {
             let mut image = image;
             let (begin, _) = iso::find(&mut image, &["casper", "filesystem.squashfs"])?;
-            squashfs::read(image, begin, &mut writer)?;
+            let image = Mutex::new(image.into_inner());
+            squashfs::read(&image, begin, &mut writer)?;
         }
         kind => {
             return Err(crate::image::wrong(format!(
