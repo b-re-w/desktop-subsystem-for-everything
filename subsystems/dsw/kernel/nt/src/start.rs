@@ -667,13 +667,23 @@ mod tests {
         let driver = Program {
             base: 0x1_8000_0000,
             code: vec![0xC3],
-            imports: vec![("ntoskrnl.exe", vec!["NtImageInfo"])],
+            imports: vec![
+                ("ntoskrnl.exe", vec!["NtImageInfo"]),
+                ("shared.sys", vec!["Shared"]),
+            ],
+            ..Program::default()
+        };
+        let shared = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xC3],
+            exports: vec![("Shared", Gives::At(CODE))],
             ..Program::default()
         };
         let files = [
             (KERNEL_FILE, own.file()),
             ("hal.dll", hal.file()),
             ("own.sys", driver.file()),
+            ("shared.sys", shared.file()),
         ];
         Files(files.into())
     }
@@ -860,8 +870,8 @@ mod tests {
             is_critical: false,
         };
         vec![
-            driver("Known", "HAL.dll", List::Core),
-            driver("Own", "Own.sys", List::Boot),
+            driver("Known", "HAL.dll", List::Boot),
+            driver("Own", "Own.sys", List::Core),
             driver("None", "None.sys", List::Boot),
         ]
     }
@@ -956,7 +966,7 @@ mod tests {
             let len = usize::from(number(at) as u16);
             wide(&read(word(at + 8), len))
         };
-        for (head, service, file) in [(176, "Known", "hal.dll"), (48, "Own", "Own.sys")] {
+        for (head, service, file) in [(48, "Known", "hal.dll"), (176, "Own", "Own.sys")] {
             let found = parts(block + head);
             assert_eq!(found.len(), 1);
             let settings = r"\Registry\Machine\System\CurrentControlSet\Services\";
@@ -999,7 +1009,7 @@ mod tests {
         assert_eq!(names, ["Process"]);
 
         let libraries = parts(block + 16);
-        assert_eq!(libraries.len(), 3);
+        assert_eq!(libraries.len(), 4);
         for (entry, library) in libraries.iter().zip(&ready.linked.libraries) {
             assert_eq!(word(entry + 48), library.base);
             assert_eq!(word(entry + 56), library.entry);
@@ -1007,6 +1017,9 @@ mod tests {
             let name = wide(&read(word(entry + 96), len as usize));
             assert!(library.path.ends_with(&format!(r"\{name}")), "{name}");
             assert_eq!(number(entry + 104) == 0x0400_0000, library.is_asked_for);
+            // What a core driver asks for is told apart, behind the kernel's own part of the entry.
+            let is_of_core = library.name == "shared.sys";
+            assert_eq!(number(entry + 160 + 0x44), u32::from(is_of_core), "{name}");
         }
         // All of memory once, and each part as what it is.
         let mut at = 0;

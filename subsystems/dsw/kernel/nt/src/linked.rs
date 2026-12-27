@@ -1,7 +1,7 @@
 //! The kernel and the libraries it names, in the guest's memory: each where it stands, with the addresses
 //! in it that its own file lists filled in, and nothing else changed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::api_sets::{is_set, ApiSets};
 use crate::bytes::u64_at;
@@ -46,6 +46,8 @@ pub struct Library {
     pub path: String,
     /// It is there because another one asked for it, and was not there before.
     pub is_asked_for: bool,
+    /// Which of them it asks for something.
+    pub asks: Vec<usize>,
     /// The kernel's address of it.
     pub base: u64,
     pub len: u32,
@@ -80,6 +82,24 @@ pub struct Linked {
     pub behind: u32,
     /// Which of them is each driver that was asked for, and `None` for one whose file is not there.
     pub drivers: Vec<Option<usize>>,
+}
+
+impl Linked {
+    /// All that those at `first` ask for, and what that asks for, but for the kernel and what only it asks for.
+    pub fn asked_by(&self, first: &[usize]) -> BTreeSet<usize> {
+        const KERNEL: usize = 0;
+        let mut found = BTreeSet::new();
+        let mut next = first.to_vec();
+        while let Some(index) = next.pop() {
+            let asks = self.libraries.get(index).map(|one| &one.asks[..]);
+            for one in asks.unwrap_or_default() {
+                if *one != KERNEL && found.insert(*one) {
+                    next.push(*one);
+                }
+            }
+        }
+        found
+    }
 }
 
 /// A library whose addresses are not all filled in yet.
@@ -201,7 +221,10 @@ impl Linker<'_, '_> {
                 })?;
                 let one = &mut self.loaded[index];
                 let at = import.at as usize;
-                if let Some(address) = address {
+                if let Some((whose, address)) = address {
+                    if !one.library.asks.contains(&whose) {
+                        one.library.asks.push(whose);
+                    }
                     put_word(&mut one.bytes, at, address);
                     continue;
                 }
@@ -316,6 +339,7 @@ impl Linker<'_, '_> {
                 name: name.to_owned(),
                 path,
                 is_asked_for: false,
+                asks: Vec::new(),
                 base,
                 len: image.len,
                 entry: base + u64::from(image.entry),
@@ -330,8 +354,8 @@ impl Linker<'_, '_> {
         })
     }
 
-    /// The address of `wanted` in `library`, or in the one that it names for it.
-    fn address(&mut self, library: &str, wanted: &Wanted) -> Result<Option<u64>> {
+    /// The address of `wanted` in `library`, or in the one that it names for it, behind which one that is.
+    fn address(&mut self, library: &str, wanted: &Wanted) -> Result<Option<(usize, u64)>> {
         let (mut library, mut wanted) = (library.to_owned(), wanted.clone());
         for _ in 0..FARTHEST {
             let Some(index) = self.library(&library)? else {
@@ -340,7 +364,7 @@ impl Linker<'_, '_> {
             let one = &self.loaded[index].library;
             match one.exports.get(&wanted) {
                 Some(Export::At(at)) if *at < one.len => {
-                    return Ok(Some(one.base + u64::from(*at)))
+                    return Ok(Some((index, one.base + u64::from(*at))))
                 }
                 Some(Export::Of(other, name)) => {
                     (library, wanted) = (other.clone(), name.clone());
@@ -490,6 +514,9 @@ mod tests {
             ]
         );
         assert_eq!(linked.drivers, [Some(1), Some(4), None, Some(3)]);
+        assert_eq!(linked.asked_by(&[1]), [2, 3].into());
+        assert_eq!(linked.asked_by(&[4]), [2].into());
+        assert!(linked.asked_by(&[3]).is_empty());
     }
 
     /// A library that only names what others give has no address of its own, and so no list of them. A file
