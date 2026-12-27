@@ -327,6 +327,7 @@ impl<'a> Bare<'a> {
                 state.regs.r[7],
             ],
             tables: state.sregs.cr3,
+            modes: state.sregs.efer,
             fault: state.sregs.cr2,
             program: !state.in_kernel(),
         })
