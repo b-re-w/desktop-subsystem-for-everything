@@ -11,7 +11,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
     HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, HEAP_FLAGS, HEAP_ZERO_MEMORY,
@@ -29,6 +29,14 @@ const ALIGNED: usize = 16;
 static HEAP: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 /// How many bytes of addresses it says it has from there on, set before [`HEAP`] is.
 static LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the program asked for the heap ([`begin`]).
+static BEGUN: AtomicBool = AtomicBool::new(false);
+
+/// Has the blocks from now on be this heap's. Those that are there stay where they are.
+pub(crate) fn begin() {
+    BEGUN.store(true, Ordering::Relaxed);
+}
 
 /// The heap if there is one yet.
 pub(crate) fn made() -> Option<HANDLE> {
@@ -76,7 +84,8 @@ pub(crate) struct Blocks;
 impl Blocks {
     /// A block of this heap, or null.
     fn take(layout: Layout, flags: HEAP_FLAGS) -> *mut u8 {
-        if layout.size() > LARGEST || layout.align() > ALIGNED {
+        let fits = layout.size() <= LARGEST && layout.align() <= ALIGNED;
+        if !fits || !BEGUN.load(Ordering::Relaxed) {
             return null_mut();
         }
         let heap = heap();
@@ -160,6 +169,7 @@ mod tests {
     /// A few blocks of each of many sizes, as a guest's process has.
     #[test]
     fn nfr1_few_blocks_of_many_sizes_take_little_more_than_themselves() {
+        begin();
         let sizes = || (1..=60).flat_map(|size| std::iter::repeat_n(size * 32, 24));
         let (blocks, held) = crate::heap::takes_of(heap());
         // SAFETY: each block is written to inside its length, and is freed once with its layout.
@@ -184,6 +194,7 @@ mod tests {
 
     #[test]
     fn nfr1_a_block_keeps_what_is_in_it_from_one_heap_to_the_other() {
+        begin();
         // SAFETY: the block is read and written inside its length, and is freed once.
         unsafe {
             let small = Blocks.alloc_zeroed(layout(100));

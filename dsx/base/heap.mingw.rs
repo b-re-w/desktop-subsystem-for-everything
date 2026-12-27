@@ -18,6 +18,12 @@ use windows_sys::Win32::System::SystemServices::{
     HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
 };
 
+/// Keeps the program's own blocks from now on in a heap without containers ([`blocks_heap`]), in a program
+/// whose heap is [`crate::wiped_heap::Wipes`]. In any other nothing changes.
+pub fn without_containers() {
+    blocks_heap::begin();
+}
+
 /// Gives the host back what this process's heap keeps and has no block in. On ARM64 those are the
 /// pages of large blocks, and the heap itself has those of small ones follow. It takes less than a
 /// tenth of a millisecond, for which a thread that asks for a block waits.
