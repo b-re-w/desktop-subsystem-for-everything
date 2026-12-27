@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use dsw_nt::linked::Files;
-use dsw_nt::made::{add_to_software, add_to_system};
+use dsw_nt::made::{add_to_software, add_to_system, add_to_user};
 use dsw_nt::release::Release;
 use dsw_nt::settings::{rights, wide, Settings, TEXTS};
 
@@ -232,7 +232,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 12;
+        const FORM: u32 = 13;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -270,6 +270,8 @@ impl Made {
         let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
+        add_to_user(&mut new.default);
+        add_to_user(&mut new.user);
         let left = give_rights(&mut new);
         if left > 0 {
             says(&format!(

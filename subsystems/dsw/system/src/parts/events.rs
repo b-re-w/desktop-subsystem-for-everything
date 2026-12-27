@@ -143,6 +143,38 @@ pub fn publishers(root: Node) -> Vec<Publisher> {
     all.filter_map(one).collect()
 }
 
+/// The logs that were there before publishers were, and how long each is until its oldest events go.
+const OLD_LOGS: [&str; 4] = ["Application", "Security", "System", "HardwareEvents"];
+const LONGEST: u32 = 20 << 20;
+
+/// Puts the old logs into the settings of a system, with those of `all` that write to them: whoever reads events there
+/// looks for the publisher below its log.
+fn put_old(all: &BTreeMap<String, Publisher>, system: &mut Settings) {
+    let logs = system.key(r"ControlSet001\Services\EventLog");
+    for log in OLD_LOGS {
+        let key = logs.key(log);
+        let file = format!(r"%SystemRoot%\system32\winevt\Logs\{log}.evtx");
+        key.set("File", EXPANDING_TEXT, wide(&file));
+        key.number("MaxSize", LONGEST);
+        key.number("Retention", 0);
+        for one in all.values() {
+            let mut channels = one.channels.iter();
+            if !channels.any(|to| to.own.is_none() && to.name.eq_ignore_ascii_case(log)) {
+                continue;
+            }
+            let key = key.key(&one.name);
+            key.text("ProviderGuid", &one.guid);
+            let file = one
+                .files
+                .iter()
+                .find(|(name, _)| *name == "MessageFileName");
+            if let Some((_, file)) = file {
+                key.set("EventMessageFile", EXPANDING_TEXT, wide(file));
+            }
+        }
+    }
+}
+
 /// Puts all publishers of a system, by their numbers, into its settings and into those of its programs.
 pub fn put(all: Vec<Publisher>, system: &mut Settings, software: &mut Settings) {
     const EVENTS: &str = r"Microsoft\Windows\CurrentVersion\WINEVT";
@@ -150,6 +182,7 @@ pub fn put(all: Vec<Publisher>, system: &mut Settings, software: &mut Settings) 
     let all: BTreeMap<String, Publisher> = (all.into_iter())
         .map(|one| (one.guid.clone(), one))
         .collect();
+    put_old(&all, system);
     // Which log each channel goes to when it is on and is written down. One may be another publisher's.
     let mut logs: HashMap<String, Option<u32>> = HashMap::new();
     for (index, name) in LOGS[..2].iter().enumerate() {
@@ -290,5 +323,13 @@ mod tests {
         assert_eq!(log("System"), Some(1 << 62));
         assert_eq!(log("Application"), Some(1 << 61));
         assert!(events.at(r"Publishers\{cd}\ChannelReferences").is_none());
+        let old = system.at(r"ControlSet001\Services\EventLog").unwrap();
+        let log = old.at("System").unwrap();
+        assert_eq!(log.value("MaxSize"), Some(&word(0x140_0000)));
+        let one = log.at("One").unwrap();
+        assert_eq!(one.value("ProviderGuid"), Some(&(TEXT, wide("{ab}"))));
+        let file = (EXPANDING_TEXT, wide("m"));
+        assert_eq!(one.value("EventMessageFile"), Some(&file));
+        assert!(log.at("Two").is_none() && old.at(r"Application\One").is_none());
     }
 }

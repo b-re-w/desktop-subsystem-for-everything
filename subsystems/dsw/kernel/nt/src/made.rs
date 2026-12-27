@@ -69,6 +69,62 @@ pub fn software(release: &Release) -> Vec<u8> {
     all.file("SOFTWARE")
 }
 
+/// Adds what a user of a system in English begins with and an installer writes down, not a part: the keys of the keyboard,
+/// and how numbers and times are written. So it is for whoever logs on, and for the screen where somebody does.
+pub fn add_to_user(all: &mut Settings) {
+    let keyboard = all.key("Keyboard Layout");
+    keyboard.key("Substitutes");
+    keyboard.key("Preload").text("1", "00000409");
+    let place = all.key(r"Control Panel\International\Geo");
+    place.text("Nation", "244");
+    place.text("Name", "US");
+    let written = all.key(r"Control Panel\International");
+    for (name, text) in [
+        ("Locale", "00000409"),
+        ("LocaleName", "en-US"),
+        ("sLanguage", "ENU"),
+        ("s1159", "AM"),
+        ("s2359", "PM"),
+        ("sCurrency", "$"),
+        ("sDate", "/"),
+        ("sTime", ":"),
+        ("sDecimal", "."),
+        ("sThousand", ","),
+        ("sGrouping", "3;0"),
+        ("sList", ","),
+        ("sMonDecimalSep", "."),
+        ("sMonThousandSep", ","),
+        ("sMonGrouping", "3;0"),
+        ("sNativeDigits", "0123456789"),
+        ("sNegativeSign", "-"),
+        ("sPositiveSign", ""),
+        ("sLongDate", "dddd, MMMM d, yyyy"),
+        ("sShortDate", "M/d/yyyy"),
+        ("sYearMonth", "MMMM yyyy"),
+        ("sTimeFormat", "h:mm:ss tt"),
+        ("sShortTime", "h:mm tt"),
+        ("iCalendarType", "1"),
+        ("iCountry", "1"),
+        ("iCurrDigits", "2"),
+        ("iCurrency", "0"),
+        ("iDate", "0"),
+        ("iDigits", "2"),
+        ("NumShape", "1"),
+        ("iFirstDayOfWeek", "6"),
+        ("iFirstWeekOfYear", "0"),
+        ("iLZero", "1"),
+        ("iMeasure", "1"),
+        ("iNegCurr", "0"),
+        ("iNegNumber", "1"),
+        ("iPaperSize", "1"),
+        ("iTime", "0"),
+        ("iTimePrefix", "0"),
+        ("iTLZero", "0"),
+    ] {
+        written.text(name, text);
+    }
+}
+
 /// Adds which release the system says it is.
 pub fn add_to_software(all: &mut Settings, release: &Release) {
     let about = all.key(r"Microsoft\Windows NT\CurrentVersion");
@@ -77,6 +133,9 @@ pub fn add_to_software(all: &mut Settings, release: &Release) {
     // The first program looks here for where it is.
     about.text("SystemRoot", r"C:\Windows");
     about.text("PathName", r"C:\Windows");
+    // A part says that an installer is at work, and there is none.
+    let state = all.key(r"Microsoft\Windows\CurrentVersion\Setup\State");
+    state.text("ImageState", "IMAGE_STATE_COMPLETE");
 }
 
 #[cfg(test)]
@@ -84,6 +143,18 @@ mod tests {
     use super::*;
     use crate::hive::Hive;
     use crate::release;
+
+    #[test]
+    fn w_fr6_a_user_begins_with_a_keyboard() {
+        let mut all = Settings::default();
+        add_to_user(&mut all);
+        let file = all.file("DEFAULT");
+        let hive = Hive::read(&file).unwrap();
+        let keyboard = hive.key(r"Keyboard Layout\Preload").unwrap();
+        assert_eq!(keyboard.text("1").as_deref(), Some("00000409"));
+        let written = hive.key(r"Control Panel\International").unwrap();
+        assert_eq!(written.text("Locale").as_deref(), Some("00000409"));
+    }
 
     #[test]
     fn w_fr4_the_settings_of_our_own_say_what_the_start_asks_for() {
