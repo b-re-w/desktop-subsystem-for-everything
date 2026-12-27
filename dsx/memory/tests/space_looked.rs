@@ -536,6 +536,37 @@ fn nfr4_a_page_that_is_kept_among_those_that_go_has_its_bytes() {
     }
 }
 
+/// A pass that ends with an error leaves nothing for the next one, whatever it had still to ask for.
+#[test]
+fn nfr5_a_pass_that_failed_leaves_nothing_to_the_next() {
+    // It names a page behind the pool's end.
+    let wrong = own(GUEST, 1, POOL, BOTH);
+    for left in 0..4 {
+        let mut g = guest(false);
+        let pages = apart(&mut g);
+        let gone = Change::Unmap {
+            guest: g.page(20),
+            pages: 8,
+        };
+        let Change::MapOwn { at, .. } = pages[0] else {
+            panic!("it maps a page");
+        };
+        let before: &[Change] = match left {
+            // Addresses that go, pages that are free there, and one that is to move.
+            0 => &[gone],
+            1 => &[gone, frees(&pages[3]), frees(&pages[4])],
+            2 => &[gone, own(g.page(40), 1, at, BOTH)],
+            _ => &[Change::Copy {
+                at: 45 * PAGE,
+                from: at,
+            }],
+        };
+        let all: Vec<Change> = before.iter().copied().chain([wrong]).collect();
+        g.space.apply(&all).unwrap_err();
+        assert_eq!(g.asks(&[]), 0, "after {before:?}");
+    }
+}
+
 /// A program moves many of its pages at once, as a collector of garbage does before it begins. They are moved
 /// together, wherever in the pool they are, and also by less than there are of them.
 #[test]

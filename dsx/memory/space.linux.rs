@@ -588,6 +588,20 @@ impl AddressSpace {
         still: impl Fn() -> bool,
     ) -> Result<()> {
         self.still = still();
+        let done = self.each_of(changes, still);
+        self.still = false;
+        if done.is_err() {
+            // Nobody knows what was made, and nothing of this pass is asked for with the next one.
+            (self.closing, self.freed, self.moving, self.copied) = (None, None, None, None);
+        }
+        done
+    }
+
+    fn each_of(
+        &mut self,
+        changes: impl IntoIterator<Item = impl Borrow<Change>>,
+        still: impl Fn() -> bool,
+    ) -> Result<()> {
         let mut changes = (changes.into_iter())
             .map(|change| *change.borrow())
             .peekable();
@@ -669,9 +683,7 @@ impl AddressSpace {
         self.empty_freed()?;
         self.move_parked()?;
         // The kernel's process looks for it on the shelf from here on.
-        self.shelve_copied()?;
-        self.still = false;
-        Ok(())
+        self.shelve_copied()
     }
 
     /// Before `change`: the host is asked for what the changes before it left, unless this one may go with it.
