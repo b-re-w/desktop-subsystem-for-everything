@@ -268,6 +268,35 @@ pub struct Ran {
     pub controller: Option<Controller>,
 }
 
+/// Where the code is for the stretch that everything is told of ([`Watch::within`]).
+#[cfg(target_arch = "x86_64")]
+enum Place {
+    Outside,
+    /// It is about to do the instruction at `stands`, or in the middle of it, and touched this.
+    Inside {
+        stands: u64,
+        touched: Vec<(Touch, u64)>,
+    },
+    /// It handles an interrupt or a fault, and comes back to the instruction there.
+    Away {
+        stands: u64,
+    },
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Place {
+    fn inside(stands: u64) -> Place {
+        Place::Inside {
+            stands,
+            touched: Vec::new(),
+        }
+    }
+
+    fn is_away_from(&self, at: u64) -> bool {
+        matches!(self, Place::Away { stands } if *stands == at)
+    }
+}
+
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
@@ -305,8 +334,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
         controller: bare.controller(),
     };
     let is_watched = watch.is_some();
-    // The code is in the stretch that everything is told of.
-    let mut is_within = false;
+    let mut place = Place::Outside;
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
             faults.remove(FIRST);
@@ -399,6 +427,26 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             Left::Fault(fault) => {
                 meet(&bare, &mut faults, fault)?;
             }
+            Left::Step { at } if matches!(place, Place::Inside { .. }) => {
+                let Place::Inside { touched, .. } = std::mem::replace(&mut place, Place::Outside)
+                else {
+                    continue;
+                };
+                let within = watch.as_mut().and_then(|watch| {
+                    let from = watch.from?;
+                    let (end, tells) = watch.within.as_mut()?;
+                    touched
+                        .iter()
+                        .for_each(|(touch, address)| tells(touch, *address));
+                    (from..*end).contains(&at).then_some(())
+                });
+                if within.is_some() {
+                    place = Place::inside(at);
+                } else {
+                    // It returned, or called something.
+                    bare.look_at_all(false).map_err(failed)?;
+                }
+            }
             Left::Step { at } => {
                 let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
                 if let Some(steps) = steps {
@@ -406,45 +454,48 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 }
             }
             Left::Touch {
-                from, runs: true, ..
-            } if is_within => {
-                let within = watch
-                    .as_ref()
-                    .and_then(|watch| Some(watch.from?..watch.within.as_ref()?.0));
-                if !within.is_some_and(|within| within.contains(&from)) {
-                    bare.look_at_all(false).map_err(failed)?;
-                    is_within = false;
-                }
-            }
-            Left::Touch {
                 at,
                 write,
                 from,
+                runs,
                 address,
-                ..
-            } if is_within => {
-                let within = watch.as_mut().and_then(|watch| watch.within.as_mut());
-                let (Some(address), Some((_, touched))) = (address, within) else {
+            } if matches!(place, Place::Inside { .. }) => {
+                let Place::Inside { stands, touched } = &mut place else {
                     continue;
                 };
                 let tables = bare.standing().map_err(failed)?.tables;
-                let is_itself =
-                    |at: u64| crate::space::leads_from(memory, tables, address) == Some(at);
+                let leads = |address: u64| crate::space::leads_from(memory, tables, address);
+                if runs && from != *stands {
+                    // Nothing said that the instruction is done, so this is whoever handles an interrupt or a fault
+                    // that came before that. What it did so far is done again when that one is ready.
+                    let stands = *stands;
+                    bare.look_at_all(false).map_err(failed)?;
+                    place = Place::Outside;
+                    if let Some(at) = leads(stands) {
+                        bare.look_at(&[(at, 1)]).map_err(failed)?;
+                        place = Place::Away { stands };
+                    }
+                    continue;
+                }
                 // Else it is one of the tables that lead there.
-                if is_itself(at) {
+                if let Some(address) = address.filter(|it| !runs && leads(*it) == Some(at)) {
                     let mut had = [0; 8];
                     memory.read(at - at % 8, &mut had).map_err(failed)?;
                     let had = u64::from_le_bytes(had);
-                    touched(
-                        &Touch {
-                            at,
-                            had,
-                            write,
-                            from,
-                        },
-                        address,
-                    );
+                    let touch = Touch {
+                        at,
+                        had,
+                        write,
+                        from,
+                    };
+                    touched.push((touch, address));
                 }
+            }
+            Left::Touch {
+                from, runs: true, ..
+            } if place.is_away_from(from) => {
+                bare.look_at_all(true).map_err(failed)?;
+                place = Place::inside(from);
             }
             Left::Touch { from, .. }
                 if watch
@@ -458,7 +509,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             Left::Touch { from, .. } if watch.as_ref().is_some_and(|it| it.from == Some(from)) => {
                 if watch.as_ref().is_some_and(|it| it.within.is_some()) {
                     bare.look_at_all(true).map_err(failed)?;
-                    is_within = true;
+                    place = Place::inside(from);
                     continue;
                 }
                 bare.tell_steps().map_err(failed)?;
@@ -1265,6 +1316,77 @@ mod tests {
             assert_eq!(told[0], (0, data, false, 0x1234));
             assert_eq!((told[1].0, told[1].2), (7, true));
             assert_eq!(told[2..], [(8, stack, false, 0x1234)]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_an_interrupt_does_not_end_a_stretch_of_code_and_is_not_told() {
+            const HANDLER: usize = 48;
+            const VECTOR: u8 = 0x40;
+            const BEGIN: usize = 24;
+            let memory = Pool::create(64 << 20).unwrap();
+            // The page of the processor's interrupt controller is at rcx. It is turned on and has the processor
+            // interrupt itself, which waits until `sti`: `xor r8d, r8d`, `mov dword ptr [rcx + 0xF0], 0x1FF`,
+            // `mov dword ptr [rcx + 0x300], ...`, `sti`.
+            let mut code = vec![0x45, 0x31, 0xC0];
+            code.extend([0xC7, 0x81, 0xF0, 0, 0, 0, 0xFF, 1, 0, 0]);
+            code.extend([0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0, 0xFB]);
+            assert_eq!(code.len(), BEGIN);
+            // The stretch: `mov rcx, [the data]`, `push rcx`, `pop rdx`. Then `cli`, `mov eax, r8d`, `ret`.
+            code.extend([0x48, 0x8B, 0x0D]);
+            code.extend((DATA - CODE - BEGIN as u32 - 7).to_le_bytes());
+            code.extend([0x51, 0x5A, 0xFA, 0x44, 0x89, 0xC0, 0xC3]);
+            // The handler: `inc r8d`, `iretq`.
+            code.resize(HANDLER, 0xCC);
+            code.extend([0x41, 0xFF, 0xC0, 0x48, 0xCF]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                data: vec![(0, 0x1234u64.to_le_bytes().to_vec())],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let mut ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let library = &ready.linked.libraries[0];
+            let (entry, data) = (
+                library.export("Own").unwrap(),
+                library.base + u64::from(DATA),
+            );
+            let tables = register(&ready.start, Reg::Cr3);
+            let write =
+                |at: u64, bytes: &[u8]| crate::space::write(&memory, tables, at, bytes).unwrap();
+            let handler = entry + HANDLER as u64;
+            let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
+            let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
+            write(ready.start.gates.base + u64::from(VECTOR) * 16, &gate);
+            // A page of the stack that nothing uses leads to the controller: the last table, by the way on which
+            // the tables lead to themselves.
+            let page = (register(&ready.start, Reg::Rsp) & !(PAGE - 1)) - 2 * PAGE;
+            let entry_at = 0xFFFF << 48 | 0x1ED << 39 | (page & 0xFFFF_FFFF_F000) >> 9;
+            write(entry_at, &(0xFEE0_0000u64 | 0x13).to_le_bytes());
+            ready.start.registers.push((Reg::Rcx, Value::Word(page)));
+
+            let mut told = Vec::new();
+            let mut touched = |touch: &Touch, address: u64| {
+                told.push(((touch.from - entry) as usize - BEGIN, address, touch.write));
+            };
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                from: Some(entry + BEGIN as u64),
+                before: 0,
+                within: Some((entry + BEGIN as u64 + 9, &mut touched)),
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            // The handler ran once.
+            assert_eq!(ended, Ended::Returned(1));
+            let stack = told[1].1;
+            let expected = [(0, data, false), (7, stack, true), (8, stack, false)];
+            assert_eq!(told, expected);
         }
 
         #[cfg(windows)]
