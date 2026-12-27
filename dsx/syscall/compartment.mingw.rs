@@ -448,7 +448,7 @@ struct Saved([WHV_REGISTER_VALUE; REGISTERS.len()]);
 
 /// One value, aligned as [`Saved`].
 #[repr(C, align(16))]
-struct Aligned(WHV_REGISTER_VALUE);
+pub(crate) struct Aligned(pub(crate) WHV_REGISTER_VALUE);
 
 /// A thread's registers while another thread has its processor: the values of [`REGISTERS`], and
 /// its extended state as the hypervisor gives it.
@@ -989,7 +989,7 @@ unsafe impl partition::Hypervisor for Partition {
     }
 }
 
-fn name(register: Reg) -> WHV_REGISTER_NAME {
+pub(crate) fn name(register: Reg) -> WHV_REGISTER_NAME {
     match register {
         Reg::Rax => WHvX64RegisterRax,
         Reg::Rcx => WHvX64RegisterRcx,
@@ -1039,7 +1039,7 @@ fn is_base(register: Reg) -> bool {
 
 /// What FS and GS hold beside their base: no selector, and a data segment's attributes, as
 /// 64-bit user code has them. Only the base means anything to 64-bit code.
-const BASE_ATTRIBUTES: u16 = 0xC0F3;
+pub(crate) const BASE_ATTRIBUTES: u16 = 0xC0F3;
 /// A state segment of 64 bits that a processor has loaded.
 const STATE_SEGMENT: u16 = 0x008B;
 
