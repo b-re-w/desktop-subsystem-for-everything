@@ -1,0 +1,454 @@
+//! Settings (a hive of the registry) as a tree that is filled in, and the file of them that the kernel reads.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use crate::hive::CELLS;
+
+pub const TEXT: u32 = 1;
+pub const EXPANDING_TEXT: u32 = 2;
+pub const BYTES: u32 = 3;
+pub const NUMBER: u32 = 4;
+pub const TEXTS: u32 = 7;
+pub const LONG_NUMBER: u32 = 11;
+
+/// The name of a key or a value. Two that differ only in small and large letters are the same, and they are in
+/// the order in which the kernel looks for them.
+#[derive(Debug, Clone)]
+pub struct Name(String);
+
+fn large(letter: char) -> char {
+    let mut all = letter.to_uppercase();
+    match (all.next(), all.next()) {
+        (Some(one), None) => one,
+        _ => letter,
+    }
+}
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn units(&self) -> impl Iterator<Item = u16> + '_ {
+        self.0.chars().flat_map(|letter| {
+            let mut room = [0; 2];
+            let len = large(letter).encode_utf16(&mut room).len();
+            room.into_iter().take(len)
+        })
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Name) -> Ordering {
+        self.units().cmp(other.units())
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Name) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Name) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Name {}
+
+/// A key, with its values, each with its kind, and the keys below it. The first key of a file has no name.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    pub values: BTreeMap<Name, (u32, Vec<u8>)>,
+    pub keys: BTreeMap<Name, Settings>,
+}
+
+/// `text` as it is kept, with the zero at its end.
+pub fn wide(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().chain([0]);
+    units.flat_map(u16::to_le_bytes).collect()
+}
+
+/// The names of `path`, which has a `\` between them.
+fn names(path: &str) -> impl Iterator<Item = Name> + '_ {
+    let names = path.split('\\').filter(|name| !name.is_empty());
+    names.map(|name| Name(name.to_owned()))
+}
+
+impl Settings {
+    /// The key at `path`. What is not there is made.
+    pub fn key(&mut self, path: &str) -> &mut Settings {
+        names(path).fold(self, |key, name| key.keys.entry(name).or_default())
+    }
+
+    /// The key at `path`, if it is there.
+    pub fn at(&self, path: &str) -> Option<&Settings> {
+        names(path).try_fold(self, |key, name| key.keys.get(&name))
+    }
+
+    pub fn value(&self, name: &str) -> Option<&(u32, Vec<u8>)> {
+        self.values.get(&Name(name.to_owned()))
+    }
+
+    pub fn set(&mut self, name: &str, kind: u32, bytes: Vec<u8>) {
+        self.values.insert(Name(name.to_owned()), (kind, bytes));
+    }
+
+    pub fn text(&mut self, name: &str, text: &str) {
+        self.set(name, TEXT, wide(text));
+    }
+
+    pub fn number(&mut self, name: &str, number: u32) {
+        self.set(name, NUMBER, number.to_le_bytes().to_vec());
+    }
+
+    /// The file of these settings, which calls itself `name`.
+    pub fn file(&self, name: &str) -> Vec<u8> {
+        file(name, self)
+    }
+}
+
+/// No place in the file.
+const NOWHERE: u32 = u32::MAX;
+/// The length of what each stretch of cells begins with.
+const HEAD: usize = 32;
+/// The most keys that one list has, so that it fits into a page. More of them are a list of lists.
+const LISTED: usize = 500;
+/// The longest value that is in one cell. A longer one is in parts of that length.
+const PART: usize = 16344;
+
+/// The file as it is written: the stretches of cells, each of whole pages.
+#[derive(Default)]
+struct Cells {
+    bytes: Vec<u8>,
+    /// Where the next cell goes, up to the end of the bytes.
+    next: usize,
+}
+
+impl Cells {
+    /// Makes what is left of the last stretch a cell that nothing uses.
+    fn close(&mut self) {
+        let left = self.bytes.len() - self.next;
+        if left > 0 {
+            put(&mut self.bytes, self.next, left as u32);
+            self.next = self.bytes.len();
+        }
+    }
+
+    /// Puts a cell behind the others, and gives its place. None goes over the end of a stretch.
+    fn add(&mut self, bytes: &[u8]) -> u32 {
+        let len = (bytes.len() + 4).next_multiple_of(8);
+        if self.bytes.len() - self.next < len {
+            self.close();
+            let at = self.bytes.len();
+            let whole = (HEAD + len).next_multiple_of(CELLS);
+            self.bytes.resize(at + whole, 0);
+            self.bytes[at..at + 4].copy_from_slice(b"hbin");
+            put(&mut self.bytes, at + 4, at as u32);
+            put(&mut self.bytes, at + 8, whole as u32);
+            self.next = at + HEAD;
+        }
+        let at = self.next;
+        // One in use has its length below zero.
+        put(&mut self.bytes, at, (len as u32).wrapping_neg());
+        self.bytes[at + 4..][..bytes.len()].copy_from_slice(bytes);
+        self.next += len;
+        at as u32
+    }
+
+    /// Changes a word of the cell at `cell`.
+    fn put(&mut self, cell: u32, at: usize, word: u32) {
+        put(&mut self.bytes, cell as usize + 4 + at, word);
+    }
+}
+
+fn put(bytes: &mut [u8], at: usize, word: u32) {
+    bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+}
+
+/// Who may use a key: the system and its administrators everything, and everybody else reads.
+fn rights() -> Vec<u8> {
+    const SYSTEM: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+    const ADMINISTRATORS: &[u8] = &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+    const EVERYBODY: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    const ALL: u32 = 0xF003F;
+    const READ: u32 = 0x20019;
+    let mut rules = Vec::new();
+    for (who, may) in [(SYSTEM, ALL), (ADMINISTRATORS, ALL), (EVERYBODY, READ)] {
+        // A rule that allows, for the keys below as well.
+        rules.extend([0, 2]);
+        rules.extend((8 + who.len() as u16).to_le_bytes());
+        rules.extend(may.to_le_bytes());
+        rules.extend(who);
+    }
+    let list = 20 + ADMINISTRATORS.len() + SYSTEM.len();
+    let mut bytes = vec![1, 0];
+    // It has a list, and its parts are found by their places in it.
+    bytes.extend(0x8004u16.to_le_bytes());
+    for at in [20, 20 + ADMINISTRATORS.len(), 0, list] {
+        bytes.extend((at as u32).to_le_bytes());
+    }
+    bytes.extend(ADMINISTRATORS);
+    bytes.extend(SYSTEM);
+    bytes.extend([2, 0]);
+    bytes.extend((8 + rules.len() as u16).to_le_bytes());
+    bytes.extend(3u32.to_le_bytes());
+    bytes.extend(rules);
+    bytes
+}
+
+fn words(all: &[u32]) -> Vec<u8> {
+    all.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// A name as it is in a cell, and whether it is of units of 8 bits.
+fn spelled(name: &Name) -> (Vec<u8>, bool) {
+    let letters = name.0.chars();
+    match letters.map(|letter| u8::try_from(letter).ok()).collect() {
+        Some(bytes) => (bytes, true),
+        None => {
+            let units = name.0.encode_utf16().flat_map(u16::to_le_bytes);
+            (units.collect(), false)
+        }
+    }
+}
+
+fn add_value(cells: &mut Cells, name: &Name, (kind, bytes): &(u32, Vec<u8>)) -> u32 {
+    const HERE: u32 = 1 << 31;
+    let len = bytes.len() as u32;
+    let (len, at) = match bytes.len() {
+        // A short one is in the place of where it would be.
+        0..=4 => {
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            (len | HERE, u32::from_le_bytes(word))
+        }
+        5..=PART => (len, cells.add(bytes)),
+        _ => {
+            let parts: Vec<u32> = bytes.chunks(PART).map(|part| cells.add(part)).collect();
+            let list = cells.add(&words(&parts));
+            let mut head = b"db".to_vec();
+            head.extend((parts.len() as u16).to_le_bytes());
+            head.extend(words(&[list, 0]));
+            (len, cells.add(&head))
+        }
+    };
+    let (name, is_short) = spelled(name);
+    let mut value = b"vk".to_vec();
+    value.extend((name.len() as u16).to_le_bytes());
+    value.extend(words(&[len, at, *kind, is_short.into()]));
+    value.extend(name);
+    cells.add(&value)
+}
+
+/// Adds the key `it`, called `name`, and all below it. How many keys that were is counted in `count`.
+fn add_key(
+    cells: &mut Cells,
+    (name, it): (&Name, &Settings),
+    above: u32,
+    rights: u32,
+    count: &mut u32,
+) -> u32 {
+    let is_first = above == NOWHERE;
+    *count += 1;
+    let (spelling, is_short) = spelled(name);
+    let mut bytes = vec![0; 0x4C];
+    bytes[..2].copy_from_slice(b"nk");
+    // The first key of a file cannot be removed.
+    bytes[2] = if is_short { 0x20 } else { 0 } | if is_first { 0xC } else { 0 };
+    put(&mut bytes, 0x10, if is_first { 0 } else { above });
+    put(&mut bytes, 0x14, it.keys.len() as u32);
+    put(&mut bytes, 0x24, it.values.len() as u32);
+    for list in [0x1C, 0x20, 0x28, 0x30] {
+        put(&mut bytes, list, NOWHERE);
+    }
+    put(&mut bytes, 0x2C, rights);
+    // How long the longest names are, in units of 16 bits, and the longest value.
+    let longest = |names: &mut dyn Iterator<Item = &Name>| {
+        let lens = names.map(|name| 2 * name.0.encode_utf16().count());
+        lens.max().unwrap_or(0) as u32
+    };
+    put(&mut bytes, 0x34, longest(&mut it.keys.keys()));
+    put(&mut bytes, 0x3C, longest(&mut it.values.keys()));
+    let lens = it.values.values().map(|(_, bytes)| bytes.len());
+    put(&mut bytes, 0x40, lens.max().unwrap_or(0) as u32);
+    bytes[0x48..0x4A].copy_from_slice(&(spelling.len() as u16).to_le_bytes());
+    bytes.extend(spelling);
+    let at = cells.add(&bytes);
+
+    let mut listed = Vec::new();
+    for (name, below) in &it.keys {
+        let place = add_key(cells, (name, below), at, rights, count);
+        let number = name.units().fold(0u32, |sum, unit| {
+            sum.wrapping_mul(37).wrapping_add(unit.into())
+        });
+        listed.push([place, number]);
+    }
+    let lists = listed.chunks(LISTED).map(|some| {
+        let mut list = b"lh".to_vec();
+        list.extend((some.len() as u16).to_le_bytes());
+        list.extend(words(&some.concat()));
+        cells.add(&list)
+    });
+    let lists: Vec<u32> = lists.collect();
+    match lists[..] {
+        [] => {}
+        [one] => cells.put(at, 0x1C, one),
+        _ => {
+            let mut list = b"ri".to_vec();
+            list.extend((lists.len() as u16).to_le_bytes());
+            list.extend(words(&lists));
+            let list = cells.add(&list);
+            cells.put(at, 0x1C, list);
+        }
+    }
+    if !it.values.is_empty() {
+        let values: Vec<u32> = (it.values.iter())
+            .map(|(name, value)| add_value(cells, name, value))
+            .collect();
+        let list = cells.add(&words(&values));
+        cells.put(at, 0x28, list);
+    }
+    at
+}
+
+/// The hive called `name` whose first key is `first`.
+fn file(name: &str, first: &Settings) -> Vec<u8> {
+    let mut cells = Cells::default();
+    let rights = rights();
+    let mut bytes = b"sk\0\0".to_vec();
+    bytes.extend(words(&[0, 0, 0, rights.len() as u32]));
+    bytes.extend(rights);
+    let rights = cells.add(&bytes);
+    let mut count = 0;
+    let root = Name("ROOT".to_owned());
+    let first = add_key(&mut cells, (&root, first), NOWHERE, rights, &mut count);
+    // The only one of its kind is before and behind itself, and every key has it.
+    for (at, word) in [(4, rights), (8, rights), (12, count)] {
+        cells.put(rights, at, word);
+    }
+    cells.close();
+    let len = cells.bytes.len();
+
+    let mut file = vec![0; CELLS];
+    file[..4].copy_from_slice(b"regf");
+    // Written to its end once, in the form 1.5, with what is in use from `first` on.
+    for (at, word) in [
+        (4, 1),
+        (8, 1),
+        (20, 1),
+        (24, 5),
+        (32, 1),
+        (36, first),
+        (40, len as u32),
+        (44, 1),
+    ] {
+        put(&mut file, at, word);
+    }
+    for (index, unit) in name.encode_utf16().enumerate() {
+        file[48 + index * 2..][..2].copy_from_slice(&unit.to_le_bytes());
+    }
+    let sum = file[..508].chunks_exact(4).fold(0, |sum, word| {
+        sum ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]])
+    });
+    // These two stand for others.
+    let sum = match sum {
+        0 => 1,
+        u32::MAX => u32::MAX - 1,
+        sum => sum,
+    };
+    put(&mut file, 508, sum);
+    file.extend(cells.bytes);
+    file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytes::{part, u32_at};
+    use crate::hive::{Hive, Value};
+
+    /// Settings with what a real system has: many keys, long values, and names of other letters.
+    fn many() -> Settings {
+        let mut all = Settings::default();
+        for index in 0..1201 {
+            all.key(&format!(r"Many\k{index}")).number("At", index);
+        }
+        let key = all.key("More\\\u{AC00}");
+        key.set("Long", BYTES, (0..40_000u32).map(|it| it as u8).collect());
+        key.set("Page", BYTES, vec![7; PART]);
+        key.set("Short", BYTES, vec![1, 2, 3]);
+        key.text("", "x");
+        key.set("None", 0, Vec::new());
+        key.text("\u{AC01}", "\u{AC02}");
+        all
+    }
+
+    #[test]
+    fn w_fr4_settings_that_were_written_are_read_as_they_were() {
+        let mut all = many();
+        // The same key and value by other letters.
+        all.key(r"MANY\K7").number("AT", 9);
+        let file = all.file("TEST");
+        let hive = Hive::read(&file).unwrap();
+        let keys = hive.key("many").unwrap().keys().unwrap();
+        assert_eq!(keys.len(), 1201);
+        // In the order in which the kernel looks for them.
+        let names: Vec<_> = keys.iter().map(|key| key.name().to_uppercase()).collect();
+        assert!(names.windows(2).all(|two| two[0] < two[1]));
+        for index in (0..1201).step_by(7) {
+            let key = hive.key(&format!(r"Many\k{index}")).unwrap();
+            let expected = if index == 7 { 9 } else { index };
+            assert_eq!(key.number("At"), Some(expected));
+        }
+        let key = hive.key("more\\\u{AC00}").unwrap();
+        assert_eq!(key.text("\u{AC01}").as_deref(), Some("\u{AC02}"));
+        assert_eq!(key.text("").as_deref(), Some("x"));
+        assert_eq!(key.value("Short"), Some(Value::Other));
+        let values = key.values().unwrap();
+        let expected = all.at("More\\\u{AC00}").unwrap();
+        for (name, kind, bytes) in &values {
+            let expected = expected.value(name);
+            assert_eq!(expected, Some(&(*kind, bytes.clone())), "{name}");
+        }
+        assert_eq!(values.len(), expected.values.len());
+        let found = all.at(r"many\k3").and_then(|key| key.value("at"));
+        assert_eq!(found, Some(&(NUMBER, vec![3, 0, 0, 0])));
+        assert!(all.at("None").is_none());
+    }
+
+    #[test]
+    fn w_fr4_every_cell_of_the_settings_follows_the_one_before() {
+        for file in [many().file("MANY"), Settings::default().file("NONE")] {
+            assert_eq!(file.len() % CELLS, 0);
+            assert_eq!(u32_at(&file, 40), Some((file.len() - CELLS) as u32));
+            let sum = (0..127).fold(0, |sum, at| sum ^ u32_at(&file, at * 4).unwrap());
+            assert_eq!(u32_at(&file, 508), Some(sum));
+            let cells = &file[CELLS..];
+            let (mut stretch, mut keys, mut said) = (0, 0, 0);
+            while stretch < cells.len() {
+                assert_eq!(part(cells, stretch, 4), Some(&b"hbin"[..]));
+                assert_eq!(u32_at(cells, stretch + 4), Some(stretch as u32));
+                let end = stretch + u32_at(cells, stretch + 8).unwrap() as usize;
+                assert_eq!(end % CELLS, 0);
+                let mut at = stretch + HEAD;
+                while at < end {
+                    let len = u32_at(cells, at).unwrap() as i32;
+                    assert!(len != 0 && len % 8 == 0);
+                    match part(cells, at + 4, 2).unwrap() {
+                        b"nk" if len < 0 => keys += 1,
+                        b"sk" if len < 0 => said = u32_at(cells, at + 16).unwrap(),
+                        _ => {}
+                    }
+                    at += len.unsigned_abs() as usize;
+                }
+                assert_eq!(at, end);
+                stretch = end;
+            }
+            assert_eq!(keys, said);
+        }
+    }
+}
