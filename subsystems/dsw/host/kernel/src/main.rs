@@ -3,9 +3,20 @@
 //!
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
+//!            [--show <place>[:<structure>]]... [--trace <depth>] [--mark <place>:<structure>[-<field>,...]]...
+//!            [--reads <place>:<structure>]...
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
-//!                          in that time, then how, and ends
+//!                          in that time, then how, and ends. `--show` has it say what is
+//!                          in a structure then, such as `KiInitialThread:_KTHREAD`,
+//!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
+//!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
+//!                          functions the kernel goes into, as many inside each other as `depth`, and
+//!                          what each returns, which takes many times as long. `--mark` puts a
+//!                          number of its own into every empty word of a structure, such as
+//!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it, but for
+//!                          the fields that are named. `--reads` has it say which fields of a structure
+//!                          the kernel reads and writes, and where it first does
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -19,7 +30,11 @@
 //! were wrong, and with 1 otherwise: a system that runs does not end by itself so far.
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod reads;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod trace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,7 +48,8 @@ use dsx_memory::Pool;
 const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] [--for <seconds>] | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] \
+    [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -46,6 +62,10 @@ struct Asked {
     call: Option<(String, String, Vec<u64>)>,
     about: bool,
     seconds: Option<u64>,
+    show: Vec<String>,
+    trace: Option<u64>,
+    mark: Vec<String>,
+    reads: Vec<String>,
 }
 
 /// A number as it is typed, `0x` before one of base 16.
@@ -66,6 +86,10 @@ fn read(words: &[String]) -> Option<Asked> {
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
+            "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--reads" => asked.reads.push(words.next()?.clone()),
+            "--mark" => asked.mark.push(words.next()?.clone()),
+            "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
             "--call" => {
                 let (library, name) = (words.next()?.clone(), words.next()?.clone());
@@ -136,7 +160,7 @@ fn start(asked: &Asked) -> Result<(), String> {
         Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
         None => Vec::new(),
     };
-    run(&memory, &ready, &symbols, asked.seconds)
+    run(&memory, &ready, &symbols, asked)
 }
 
 /// How often a run with an end says where it stands.
@@ -183,7 +207,7 @@ fn stop_when_asked(
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Result<(), String> {
+fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<(), String> {
     use dsw_nt::start::{run, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
@@ -206,15 +230,34 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Re
         goes_on
     };
     let mut begins = |stopper: Option<_>| match stopper {
-        Some(stopper) => stop_when_asked(stopper, seconds, says.clone()),
+        Some(stopper) => stop_when_asked(stopper, asked.seconds, says.clone()),
         None => println!("on this host the run cannot be stopped from outside"),
     };
+    let mut marks = 0;
+    for one in &asked.mark {
+        stopped::mark(ready, symbols, memory, one, &mut marks);
+    }
+    let depth = asked.trace.and_then(|depth| usize::try_from(depth).ok());
+    let mut trace = depth.map(|depth| trace::Trace::new(ready, symbols, memory, depth));
+    let mut step = |at: u64, standing: &dyn Fn() -> Option<_>| {
+        if let Some(trace) = &mut trace {
+            trace.step(at, standing);
+        }
+    };
+    let mut reads = reads::Reads::new(ready, symbols, memory, &asked.reads);
+    let stretches = reads.stretches();
+    let mut touched = |touch: &_| reads.touched(touch);
     // Only whoever has the symbols looks into a run.
     let watch = (!symbols.is_empty()).then_some(Watch {
         begins: &mut begins,
         stands: &mut stands,
+        steps: depth.is_some().then_some(&mut step),
+        looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
     let ran = run(memory, &ready.start, watch)?;
+    if let Some(trace) = &trace {
+        println!("{} instructions were gone through", trace.steps);
+    }
     match &ran.ended {
         Ended::Returned(result) => {
             println!("returned {result:#x}");
@@ -222,6 +265,9 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Re
         }
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
+            for one in &asked.show {
+                stopped::show(ready, symbols, memory, standing, one);
+            }
             let fault = standing.fault;
             Err(format!(
                 "the kernel stopped at {place}: {why} (last fault at {fault:#x})"
@@ -231,7 +277,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Re
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready, _: &[u8], _: Option<u64>) -> Result<(), String> {
+fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked) -> Result<(), String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 
@@ -253,6 +299,14 @@ mod tests {
         assert!(read(&words("--about")).unwrap().about);
         let asked = read(&words("--symbols k.pdb --for 20")).unwrap();
         assert_eq!(asked.seconds, Some(20));
+        let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
+        assert_eq!(asked.show, ["a:_B", "c:_D"]);
+        let asked = read(&words("--symbols k.pdb --trace 4")).unwrap();
+        assert_eq!(asked.trace, Some(4));
+        let asked = read(&words("--symbols k.pdb --mark handed:_B")).unwrap();
+        assert_eq!(asked.mark, ["handed:_B"]);
+        let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();
+        assert_eq!(asked.reads, ["handed:_B"]);
         for wrong in [
             "--system s",
             "--about --symbols k.pdb",

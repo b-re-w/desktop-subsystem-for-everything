@@ -1,6 +1,6 @@
 //! The compartment itself, on a host that can make one ([`crate::bare`]).
 
-use super::{Controller, Counts, Fault, Left, Standing, Start, LOCAL_APIC};
+use super::{Controller, Counts, Left, Standing, Start, LOCAL_APIC};
 use dsx_memory::Pool;
 use std::io::{Error, Result};
 
@@ -10,6 +10,11 @@ mod host;
 #[cfg(windows)]
 #[path = "bare.mingwX64.rs"]
 mod host;
+
+/// How many ticks the processor's own counter has in a second. `None` when the host does not say.
+pub fn ticks() -> Option<u64> {
+    host::ticks().ok().filter(|ticks| *ticks != 0)
+}
 
 /// Stops a compartment's run from another thread ([`Bare::stopper`]). It may outlive the compartment.
 #[derive(Clone)]
@@ -32,17 +37,18 @@ impl<'a> Bare<'a> {
     /// One whose memory is `pool`, from address 0. `name` is the hypervisor's, as the code reads it.
     /// Nothing of the pool is taken for it: what is not there yet comes as the code reaches for it.
     pub fn new(pool: &'a Pool, name: &[u8; 12]) -> Result<Self> {
-        Self::made(pool, name, false)
+        Self::made(pool, name, None)
     }
 
-    /// As [`Bare::new`], with the last faults of the code kept ([`Bare::faults`]), for whoever looks into it.
-    /// Each leaves the compartment and goes back to the code, which costs time. An error of the kind
+    /// As [`Bare::new`], with a run ending at every fault of the code ([`Left::Fault`]), for whoever looks
+    /// into it, and with `steps` after every instruction ([`Left::Step`]), but not in the code's own handler
+    /// of a fault. An error of the kind
     /// [`std::io::ErrorKind::Unsupported`] where the host has no way for it.
-    pub fn watching(pool: &'a Pool, name: &[u8; 12]) -> Result<Self> {
-        Self::made(pool, name, true)
+    pub fn watching(pool: &'a Pool, name: &[u8; 12], steps: bool) -> Result<Self> {
+        Self::made(pool, name, Some(steps))
     }
 
-    fn made(pool: &'a Pool, name: &[u8; 12], watch: bool) -> Result<Self> {
+    fn made(pool: &'a Pool, name: &[u8; 12], watch: Option<bool>) -> Result<Self> {
         if pool.len() > LOCAL_APIC {
             return Err(Error::other(
                 "the guest's memory reaches the address of the processor's own interrupt controller",
@@ -51,11 +57,6 @@ impl<'a> Bare<'a> {
         Ok(Self {
             host: host::Bare::new(pool, *name, watch)?,
         })
-    }
-
-    /// The last faults, the oldest first. None where they are not kept.
-    pub fn faults(&self) -> Vec<Fault> {
-        self.host.faults()
     }
 
     /// What stops its run from another thread. An error of the kind [`std::io::ErrorKind::Unsupported`] on a
@@ -71,6 +72,12 @@ impl<'a> Bare<'a> {
     /// The processor's own interrupt controller. `None` on a host that does not tell.
     pub fn controller(&self) -> Option<Controller> {
         self.host.controller()
+    }
+
+    /// Has a run end whenever the code touches a page of these `stretches` of memory, each its first byte and
+    /// its length ([`Left::Touch`]). Only for a compartment that is watched ([`Bare::watching`]).
+    pub fn look_at(&mut self, stretches: &[(u64, u64)]) -> Result<()> {
+        self.host.look_at(stretches)
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {

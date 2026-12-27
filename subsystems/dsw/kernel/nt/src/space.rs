@@ -40,6 +40,8 @@ pub enum Holds {
     Processor,
     Settings,
     Letters,
+    /// What the firmware goes on using.
+    Firmware,
     /// Nothing.
     Free,
 }
@@ -55,11 +57,12 @@ impl Holds {
             Holds::Processor => "LoaderStartupPcrPage",
             Holds::Settings => "LoaderRegistryData",
             Holds::Letters => "LoaderNlsData",
+            Holds::Firmware => "LoaderFirmwarePermanent",
             Holds::Free => "LoaderFree",
         }
     }
 
-    pub const ALL: [Holds; 8] = [
+    pub const ALL: [Holds; 9] = [
         Holds::SystemCode,
         Holds::Heap,
         Holds::Data,
@@ -67,6 +70,7 @@ impl Holds {
         Holds::Processor,
         Holds::Settings,
         Holds::Letters,
+        Holds::Firmware,
         Holds::Free,
     ];
 }
@@ -112,6 +116,19 @@ impl<'a> Space<'a> {
         self.memory
     }
 
+    /// Has the kernel read the first page of memory at address 0. The start of every PC has it so, with what
+    /// the firmware of old kept there, and the kernel copies it whichever firmware there is. It is empty, and
+    /// nobody can write there.
+    pub fn lowest(&mut self) -> Result<()> {
+        let first = Stretch {
+            at: 0,
+            len: PAGE,
+            holds: Holds::Firmware,
+        };
+        self.taken.insert(0, first);
+        self.map(0, 0, PAGE, Access::READ)
+    }
+
     /// Takes `len` bytes for what `holds` says, whole pages from a multiple of `grain` on.
     pub fn take(&mut self, len: u64, grain: u64, holds: Holds) -> Result<u64> {
         let at = self.next.next_multiple_of(grain.max(PAGE));
@@ -135,9 +152,12 @@ impl<'a> Space<'a> {
         Ok(KERNEL + at)
     }
 
-    /// Room for the kernel's image, `len` bytes.
-    pub fn take_image(&mut self, len: u64) -> Result<u64> {
-        self.take(len, LARGE, Holds::SystemCode)
+    /// Room for an image of the kernel's, `len` bytes, with `behind` bytes of addresses after it that lead
+    /// nowhere and that nothing else gets.
+    pub fn take_image(&mut self, len: u64, behind: u64) -> Result<u64> {
+        let at = self.take(len, LARGE, Holds::SystemCode)?;
+        self.next = self.next.saturating_add(behind).next_multiple_of(PAGE);
+        Ok(at)
     }
 
     /// Writes `bytes` at `at` of memory. Pages of zeros are not touched: they are zeros already.
@@ -298,6 +318,20 @@ pub fn read(memory: &Pool, top: u64, address: u64) -> Option<u64> {
     word_in(memory, at).ok()
 }
 
+/// Writes `bytes` at `address`, as [`read`] finds it. `None`, and nothing or a part written, where nothing is.
+pub fn write(memory: &Pool, top: u64, address: u64, bytes: &[u8]) -> Option<()> {
+    let mut done = 0;
+    while done < bytes.len() {
+        let now = address.checked_add(done as u64)?;
+        let len = (PAGE - now % PAGE).min((bytes.len() - done) as u64) as usize;
+        let at = found(memory, top, now).ok()??;
+        memory.commit(at, len as u64).ok()?;
+        memory.write(at, &bytes[done..done + len]).ok()?;
+        done += len;
+    }
+    Some(())
+}
+
 /// An entry of a table that is the kernel's alone.
 fn entry(for_programs: u64) -> u64 {
     for_programs & !USER
@@ -311,14 +345,19 @@ mod tests {
     fn w_fr9_the_start_touches_only_the_pages_it_fills_and_says_what_all_of_them_hold() {
         let memory = Pool::create(64 << 20).unwrap();
         let mut space = Space::new(&memory).unwrap();
-        let image = space.take_image(3 * PAGE + 1).unwrap();
+        let image = space.take_image(3 * PAGE + 1, 2 * PAGE).unwrap();
         assert_eq!(image % LARGE, 0);
+        space.lowest().unwrap();
+        assert_eq!(space.find(8), Ok(Some(8)));
         let settings = space.give(&[7; 5000], Holds::Settings).unwrap();
         assert_eq!(
             space.find(settings + 4999),
             Ok(Some(settings - KERNEL + 4999))
         );
         assert_eq!(space.find(settings + 2 * PAGE), Ok(None));
+        // Nothing is right behind the image.
+        assert!(settings - KERNEL >= image + 6 * PAGE);
+        assert_eq!(space.find(KERNEL + image + 4 * PAGE), Ok(None));
         let mut read = [0; 2];
         memory.read(settings - KERNEL + 4999, &mut read).unwrap();
         assert_eq!(read, [7, 0]);

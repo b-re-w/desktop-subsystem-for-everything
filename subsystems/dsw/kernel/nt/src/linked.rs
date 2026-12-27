@@ -11,6 +11,8 @@ use dsx_memory::{Access, PAGE};
 
 /// The library that has the list of API sets.
 const API_SETS: &str = "apisetschema.dll";
+/// The part of the kernel with the code that it has every image find right behind itself.
+const BEHIND: &str = "KSCP";
 /// The longest way from a name to what it stands for, through libraries that give another's.
 const FARTHEST: usize = 8;
 
@@ -54,6 +56,9 @@ pub struct Linked {
     pub absent: Vec<String>,
     /// The list of the API sets, as the system has it. The kernel looks there for its programs.
     pub sets: Vec<u8>,
+    /// How many bytes of addresses are left free behind each of them, for the kernel to put code of its own
+    /// there.
+    pub behind: u32,
 }
 
 /// A library whose addresses are not all filled in yet.
@@ -70,6 +75,8 @@ struct Linker<'a, 'm> {
     files: &'a dyn Files,
     sets: Option<ApiSets>,
     loaded: Vec<Loading>,
+    /// As in [`Linked`].
+    behind: u32,
 }
 
 /// A library's name without its ending: how one names another it gives something of.
@@ -87,6 +94,7 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         files,
         sets,
         loaded: Vec::new(),
+        behind: 0,
     };
     linker.library(&kernel.to_ascii_lowercase())?;
     let mut absent: Vec<String> = Vec::new();
@@ -123,6 +131,7 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         libraries,
         absent,
         sets: linker.sets.map(|sets| sets.list).unwrap_or_default(),
+        behind: linker.behind,
     })
 }
 
@@ -156,7 +165,12 @@ impl Linker<'_, '_> {
 
     fn load(&mut self, name: &str, file: &[u8]) -> Result<Loading> {
         let image = Image::read(file)?;
-        let at = self.space.take_image(image.len.into())?;
+        if self.loaded.is_empty() {
+            let own = image.sections.iter().find(|one| one.name == BEHIND);
+            self.behind = own.map_or(0, |own| own.len.next_multiple_of(PAGE as u32));
+        }
+        let behind = self.behind.into();
+        let at = self.space.take_image(image.len.into(), behind)?;
         let base = KERNEL + at;
         let mut bytes = image.laid_out();
         // Before the addresses are changed: these lists are of places in the image.

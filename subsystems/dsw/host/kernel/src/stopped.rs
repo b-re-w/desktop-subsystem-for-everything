@@ -1,15 +1,18 @@
 //! Where the kernel stopped, by the names its maker gives its places, for whoever looks into it.
 
+use std::collections::BTreeMap;
+
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
-use dsw_nt::start::{Ran, Ready};
+use dsw_nt::start::{stack, Met, Ran, Ready};
 use dsw_nt::symbols::{name_of, place_of, Symbols};
 use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
-/// How much of the stack is looked at for where the code came from.
-const WORDS: u64 = 128;
+const PAGE_FAULT: u8 = 14;
+/// How many faults are told with their stacks: the first one, and of the next those that are no page faults.
+const WHOLE: usize = 4;
 
 /// The place `at` as `library+distance`, and by its name when it is the kernel's. `None` when no library
 /// is there.
@@ -48,7 +51,6 @@ fn region(ready: &Ready, symbols: &[u8], at: u64) -> String {
 
 /// A fault in words.
 fn fault(ready: &Ready, symbols: &[u8], fault: &Fault) -> String {
-    const PAGE_FAULT: u8 = 14;
     let from = region(ready, symbols, fault.at);
     let mut said = format!("fault {} (code {:#x}) at {from}", fault.vector, fault.code);
     if fault.vector == PAGE_FAULT {
@@ -75,6 +77,24 @@ pub fn stands(ready: &Ready, symbols: &[u8], standing: &Standing) -> String {
     place(ready, symbols, at).unwrap_or_else(|| format!("{at:#x}"))
 }
 
+/// A word, and what is there when it is an address of the kernel's.
+fn word_told(ready: &Ready, symbols: &[u8], word: u64) -> String {
+    if word < KERNEL {
+        return format!("{word:#x}");
+    }
+    format!("{word:#x}, {}", region(ready, symbols, word))
+}
+
+/// Says which places of the libraries are on a stack. Not every one is a caller: a word there may have been
+/// left by code that returned.
+fn callers(ready: &Ready, symbols: &[u8], stack: &[u64]) {
+    for (index, word) in stack.iter().enumerate() {
+        if let Some(said) = place(ready, symbols, *word) {
+            println!("  stack+{:#x}: {said}", index * 8);
+        }
+    }
+}
+
 /// Says why the kernel gave up, if it did: it keeps the number of the reason and four more there.
 fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     let Some(kernel) = ready.linked.libraries.first() else {
@@ -91,6 +111,143 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     }
 }
 
+/// The address that `place` is: a name of the symbols', a number, `gates` for where the processor's gates are
+/// `processor` for what the kernel keeps of it or `handed` for
+/// what the loader hands it, with `+` and a number behind it for what is further on.
+/// With `*` before it, it is where that place leads.
+pub fn address(
+    ready: &Ready,
+    symbols: &[u8],
+    read: &dyn Fn(u64) -> Option<u64>,
+    place: &str,
+) -> Option<u64> {
+    if let Some(place) = place.strip_prefix('*') {
+        return read(address(ready, symbols, read, place)?);
+    }
+    let number = |text: &str| match text.strip_prefix("0x") {
+        Some(digits) => u64::from_str_radix(digits, 16).ok(),
+        None => text.parse().ok(),
+    };
+    if let Some((place, more)) = place.split_once('+') {
+        return address(ready, symbols, read, place)?.checked_add(number(more)?);
+    }
+    let register = |wanted| {
+        let mut all = ready.start.registers.iter().rev();
+        all.find_map(|(reg, value)| match value {
+            Value::Word(word) if *reg == wanted => Some(*word),
+            _ => None,
+        })
+    };
+    match place {
+        "gates" => Some(ready.start.gates.base),
+        "processor" => register(Reg::GsBase),
+        "handed" => register(Reg::Rcx),
+        _ => number(place).or_else(|| {
+            let kernel = ready.linked.libraries.first()?;
+            let inside = place_of(symbols, &kernel.sections, place)?;
+            Some(kernel.base + u64::from(inside))
+        }),
+    }
+}
+
+/// The first of the tables that the processor begins with.
+pub fn tables(ready: &Ready) -> Option<u64> {
+    ready
+        .start
+        .registers
+        .iter()
+        .find_map(|(reg, value)| match value {
+            Value::Word(word) if *reg == Reg::Cr3 => Some(*word),
+            _ => None,
+        })
+}
+
+/// What a mark is: 32 bits that no address has, and the number of the mark.
+const MARK: u64 = 0xAAAA_0000;
+
+/// Puts a mark of its own into every word that is zero of the structure that `asked` names, as [`show`] takes
+/// it, before the kernel starts, and says which is whose: a mark that turns up later says which field was
+/// read. `next` counts them. Behind a `-` are the fields that are left alone, with commas between them.
+pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mut u64) {
+    let Some(tables) = tables(ready) else {
+        return;
+    };
+    let read = |at: u64| space::read(memory, tables, at);
+    let (whole, without) = asked.split_once('-').unwrap_or((asked, ""));
+    let without: Vec<&str> = without.split(',').collect();
+    let found = whole.split_once(':').and_then(|(place, name)| {
+        let at = address(ready, symbols, &read, place)?;
+        Some((at, Symbols::read(symbols).ok()?.layout(name).ok()?))
+    });
+    let Some((at, layout)) = found else {
+        return println!("{asked}: there is no such place or structure to mark");
+    };
+    let mut places: BTreeMap<usize, &str> = BTreeMap::new();
+    for (name, place) in &layout.fields {
+        places.entry(*place).or_insert(name);
+    }
+    let ends = places.keys().copied().skip(1).chain([layout.len]);
+    for ((place, name), end) in places.iter().zip(ends) {
+        let into = at + *place as u64;
+        if end - place != 8 || read(into) != Some(0) || without.contains(name) {
+            continue;
+        }
+        *next += 1;
+        let word = MARK + *next;
+        if space::write(memory, tables, into, &word.to_le_bytes()).is_some() {
+            println!("mark {word:#x}: {asked} +{place:#x} {name}");
+        }
+    }
+}
+
+/// Says what is in the kernel's memory now, for `asked` as `place:_STRUCTURE`: every field that is not zero, by
+/// its first word. Without a structure it is the word at the place. The place is what [`address`] takes.
+pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, asked: &str) {
+    let read = |at: u64| space::read(memory, standing.tables, at);
+    let (place, name) = match asked.split_once(':') {
+        Some((place, name)) => (place, Some(name)),
+        None => (asked, None),
+    };
+    let Some(at) = address(ready, symbols, &read, place) else {
+        return println!("{asked}: there is no such place");
+    };
+    let Some(name) = name else {
+        let word = read(at).map(|word| word_told(ready, symbols, word));
+        let word = word.unwrap_or_else(|| "no page is there".to_owned());
+        return println!("{asked} at {at:#x}: {word}");
+    };
+    let layout = Symbols::read(symbols).and_then(|known| known.layout(name));
+    let layout = match layout {
+        Ok(layout) => layout,
+        Err(why) => return println!("{asked}: {why}"),
+    };
+    println!("{asked} at {at:#x}:");
+    // Several fields are at one place where parts of it have names of their own.
+    let mut places: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+    for (name, place) in &layout.fields {
+        places.entry(*place).or_default().push(name);
+    }
+    let ends = places.keys().copied().skip(1).chain([layout.len]);
+    for ((place, names), end) in places.iter().zip(ends) {
+        let Some(word) = read(at + *place as u64) else {
+            println!("  +{place:#x} {}: no page is there", names[0]);
+            continue;
+        };
+        let word = match end - place {
+            len @ 0..8 => word & ((1 << (len * 8)) - 1),
+            _ => word,
+        };
+        if word != 0 {
+            let more = match names.len() {
+                1 => String::new(),
+                all => format!(" and {} more", all - 1),
+            };
+            let told = word_told(ready, symbols, word);
+            println!("  +{place:#x} {}{more}: {told}", names[0]);
+        }
+    }
+}
+
 /// Says what is known of how a run stands, and gives where it does.
 pub fn told(
     ready: &Ready,
@@ -99,8 +256,39 @@ pub fn told(
     ran: &Ran,
     standing: &Standing,
 ) -> String {
-    for one in &ran.faults {
+    for (
+        index,
+        Met {
+            fault: one,
+            standing,
+            stack,
+        },
+    ) in ran.faults.iter().enumerate()
+    {
         println!("{}", fault(ready, symbols, one));
+        if index == 0 || (index < WHOLE && one.vector != PAGE_FAULT) {
+            let [rcx, rdx, r8, r9] = standing.given;
+            println!(
+                "  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}, rax {:#x}",
+                standing.result
+            );
+            let names = ["rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15"];
+            for (name, word) in names.iter().zip(standing.kept) {
+                println!("  {name} {}", word_told(ready, symbols, word));
+            }
+            // All of it: what the callers kept there says what they were given.
+            println!(
+                "  its stack is at {}",
+                word_told(ready, symbols, standing.stack)
+            );
+            for (index, word) in stack.iter().enumerate() {
+                println!(
+                    "  stack+{:#x}: {}",
+                    index * 8,
+                    word_told(ready, symbols, *word)
+                );
+            }
+        }
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
     gave_up(ready, symbols, &read);
@@ -129,13 +317,7 @@ pub fn told(
         standing.tables,
         standing.fault
     );
-    // Not every one of these is a caller: a word on the stack may have been left by code that returned.
-    for index in 0..WORDS {
-        let at = standing.stack.wrapping_add(index * 8);
-        if let Some(said) = read(at).and_then(|word| place(ready, symbols, word)) {
-            println!("  stack+{:#x}: {said}", index * 8);
-        }
-    }
+    callers(ready, symbols, &stack(memory, standing));
     if let Ok(known) = Symbols::read(symbols) {
         let block = ready.start.registers.iter().rev();
         let block = block.into_iter().find_map(|(reg, value)| match value {
@@ -143,7 +325,10 @@ pub fn told(
             _ => None,
         });
         let names = empty(&known, &read, block.unwrap_or(0));
-        println!("empty in what was handed: {}", names.join(", "));
+        println!(
+            "addresses in what was handed that lead nowhere: {}",
+            names.join(", ")
+        );
     }
     stands(ready, symbols, standing)
 }

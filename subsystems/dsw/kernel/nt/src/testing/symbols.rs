@@ -27,10 +27,17 @@ fn number(number: u32) -> Vec<u8> {
     }
 }
 
+/// A field that is an address.
 pub fn member(at: u32, name: &str) -> Vec<u8> {
+    member_of(0x603, at, name)
+}
+
+/// A field of the type `kind`.
+pub fn member_of(kind: u32, at: u32, name: &str) -> Vec<u8> {
     let entry = [
         &0x150Du16.to_le_bytes()[..],
-        &[3, 0, 0x23, 0, 0, 0],
+        &[3, 0],
+        &kind.to_le_bytes(),
         &number(at),
         name.as_bytes(),
         &[0],

@@ -9,8 +9,9 @@
 //! it is what no memory answers: a port, a register of the processor's that the hypervisor does not
 //! know, an address where nothing is. There is no device among them.
 //!
-//! The processor is described as the host's own, with two differences that are true of it: it is
-//! alone, and it runs under a hypervisor, whose name is the one that is given.
+//! The processor is described as the host's own, with three differences that are true of it: it is
+//! alone, it runs under a hypervisor, whose name is the one that is given, and it can do only what that
+//! hypervisor lets it.
 
 use crate::x86_64::{Reg, Value};
 
@@ -24,7 +25,7 @@ mod machine;
     target_arch = "x86_64",
     any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
 ))]
-pub use machine::{Bare, Stopper};
+pub use machine::{ticks, Bare, Stopper};
 
 /// Where a table of the processor's is, and its last byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,14 @@ pub enum Left {
     RegisterRead { number: u32 },
     /// It wrote one. [`Bare::refuse`] says that there is none.
     RegisterWrite { number: u32, value: u64 },
+    /// It made a fault, where they are watched for ([`Bare::watching`]). It stands there still, and the next
+    /// run goes on to its own handler.
+    Fault(Fault),
+    /// It went on to the instruction at `at`, where each is told of ([`Bare::watching`]).
+    Step { at: u64 },
+    /// It is about to touch the byte `at` of the memory that is looked at ([`Bare::look_at`]), with the
+    /// instruction at `from`. The next run has it do so.
+    Touch { at: u64, write: bool, from: u64 },
     /// It reached for memory where the compartment has none.
     Missing { at: u64, write: bool },
     /// Whoever runs it was interrupted ([`Error`]'s kind of the same name).
@@ -113,11 +122,81 @@ pub struct Standing {
     pub flags: u64,
     /// The first argument and the result of a function.
     pub result: u64,
+    /// The first four of a function on Windows: rcx, rdx, r8 and r9.
+    pub given: [u64; 4],
+    /// Those that a function there leaves as they were: rbx, rbp, rsi, rdi and r12 to r15.
+    pub kept: [u64; 8],
     pub tables: u64,
     /// The last address that a page fault was at.
     pub fault: u64,
     /// The code runs with a program's rights.
     pub program: bool,
+}
+
+/// A page fault, and the fault that a processor makes of two.
+#[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
+const PAGE_FAULT: u8 = 14;
+#[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
+const DOUBLE_FAULT: u8 = 8;
+
+/// What a processor does with a fault.
+#[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// It goes to the fault's handler.
+    Goes,
+    /// It goes to that of [`DOUBLE_FAULT`] instead, with a code of 0.
+    Doubles,
+    /// It stops for good.
+    Stops,
+}
+
+/// What a processor does with the fault `next` that it made on its way to the handler of `first`, as its
+/// maker's manual has it in a table.
+#[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
+fn then(first: u8, next: u8) -> Then {
+    // Divide error, those of a segment, protection, and control protection.
+    let adds = |vector: u8| matches!(vector, 0 | 10..=13 | 21);
+    // Virtualization's own counts as one too.
+    let pages = |vector: u8| matches!(vector, PAGE_FAULT | 20);
+    match first {
+        DOUBLE_FAULT if adds(next) || pages(next) => Then::Stops,
+        _ if adds(first) && adds(next) => Then::Doubles,
+        _ if pages(first) && (adds(next) || pages(next)) => Then::Doubles,
+        _ => Then::Goes,
+    }
+}
+
+/// Where the processor reads and writes on its way to a handler: the gate, the segments, its state, and the
+/// stack that it goes on to.
+#[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Way {
+    gate: u64,
+    segments: Table,
+    task: Table,
+    /// Where the stack ends that the handler begins with.
+    stack: u64,
+}
+
+/// Whether `fault`, made where the code still stands as it did when the processor was sent to a handler, was
+/// made on that way. If not, the handler came back and the code made it again.
+#[cfg_attr(not(all(target_arch = "x86_64", windows)), allow(dead_code))]
+fn is_on_way(fault: &Fault, way: &Way) -> bool {
+    let within = |base: u64, len: u64| fault.address.wrapping_sub(base) < len;
+    match fault.vector {
+        // Their code says that it was nothing that the instruction itself did.
+        10..=13 => fault.code & 1 != 0,
+        PAGE_FAULT => {
+            // Five words and a code are put on the stack, which begins at a multiple of 16.
+            const FRAME: u64 = 6 * 8;
+            within(way.gate, 16)
+                || within(way.segments.base, u64::from(way.segments.limit) + 1)
+                || within(way.task.base, u64::from(way.task.limit) + 1)
+                || within((way.stack & !15).wrapping_sub(FRAME), FRAME)
+        }
+        _ => false,
+    }
 }
 
 /// Where a processor has its own interrupt controller as it starts. The hypervisor answers there.
@@ -133,8 +212,8 @@ pub const LOCAL_APIC: u64 = 0xFEE0_0000;
 )]
 const HYPERVISOR: u32 = 0x4000_0000;
 
-/// What `cpuid` says of the one processor of such a compartment, for the four `values` that the host's
-/// own says for the leaf: eax, ebx, ecx and edx. `on` is what the code turned on (CR4), of which two bits
+/// What `cpuid` says of the one processor of such a compartment, for the four `values` that the
+/// host's hypervisor says for the leaf: eax, ebx, ecx and edx. `on` is what the code turned on (CR4), of which two bits
 /// say.
 // It is the same on every host, and used on those that make such a compartment.
 #[cfg_attr(
@@ -179,6 +258,49 @@ fn described(leaf: u32, subleaf: u32, values: [u32; 4], name: &[u8; 12], on: u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x_nfr7_faults_on_the_way_to_a_handler_end_as_on_any_processor() {
+        const UNKNOWN: u8 = 6;
+        const PROTECTION: u8 = 13;
+        // Without any gate: each is the reason of the next, and the last one stops it.
+        assert_eq!(then(UNKNOWN, PROTECTION), Then::Goes);
+        assert_eq!(then(PROTECTION, PROTECTION), Then::Doubles);
+        assert_eq!(then(DOUBLE_FAULT, PROTECTION), Then::Stops);
+        // A page may be missing on the way to another handler, but not to that of missing pages.
+        assert_eq!(then(PROTECTION, PAGE_FAULT), Then::Goes);
+        assert_eq!(then(PAGE_FAULT, PAGE_FAULT), Then::Doubles);
+        assert_eq!(then(PAGE_FAULT, PROTECTION), Then::Doubles);
+        assert_eq!(then(DOUBLE_FAULT, PAGE_FAULT), Then::Stops);
+        assert_eq!(then(PAGE_FAULT, UNKNOWN), Then::Goes);
+    }
+
+    #[test]
+    fn x_nfr7_a_fault_that_comes_again_is_not_one_on_the_way() {
+        let table = |base, limit| Table { base, limit };
+        let way = Way {
+            gate: 0x1000 + 14 * 16,
+            segments: table(0x3000, 87),
+            task: table(0x4000, 103),
+            stack: 0x9008,
+        };
+        let fault = |vector, code, address| Fault {
+            vector,
+            code,
+            address,
+            at: 0x100,
+        };
+        let is = |vector, code, address| is_on_way(&fault(vector, code, address), &way);
+        // No gate for number 6, and a segment that the instruction itself named.
+        assert!(is(13, 6 << 3 | 3, 0));
+        assert!(!is(13, 0x18, 0) && !is(13, 0, 0) && !is(6, 0, 0) && !is(0, 0, 0));
+        for address in [0x10E0, 0x10EF, 0x3010, 0x4004, 0x8FD0, 0x8FFF] {
+            assert!(is(14, 2, address), "{address:#x}");
+        }
+        for address in [0x10, 0x10D0, 0x10F0, 0x3058, 0x9000, 0x8FC8] {
+            assert!(!is(14, 2, address), "{address:#x}");
+        }
+    }
 
     #[test]
     fn x_fr24_the_one_processor_is_the_hosts_and_says_that_a_hypervisor_is_there() {

@@ -2,6 +2,7 @@
 //! where the settings and the tables of letters are. Where each field is, the kernel's own symbols say.
 
 use crate::acpi::Tables;
+use crate::firmware;
 use crate::linked::Linked;
 use crate::space::{Holds, Space, KERNEL};
 use crate::symbols::{Layout, Symbols};
@@ -11,6 +12,10 @@ use dsx_syscall::bare::Start;
 
 /// How long the first stack is.
 const STACK: u64 = 6 * PAGE;
+/// How much room is behind it. The kernel takes more stacks of that length there, for its faults and its
+/// interrupts, each behind a page that it leaves alone, without a word in what it is handed. It was seen to
+/// use two.
+const MORE_STACKS: u64 = 4 * STACK;
 
 /// The tables of letters: of the two old sets of them, and of small and large ones.
 #[derive(Debug, Clone, Default)]
@@ -93,6 +98,18 @@ impl<'a> Filled<'a> {
     }
 }
 
+/// How fast the processor's counter is, which a loader measures: no clock beside it is there to measure by.
+fn ticks() -> Option<u64> {
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    {
+        dsx_syscall::bare::ticks()
+    }
+    #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+    {
+        None
+    }
+}
+
 /// The time now as the system counts it: tenths of a microsecond since the year 1601.
 fn now() -> u64 {
     const UNTIL_1970: u64 = 11_644_473_600 * 10_000_000;
@@ -117,8 +134,9 @@ fn linked(space: &mut Space<'_>, head: u64, parts: &[u64]) -> Result<()> {
 pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Result<Handed> {
     let layout = symbols.layout("_LOADER_PARAMETER_BLOCK")?;
     let more = symbols.layout("_LOADER_PARAMETER_EXTENSION")?;
-    let stack = space.take(STACK, PAGE, Holds::Stack)?;
-    space.map(KERNEL + stack, stack, STACK, dsx_memory::Access::READ_WRITE)?;
+    let whole = STACK + MORE_STACKS;
+    let stack = space.take(whole, PAGE, Holds::Stack)?;
+    space.map(KERNEL + stack, stack, whole, dsx_memory::Access::READ_WRITE)?;
     let stack = KERNEL + stack + STACK;
 
     // First a place for each, so that they can name each other.
@@ -149,6 +167,12 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         extension.word("CodeIntegrityData", at)?;
         extension.number("CodeIntegrityDataSize", layout.len as u32)?;
     }
+    if let Some(ticks) = ticks().filter(|_| extension.has("ProcessorCounterFrequency")) {
+        extension.word("ProcessorCounterFrequency", ticks)?;
+    }
+    if extension.has("KernelScpReserveSize") {
+        extension.number("KernelScpReserveSize", given.linked.behind)?;
+    }
     if extension.has("SystemTime") {
         extension.word("SystemTime", now())?;
     }
@@ -166,7 +190,12 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     if block.has("KernelStackSize") {
         block.number("KernelStackSize", STACK as u32)?;
     }
-    let (processor, inner) = first_processor(space, symbols, given.processor)?;
+    // The thread that runs when there is nothing to do has a stack of its own, since the first one is in use
+    // as that thread is made.
+    let idle = space.take(STACK, PAGE, Holds::Stack)?;
+    space.map(KERNEL + idle, idle, STACK, dsx_memory::Access::READ_WRITE)?;
+    let idle = KERNEL + idle + STACK;
+    let (processor, inner) = first_processor(space, symbols, given.processor, idle)?;
     block.word("Prcb", inner)?;
     block.number("RegistryLength", given.settings.len() as u32)?;
     let settings = space.give(given.settings, Holds::Settings)?;
@@ -210,6 +239,13 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         let computer = space.give(&vec![0; layout.len], Holds::Heap)?;
         block.word("ConfigurationRoot", computer)?;
     }
+    let mut resources = None;
+    if block.has("FirmwareInformation") {
+        if let Some((told, list)) = firmware::put(space, symbols)? {
+            block.put("FirmwareInformation", &told)?;
+            resources = Some(block_at + (layout.field("FirmwareInformation")? + list) as u64);
+        }
+    }
     block.word("Extension", more_at)?;
 
     space.change(block_at - KERNEL, &block.bytes)?;
@@ -222,6 +258,17 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         for (_, field) in layout.fields.iter().filter(|(name, _)| is_list(name)) {
             linked(space, at + *field as u64, &[])?;
         }
+    }
+    // So it is with those inside its parts, which their own fields tell.
+    for (at, name) in [(block_at, &layout.name), (more_at, &more.name)] {
+        for (field, place) in symbols.addresses(name) {
+            if field.ends_with(".Flink") {
+                linked(space, at + place as u64, &[])?;
+            }
+        }
+    }
+    if let Some(list) = resources {
+        linked(space, list, &[])?;
     }
     let libraries = libraries(space, symbols, given.linked)?;
     let head = layout.field("LoadOrderListHead")? as u64;
@@ -239,7 +286,12 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
 
 /// What the kernel keeps of its first processor (KPCR), which its loader makes: empty, with where it is
 /// itself and where the processor's tables are. Its place, and that of its inner part, which it is told.
-fn first_processor(space: &mut Space<'_>, symbols: &Symbols, begins: &Start) -> Result<(u64, u64)> {
+fn first_processor(
+    space: &mut Space<'_>,
+    symbols: &Symbols,
+    begins: &Start,
+    idle: u64,
+) -> Result<(u64, u64)> {
     let layout = symbols.layout("_KPCR")?;
     let at = space.give(&vec![0; layout.len], Holds::Processor)?;
     let inner = at + layout.field("Prcb")? as u64;
@@ -250,26 +302,35 @@ fn first_processor(space: &mut Space<'_>, symbols: &Symbols, begins: &Start) -> 
     filled.word("Self", at)?;
     filled.word("CurrentPrcb", inner)?;
     space.change(at - KERNEL, &filled.bytes)?;
+    // Beside the processor's tables it finds this structure again, and the stack.
+    let area = symbols.layout("_KPROCESSOR_DESCRIPTOR_AREA")?;
+    let begin = begins.gates.base - area.field("Idt")? as u64 - KERNEL;
+    for (field, word) in [("KernelGsBase", at), ("IdleStack", idle)] {
+        if let Some(place) = area.fields.get(field) {
+            space.change(begin + *place as u64, &word.to_le_bytes())?;
+        }
+    }
     Ok((at, inner))
 }
 
-/// The words of the structure at `block` that hold nothing now, by the names of their fields.
+/// The addresses in the structure at `block`, in its extension and in what is inside both that lead nowhere
+/// now, by the names of their fields.
 pub fn empty(symbols: &Symbols, read: &dyn Fn(u64) -> Option<u64>, block: u64) -> Vec<String> {
-    let Ok(layout) = symbols.layout("_LOADER_PARAMETER_BLOCK") else {
+    let Ok(more) = symbols.layout("_LOADER_PARAMETER_BLOCK") else {
         return Vec::new();
     };
-    let is_empty = |at: usize| {
-        let ends = layout.fields.values().filter(|next| **next > at).min();
-        let is_word = at % 8 == 0 && ends.unwrap_or(&layout.len) - at >= 8;
-        is_word && read(block + at as u64) == Some(0)
-    };
-    let mut found: Vec<_> = layout
-        .fields
-        .iter()
-        .filter(|(_, at)| is_empty(**at))
-        .collect();
-    found.sort_by_key(|(_, at)| **at);
-    found.into_iter().map(|(name, _)| name.clone()).collect()
+    let more = more.field("Extension").ok();
+    let more = more.and_then(|at| read(block + at as u64)).unwrap_or(0);
+    let mut found = Vec::new();
+    for (name, before, from) in [
+        ("_LOADER_PARAMETER_BLOCK", "", block),
+        ("_LOADER_PARAMETER_EXTENSION", "Extension.", more),
+    ] {
+        let mut addresses = symbols.addresses(name);
+        addresses.retain(|(_, at)| from != 0 && read(from + *at as u64) == Some(0));
+        found.extend((addresses.into_iter()).map(|(name, _)| format!("{before}{name}")));
+    }
+    found
 }
 
 /// The entries of the libraries, each at the place its part of the list is.

@@ -3,11 +3,11 @@
 //! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
 //! sleeps in the host until there is something for it.
 
-use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, Table, HYPERVISOR};
+use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISOR};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
-    CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_VCPU_MMAP_SIZE, SET_CPUID2,
-    SET_USER_MEMORY_REGION,
+    CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_TSC_KHZ, GET_VCPU_MMAP_SIZE,
+    SET_CPUID2, SET_USER_MEMORY_REGION,
 };
 use crate::compartment::{set_msrs, Segment};
 use crate::x86_64::{Reg, Value};
@@ -49,6 +49,18 @@ enum Asked {
     Register,
 }
 
+/// What KVM says of a processor of its own.
+pub fn ticks() -> Result<u64> {
+    let kvm = kvm()?;
+    // SAFETY: each request takes a number.
+    let thousands = unsafe {
+        let vm = owned(asked(kvm.as_raw_fd(), CREATE_VM, 0)?);
+        let vcpu = owned(asked(vm.as_raw_fd(), CREATE_VCPU, 0)?);
+        asked(vcpu.as_raw_fd(), GET_TSC_KHZ, 0)?
+    };
+    Ok(thousands as u64 * 1000)
+}
+
 /// Never made.
 #[derive(Clone)]
 pub enum Stopper {}
@@ -79,8 +91,8 @@ impl Drop for Bare<'_> {
 
 impl<'a> Bare<'a> {
     /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
-    pub fn new(pool: &'a Pool, name: [u8; 12], watch: bool) -> Result<Self> {
-        if watch {
+    pub fn new(pool: &'a Pool, name: [u8; 12], watch: Option<bool>) -> Result<Self> {
+        if watch.is_some() {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "the host's KVM does not tell of the faults that the code handles itself",
@@ -142,10 +154,6 @@ impl<'a> Bare<'a> {
         })
     }
 
-    pub fn faults(&self) -> Vec<Fault> {
-        Vec::new()
-    }
-
     /// KVM ends a run for another thread only by a signal to the one that runs it, and this module takes
     /// none of the process's signals.
     pub fn stopper(&self) -> Result<Stopper> {
@@ -153,6 +161,11 @@ impl<'a> Bare<'a> {
             ErrorKind::Unsupported,
             "a run of the host's KVM is not stopped from another thread",
         ))
+    }
+
+    /// Nothing is watched here.
+    pub fn look_at(&mut self, _: &[(u64, u64)]) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
     }
 
     pub fn counts(&self) -> Counts {
@@ -289,6 +302,22 @@ impl<'a> Bare<'a> {
             stack: state.regs.rsp,
             flags: state.regs.rflags,
             result: state.regs.rax,
+            given: [
+                state.regs.rcx,
+                state.regs.rdx,
+                state.regs.r[0],
+                state.regs.r[1],
+            ],
+            kept: [
+                state.regs.rbx,
+                state.regs.rbp,
+                state.regs.rsi,
+                state.regs.rdi,
+                state.regs.r[4],
+                state.regs.r[5],
+                state.regs.r[6],
+                state.regs.r[7],
+            ],
             tables: state.sregs.cr3,
             fault: state.sregs.cr2,
             program: !state.in_kernel(),
