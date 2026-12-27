@@ -337,9 +337,10 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     /// The kernel compared the first with `RegistryBase` and read a hive's first words from the second. One hive in
     /// one piece at both is what it took.
     const HIVE: [usize; 2] = [0x18, 0x20];
-    /// How many bits, and where they are, twice. The kernel copied a bit for each 512 bytes of the hive. They are
-    /// taken to say which of those the loader changed and the file does not have yet, as `DirtyVector` and
-    /// `UnreconciledVector` of the kernel's `_HHIVE` do, which it makes at that place.
+    /// Where bits are, twice, each with a word behind it. The kernel copied a bit for each 512 bytes of the hive from
+    /// what the first said, whatever was in the word behind it. That one is taken to be how many bits there are, and
+    /// the bits to say which parts the loader changed and the file does not have yet, as `DirtyVector` and
+    /// `UnreconciledVector` of the kernel's `_HHIVE` do.
     const BITS: [(usize, usize); 2] = [(0x68, 0x70), (0x78, 0x80)];
     const BIT_IS: u32 = 512;
     let len = u32_at(file, 40).unwrap_or(0);
@@ -354,7 +355,7 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     for place in HIVE {
         put(place, at);
     }
-    for (count, place) in BITS {
+    for (place, count) in BITS {
         // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
         let none = vec![0; bits.div_ceil(64) as usize * 8];
         put(count, bits.into());

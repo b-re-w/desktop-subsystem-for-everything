@@ -450,7 +450,7 @@ mod tests {
 
     fn kernel(code: Vec<u8>) -> Files {
         // The form, the version, the release, and how long the two structures are.
-        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 32];
+        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 48];
         let own = Program {
             base: BASE,
             code,
@@ -711,7 +711,7 @@ mod tests {
         for place in [0x18, 0x20] {
             assert_eq!(word(hives[0] + place), word(block + 80));
         }
-        for (count, place) in [(0x68, 0x70), (0x78, 0x80)] {
+        for (place, count) in [(0x68, 0x70), (0x78, 0x80)] {
             // One for each 512 bytes of what the file says is its length.
             assert_eq!(word(hives[0] + count), 24);
             assert_eq!(word(word(hives[0] + place)), 0);
