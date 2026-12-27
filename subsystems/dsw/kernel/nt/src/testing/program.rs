@@ -1,5 +1,7 @@
 //! A program file of the tests' own: code, data, and the lists that a linker writes.
 
+use crate::pe::NO_COOKIE;
+
 /// Where the code and the data are in the image. The addresses of what is imported are first in the
 /// data, those of one library after the other, each library's with a zero behind them.
 pub const CODE: u32 = 0x1000;
@@ -28,6 +30,8 @@ pub struct Program {
     pub exports: Vec<(&'static str, Gives)>,
     /// Which file of symbols belongs to it.
     pub symbols: Option<[u8; 16]>,
+    /// Where in the image its cookie is.
+    pub cookie: Option<u32>,
 }
 
 fn put(bytes: &mut [u8], at: usize, from: &[u8]) {
@@ -117,7 +121,25 @@ impl Program {
             let entry = words(&[0, 0, 0, 2, told.len() as u32, at, 0]);
             say(6, lists.add(&entry), entry.len());
         }
-        let mut entries: Vec<u8> = (self.addresses.iter())
+        let mut addresses = self.addresses.clone();
+        if let Some(cookie) = self.cookie {
+            put(
+                &mut data,
+                (cookie - DATA) as usize,
+                &NO_COOKIE.to_le_bytes(),
+            );
+            let mut told = vec![0; 96];
+            put(&mut told, 0, &96u32.to_le_bytes());
+            put(
+                &mut told,
+                88,
+                &(self.base + u64::from(cookie)).to_le_bytes(),
+            );
+            let at = lists.add(&told);
+            addresses.push(at + 88);
+            say(10, at, told.len());
+        }
+        let mut entries: Vec<u8> = (addresses.iter())
             .flat_map(|at| {
                 let entry = (10u16 << 12) | (at & 0xFFF) as u16;
                 [

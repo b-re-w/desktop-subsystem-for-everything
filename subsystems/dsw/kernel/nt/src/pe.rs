@@ -19,6 +19,10 @@ const EXPORTS: usize = 0;
 const IMPORTS: usize = 1;
 const RELOCATIONS: usize = 5;
 const DEBUG: usize = 6;
+const LOADING: usize = 10;
+
+/// What a file has where its cookie goes: the number by which its code sees that a stack was written over.
+pub const NO_COOKIE: u64 = 0x2B99_2DDF_A232;
 
 /// The longest image that is taken: many times the kernel, and little enough to be read at once.
 const LONGEST: u32 = 256 << 20;
@@ -109,6 +113,15 @@ pub struct Image<'a> {
     fixed: bool,
 }
 
+/// A cookie of `random`. Its highest 16 bits are zeros, which stop whoever writes over it as a text, and it is
+/// neither nothing nor the number of a file without one.
+fn cookie(random: u64) -> u64 {
+    match random & 0xFFFF_FFFF_FFFF {
+        0 | NO_COOKIE => NO_COOKIE + 1,
+        cookie => cookie,
+    }
+}
+
 fn cut<T>(found: Option<T>, what: &str) -> Result<T> {
     found.ok_or_else(|| format!("{what} is cut off or lies outside the file"))
 }
@@ -189,6 +202,33 @@ impl<'a> Image<'a> {
     fn directory(&self, number: usize) -> Option<(usize, usize)> {
         let (at, len) = *self.directories.get(number)?;
         (len != 0).then_some((at as usize, len as usize))
+    }
+
+    /// Puts `random` where the image `bytes`, which stands at `base`, keeps its cookie. Its loader does so for
+    /// every image, or everybody knows the number that is to be a secret. Nothing is changed in one that
+    /// has none, or that brought a number of its own.
+    pub fn put_cookie(&self, bytes: &mut [u8], base: u64, random: u64) -> Result<()> {
+        // Where the address of the cookie is among what the file tells its loader.
+        const COOKIE: usize = 88;
+        let Some((at, _)) = self.directory(LOADING) else {
+            return Ok(());
+        };
+        // An older file tells less, and says how much.
+        let told = cut(place(bytes, at), "what it tells its loader")?;
+        if told < COOKIE + 8 {
+            return Ok(());
+        }
+        let address = cut(u64_at(bytes, at + COOKIE), "what it tells its loader")?;
+        if address == 0 {
+            return Ok(());
+        }
+        let place = usize::try_from(address.wrapping_sub(base)).ok();
+        let held = place.and_then(|place| Some((place, u64_at(bytes, place)?)));
+        let (place, held) = cut(held, "its cookie")?;
+        if held == NO_COOKIE {
+            put_word(bytes, place, cookie(random));
+        }
+        Ok(())
     }
 
     /// Changes the addresses in the image `bytes` to those it has when it stands at `to`: exactly the

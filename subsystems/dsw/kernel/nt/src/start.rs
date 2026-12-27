@@ -439,6 +439,7 @@ mod tests {
             exports: vec![("NtImageInfo", Gives::At(DATA + 0x200))],
             imports: vec![("hal.dll", vec!["Twice"])],
             symbols: Some(symbols::ID),
+            cookie: None,
         };
         // `lea rax, [rcx + rcx]`, `ret`.
         let hal = Program {

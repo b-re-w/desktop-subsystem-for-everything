@@ -177,6 +177,9 @@ impl Linker<'_, '_> {
         let (imports, exports) = (image.imports(&bytes)?, image.exports(&bytes)?);
         let symbols = image.symbols(&bytes);
         image.relocate(&mut bytes, base)?;
+        let mut random = [0; 8];
+        getrandom::getrandom(&mut random).map_err(|why| format!("random numbers: {why}"))?;
+        image.put_cookie(&mut bytes, base, u64::from_le_bytes(random))?;
         // The header is there to be read, as after every loader.
         let mut rights = vec![(0, PAGE as u32, Access::READ)];
         let sections = image.sections.iter();
@@ -231,6 +234,7 @@ impl Linker<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pe::NO_COOKIE;
     use crate::space::Space;
     use crate::testing::program::{Gives, Program, CODE, DATA};
     use crate::testing::Files;
@@ -248,6 +252,7 @@ mod tests {
             imports: vec![("HAL.dll", vec!["Far", "#1"])],
             exports: vec![("KeOwn", Gives::At(CODE + 8))],
             symbols: Some([7; 16]),
+            cookie: Some(DATA + 0x400),
         };
         let hal = Program {
             base: 0x1_8000_0000,
@@ -302,8 +307,16 @@ mod tests {
                 memory.read(at, into).unwrap();
             }
         }
+        let secret = word(data + 0x400);
+        assert!(secret != 0 && secret != NO_COOKIE && secret >> 48 == 0);
         let header = 0x80 + 24 + 24;
-        for changed in [header, 0x2000, 0x2008, 0x2100] {
+        // The last two are the cookie's address and the cookie.
+        let told = kernel.base + 0x3000;
+        let address = (0..0x200)
+            .map(|at| told + at * 8)
+            .find(|at| word(*at) == data + 0x400);
+        let address = (address.unwrap() - kernel.base) as usize;
+        for changed in [header, 0x2000, 0x2008, 0x2100, address, 0x2400] {
             bytes[changed..changed + 8].fill(0);
             there[changed..changed + 8].fill(0);
         }
