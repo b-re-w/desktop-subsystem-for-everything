@@ -93,6 +93,18 @@ impl<'a> Filled<'a> {
     }
 }
 
+/// How fast the processor's counter is, which a loader measures: no clock beside it is there to measure by.
+fn ticks() -> Option<u64> {
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    {
+        dsx_syscall::bare::ticks()
+    }
+    #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+    {
+        None
+    }
+}
+
 /// The time now as the system counts it: tenths of a microsecond since the year 1601.
 fn now() -> u64 {
     const UNTIL_1970: u64 = 11_644_473_600 * 10_000_000;
@@ -148,6 +160,9 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         let at = space.give(&signatures.bytes, Holds::Heap)?;
         extension.word("CodeIntegrityData", at)?;
         extension.number("CodeIntegrityDataSize", layout.len as u32)?;
+    }
+    if let Some(ticks) = ticks().filter(|_| extension.has("ProcessorCounterFrequency")) {
+        extension.word("ProcessorCounterFrequency", ticks)?;
     }
     if extension.has("SystemTime") {
         extension.word("SystemTime", now())?;
@@ -253,23 +268,24 @@ fn first_processor(space: &mut Space<'_>, symbols: &Symbols, begins: &Start) -> 
     Ok((at, inner))
 }
 
-/// The words of the structure at `block` that hold nothing now, by the names of their fields.
+/// The addresses in the structure at `block`, in its extension and in what is inside both that lead nowhere
+/// now, by the names of their fields.
 pub fn empty(symbols: &Symbols, read: &dyn Fn(u64) -> Option<u64>, block: u64) -> Vec<String> {
-    let Ok(layout) = symbols.layout("_LOADER_PARAMETER_BLOCK") else {
+    let Ok(more) = symbols.layout("_LOADER_PARAMETER_BLOCK") else {
         return Vec::new();
     };
-    let is_empty = |at: usize| {
-        let ends = layout.fields.values().filter(|next| **next > at).min();
-        let is_word = at % 8 == 0 && ends.unwrap_or(&layout.len) - at >= 8;
-        is_word && read(block + at as u64) == Some(0)
-    };
-    let mut found: Vec<_> = layout
-        .fields
-        .iter()
-        .filter(|(_, at)| is_empty(**at))
-        .collect();
-    found.sort_by_key(|(_, at)| **at);
-    found.into_iter().map(|(name, _)| name.clone()).collect()
+    let more = more.field("Extension").ok();
+    let more = more.and_then(|at| read(block + at as u64)).unwrap_or(0);
+    let mut found = Vec::new();
+    for (name, before, from) in [
+        ("_LOADER_PARAMETER_BLOCK", "", block),
+        ("_LOADER_PARAMETER_EXTENSION", "Extension.", more),
+    ] {
+        let mut addresses = symbols.addresses(name);
+        addresses.retain(|(_, at)| from != 0 && read(from + *at as u64) == Some(0));
+        found.extend((addresses.into_iter()).map(|(name, _)| format!("{before}{name}")));
+    }
+    found
 }
 
 /// The entries of the libraries, each at the place its part of the list is.

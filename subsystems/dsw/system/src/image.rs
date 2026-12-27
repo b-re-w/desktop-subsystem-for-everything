@@ -25,7 +25,8 @@ const INSTALLED: [&str; 2] = ["sources", "install.wim"];
 /// The same in a form that this does not read, which the maker's own tool for USB drives writes.
 const OTHERWISE: [&str; 2] = ["sources", "install.esd"];
 
-/// Bytes that are read from any place on.
+/// Bytes that are read from any place on: those of a file, or whatever else gives a stretch when it is
+/// asked for one. Nothing here asks for more than it uses, and every file is asked for at once.
 pub trait Bytes {
     /// Fills `into` with what is at `at`. An error when there is less.
     fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()>;
@@ -42,6 +43,12 @@ impl Bytes for Mutex<File> {
         let mut file = self.lock().unwrap_or_else(PoisonError::into_inner);
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(into)
+    }
+}
+
+impl<B: Bytes + ?Sized> Bytes for Box<B> {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        (**self).read(at, into)
     }
 }
 
@@ -195,6 +202,26 @@ mod tests {
         }
         let why = Image::of(image()).unwrap().system("Server").err().unwrap();
         assert!(why.to_string().contains("Core, Professional"));
+    }
+
+    #[test]
+    fn w_fr4_a_file_is_read_out_of_an_image_by_its_own_stretch_alone() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct Told(Vec<u8>, Rc<RefCell<Vec<usize>>>);
+        impl Bytes for Told {
+            fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+                self.1.borrow_mut().push(into.len());
+                self.0.read(at, into)
+            }
+        }
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let bytes: Box<dyn Bytes> = Box::new(Told(image(), asked.clone()));
+        let system = Image::of(bytes).unwrap().system("Professional").unwrap();
+        asked.borrow_mut().clear();
+        assert_eq!(system.read("tm.sys").unwrap().unwrap(), b"driver");
+        assert_eq!(asked.borrow().len(), 1);
     }
 
     #[test]

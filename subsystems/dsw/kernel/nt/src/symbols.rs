@@ -105,8 +105,8 @@ impl Symbols {
         Some((u16_at(record, 0)?, &record[2..]))
     }
 
-    /// How the structure `name` is laid out.
-    pub fn layout(&self, name: &str) -> Result<Layout> {
+    /// The list of the fields of the structure `name`, and how long it is.
+    fn structure(&self, name: &str) -> Option<(u32, u64)> {
         let numbers = self.first..self.first.saturating_add(self.records.len() as u32);
         // Some are there twice: as drivers know them, cut short, and as the kernel itself does.
         let found = numbers.filter_map(|number| {
@@ -117,7 +117,12 @@ impl Symbols {
             let (len, used) = number_at(record, 16)?;
             (text(record, 16 + used)? == name).then_some((u32_at(record, 4)?, len))
         });
-        let found = found.max_by_key(|(_, len)| *len);
+        found.max_by_key(|(_, len)| *len)
+    }
+
+    /// How the structure `name` is laid out.
+    pub fn layout(&self, name: &str) -> Result<Layout> {
+        let found = self.structure(name);
         let (list, len) = found.ok_or_else(|| format!("this kernel has no structure {name}"))?;
         let mut fields = BTreeMap::new();
         self.fields(list, &mut fields)
@@ -151,7 +156,56 @@ impl Symbols {
         })
     }
 
+    /// The addresses in the structure `name` and in those that are inside it, each by its name and its
+    /// place, in the order of the places. What is one of several things (a union) is not looked into.
+    pub fn addresses(&self, name: &str) -> Vec<(String, usize)> {
+        let mut found = Vec::new();
+        self.addresses_in(name, "", 0, 4, &mut found);
+        found.sort_by_key(|(_, at)| *at);
+        found
+    }
+
+    fn addresses_in(
+        &self,
+        name: &str,
+        before: &str,
+        from: usize,
+        depth: usize,
+        found: &mut Vec<(String, usize)>,
+    ) -> Option<()> {
+        const ADDRESS: u16 = 0x1002;
+        // Of the types without a record, how they are held: as themselves, or by an address of 64 bits.
+        const HELD: u32 = 0x700;
+        const BY_ADDRESS: u32 = 0x600;
+        let (list, _) = self.structure(name)?;
+        let mut inside = Vec::new();
+        self.each_field(list, &mut |field, kind, at| {
+            let whole = format!("{before}{field}");
+            match self.record(kind) {
+                None if kind & HELD == BY_ADDRESS => found.push((whole, from + at)),
+                Some((ADDRESS, _)) => found.push((whole, from + at)),
+                Some((CLASS | STRUCTURE, record)) => {
+                    let own = number_at(record, 16).and_then(|(_, used)| text(record, 16 + used));
+                    inside.extend(own.map(|own| (own.to_owned(), whole, from + at)));
+                }
+                _ => {}
+            }
+        })?;
+        for (own, whole, at) in inside.into_iter().filter(|_| depth > 0) {
+            self.addresses_in(&own, &format!("{whole}."), at, depth - 1, found);
+        }
+        Some(())
+    }
+
     fn fields(&self, list: u32, into: &mut BTreeMap<String, usize>) -> Option<()> {
+        self.each_field(list, &mut |name, _, at| {
+            into.insert(name.to_owned(), at);
+        })
+    }
+
+    /// Tells `each` of every field of `list`: its name, the number of its type, and its place. Of a list of
+    /// numbers it is the number, and no type.
+    fn each_field(&self, list: u32, each: &mut dyn FnMut(&str, u32, usize)) -> Option<()> {
         let mut next = Some(list);
         // A long list goes on in another one, and never more often than there are types.
         for _ in 0..self.records.len() {
@@ -173,13 +227,13 @@ impl Symbols {
                     MEMBER => {
                         let (place, used) = number_at(record, at + 8)?;
                         let name = text(record, at + 8 + used)?;
-                        into.insert(name.to_owned(), usize::try_from(place).ok()?);
+                        each(name, u32_at(record, at + 4)?, usize::try_from(place).ok()?);
                         at += 8 + used + name.len() + 1;
                     }
                     NUMBERED => {
                         let (number, used) = number_at(record, at + 4)?;
                         let name = text(record, at + 4 + used)?;
-                        into.insert(name.to_owned(), usize::try_from(number).ok()?);
+                        each(name, 0, usize::try_from(number).ok()?);
                         at += 4 + used + name.len() + 1;
                     }
                     BASE => at += 8 + number_at(record, at + 8)?.1,
@@ -325,6 +379,21 @@ mod tests {
             (Ok(3), Ok(0x9000))
         );
         assert!(symbols.numbers("_OTHER").is_err());
+    }
+
+    #[test]
+    fn w_fr1_the_addresses_in_a_structure_are_told_with_those_inside_it() {
+        use crate::testing::symbols::member_of;
+        const NUMBER: u32 = 0x23;
+        let file = file(&[
+            fields(&[member_of(NUMBER, 0, "Len"), member(8, "At")]),
+            structure(ONLY_NAMED, 0, 0, "_INNER"),
+            structure(0, 0x1000, 16, "_INNER"),
+            fields(&[member(0, "First"), member_of(0x1001, 16, "Inner")]),
+            structure(0, 0x1003, 32, "_OUTER"),
+        ]);
+        let found = Symbols::read(&file).unwrap().addresses("_OUTER");
+        assert_eq!(found, [("First".into(), 0), ("Inner.At".into(), 24)]);
     }
 
     #[test]

@@ -2,14 +2,14 @@
 
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
-use dsw_nt::start::{Ran, Ready};
+use dsw_nt::start::{stack, Met, Ran, Ready};
 use dsw_nt::symbols::{name_of, place_of, Symbols};
 use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
-/// How much of the stack is looked at for where the code came from.
-const WORDS: u64 = 128;
+/// How many of the first faults are told with their stacks.
+const WHOLE: usize = 2;
 
 /// The place `at` as `library+distance`, and by its name when it is the kernel's. `None` when no library
 /// is there.
@@ -75,6 +75,16 @@ pub fn stands(ready: &Ready, symbols: &[u8], standing: &Standing) -> String {
     place(ready, symbols, at).unwrap_or_else(|| format!("{at:#x}"))
 }
 
+/// Says which places of the libraries are on a stack. Not every one is a caller: a word there may have been
+/// left by code that returned.
+fn callers(ready: &Ready, symbols: &[u8], stack: &[u64]) {
+    for (index, word) in stack.iter().enumerate() {
+        if let Some(said) = place(ready, symbols, *word) {
+            println!("  stack+{:#x}: {said}", index * 8);
+        }
+    }
+}
+
 /// Says why the kernel gave up, if it did: it keeps the number of the reason and four more there.
 fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     let Some(kernel) = ready.linked.libraries.first() else {
@@ -99,8 +109,21 @@ pub fn told(
     ran: &Ran,
     standing: &Standing,
 ) -> String {
-    for one in &ran.faults {
+    for (
+        index,
+        Met {
+            fault: one,
+            standing,
+            stack,
+        },
+    ) in ran.faults.iter().enumerate()
+    {
         println!("{}", fault(ready, symbols, one));
+        if index < WHOLE {
+            let [rcx, rdx, r8, r9] = standing.given;
+            println!("  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}");
+            callers(ready, symbols, stack);
+        }
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
     gave_up(ready, symbols, &read);
@@ -129,13 +152,7 @@ pub fn told(
         standing.tables,
         standing.fault
     );
-    // Not every one of these is a caller: a word on the stack may have been left by code that returned.
-    for index in 0..WORDS {
-        let at = standing.stack.wrapping_add(index * 8);
-        if let Some(said) = read(at).and_then(|word| place(ready, symbols, word)) {
-            println!("  stack+{:#x}: {said}", index * 8);
-        }
-    }
+    callers(ready, symbols, &stack(memory, standing));
     if let Ok(known) = Symbols::read(symbols) {
         let block = ready.start.registers.iter().rev();
         let block = block.into_iter().find_map(|(reg, value)| match value {
@@ -143,7 +160,10 @@ pub fn told(
             _ => None,
         });
         let names = empty(&known, &read, block.unwrap_or(0));
-        println!("empty in what was handed: {}", names.join(", "));
+        println!(
+            "addresses in what was handed that lead nowhere: {}",
+            names.join(", ")
+        );
     }
     stands(ready, symbols, standing)
 }

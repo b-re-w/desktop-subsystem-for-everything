@@ -189,14 +189,42 @@ pub struct Watch<'a> {
     pub stands: &'a mut dyn FnMut(&Ran) -> bool,
 }
 
+/// A fault, with how the processor stood as it was made.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Met {
+    pub fault: Fault,
+    pub standing: Standing,
+    /// The words of the stack from its top on, as far as there are any.
+    pub stack: Vec<u64>,
+}
+
+/// How many faults are kept: the first ones, of which the others may have come, and the last ones.
+#[cfg(target_arch = "x86_64")]
+const FIRST: usize = 8;
+#[cfg(target_arch = "x86_64")]
+const LAST: usize = 24;
+/// How many words of the stack are looked at for where the code came from.
+#[cfg(target_arch = "x86_64")]
+const WORDS: u64 = 128;
+
+/// The words of the stack that `standing` has in `memory`.
+#[cfg(target_arch = "x86_64")]
+pub fn stack(memory: &Pool, standing: &Standing) -> Vec<u64> {
+    let places = (0..WORDS).map(|index| standing.stack.wrapping_add(index * 8));
+    places
+        .map_while(|at| crate::space::read(memory, standing.tables, at))
+        .collect()
+}
+
 /// A run of the kernel's code.
 #[cfg(target_arch = "x86_64")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub ended: Ended,
     pub asked: Asked,
-    /// The last faults it made, where they were watched for.
-    pub faults: Vec<Fault>,
+    /// The first faults it made and the last ones, where they were watched for.
+    pub faults: Vec<Met>,
     pub counts: Counts,
     pub controller: Option<Controller>,
 }
@@ -219,10 +247,11 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
         (watch.begins)(bare.stopper().ok());
     }
     let mut asked = Asked::default();
-    let ran = |bare: &Bare<'_>, ended, asked: &Asked| Ran {
+    let mut faults: Vec<Met> = Vec::new();
+    let ran = |bare: &Bare<'_>, ended, asked: &Asked, faults: &[Met]| Ran {
         ended,
         asked: asked.clone(),
-        faults: bare.faults(),
+        faults: faults.to_vec(),
         counts: bare.counts(),
         controller: bare.controller(),
     };
@@ -240,7 +269,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             }
             Left::PortWrite { port: RETURNED, .. } => {
                 let result = bare.standing().map_err(failed)?.result;
-                return Ok(ran(&bare, Ended::Returned(result), &asked));
+                return Ok(ran(&bare, Ended::Returned(result), &asked, &faults));
             }
             Left::PortWrite { port, .. } => *asked.ports.entry(port).or_default() += 1,
             Left::Interrupted => {
@@ -249,7 +278,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 };
                 let standing = bare.standing().map_err(failed)?;
                 let why = "it was asked to".to_owned();
-                let so_far = ran(&bare, Ended::Stopped(why, standing), &asked);
+                let so_far = ran(&bare, Ended::Stopped(why, standing), &asked, &faults);
                 if !(watch.stands)(&so_far) {
                     return Ok(so_far);
                 }
@@ -267,6 +296,18 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                     bare.refuse().map_err(failed)?;
                 }
             }
+            Left::Fault(fault) => {
+                if faults.len() == FIRST + LAST {
+                    faults.remove(FIRST);
+                }
+                let standing = bare.standing().map_err(failed)?;
+                let stack = stack(memory, &standing);
+                faults.push(Met {
+                    fault,
+                    standing,
+                    stack,
+                });
+            }
             Left::Halted => break "it stopped its processor".to_owned(),
             Left::Missing { at, write } => {
                 let what = if write { "wrote to" } else { "read" };
@@ -276,7 +317,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
         }
     };
     let standing = bare.standing().map_err(failed)?;
-    Ok(ran(&bare, Ended::Stopped(why, standing), &asked))
+    Ok(ran(&bare, Ended::Stopped(why, standing), &asked, &faults))
 }
 
 #[cfg(test)]
@@ -792,7 +833,7 @@ mod tests {
             assert!(matches!(ran.ended, Ended::Stopped(..)), "{ran:?}");
             // The first of its faults is the one that the others came of.
             if cfg!(windows) {
-                let first = ran.faults[0];
+                let first = &ran.faults[0].fault;
                 assert_eq!(
                     (first.vector, first.at),
                     (6, ready.linked.libraries[0].entry)
