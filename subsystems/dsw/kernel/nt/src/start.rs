@@ -643,6 +643,7 @@ mod tests {
         // The end of a stack of its own.
         let idle = word(gates + 4216);
         assert_ne!(idle, word(block + 64));
+        assert_eq!(word(ready.start.task.1.base + 4), idle);
         assert_eq!(read(idle - 8, 8), [0; 8]);
         let symbols = Symbols::read(&structures()).unwrap();
         let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);

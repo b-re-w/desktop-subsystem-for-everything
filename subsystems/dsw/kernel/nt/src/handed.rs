@@ -302,6 +302,11 @@ fn first_processor(
     filled.word("Self", at)?;
     filled.word("CurrentPrcb", inner)?;
     space.change(at - KERNEL, &filled.bytes)?;
+    // It takes the first thread's stack from where the processor's state has the one for whoever comes from a
+    // program.
+    const FOR_PROGRAMS: u64 = 4;
+    let state = begins.task.1.base - KERNEL;
+    space.change(state + FOR_PROGRAMS, &idle.to_le_bytes())?;
     // Beside the processor's tables it finds this structure again, and the stack.
     let area = symbols.layout("_KPROCESSOR_DESCRIPTOR_AREA")?;
     let begin = begins.gates.base - area.field("Idt")? as u64 - KERNEL;
