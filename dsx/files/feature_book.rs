@@ -5,9 +5,9 @@
 //! feature needs which stays. What the guest starts with is no feature's to give: it stays whatever goes.
 //!
 //! A use is told as a piece is shown to the guest first and as a program ends that had it in its memory. A guest
-//! that runs for long may read a piece every day which was shown long ago, and nobody hears of it. So before a
-//! feature goes that was shown to the guest, its pieces are shown no more, and it is on trial ([`Use::on_trial`])
-//! for a week: whoever reads one has it shown anew, and that is told.
+//! that runs for long may read a piece every day which was shown long ago, and nobody hears of it. So some days
+//! before a feature's last its pieces are shown no more, and it is on trial ([`Book::for_trial`]): whoever reads
+//! one has it shown anew, and that is told. Its last day stays as it was.
 //!
 //! Everything here is worked out from what the files say, when somebody asks for it or something happened.
 
@@ -22,8 +22,7 @@ use crate::pieces::{place, Here};
 /// A day, counted from the first of 1970.
 pub type Day = u32;
 
-/// What [`Use::days`] says of a feature that is on trial, and how long that lasts.
-const TRIAL: u32 = 3;
+/// How many days a trial lasts at the most. One that goes after few days is on trial for half of them.
 const TRIAL_DAYS: u32 = 7;
 
 /// When a feature was used: the last day, and on how many days, of which more than two are as two.
@@ -32,34 +31,26 @@ pub struct Use {
     /// 0 when it was not since it came.
     pub last: Day,
     pub days: u32,
+    /// The day since which its pieces are shown to nobody who did not ask for them anew. 0 when it is not on
+    /// trial.
+    pub trial: Day,
 }
 
 impl Use {
     /// How long one is in its file.
     pub const LENGTH: usize = 8;
 
-    /// Its pieces are shown no more since `day`: when nobody uses it for a week from then on it goes.
+    /// Its pieces are shown no more since `day`.
     pub fn on_trial(&mut self, day: Day) -> bool {
-        *self = Self {
-            last: day,
-            days: TRIAL,
-        };
+        self.trial = day;
         true
-    }
-
-    /// Whether it is on trial, or was as it went.
-    pub fn is_on_trial(self) -> bool {
-        self.days == TRIAL
     }
 
     /// It is used on `day`. Whether that is news.
     pub fn on(&mut self, day: Day) -> bool {
-        if self.is_on_trial() {
-            *self = Self { last: day, days: 2 };
-            return true;
-        }
+        let was_on_trial = std::mem::take(&mut self.trial) > 0;
         if self.last >= day {
-            return false;
+            return was_on_trial;
         }
         self.days = if self.last == 0 { 1 } else { 2 };
         self.last = day;
@@ -67,7 +58,9 @@ impl Use {
     }
 
     pub fn bytes(self) -> [u8; Self::LENGTH] {
-        let both = [self.last.to_le_bytes(), self.days.to_le_bytes()].concat();
+        // Both fit in one word: a day has 24 bits until the year 47000.
+        let days = self.days | self.trial << 8;
+        let both = [self.last.to_le_bytes(), days.to_le_bytes()].concat();
         both.try_into().unwrap_or_default()
     }
 
@@ -79,7 +72,8 @@ impl Use {
         };
         let known = bytes.chunks_exact(Self::LENGTH).map(|one| Self {
             last: word(one),
-            days: word(&one[4..]),
+            days: word(&one[4..]) & 0xff,
+            trial: word(&one[4..]) >> 8,
         });
         known
             .chain(std::iter::repeat(Self::default()))
@@ -100,6 +94,19 @@ pub struct After {
 impl Default for After {
     fn default() -> Self {
         Self { once: 7, often: 30 }
+    }
+}
+
+/// How long the trial is of a feature that goes after `days`.
+fn trial_of(days: u32) -> u32 {
+    TRIAL_DAYS.min(days.div_ceil(2))
+}
+
+impl After {
+    /// The first day on which there may be something to do for what is used today.
+    pub fn first_day(&self, today: Day) -> Day {
+        let first = |days: u32| today.saturating_add(days - trial_of(days));
+        first(self.once).min(first(self.often))
     }
 }
 
@@ -129,6 +136,15 @@ pub struct Row {
     pub frees: u64,
     /// The last day it was used, when that is known.
     pub last: Option<Day>,
+}
+
+/// When a feature goes that nobody uses.
+struct End {
+    feature: u32,
+    goes: Day,
+    trial: Day,
+    /// [`Use::trial`]
+    on_trial: Day,
 }
 
 /// All features, what is there of them, and when they were used.
@@ -270,13 +286,11 @@ impl Book {
             for need in self.with_needs(&[one]) {
                 let of = &mut uses[need as usize];
                 *of = match (*of, own) {
-                    // A trial of another is no use of this one.
-                    (Some(of), Some(own)) if own.is_on_trial() => Some(of),
-                    (Some(of), Some(own)) if of.is_on_trial() && own.last < of.last => Some(of),
-                    (Some(of), Some(own)) if of.is_on_trial() => Some(own),
                     (Some(of), Some(own)) => Some(Use {
                         last: of.last.max(own.last),
                         days: of.days.max(own.days),
+                        // Each has a trial of its own.
+                        trial: of.trial,
                     }),
                     _ => None,
                 };
@@ -285,42 +299,56 @@ impl Book {
         uses
     }
 
-    /// The day on which each feature goes that would go by itself.
-    fn ends(&self, after: After) -> impl Iterator<Item = (Day, u32)> {
+    /// Each feature that would go by itself: the day on which it goes, and the first of its trial.
+    fn ends(&self, after: After) -> Vec<End> {
         let uses = self.uses_with_needs();
-        let ends = self.unchosen().into_iter().filter_map(move |one| {
+        let end = |one: u32| {
             let of = uses[one as usize]?;
-            let days = match of.days {
-                TRIAL => TRIAL_DAYS,
-                0 | 1 => after.once,
-                _ => after.often,
-            };
-            Some((of.last.saturating_add(days), one))
-        });
-        ends.collect::<Vec<_>>().into_iter()
+            let days = if of.days > 1 { after.often } else { after.once };
+            Some(End {
+                feature: one,
+                goes: of.last.saturating_add(days),
+                trial: of.last.saturating_add(days - trial_of(days)),
+                on_trial: of.trial,
+            })
+        };
+        self.unchosen().into_iter().filter_map(end).collect()
     }
 
     /// Those that nobody used for as long as `after` says. One of which no use is known is not among them
     /// before [`Book::unknown`] was noted.
     pub fn expired(&self, today: Day, after: After) -> BTreeSet<u32> {
-        let ends = self.ends(after).filter(|(day, _)| *day <= today);
-        ends.map(|(_, one)| one).collect()
+        let ends = self.ends(after).into_iter();
+        let ends = ends.filter(|end| end.goes <= today);
+        ends.map(|end| end.feature).collect()
     }
 
-    /// The next day on which one goes, when there is any that could.
-    pub fn next_end(&self, after: After) -> Option<Day> {
-        self.ends(after).map(|(day, _)| day).min()
+    /// Those whose trial begins today, or should have.
+    pub fn for_trial(&self, today: Day, after: After) -> BTreeSet<u32> {
+        let ends = self.ends(after).into_iter();
+        let ends = ends.filter(|end| end.trial <= today && end.on_trial == 0);
+        ends.map(|end| end.feature).collect()
+    }
+
+    /// Whether a feature is on trial since a day before `today`, so that who reads it every day was heard of.
+    pub fn was_on_trial(&self, number: u32, today: Day) -> bool {
+        let trial = self.uses[number as usize].trial;
+        trial > 0 && trial < today
+    }
+
+    /// The next day on which there is something to do: a trial begins or a feature goes.
+    pub fn next_day(&self, after: After) -> Option<Day> {
+        let day = |end: End| match end.on_trial {
+            0 => end.trial,
+            since => end.goes.max(since + 1),
+        };
+        self.ends(after).into_iter().map(day).min()
     }
 
     /// Those that are there and of which no use is known: they came for another.
     pub fn unknown(&self) -> Vec<u32> {
         let all = self.all().filter(|&one| self.uses[one as usize].last == 0);
         all.filter(|&one| self.is_there(one)).collect()
-    }
-
-    /// Whether a feature is on trial.
-    pub fn is_on_trial(&self, number: u32) -> bool {
-        self.uses[number as usize].is_on_trial()
     }
 
     /// Those that could go for room on a full disk, the longest unused first, whatever day it is.
@@ -405,6 +433,14 @@ mod tests {
     const TABLES: u32 = 3;
     const VIEWER: u32 = 4;
 
+    fn used(last: Day, days: u32) -> Use {
+        Use {
+            last,
+            days,
+            trial: 0,
+        }
+    }
+
     struct Now {
         here: Vec<u64>,
         kept: Vec<u64>,
@@ -430,7 +466,7 @@ mod tests {
             }
             marks
         };
-        let uses = now.uses.map(|(last, days)| Use { last, days }.bytes());
+        let uses = now.uses.map(|(last, days)| used(last, days).bytes());
         // The first piece of the shell is one the guest starts with.
         let first = marks(&[0, 6]);
         let both = (marks(&now.here), marks(&now.kept));
@@ -470,7 +506,7 @@ mod tests {
         // The editor and the shell were used once, on day 100. The viewer was on several, and what it needs is
         // as it is.
         assert_eq!(book(&now).expired(106, after), [].into());
-        assert_eq!(book(&now).next_end(after), Some(107));
+        assert_eq!(book(&now).next_day(after), Some(103));
         assert_eq!(book(&now).expired(107, after), [EDITOR, shell].into());
         assert_eq!(book(&now).expired(119, after), [EDITOR, shell].into());
         // The shared one was used with the editor, on the later day, and is one of several.
@@ -484,7 +520,7 @@ mod tests {
         let all: BTreeSet<u32> = book(&now).for_room().into_iter().collect();
         assert_eq!(all, gone);
         now.kept = (0..13).collect();
-        assert_eq!(book(&now).next_end(after), None);
+        assert_eq!(book(&now).next_day(after), None);
         assert_eq!(book(&now).for_room(), []);
     }
 
@@ -521,30 +557,61 @@ mod tests {
     }
 
     #[test]
-    fn x_fr38_one_that_was_shown_for_long_goes_a_week_after_nobody_asked_for_it() {
+    fn x_fr38_a_trial_is_within_the_days_and_makes_them_no_longer() {
+        // Used last on day 100: the editor once, the viewer on several.
+        let days = |after: After| {
+            let mut now = all_here();
+            now.uses[VIEWER as usize] = (100, 2);
+            let first = |feature: u32, find: &dyn Fn(&Book, Day) -> BTreeSet<u32>| {
+                (100..200).find(|&day| find(&book(&now), day).contains(&feature))
+            };
+            [EDITOR, VIEWER].map(|one| {
+                (
+                    first(one, &|book, day| book.for_trial(day, after)).unwrap(),
+                    first(one, &|book, day| book.expired(day, after)).unwrap(),
+                )
+            })
+        };
+        assert_eq!(days(After::default()), [(103, 107), (123, 130)]);
+        // As the user chose them, however few.
+        assert_eq!(days(After { once: 1, often: 2 }), [(100, 101), (101, 102)]);
+        assert_eq!(days(After { once: 0, often: 90 }), [(100, 100), (183, 190)]);
+    }
+
+    #[test]
+    fn x_fr38_a_use_ends_a_trial_and_what_is_to_do_has_its_day() {
         let after = After::default();
+        let mut one = used(100, 2);
+        one.on_trial(123);
+        assert_eq!(Use::read(&one.bytes(), 1), [one]);
+        // Whoever had it shown anew used it, also on the day the trial began.
+        let mut same = used(123, 2);
+        same.on_trial(123);
+        assert!(same.on(123) && !same.on(123));
+        assert_eq!(same, used(123, 2));
+        assert!(one.on(125));
+        assert_eq!(one, used(125, 2));
+
         let mut now = all_here();
-        now.uses[VIEWER as usize] = (200, TRIAL);
-        // It is on trial, and what only it needs has its own day.
-        assert!(book(&now).is_on_trial(VIEWER));
-        assert!(!book(&now).expired(206, after).contains(&VIEWER));
-        assert!(book(&now).expired(207, after).contains(&VIEWER));
-        // The editor was used since, and what both need with it.
-        now.uses[EDITOR as usize] = (203, 2);
-        assert!(!book(&now).expired(207, after).contains(&SHARED));
-        let mut one = Use::default();
-        one.on_trial(200);
-        assert!(one.on(200) && !one.on(200), "a use on the same day ends it");
-        assert_eq!(one, Use { last: 200, days: 2 });
+        now.here = vec![0, 6, 10, 11];
+        now.uses[VIEWER as usize] = (100, 2);
+        let mut book = book(&now);
+        assert_eq!(book.next_day(after), Some(123));
+        book.uses[VIEWER as usize].on_trial(123);
+        assert_eq!(book.next_day(after), Some(130));
+        assert!(!book.was_on_trial(VIEWER, 123) && book.was_on_trial(VIEWER, 124));
+        // The computer was off when it should have begun: it has a day all the same.
+        book.uses[VIEWER as usize].on_trial(140);
+        assert_eq!(book.next_day(after), Some(141));
     }
 
     #[test]
     fn x_fr38_a_use_counts_once_a_day() {
         let mut one = Use::default();
         assert!(one.on(100) && !one.on(100));
-        assert_eq!(one, Use { last: 100, days: 1 });
+        assert_eq!(one, used(100, 1));
         assert!(one.on(101) && !one.on(99));
-        assert_eq!(one, Use { last: 101, days: 2 });
+        assert_eq!(one, used(101, 2));
         let bytes = [Use::default().bytes(), one.bytes()].concat();
         assert_eq!(Use::read(&bytes, 3), [Use::default(), one, Use::default()]);
     }

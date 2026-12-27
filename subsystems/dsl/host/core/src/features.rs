@@ -251,21 +251,29 @@ impl<'a> Store<'a> {
             })?;
             book = self.book()?;
         }
-        let mut going = book.expired(today(), after);
-        if let Files::Brought(by) = &self.files {
-            // What the guest was shown it may still read, which nobody hears of.
-            let is_new = |one: &&u32| !book.is_on_trial(**one);
-            let new: BTreeSet<u32> = going.iter().filter(is_new).copied().collect();
-            let shown = by.rest_all(&book.pieces(&new))?;
-            let shown = new.into_iter().filter(|&one| {
-                let pieces = &book.feature(one).pieces;
-                shown.range(pieces.clone()).next().is_some()
-            });
-            let shown: BTreeSet<u32> = shown.collect();
-            write_uses(&self.system, &shown, |one| one.on_trial(today()))?;
-            going.retain(|one| !shown.contains(one));
+        let today = today();
+        // What the guest was shown it may still read, which nobody hears of. So it is shown that no more some
+        // days before it goes, and whoever reads it until then is heard of.
+        let new = book.for_trial(today, after);
+        let mut shown = BTreeSet::new();
+        if let (Files::Brought(by), false) = (&self.files, new.is_empty()) {
+            let pieces = by.rest_all(&book.pieces(&new))?;
+            let was_shown = |one: &u32| {
+                let own = book.feature(*one).pieces.clone();
+                pieces.range(own).next().is_some()
+            };
+            shown.extend(new.iter().copied().filter(was_shown));
         }
-        self.leave(&book, &going, true)
+        write_uses(&self.system, &new, |one| one.on_trial(today))?;
+        let mut going = book.expired(today, after);
+        // One whose trial began only today, as the computer was off before, has until tomorrow.
+        let is_unread = |one: u32| new.contains(&one) && !shown.contains(&one);
+        going.retain(|&one| is_unread(one) || book.was_on_trial(one, today));
+        self.leave(&book, &going, true)?;
+        // What a program has in its memory stayed, and is used.
+        let now = self.book()?;
+        let stay = going.into_iter().filter(|&one| now.is_there(one));
+        write_uses(&self.system, &stay.collect(), |one| one.on(today))
     }
 
     /// Makes `bytes` of room with what nobody uses now, whenever that was used last. Whether it made any.
@@ -287,20 +295,21 @@ impl<'a> Store<'a> {
     }
 }
 
-/// The next day on which something goes by itself, of all distributions, or `None` when nothing could.
-fn next_end(state: &Path) -> Option<Day> {
+/// The next day on which something of any distribution is to go, or to be looked at before that. `None` when
+/// nothing could go.
+fn next_day(state: &Path) -> Option<Day> {
     let installed = installed_now(state).ok()?;
     let ends = installed.ids().iter().filter_map(|id| {
         let after = after(state, id)?;
         let book = system_pieces::book(&layout::system(state, id)).ok()??;
-        book.next_end(after)
+        book.next_day(after)
     });
     ends.min()
 }
 
 /// Has the host's maintenance run DSL's on the next day on which something goes, or never.
 fn follow(state: &Path) {
-    if let Err(why) = maintenance::follow(state, next_end(state)) {
+    if let Err(why) = maintenance::follow(state, next_day(state)) {
         eprintln!("dsl: the host's maintenance is not asked: {why}");
     }
 }
@@ -334,7 +343,7 @@ impl Keeper {
 
     /// Something was used today for the first time: it may be the next that goes.
     fn has_new(&self) -> bool {
-        let first = after(&self.state, &self.id).map(|after| today() + after.once);
+        let first = after(&self.state, &self.id).map(|after| after.first_day(today()));
         let next = self.next.load(Ordering::Relaxed);
         let is_sooner = first.is_some_and(|first| first < next);
         if let (Some(first), true) = (first, is_sooner) {
@@ -358,7 +367,7 @@ impl Keeper {
                 of.with(|store| store.tidy());
                 let next = after(&of.state, &of.id).and_then(|after| {
                     let book = system_pieces::book(&layout::system(&of.state, &of.id));
-                    book.ok()??.next_end(after)
+                    book.ok()??.next_day(after)
                 });
                 of.next.store(next.unwrap_or(0), Ordering::Relaxed);
                 follow(&of.state);

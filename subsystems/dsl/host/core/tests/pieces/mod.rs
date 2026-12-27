@@ -126,6 +126,7 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         "whole: {whole_took:?}, of it the install {whole_installed:?}; {} MiB",
         taken(&whole)
     );
+    let python_whole = python(&whole);
     start_and_end(&whole);
     let ends_whole = start_and_end(&whole);
     let release = whole.must(&["cat", "/etc/os-release"]);
@@ -146,6 +147,11 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     println!(
         "a program that does nothing takes {} us from its start to its end, and {ends_whole} us where all is there",
         start_and_end(&shell)
+    );
+    let first = python(&shell);
+    println!(
+        "python3 took {first:?} the first time, and {python_whole:?} where all is there: {:?} longer",
+        first.saturating_sub(python_whole)
     );
     look_and_run(&shell);
     let again = python(&shell);
