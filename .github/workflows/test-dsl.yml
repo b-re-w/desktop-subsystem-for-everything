@@ -545,6 +545,12 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named
 
+      # It sets the computer's time zone, and back as it ends.
+      - name: Have Ubuntu in the computer's time zone
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh zones::l_fr1_a_distribution_is_in_the_hosts_time_zone_and_follows_it
+
       - name: Find what Ubuntu writes among the host's files
         if: ${{ !cancelled() }}
         working-directory: subsystems/dsl
