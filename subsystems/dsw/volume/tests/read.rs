@@ -771,10 +771,13 @@ fn w_fr8_windows_finds_nothing_wrong_with_a_volume() {
             if (-not $letter) { throw 'Windows gave the volume no letter' }
             chkdsk "${letter}:"
             if ($LASTEXITCODE -ne 0) { throw "chkdsk ended with $LASTEXITCODE" }
-            "names: $((Get-ChildItem -LiteralPath "${letter}:\Many").Count)"
-            $large = Get-ChildItem -LiteralPath "${letter}:\few" -Recurse -Filter Large.bin
-            "sum: $((Get-FileHash -LiteralPath $large.FullName -Algorithm SHA256).Hash)"
-            "links: $((Get-ChildItem -LiteralPath "${letter}:\few" -Filter 'many*').Count)"
+            # PowerShell itself does not always know a drive that came after it began, and Windows does.
+            "names: $([IO.Directory]::GetFileSystemEntries("${letter}:\Many").Count)"
+            $large = [IO.Directory]::GetFiles("${letter}:\few", 'Large.bin', 'AllDirectories')[0]
+            $file = [IO.File]::OpenRead($large)
+            "sum: $([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($file)))"
+            $file.Dispose()
+            "links: $([IO.Directory]::GetFileSystemEntries("${letter}:\few", 'many*').Count)"
         } finally {
             Dismount-DiskImage -ImagePath $image | Out-Null
         }

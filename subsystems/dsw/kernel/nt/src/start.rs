@@ -1998,7 +1998,6 @@ mod tests {
         #[ignore = "needs a hypervisor of the host's"]
         fn w_fr8_the_disk_is_read_into_the_memory_that_its_driver_names() {
             const LEN: u64 = 3 * PAGE;
-            let memory = Pool::create(64 << 20).unwrap();
             // `in eax, port`, `ret`, as the driver has it.
             let own = Program {
                 base: 0x1_8000_0000,
@@ -2009,6 +2008,8 @@ mod tests {
             let files = Files([("hal.dll", own.file())].into());
             let disk = Counted::new(1 << 20);
             let asks = |what: u64, at: u64, len: u64| {
+                // Memory is new at each start.
+                let memory = Pool::create(64 << 20).unwrap();
                 let mut ready =
                     function(&memory, &files, "hal.dll", "Own", &[what, at, len]).unwrap();
                 // The stack has room below what is used of it, which is not on the edge of a page.
