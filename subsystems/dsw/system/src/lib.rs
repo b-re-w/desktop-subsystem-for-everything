@@ -53,8 +53,7 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
         } => {
             // They are made of its own parts, so nothing is to be got. They are the guest's, and not this
             // computer's settings.
-            let made = kept::folder()?.join("made");
-            let made = parts::made::Made::new(folder.clone(), release, edition, made);
+            let made = made(&folder, release, edition)?;
             let (mut own, said) = own(folder, release);
             own.settings = Some(Box::new(made));
             Ok((Box::new(own), said))
@@ -68,6 +67,38 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
             })?;
             in_image(&kept.image, &kept.edition)
         }
+    }
+}
+
+fn made(folder: &Path, release: Release, edition: String) -> Result<parts::made::Made, String> {
+    let kept = kept::folder()?.join("made");
+    let system = folder.to_owned();
+    Ok(parts::made::Made::new(system, release, edition, kept))
+}
+
+/// Makes ahead what a guest's first start would wait for. `says` is told what goes on, a line at a time. Whether there
+/// was anything to do.
+pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
+    match source::choose(&facts())? {
+        source::Source::Host {
+            folder,
+            release,
+            edition,
+        } => made(&folder, release, edition)?.ready(says),
+        // An image has all of it as it is.
+        source::Source::Image { .. } => Ok(false),
+    }
+}
+
+/// Has this program work behind all others from here on: its processors, its disk and its memory come last.
+pub fn go_behind() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        here::go_behind().map_err(|why| format!("working behind other programs: {why}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("only Windows has something to make ahead".to_owned())
     }
 }
 

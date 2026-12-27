@@ -13,12 +13,13 @@
 //! once: what it needs and what it sets are read together.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use roxmltree::{Document, Node};
 
 use super::packed::text;
 use super::says::{says, Says};
-use super::{each, version, Store, Told, Version};
+use super::{each, version, Hears, Store, Told, Version};
 
 /// What a part or a package is, whichever its version. All in small letters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -354,9 +355,21 @@ fn with_what_they_need(
     Ok(parts)
 }
 
-/// The parts of a new system of `edition`, which `store` tells of. `common` is what its files are like.
-pub fn choose(store: &dyn Store, common: &[u8], edition: &str) -> Result<Vec<Part>, String> {
+/// The parts of a new system of `edition`, which `store` tells of. `common` is what its files are like. `hears` is
+/// told how many files were read so far, now and then.
+pub fn choose(
+    store: &dyn Store,
+    common: &[u8],
+    edition: &str,
+    hears: Hears<'_>,
+) -> Result<Vec<Part>, String> {
+    const NOW_AND_THEN: usize = 2000;
+    let count = AtomicUsize::new(0);
     let read = |told: Told, name: &str| {
+        let read = count.fetch_add(1, Ordering::Relaxed) + 1;
+        if read % NOW_AND_THEN == 0 {
+            hears(read);
+        }
         let file = store.read(told, name).map_err(|why| why.to_string())?;
         text(common, file)
     };
@@ -494,7 +507,7 @@ mod tests {
         let mut store = Files::default();
         packages(&mut store);
         parts(&mut store);
-        let parts = choose(&store, b"", "Professional").unwrap();
+        let parts = choose(&store, b"", "Professional", &|_| {}).unwrap();
         let mut files: Vec<_> = parts.iter().map(|one| &*one.file).collect();
         files.sort_unstable();
         let long = format!(
@@ -512,13 +525,13 @@ mod tests {
             "amd64_words_31bf_1.0.0.10_ko-KR_1a.manifest",
         ];
         assert_eq!(files, expected);
-        let why = choose(&store, b"", "Home").unwrap_err();
+        let why = choose(&store, b"", "Home", &|_| {}).unwrap_err();
         assert!(why.contains("Home"), "{why}");
         // One that nobody asks for is not opened, and one that is asked for is to be whole.
         for (name, is_asked) in [("off", false), ("on", true)] {
             let file = format!("amd64_{name}_31bf_1.0.0.1_none_1a.manifest");
             store.parts.insert(file.clone(), b"<a".to_vec());
-            let said = choose(&store, b"", "Professional").err();
+            let said = choose(&store, b"", "Professional", &|_| {}).err();
             assert_eq!(said.is_some_and(|why| why.starts_with(&file)), is_asked);
         }
     }

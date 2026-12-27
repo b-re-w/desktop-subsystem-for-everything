@@ -26,6 +26,9 @@ pub enum Told {
     Packages,
 }
 
+/// Whoever hears how far reading them is: how many files were read.
+pub type Hears<'a> = &'a (dyn Fn(usize) + Sync);
+
 /// Where the files are that tell of a system's parts.
 pub trait Store: Sync {
     fn names(&self, told: Told) -> io::Result<Vec<String>>;

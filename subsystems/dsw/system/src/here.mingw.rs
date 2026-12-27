@@ -7,7 +7,9 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF
 use windows_sys::Win32::System::SystemInformation::{
     GetSystemWindowsDirectoryW, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, IsWow64Process2, SetPriorityClass, PROCESS_MODE_BACKGROUND_BEGIN,
+};
 
 use crate::source::{Facts, Windows};
 
@@ -54,6 +56,15 @@ fn processor() -> String {
         IMAGE_FILE_MACHINE_AMD64 if asked != 0 => "x86_64".to_owned(),
         IMAGE_FILE_MACHINE_ARM64 if asked != 0 => "aarch64".to_owned(),
         _ => std::env::consts::ARCH.to_owned(),
+    }
+}
+
+/// Has this process work in the background, as the host calls it.
+pub fn go_behind() -> std::io::Result<()> {
+    // SAFETY: plain values, and the handle is this process's own.
+    match unsafe { SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
     }
 }
 
