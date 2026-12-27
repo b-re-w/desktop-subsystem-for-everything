@@ -78,10 +78,30 @@ impl Source for New {
     fn given(&self, says: Says<'_>) -> Result<Given, String> {
         let places = self.made.places(says)?;
         let files = match &self.image {
-            Some(image) => settings(&*crate::settings_of(image)?, says)?,
+            Some(image) => {
+                let image = crate::settings_of(image)?;
+                settings(&WithOwnDrivers(&*image, &self.made), says)?
+            }
             None => settings(&self.made, says)?,
         };
         Ok(Given { places, files })
+    }
+}
+
+/// The settings of an image for the files of this computer's system. The two are of one release and not always of one
+/// update, and the folder of a driver has a name that every update changes: the drivers' files are where the parts here say.
+struct WithOwnDrivers<'a>(&'a dyn Files, &'a dyn Files);
+
+impl Files for WithOwnDrivers<'_> {
+    fn file(&self, name: &str) -> Option<Vec<u8>> {
+        let file = self.0.file(name)?;
+        if name != "system" {
+            return Some(file);
+        }
+        let own = self.1.file(name)?;
+        dsw_nt::disk::with_drivers_of(&file, &own)
+            .map_err(|why| eprintln!("the drivers of the image's settings: {why}"))
+            .ok()
     }
 }
 

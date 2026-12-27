@@ -7,6 +7,7 @@ use dsw_nt::symbols::Symbols;
 use dsx_memory::Pool;
 use dsx_syscall::bare::Standing;
 
+use crate::devices::text;
 use crate::stopped::{called_from, function};
 
 /// How long a list may be, and how many words of a stack are looked at. A list that is not whole has no end.
@@ -84,14 +85,12 @@ pub fn listed(read: &dyn Fn(u64) -> Option<u64>, head: u64) -> Vec<u64> {
     next.take_while(|at| *at != head).take(MOST).collect()
 }
 
-/// What was asked for by name: how long it is, the folder that it is in, and where the name is.
-const ASKED: u64 = 0x30;
-
 /// Says of each thread that runs who called whom, as far as its stack still has it, and which names it asked the system for:
 /// files, keys and all else that the system has by its name. The stack goes from what was last to what was first, and has
 /// what calls that are over have left there, so not all of it is of what the thread does now.
 pub fn running(ready: &Ready, symbols: &[u8], memory: &Pool, tables: u64) {
-    const CALLS: usize = 80;
+    /// Of those that were last and those that were first.
+    const CALLS: usize = 50;
     let known = Symbols::read(symbols).and_then(|symbols| fields(&symbols));
     let head = function(ready, symbols, "PsActiveProcessHead");
     let (Ok(of), Some(head)) = (known, head) else {
@@ -110,20 +109,24 @@ pub fn running(ready: &Ready, symbols: &[u8], memory: &Pool, tables: u64) {
                 continue;
             }
             println!("the stack of the thread {thread:#x}, which runs:");
-            let mut calls = 0;
+            let mut calls = Vec::new();
             let mut names: Vec<String> = Vec::new();
             for at in (limit..base).step_by(8) {
                 let Some(one) = read(at) else {
                     continue;
                 };
-                if one as u32 as u64 == ASKED {
-                    let asked = asked(memory, tables, at);
-                    names.extend(asked.filter(|name| !names.contains(name)));
+                // A name is on a stack with its length and where it is.
+                if one as u32 != 0 {
+                    let name = text(memory, tables, at);
+                    names.extend(name.filter(|name| !names.contains(name)));
                 }
-                let called = called_from(ready, symbols, &read, one, true);
-                if let Some(called) = called.filter(|_| calls < CALLS) {
-                    calls += 1;
-                    println!("  {:#x} {called}", at - limit);
+                if let Some(called) = called_from(ready, symbols, &read, one, true) {
+                    calls.push(format!("  {:#x} {called}", at - limit));
+                }
+            }
+            for (index, call) in calls.iter().enumerate() {
+                if index < CALLS || index + CALLS >= calls.len() {
+                    println!("{call}");
                 }
             }
             println!("the names on it, the latest first:");
@@ -132,27 +135,6 @@ pub fn running(ready: &Ready, symbols: &[u8], memory: &Pool, tables: u64) {
             }
         }
     }
-}
-
-/// The name that is asked for at `at`, if something is.
-fn asked(memory: &Pool, tables: u64, at: u64) -> Option<String> {
-    /// The addresses of the kernel's.
-    const KERNEL: u64 = 0xFFFF_8000_0000_0000;
-    let word = |at: u64| space::read(memory, tables, at);
-    let name = word(at + 16).filter(|at| *at >= KERNEL && at % 8 == 0)?;
-    // Two lengths in bytes, and where the letters are.
-    let (lens, letters) = (word(name)?, word(name + 8)?);
-    let [len, room] = [lens as u16, (lens >> 16) as u16];
-    if len == 0 || len % 2 != 0 || room < len || letters < KERNEL {
-        return None;
-    }
-    let mut bytes = vec![0; len.into()];
-    space::read_all(memory, tables, letters, &mut bytes)?;
-    let text = dsw_nt::bytes::wide(&bytes);
-    let is_text = !text.contains(|letter: char| letter.is_control() || letter == '\u{FFFD}');
-    let folder = word(at + 8).filter(|folder| *folder != 0);
-    let folder = folder.map_or(String::new(), |folder| format!(" in {folder:#x}"));
-    is_text.then(|| format!("{text}{folder}"))
 }
 
 /// Says it of all of them.

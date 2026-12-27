@@ -4,7 +4,7 @@
 //! letters, and the lists of drivers, which are empty. They say nothing of any computer or user.
 
 use crate::release::Release;
-use crate::settings::Settings;
+use crate::settings::{wide, Settings, TEXTS};
 
 /// The hive `SYSTEM`.
 pub fn system() -> Vec<u8> {
@@ -29,6 +29,7 @@ pub fn add_to_system(all: &mut Settings) {
         ("437", "c_437.nls"),
         ("ACP", "1252"),
         ("OEMCP", "437"),
+        ("MACCP", "10000"),
     ] {
         pages.text(name, text);
     }
@@ -37,6 +38,16 @@ pub fn add_to_system(all: &mut Settings) {
     language.text("InstallLanguage", "0409");
     let kind = all.key(r"ControlSet001\Control\ProductOptions");
     kind.text("ProductType", "WinNT");
+    // It has sessions, as every system since has.
+    kind.set(
+        "ProductSuite",
+        TEXTS,
+        [wide("Terminal Server"), vec![0; 2]].concat(),
+    );
+    let locale = all.key(r"ControlSet001\Control\Nls\Locale");
+    for name in ["", "(Default)"] {
+        locale.text(name, "00000409");
+    }
     // The firmware's clock has the time of Greenwich.
     let clock = all.key(r"ControlSet001\Control\TimeZoneInformation");
     clock.number("RealTimeIsUniversal", 1);
@@ -63,6 +74,9 @@ pub fn add_to_software(all: &mut Settings, release: &Release) {
     let about = all.key(r"Microsoft\Windows NT\CurrentVersion");
     about.text("CurrentBuildNumber", &release.build.to_string());
     about.text("DisplayVersion", release.name);
+    // The first program looks here for where it is.
+    about.text("SystemRoot", r"C:\Windows");
+    about.text("PathName", r"C:\Windows");
 }
 
 #[cfg(test)]
