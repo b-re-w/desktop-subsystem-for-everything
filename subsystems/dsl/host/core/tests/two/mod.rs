@@ -4,6 +4,7 @@
 //! Beside what the other tests need, `DSL_TEST_SECOND` is the id of a second distribution, whose
 //! image is downloaded from its publisher as for a user.
 
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 
 use serde_json::Value;
@@ -17,13 +18,20 @@ struct Two {
     /// The first one, which was installed first.
     shell: Shell,
     second: String,
+    /// What ran before of the guests of other tests, one of which may have been cut off.
+    others: BTreeSet<String>,
 }
 
 impl Two {
     fn new() -> Two {
         let shell = super::shell("two");
         let second = std::env::var("DSL_TEST_SECOND").expect("DSL_TEST_SECOND is not set");
-        let two = Two { shell, second };
+        let others = guests(&shell);
+        let two = Two {
+            shell,
+            second,
+            others,
+        };
         two.must(&["install", &two.second]);
         two
     }
@@ -82,27 +90,7 @@ impl Two {
 
     /// The programs of the guest's that run on the host: its kernel's, and one for each process.
     fn guests(&self) -> usize {
-        #[cfg(windows)]
-        {
-            let said = Command::new("tasklist")
-                .args(["/FO", "CSV", "/NH"])
-                .output();
-            let said = String::from_utf8_lossy(&said.unwrap().stdout).into_owned();
-            let is =
-                |line: &&str| line.contains("dsl-kernel.exe") || line.contains("dsl-process.exe");
-            said.lines().filter(is).count()
-        }
-        #[cfg(not(windows))]
-        {
-            let is = |process: PathBuf| {
-                let image = std::fs::read_link(process.join("exe")).unwrap_or_default();
-                let name = image.file_name().unwrap_or_default().to_string_lossy();
-                image.starts_with(&self.shell.programs)
-                    && (name.starts_with("dsl-kernel") || name.starts_with("dsl-process"))
-            };
-            let all = std::fs::read_dir("/proc").unwrap().flatten();
-            all.filter(|process| is(process.path())).count()
-        }
+        guests(&self.shell).difference(&self.others).count()
     }
 
     /// Writes `text` to the file `path` of `id` as its root.
@@ -141,6 +129,33 @@ impl Two {
         let words = ["shell", "-d", id, "-u", "root", "--cd", "~", "--"];
         let run = ["systemd-run", "--service-type=forking", "python3", PLACE];
         self.must(&[&words[..], &run].concat());
+    }
+}
+
+/// The processes on the host of all guests that DSL's programs of the test run, by their numbers.
+fn guests(#[cfg_attr(windows, allow(unused_variables))] shell: &Shell) -> BTreeSet<String> {
+    #[cfg(windows)]
+    {
+        let said = Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output();
+        let said = String::from_utf8_lossy(&said.unwrap().stdout).into_owned();
+        let is = |line: &&str| line.contains("dsl-kernel.exe") || line.contains("dsl-process.exe");
+        // "dsl-kernel.exe","1234",...
+        let number = |line: &str| line.split('"').nth(3).map(str::to_owned);
+        said.lines().filter(is).filter_map(number).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let is = |process: &Path| {
+            let image = std::fs::read_link(process.join("exe")).unwrap_or_default();
+            let name = image.file_name().unwrap_or_default().to_string_lossy();
+            image.starts_with(&shell.programs)
+                && (name.starts_with("dsl-kernel") || name.starts_with("dsl-process"))
+        };
+        let all = std::fs::read_dir("/proc").unwrap().flatten();
+        let all = all.map(|process| process.path()).filter(|it| is(it));
+        all.map(|process| process.display().to_string()).collect()
     }
 }
 
