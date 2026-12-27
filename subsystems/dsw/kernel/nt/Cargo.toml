@@ -1,0 +1,15 @@
+[package]
+name = "dsw-nt"
+version = "0.1.0"
+description = "Starting an unchanged NT kernel in the compartment of DSW's kernel process"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The kernel's memory, which its process has and every app's compartment is to have.
+dsx-memory = { path = "../../../../dsx/memory" }
+# The kernel's own compartment. A Linux host has one for this guest alone, whose kernel is none of
+# Linux's.
+dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-linux"] }

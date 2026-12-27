@@ -334,6 +334,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-host-kernel"
+version = "0.1.0"
+dependencies = [
+ "dsw-exe-resources",
+ "dsw-nt",
+ "dsx-memory",
+]
+
+[[package]]
+name = "dsw-nt"
+version = "0.1.0"
+dependencies = [
+ "dsx-memory",
+ "dsx-syscall",
+]
+
+[[package]]
 name = "dsw-probe"
 version = "0.1.0"
 dependencies = [

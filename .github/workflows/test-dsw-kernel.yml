@@ -77,8 +77,17 @@ jobs:
 
       - name: Test the core's parts
         run: |
-          cargo test --locked --manifest-path dsx/Cargo.toml -p dsx-syscall -p dsx-process \
-            --features dsx-process/compartment-on-linux --lib -- xfr33
+          cargo test --locked --manifest-path dsx/Cargo.toml -p dsx-base -p dsx-syscall -p dsx-process \
+            --features dsx-process/compartment-on-linux --lib -- xfr33 x_fr24 x_fr34
+
+      # A kernel of our own in a program file, as the guest's system has them, with its libraries and its
+      # symbols: put into memory, handed what a loader hands it, and run in a compartment.
+      - name: Start a kernel out of a program file
+        run: |
+          mkdir -p .scratch/logs
+          $WHERE 300 cargo test --locked --manifest-path subsystems/dsw/Cargo.toml \
+            -p dsw-nt -p dsw-host-core -p dsw-host-kernel -- --include-ignored --test-threads=1 2>&1 |
+            tee .scratch/logs/start.txt
 
       - name: Build the test
         run: |

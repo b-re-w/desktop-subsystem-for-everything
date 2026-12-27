@@ -1,7 +1,9 @@
 # DSW on a Windows host. Started by hand; nothing starts it on a push.
 #
 # On each processor it checks the format and the lints, builds what is shipped with build.ps1, and
-# runs every test. No file of the guest's own system is fetched, read or run.
+# runs every test. On x86-64 a kernel of our own, put into a program file as the guest's system has
+# them, is started in the compartment of the kernel's process. No file of the guest's own system is
+# fetched, read or run.
 name: DSW test
 
 on:
@@ -69,7 +71,7 @@ jobs:
         run: |
           ./subsystems/dsw/host/packaging/windows/build.ps1 -Out .scratch/dsw *>&1 |
             Tee-Object .scratch/logs/build.txt
-          foreach ($file in 'dsw.exe', 'dsw-open.exe') {
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe') {
             if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
             $says = (Get-Item ".scratch/dsw/$file").VersionInfo
             "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"

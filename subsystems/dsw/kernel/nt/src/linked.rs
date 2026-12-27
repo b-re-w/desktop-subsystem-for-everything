@@ -1,0 +1,334 @@
+//! The kernel and the libraries it names, in the guest's memory: each where it stands, with the addresses
+//! in it that its own file lists filled in, and nothing else changed.
+
+use std::collections::HashMap;
+
+use crate::api_sets::{is_set, ApiSets};
+use crate::pe::{put_word, Export, Image, Import, SymbolsOf, Wanted};
+use crate::space::{Space, KERNEL};
+use crate::Result;
+use dsx_memory::{Access, PAGE};
+
+/// The library that has the list of API sets.
+const API_SETS: &str = "apisetschema.dll";
+/// The longest way from a name to what it stands for, through libraries that give another's.
+const FARTHEST: usize = 8;
+
+/// Where the files come from.
+pub trait Files {
+    /// The file `name` of the installed system, in small letters. `None` when it has none.
+    fn file(&self, name: &str) -> Option<Vec<u8>>;
+}
+
+/// A library that stands in the guest's memory.
+#[derive(Debug, Clone)]
+pub struct Library {
+    /// Its file's name, in small letters.
+    pub name: String,
+    /// The kernel's address of it.
+    pub base: u64,
+    pub len: u32,
+    pub entry: u64,
+    /// Which file of symbols belongs to it.
+    pub symbols: Option<SymbolsOf>,
+    exports: HashMap<Wanted, Export>,
+}
+
+impl Library {
+    /// The address of what it gives as `name` itself.
+    pub fn export(&self, name: &str) -> Option<u64> {
+        match self.exports.get(&Wanted::Name(name.to_owned()))? {
+            Export::At(at) => Some(self.base + u64::from(*at)),
+            Export::Of(..) => None,
+        }
+    }
+}
+
+/// All of them, the kernel first.
+#[derive(Debug)]
+pub struct Linked {
+    pub libraries: Vec<Library>,
+    /// The API sets that this system has nothing for. The addresses that were to lead there are 0.
+    pub absent: Vec<String>,
+}
+
+/// A library whose addresses are not all filled in yet.
+struct Loading {
+    library: Library,
+    at: u64,
+    bytes: Vec<u8>,
+    imports: Vec<Import>,
+    rights: Vec<(u32, u32, Access)>,
+}
+
+struct Linker<'a, 'm> {
+    space: &'a mut Space<'m>,
+    files: &'a dyn Files,
+    sets: Option<ApiSets>,
+    loaded: Vec<Loading>,
+}
+
+/// A library's name without its ending: how one names another it gives something of.
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+
+/// Puts the kernel `kernel` and every library that it needs into `space`.
+pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Linked> {
+    let sets = (files.file(API_SETS))
+        .map(|file| ApiSets::read(&file).map_err(|why| format!("{API_SETS}: {why}")))
+        .transpose()?;
+    let mut linker = Linker {
+        space,
+        files,
+        sets,
+        loaded: Vec::new(),
+    };
+    linker.library(&kernel.to_ascii_lowercase())?;
+    let mut absent: Vec<String> = Vec::new();
+    // Those that are named on the way come behind, and have their turn as well.
+    let mut index = 0;
+    while index < linker.loaded.len() {
+        for import in std::mem::take(&mut linker.loaded[index].imports) {
+            let address = linker.address(&import.library, &import.wanted);
+            let address = address.map_err(|why| {
+                let whose = &linker.loaded[index].library.name;
+                format!(
+                    "{whose} asks for {} of {}: {why}",
+                    import.wanted, import.library
+                )
+            })?;
+            let bytes = &mut linker.loaded[index].bytes;
+            put_word(bytes, import.at as usize, address.unwrap_or(0));
+            if address.is_none() && !absent.contains(&import.library) {
+                absent.push(import.library);
+            }
+        }
+        index += 1;
+    }
+    let mut libraries = Vec::new();
+    for one in linker.loaded {
+        linker.space.put(one.at, &one.bytes)?;
+        for (at, len, access) in one.rights {
+            let (address, at) = (one.library.base + u64::from(at), one.at + u64::from(at));
+            linker.space.map(address, at, len.into(), access)?;
+        }
+        libraries.push(one.library);
+    }
+    Ok(Linked { libraries, absent })
+}
+
+impl Linker<'_, '_> {
+    /// Where the library `name` is among the loaded ones. It is loaded when it is not. `None` for an API
+    /// set that this system has nothing for.
+    fn library(&mut self, name: &str) -> Result<Option<usize>> {
+        let mut name = name.to_ascii_lowercase();
+        if is_set(&name) {
+            let sets = self.sets.as_ref();
+            let sets = sets.ok_or_else(|| format!("the installed system has no {API_SETS}"))?;
+            match sets.library(&name) {
+                Some(library) => name = library.to_ascii_lowercase(),
+                None => return Ok(None),
+            }
+        }
+        let known = (self.loaded.iter()).position(|one| stem(&one.library.name) == stem(&name));
+        if known.is_some() {
+            return Ok(known);
+        }
+        if stem(&name) == name {
+            name.push_str(".dll");
+        }
+        let file = self.files.file(&name);
+        let file = file.ok_or_else(|| format!("the installed system has no {name}"))?;
+        let one = self.load(&name, &file);
+        self.loaded
+            .push(one.map_err(|why| format!("{name}: {why}"))?);
+        Ok(Some(self.loaded.len() - 1))
+    }
+
+    fn load(&mut self, name: &str, file: &[u8]) -> Result<Loading> {
+        let image = Image::read(file)?;
+        let at = self.space.take_image(image.len.into())?;
+        let base = KERNEL + at;
+        let mut bytes = image.laid_out();
+        // Before the addresses are changed: these lists are of places in the image.
+        let (imports, exports) = (image.imports(&bytes)?, image.exports(&bytes)?);
+        let symbols = image.symbols(&bytes);
+        image.relocate(&mut bytes, base)?;
+        // The header is there to be read, as after every loader.
+        let mut rights = vec![(0, PAGE as u32, Access::READ)];
+        let sections = image.sections.iter();
+        rights.extend(sections.map(|section| (section.at, section.len, section.access)));
+        Ok(Loading {
+            library: Library {
+                name: name.to_owned(),
+                base,
+                len: image.len,
+                entry: base + u64::from(image.entry),
+                symbols,
+                exports,
+            },
+            at,
+            bytes,
+            imports,
+            rights,
+        })
+    }
+
+    /// The address of `wanted` in `library`, or in the one that it names for it.
+    fn address(&mut self, library: &str, wanted: &Wanted) -> Result<Option<u64>> {
+        let (mut library, mut wanted) = (library.to_owned(), wanted.clone());
+        for _ in 0..FARTHEST {
+            let Some(index) = self.library(&library)? else {
+                return Ok(None);
+            };
+            let one = &self.loaded[index].library;
+            match one.exports.get(&wanted) {
+                Some(Export::At(at)) if *at < one.len => {
+                    return Ok(Some(one.base + u64::from(*at)))
+                }
+                Some(Export::Of(other, name)) => {
+                    (library, wanted) = (other.clone(), name.clone());
+                }
+                _ => return Err(format!("{} does not have {wanted}", one.name)),
+            }
+        }
+        Err("each library names another one for it".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::space::Space;
+    use crate::testing::program::{Gives, Program, CODE, DATA};
+    use crate::testing::Files;
+    use dsx_memory::Pool;
+
+    fn files() -> Files {
+        let kernel = Program {
+            base: 0x1_4000_0000,
+            code: vec![0xC3; 32],
+            data: vec![(
+                0x100,
+                (0x1_4000_0000 + u64::from(DATA)).to_le_bytes().to_vec(),
+            )],
+            addresses: vec![DATA + 0x100],
+            imports: vec![("HAL.dll", vec!["Far", "#1"])],
+            exports: vec![("KeOwn", Gives::At(CODE + 8))],
+            symbols: Some([7; 16]),
+        };
+        let hal = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xC3; 16],
+            exports: vec![
+                ("Early", Gives::At(CODE + 4)),
+                // It is the kernel's own, by the name of a library without its ending.
+                ("Far", Gives::Of("ntoskrnl.KeOwn")),
+            ],
+            ..Program::default()
+        };
+        Files([("ntoskrnl.exe", kernel.file()), ("hal.dll", hal.file())].into())
+    }
+
+    #[test]
+    fn w_fr1_the_kernel_and_its_libraries_know_each_other_and_nothing_else_of_them_changed() {
+        let files = files();
+        let memory = Pool::create(32 << 20).unwrap();
+        let mut space = Space::new(&memory).unwrap();
+        let linked = link(&mut space, "ntoskrnl.exe", &files).unwrap();
+        let names: Vec<_> = linked.libraries.iter().map(|one| &*one.name).collect();
+        assert_eq!(names, ["ntoskrnl.exe", "hal.dll"]);
+        assert!(linked.absent.is_empty());
+        let (kernel, hal) = (&linked.libraries[0], &linked.libraries[1]);
+        assert_eq!(kernel.symbols.as_ref().unwrap().name, "own.pdb");
+        assert_eq!(kernel.entry, kernel.base + u64::from(CODE));
+        assert_eq!(kernel.export("KeOwn"), Some(kernel.base + 0x1008));
+        assert_eq!(hal.export("Far"), None);
+        let word = |address: u64| {
+            let mut word = [0; 8];
+            let at = space.find(address).unwrap().unwrap();
+            memory.read(at, &mut word).unwrap();
+            u64::from_le_bytes(word)
+        };
+        let data = kernel.base + u64::from(DATA);
+        assert_eq!(word(data), kernel.base + 0x1008);
+        assert_eq!(word(data + 8), hal.base + 0x1004);
+        assert_eq!(word(data + 0x100), data);
+
+        // Every other byte in memory is as the file has it.
+        let file = &files.0["ntoskrnl.exe"];
+        let image = Image::read(file).unwrap();
+        let mut bytes = image.laid_out();
+        let mut there = vec![0; bytes.len()];
+        for (page, into) in there.chunks_mut(PAGE as usize).enumerate() {
+            let at = space.find(kernel.base + page as u64 * PAGE).unwrap();
+            // A page of the image that is no section's is not there.
+            if let Some(at) = at {
+                memory.commit(at, into.len() as u64).unwrap();
+                memory.read(at, into).unwrap();
+            }
+        }
+        let header = 0x80 + 24 + 24;
+        for changed in [header, 0x2000, 0x2008, 0x2100] {
+            bytes[changed..changed + 8].fill(0);
+            there[changed..changed + 8].fill(0);
+        }
+        assert!(bytes == there);
+    }
+
+    #[test]
+    fn w_fr1_what_is_missing_is_named() {
+        let memory = Pool::create(32 << 20).unwrap();
+        let why = |files: Files| {
+            let mut space = Space::new(&memory).unwrap();
+            link(&mut space, "ntoskrnl.exe", &files).unwrap_err()
+        };
+        let mut without = files();
+        without.0.remove("hal.dll");
+        assert!(why(without).contains("no hal.dll"));
+        let mut other = files();
+        let hal = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xC3],
+            ..Program::default()
+        };
+        other.0.insert("hal.dll", hal.file());
+        let said = why(other);
+        assert!(said.contains("Far") && said.contains("hal.dll"), "{said}");
+        let set = Program {
+            base: 0x1_4000_0000,
+            code: vec![0xC3],
+            imports: vec![("api-ms-win-none-l1-1-0.dll", vec!["A"])],
+            ..Program::default()
+        };
+        let said = why(Files([("ntoskrnl.exe", set.file())].into()));
+        assert!(said.contains(API_SETS), "{said}");
+    }
+
+    #[test]
+    fn x_nfr7_a_program_file_that_is_cut_off_or_wrong_is_an_error() {
+        let whole = files().0.remove("ntoskrnl.exe").unwrap();
+        let read = |file: &[u8]| -> Result<()> {
+            let image = Image::read(file)?;
+            let mut bytes = image.laid_out();
+            image.imports(&bytes)?;
+            image.exports(&bytes)?;
+            image.symbols(&bytes);
+            image.relocate(&mut bytes, KERNEL)
+        };
+        assert_eq!(read(&whole), Ok(()));
+        // The last section is shorter than its place in the file.
+        for len in (0..whole.len() - 0x200).step_by(16) {
+            assert!(read(&whole[..len]).is_err(), "{len}");
+        }
+        for at in (0..whole.len()).step_by(4) {
+            // A length of the whole image is taken as it is, up to a limit.
+            for word in [u32::MAX, 0x7FFF_FFF8, 0x4FFC] {
+                let mut wrong = whole.clone();
+                wrong[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                let _ = read(&wrong);
+            }
+        }
+    }
+}

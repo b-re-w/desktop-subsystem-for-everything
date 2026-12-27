@@ -2,6 +2,7 @@
 #
 #   dsw.exe         the command
 #   dsw-open.exe    what an entry of the start menu runs
+#   dsw-kernel.exe  the kernel's process
 #
 #   pwsh subsystems/dsw/host/packaging/windows/build.ps1 -Out <folder>
 #
@@ -24,9 +25,9 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $before = $env:RUSTFLAGS
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 try {
-    cargo build --release --locked --manifest-path (Join-Path $dsw 'Cargo.toml') --target $target -p dsw-host
+    cargo build --release --locked --manifest-path (Join-Path $dsw 'Cargo.toml') --target $target -p dsw-host -p dsw-host-kernel
     if ($LASTEXITCODE -ne 0) { throw "building for $target failed" }
-    foreach ($program in 'dsw.exe', 'dsw-open.exe') {
+    foreach ($program in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe') {
         Copy-Item (Join-Path $dsw "target/$target/release/$program") $Out
     }
 } finally {
