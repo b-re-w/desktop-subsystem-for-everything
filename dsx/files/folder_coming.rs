@@ -757,6 +757,8 @@ struct Brings {
     more: BTreeSet<u64>,
     queue: Vec<u64>,
     is_queued: bool,
+    /// Those of which nobody waits for any, and that come once there is a connection.
+    later: BTreeSet<u64>,
     going: Option<Going>,
     /// The host's word on the connection, while some wait for it.
     follows: Option<Box<dyn Send>>,
@@ -805,6 +807,7 @@ impl Bringing {
             state.readers.clear();
             state.waiting.clear();
             state.queue.clear();
+            state.later.clear();
             state.away.clear();
             state.going = None;
             state.follows.take()
@@ -862,6 +865,14 @@ impl Bringing {
 
     fn go(&self, these: &[u64], unused: bool, rests: bool) -> io::Result<Vec<u64>> {
         let _one = lock(&self.leaves);
+        if !rests {
+            // Nor do those come that nobody waits for.
+            let going: HashSet<u64> = these.iter().copied().collect();
+            let mut state = lock(&self.state);
+            state.queue.retain(|piece| !going.contains(piece));
+            state.later.retain(|piece| !going.contains(piece));
+            state.more.retain(|piece| !going.contains(piece));
+        }
         let mut gone = Vec::new();
         // Those that stay had their answer.
         let mut answered = BTreeSet::new();
@@ -974,13 +985,16 @@ impl Bringing {
         lock(&self.state).away.len()
     }
 
-    /// Asks again for the pieces that wait for a connection.
+    /// Asks again for the pieces that wait for a connection, and has those come that were on their way as it
+    /// went.
     pub fn try_again(self: &Arc<Self>) {
-        let these: Vec<u64> = {
-            let away = &mut lock(&self.state).away;
-            std::mem::take(away).into_iter().collect()
+        let (these, later) = {
+            let mut state = lock(&self.state);
+            let these = std::mem::take(&mut state.away);
+            (these, std::mem::take(&mut state.later))
         };
-        self.start(these);
+        self.start(these.into_iter().collect());
+        self.have(later.into_iter());
     }
 
     /// `these` wait until the computer has a connection.
@@ -993,9 +1007,13 @@ impl Bringing {
             state.away.extend(these);
             state.follows.is_some()
         };
-        if follows {
-            return;
+        if !follows {
+            self.follow_connection(reconnects);
         }
+    }
+
+    /// Has the host say when the computer may have a connection again.
+    fn follow_connection(self: &Arc<Self>, reconnects: &Reconnects) {
         // The host may say at once how it is now: what came back since the piece was asked for counts too.
         let of = Arc::downgrade(self);
         let told = reconnects(Box::new(move || {
@@ -1016,7 +1034,11 @@ impl Bringing {
             }
             Err(why) => {
                 eprintln!("nobody says when the connection is back: {why}");
-                let away = std::mem::take(&mut lock(&self.state).away);
+                let away = {
+                    let mut state = lock(&self.state);
+                    state.later.clear();
+                    std::mem::take(&mut state.away)
+                };
                 away.iter()
                     .for_each(|&piece| self.failed(piece, errno::EIO));
             }
@@ -1028,7 +1050,8 @@ impl Bringing {
         let (rests, over) = {
             let mut state = lock(&self.state);
             let rests = state.getting == 0 && !state.is_queued;
-            let over = match state.away.is_empty() && rests {
+            let waits = !state.away.is_empty() || !state.later.is_empty();
+            let over = match !waits && rests {
                 true => state.follows.take(),
                 false => None,
             };
@@ -1234,8 +1257,8 @@ impl Bringing {
         }
     }
 
-    /// Has `these` come after what somebody waits for. One that does not is asked for again once somebody
-    /// reads it.
+    /// Has `these` come after what somebody waits for, or once there is a connection. One that does not come for
+    /// another reason is asked for again once somebody reads it.
     pub fn have(self: &Arc<Self>, these: impl Iterator<Item = u64>) {
         let count = self.pieces.count();
         {
@@ -1262,7 +1285,7 @@ impl Bringing {
         }
     }
 
-    fn get_queued(&self) {
+    fn get_queued(self: &Arc<Self>) {
         loop {
             let these = {
                 let mut state = lock(&self.state);
@@ -1274,18 +1297,31 @@ impl Bringing {
                 }
                 these
             };
-            let mut failed = None;
+            let (mut failed, mut away) = (None, Vec::new());
             self.pieces
                 .bring(&these, &*self.from, &mut |piece, came| match came {
                     Ok(()) => self.came(piece),
+                    Err(why) if why.kind() == ErrorKind::NetworkUnreachable => away.push(piece),
                     Err(why) => failed = Some(why.to_string()),
                 });
-            let mut state = lock(&self.state);
-            these.iter().for_each(|piece| {
-                state.more.remove(piece);
-            });
-            if let (Some(why), false) = (failed, state.is_over) {
-                eprintln!("some pieces that nobody waits for did not come: {why}");
+            let follows = {
+                let mut state = lock(&self.state);
+                // One that is not in `more` any more was let go of meanwhile.
+                away.retain(|piece| state.more.contains(piece));
+                these.iter().for_each(|piece| {
+                    state.more.remove(piece);
+                });
+                if let (Some(why), false) = (failed, state.is_over) {
+                    eprintln!("some pieces that nobody waits for did not come: {why}");
+                }
+                if away.is_empty() || state.is_over || self.reconnects.is_none() {
+                    continue;
+                }
+                state.later.extend(away);
+                state.follows.is_some()
+            };
+            if let (Some(reconnects), false) = (&self.reconnects, follows) {
+                self.follow_connection(reconnects);
             }
         }
         self.rest();
@@ -1338,15 +1374,20 @@ impl Bringing {
             if let (false, Some(reconnects)) = (away.is_empty(), &self.reconnects) {
                 self.wait_for_connection(&away, reconnects);
             }
-            let mut state = lock(&self.state);
-            these = std::mem::take(&mut state.waiting);
-            if any_came && away.is_empty() {
-                // The connection is there: whatever waits for one is asked for too.
-                these.extend(std::mem::take(&mut state.away));
+            let mut later = BTreeSet::new();
+            {
+                let mut state = lock(&self.state);
+                these = std::mem::take(&mut state.waiting);
+                if any_came && away.is_empty() {
+                    // The connection is there: whatever waits for one is asked for too.
+                    these.extend(std::mem::take(&mut state.away));
+                    later = std::mem::take(&mut state.later);
+                }
+                if these.is_empty() {
+                    state.getting -= 1;
+                }
             }
-            if these.is_empty() {
-                state.getting -= 1;
-            }
+            self.have(later.into_iter());
         }
         self.rest();
     }

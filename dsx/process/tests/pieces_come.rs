@@ -499,6 +499,39 @@ fn x_fr37_a_piece_that_comes_says_that_the_connection_is_back() {
 }
 
 #[test]
+fn x_fr37_what_nobody_waits_for_goes_on_once_there_is_a_connection() {
+    let both = both("goes-on");
+    both.from.away.store(true, Ordering::SeqCst);
+    both.by.have([3, 6, 7].into_iter());
+    let tell = both.follows.lock().unwrap().recv().unwrap();
+    // The user removes one meanwhile, which does not come after all.
+    both.by.leave(&[3], false).unwrap();
+    both.from.away.store(false, Ordering::SeqCst);
+    tell();
+    let news = both.news.lock().unwrap();
+    while ![6, 7].iter().all(|&piece| both.by.pieces().has(piece)) {
+        news.recv().unwrap();
+    }
+    assert!(!both.by.pieces().has(3));
+    assert_eq!((both.from.times(3), both.from.times(6)), (0, 1));
+}
+
+#[test]
+fn x_fr37_what_nobody_waits_for_goes_on_as_another_piece_comes() {
+    let both = both("goes-on-too");
+    both.from.away.store(true, Ordering::SeqCst);
+    both.by.have([6].into_iter());
+    let _tell = both.follows.lock().unwrap().recv().unwrap();
+    both.from.away.store(false, Ordering::SeqCst);
+    // The host says nothing, as when only the server was away.
+    assert_eq!(both.wait(9, &mut 0), Ok(1));
+    let news = both.news.lock().unwrap();
+    while !both.by.pieces().has(6) {
+        news.recv().unwrap();
+    }
+}
+
+#[test]
 fn x_fr36_who_waits_hears_that_the_program_that_brings_the_pieces_ended() {
     let both = both("ended");
     both.from.hold(2, false);
