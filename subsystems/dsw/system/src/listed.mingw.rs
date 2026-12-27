@@ -173,6 +173,7 @@ fn node(path: &Path, known: &Rights) -> io::Result<(u64, Node)> {
             read: times.LastAccessTime as u64,
         },
         rights: *known.entry(rights).or_insert(next),
+        id: low,
     };
     Ok((low, node))
 }
@@ -379,7 +380,7 @@ impl Held {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .open(path)
             .map_err(failed)?;
-        if found.metadata().map_err(failed)?.len() != table.len_of(file) {
+        if found.metadata().map_err(failed)?.len() != table.node(file).len {
             return Err(io::Error::other(format!(
                 "{below} is another one than when the disk was made"
             )));

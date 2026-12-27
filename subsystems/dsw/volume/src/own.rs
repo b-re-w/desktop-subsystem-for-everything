@@ -128,7 +128,7 @@ pub fn boot(sectors: u64, before: u64, records: u64, mirror: u64, serial: u64) -
 
 /// How the rights are in their file: each behind the one before, and all of it a second time behind each part.
 const PART: u64 = 256 << 10;
-const RIGHT_HEAD: usize = 20;
+pub const RIGHT_HEAD: usize = 20;
 
 /// Where each of the rights is in that file, and how long it is there. The end of the file is behind them.
 pub fn places_of_rights(rights: &[Vec<u8>]) -> (Vec<(u64, u32)>, u64) {
@@ -166,21 +166,19 @@ pub fn head_of_rights(rights: &[u8], id: u32, (at, len): (u64, u32)) -> Vec<u8> 
     head
 }
 
-/// Fills `into`, which is empty, with what the file of the rights has at `at`.
-pub fn read_rights(rights: &[Vec<u8>], places: &[(u64, u32)], at: u64, into: &mut [u8]) {
+/// Puts what of the right `one` with the number `id` is in the file of the rights from `at` on into `into`.
+pub fn read_right(one: &[u8], id: u32, place: (u64, u32), at: u64, into: &mut [u8]) {
     let end = at + into.len() as u64;
-    for (id, (one, place)) in (crate::table::FIRST_RIGHT..).zip(rights.iter().zip(places)) {
-        for copy in [0, PART] {
-            let from = place.0 + copy;
-            let to = from + u64::from(place.1);
-            if to <= at || from >= end {
-                continue;
-            }
-            let bytes = [head_of_rights(one, id, *place), one.clone()].concat();
-            let (first, last) = (from.max(at), to.min(end));
-            into[(first - at) as usize..(last - at) as usize]
-                .copy_from_slice(&bytes[(first - from) as usize..(last - from) as usize]);
+    for copy in [0, PART] {
+        let from = place.0 + copy;
+        let to = from + u64::from(place.1);
+        if to <= at || from >= end {
+            continue;
         }
+        let bytes = [head_of_rights(one, id, place), one.to_vec()].concat();
+        let (first, last) = (from.max(at), to.min(end));
+        into[(first - at) as usize..(last - at) as usize]
+            .copy_from_slice(&bytes[(first - from) as usize..(last - from) as usize]);
     }
 }
 
@@ -201,7 +199,8 @@ mod tests {
             assert_eq!(at % 16, 0);
             for copy in [0, PART] {
                 let mut read = vec![0; one.len()];
-                read_rights(&rights, &places, at + copy + RIGHT_HEAD as u64, &mut read);
+                let from = at + copy + RIGHT_HEAD as u64;
+                read_right(one, 7, (*at, *len), from, &mut read);
                 assert!(read == *one);
             }
         }

@@ -21,6 +21,8 @@ pub struct Node {
     pub times: Times,
     /// Which one of [`Tree::rights`] it has.
     pub rights: u32,
+    /// What tells it from every other file as long as it exists, whatever its names are. 0 where nothing does.
+    pub id: u64,
 }
 
 /// Tenths of a microsecond since the year 1601.
@@ -44,7 +46,7 @@ pub struct Name {
 /// All that a volume has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tree {
-    /// The first is the top folder, which has no name.
+    /// The first is the top folder, which has no name. A folder is before what is in it.
     pub nodes: Vec<Node>,
     pub names: Vec<Name>,
     /// Who may do what: the descriptors of Windows, each in one piece, as `GetFileSecurity` gives them.

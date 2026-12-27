@@ -12,14 +12,15 @@ use dsx_files::bytes::Bytes;
 /// Files whose bytes tell which file it is and where.
 struct Made;
 
-fn byte(file: Which, at: u64) -> u8 {
-    (u64::from(file) * 31 + at * 7 + at / 4096) as u8
+fn byte(id: u64, at: u64) -> u8 {
+    (id * 31 + at * 7 + at / 4096) as u8
 }
 
 impl Contents for Made {
-    fn read(&self, _: &Table, file: Which, at: u64, into: &mut [u8]) -> io::Result<()> {
+    fn read(&self, table: &Table, file: Which, at: u64, into: &mut [u8]) -> io::Result<()> {
+        let id = table.node(file).id;
         for (index, into) in into.iter_mut().enumerate() {
-            *into = byte(file, at + index as u64);
+            *into = byte(id, at + index as u64);
         }
         Ok(())
     }
@@ -60,6 +61,7 @@ fn tree() -> Tree {
         attributes: 0x20,
         times,
         rights,
+        id: 0,
     };
     // `O:BAG:BAD:(A;OICI;FA;;;WD)`, and the same without what is below it.
     let rights = |flags: u8| {
@@ -103,6 +105,9 @@ fn tree() -> Tree {
             .map(|index| format!("{prefix}{} {index}", " of it".repeat(index % 9)))
             .collect();
         add(few, node(false, 10_000, 1), &names);
+    }
+    for (id, node) in (1..).zip(&mut tree.nodes) {
+        node.id = id;
     }
     tree
 }
@@ -337,13 +342,14 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[test]
-fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
-    let given = tree();
-    let volume = volume(1 << 30);
-    let mut reader = Reader::new(&volume);
+/// What names a file from elsewhere, by the folder and the name.
+type Names = HashMap<(u64, String), u64>;
+
+/// Looks at all of the volume, which has what is in `given`. The names, and the records.
+fn check(given: &Tree, volume: &Volume<Made>) -> (Names, Vec<Vec<u8>>) {
+    let mut reader = Reader::new(volume);
     let large = form(1).letters;
-    let mut names: HashMap<(u64, String), u64> = HashMap::new();
+    let mut names = Names::new();
     let mut held = HashMap::new();
     let mut in_use = Vec::new();
     for index in 0..reader.records.len() {
@@ -393,12 +399,12 @@ fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
         found += 1;
     }
     assert_eq!(found + 15, names.len());
-    for (of, node) in (0u32..).zip(&given.nodes) {
-        let all = &held[&(places[of as usize] & 0xFFFF_FFFF)];
+    for (of, node) in given.nodes.iter().enumerate() {
+        let all = &held[&(places[of] & 0xFFFF_FFFF)];
         let times = &all[&(0x10, String::new())];
         assert_eq!(word(times, 0), node.times.made);
         // The top folder is hidden and of the system as well.
-        let is_top = of == TOP;
+        let is_top = of == TOP as usize;
         assert_eq!(number(times, 32), if is_top { 0x26 } else { 0x20 });
         // Two of the three rights are the same.
         let right = number(times, 0x34);
@@ -406,7 +412,7 @@ fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
         if !node.is_folder {
             let bytes = &all[&(0x80, String::new())];
             assert_eq!(bytes.len() as u64, node.len);
-            assert!((0..).zip(bytes).all(|(at, it)| *it == byte(of, at)));
+            assert!((0..).zip(bytes).all(|(at, it)| *it == byte(node.id, at)));
         }
     }
     // The rights are found by their number, and are what was told.
@@ -434,6 +440,78 @@ fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
     for (index, used) in in_use.iter().enumerate() {
         assert_eq!(is_set(bits, index), *used, "record {index}");
     }
+    (names, reader.records)
+}
+
+#[test]
+fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
+    check(&tree(), &volume(1 << 30));
+}
+
+#[test]
+fn w_fr8_what_is_still_the_same_is_where_it_was() {
+    let old_tree = tree();
+    let old = volume(1 << 30);
+    let (old_names, old_records) = check(&old_tree, &old);
+    let mut new_tree = old_tree.clone();
+    let id = |tree: &Tree, name: &str| {
+        let found = tree.names.iter().find(|one| one.name == name);
+        found.unwrap().of as usize
+    };
+    // The first that holds much is another one of the same name, one more holds something else, one is new, and the last
+    // is gone.
+    let [replaced, written] = [id(&new_tree, "Large.bin"), id(&new_tree, "few 0")];
+    new_tree.nodes[replaced].id = 1 << 40;
+    new_tree.nodes[written].times.written += 1;
+    let new = new_tree.nodes.len();
+    new_tree.nodes.push(Node {
+        id: 1 << 41,
+        ..new_tree.nodes[written].clone()
+    });
+    new_tree.names.push(Name {
+        folder: 1,
+        of: new as Which,
+        name: "a new one".into(),
+    });
+    let gone = id(&new_tree, "empty");
+    new_tree.names.retain(|one| one.of as usize != gone);
+    new_tree.nodes.swap_remove(gone);
+    // The new one has the number of the one that is gone.
+    let moved = new_tree
+        .names
+        .iter_mut()
+        .filter(|one| one.of as usize == new);
+    moved.for_each(|one| one.of = gone as Which);
+
+    let file = Table::file(new_tree.clone(), old.table.form(), Some(&old.table)).unwrap();
+    let new = Volume {
+        table: Table::open(std::sync::Arc::new(file)).unwrap(),
+        contents: Made,
+    };
+    let (names, records) = check(&new_tree, &new);
+    let mut same = 0;
+    let mut other = Vec::new();
+    for (key, known) in &old_names {
+        let Some(now) = names.get(key) else {
+            assert_eq!(key.1, "empty");
+            continue;
+        };
+        assert_eq!(now, known, "{}", key.1);
+        let record = (known & 0xFFFF_FFFF) as usize;
+        match old_records[record] == records[record] {
+            true => same += 1,
+            false => other.push(key.1.clone()),
+        }
+    }
+    // One is new, and one is gone.
+    assert_eq!(old_names.len(), names.len());
+    // Beside these two, the folder with the new one has one name more, and NTFS's own files tell of all.
+    assert!(other.contains(&"Large.bin".to_owned()) && other.contains(&"few 0".to_owned()));
+    assert!(same + 20 > old_names.len() - 12, "{same} and {other:?}");
+    // The new one has a record that was nobody's.
+    let new = names.iter().find(|((_, name), _)| name == "a new one");
+    let record = (new.unwrap().1 & 0xFFFF_FFFF) as usize;
+    assert_eq!(half(&old_records[record], 0x16) & 1, 0);
 }
 
 #[test]

@@ -40,7 +40,7 @@ fn whole(at: u64, into: &mut [u8], bytes: &[u8]) {
 impl<C: Contents> Volume<C> {
     /// How long it is.
     pub fn len(&self) -> u64 {
-        self.table.form().sectors * SECTOR
+        self.table.sectors() * SECTOR
     }
 
     pub fn is_empty(&self) -> bool {
@@ -63,19 +63,14 @@ impl<C: Contents> Volume<C> {
             }
             What::Log => into.fill(0xFF),
             What::ClustersInUse => table.clusters_in_use(at, into),
-            What::Letters => {
-                for (index, byte) in into.iter_mut().enumerate() {
-                    let at = at as usize + index;
-                    *byte = table.form().letters[at / 2].to_le_bytes()[at % 2];
-                }
-            }
+            What::Letters => table.letters(at, into),
             What::Definitions => whole(at, into, &own::definitions()),
             What::Rights => table.read_rights(at, into),
             What::Blocks(list) => parts(at, into, BLOCK, |number| table.block(list, number)),
             What::BlocksInUse(list) => table.blocks_in_use(list, at, into),
             What::Attributes(of) => whole(at, into, &table.attributes_of(of)),
             What::File(index) => {
-                let (which, len) = table.file(index);
+                let (which, len) = table.file_at(index);
                 let there = up_to(at, into, len);
                 if !there.is_empty() {
                     self.contents.read(table, which, at, there)?;

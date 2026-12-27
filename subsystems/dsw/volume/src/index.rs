@@ -5,6 +5,7 @@
 //! block full: only which entries begin and end each block is kept.
 
 use crate::attribute::{rounded, seal};
+use crate::rows::{numbers, Numbers, Row};
 
 /// How long a block is.
 pub const BLOCK: usize = 4096;
@@ -22,15 +23,13 @@ const IS_END: u16 = 2;
 /// The entries of a list, in their order.
 pub trait Entries {
     fn count(&self) -> usize;
-    /// How long what [`Entries::put`] adds is.
-    fn len(&self, index: usize) -> usize;
     /// Adds the entry, whose head says neither how long it is nor what flags it has.
     fn put(&self, index: usize, into: &mut Vec<u8>);
 }
 
 /// A block of a tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Block {
+pub struct Block {
     /// On the lowest level its first entry, and else the first block that it leads to.
     first: u32,
     /// How many entries it has itself, or how many blocks it leads to.
@@ -40,9 +39,28 @@ struct Block {
     is_lowest: bool,
 }
 
-/// How the entries are in blocks. Without a block all of them are in the record.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Blocks(Vec<Block>);
+impl Row for Block {
+    const LEN: usize = 16;
+
+    fn put(&self, into: &mut Vec<u8>) {
+        numbers!(
+            into,
+            self.first,
+            self.count,
+            self.end,
+            u32::from(self.is_lowest)
+        );
+    }
+
+    fn get(from: &mut Numbers<'_>) -> Self {
+        Block {
+            first: from.u32(),
+            count: from.u32(),
+            end: from.u32(),
+            is_lowest: from.u32() != 0,
+        }
+    }
+}
 
 /// The parts of a list in the record: what is at its head, and whether there are blocks.
 pub struct Root {
@@ -76,113 +94,102 @@ fn divided(lens: &[usize], room: usize) -> Vec<(usize, usize)> {
     parts
 }
 
-impl Blocks {
-    /// The blocks for `entries` where the record has `room` for them and their end.
-    pub fn of(entries: &dyn Entries, room: usize) -> Blocks {
-        let lens: Vec<usize> = (0..entries.count()).map(|one| entries.len(one)).collect();
-        if lens.iter().sum::<usize>() + END <= room {
-            return Blocks::default();
-        }
-        let mut blocks: Vec<Block> = divided(&lens, BLOCK - ENTRIES - END)
-            .into_iter()
-            .map(|(first, count)| Block {
-                first: first as u32,
-                count: count as u32,
-                end: (first + count) as u32,
-                is_lowest: true,
-            })
+/// The blocks for entries that are `lens` long, where the record has `room` for them and their end: none when they fit
+/// there. The last one is above all others.
+pub fn blocks_for(lens: &[usize], room: usize) -> Vec<Block> {
+    if lens.iter().sum::<usize>() + END <= room {
+        return Vec::new();
+    }
+    let mut blocks: Vec<Block> = divided(lens, BLOCK - ENTRIES - END)
+        .into_iter()
+        .map(|(first, count)| Block {
+            first: first as u32,
+            count: count as u32,
+            end: (first + count) as u32,
+            is_lowest: true,
+        })
+        .collect();
+    let mut level = 0..blocks.len();
+    while level.len() > 1 {
+        // Between each two is the entry behind the first of them.
+        let between = &blocks[level.start..level.end - 1];
+        let lens: Vec<usize> = between
+            .iter()
+            .map(|one| lens[one.end as usize] + LEADS)
             .collect();
-        let mut level = 0..blocks.len();
-        while level.len() > 1 {
-            // Between each two is the entry behind the first of them.
-            let between = &blocks[level.start..level.end - 1];
-            let lens: Vec<usize> = between
-                .iter()
-                .map(|one| lens[one.end as usize] + LEADS)
-                .collect();
-            let above = divided(&lens, BLOCK - ENTRIES - END - LEADS);
-            let next = blocks.len();
-            for (first, count) in above {
-                let first = level.start + first;
-                blocks.push(Block {
-                    first: first as u32,
-                    count: count as u32 + 1,
-                    end: blocks[first + count].end,
-                    is_lowest: false,
-                });
-            }
-            level = next..blocks.len();
+        let above = divided(&lens, BLOCK - ENTRIES - END - LEADS);
+        let next = blocks.len();
+        for (first, count) in above {
+            let first = level.start + first;
+            blocks.push(Block {
+                first: first as u32,
+                count: count as u32 + 1,
+                end: blocks[first + count].end,
+                is_lowest: false,
+            });
         }
-        Blocks(blocks)
+        level = next..blocks.len();
     }
+    blocks
+}
 
-    pub fn count(&self) -> usize {
-        self.0.len()
-    }
-
-    /// How much memory they take.
-    pub fn len(&self) -> usize {
-        self.0.capacity() * size_of::<Block>()
-    }
-
-    /// The value of the attribute in the record that the list begins with.
-    pub fn root(&self, entries: &dyn Entries, root: &Root) -> Vec<u8> {
-        let mut value = Vec::new();
-        value.extend(root.of.to_le_bytes());
-        value.extend(root.order.to_le_bytes());
-        value.extend((BLOCK as u32).to_le_bytes());
-        value.extend(1u32.to_le_bytes());
-        let mut list = Vec::new();
-        match self.0.len().checked_sub(1) {
-            // The last block is the one above all others.
-            Some(top) => put_end(&mut list, Some(top as u64)),
-            None => {
-                (0..entries.count()).for_each(|index| put(&mut list, entries, index, None));
-                put_end(&mut list, None);
-            }
-        }
-        let len = END + list.len();
-        value.extend(head(len, len, !self.0.is_empty()));
-        value.extend(list);
-        value
-    }
-
-    /// The block `number`.
-    pub fn block(&self, entries: &dyn Entries, number: usize) -> Vec<u8> {
-        let one = self.0[number];
-        let mut list = Vec::new();
-        if one.is_lowest {
-            for index in one.first..one.first + one.count {
-                put(&mut list, entries, index as usize, None);
-            }
+/// The value of the attribute in the record that the list begins with, of which there are `blocks` elsewhere.
+pub fn root(entries: &dyn Entries, root: &Root, blocks: usize) -> Vec<u8> {
+    let mut value = Vec::new();
+    value.extend(root.of.to_le_bytes());
+    value.extend(root.order.to_le_bytes());
+    value.extend((BLOCK as u32).to_le_bytes());
+    value.extend(1u32.to_le_bytes());
+    let mut list = Vec::new();
+    match blocks.checked_sub(1) {
+        // The last block is the one above all others.
+        Some(top) => put_end(&mut list, Some(top as u64)),
+        None => {
+            (0..entries.count()).for_each(|index| put(&mut list, entries, index, None));
             put_end(&mut list, None);
-        } else {
-            let last = one.first + one.count - 1;
-            for below in one.first..last {
-                let between = self.0[below as usize].end as usize;
-                put(&mut list, entries, between, Some(below.into()));
-            }
-            put_end(&mut list, Some(last.into()));
         }
-        let mut block = Vec::with_capacity(BLOCK);
-        block.extend(b"INDX");
-        // Where the words that the ends of its sectors had are, and how many with the number.
-        block.extend(0x28u16.to_le_bytes());
-        block.extend(9u16.to_le_bytes());
-        block.extend([0; 8]);
-        block.extend((number as u64).to_le_bytes());
-        block.extend(head(
-            ENTRIES - HEAD + list.len(),
-            BLOCK - HEAD,
-            !one.is_lowest,
-        ));
-        block[HEAD..HEAD + 4].copy_from_slice(&((ENTRIES - HEAD) as u32).to_le_bytes());
-        block.resize(ENTRIES, 0);
-        block.extend(list);
-        block.resize(BLOCK, 0);
-        seal(&mut block, 0x28);
-        block
     }
+    let len = END + list.len();
+    value.extend(head(len, len, blocks > 0));
+    value.extend(list);
+    value
+}
+
+/// The bytes of the block `number`. `of` gives each block by its number.
+pub fn block(entries: &dyn Entries, number: usize, of: &dyn Fn(usize) -> Block) -> Vec<u8> {
+    let one = of(number);
+    let mut list = Vec::new();
+    if one.is_lowest {
+        for index in one.first..one.first + one.count {
+            put(&mut list, entries, index as usize, None);
+        }
+        put_end(&mut list, None);
+    } else {
+        let last = one.first + one.count - 1;
+        for below in one.first..last {
+            let between = of(below as usize).end as usize;
+            put(&mut list, entries, between, Some(below.into()));
+        }
+        put_end(&mut list, Some(last.into()));
+    }
+    let mut block = Vec::with_capacity(BLOCK);
+    block.extend(b"INDX");
+    // Where the words that the ends of its sectors had are, and how many with the number.
+    block.extend(0x28u16.to_le_bytes());
+    block.extend(9u16.to_le_bytes());
+    block.extend([0; 8]);
+    block.extend((number as u64).to_le_bytes());
+    block.extend(head(
+        ENTRIES - HEAD + list.len(),
+        BLOCK - HEAD,
+        !one.is_lowest,
+    ));
+    block[HEAD..HEAD + 4].copy_from_slice(&((ENTRIES - HEAD) as u32).to_le_bytes());
+    block.resize(ENTRIES, 0);
+    block.extend(list);
+    block.resize(BLOCK, 0);
+    seal(&mut block, 0x28);
+    block
 }
 
 /// The head of a list that is `len` long with it, in a room for it that is `room` long. The entries are right behind.

@@ -5,7 +5,8 @@
 //! has a disk with a whole system on it, and the host's disk has none of that twice.
 //!
 //! - [`tree`]: the files, as whoever has them tells of them.
-//! - [`table`]: where each of them is on the volume. This is all that is kept in memory.
+//! - [`table`]: where each of them is on the volume, in one file that is made ahead. Nothing else is kept.
+//! - [`rows`]: how that file is read where it is.
 //! - [`letters`]: the large letter of each, for the order of names.
 //! - [`volume`]: the bytes of the volume, for any place that is read.
 //! - [`disk`]: a disk with the volume as its one partition.
@@ -22,6 +23,8 @@ pub mod disk;
 mod index;
 pub mod letters;
 mod own;
+mod plan;
+pub mod rows;
 pub mod table;
 pub mod tree;
 pub mod volume;
