@@ -195,6 +195,24 @@ pub struct Watch<'a> {
     /// Hears where the code goes on after every instruction, with how to learn how it stands. It takes many
     /// times as long.
     pub steps: Option<Steps<'a>>,
+    /// The stretches of memory that are looked at, and who hears of every touch of their pages.
+    pub looks: Option<Looks<'a>>,
+}
+
+/// Stretches of memory, each its first byte and its length, and who hears of every touch of their pages.
+#[cfg(target_arch = "x86_64")]
+pub type Looks<'a> = (Vec<(u64, u64)>, &'a mut dyn FnMut(&Touch));
+
+/// A touch of memory that is looked at.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Touch {
+    /// The byte of memory, and the word that it was in before.
+    pub at: u64,
+    pub had: u64,
+    pub write: bool,
+    /// The instruction that did it.
+    pub from: u64,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -255,6 +273,9 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
     if let Some(watch) = &mut watch {
+        if let Some((stretches, _)) = &watch.looks {
+            bare.look_at(stretches).map_err(failed)?;
+        }
         (watch.begins)(bare.stopper().ok());
     }
     let mut asked = Asked::default();
@@ -365,6 +386,20 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                     steps(at, &|| bare.standing().ok());
                 }
             }
+            Left::Touch { at, write, from } => {
+                let mut had = [0; 8];
+                memory.read(at - at % 8, &mut had).map_err(failed)?;
+                let looks = watch.as_mut().and_then(|watch| watch.looks.as_mut());
+                if let Some((_, touched)) = looks {
+                    let had = u64::from_le_bytes(had);
+                    touched(&Touch {
+                        at,
+                        had,
+                        write,
+                        from,
+                    });
+                }
+            }
             Left::Halted => break "it stopped its processor".to_owned(),
             Left::Missing { at, write } => {
                 let what = if write { "wrote to" } else { "read" };
@@ -442,6 +477,7 @@ mod tests {
                         heard == 1
                     },
                     steps: None,
+                    looks: None,
                 }),
             );
             let Ended::Stopped(_, standing) = ran.unwrap().ended else {
@@ -856,6 +892,41 @@ mod tests {
         #[cfg(windows)]
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_every_touch_of_what_is_looked_at_is_told_and_happens() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // `mov rax, [rcx]`, `mov [rcx], rdx`, `add rax, [rcx]`, `ret`.
+            let code = vec![0x48, 0x8B, 0x01, 0x48, 0x89, 0x11, 0x48, 0x03, 0x01, 0xC3];
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            // The first library is at the first place for one, and its data is empty.
+            let first = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let library = &first.linked.libraries[0];
+            let data = library.base + u64::from(DATA) + 0x800;
+            drop(first);
+            let memory = Pool::create(64 << 20).unwrap();
+            let ready = function(&memory, &files, "hal.dll", "Own", &[data, 40]).unwrap();
+            let mut told = Vec::new();
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                looks: Some((vec![(data - KERNEL, 8)], &mut |touch| {
+                    told.push((touch.had, touch.write))
+                })),
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(40));
+            assert_eq!(told, [(0, false), (0, true), (40, false)]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
         fn w_fr1_every_instruction_is_told_to_whoever_asks_for_it() {
             let memory = Pool::create(64 << 20).unwrap();
             let files = kernel(vec![0xF4]);
@@ -865,6 +936,7 @@ mod tests {
                 begins: &mut |_| {},
                 stands: &mut |_| true,
                 steps: Some(&mut |at, standing| told.push((at, standing().unwrap().result))),
+                looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
             assert_eq!(ended, Ended::Returned(42));
@@ -924,6 +996,7 @@ mod tests {
                     begins: &mut |_| {},
                     stands: &mut |_| true,
                     steps: None,
+                    looks: None,
                 }),
             )
             .unwrap();

@@ -115,7 +115,7 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
 /// `processor` for what the kernel keeps of it or `handed` for
 /// what the loader hands it, with `+` and a number behind it for what is further on.
 /// With `*` before it, it is where that place leads.
-fn address(
+pub fn address(
     ready: &Ready,
     symbols: &[u8],
     read: &dyn Fn(u64) -> Option<u64>,
@@ -150,26 +150,32 @@ fn address(
     }
 }
 
-/// What a mark is: 32 bits that no address has, and the number of the mark.
-const MARK: u64 = 0xAAAA_0000;
-
-/// Puts a mark of its own into every word that is zero of the structure that `asked` names, as [`show`] takes
-/// it, before the kernel starts, and says which is whose: a mark that turns up later says which field was
-/// read. `next` counts them.
-pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mut u64) {
-    let tables = ready
+/// The first of the tables that the processor begins with.
+pub fn tables(ready: &Ready) -> Option<u64> {
+    ready
         .start
         .registers
         .iter()
         .find_map(|(reg, value)| match value {
             Value::Word(word) if *reg == Reg::Cr3 => Some(*word),
             _ => None,
-        });
-    let Some(tables) = tables else {
+        })
+}
+
+/// What a mark is: 32 bits that no address has, and the number of the mark.
+const MARK: u64 = 0xAAAA_0000;
+
+/// Puts a mark of its own into every word that is zero of the structure that `asked` names, as [`show`] takes
+/// it, before the kernel starts, and says which is whose: a mark that turns up later says which field was
+/// read. `next` counts them. Behind a `-` are the fields that are left alone, with commas between them.
+pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mut u64) {
+    let Some(tables) = tables(ready) else {
         return;
     };
     let read = |at: u64| space::read(memory, tables, at);
-    let found = asked.split_once(':').and_then(|(place, name)| {
+    let (whole, without) = asked.split_once('-').unwrap_or((asked, ""));
+    let without: Vec<&str> = without.split(',').collect();
+    let found = whole.split_once(':').and_then(|(place, name)| {
         let at = address(ready, symbols, &read, place)?;
         Some((at, Symbols::read(symbols).ok()?.layout(name).ok()?))
     });
@@ -183,7 +189,7 @@ pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mu
     let ends = places.keys().copied().skip(1).chain([layout.len]);
     for ((place, name), end) in places.iter().zip(ends) {
         let into = at + *place as u64;
-        if end - place != 8 || read(into) != Some(0) {
+        if end - place != 8 || read(into) != Some(0) || without.contains(name) {
             continue;
         }
         *next += 1;

@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
-//!            [--show <place>[:<structure>]]... [--trace <depth>] [--mark <place>:<structure>]...
+//!            [--show <place>[:<structure>]]... [--trace <depth>] [--mark <place>:<structure>[-<field>,...]]...
+//!            [--reads <place>:<structure>]...
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
 //!                          in that time, then how, and ends. `--show` has it say what is
@@ -13,7 +14,9 @@
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
 //!                          what each returns, which takes many times as long. `--mark` puts a
 //!                          number of its own into every empty word of a structure, such as
-//!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it
+//!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it, but for
+//!                          the fields that are named. `--reads` has it say which fields of a structure
+//!                          the kernel reads and writes, and where it first does
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -26,6 +29,8 @@
 //! wrong and where the processor stood. It ends with 0 when a function returned, with 2 when its words
 //! were wrong, and with 1 otherwise: a system that runs does not end by itself so far.
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod reads;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -44,7 +49,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] \
-    [--mark <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -60,6 +65,7 @@ struct Asked {
     show: Vec<String>,
     trace: Option<u64>,
     mark: Vec<String>,
+    reads: Vec<String>,
 }
 
 /// A number as it is typed, `0x` before one of base 16.
@@ -81,6 +87,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
             "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--reads" => asked.reads.push(words.next()?.clone()),
             "--mark" => asked.mark.push(words.next()?.clone()),
             "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
@@ -237,11 +244,15 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
             trace.step(at, standing);
         }
     };
+    let mut reads = reads::Reads::new(ready, symbols, memory, &asked.reads);
+    let stretches = reads.stretches();
+    let mut touched = |touch: &_| reads.touched(touch);
     // Only whoever has the symbols looks into a run.
     let watch = (!symbols.is_empty()).then_some(Watch {
         begins: &mut begins,
         stands: &mut stands,
         steps: depth.is_some().then_some(&mut step),
+        looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
     let ran = run(memory, &ready.start, watch)?;
     if let Some(trace) = &trace {
@@ -294,6 +305,8 @@ mod tests {
         assert_eq!(asked.trace, Some(4));
         let asked = read(&words("--symbols k.pdb --mark handed:_B")).unwrap();
         assert_eq!(asked.mark, ["handed:_B"]);
+        let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();
+        assert_eq!(asked.reads, ["handed:_B"]);
         for wrong in [
             "--system s",
             "--about --symbols k.pdb",
