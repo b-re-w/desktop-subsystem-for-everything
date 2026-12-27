@@ -9,8 +9,9 @@
 //! it is what no memory answers: a port, a register of the processor's that the hypervisor does not
 //! know, an address where nothing is. There is no device among them.
 //!
-//! The processor is described as the host's own, with two differences that are true of it: it is
-//! alone, and it runs under a hypervisor, whose name is the one that is given.
+//! The processor is described as the host's own, with three differences that are true of it: it is
+//! alone, it runs under a hypervisor, whose name is the one that is given, and it can do only what that
+//! hypervisor lets it.
 
 use crate::x86_64::{Reg, Value};
 
@@ -138,8 +139,8 @@ pub const LOCAL_APIC: u64 = 0xFEE0_0000;
 )]
 const HYPERVISOR: u32 = 0x4000_0000;
 
-/// What `cpuid` says of the one processor of such a compartment, for the four `values` that the host's
-/// own says for the leaf: eax, ebx, ecx and edx. `on` is what the code turned on (CR4), of which two bits
+/// What `cpuid` says of the one processor of such a compartment, for the four `values` that the
+/// host's hypervisor says for the leaf: eax, ebx, ecx and edx. `on` is what the code turned on (CR4), of which two bits
 /// say.
 // It is the same on every host, and used on those that make such a compartment.
 #[cfg_attr(

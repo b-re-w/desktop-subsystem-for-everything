@@ -317,7 +317,19 @@ impl<'a> Bare<'a> {
                     WHvRunVpExitReasonX64Cpuid => {
                         let asked = &context.Anonymous.CpuidAccess;
                         let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
-                        let values = host_cpuid(leaf, subleaf);
+                        let values = match leaf {
+                            // Its caches and how fast it is are the host's.
+                            2 | 4 | 0x15 | 0x16 => host_cpuid(leaf, subleaf),
+                            // What it can do is what the platform has registers for here, which it says
+                            // itself. The host's own processor has more.
+                            _ => [
+                                asked.DefaultResultRax,
+                                asked.DefaultResultRbx,
+                                asked.DefaultResultRcx,
+                                asked.DefaultResultRdx,
+                            ]
+                            .map(|word| word as u32),
+                        };
                         let on = self.word(WHvX64RegisterCr4)?;
                         let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, &self.name, on);
                         self.set_word(WHvX64RegisterRax, eax.into())?;
