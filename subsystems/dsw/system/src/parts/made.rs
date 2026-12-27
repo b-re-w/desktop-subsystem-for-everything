@@ -23,7 +23,7 @@ use super::places::{self, Place};
 use super::says::{File, Says};
 use super::sockets::Sockets;
 use super::unread::{count, Unread};
-use super::{drivers, events};
+use super::{apps, drivers, events, zones};
 use super::{Hears, Installed, Store, Told};
 use crate::rights::{of_text, Rights};
 
@@ -87,6 +87,11 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         publishers.extend(part.publishers);
         sockets.add(part.sockets);
         managed.extend(part.managed);
+        for app in part.apps {
+            let told = store.of_part(&app.part).ok();
+            let put = told.and_then(|told| apps::put(&app, &told, &mut new.software));
+            new.left += usize::from(put.is_none());
+        }
     }
     last.into_iter().for_each(|one| new.put(one));
     // These are one list each of what all parts have.
@@ -97,6 +102,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         let key = new.software.key(r"Microsoft\WBEM\CIMOM");
         key.set("Autorecover MOFs", TEXTS, list.collect());
     }
+    zones::put(&mut new.software, zones::this_year());
     new.drivers = drivers::apart(&mut new.system);
     Ok(new)
 }

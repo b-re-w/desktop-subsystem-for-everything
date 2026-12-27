@@ -62,6 +62,34 @@ fn is_taken(path: &str) -> bool {
     is_system && FOLDERS.iter().any(|one| one.eq_ignore_ascii_case(folder))
 }
 
+/// Where the .NET library `file` of the part that `root` tells of is for all programs, which `shared` says. The folder is
+/// by the processor it is for, and then by its name, its version, its language and its key. `None` for processors whose
+/// folders nobody looked at yet.
+fn of_all_programs(root: Node, shared: Node, file: Node) -> Option<String> {
+    let id = below(root, "assemblyIdentity").next()?;
+    let processor = shared.attribute("clrarch");
+    let processor = processor.or(id.attribute("processorArchitecture"))?;
+    let processor = match &*processor.to_ascii_lowercase() {
+        "msil" => "MSIL",
+        "amd64" => "64",
+        "x86" | "wow64" => "32",
+        _ => return None,
+    };
+    let version = shared.attribute("managedversion")?;
+    let language = shared.attribute("managedculture").unwrap_or_default();
+    let key = id.attribute("publicKeyToken")?;
+    let is_new = (shared.attribute("clrversion")).is_some_and(|version| version.starts_with('4'));
+    let (top, mark) = match is_new {
+        true => (r"Microsoft.NET\assembly", "v4.0_"),
+        false => ("assembly", ""),
+    };
+    let name = id.attribute("name")?;
+    let last = file.attribute("name")?.rsplit('\\').next()?;
+    Some(format!(
+        r"Windows\{top}\GAC_{processor}\{name}\{mark}{version}_{language}_{key}\{last}"
+    ))
+}
+
 /// What the part that `root` tells of has beside its settings. `file` is the file that tells of it.
 pub fn places(root: Node, file: &str, is_short: bool) -> Vec<Place> {
     const HIDDEN: u32 = 2;
@@ -81,6 +109,14 @@ pub fn places(root: Node, file: &str, is_short: bool) -> Vec<Place> {
                     is: Is::File { part },
                 });
             }
+        }
+        let shared = below(one, "gac").next();
+        if let Some(path) = shared.and_then(|shared| of_all_programs(root, shared, one)) {
+            let part = format!(r"{part}\{}", said("name").unwrap_or_default());
+            all.push(Place {
+                path,
+                is: Is::File { part },
+            });
         }
         let Some((folder, name)) = said("destinationPath").zip(said("name")) else {
             continue;
@@ -170,6 +206,39 @@ pub fn read(text: &str) -> Option<Vec<Place>> {
 mod tests {
     use super::*;
     use roxmltree::Document;
+
+    #[test]
+    fn w_fr8_a_library_of_all_programs_is_where_these_look_for_it() {
+        let told = |file: &str| {
+            format!(
+                r#"<assembly><assemblyIdentity name="A" processorArchitecture="amd64" publicKeyToken="1a"/><file
+                    name="x\a.dll">{file}</file></assembly>"#
+            )
+        };
+        for (file, path) in [
+            (
+                r#"<gac clrarch="msil" clrversion="4.0" managedversion="4.0.0.0"/>"#,
+                Some(r"Windows\Microsoft.NET\assembly\GAC_MSIL\A\v4.0_4.0.0.0__1a\a.dll"),
+            ),
+            (
+                r#"<gac managedversion="2.0.0.0" managedculture="ko"/>"#,
+                Some(r"Windows\assembly\GAC_64\A\2.0.0.0_ko_1a\a.dll"),
+            ),
+            (r#"<gac clrarch="other" managedversion="2.0.0.0"/>"#, None),
+            ("", None),
+        ] {
+            let told = told(file);
+            let document = Document::parse(&told).unwrap();
+            let all = places(document.root_element(), "part.manifest", false);
+            let expected = path.map(|path| Place {
+                path: path.to_owned(),
+                is: Is::File {
+                    part: r"part\x\a.dll".to_owned(),
+                },
+            });
+            assert_eq!(all, Vec::from_iter(expected));
+        }
+    }
 
     #[test]
     fn w_fr8_a_part_says_which_folders_and_files_a_new_system_has() {

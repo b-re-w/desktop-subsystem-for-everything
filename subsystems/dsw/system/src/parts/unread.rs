@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use roxmltree::{Document, Node};
 
 /// The elements that are read, by their way from the top of a part's file. What is below one with `*` is read as well.
-const READ: [&str; 44] = [
+const READ: [&str; 47] = [
     "assemblyIdentity",
     "dependency/*",
     "configuration/configurationSchema/*",
@@ -25,6 +25,9 @@ const READ: [&str; 44] = [
     "networkComponents/*",
     "directories/directory/securityDescriptor",
     "file/link",
+    "file/gac",
+    "appxRegistration",
+    "timezoneAI",
     "mof",
     "firewallRule",
     "HTTPAI/AddUrl",
@@ -59,8 +62,11 @@ const READ: [&str; 44] = [
 /// of its events, which it has in itself. The rest are, one by one: what whoever puts updates in is to leave alone, or may
 /// change; what is done to the disk that a computer starts from, and to the keys that lock it, where a guest has neither;
 /// what happens before a system is copied to other computers, or set back; pictures of a menu that the host has its own of;
-/// and answers of a file that somebody writes for an installer.
-const NOTHING: [&str; 46] = [
+/// and answers of a file that somebody writes for an installer. Of the last ones: .NET makes programs of its libraries
+/// ahead to be faster, and runs them without; the files with what a licence allows are where the system looks for them,
+/// and it reads them itself; a package of a language lists its parts, for whoever takes it away; the names of the time
+/// zones are in a library; and whom services may be is in the system, whose settings in the maker's image have none of it.
+const NOTHING: [&str; 52] = [
     "registryKeys/registryKey/overridable",
     "registryKeys/registryKey/systemProtection",
     "registryKeys/registryKey/registryValue/systemProtection",
@@ -75,6 +81,12 @@ const NOTHING: [&str; 46] = [
     "Transforms/*",
     "memberships/categoryMembership/categoryInstance/shortCut/*",
     "unattendActions/*",
+    "file/ngen",
+    "sppInstaller",
+    "languagePack/*",
+    "timezoneresourceAI",
+    "trustInfo/security/accessControl/trustees/*",
+    "SetIEInstalledDateAI",
     "file/hash/*",
     "file/securityDescriptor",
     "file/signatureInfo/*",
@@ -178,7 +190,7 @@ mod tests {
     #[test]
     fn w_fr4_what_nobody_reads_of_a_part_is_counted_by_its_name() {
         let told = r#"<assembly><assemblyIdentity name="a"/>
-            <file name="b"><hash><x/></hash><gac/><gac/></file>
+            <file name="b"><hash><x/></hash><lodctr/><lodctr/></file>
             <registryKeys><registryKey keyName="e"><registryValue/><overridable/></registryKey></registryKeys>
             <instrumentation><counters><provider/></counters></instrumentation>
             <taskScheduler><Task><Actions/></Task></taskScheduler></assembly>"#;
@@ -186,7 +198,7 @@ mod tests {
         count(told, &mut all).unwrap();
         count(told, &mut all).unwrap();
         let expected = [
-            ("file/gac", (2, 4)),
+            ("file/lodctr", (2, 4)),
             ("instrumentation/counters", (2, 2)),
             ("taskScheduler", (2, 2)),
         ];

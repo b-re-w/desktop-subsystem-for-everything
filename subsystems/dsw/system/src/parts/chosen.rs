@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use roxmltree::{Document, Node};
 
+use super::apps::{apps, App};
 use super::beside::winner;
 use super::doors::doors;
 use super::events::{publishers, Publisher};
@@ -89,6 +90,7 @@ pub struct Part {
     pub sockets: Sockets,
     /// What it tells whoever manages the system of itself.
     pub managed: Vec<String>,
+    pub apps: Vec<App>,
     /// How many of its values are not understood.
     pub left: usize,
     needs: Vec<Id>,
@@ -266,6 +268,7 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         publishers: Vec::new(),
         sockets: Sockets::default(),
         managed: Vec::new(),
+        apps: Vec::new(),
         left: 0,
     };
     (part.says, part.left) = says(root, part.is_short());
@@ -279,6 +282,7 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         part.left += left;
         part.publishers = publishers(root);
         part.managed = managed(root);
+        part.apps = apps(root, file.trim_end_matches(".manifest"), false);
         let (sockets, left) = sockets(root);
         part.sockets = sockets;
         part.left += left;
