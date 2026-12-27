@@ -775,6 +775,24 @@ fn w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes() {
 }
 
 #[test]
+fn w_fr8_all_files_are_found_by_going_through_their_records() {
+    let volume = volume(1 << 30);
+    let table = &volume.table;
+    let found = dsw_volume::file::all(&volume).unwrap();
+    let mut of_the_tree = 0;
+    for which in 1..table.count() {
+        let (at, sequence) = table.record_of(which);
+        let one = found.iter().find(|one| one.at == at).unwrap();
+        assert_eq!((&*one.path, one.sequence), (&*table.path(which), sequence));
+        assert_eq!(one.is_folder, table.node(which).is_folder);
+        of_the_tree += 1;
+    }
+    // The others are NTFS's own.
+    let own = found.iter().filter(|one| one.path.starts_with('$'));
+    assert_eq!(own.count() + of_the_tree, found.len());
+}
+
+#[test]
 fn w_fr8_a_file_is_read_by_its_record_alone() {
     use dsw_volume::file::Place;
 

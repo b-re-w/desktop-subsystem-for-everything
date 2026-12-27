@@ -1,6 +1,8 @@
 //! The guest's settings, as they are in its files (hives of the registry), read as far as a start needs
 //! them. The kernel itself gets the whole file.
 
+use std::ops::Range;
+
 use crate::bytes::{array, part, place, u16_at, u32_at, wide};
 use crate::Result;
 
@@ -90,6 +92,12 @@ impl<'a> Key<'a> {
         name(bytes, u16_at(self.cell, 2).unwrap_or(0) & 0x20 != 0)
     }
 
+    /// Who may do what with it, as the file has it.
+    pub fn rights(&self) -> Option<&'a [u8]> {
+        let rights = cell(self.file, place(self.cell, 0x2C)?)?;
+        part(rights, 20, place(rights, 16)?)
+    }
+
     /// The keys right below this one.
     pub fn keys(&self) -> Option<Vec<Key<'a>>> {
         let mut found = Vec::new();
@@ -135,6 +143,31 @@ impl<'a> Key<'a> {
         let count = count.min(list.len() / 4);
         let read = |index: usize| self.value_at(place(list, index * 4)?);
         Some((0..count).filter_map(read).collect())
+    }
+
+    /// Where in the file the bytes of each value are, for those whose bytes are in one piece.
+    pub fn places(&self) -> Option<Vec<(String, Range<usize>)>> {
+        const PART: usize = 16344;
+        let count = place(self.cell, 0x24)?;
+        if count == 0 {
+            return Some(Vec::new());
+        }
+        let list = cell(self.file, place(self.cell, 0x28)?)?;
+        let one = |index: usize| {
+            let at = place(list, index * 4)?;
+            let value = cell(self.file, at).filter(|value| value.starts_with(b"vk"))?;
+            let long = usize::from(u16_at(value, 2)?);
+            let name = name(part(value, 20, long)?, u16_at(value, 16)? & 1 != 0);
+            let len = u32_at(value, 4)?;
+            // Behind the length of the cell.
+            let (from, len) = match len >> 31 {
+                0 => (CELLS + place(value, 8)? + 4, len as usize),
+                _ => (CELLS + at + 4 + 8, (len & 0x7FFF_FFFF) as usize),
+            };
+            let place = from..from.checked_add(len)?;
+            (len <= PART && place.end <= self.file.len()).then_some((name, place))
+        };
+        Some((0..count.min(list.len() / 4)).filter_map(one).collect())
     }
 
     fn value_at(&self, at: usize) -> Option<(String, u32, Vec<u8>)> {

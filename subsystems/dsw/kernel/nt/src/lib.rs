@@ -28,6 +28,7 @@
 pub mod acpi;
 pub mod api_sets;
 pub mod bytes;
+pub mod closed;
 pub mod disk;
 pub mod drivers;
 pub mod firmware;
@@ -45,6 +46,8 @@ pub mod start;
 pub mod symbols;
 #[cfg(test)]
 mod testing;
+pub mod whole;
+pub mod zone;
 
 /// Why the kernel cannot be started, in words for the user.
 pub type Result<T> = std::result::Result<T, String>;

@@ -47,6 +47,8 @@
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod devices;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod inside;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod programs;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reads;
@@ -75,7 +77,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--threads] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--again] [--threads] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -94,6 +96,9 @@ struct Asked {
     from: Option<(String, u32)>,
     touches: Option<(String, u64, u64)>,
     no_disk: bool,
+    again: bool,
+    inside: Vec<String>,
+    names: Option<PathBuf>,
     threads: bool,
     add: Vec<String>,
     word: Vec<String>,
@@ -127,6 +132,9 @@ fn read(words: &[String]) -> Option<Asked> {
             }
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--no-disk" => asked.no_disk = true,
+            "--again" => asked.again = true,
+            "--inside" => asked.inside.push(words.next()?.clone()),
+            "--names" => asked.names = Some(words.next()?.into()),
             "--threads" => asked.threads = true,
             "--touches" => {
                 let said = words.next()?;
@@ -245,13 +253,23 @@ fn start(asked: &Asked) -> Result<(), String> {
         true => first_disk(asked.settings.as_deref())?,
         false => None,
     };
+    let first = std::time::Instant::now();
     // A computer that is started anew has nothing left but its disk.
     while once(asked, &*files, disk.as_ref(), begun)? {
         println!(
             "the guest starts again, as it asked to after {:?}",
             begun.elapsed()
         );
-        // One that never ends to be the first would start for ever.
+        // One that never ends to be the first would start for ever. Whoever looks for why may want just that.
+        if asked.again {
+            // Each start is stopped after that time, and one that ends sooner would never be.
+            let longest = asked.seconds.map(std::time::Duration::from_secs);
+            if longest.is_some_and(|longest| first.elapsed() > longest) {
+                return Err("the guest still starts again and again".to_owned());
+            }
+            begun = std::time::Instant::now();
+            continue;
+        }
         if let Some(settings) = disk.as_ref().and_then(|disk| disk.settings()) {
             if is_first_start(&settings?)? {
                 return Err("the guest's first start did not come to its end".to_owned());
@@ -384,6 +402,8 @@ fn run(
     use dsw_nt::start::{run_from, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
+    // The programs that were there at a look. One that is gone at the end was perhaps what mattered.
+    let mut seen = std::collections::HashSet::new();
     let mut stands = |ran: &Ran| {
         let Ended::Stopped(_, standing) = &ran.ended else {
             return true;
@@ -392,7 +412,18 @@ fn run(
         // Two that came together stop it once.
         for why in hears.try_iter() {
             match why {
-                Why::Look => println!("at {}", stopped::stands(ready, symbols, standing)),
+                Why::Look => {
+                    println!("at {}", stopped::stands(ready, symbols, standing));
+                    let all = match asked.threads {
+                        true => programs::all(ready, symbols, memory, standing.tables),
+                        false => Ok(Vec::new()),
+                    };
+                    for one in all.unwrap_or_default() {
+                        if seen.insert(one.at) {
+                            println!("  new: {}, {}", one.name, one.origin());
+                        }
+                    }
+                }
                 Why::Asked => {
                     let place = stopped::told(ready, symbols, memory, ran, standing);
                     println!("it goes on at {place}");
@@ -491,6 +522,11 @@ fn run(
                 && !symbols.is_empty()
                 && !stopped::is_wrong_end(ready, symbols, memory, standing) =>
         {
+            // Nothing else has yet how each program ended when one of them wants the computer to start again too early.
+            if asked.threads {
+                let all = programs::all(ready, symbols, memory, standing.tables);
+                programs::tell(&all.unwrap_or_default());
+            }
             Ok(true)
         }
         Ended::Stopped(why, standing) => {
@@ -498,6 +534,17 @@ fn run(
             if asked.threads {
                 threads::tell(ready, symbols, memory, standing);
                 devices::tell(ready, symbols, memory, standing.tables);
+            }
+            let all = match asked.inside.is_empty() {
+                true => Vec::new(),
+                false => inside::all(ready, symbols, memory, standing.tables),
+            };
+            for one in &asked.inside {
+                let all = (&*all, standing.tables);
+                let told = inside::tell(symbols, memory, all, one, asked.names.as_deref());
+                if let Err(why) = told {
+                    println!("inside {one}: {why}");
+                }
             }
             for one in &asked.show {
                 stopped::show(ready, symbols, memory, standing, one);
@@ -553,6 +600,9 @@ mod tests {
         assert_eq!(asked.add, ["handed:_B.List"]);
         let asked = read(&words("--symbols k.pdb --word handed+8=text:A")).unwrap();
         assert_eq!(asked.word, ["handed+8=text:A"]);
+        let asked = read(&words("--symbols k.pdb --inside a.exe --names n")).unwrap();
+        assert_eq!(asked.inside, ["a.exe"]);
+        assert_eq!(asked.names, Some("n".into()));
         let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();
         assert_eq!(asked.reads, ["handed:_B"]);
         for wrong in [

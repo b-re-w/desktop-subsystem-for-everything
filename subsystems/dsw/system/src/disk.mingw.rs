@@ -16,7 +16,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use dsw_nt::hive::CELLS;
 use dsw_nt::logged::whole;
 use dsw_volume::disk::{sectors_of_volume, BEFORE};
-use dsw_volume::file::Place;
+use dsw_volume::file::{Kept, Place};
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
 use dsw_volume::tree::Tree;
@@ -37,6 +37,7 @@ use crate::given::{self, Source, LOGS, SYSTEM};
 use crate::journal::{self, Seen};
 use crate::listed::{self, Before, Held, Look, FOLDERS};
 use crate::parts::made::{alone, put};
+use crate::zone;
 
 /// What says which table is the newest, and up to where the journal was read.
 const STATE: &str = "state";
@@ -48,7 +49,7 @@ const MARKS: &str = "written.marks";
 /// What the disk was given beside the files of this computer's system, for each table.
 const GIVEN: &str = "given-";
 /// Raised when the same files are to give another table.
-const VERSION: u32 = 6;
+const VERSION: u32 = 9;
 
 /// Whoever is told what goes on, a line at a time.
 pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -185,8 +186,60 @@ impl First {
         Place::read(&AsLeft(self), at, sequence)
     }
 
-    /// The settings of the system. Where the guest ended without a word they are made whole, there as well.
+    /// All files that the disk has now.
+    pub fn files(&self) -> io::Result<Vec<Kept>> {
+        dsw_volume::file::all(&AsLeft(self))
+    }
+
+    /// What the file `one` holds.
+    pub fn take(&self, one: &Kept) -> io::Result<Vec<u8>> {
+        let left = AsLeft(self);
+        let place = Place::read(&left, one.at, one.sequence)?;
+        place.map_or(Ok(Vec::new()), |place| place.bytes(&left))
+    }
+
+    /// The settings of the system, with the time zone that this computer has now. They are on the disk so as well.
     fn read_settings(&self) -> Result<Vec<u8>, String> {
+        let mut settings = self.whole_settings()?;
+        let changes = zone::now().map(|zone| zone.changes(&settings));
+        match changes {
+            // The guest has another one then, and starts all the same.
+            Some(Err(why)) => eprintln!("the guest's time zone is not this computer's: {why}"),
+            Some(Ok(changes)) if !changes.is_empty() => {
+                let failed = |why: io::Error| format!("the guest's time zone: {why}");
+                let place = self.place(SYSTEM).map_err(failed)?;
+                let place = place.ok_or_else(|| format!("the disk has no {SYSTEM}"))?;
+                let state = self.state().map_err(failed)?;
+                for (from, bytes) in changes {
+                    self.change(&place, from as u64, &bytes, state)
+                        .map_err(failed)?;
+                    settings[from..][..bytes.len()].copy_from_slice(&bytes);
+                }
+                self.disk.keep().map_err(failed)?;
+            }
+            _ => {}
+        }
+        Ok(settings)
+    }
+
+    /// Writes `bytes` over what the file at `place` has from `from` on.
+    fn change(&self, place: &Place, from: u64, bytes: &[u8], state: u64) -> io::Result<()> {
+        let end = from + bytes.len() as u64;
+        for (at, begins, len) in place.parts(end) {
+            let (first, last) = (from.max(begins), end.min(begins + len));
+            if first >= last {
+                continue;
+            }
+            let at = at.ok_or(io::ErrorKind::Unsupported)?;
+            let part = &bytes[(first - from) as usize..(last - from) as usize];
+            let at = BEFORE * SECTOR + at + (first - begins);
+            self.disk.write(at, part, state)?;
+        }
+        Ok(())
+    }
+
+    /// The settings as the guest left them. Where it ended without a word they are made whole, there as well.
+    fn whole_settings(&self) -> Result<Vec<u8>, String> {
         let failed = |why: io::Error| why.to_string();
         let place = self.place(SYSTEM).map_err(failed)?;
         let place = place.ok_or_else(|| format!("the disk has no {SYSTEM}"))?;

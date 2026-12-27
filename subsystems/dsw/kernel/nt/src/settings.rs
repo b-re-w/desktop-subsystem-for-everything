@@ -1,7 +1,8 @@
 //! Settings (a hive of the registry) as a tree that is filled in, and the file of them that the kernel reads.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::bytes::{part, u16_at, u32_at};
 use crate::hive::CELLS;
@@ -30,7 +31,22 @@ fn large(letter: char) -> char {
     }
 }
 
+/// The number that a list of keys has for `name`.
+pub(crate) fn number_of(name: &Name) -> u32 {
+    name.units().fold(0, |sum, unit| {
+        sum.wrapping_mul(37).wrapping_add(unit.into())
+    })
+}
+
 impl Name {
+    /// One in a file, of letters of 8 bits when it is short.
+    pub(crate) fn read(bytes: &[u8], is_short: bool) -> Name {
+        Name(match is_short {
+            true => bytes.iter().copied().map(char::from).collect(),
+            false => crate::bytes::wide(bytes),
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -71,6 +87,8 @@ pub struct Settings {
     pub keys: BTreeMap<Name, Settings>,
     /// Values that are to go from a file that these are put into. It is nothing of a file of its own.
     pub gone: Vec<Name>,
+    /// Who may do what with it, in one piece, where that is not what holds for the key above it.
+    pub rights: Option<Arc<[u8]>>,
 }
 
 /// `text` as it is kept, with the zero at its end.
@@ -181,34 +199,93 @@ pub(crate) fn put(bytes: &mut [u8], at: usize, word: u32) {
     bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
 }
 
-/// Who may use a key: the system and its administrators everything, and everybody else reads.
-fn rights() -> Vec<u8> {
-    const SYSTEM: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
-    const ADMINISTRATORS: &[u8] = &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
-    const EVERYBODY: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+/// The rights that the keys of a file have, each kind once, with its place and how many keys have it.
+struct Shared {
+    all: Vec<(u32, u32)>,
+    known: HashMap<Arc<[u8]>, usize>,
+}
+
+impl Shared {
+    /// The number of `rights`, which are put into the file when no key had them.
+    fn of(&mut self, cells: &mut Cells, rights: &Arc<[u8]>) -> usize {
+        if let Some(known) = self.known.get(rights) {
+            return *known;
+        }
+        let mut bytes = b"sk\0\0".to_vec();
+        bytes.extend(words(&[0, 0, 0, rights.len() as u32]));
+        bytes.extend(&**rights);
+        self.all.push((cells.add(&bytes), 0));
+        self.known.insert(rights.clone(), self.all.len() - 1);
+        self.all.len() - 1
+    }
+
+    /// Says of each how many keys have it, and which ones are before and behind it: they are in a ring.
+    fn close(&self, cells: &mut Cells) {
+        let count = self.all.len();
+        for (index, (place, keys)) in self.all.iter().enumerate() {
+            let next = self.all[(index + 1) % count].0;
+            let last = self.all[(index + count - 1) % count].0;
+            for (at, word) in [(4, next), (8, last), (12, *keys)] {
+                cells.put(*place, at, word);
+            }
+        }
+    }
+}
+
+/// Who may use the first key of a file, and with it each key that nothing else is said of: the system, its administrators
+/// and whoever made a key everything. Users, and apps that are kept to themselves, read.
+pub fn rights() -> Vec<u8> {
     const ALL: u32 = 0xF003F;
     const READ: u32 = 0x20019;
-    let mut rules = Vec::new();
-    for (who, may) in [(SYSTEM, ALL), (ADMINISTRATORS, ALL), (EVERYBODY, READ)] {
+    /// By who gave the numbers, and these.
+    const SYSTEM: (u8, &[u32]) = (5, &[18]);
+    const ADMINISTRATORS: (u8, &[u32]) = (5, &[32, 544]);
+    const USERS: (u8, &[u32]) = (5, &[32, 545]);
+    const MAKER: (u8, &[u32]) = (3, &[0]);
+    const APPS: (u8, &[u32]) = (15, &[2, 1]);
+    /// Apps with fewer rights yet, where they may read settings. The numbers are the sum of that right's name.
+    const LESS: (u8, &[u32]) = (
+        15,
+        &[
+            3, 1024, 1065365936, 1281604716, 3511738428, 1654721687, 432734479, 3232135806,
+            4053264122, 3456934681,
+        ],
+    );
+    let who = |(by, numbers): (u8, &[u32])| {
+        let mut who = vec![1, numbers.len() as u8, 0, 0, 0, 0, 0, by];
+        who.extend(words(numbers));
+        who
+    };
+    let rules = [
+        (USERS, READ),
+        (ADMINISTRATORS, ALL),
+        (SYSTEM, ALL),
+        (MAKER, ALL),
+        (APPS, READ),
+        (LESS, READ),
+    ];
+    let count = rules.len() as u32;
+    let mut list = Vec::new();
+    for (whom, may) in rules {
+        let whom = who(whom);
         // A rule that allows, for the keys below as well.
-        rules.extend([0, 2]);
-        rules.extend((8 + who.len() as u16).to_le_bytes());
-        rules.extend(may.to_le_bytes());
-        rules.extend(who);
+        list.extend([0, 2]);
+        list.extend((8 + whom.len() as u16).to_le_bytes());
+        list.extend(may.to_le_bytes());
+        list.extend(whom);
     }
-    let list = 20 + ADMINISTRATORS.len() + SYSTEM.len();
+    let (owner, group) = (who(ADMINISTRATORS), who(SYSTEM));
+    let list_at = 20 + owner.len() + group.len();
     let mut bytes = vec![1, 0];
-    // It has a list, and its parts are found by their places in it.
-    bytes.extend(0x8004u16.to_le_bytes());
-    for at in [20, 20 + ADMINISTRATORS.len(), 0, list] {
-        bytes.extend((at as u32).to_le_bytes());
-    }
-    bytes.extend(ADMINISTRATORS);
-    bytes.extend(SYSTEM);
+    // It has a list, which nothing above changes, and its parts are found by their places in it.
+    bytes.extend(0x9004u16.to_le_bytes());
+    bytes.extend(words(&[20, 20 + owner.len() as u32, 0, list_at as u32]));
+    bytes.extend(owner);
+    bytes.extend(group);
     bytes.extend([2, 0]);
-    bytes.extend((8 + rules.len() as u16).to_le_bytes());
-    bytes.extend(3u32.to_le_bytes());
-    bytes.extend(rules);
+    bytes.extend((8 + list.len() as u16).to_le_bytes());
+    bytes.extend(count.to_le_bytes());
+    bytes.extend(list);
     bytes
 }
 
@@ -259,12 +336,7 @@ fn add_value(cells: &mut Cells, name: &Name, (kind, bytes): &(u32, Vec<u8>)) -> 
 /// Adds the list of the keys `below` another one, which are in their order. `None` for none.
 fn add_list(cells: &mut Cells, below: &[(&Name, u32)]) -> Option<u32> {
     let listed: Vec<[u32; 2]> = (below.iter())
-        .map(|(name, place)| {
-            let number = name.units().fold(0u32, |sum, unit| {
-                sum.wrapping_mul(37).wrapping_add(unit.into())
-            });
-            [*place, number]
-        })
+        .map(|(name, place)| [*place, number_of(name)])
         .collect();
     let lists = listed.chunks(LISTED).map(|some| {
         let mut list = b"lh".to_vec();
@@ -285,16 +357,20 @@ fn add_list(cells: &mut Cells, below: &[(&Name, u32)]) -> Option<u32> {
     }
 }
 
-/// Adds the key `it`, called `name`, and all below it. How many keys that were is counted in `count`.
+/// Adds the key `it`, called `name`, and all below it. `rights` is the number of what holds for the key above.
 fn add_key(
     cells: &mut Cells,
     (name, it): (&Name, &Settings),
     above: u32,
-    rights: u32,
-    count: &mut u32,
+    rights: usize,
+    shared: &mut Shared,
 ) -> u32 {
     let is_first = above == NOWHERE;
-    *count += 1;
+    let rights = match &it.rights {
+        Some(own) => shared.of(cells, own),
+        None => rights,
+    };
+    shared.all[rights].1 += 1;
     let (spelling, is_short) = spelled(name);
     let mut bytes = vec![0; 0x4C];
     bytes[..2].copy_from_slice(b"nk");
@@ -306,7 +382,7 @@ fn add_key(
     for list in [0x1C, 0x20, 0x28, 0x30] {
         put(&mut bytes, list, NOWHERE);
     }
-    put(&mut bytes, 0x2C, rights);
+    put(&mut bytes, 0x2C, shared.all[rights].0);
     // How long the longest names are, in units of 16 bits, and the longest value.
     let longest = |names: &mut dyn Iterator<Item = &Name>| {
         let lens = names.map(|name| 2 * name.0.encode_utf16().count());
@@ -321,7 +397,7 @@ fn add_key(
     let at = cells.add(&bytes);
 
     let below = it.keys.iter().map(|(name, below)| {
-        let place = add_key(cells, (name, below), at, rights, count);
+        let place = add_key(cells, (name, below), at, rights, shared);
         (name, place)
     });
     let below: Vec<(&Name, u32)> = below.collect();
@@ -343,13 +419,16 @@ pub fn seal(file: &mut [u8]) {
     let sum = file[..508].chunks_exact(4).fold(0, |sum, word| {
         sum ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]])
     });
-    // These two stand for others.
-    let sum = match sum {
+    put(file, 508, as_sum(sum));
+}
+
+/// `sum` as it is written down. Two numbers stand for others.
+pub(crate) fn as_sum(sum: u32) -> u32 {
+    match sum {
         0 => 1,
         u32::MAX => u32::MAX - 1,
         sum => sum,
-    };
-    put(file, 508, sum);
+    }
 }
 
 /// What cannot be read of settings that are to have more.
@@ -395,10 +474,7 @@ fn name_at(cells: &Cells, cell: u32, len_at: usize, at: usize, is_short: bool) -
     let own = cell as usize + 4;
     let len = u16_at(&cells.bytes, own + len_at).ok_or_else(cut)?;
     let bytes = part(&cells.bytes, own + at, len.into()).ok_or_else(cut)?;
-    Ok(Name(match is_short {
-        true => bytes.iter().copied().map(char::from).collect(),
-        false => crate::bytes::wide(bytes),
-    }))
+    Ok(Name::read(bytes, is_short))
 }
 
 /// Gives the key at `cell` what `it` has beside its own, and those below it.
@@ -445,13 +521,18 @@ fn merge(cells: &mut Cells, cell: u32, it: &Settings) -> Result<()> {
         below.insert(name_at(cells, place, 0x48, 0x4C, is_short)?, place);
     }
     let rights = word(cells, cell, KEY, 0x2C)?;
-    let (had, mut count) = (below.len(), 0);
+    let had = below.len();
+    // The new ones have what holds here.
+    let mut shared = Shared {
+        all: vec![(rights, 0)],
+        known: HashMap::new(),
+    };
     for (name, more) in &it.keys {
         if let Some(place) = below.get(name) {
             merge(cells, *place, more)?;
             continue;
         }
-        let place = add_key(cells, (name, more), cell, rights, &mut count);
+        let place = add_key(cells, (name, more), cell, 0, &mut shared);
         below.insert(name.clone(), place);
         at_least(cells, 0x34, len_of(name))?;
     }
@@ -462,7 +543,16 @@ fn merge(cells: &mut Cells, cell: u32, it: &Settings) -> Result<()> {
         cells.put(cell, 0x1C, list);
         // Who may use the new ones is what holds for this one, which says how many keys it is said for.
         let used = word(cells, rights, b"sk", 12)?;
-        cells.put(rights, 12, used + count);
+        cells.put(rights, 12, used + shared.all[0].1);
+        // Those that some of them have of their own are put into the ring behind it.
+        for (place, keys) in &shared.all[1..] {
+            let next = word(cells, rights, b"sk", 4)?;
+            for (at, word) in [(4, next), (8, rights), (12, *keys)] {
+                cells.put(*place, at, word);
+            }
+            cells.put(next, 8, *place);
+            cells.put(rights, 4, *place);
+        }
     }
     Ok(())
 }
@@ -490,18 +580,16 @@ pub fn with(file: &[u8], more: &Settings) -> Result<Vec<u8>> {
 /// The hive called `name` whose first key is `first`.
 fn file(name: &str, first: &Settings) -> Vec<u8> {
     let mut cells = Cells::default();
-    let rights = rights();
-    let mut bytes = b"sk\0\0".to_vec();
-    bytes.extend(words(&[0, 0, 0, rights.len() as u32]));
-    bytes.extend(rights);
-    let rights = cells.add(&bytes);
-    let mut count = 0;
+    let mut shared = Shared {
+        all: Vec::new(),
+        known: HashMap::new(),
+    };
+    // Rights that no key has are not to be there.
+    let own = first.rights.clone();
+    let rights = shared.of(&mut cells, &own.unwrap_or_else(|| rights().into()));
     let root = Name("ROOT".to_owned());
-    let first = add_key(&mut cells, (&root, first), NOWHERE, rights, &mut count);
-    // The only one of its kind is before and behind itself, and every key has it.
-    for (at, word) in [(4, rights), (8, rights), (12, count)] {
-        cells.put(rights, at, word);
-    }
+    let first = add_key(&mut cells, (&root, first), NOWHERE, rights, &mut shared);
+    shared.close(&mut cells);
     cells.close();
     let len = cells.bytes.len();
 
@@ -580,6 +668,48 @@ mod tests {
         let found = all.at(r"many\k3").and_then(|key| key.value("at"));
         assert_eq!(found, Some(&(NUMBER, vec![3, 0, 0, 0])));
         assert!(all.at("None").is_none());
+    }
+
+    /// How many keys have each of the rights in `file`, by the ring that these are in, both ways round.
+    fn ring(file: &[u8]) -> Vec<(Vec<u8>, u32)> {
+        let cells = &file[CELLS..];
+        let at = |cell: u32, at: usize| u32_at(cells, cell as usize + 4 + at).unwrap();
+        let first = at(u32_at(file, 36).unwrap(), 0x2C);
+        let (mut all, mut place) = (Vec::new(), first);
+        loop {
+            let bytes = part(cells, place as usize + 4 + 20, at(place, 16) as usize);
+            all.push((bytes.unwrap().to_vec(), at(place, 12)));
+            let next = at(place, 4);
+            assert_eq!(at(next, 8), place);
+            place = next;
+            if place == first {
+                return all;
+            }
+        }
+    }
+
+    #[test]
+    fn w_fr1_a_key_has_the_rights_that_are_said_for_it_and_those_below_have_them_too() {
+        let mut all = Settings::default();
+        let own: Arc<[u8]> = vec![1; 20].into();
+        for name in ["a", "b"] {
+            all.key(name).rights = Some(own.clone());
+        }
+        all.key(r"a\below");
+        all.key("c");
+        all.key(r"c\d").rights = Some(vec![2; 24].into());
+        let file = all.file("TEST");
+        let expected = [(rights(), 2), (own.to_vec(), 3), (vec![2; 24], 1)];
+        assert_eq!(ring(&file), expected);
+        // New ones in a file that has some.
+        let mut more = Settings::default();
+        more.key(r"c\e").rights = Some(vec![3; 28].into());
+        more.key(r"c\f");
+        let both = ring(&with(&file, &more).unwrap());
+        assert_eq!(both.len(), 4);
+        for one in [(rights(), 3), (own.to_vec(), 3), (vec![3; 28], 1)] {
+            assert!(both.contains(&one), "{both:?}");
+        }
     }
 
     #[test]

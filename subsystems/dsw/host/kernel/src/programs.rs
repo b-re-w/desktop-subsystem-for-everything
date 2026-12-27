@@ -14,14 +14,38 @@ pub struct Program {
     /// Where the kernel keeps what it has of it.
     pub at: u64,
     pub name: String,
+    /// Its number, that of whoever started it, and the session it is in, as far as it can be read.
+    pub number: u64,
+    pub starter: u64,
+    pub session: Option<u32>,
+    /// The words that it was started with. None for one that has ended, whose memory is gone.
+    pub words: Option<String>,
     /// What it ended with, or that it goes on.
     pub ended: u32,
     /// Its tables: those with the kernel, and those that it has by itself, where the two differ.
     tables: [u64; 2],
     /// The files that are in it, each with its first address and its length. None before it has got itself ready.
-    files: Vec<(u64, u64, String)>,
+    pub files: Vec<(u64, u64, String)>,
     /// Its threads: what each ended with, and what the kernel answered last that was no success.
     pub threads: Vec<(u64, u32, Option<u32>)>,
+}
+
+impl Program {
+    /// The tables in which its own memory is.
+    pub fn own_tables(&self) -> u64 {
+        self.tables[0]
+    }
+
+    /// Which one it is, who started it, and with which words.
+    pub fn origin(&self) -> String {
+        let session = self.session;
+        let session = session.map_or("of no session".to_owned(), |it| format!("in session {it}"));
+        let words = self.words.as_deref().unwrap_or("nothing that can be read");
+        format!(
+            "number {}, started by {}, {session}: {words}",
+            self.number, self.starter
+        )
+    }
 }
 
 /// What is said of one that did not end.
@@ -69,6 +93,8 @@ pub fn all(
     let [about, loaded, file, block] =
         ["_PEB", "_PEB_LDR_DATA", "_LDR_DATA_TABLE_ENTRY", "_TEB"].map(|name| known.layout(name));
     let (about, loaded, file, block) = (about?, loaded?, file?, block?);
+    // Whoever has other symbols still gets the rest.
+    let given = known.layout("_RTL_USER_PROCESS_PARAMETERS").ok();
     let next = process.field("ActiveProcessLinks")? as u64;
     let read = |at: u64| space::read(memory, tables, at);
     let mut found = Vec::new();
@@ -82,20 +108,31 @@ pub fn all(
         ];
         // What is the program's own is at the same addresses in every program.
         let its = |at: u64| space::read(memory, tables[0], at);
-        let list = Some(word(process.field("Peb")?)).filter(|peb| *peb != 0);
-        let list = list.and_then(|peb| its(peb + about.fields.get("Ldr").copied()? as u64));
+        let peb = Some(word(process.field("Peb")?)).filter(|peb| *peb != 0);
+        let told = |name: &str| {
+            let field = about.fields.get(name).copied()? as u64;
+            its(peb? + field)
+        };
+        // A length in bytes, and behind it where the text is.
+        let line = |at: u64| {
+            let (len, text) = (its(at)? as u16, its(at + 8)?);
+            let mut bytes = vec![0; len.into()];
+            space::read_all(memory, tables[0], text, &mut bytes)?;
+            Some(dsw_nt::bytes::wide(&bytes))
+        };
+        let words = given.as_ref().and_then(|given| {
+            let field = given.fields.get("CommandLine").copied()? as u64;
+            line(told("ProcessParameters").filter(|at| *at != 0)? + field)
+        });
+        let list = peb.and_then(|peb| its(peb + about.fields.get("Ldr").copied()? as u64));
         let mut files = Vec::new();
         if let Some(list) = list.filter(|list| *list != 0) {
             let links = file.field("InLoadOrderLinks")? as u64;
             for at in listed(&its, list + loaded.field("InLoadOrderModuleList")? as u64) {
                 let at = at.wrapping_sub(links);
                 let word = |of: usize| its(at + of as u64).unwrap_or(0);
-                let name = file.field("BaseDllName")?;
-                // A length in bytes, and behind it where the text is.
-                let (len, text) = (word(name) as u16, word(name + 8));
-                let mut bytes = vec![0; len.into()];
-                let text = space::read_all(memory, tables[0], text, &mut bytes)
-                    .map_or("?".to_owned(), |()| dsw_nt::bytes::wide(&bytes));
+                let text = line(at + file.field("BaseDllName")? as u64);
+                let text = text.unwrap_or_else(|| "?".to_owned());
                 let long = word(file.field("SizeOfImage")?) as u32;
                 files.push((word(file.field("DllBase")?), long.into(), text));
             }
@@ -113,6 +150,10 @@ pub fn all(
         found.push(Program {
             at,
             name,
+            number: word(process.field("UniqueProcessId")?),
+            starter: word(process.field("InheritedFromUniqueProcessId")?),
+            session: told("SessionId").map(|word| word as u32),
+            words,
             ended: word(process.field("ExitStatus")?) as u32,
             tables,
             files,
@@ -160,6 +201,7 @@ pub fn tell(all: &[Program]) {
 
 fn tell_one(one: &Program) {
     println!("{} at {:#x}: {}", one.name, one.at, status(one.ended));
+    println!("  {}", one.origin());
     // The kernel's own threads are never refused anything.
     let own = one.threads.iter().filter(|(.., last)| last.is_some());
     for (at, ended, last) in own {
@@ -180,6 +222,10 @@ mod tests {
         let one = |name: &str, tables, files| Program {
             at: 1,
             name: name.to_owned(),
+            number: 4,
+            starter: 0,
+            session: Some(1),
+            words: Some("b.exe -p 8".to_owned()),
             ended: GOES_ON,
             tables,
             files,
@@ -196,6 +242,10 @@ mod tests {
             assert_eq!(told(tables, 0x7FF8_0000_0010).as_deref(), Some(within));
         }
         assert_eq!(told(0x2000, 0x10).as_deref(), Some("0x10 in b.exe"));
+        assert_eq!(
+            all[1].origin(),
+            "number 4, started by 0, in session 1: b.exe -p 8"
+        );
         // Of nobody's tables nothing is known, and what is the kernel's is told otherwise.
         assert_eq!(told(0x4000, 0x10), None);
         assert_eq!(told(0, 0x10), None);

@@ -49,6 +49,9 @@ mod rights;
 pub mod signed;
 pub mod source;
 pub mod sums;
+#[cfg(windows)]
+#[path = "zone.mingw.rs"]
+pub mod zone;
 
 use std::path::{Path, PathBuf};
 
@@ -183,6 +186,18 @@ pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
         }
         // An image has all of it as it is.
         source::Source::Image { .. } => Ok(false),
+    }
+}
+
+/// What the parts of this computer's system say that nothing here reads: how many of them, and how often.
+pub fn unread() -> Result<parts::unread::Unread, String> {
+    match source::choose(&facts())? {
+        source::Source::Host {
+            folder, edition, ..
+        } => parts::made::unread(&parts::Installed(folder), &edition, &|_| {}),
+        source::Source::Image { why } => {
+            Err(format!("this computer's own files cannot be used: {why}"))
+        }
     }
 }
 
