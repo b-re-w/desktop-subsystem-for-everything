@@ -1,0 +1,12 @@
+[package]
+name = "dsw-volume"
+version = "0.1.0"
+description = "An NTFS volume that is made as it is read, out of files that stay where they are"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dsx-base = { path = "../../../dsx/base" }
+dsx-files = { path = "../../../dsx/files" }

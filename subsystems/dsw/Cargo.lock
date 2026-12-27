@@ -464,6 +464,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-volume"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-files",
+]
+
+[[package]]
 name = "dsx-api"
 version = "0.1.0"
 dependencies = [

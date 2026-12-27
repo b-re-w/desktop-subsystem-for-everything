@@ -1,0 +1,522 @@
+//! Reads a volume as a file system does, by a reader that shares nothing with what made it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+
+use dsw_volume::disk::{sectors_of_volume, BEFORE};
+use dsw_volume::table::{Form, Table};
+use dsw_volume::tree::{Contents, Name, Node, Times, Tree, Which, TOP};
+use dsw_volume::volume::Volume;
+use dsx_files::bytes::Bytes;
+
+/// Files whose bytes tell which file it is and where.
+struct Made;
+
+fn byte(file: Which, at: u64) -> u8 {
+    (u64::from(file) * 31 + at * 7 + at / 4096) as u8
+}
+
+impl Contents for Made {
+    fn read(&self, _: &Table, file: Which, at: u64, into: &mut [u8]) -> io::Result<()> {
+        for (index, into) in into.iter_mut().enumerate() {
+            *into = byte(file, at + index as u64);
+        }
+        Ok(())
+    }
+}
+
+fn form(sectors: u64) -> Form {
+    let large = |unit: u16| {
+        let letter = char::from_u32(unit.into()).map(char::to_uppercase);
+        let mut large = letter.into_iter().flatten().map(|it| it as u32);
+        match (large.next(), large.next()) {
+            (Some(one), None) => u16::try_from(one).unwrap_or(unit),
+            _ => unit,
+        }
+    };
+    Form {
+        sectors,
+        before: BEFORE,
+        serial: 0x1234_5678_9ABC_DEF0,
+        name: "Windows".into(),
+        letters: (0..=u16::MAX).map(large).collect(),
+        made: 133_500_000_000_000_000,
+    }
+}
+
+/// A folder with many names, one with few, one file with so many names that its record cannot say where they are, and one
+/// with a few too many.
+fn tree() -> Tree {
+    let time = 133_000_000_000_000_000;
+    let times = Times {
+        made: time,
+        written: time + 10,
+        changed: time + 20,
+        read: time + 30,
+    };
+    let node = |is_folder, len, rights| Node {
+        is_folder,
+        len,
+        attributes: 0x20,
+        times,
+        rights,
+    };
+    // `O:BAG:BAD:(A;OICI;FA;;;WD)`, and the same without what is below it.
+    let rights = |flags: u8| {
+        let administrators = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+        let mut one = vec![
+            1, 0, 4, 0x80, 48, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0,
+        ];
+        one.extend([2, 0, 28, 0, 1, 0, 0, 0, 0, flags, 20, 0, 0xFF, 1, 0x1F, 0]);
+        one.extend([1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        one.extend(administrators.repeat(2));
+        one
+    };
+    let mut tree = Tree {
+        nodes: vec![node(true, 0, 0)],
+        names: Vec::new(),
+        rights: vec![rights(3), rights(0), rights(3)],
+    };
+    let mut add = |folder: Which, node: Node, names: &[String]| {
+        let of = tree.nodes.len() as Which;
+        tree.nodes.push(node);
+        tree.names.extend(names.iter().map(|name| Name {
+            folder,
+            of,
+            name: name.clone(),
+        }));
+        of
+    };
+    let many = add(TOP, node(true, 0, 2), &["Many".into()]);
+    let few = add(TOP, node(true, 0, 0), &["few".into()]);
+    for index in 0..5000u64 {
+        // In no order, and of every length.
+        let number = index * 7919 % 5000;
+        let name = format!("{}{number}", "aBcD-é".repeat(index as usize % 30));
+        add(many, node(false, index % 9000, 1), &[name]);
+    }
+    let below = add(few, node(true, 0, 1), &["x".repeat(255)]);
+    add(below, node(false, 3 << 20, 1), &["Large.bin".into()]);
+    add(few, node(false, 0, 1), &["empty".into()]);
+    for (prefix, count) in [("few", 12), ("many", 900)] {
+        let names: Vec<_> = (0..count)
+            .map(|index| format!("{prefix}{} {index}", " of it".repeat(index % 9)))
+            .collect();
+        add(few, node(false, 10_000, 1), &names);
+    }
+    tree
+}
+
+fn volume(len: u64) -> Volume<Made> {
+    let table = Table::new(tree(), form(sectors_of_volume(len).unwrap())).unwrap();
+    Volume {
+        table,
+        contents: Made,
+    }
+}
+
+fn half(bytes: &[u8], at: usize) -> usize {
+    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()).into()
+}
+
+fn number(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+fn word(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+/// Puts back what the ends of the sectors had, once each has the number that says that it was written.
+fn opened(mut bytes: Vec<u8>, mark: &[u8]) -> Vec<u8> {
+    assert_eq!(&bytes[..4], mark);
+    let (at, count) = (half(&bytes, 4), half(&bytes, 6));
+    assert_eq!(count, bytes.len() / 512 + 1);
+    for sector in 1..count {
+        let end = sector * 512 - 2;
+        assert_eq!(half(&bytes, end), half(&bytes, at));
+        let had = [bytes[at + sector * 2], bytes[at + sector * 2 + 1]];
+        bytes[end..end + 2].copy_from_slice(&had);
+    }
+    bytes
+}
+
+/// An attribute: its kind, its name, and its bytes.
+type Held = BTreeMap<(usize, String), Vec<u8>>;
+
+struct Reader<'a> {
+    volume: &'a dyn Bytes,
+    /// All records, with what was at the ends of their sectors.
+    records: Vec<Vec<u8>>,
+    /// Which clusters something is in, to see that nothing is in one twice.
+    used: Vec<bool>,
+}
+
+fn text(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .map(|two| u16::from_le_bytes([two[0], two[1]]))
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
+/// The attributes of a record as they are there: the kind, the number, and all of each.
+fn attributes(record: &[u8]) -> Vec<(usize, usize, &[u8])> {
+    let (mut all, mut at) = (Vec::new(), half(record, 0x14));
+    while number(record, at) != 0xFFFF_FFFF {
+        let len = number(record, at + 4);
+        assert!(len >= 0x18 && len % 8 == 0 && at + len < record.len());
+        all.push((
+            number(record, at),
+            half(record, at + 14),
+            &record[at..at + len],
+        ));
+        at += len;
+    }
+    assert_eq!(number(record, 0x18), at + 8);
+    assert!(all.is_sorted_by_key(|(kind, ..)| *kind));
+    all
+}
+
+impl<'a> Reader<'a> {
+    fn new(volume: &'a dyn Bytes) -> Reader<'a> {
+        let boot = volume.take(0, 512).unwrap();
+        assert_eq!(&boot[3..11], b"NTFS    ");
+        assert_eq!(
+            (half(&boot, 11), boot[13], half(&boot, 510)),
+            (512, 8, 0xAA55)
+        );
+        let clusters = word(&boot, 0x28) / 8;
+        let mut reader = Reader {
+            volume,
+            records: Vec::new(),
+            used: vec![false; clusters as usize],
+        };
+        let records = word(&boot, 0x30) * 4096;
+        let first = opened(volume.take(records, 1024).unwrap(), b"FILE");
+        let all = attributes(&first);
+        let (.., data) = all.iter().find(|(kind, ..)| *kind == 0x80).unwrap();
+        let data = reader.value(data);
+        reader.used.fill(false);
+        let each = data.chunks(1024).map(|one| opened(one.to_vec(), b"FILE"));
+        reader.records = each.collect();
+        for (index, record) in reader.records.iter().enumerate() {
+            assert_eq!(number(record, 0x2C), index);
+        }
+        let copy = volume.take(word(&boot, 0x38) * 4096, 4096).unwrap();
+        assert!(copy == data[..4096]);
+        reader
+    }
+
+    fn value(&mut self, attribute: &[u8]) -> Vec<u8> {
+        if attribute[8] == 0 {
+            let at = half(attribute, 0x14);
+            return attribute[at..at + number(attribute, 0x10)].to_vec();
+        }
+        let len = word(attribute, 0x30) as usize;
+        assert_eq!(word(attribute, 0x28), len.next_multiple_of(4096) as u64);
+        let (mut at, mut cluster, mut count) = (half(attribute, 0x20), 0i64, 0);
+        let mut bytes = Vec::new();
+        while attribute[at] != 0 {
+            let lens = [attribute[at] & 15, attribute[at] >> 4].map(usize::from);
+            let signed = |len: usize, from: usize| {
+                let mut word = [if attribute[from + len - 1] >> 7 == 1 {
+                    0xFF
+                } else {
+                    0
+                }; 8];
+                word[..len].copy_from_slice(&attribute[from..from + len]);
+                i64::from_le_bytes(word)
+            };
+            let clusters = signed(lens[0], at + 1) as u64;
+            count += clusters;
+            if lens[1] == 0 {
+                // Nowhere. Only the file of broken clusters is so, and it is as long as the volume.
+                assert_eq!(
+                    (clusters as usize, word(attribute, 0x38)),
+                    (self.used.len(), 0)
+                );
+                return Vec::new();
+            }
+            cluster += signed(lens[1], at + 1 + lens[0]);
+            for used in &mut self.used[cluster as usize..][..clusters as usize] {
+                assert!(!std::mem::replace(used, true), "two are in one cluster");
+            }
+            let read = self
+                .volume
+                .take(cluster as u64 * 4096, clusters as usize * 4096);
+            bytes.extend(read.unwrap());
+            at += 1 + lens[0] + lens[1];
+        }
+        assert_eq!(word(attribute, 0x18), count - 1);
+        assert_eq!(word(attribute, 0x38) as usize, len);
+        assert!(bytes[len..].iter().all(|byte| *byte == 0xFF || *byte == 0));
+        bytes.truncate(len);
+        bytes
+    }
+
+    /// All that the record `index` and its further ones hold, and its names.
+    fn held(&mut self, index: usize) -> (Held, Vec<Vec<u8>>) {
+        let (mut held, mut names) = (Held::new(), Vec::new());
+        let mut take = |reader: &mut Self, attribute: &[u8]| {
+            let name_at = half(attribute, 10);
+            let name = text(&attribute[name_at..name_at + usize::from(attribute[9]) * 2]);
+            let value = reader.value(attribute);
+            match number(attribute, 0) {
+                0x30 => names.push(value),
+                kind => assert!(held.insert((kind, name), value).is_none()),
+            }
+        };
+        let record = self.records[index].clone();
+        let all = attributes(&record);
+        let list = all.iter().find(|(kind, ..)| *kind == 0x20);
+        let Some((.., list)) = list else {
+            all.iter().for_each(|(.., one)| take(self, one));
+            return (held, names);
+        };
+        let list = self.value(list);
+        for entry in list.chunks(32) {
+            let (from, sequence) = (word(entry, 16) & 0xFFFF_FFFF_FFFF, half(entry, 22));
+            let further = self.records[from as usize].clone();
+            assert_eq!(
+                (half(&further, 0x10), half(&further, 0x16) & 1),
+                (sequence, 1)
+            );
+            if from as usize != index {
+                assert_eq!(word(&further, 0x20) & 0xFFFF_FFFF_FFFF, index as u64);
+            }
+            let all = attributes(&further);
+            let mut found = all
+                .iter()
+                .filter(|(kind, it, _)| (*kind, *it) == (number(entry, 0), half(entry, 24)));
+            take(self, found.next().unwrap().2);
+            assert!(found.next().is_none());
+        }
+        (held, names)
+    }
+
+    /// The entries of a list in their order, each without what leads to another block.
+    fn entries(held: &Held, name: &str) -> Vec<Vec<u8>> {
+        let part = |kind: usize| held.get(&(kind, name.to_owned()));
+        let root = part(0x90).unwrap();
+        let blocks = part(0xA0).map(Vec::as_slice).unwrap_or_default();
+        let (mut all, mut seen) = (Vec::new(), 0);
+        Self::level(&root[16..], blocks, &mut all, &mut seen);
+        assert_eq!(seen, blocks.len() / 4096);
+        let bits = part(0xB0).map(Vec::as_slice).unwrap_or_default();
+        let bits: u32 = bits.iter().map(|byte| byte.count_ones()).sum();
+        assert_eq!(bits as usize, seen);
+        all
+    }
+
+    fn level(list: &[u8], blocks: &[u8], all: &mut Vec<Vec<u8>>, seen: &mut usize) {
+        let mut at = number(list, 0);
+        loop {
+            let (len, flags) = (half(list, at + 8), half(list, at + 12));
+            let mut end = at + len;
+            if flags & 1 != 0 {
+                end -= 8;
+                let block = word(list, end) as usize;
+                let bytes = blocks[block * 4096..][..4096].to_vec();
+                let bytes = opened(bytes, b"INDX");
+                assert_eq!(word(&bytes, 16) as usize, block);
+                *seen += 1;
+                Self::level(&bytes[24..], blocks, all, seen);
+            }
+            if flags & 2 != 0 {
+                assert_eq!(at + len, number(list, 4));
+                return;
+            }
+            all.push(list[at..end].to_vec());
+            at += len;
+        }
+    }
+}
+
+#[test]
+fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
+    let given = tree();
+    let volume = volume(1 << 30);
+    let mut reader = Reader::new(&volume);
+    let large = form(1).letters;
+    let mut names: HashMap<(u64, String), u64> = HashMap::new();
+    let mut held = HashMap::new();
+    let mut in_use = Vec::new();
+    for index in 0..reader.records.len() {
+        let flags = half(&reader.records[index], 0x16);
+        in_use.push(flags & 1 == 1);
+        if flags & 1 == 0 || word(&reader.records[index], 0x20) != 0 {
+            continue;
+        }
+        let (all, its_names) = reader.held(index);
+        assert_eq!(half(&reader.records[index], 0x12), its_names.len());
+        let own = index as u64 | (half(&reader.records[index], 0x10) as u64) << 48;
+        for name in its_names {
+            let known = names.insert((word(&name, 0), text(&name[66..])), own);
+            assert!(known.is_none());
+        }
+        held.insert(index as u64, all);
+    }
+    // The lists of the folders say the same as the files do, in their order.
+    let mut listed = 0;
+    for (folder, all) in &held {
+        if half(&reader.records[*folder as usize], 0x16) & 2 == 0 {
+            continue;
+        }
+        let entries = Reader::entries(all, "$I30");
+        let own = folder | (half(&reader.records[*folder as usize], 0x10) as u64) << 48;
+        let order = |entry: &Vec<u8>| -> Vec<u16> {
+            let name = text(&entry[16 + 66..16 + half(entry, 10)]);
+            name.encode_utf16().map(|it| large[it as usize]).collect()
+        };
+        assert!(entries.is_sorted_by_key(order));
+        for entry in &entries {
+            let name = text(&entry[16 + 66..16 + half(entry, 10)]);
+            assert_eq!(names[&(own, name)], word(entry, 0));
+        }
+        listed += entries.len();
+    }
+    assert_eq!(listed, names.len());
+
+    // What the tree has is there, by the way from the top.
+    let top = 5 | 5u64 << 48;
+    let mut places = vec![top; given.nodes.len()];
+    let mut found = 0;
+    for name in &given.names {
+        let place = names[&(places[name.folder as usize], name.name.clone())];
+        assert!(places[name.of as usize] == top || places[name.of as usize] == place);
+        places[name.of as usize] = place;
+        found += 1;
+    }
+    assert_eq!(found + 15, names.len());
+    for (of, node) in (0u32..).zip(&given.nodes) {
+        let all = &held[&(places[of as usize] & 0xFFFF_FFFF)];
+        let times = &all[&(0x10, String::new())];
+        assert_eq!(word(times, 0), node.times.made);
+        // Two of the three rights are the same.
+        let right = number(times, 0x34);
+        assert_eq!(right, [0x101, 0x102, 0x101][node.rights as usize]);
+        if !node.is_folder {
+            let bytes = &all[&(0x80, String::new())];
+            assert_eq!(bytes.len() as u64, node.len);
+            assert!((0..).zip(bytes).all(|(at, it)| *it == byte(of, at)));
+        }
+    }
+    // The rights are found by their number, and are what was told.
+    let all = &held[&9];
+    let stream = &all[&(0x80, "$SDS".to_owned())];
+    for (index, entry) in Reader::entries(all, "$SII").iter().enumerate() {
+        assert_eq!(number(entry, 16), 0x100 + index);
+        let (at, len) = (word(entry, 28) as usize, number(entry, 36));
+        assert!(stream[at..at + 20] == entry[20..40]);
+        assert!(stream[at..at + len] == stream[at + (256 << 10)..][..len]);
+        if index > 0 {
+            assert!(stream[at + 20..at + len] == given.rights[index - 1]);
+        }
+    }
+    assert_eq!(Reader::entries(all, "$SDH").len(), 3);
+
+    // The bits say what is in use, of the clusters and of the records.
+    let is_set = |bits: &[u8], index: usize| bits[index / 8] >> (index % 8) & 1 == 1;
+    let bits = &held[&6][&(0x80, String::new())];
+    for (index, used) in reader.used.iter().enumerate() {
+        assert_eq!(is_set(bits, index), *used, "cluster {index}");
+    }
+    assert!((reader.used.len()..bits.len() * 8).all(|index| is_set(bits, index)));
+    let bits = &held[&0][&(0xB0, String::new())];
+    for (index, used) in in_use.iter().enumerate() {
+        assert_eq!(is_set(bits, index), *used, "record {index}");
+    }
+}
+
+#[test]
+fn w_fr8_a_part_of_a_volume_is_as_it_is_in_the_whole() {
+    let volume = volume(200 << 20);
+    let len = 90 << 20;
+    let whole = volume.take(0, len).unwrap();
+    let mut at = 1;
+    for step in 0..2000 {
+        let count = 1 + step * 37 % 9000;
+        let part = volume.take(at as u64, count).unwrap();
+        assert!(part == whole[at..at + count], "{at}");
+        at = (at + 48_611 * (step + 1)) % (len - 10_000);
+    }
+    let last = volume.len();
+    assert!(volume.take(last - 512, 512).unwrap() == whole[..512]);
+    assert!(volume.take(last - 511, 512).is_err());
+}
+
+#[test]
+fn w_fr8_a_tree_that_no_volume_can_have_is_refused() {
+    let refused = |change: &dyn Fn(&mut Tree)| {
+        let mut one = tree();
+        change(&mut one);
+        Table::new(one, form(1 << 21)).err().unwrap()
+    };
+    let same = refused(&|tree| tree.names[5].name = tree.names[6].name.clone());
+    assert!(same.contains("twice"), "{same}");
+    assert!(refused(&|tree| tree.names[0].name = "a/b".into()).contains("a/b"));
+    assert!(refused(&|tree| tree.nodes.push(Node::default())).contains("no name"));
+    // Two folders that are in each other.
+    let round = refused(&|tree| {
+        (tree.names[0].folder, tree.names[1].folder) = (2, 1);
+    });
+    assert!(round.contains("in itself"), "{round}");
+    let small = Table::new(tree(), form(1000)).err().unwrap();
+    assert!(small.contains("the volume has"), "{small}");
+}
+
+/// Windows itself looks after such a volume, and reads its files. A disk is attached to this computer for it.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs an administrator of Windows, and attaches a disk"]
+fn w_fr8_windows_finds_nothing_wrong_with_a_volume() {
+    use dsw_volume::disk::Disk;
+    use std::io::Write;
+    use std::process::Command;
+
+    let len = 256u64 << 20;
+    let disk = Disk::new(
+        volume(len),
+        sectors_of_volume(len).unwrap(),
+        [7; 16],
+        [9; 16],
+    );
+    let path = std::env::temp_dir().join(format!("dsw-volume-{}.vhd", std::process::id()));
+    let mut file = std::fs::File::create(&path).unwrap();
+    for at in (0..len).step_by(1 << 20) {
+        file.write_all(&disk.take(at, 1 << 20).unwrap()).unwrap();
+    }
+    file.write_all(&dsw_volume::disk::end_of_vhd(len, [7; 16]))
+        .unwrap();
+    drop(file);
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        $image = $env:DSW_VOLUME
+        $disk = Mount-DiskImage -ImagePath $image -StorageType VHD -Access ReadOnly -PassThru | Get-Disk
+        try {
+            $letter = ($disk | Get-Partition | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
+            if (-not $letter) { throw 'Windows gave the volume no letter' }
+            chkdsk "${letter}:"
+            if ($LASTEXITCODE -ne 0) { throw "chkdsk ended with $LASTEXITCODE" }
+            "names: $((Get-ChildItem -LiteralPath "${letter}:\Many").Count)"
+            $large = Get-ChildItem -LiteralPath "${letter}:\few" -Recurse -Filter Large.bin
+            "sum: $((Get-FileHash -LiteralPath $large.FullName -Algorithm SHA256).Hash)"
+            "links: $((Get-ChildItem -LiteralPath "${letter}:\few" -Filter 'many*').Count)"
+        } finally {
+            Dismount-DiskImage -ImagePath $image | Out-Null
+        }
+    "#;
+    let ran = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("DSW_VOLUME", &path)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    println!("{said}{}", String::from_utf8_lossy(&ran.stderr));
+    std::fs::remove_file(&path).unwrap();
+    assert!(ran.status.success());
+    assert!(said.contains("names: 5000"));
+    assert!(said.contains("links: 900"));
+    assert!(said.contains("sum: "));
+}
