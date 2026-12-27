@@ -9,7 +9,7 @@
 //! only the guest knows.
 
 use dsx_syscall::channel::counts::{Counts, Sum, Why, Work, KINDS, LENGTHS};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -153,7 +153,6 @@ impl SpentSince {
              process, {there} of them there"
         );
         said += &crate::spent_running::said();
-        said += &ASKS.lock().unwrap_or_else(|held| held.into_inner()).said();
         // Each of those said its own numbers as it ended.
         let (there, gone): (Vec<_>, Vec<_>) =
             (processes.into_iter()).partition(|(_, process, _)| process.space.is_some());
@@ -272,56 +271,6 @@ impl Uses {
             );
         }
         said
-    }
-}
-
-/// Which pieces of the kernel's memory its code in the compartments had to ask for, and whether the programs
-/// before had asked for the same ones: what most of them asked for could be given before it is asked for.
-#[derive(Default)]
-pub struct Asks {
-    /// The spaces that asked for any.
-    programs: BTreeSet<u64>,
-    /// For each piece, by how many programs it was asked for, and by which last.
-    pieces: BTreeMap<u64, (u64, u64)>,
-    /// The asks by what share of the programs before had asked for the piece: none, less than a quarter, less
-    /// than half, less than three in four, and more.
-    shares: [u64; 5],
-}
-
-/// Those of the kernel that this process is.
-pub static ASKS: Mutex<Asks> = Mutex::new(Asks {
-    programs: BTreeSet::new(),
-    pieces: BTreeMap::new(),
-    shares: [0; 5],
-});
-
-impl Asks {
-    pub fn asked(&mut self, space: u64, piece: u64) {
-        self.programs.insert(space);
-        let before = self.programs.len() as u64 - 1;
-        let (programs, last) = self.pieces.entry(piece).or_insert((0, 0));
-        // The same program asks again for one that went meanwhile.
-        let others = *programs - u64::from(*programs != 0 && *last == space);
-        let share = match others {
-            0 => 0,
-            _ => 1 + (others * 4 / before.max(1)).min(3) as usize,
-        };
-        self.shares[share] += 1;
-        if *programs == 0 || *last != space {
-            *programs += 1;
-            *last = space;
-        }
-    }
-
-    pub fn said(&self) -> String {
-        let [none, few, quarter, half, most] = self.shares;
-        format!(
-            "spent: the kernel's code asked for {} pieces in {} programs since the start: {none} that no program \
-             before had asked for, {few} that less than a quarter of them had, {quarter} less than half, {half} \
-             less than three in four, and {most} more\n",
-            self.shares.iter().sum::<u64>(),
-            self.programs.len()
-        )
     }
 }
 
@@ -990,21 +939,6 @@ mod tests {
 
     fn names() -> BTreeMap<u64, (u32, String)> {
         BTreeMap::from([(5, (42, "settings".to_string()))])
-    }
-
-    #[test]
-    fn nfr4_an_ask_for_a_piece_is_told_by_how_many_programs_asked_before() {
-        let mut asks = Asks::default();
-        for space in 1..=4 {
-            asks.asked(space, 0x1_0000);
-        }
-        // The first of all, and three that every program before had asked for.
-        assert_eq!(asks.shares, [1, 0, 0, 0, 3]);
-        asks.asked(5, 0x2_0000);
-        asks.asked(6, 0x2_0000);
-        // One of five had.
-        assert_eq!(asks.shares, [2, 1, 0, 0, 3]);
-        assert!(asks.said().contains(" 6 pieces in 6 programs "));
     }
 
     #[test]
