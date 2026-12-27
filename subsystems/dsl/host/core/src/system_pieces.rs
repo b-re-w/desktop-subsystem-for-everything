@@ -845,6 +845,7 @@ mod tests {
         let state = scratch("app");
         let id = "ubuntu-24.04";
         let system = layout::system(&state, id);
+        std::fs::create_dir_all(layout::distribution(&state, id)).unwrap();
         std::fs::write(layout::installed(&state), format!("{id}\n")).unwrap();
         make(&way_of(&server), &system, &mut |_, _| ()).unwrap();
         let shown = || {
