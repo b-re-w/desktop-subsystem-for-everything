@@ -1400,4 +1400,31 @@ mod settings_tests {
             assert_eq!(on.Anonymous.Anonymous.Anonymous.boolVal, VARIANT_TRUE);
         }
     }
+
+    #[test]
+    #[ignore = "needs a GPU that decodes video, which CI's computers have not"]
+    fn nfr2_nobody_has_the_device_once_the_last_decoder_closed() {
+        let shared = Mutex::default();
+        let open = || {
+            let decoder =
+                MediaFoundationDecoder::open(Codec::H264, 1280, 720, &shared, Arc::new(|| ()));
+            decoder.expect("a GPU that decodes H.264")
+        };
+        let (first, second) = (open(), open());
+        let device = |decoder: &MediaFoundationDecoder| decoder.platform.device().unwrap().clone();
+        let kept = device(&first);
+        assert_eq!(kept, device(&second), "they share one");
+        drop(first);
+        assert_eq!(shared.lock().unwrap().strong_count(), 1);
+        drop(second);
+        assert_eq!(shared.lock().unwrap().strong_count(), 0);
+        let kept: windows::core::IUnknown = kept.cast().unwrap();
+        // SAFETY: lets go of the one hold of this test's, which nothing uses after.
+        let left = unsafe {
+            let left = (kept.vtable().Release)(kept.as_raw());
+            std::mem::forget(kept);
+            left
+        };
+        assert_eq!(left, 0, "somebody has the device still");
+    }
 }
