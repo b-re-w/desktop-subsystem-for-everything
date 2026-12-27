@@ -5,7 +5,7 @@
 //! `/dsl/<part>/`, which every distribution sees at `/run/dsl/parts/<part>/`: a unit names them
 //! there. Nothing is written to a distribution's own disk.
 
-use crate::units::{Addition, Scope};
+use crate::units::{Addition, Scope, HOST_IDLE_JOBS};
 
 #[path = "../../compositor/src/units.rs"]
 mod windows;
@@ -32,7 +32,10 @@ pub fn in_pieces() -> impl Iterator<Item = Addition> {
         bytes: text.into_bytes(),
         mode: 0o644,
     });
-    let units = dsl_integration::units::in_pieces().into_iter();
+    // Those run while the host is idle, and nothing starts them before.
+    let jobs = HOST_IDLE_JOBS.iter();
+    let jobs: Vec<String> = jobs.map(|job| format!("{}.timer", job.name)).collect();
+    let units = dsl_integration::units::in_pieces(&jobs).into_iter();
     files.chain(units.map(|(name, text, started)| Addition::Unit {
         scope: Scope::System,
         name: name.to_owned(),

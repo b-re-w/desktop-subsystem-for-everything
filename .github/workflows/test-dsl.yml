@@ -503,11 +503,19 @@ jobs:
             echo "DSL_TEST_ONLY=$ONLY"
           } >> "$GITHUB_ENV"
           cat > .scratch/dsl-boot/told.sh <<'END'
-          # Runs a test. When it fails on Linux, says what the host's kernel said meanwhile, such
-          # as that it ended a program for its memory.
+          # Runs a test, whose name is the last word. When it fails on Linux, says what the host's
+          # kernel said meanwhile, such as that it ended a program for its memory.
           since="$(date +%s)"
           "$@" && exit
           code=$?
+          # A test that is stopped says no word of its end itself, and must not pass for one that
+          # did not fail. The run's first page has these lines. One begins its line, whatever the
+          # test wrote last.
+          name="${!#}" took="$(($(date +%s) - since))"
+          case "$code" in
+            124) echo; echo "::error title=A test was cut off::$name was cut off after $took s, and so it failed." ;;
+            *) echo; echo "::error title=A test failed::$name failed (exit code $code) after $took s." ;;
+          esac
           if [ "$RUNNER_OS" = Linux ]; then
             echo "== the host's kernel log since the test began"
             sudo journalctl --dmesg --no-pager --since "@$since"

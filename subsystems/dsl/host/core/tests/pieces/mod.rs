@@ -496,6 +496,8 @@ fn x_fr37_without_a_connection_runs_what_ran_before_and_what_the_user_added() {
     root(&["sh", "-c", &write]);
     root(&["systemctl", "enable", "traces.service"]);
     root(&["systemctl", "start", "dsl-starts-again.service"]);
+    // It ends another program below, and is no such itself.
+    shell.must(&["timeout", "5", "true"]);
     shell.power_off();
     let back = away(&shell);
     python(&shell);

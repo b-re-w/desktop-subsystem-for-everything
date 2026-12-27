@@ -111,12 +111,29 @@ ExecStart=pipewire -c /run/dsl/pipewire.conf
     files
 }
 
+/// The targets a computer reaches as it starts, which DSL does not start. What the user turned on for one of them it
+/// starts by itself.
+pub const OF_A_COMPUTER: [&str; 10] = [
+    "default.target",
+    "graphical.target",
+    "multi-user.target",
+    "basic.target",
+    "sockets.target",
+    "timers.target",
+    "paths.target",
+    "remote-fs.target",
+    "getty.target",
+    "cloud-init.target",
+];
+
 /// The unit that looks anew for what a start runs.
 pub const STARTS_AGAIN: &str = "dsl-starts-again.service";
 
 /// The units of a distribution whose system comes in pieces: the name, the text, and whether it starts with the
-/// distribution. They have the host get what a start may run, once it is up and as units are turned on.
-pub fn in_pieces() -> [(&'static str, String, bool); 4] {
+/// distribution. They have the host get what a start may run, once it is up and as units are turned on. `not_these` are
+/// units that are turned on and that no start begins.
+pub fn in_pieces(not_these: &[String]) -> [(&'static str, String, bool); 4] {
+    let not_these = not_these.join(" ");
     let service = |again: &str| {
         format!(
             "\
@@ -124,7 +141,7 @@ pub fn in_pieces() -> [(&'static str, String, bool); 4] {
 Description=Has all that a start runs be on the host's disk
 [Service]
 Type=oneshot
-ExecStart={PROGRAM} starts
+ExecStart={PROGRAM} starts {not_these}
 {again}"
         )
     };
@@ -224,7 +241,7 @@ mod tests {
 
     #[test]
     fn x_fr37_only_paths_that_wait_start_with_a_distribution_in_pieces() {
-        for (name, text, started) in in_pieces() {
+        for (name, text, started) in in_pieces(&["a.timer".into()]) {
             assert_eq!(started, name.ends_with(".path"), "{name}");
             assert!(!text.contains("OnCalendar"));
         }

@@ -8,6 +8,7 @@
 //! is turned on or a package changes. A program is looked into only once the host has it, so nobody waits for it.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::FileExt;
@@ -15,6 +16,8 @@ use std::path::{Component, Path, PathBuf};
 
 use dsl_integration_protocol::{decode, encode, greet, Body, Starts, FEATURES_LINK};
 use dsx_transport::host_link;
+
+use crate::units::OF_A_COMPUTER;
 
 /// Where systemd looks for units, the first place first.
 const UNITS: [&str; 8] = [
@@ -30,7 +33,7 @@ const UNITS: [&str; 8] = [
 /// What a start, a shell and an end begin with. DSL starts the first instead of the distribution's own target.
 ///
 /// Not the targets that a computer reaches as it starts: DSL starts none of them, and what the user turned on for one is
-/// named by a unit of DSL's own.
+/// named by a unit of DSL's own from the next start on ([`OF_A_COMPUTER`]).
 const FIRST: [&str; 9] = [
     "dsl-apps.target",
     "dbus.service",
@@ -65,14 +68,15 @@ const LEADS: [&str; 7] = [
 /// More links than any path has.
 const LINKS: usize = 40;
 
-pub fn main() -> Result<(), String> {
+/// Has the host get all of it. `not_these` are units that are turned on and that no start begins.
+pub fn main(not_these: &[OsString]) -> Result<(), String> {
     let distribution = std::fs::read_to_string("/run/dsl/id").map_err(|why| why.to_string())?;
     let link = host_link::link(FEATURES_LINK).map_err(|why| why.to_string())?;
     let link = link.ok_or("the kernel has no such link of the host's")?;
     let mut host = host_link::framed(link);
     greet(&mut *host, crate::BUILD).map_err(|why| why.to_string())?;
     let root = Path::new("/");
-    let (mut told, mut next) = (BTreeSet::new(), roots(root));
+    let (mut told, mut next) = (BTreeSet::new(), roots(root, not_these));
     while !next.is_empty() {
         // First what the loader reads of each, which says whether there is a program in it.
         for of_all in [false, true] {
@@ -147,7 +151,7 @@ fn names(folder: &Path) -> impl Iterator<Item = String> {
 }
 
 /// The programs that systemd may run from a start to an end, and what they are given that is a file too.
-fn roots(root: &Path) -> BTreeSet<PathBuf> {
+fn roots(root: &Path, not_these: &[OsString]) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
     let mut add = |path: &Path| found.extend(real(root, path));
     let own = Path::new("/usr/lib/systemd");
@@ -167,7 +171,7 @@ fn roots(root: &Path) -> BTreeSet<PathBuf> {
             }
         }
     }
-    for program in programs(root) {
+    for program in programs(root, not_these) {
         add(&program);
     }
     // What lets a user in names its own parts.
@@ -187,10 +191,20 @@ fn roots(root: &Path) -> BTreeSet<PathBuf> {
 }
 
 /// The programs of every unit that a start or an end leads to.
-fn programs(root: &Path) -> BTreeSet<PathBuf> {
+fn programs(root: &Path, not_these: &[OsString]) -> BTreeSet<PathBuf> {
     let mut programs = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut left: Vec<String> = FIRST.map(str::to_owned).into();
+    // What the user turned on since this start is named by no unit of DSL's before the next one. The links of the
+    // distribution's publisher are not in sight.
+    for target in OF_A_COMPUTER {
+        for kind in ["wants", "requires"] {
+            let all = names(&root.join(UNITS[0]).join(format!("{target}.{kind}")));
+            left.extend(all.filter(|name| !not_these.iter().any(|one| **one == **name)));
+        }
+        // It may be named among them, and is not started for that.
+        seen.insert(target.to_owned());
+    }
     while let Some(name) = left.pop() {
         if !seen.insert(name.clone()) {
             continue;
@@ -459,6 +473,10 @@ mod tests {
                     "[Service]\nExecStart=-/usr/bin/one /etc/one.conf \\\n --all\nExecStop=two %i\n",
                 ),
                 ("usr/lib/systemd/system/off.service", "[Service]\nExecStart=/usr/bin/off\n"),
+                ("usr/lib/systemd/system/on.service", "[Service]\nExecStart=/usr/bin/on\n"),
+                ("usr/lib/systemd/system/job.timer", "[Timer]\nOnCalendar=daily\n"),
+                ("usr/lib/systemd/system/job.service", "[Service]\nExecStart=/usr/bin/off\n"),
+                ("usr/bin/on", "o"),
                 ("usr/lib/systemd/system/my.socket", "[Socket]\nAccept=yes\n"),
                 ("usr/lib/systemd/system/my@.service", "[Service]\nExecStart=/usr/bin/my\n"),
                 ("usr/lib/systemd/system/getty@.service", "[Service]\nExecStart=/sbin/getty\n"),
@@ -480,13 +498,18 @@ mod tests {
         };
         unit("multi.target", "dsl-apps.target");
         // DSL starts no target of a computer's.
-        unit("off.service", "default.target.wants/off.service");
+        let of_it = root.join("usr/lib/systemd/system/multi-user.target.wants");
+        std::fs::create_dir_all(&of_it).unwrap();
+        symlink("../off.service", of_it.join("off.service")).unwrap();
+        // The user turned one on for such a target since the start. Another is a job for when the host is idle.
+        unit("on.service", "multi-user.target.wants/on.service");
+        unit("job.timer", "timers.target.wants/job.timer");
         // Turned on by the user, and an instance of a template.
         unit("my.socket", "multi.target.wants/my.socket");
         unit("getty@.service", "multi.target.wants/getty@tty1.service");
         let net = root.join("usr/lib/systemd/system-generators/net");
         symlink("../../../libexec/net/generate", net).unwrap();
-        let found: Vec<_> = roots(&root)
+        let found: Vec<_> = roots(&root, &["job.timer".into()])
             .into_iter()
             .map(|it| it.display().to_string())
             .collect();
@@ -496,6 +519,7 @@ mod tests {
                 "/etc/one.conf",
                 "/usr/bin/more",
                 "/usr/bin/my",
+                "/usr/bin/on",
                 "/usr/bin/one",
                 "/usr/bin/two",
                 "/usr/lib/systemd/system-generators/a",
