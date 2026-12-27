@@ -10,7 +10,7 @@ use dsw_nt::settings::{wide, Settings, BYTES, EXPANDING_TEXT, LONG_NUMBER, NUMBE
 use roxmltree::Node;
 
 use super::chosen::below;
-use crate::rights::of_text;
+use crate::rights::{of_a_service, of_text};
 
 /// The files of settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -570,7 +570,8 @@ impl All {
                 false => format!("O:SYG:SY{said}"),
             };
             self.key((File::System, format!(r"{key}\Security")));
-            let said = of_text(&said).ok().map(|said| (BYTES, said));
+            let said = of_text(&said).ok();
+            let said = said.map(|said| (BYTES, of_a_service(said)));
             self.put("Security", said, Goes::Instead);
         }
         for (index, trigger) in below(node, "serviceTrigger").enumerate() {

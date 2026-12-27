@@ -213,6 +213,35 @@ impl Rights {
     }
 }
 
+/// What the services' manager makes of `rights` before it writes them down for a service: what may be done with anything is
+/// what may be done with a service, and what is nothing for a service is not there. A rule that is only for what is below
+/// stays as it is.
+pub fn of_a_service(mut rights: Vec<u8>) -> Vec<u8> {
+    const OF_SERVICES: [(u32, u32); 4] = [
+        (28, 0x0F_01FF),
+        (29, 0x02_0170),
+        (30, 0x02_0002),
+        (31, 0x02_008D),
+    ];
+    /// All that there is for a service.
+    const ALL: u32 = 0x0F_01FF;
+    let list = place(&rights, 16).filter(|list| *list != 0);
+    let count = list.and_then(|list| u16_at(&rights, list + 4)).unwrap_or(0);
+    let mut at = list.unwrap_or(0) + 8;
+    for _ in 0..count {
+        let head = (u16_at(&rights, at + 2), u32_at(&rights, at + 4));
+        let (Some(len), Some(may)) = head else {
+            break;
+        };
+        if rights[at + 1] & NOT_ITSELF == 0 {
+            let may = of_kind(may, OF_SERVICES) & ALL;
+            rights[at + 4..at + 8].copy_from_slice(&may.to_le_bytes());
+        }
+        at += usize::from(len);
+    }
+    rights
+}
+
 /// The rights that `text` says (SDDL), in one piece. Only Windows knows how.
 #[cfg(windows)]
 pub fn of_text(text: &str) -> std::io::Result<Vec<u8>> {
@@ -334,6 +363,24 @@ mod tests {
         // Only what is to be written down is said there.
         alone[2..4].copy_from_slice(&IN_ONE.to_le_bytes());
         assert_eq!(above.below_key(Some(&alone)), Some(none));
+    }
+
+    #[test]
+    fn w_fr1_a_service_has_the_rights_that_are_said_for_anything_as_its_own() {
+        let said = |rules| rights(rules, true).bytes();
+        let all = |may| rule(0, may, SYSTEM);
+        let below = rule(FOLDERS | NOT_ITSELF, 1 << 28, SYSTEM);
+        let given = said(vec![
+            all(1 << 31),
+            all(5 << 29),
+            all(0x11F_FFFF),
+            below.clone(),
+        ]);
+        let expected = said(vec![all(0x2_008D), all(0x2_01FD), all(0xF_01FF), below]);
+        assert_eq!(of_a_service(given), expected);
+        // Rights without a list, and what is cut off.
+        assert_eq!(of_a_service(vec![0; 20]), [0; 20]);
+        assert_eq!(of_a_service(Vec::new()), []);
     }
 
     #[test]
