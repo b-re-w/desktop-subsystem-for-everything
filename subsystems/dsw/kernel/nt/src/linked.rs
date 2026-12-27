@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::api_sets::{is_set, ApiSets};
+use crate::bytes::u64_at;
 use crate::pe::{put_word, Export, Image, Import, SymbolsOf, Wanted};
 use crate::space::{Space, KERNEL};
 use crate::Result;
@@ -110,9 +111,20 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
                     import.wanted, import.library
                 )
             })?;
-            let bytes = &mut linker.loaded[index].bytes;
-            put_word(bytes, import.at as usize, address.unwrap_or(0));
-            if address.is_none() && !absent.contains(&import.library) {
+            let one = &mut linker.loaded[index];
+            let at = import.at as usize;
+            if let Some(address) = address {
+                put_word(&mut one.bytes, at, address);
+                continue;
+            }
+            // The image has a function of its own there for a system that has nothing for the set, and calls it
+            // without asking. Where it has none, what is there is no address.
+            let own = u64_at(&one.bytes, at).unwrap_or(0);
+            let inside = own.checked_sub(one.library.base);
+            if !inside.is_some_and(|inside| inside < one.library.len.into()) {
+                put_word(&mut one.bytes, at, 0);
+            }
+            if !absent.contains(&import.library) {
                 absent.push(import.library);
             }
         }
@@ -442,6 +454,46 @@ mod tests {
             let image = Image::read(&file).unwrap();
             let _ = image.choose_functions(&mut image.laid_out(), &|_| true);
         }
+    }
+
+    #[test]
+    fn w_fr1_an_image_keeps_its_own_function_where_nothing_stands_for_a_set() {
+        const BASE: u64 = 0x1_4000_0000;
+        let own = BASE + u64::from(CODE) + 8;
+        let kernel = Program {
+            base: BASE,
+            code: vec![0xC3; 32],
+            // The first has a function of the image's in its place, and the second only what names it.
+            data: vec![(0, own.to_le_bytes().to_vec())],
+            addresses: vec![DATA],
+            imports: vec![("ext-ms-win-none-l1-1-0.dll", vec!["Has", "HasNot"])],
+            ..Program::default()
+        };
+        // A list of sets, with none in it.
+        let empty = [6u32, 0, 0, 0, 28, 0, 0];
+        let sets = Program {
+            base: BASE,
+            code: vec![0xC3],
+            data: vec![(
+                0,
+                empty.iter().flat_map(|word| word.to_le_bytes()).collect(),
+            )],
+            ..Program::default()
+        };
+        let mut sets = sets.file();
+        let name = sets.windows(6).position(|it| it == b".data\0").unwrap();
+        sets[name..name + 8].copy_from_slice(b".apiset\0");
+        let files = Files([("ntoskrnl.exe", kernel.file()), (API_SETS, sets)].into());
+        let memory = Pool::create(32 << 20).unwrap();
+        let mut space = Space::new(&memory).unwrap();
+        let linked = link(&mut space, "ntoskrnl.exe", &files).unwrap();
+        assert_eq!(linked.absent, ["ext-ms-win-none-l1-1-0.dll"]);
+        let base = linked.libraries[0].base;
+        let mut slots = [0; 16];
+        let at = base + u64::from(DATA) - KERNEL;
+        memory.read(at, &mut slots).unwrap();
+        assert_eq!(u64_at(&slots, 0), Some(base + u64::from(CODE) + 8));
+        assert_eq!(u64_at(&slots, 8), Some(0));
     }
 
     #[test]
