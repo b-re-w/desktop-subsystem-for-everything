@@ -17,6 +17,7 @@
   "Option_host-name": "Ana bilgisayar adı",
   "Option_hosts-file": "/etc/hosts dosyasını DSL yazar",
   "Option_resolv-conf": "/etc/resolv.conf dosyasını DSL yazar",
+  "Option_time-zone": "Bu bilgisayarın saat dilimini kullan",
   "Option_windows-programs": "Windows programlarını çalıştır",
   "Option_windows-path": "Windows PATH değerini ekle",
   "User_None": "Henüz ayarlanmadı. Bu dağıtımın ilk terminali bir ad ve parola sorar.",

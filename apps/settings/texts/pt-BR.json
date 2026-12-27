@@ -17,6 +17,7 @@
   "Option_host-name": "Nome do host",
   "Option_hosts-file": "O DSL grava /etc/hosts",
   "Option_resolv-conf": "O DSL grava /etc/resolv.conf",
+  "Option_time-zone": "Usar o fuso horário deste computador",
   "Option_windows-programs": "Executar programas do Windows",
   "Option_windows-path": "Adicionar o PATH do Windows",
   "User_None": "Ainda não configurado. O primeiro terminal desta distribuição pede um nome e uma senha.",

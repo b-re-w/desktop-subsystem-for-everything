@@ -68,6 +68,8 @@ pub struct Distribution<'a> {
     pub shares: &'a [String],
     /// What it needs to run programs of the host's, from one that has them for it.
     pub programs: Option<&'a WindowsPrograms>,
+    /// The host's time zone, by each of its names.
+    pub time_zone: &'a [String],
     /// The distributions that run already, or whose disks are being mounted.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
@@ -86,6 +88,8 @@ pub struct Started {
     pub programs: Option<Programs>,
     /// What its own file says of its settings.
     pub first: Settings,
+    /// Whether it has the host's time zone, also when that changes.
+    pub follows_time_zone: bool,
     /// Its default user as it starts.
     pub user: String,
 }
@@ -234,6 +238,7 @@ impl Distribution<'_> {
                 shares,
                 programs,
                 first,
+                follows_time_zone: settings.time_zone != Some(false),
                 user: user.to_owned(),
             });
         }
@@ -359,6 +364,9 @@ impl Distribution<'_> {
         }
 
         settings::write_files(self.id, &root, &settings);
+        if settings.time_zone != Some(false) {
+            settings::follow_time_zone(self.id, &root, self.time_zone);
+        }
 
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;

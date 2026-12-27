@@ -24,6 +24,7 @@ use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
 use crate::programs::{self, Programs};
+use crate::settings;
 use crate::shell;
 use crate::sys::{self, fail};
 use crate::units;
@@ -69,6 +70,8 @@ struct Running {
     up: bool,
     /// Where it asks for programs of the host's.
     programs: Option<Programs>,
+    /// Whether it has the host's time zone.
+    follows_time_zone: bool,
     /// Whether it was asked to end.
     asked: bool,
 }
@@ -231,6 +234,7 @@ fn run() -> io::Result<()> {
         shells: BTreeMap::new(),
         leaving: Vec::new(),
         is_idle: false,
+        time_zone: Vec::new(),
         next_job: None,
         is_ending: false,
     };
@@ -269,6 +273,8 @@ struct Guest {
     leaving: Vec<String>,
     /// Whether nobody uses the host.
     is_idle: bool,
+    /// The host's time zone, by each of its names. None is known without that host.
+    time_zone: Vec<String>,
     /// When the next job of a distribution is due, while the host is idle.
     next_job: Option<Instant>,
     /// Whether the guest powers off, so nothing starts any more.
@@ -419,6 +425,13 @@ impl Guest {
                     None
                 };
             }
+            Body::HostTimeZone(host) => {
+                self.time_zone = host.names;
+                for one in self.running.values().filter(|one| one.follows_time_zone) {
+                    let root = Distribution::root(&one.id);
+                    settings::follow_time_zone(&one.id, &root, &self.time_zone);
+                }
+            }
             Body::AskMemory(asked) => {
                 let distributions = (self.running.iter())
                     .map(|(systemd, one)| distribution::memory(&one.id, *systemd))
@@ -502,6 +515,7 @@ impl Guest {
             in_pieces: start.in_pieces,
             shares: &start.shares,
             programs: start.windows_programs.as_ref(),
+            time_zone: &self.time_zone,
             others: &others,
             shown: self.line.report,
         }
@@ -524,6 +538,7 @@ impl Guest {
             notify: started.notify,
             up: false,
             programs: started.programs,
+            follows_time_zone: started.follows_time_zone,
             asked: false,
         };
         // A job that waited too long for the host to be idle starts now.
@@ -647,6 +662,7 @@ mod tests {
             shells: BTreeMap::new(),
             leaving: Vec::new(),
             is_idle: false,
+            time_zone: Vec::new(),
             next_job: None,
             is_ending: false,
         };

@@ -17,6 +17,7 @@
   "Option_host-name": "Nom d’hôte",
   "Option_hosts-file": "DSL écrit /etc/hosts",
   "Option_resolv-conf": "DSL écrit /etc/resolv.conf",
+  "Option_time-zone": "Utiliser le fuseau horaire de cet ordinateur",
   "Option_windows-programs": "Exécuter des programmes Windows",
   "Option_windows-path": "Ajouter le PATH de Windows",
   "User_None": "Pas encore configuré. Le premier terminal de cette distribution demande un nom et un mot de passe.",

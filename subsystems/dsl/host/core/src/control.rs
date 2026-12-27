@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use dsl_base_protocol::types::HostIdle;
+use dsl_base_protocol::types::{HostIdle, HostTimeZone};
 use dsl_base_protocol::{check, decode, Body, LINK};
+use dsx_hal::time_zone;
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::Listener;
 
@@ -25,6 +26,15 @@ fn tell_idle(shells: &Arc<Shells>) {
     if let Err(why) = idle::listen(tell) {
         eprintln!("dsl-hostd: the host does not say when it is idle: {why}");
     }
+}
+
+/// Tells the guest the host's time zone, now and when it changes, until this is dropped.
+fn tell_time_zone(shells: &Arc<Shells>) -> time_zone::Follow {
+    let shells = Arc::clone(shells);
+    time_zone::Follow::new(move |name| {
+        let names = time_zone::names(name);
+        shells.tell_guest(Body::HostTimeZone(HostTimeZone { names }));
+    })
 }
 
 /// The place the first program connects to, before the guest starts.
@@ -62,6 +72,8 @@ impl Control {
                 Some(Body::Hello(hello)) => check(&hello),
                 _ => Err("the guest's first program did not say what it is".to_owned()),
             };
+            // Before any distribution starts, whose programs may read it once and keep it.
+            let _time_zone = hello.is_ok().then(|| tell_time_zone(&shells));
             if hello.is_ok() {
                 power.guest_is_there();
             }
@@ -85,6 +97,7 @@ impl Control {
                         | Body::ShellOpened(_)
                         | Body::OpenShell(_)
                         | Body::HostIdle(_)
+                        | Body::HostTimeZone(_)
                         | Body::StartDistribution(_)
                         | Body::StopDistribution(_)
                         | Body::AskMemory(_)

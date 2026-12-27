@@ -30,6 +30,7 @@ message Envelope {
     AskMemory ask_memory = 24;
     PowerOff power_off = 25;
     RemoveDisks remove_disks = 26;
+    HostTimeZone host_time_zone = 27;
   }
 }
 
@@ -44,6 +45,13 @@ message Hello {
 // Whether nobody uses the host now, sent when that changes.
 message HostIdle {
   bool idle = 1;
+}
+
+// The host's time zone, sent before anything starts and when it changes. A host without a name for it sends none.
+message HostTimeZone {
+  // As the IANA database has it, such as `Asia/Seoul`: the name of today, and behind it one from before that an older
+  // database may have instead.
+  repeated string names = 1;
 }
 
 // All that a distribution is told to start is up.
@@ -105,6 +113,8 @@ message Settings {
   optional bool drives = 6;
   optional bool windows_programs = 7;
   optional bool windows_path = 8;
+  // Whether the distribution has the host's time zone.
+  optional bool time_zone = 9;
 }
 
 // The guest is to start a distribution that does not run. It answers with SettingsRead, and then
