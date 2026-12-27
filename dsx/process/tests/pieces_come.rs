@@ -1,13 +1,16 @@
 //! A file of the guest's system whose content comes a piece at a time: the kernel's process asks for what it
 //! reads, and a program beside its container has it brought.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use dsx_files::bytes::Bytes;
 use dsx_files::errno;
@@ -16,6 +19,58 @@ use dsx_files::folder::{
 };
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
+
+/// How long a test waits for one thing. None of them takes a second on a computer that has nothing else to do.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// Who brings the pieces in this thread's test, and when it began to.
+    static NOW: RefCell<(Weak<Bringing>, Option<Instant>)> = const { RefCell::new((Weak::new(), None)) };
+}
+
+/// The test waited for too long. It says where, and what is on its way.
+#[track_caller]
+fn stuck() -> ! {
+    let by = NOW.with_borrow(|(by, _)| by.upgrade());
+    panic!("nothing came of this in {PATIENCE:?}: {by:#?}");
+}
+
+/// Lets others go on, for a loop that looks for something.
+#[track_caller]
+fn yields() {
+    let began = NOW.with_borrow(|(_, began)| *began);
+    if began.is_some_and(|began| began.elapsed() > 2 * PATIENCE) {
+        stuck();
+    }
+    std::thread::yield_now();
+}
+
+trait Soon<T> {
+    /// The next one, which another thread sends.
+    fn soon(&self) -> T;
+}
+
+impl<T> Soon<T> for Receiver<T> {
+    #[track_caller]
+    fn soon(&self) -> T {
+        self.recv_timeout(PATIENCE).unwrap_or_else(|_| stuck())
+    }
+}
+
+trait Ends<T> {
+    /// What the thread gives, which comes to its end by itself.
+    fn ends(self) -> T;
+}
+
+impl<T> Ends<T> for JoinHandle<T> {
+    #[track_caller]
+    fn ends(self) -> T {
+        while !self.is_finished() {
+            yields();
+        }
+        self.join().unwrap()
+    }
+}
 
 struct Scratch(PathBuf);
 
@@ -48,8 +103,9 @@ impl Drop for Scratch {
 struct From {
     file: Vec<u8>,
     held: Mutex<BTreeMap<u64, bool>>,
-    /// The computer has no connection.
+    /// The computer has no connection, and how many were held that find that out.
     away: AtomicBool,
+    late: AtomicUsize,
     /// The pieces that belong together, and those of a long file, when there is one.
     together: Range<u64>,
     long: Mutex<Option<Range<u64>>>,
@@ -79,10 +135,18 @@ impl From {
 
 impl Bytes for From {
     fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        let piece = at / PIECE;
         if self.away.load(Ordering::SeqCst) {
+            // It may be a while until that is found out.
+            let mut held = self.held.lock().unwrap();
+            if held.contains_key(&piece) {
+                self.late.fetch_add(1, Ordering::SeqCst);
+            }
+            while held.contains_key(&piece) {
+                held = self.changed.wait(held).unwrap();
+            }
             return Err(io::ErrorKind::NetworkUnreachable.into());
         }
-        let piece = at / PIECE;
         *self.read.lock().unwrap().entry(piece).or_default() += 1;
         let mut held = self.held.lock().unwrap();
         while let Some(refused) = held.get(&piece) {
@@ -128,6 +192,8 @@ struct Both {
     open: u64,
     by: Arc<Bringing>,
     follows: Mutex<Receiver<Tell>>,
+    /// Whether who asks for the host's word goes on once it has it.
+    begins: Arc<(Mutex<bool>, Condvar)>,
     news: Mutex<Receiver<()>>,
     goes: Mutex<Receiver<()>>,
 }
@@ -149,6 +215,7 @@ fn both_of(name: &str, length: u64) -> Both {
         file: whole.clone(),
         held: Mutex::default(),
         away: AtomicBool::new(false),
+        late: AtomicUsize::new(0),
         together: 14 * PIECE + 5..17 * PIECE - 5,
         long: Mutex::default(),
         rested: AtomicUsize::new(0),
@@ -159,11 +226,17 @@ fn both_of(name: &str, length: u64) -> Both {
     // The host's word on the connection is the test's to give, once somebody asked for it.
     let (follow, follows) = channel::<Tell>();
     let follow: Mutex<Sender<_>> = Mutex::new(follow);
+    let begins = Arc::new((Mutex::new(true), Condvar::new()));
+    let gate = Arc::clone(&begins);
     let reconnects: Reconnects = Box::new(move |tell| {
         follow.lock().unwrap().send(tell).unwrap();
+        // The host may take its time after it said the first word.
+        let (is_open, opened) = &*gate;
+        drop(opened.wait_while(is_open.lock().unwrap(), |is_open| !*is_open));
         Ok(Box::new(()))
     });
     let by = Bringing::with_connection(Arc::new(pieces), Arc::clone(&from) as _, reconnects);
+    NOW.set((Arc::downgrade(&by), Some(Instant::now())));
     offered.bring("a", PATH, Arc::clone(&by));
     offered.lend("a", &folder).unwrap();
 
@@ -203,6 +276,7 @@ fn both_of(name: &str, length: u64) -> Both {
         open,
         by,
         follows: Mutex::new(follows),
+        begins,
         news: Mutex::new(news),
         goes: Mutex::new(wanted),
     }
@@ -214,6 +288,7 @@ impl Both {
     }
 
     /// As the kernel waits: until it is told, and then asks again.
+    #[track_caller]
     fn wait(&self, piece: u64, asked: &mut u64) -> Result<u64, u32> {
         let news = self.news.lock().unwrap();
         loop {
@@ -222,7 +297,7 @@ impl Both {
                 Ok(None) | Err(errno::EAGAIN) => {}
                 Err(why) => return Err(why),
             }
-            news.recv().unwrap();
+            news.soon();
         }
     }
 
@@ -262,7 +337,7 @@ fn x_fr36_a_piece_that_takes_long_holds_up_no_other() {
     };
     let mut asked = 0;
     while stretch(&mut asked).unwrap().is_none() {
-        both.news.lock().unwrap().recv().unwrap();
+        both.news.lock().unwrap().soon();
     }
     let past = both.folders.ready(both.open, 20 * PIECE, 101, &mut 0);
     assert_eq!(past, Err(errno::EINVAL));
@@ -304,7 +379,7 @@ fn x_fr36_of_a_long_file_comes_as_much_more_as_was_read_of_it() {
     let news = both.news.lock().unwrap();
     let come = |pieces: &[u64]| {
         while !pieces.iter().all(|&piece| both.by.pieces().has(piece)) {
-            news.recv().unwrap();
+            news.soon();
         }
     };
     both.folders.ready(both.open, 2 * PIECE, 1, &mut 0).unwrap();
@@ -325,7 +400,7 @@ fn x_fr36_what_the_pieces_are_made_of_stays_until_a_program_ended() {
     assert_eq!(both.from.rested.load(Ordering::SeqCst), 0);
     both.folders.used(both.open, 4, true).unwrap();
     while both.from.rested.load(Ordering::SeqCst) == 0 {
-        std::thread::yield_now();
+        yields();
     }
 }
 
@@ -342,7 +417,7 @@ fn x_fr38_what_belongs_with_a_piece_comes_by_itself_and_holds_up_nobody() {
     both.from.let_go(8);
     let news = both.news.lock().unwrap();
     while !(8..11).all(|piece| both.by.pieces().has(piece)) {
-        news.recv().unwrap();
+        news.soon();
     }
     assert!((8..11).all(|piece| both.from.times(piece) == 1));
     assert!(!both.by.pieces().has(7) && !both.by.pieces().has(11));
@@ -389,7 +464,7 @@ fn x_fr36_as_the_guest_starts_only_what_it_reads_comes() {
     both.by.go_on_with_more();
     let news = both.news.lock().unwrap();
     while !both.by.pieces().has(12) {
-        news.recv().unwrap();
+        news.soon();
     }
     assert!((8..11).all(|piece| both.from.times(piece) == 0));
 }
@@ -402,7 +477,7 @@ fn x_fr37_nobody_is_held_up_as_the_guest_starts_without_a_connection() {
     both.from.away.store(true, Ordering::SeqCst);
     let mut asked = 0;
     assert_eq!(both.ready(6, &mut asked), Ok(None));
-    let connected = both.follows.lock().unwrap().recv().unwrap();
+    let connected = both.follows.lock().unwrap().soon();
     connected(false);
     assert_eq!(both.wait(6, &mut asked), Err(errno::EIO));
     // From here on it is known, and nobody is asked again.
@@ -414,7 +489,7 @@ fn x_fr37_nobody_is_held_up_as_the_guest_starts_without_a_connection() {
     let all = std::thread::spawn(move || of.have_all(&[6, 7, 12]));
     both.from.away.store(false, Ordering::SeqCst);
     connected(true);
-    all.join().unwrap().unwrap();
+    all.ends().unwrap();
     assert!([6, 7, 12].iter().all(|&piece| both.by.pieces().has(piece)));
     assert_eq!(both.wait(6, &mut 0), Ok(1), "who reads it now has it");
     both.by.hold_more();
@@ -429,18 +504,18 @@ fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
     // Nobody waits for these, and the first does not come yet. They are so many that they would be in the way for long.
     both.by.have(8..90);
     while both.from.times(8) == 0 {
-        std::thread::yield_now();
+        yields();
     }
     // Somebody waits for another now. With the first one the rest is left for later.
     let mut asked = 0;
     assert_eq!(both.ready(3, &mut asked), Ok(None));
     while both.from.times(3) == 0 {
-        std::thread::yield_now();
+        yields();
     }
     both.from.let_go(8);
     let news = both.news.lock().unwrap();
     while !both.by.pieces().has(8) {
-        news.recv().unwrap();
+        news.soon();
     }
     assert_eq!((both.from.times(9), both.from.times(10)), (0, 0));
     drop(news);
@@ -448,7 +523,7 @@ fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
     assert_eq!(both.wait(3, &mut asked), Ok(1));
     let news = both.news.lock().unwrap();
     while !(9..90).all(|piece| both.by.pieces().has(piece)) {
-        news.recv().unwrap();
+        news.soon();
     }
     assert_eq!(both.from.times(8), 1);
 }
@@ -461,7 +536,7 @@ fn x_nfr11_pieces_go_once_the_kernel_let_go_of_them_and_those_in_use_stay() {
     }
     let of = Arc::clone(&both);
     let leaves = std::thread::spawn(move || of.by.leave(&[3, 4, 5, 19], true).unwrap());
-    both.goes.lock().unwrap().recv().unwrap();
+    both.goes.lock().unwrap().soon();
     let mut numbers = [0; 2];
     let mut all: Vec<u64> = Vec::new();
     while let count @ 1.. = both.folders.goes(both.open, &mut numbers).unwrap() {
@@ -476,7 +551,7 @@ fn x_nfr11_pieces_go_once_the_kernel_let_go_of_them_and_those_in_use_stay() {
     both.folders.left(both.open, 3, true).unwrap();
     both.folders.left(both.open, 4, false).unwrap();
     both.folders.left(both.open, 5, true).unwrap();
-    assert_eq!(leaves.join().unwrap(), [3, 5]);
+    assert_eq!(leaves.ends(), [3, 5]);
     let pieces = both.by.pieces();
     assert_eq!(
         [3, 4, 5].map(|piece| pieces.has(piece)),
@@ -509,7 +584,7 @@ fn x_nfr11_a_full_volume_has_room_once_pieces_went_and_none_when_nothing_could_g
             if let Some(made) = both.folders.room_made(number) {
                 return made;
             }
-            news.recv().unwrap();
+            news.soon();
         }
     };
     // Nobody could make any: the answer comes all the same.
@@ -572,7 +647,7 @@ fn x_fr38_what_the_kernel_was_shown_rests_and_is_told_from_what_it_was_not() {
     }
     let of = Arc::clone(&both);
     let rests = std::thread::spawn(move || of.by.rest_all(&[3, 4, 5]).unwrap());
-    both.goes.lock().unwrap().recv().unwrap();
+    both.goes.lock().unwrap().soon();
     let mut numbers = [0; 8];
     let count = both.folders.goes(both.open, &mut numbers).unwrap();
     assert_eq!(
@@ -582,7 +657,7 @@ fn x_fr38_what_the_kernel_was_shown_rests_and_is_told_from_what_it_was_not() {
     both.folders.left(both.open, 3, true).unwrap();
     // A program has this one.
     both.folders.left(both.open, 4, false).unwrap();
-    assert_eq!(rests.join().unwrap(), [3, 4].into());
+    assert_eq!(rests.ends(), [3, 4].into());
     // All are on the disk still, and nothing is asked for to read one again.
     assert!([3, 4, 5].iter().all(|&piece| both.by.pieces().has(piece)));
     assert_eq!(both.ready(3, &mut 0), Ok(Some(1)), "it is compared anew");
@@ -601,11 +676,11 @@ fn x_fr38_what_programs_used_is_told() {
     both.folders.used(both.open, 4, false).unwrap();
     assert!(told.try_recv().is_err());
     both.folders.used(both.open, 4, true).unwrap();
-    assert_eq!(told.recv().unwrap(), [3, 4, 4]);
+    assert_eq!(told.soon(), [3, 4, 4]);
     // Or with the end of the file.
     both.folders.used(both.open, 6, false).unwrap();
     both.folders.close(both.open);
-    assert_eq!(told.recv().unwrap(), [6]);
+    assert_eq!(told.soon(), [6]);
 }
 
 #[test]
@@ -630,13 +705,12 @@ fn x_fr37_a_piece_waits_for_a_connection_and_comes_once_there_is_one() {
     let mut asked = 0;
     assert_eq!(both.ready(6, &mut asked), Ok(None));
     // Whoever has the pieces brought asks the host now, and nobody hears of an error.
-    let tell = both.follows.lock().unwrap().recv().unwrap();
+    let tell = both.follows.lock().unwrap().soon();
     assert_eq!(both.by.away(), 1);
     assert!(both.news.lock().unwrap().try_recv().is_err());
     // The connection is another, and still leads nowhere: it goes on waiting, and is known to.
     tell(true);
-    let known = both.news.lock().unwrap().recv();
-    known.unwrap();
+    both.news.lock().unwrap().soon();
     assert_eq!(both.ready(6, &mut asked), Err(errno::EAGAIN));
     both.from.away.store(false, Ordering::SeqCst);
     // Whether that was before the last try or after it, this is one more.
@@ -655,9 +729,9 @@ fn x_fr37_who_waits_without_a_connection_is_told_of_and_may_be_ended() {
     both.from.away.store(true, Ordering::SeqCst);
     let mut asked = 0;
     assert_eq!(both.ready(6, &mut asked), Ok(None));
-    let connected = both.follows.lock().unwrap().recv().unwrap();
+    let connected = both.follows.lock().unwrap().soon();
     connected(false);
-    both.news.lock().unwrap().recv().unwrap();
+    both.news.lock().unwrap().soon();
     assert_eq!(both.ready(6, &mut asked), Err(errno::EAGAIN));
     // Two threads of one program, and another program.
     let waits = |number: u64, how: u64| {
@@ -677,28 +751,28 @@ fn x_fr37_who_waits_without_a_connection_is_told_of_and_may_be_ended() {
             name: "python3".into(),
         })
     };
-    assert_eq!(told.recv().unwrap(), waiter(70, true));
-    assert_eq!(told.recv().unwrap(), waiter(80, false));
+    assert_eq!(told.soon(), waiter(70, true));
+    assert_eq!(told.soon(), waiter(80, false));
     // The user tries again, which leads nowhere.
     both.by.try_again();
-    assert_eq!(told.recv().unwrap(), Waits::StillAway);
+    assert_eq!(told.soon(), Waits::StillAway);
     // Then the user has one of them ended.
     both.by.close(70);
     let news = both.news.lock().unwrap();
     while !waits(70, 0) {
-        news.recv().unwrap();
+        news.soon();
     }
     assert!(!waits(80, 0));
     waits(70, Folders::ENDS);
     waits(70, Folders::ENDS);
-    assert_eq!(told.recv().unwrap(), Waits::Ends(70));
+    assert_eq!(told.soon(), Waits::Ends(70));
     // The other goes on once there is a connection.
     both.from.away.store(false, Ordering::SeqCst);
     connected(true);
     drop(news);
     assert_eq!(both.wait(6, &mut asked), Ok(1));
     waits(80, Folders::ENDS);
-    assert_eq!(told.recv().unwrap(), Waits::Ends(80));
+    assert_eq!(told.soon(), Waits::Ends(80));
 }
 
 #[test]
@@ -707,7 +781,7 @@ fn x_fr37_a_piece_that_comes_says_that_the_connection_is_back() {
     both.from.away.store(true, Ordering::SeqCst);
     let mut asked = 0;
     assert_eq!(both.ready(6, &mut asked), Ok(None));
-    let _tell = both.follows.lock().unwrap().recv().unwrap();
+    let _tell = both.follows.lock().unwrap().soon();
     both.from.away.store(false, Ordering::SeqCst);
     assert_eq!(both.wait(9, &mut 0), Ok(1));
     assert_eq!(both.wait(6, &mut asked), Ok(1));
@@ -718,17 +792,87 @@ fn x_fr37_what_nobody_waits_for_goes_on_once_there_is_a_connection() {
     let both = both("goes-on");
     both.from.away.store(true, Ordering::SeqCst);
     both.by.have([3, 6, 7].into_iter());
-    let tell = both.follows.lock().unwrap().recv().unwrap();
+    let tell = both.follows.lock().unwrap().soon();
     // The user removes one meanwhile, which does not come after all.
     both.by.leave(&[3], false).unwrap();
     both.from.away.store(false, Ordering::SeqCst);
     tell(true);
     let news = both.news.lock().unwrap();
     while ![6, 7].iter().all(|&piece| both.by.pieces().has(piece)) {
-        news.recv().unwrap();
+        news.soon();
     }
     assert!(!both.by.pieces().has(3));
     assert_eq!((both.from.times(3), both.from.times(6)), (0, 1));
+}
+
+#[test]
+fn x_fr36_a_piece_that_failed_for_a_program_can_be_had_come_by_itself_again() {
+    let both = both("failed-once");
+    both.from.hold(8, false);
+    both.by.have([8].into_iter());
+    // This one is to come after it, and a program wants it sooner and has an error.
+    both.by.have([5].into_iter());
+    both.from.hold(5, true);
+    assert_eq!(both.wait(5, &mut 0), Err(errno::EIO));
+    both.from.let_go(5);
+    both.from.let_go(8);
+    let of = Arc::clone(&both.by);
+    let all = std::thread::spawn(move || of.have_all(&[5, 8]));
+    all.ends().unwrap();
+}
+
+#[test]
+fn x_fr37_a_piece_that_fails_as_the_host_is_first_asked_is_not_lost() {
+    let both = both("first-asked");
+    both.from.away.store(true, Ordering::SeqCst);
+    // Who has the first one brought asks the host, and has its first word before that is done.
+    *both.begins.0.lock().unwrap() = false;
+    let (mut one, mut other) = (0, 0);
+    assert_eq!(both.ready(6, &mut one), Ok(None));
+    let tell = both.follows.lock().unwrap().soon();
+    tell(true);
+    // Another does not come either. It is asked for once more, and waits then as the first does.
+    assert_eq!(both.ready(7, &mut other), Ok(None));
+    while both.by.away() < 2 {
+        yields();
+    }
+    assert!(
+        both.follows.lock().unwrap().try_recv().is_err(),
+        "the host is asked once"
+    );
+    // Both programs hear that it may take long.
+    for (piece, asked) in [(6, &mut one), (7, &mut other)] {
+        while both.ready(piece, asked) != Err(errno::EAGAIN) {
+            both.news.lock().unwrap().soon();
+        }
+    }
+    *both.begins.0.lock().unwrap() = true;
+    both.begins.1.notify_all();
+    both.from.away.store(false, Ordering::SeqCst);
+    tell(true);
+    assert_eq!(both.wait(6, &mut one), Ok(1));
+    assert_eq!(both.wait(7, &mut other), Ok(1));
+}
+
+#[test]
+fn x_fr37_what_fails_as_the_connection_comes_back_is_asked_for_once_more() {
+    let both = both("comes-back");
+    both.from.away.store(true, Ordering::SeqCst);
+    both.by.have([3].into_iter());
+    let tell = both.follows.lock().unwrap().soon();
+    tell(false);
+    both.from.hold(6, false);
+    both.by.have([6].into_iter());
+    while both.from.late.load(Ordering::SeqCst) == 0 {
+        yields();
+    }
+    // That one finds only after this that there was none as it was asked for.
+    both.from.away.store(false, Ordering::SeqCst);
+    tell(true);
+    both.from.let_go(6);
+    let of = Arc::clone(&both.by);
+    let all = std::thread::spawn(move || of.have_all(&[3, 6]));
+    all.ends().unwrap();
 }
 
 #[test]
@@ -736,13 +880,13 @@ fn x_fr37_what_nobody_waits_for_goes_on_as_another_piece_comes() {
     let both = both("goes-on-too");
     both.from.away.store(true, Ordering::SeqCst);
     both.by.have([6].into_iter());
-    let _tell = both.follows.lock().unwrap().recv().unwrap();
+    let _tell = both.follows.lock().unwrap().soon();
     both.from.away.store(false, Ordering::SeqCst);
     // The host says nothing, as when only the server was away.
     assert_eq!(both.wait(9, &mut 0), Ok(1));
     let news = both.news.lock().unwrap();
     while !both.by.pieces().has(6) {
-        news.recv().unwrap();
+        news.soon();
     }
 }
 
