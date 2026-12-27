@@ -313,6 +313,8 @@ static void drop_only_names(void)
 	/* A processor's lists hold the blocks that it looked for last, and pages that just came. */
 	lru_add_drain_all();
 	iterate_supers(drop_blocks, &pass);
+	/* Those are out of their slabs now. */
+	hosted_slabs_let_go();
 	pr_info("hosted_let_go: nobody looks: dropped %lu names, %lu inodes and %lu pages of disks' blocks nothing used, in %llu us\n",
 		gone, inodes, pass.gone, (ktime_get_ns() - start) / NSEC_PER_USEC);
 	/* The pages they were in are free now. */
@@ -341,6 +343,9 @@ static bool drop(bool is_last)
 	/* /proc/vmstat says how often. */
 	count_vm_event(DROP_PAGECACHE);
 	count_vm_event(DROP_SLAB);
+	/* Only once it is over: each command of a script comes here, and the next one needs them. */
+	if (is_last || !pass.kept)
+		hosted_slabs_let_go();
 	hosted_small_let_go();
 	return pass.kept;
 }
