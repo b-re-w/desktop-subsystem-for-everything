@@ -55,11 +55,7 @@ impl ApiSets {
             let (name, known, values) = (read(4)?, read(12)?, read(16)?);
             // The first library is everybody's. Others are for one library that asks, and the kernel is
             // none of those.
-            // A set that is not sealed gets its library while the system runs, and from whoever adds it then. The library
-            // that is said here already, win32k's, would be taken for a wrong one if it were there before.
-            const SEALED: usize = 1;
             let library = match read(20)? {
-                _ if read(0)? & SEALED == 0 => None,
                 0 => None,
                 _ => Some(text(
                     place(list, values.checked_add(12)?)?,
@@ -104,8 +100,8 @@ mod tests {
         let known = letters("api-one-l1-1").len();
         let whole = texts[0].len();
         let mut words = vec![6, 0, 0, 2, 28, 0, 0];
-        words.extend([1, first, whole, known, values, 1]);
-        words.extend([1, second, whole, known, values, 0]);
+        words.extend([0, first, whole, known, values, 1]);
+        words.extend([0, second, whole, known, values, 0]);
         // An entry is six words, the first of flags.
         let bytes = |words: &[usize]| -> Vec<u8> {
             (words.iter())
@@ -121,10 +117,6 @@ mod tests {
         assert_eq!(sets.library("API-one-l1-1-3.dll"), Some("own.dll"));
         assert_eq!(sets.library("ext-two-l1-1-0.dll"), None);
         assert_eq!(sets.library("api-three-l1-1-0.dll"), None);
-        // It waits for its library where it is not sealed.
-        let mut open = list.clone();
-        open[28] = 0;
-        assert_eq!(ApiSets::of(&open).unwrap().library("api-one-l1-1-0"), None);
         for len in 0..list.len() {
             let _ = ApiSets::of(&list[..len]);
         }

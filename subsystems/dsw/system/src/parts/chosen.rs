@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use roxmltree::{Document, Node};
 
+use super::network::{components, Component};
 use super::packed::text;
 use super::places::{places, Place};
 use super::says::{says, Says};
@@ -75,6 +76,8 @@ pub struct Part {
     pub says: Vec<Says>,
     /// Which folders and files it has.
     pub places: Vec<Place>,
+    /// What it has of the network.
+    pub network: Vec<Component>,
     /// How many of its values are not understood.
     pub left: usize,
     needs: Vec<Id>,
@@ -237,9 +240,11 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         needs: needs.flat_map(ids).collect(),
         says: Vec::new(),
         places: Vec::new(),
+        network: Vec::new(),
         left: 0,
     };
     (part.says, part.left) = says(root, part.is_short());
+    part.network = components(root);
     part.places = places(root, file, part.is_short());
     Ok(Some(part))
 }

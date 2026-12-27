@@ -1,7 +1,7 @@
 //! What a part sets, by the file that tells of it. There are three ways in which it says so: keys with their values,
 //! services, and lists of what can be set with what is set when nobody does.
 //!
-//! The rest of what a part says is not taken here: who may use a key, what the network's drivers are bound to and
+//! The rest of what a part says is not taken here: who may use a key, what it has of the network ([`super::network`]) and
 //! which events are written down.
 
 use dsw_nt::settings::{wide, Settings, BYTES, EXPANDING_TEXT, LONG_NUMBER, NUMBER, TEXT, TEXTS};

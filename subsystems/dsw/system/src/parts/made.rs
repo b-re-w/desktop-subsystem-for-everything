@@ -53,6 +53,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
     let (order, others): (Vec<_>, Vec<_>) = parts.into_iter().partition(Part::is_short);
     for part in order.into_iter().chain(others) {
         new.left += part.left;
+        let is_short = part.is_short();
         for one in part.says {
             match one.file {
                 File::System => one.put(&mut new.system),
@@ -60,6 +61,10 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
                 File::Default => one.put(&mut new.default),
                 File::User => one.put(&mut new.user),
             }
+        }
+        // The kernel's drivers are those for programs of 64 bits.
+        if !is_short {
+            part.network.iter().for_each(|one| one.put(&mut new.system));
         }
         new.places.extend(part.places);
     }
@@ -108,7 +113,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 4;
+        const FORM: u32 = 5;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
