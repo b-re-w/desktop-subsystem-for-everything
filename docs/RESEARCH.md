@@ -846,3 +846,26 @@ Windows의 그래픽과 연산이 모두 API 원격 하나의 방식으로 맞�
 **조심할 것.** 처음 만든 목록에는 PC의 지문 자료와 정품 인증 상태의 파일도 있었다. 이제 부품에 속한 파일만 보이고, 권한에 있던 이 PC의 계정 번호도 지운다.
 
 **결정.** 이 길을 이어 간다. 다음은 화면이다. 게스트에 화면 장치가 없으면 세션이 시작하지 않는다.
+
+## R31. WSL이 배포판의 시간대를 맞추는 방법 (2026-12-28)
+
+**질문.** WSL은 배포판이 호스트의 시간대를 따르게 하려고 정확히 무엇을 하는가. DSL은 무엇을 같게 하고 무엇을 낫게 하는가.
+
+**방법.** 공개된 소스(microsoft/WSL, MIT, 커밋 `0629695b`)의 `src/windows/common/helpers.cpp`, `src/windows/service/exe/LxssUserSession.cpp`, `src/linux/init/timezone.cpp`, `WslDistributionConfig.h`를 읽었다. 배포판의 방식은 Debian의 `tzdata` 패키지(sid)의 `config`와 `postinst`에서 봤다. 코드는 옮기지 않았다. 켜 보지는 않았다.
+
+| 하는 일 | WSL | DSL |
+| --- | --- | --- |
+| Windows의 이름을 IANA로 | `GetDynamicTimeZoneInformation`, `GetUserDefaultGeoName`(사는 나라), Windows에 든 ICU의 `ucal_getTimeZoneIDForWindowsID` | 같다 |
+| 켤 때 | 배포판의 설정 메시지에 넣어 보낸다 | 첫 배포판이 켜지기 전에 보낸다 |
+| 호스트에서 바뀔 때 | 숨은 최상위 창이 받는 `WM_TIMECHANGE`로 도는 배포판 모두에 보낸다. 메시지 전용 창에는 이 방송이 오지 않는다고 주석에 적혀 있다 | 같다. macOS는 `kNotifyTimeZoneChange`, Linux는 `/etc`의 inotify |
+| `/etc/localtime` | 지운 뒤 `/usr/share/zoneinfo/<이름>`으로 링크를 만든다. 그 사이에는 링크가 없다 | 옆에 만들고 이름을 바꿔 한 번에 넣는다. 이미 맞으면 쓰지 않는다 |
+| `/etc/timezone` | 늘 만들어 쓴다 | 있을 때만 쓴다. Debian과 Ubuntu의 새 `tzdata`는 이 파일을 지운다 |
+| 배포판에 그 이름이 없을 때 | 기록만 남기고 그대로 둔다 | 옛 이름이나 새 이름으로 한 번 더 찾는다. 그래도 없으면 그대로 둔다 |
+| `tzdata`가 없을 때 | 기록만 남긴다 | `/etc/localtime`도 없으면 링크를 만들어 두어 `tzdata`를 설치하는 순간 맞는다 |
+| 사용자가 정한 시간대를 지키기 | `/etc/wsl.conf`의 `[time] useWindowsTimezone=false`(기본은 켜짐) | 같은 설정을 읽고, 설정 앱과 `dsl option <id> time-zone off`로도 끈다 |
+
+**이름이 둘인 시간대.** ICU는 CLDR이 지켜 온 옛 이름을 준다. 인도는 `Asia/Calcutta`인데, Debian과 Ubuntu는 옛 이름을 `tzdata-legacy`라는 다른 패키지로 옮겼다(Debian trixie의 파일 목록에서 확인했다). 그 패키지가 없는 배포판에서는 WSL의 방식이 시간대를 맞추지 못한다. 그런 이름은 CLDR의 `common/bcp47/timezone.xml`에 `iana` 이름이 따로 적힌 19개다.
+
+**조각으로 오는 배포판.** 파일의 이름은 설치할 때 모두 있으므로 확인에는 연결이 필요 없다. 내용은 늦게 올 수 있어서, 설치할 때 `tzdata` 패키지를 통째로 받아 두고 버리지 않는다(Debian trixie의 패키지 정보로 1,360 kB). 연결 없이 다른 시간대로 옮겨도 맞는다.
+
+**결정.** DSL은 표의 오른쪽 열대로 한다.
