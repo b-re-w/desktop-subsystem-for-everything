@@ -424,7 +424,7 @@ mod tests {
 
     fn kernel(code: Vec<u8>) -> Files {
         // The form, the version, the release, and how long the two structures are.
-        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 168, 32];
+        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 32];
         let own = Program {
             base: BASE,
             code,
@@ -527,14 +527,10 @@ mod tests {
                 (144, "Extension"),
                 (152, "Prcb"),
                 (160, "Process"),
+                (168, "ConfigurationRoot"),
             ]),
-            structure(0, 0x1000, 168, "_LOADER_PARAMETER_BLOCK"),
-            list(&[
-                (0, "Size"),
-                (8, "AcpiTable"),
-                (16, "AcpiTableSize"),
-                (24, "MajorRelease"),
-            ]),
+            structure(0, 0x1000, 176, "_LOADER_PARAMETER_BLOCK"),
+            list(&[(0, "Size"), (24, "MajorRelease")]),
             structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
                 (0, "AnsiCodePageData"),
@@ -578,6 +574,22 @@ mod tests {
                 (12208, "Gdt"),
             ]),
             structure(0, 0x100E, 20480, "_KPROCESSOR_DESCRIPTOR_AREA"),
+            list(&[
+                (0, "Parent"),
+                (8, "Child"),
+                (24, "ComponentEntry"),
+                (64, "ConfigurationData"),
+            ]),
+            structure(0, 0x1010, 72, "_CONFIGURATION_COMPONENT_DATA"),
+            list(&[
+                (0, "Class"),
+                (4, "Type"),
+                (20, "AffinityMask"),
+                (24, "ConfigurationDataLength"),
+                (28, "IdentifierLength"),
+                (32, "Identifier"),
+            ]),
+            structure(0, 0x1012, 40, "_CONFIGURATION_COMPONENT"),
         ])
     }
 
@@ -633,7 +645,7 @@ mod tests {
             }
         };
         let block = register(&ready.start, Reg::Rcx);
-        assert_eq!((number(block), number(block + 8)), (10, 168));
+        assert_eq!((number(block), number(block + 8)), (10, 176));
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
         assert_eq!(
             read(word(block + 80), number(block + 72) as usize),
@@ -642,7 +654,15 @@ mod tests {
         assert_eq!(read(word(block + 120), 6), b"WORDS\0");
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
         assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
-        assert_eq!(read(word(word(block + 144) + 8), 8), &b"XSDT\x34\0\0\0"[..]);
+        // Below the computer is the part with the ACPI tables, which says where their list is in memory.
+        let computer = word(block + 168);
+        let part = word(computer + 8);
+        assert_eq!((word(part), word(part + 24)), (computer, 12 << 32 | 3));
+        assert_eq!(read(word(part + 24 + 32), 10), b"ACPI BIOS\0");
+        let told = word(part + 64);
+        assert_eq!(number(part + 24 + 24), 28 + number(told + 12));
+        assert_eq!(read(KERNEL + word(told + 28), 4), b"XSDT");
+        assert_eq!(word(told + 36), 3);
 
         // What is kept of the first processor, by which GS begins as well.
         let processor = register(&ready.start, Reg::GsBase);

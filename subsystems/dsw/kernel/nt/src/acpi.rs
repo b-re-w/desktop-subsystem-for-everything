@@ -76,10 +76,8 @@ fn controllers(processors: u8) -> Vec<u8> {
 pub struct Tables {
     /// The page with all of them, by its place in memory.
     pub at: u64,
-    /// The kernel's address of the one that lists the others, and its length. A loader looks for that one
-    /// itself, by what the firmware gives, and hands on only this.
-    pub address: u64,
-    pub len: u32,
+    /// The one that lists the others, by its place in memory too.
+    pub list: u64,
 }
 
 /// Puts the tables for `processors` into `space`.
@@ -95,16 +93,10 @@ pub fn put(space: &mut Space<'_>, processors: u8) -> Result<Tables> {
     };
     let devices = add(table(b"DSDT", 2, &[]));
     let listed = [add(facts(devices)), add(controllers(processors))];
-    let list = table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat());
-    let len = list.len() as u32;
-    let list = add(list);
+    let list = add(table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat()));
     space.put(at, &bytes)?;
     space.map(KERNEL + at, at, PAGE, dsx_memory::Access::READ_WRITE)?;
-    Ok(Tables {
-        at,
-        address: KERNEL + list,
-        len,
-    })
+    Ok(Tables { at, list })
 }
 
 #[cfg(test)]
@@ -129,9 +121,8 @@ mod tests {
             assert_eq!(sum(&bytes), 0, "{:?}", &bytes[..4]);
             bytes
         };
-        let all = table(tables.address - KERNEL);
-        assert_eq!(all.len(), tables.len as usize);
-        assert!((tables.at..tables.at + PAGE).contains(&(tables.address - KERNEL)));
+        let all = table(tables.list);
+        assert!((tables.at..tables.at + PAGE).contains(&tables.list));
         assert_eq!((&all[..4], all.len()), (&b"XSDT"[..], HEADER + 16));
         let facts = table(u64_at(&all, HEADER).unwrap());
         assert_eq!((&facts[..4], facts.len()), (&b"FACP"[..], FACTS));
