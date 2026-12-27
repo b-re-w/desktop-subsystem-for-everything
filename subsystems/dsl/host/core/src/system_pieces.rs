@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use dsl_integration_protocol::Installed;
 use dsx_base::own_folder;
 use dsx_files::bytes::{Bytes, Taker};
-use dsx_files::feature_book::Book;
+use dsx_files::feature_book::{Book, NAMED, NEEDED};
 use dsx_files::features::{self, Features, Places};
 use dsx_files::file_write::{replace, replace_on_disk};
 use dsx_files::folder::{Bringing, Reconnects};
@@ -624,6 +624,12 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
         .collect();
     let named = installed.named.iter().map(String::as_str);
     let own = (packages.keys().copied()).filter(|name| !features.contains_key(*name));
+    // Why each is the user's: they named it, or something of their own needs it.
+    let by_name: BTreeSet<&str> = named.clone().collect();
+    let by_need: BTreeSet<&str> = (own.clone())
+        .filter_map(|name| packages.get(name))
+        .flat_map(|needs| needs.iter().map(String::as_str))
+        .collect();
     let mut left: Vec<&str> = named.chain(own).collect();
     let (mut chosen, mut kept) = (BTreeSet::new(), Vec::new());
     let here = by.pieces().here();
@@ -647,15 +653,40 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
         // dpkg's list could not be read, which is no removal of everything.
         return Ok(());
     }
-    let Some(book) = book(system)? else {
-        return Ok(());
-    };
-    let gone = (0..book.count()).filter(|&one| !packages.contains_key(&*book.feature(one).name));
-    let gone = book.pieces(&gone.collect());
+    let read =
+        || book(system)?.ok_or_else(|| broken("what says where the distribution comes from"));
+    let book = read()?;
+    let all: BTreeSet<u32> = (0..book.count()).collect();
+    let numbers: BTreeMap<&str, u32> = (all.iter())
+        .map(|&one| (&*book.feature(one).name, one))
+        .collect();
+    let number = |name: &&str| numbers.get(*name).copied();
+    let of =
+        |names: &BTreeSet<&str>| -> BTreeSet<u32> { names.iter().filter_map(number).collect() };
+    let (by_name, by_need) = (of(&by_name), of(&by_need));
+    let is_gone = |one: &u32| !packages.contains_key(&*book.feature(*one).name);
+    let mut free: BTreeSet<u32> = all.iter().copied().filter(is_gone).collect();
+    crate::features::write_uses_of(system, &all, |one, its| {
+        let mut roots = if free.contains(&one) {
+            0
+        } else {
+            its.roots & NAMED
+        };
+        if by_name.contains(&one) {
+            roots |= NAMED;
+        }
+        if by_need.contains(&one) {
+            roots |= NEEDED;
+        }
+        std::mem::replace(&mut its.roots, roots) != roots
+    })?;
+    let gone = book.pieces(&free);
+    // What was only for one that went goes by itself from now on.
+    free.extend(read()?.kept_for_nothing());
+    by.pieces().keep(&book.all_pieces(&free), false)?;
     if gone.is_empty() {
         return Ok(());
     }
-    by.pieces().keep(&gone, false)?;
     by.leave(&gone, true).map(drop)
 }
 

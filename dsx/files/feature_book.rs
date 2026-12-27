@@ -34,7 +34,15 @@ pub struct Use {
     /// The day since which its pieces are shown to nobody who did not ask for them anew. 0 when it is not on
     /// trial.
     pub trial: Day,
+    /// Why the user has it, also when it is not there: [`NAMED`] and [`NEEDED`]. What such a feature needs is kept
+    /// with it, and for no longer.
+    pub roots: u32,
 }
+
+/// The user named the feature.
+pub const NAMED: u32 = 1;
+/// Something that the user installed beside the features needs it.
+pub const NEEDED: u32 = 2;
 
 impl Use {
     /// How long one is in its file.
@@ -58,8 +66,8 @@ impl Use {
     }
 
     pub fn bytes(self) -> [u8; Self::LENGTH] {
-        // Both fit in one word: a day has 24 bits until the year 47000.
-        let days = self.days | self.trial << 8;
+        // All fit in one word: a day has 24 bits until the year 47000.
+        let days = self.days | self.roots << 6 | self.trial << 8;
         let both = [self.last.to_le_bytes(), days.to_le_bytes()].concat();
         both.try_into().unwrap_or_default()
     }
@@ -72,7 +80,8 @@ impl Use {
         };
         let known = bytes.chunks_exact(Self::LENGTH).map(|one| Self {
             last: word(one),
-            days: word(&one[4..]) & 0xff,
+            days: word(&one[4..]) & 0x3f,
+            roots: word(&one[4..]) >> 6 & 3,
             trial: word(&one[4..]) >> 8,
         });
         known
@@ -255,6 +264,15 @@ impl Book {
         places.map(|place| place.end - place.start).sum()
     }
 
+    /// Those that are kept for nothing that the user has any more: they came for one that was removed since.
+    pub fn kept_for_nothing(&self) -> BTreeSet<u32> {
+        let roots = self.all().filter(|&one| self.uses[one as usize].roots != 0);
+        let roots: Vec<u32> = roots.collect();
+        let kept = self.with_needs(&roots);
+        let chosen = self.all().filter(|&one| self.is_chosen(one));
+        chosen.filter(|one| !kept.contains(one)).collect()
+    }
+
     /// `these`, and all that they need, however far.
     pub fn with_needs(&self, these: &[u32]) -> BTreeSet<u32> {
         let mut all = BTreeSet::new();
@@ -321,6 +339,7 @@ impl Book {
                         days: of.days.max(own.days),
                         // Each has a trial of its own.
                         trial: of.trial,
+                        roots: of.roots,
                     }),
                     _ => None,
                 };
@@ -469,6 +488,7 @@ mod tests {
             last,
             days,
             trial: 0,
+            roots: 0,
         }
     }
 
@@ -554,6 +574,22 @@ mod tests {
         now.kept = (0..13).collect();
         assert_eq!(book(&now).next_day(after), None);
         assert_eq!(book(&now).for_room(), []);
+    }
+
+    #[test]
+    fn x_fr38_what_came_for_a_feature_is_kept_no_longer_than_that() {
+        let mut now = all_here();
+        now.kept.extend(2..12);
+        let mut book = book(&now);
+        // The user named the viewer, and something else of theirs needs the shell.
+        book.uses[VIEWER as usize].roots = NAMED;
+        book.uses[2].roots = NEEDED;
+        assert_eq!(book.kept_for_nothing(), [EDITOR].into());
+        let named = book.uses[VIEWER as usize];
+        assert_eq!(Use::read(&named.bytes(), 1), [named]);
+        book.uses[VIEWER as usize].roots = 0;
+        let left = book.kept_for_nothing();
+        assert_eq!(left, [EDITOR, SHARED, TABLES, VIEWER].into());
     }
 
     #[test]

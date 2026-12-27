@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dsl_integration_protocol::ChangeFeatures;
 use dsx_files::bytes::Bytes;
-use dsx_files::feature_book::{After, Book, Day, Row, State, Use};
+use dsx_files::feature_book::{After, Book, Day, Row, State, Use, NAMED};
 use dsx_files::file_write::replace;
 use dsx_files::folder::Bringing;
 use dsx_files::pieces::Pieces;
@@ -250,6 +250,15 @@ fn write_uses(
     features: &BTreeSet<u32>,
     change: impl Fn(&mut Use) -> bool,
 ) -> io::Result<()> {
+    write_uses_of(system, features, |_, one| change(one))
+}
+
+/// The same, where the change is told which feature it is.
+pub(crate) fn write_uses_of(
+    system: &Path,
+    features: &BTreeSet<u32>,
+    change: impl Fn(u32, &mut Use) -> bool,
+) -> io::Result<()> {
     let _one = USES.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(&last) = features.last() else {
         return Ok(());
@@ -265,7 +274,7 @@ fn write_uses(
     let mut uses = Use::read(&bytes, last as usize + 1);
     let mut is_new = false;
     for &feature in features {
-        if change(&mut uses[feature as usize]) {
+        if change(feature, &mut uses[feature as usize]) {
             is_new = true;
             file.seek(SeekFrom::Start(u64::from(feature) * Use::LENGTH as u64))?;
             file.write_all(&uses[feature as usize].bytes())?;
@@ -367,7 +376,15 @@ impl<'a> Store<'a> {
         let now = self.book()?;
         let gone = these.iter().copied().filter(|&one| !now.is_there(one));
         write_uses(&self.system, &gone.collect(), |one| {
-            std::mem::take(one) != Use::default()
+            let roots = one.roots;
+            let was = std::mem::replace(
+                one,
+                Use {
+                    roots,
+                    ..Use::default()
+                },
+            );
+            was != *one
         })
     }
 
@@ -406,16 +423,32 @@ impl<'a> Store<'a> {
             // The user's from now on, also what does not come now.
             let all = book.all_pieces(&book.with_needs(&add));
             self.files.pieces().keep(&all, true).map_err(at)?;
+            let named = add.iter().copied().collect();
+            write_uses(&self.system, &named, |one| {
+                one.roots & NAMED == 0 && {
+                    one.roots |= NAMED;
+                    true
+                }
+            })
+            .map_err(at)?;
             self.files.get(&all).map_err(at)?;
         }
         if !remove.is_empty() {
-            let named = remove.iter().copied().collect();
-            let going = book.going_with(&remove);
-            let own = book.all_pieces(&named);
+            let mut free: BTreeSet<u32> = remove.iter().copied().collect();
+            write_uses(&self.system, &free, |one| {
+                std::mem::take(&mut one.roots) != 0
+            })
+            .map_err(at)?;
+            // Nor is what came for them alone the user's choice any more.
+            free.extend(self.book().map_err(at)?.kept_for_nothing());
+            let own = book.all_pieces(&free);
             self.files.pieces().keep(&own, false).map_err(at)?;
-            self.leave(&book, &going, false).map_err(at)?;
+            let book = self.book().map_err(at)?;
+            self.leave(&book, &book.going_with(&remove), false)
+                .map_err(at)?;
         }
         if asked.remove_unchosen {
+            let book = self.book().map_err(at)?;
             self.leave(&book, &book.unchosen(), false).map_err(at)?;
         }
         if asked.tidy {
