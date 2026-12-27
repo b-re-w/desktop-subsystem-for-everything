@@ -108,7 +108,11 @@ fn tree() -> Tree {
 }
 
 fn volume(len: u64) -> Volume<Made> {
-    let table = Table::new(tree(), form(sectors_of_volume(len).unwrap())).unwrap();
+    volume_with(form(sectors_of_volume(len).unwrap()))
+}
+
+fn volume_with(form: Form) -> Volume<Made> {
+    let table = Table::new(tree(), form).unwrap();
     Volume {
         table,
         contents: Made,
@@ -393,6 +397,9 @@ fn w_fr8_every_file_of_a_volume_is_found_and_no_cluster_is_of_two() {
         let all = &held[&(places[of as usize] & 0xFFFF_FFFF)];
         let times = &all[&(0x10, String::new())];
         assert_eq!(word(times, 0), node.times.made);
+        // The top folder is hidden and of the system as well.
+        let is_top = of == TOP;
+        assert_eq!(number(times, 32), if is_top { 0x26 } else { 0x20 });
         // Two of the three rights are the same.
         let right = number(times, 0x34);
         assert_eq!(right, [0x101, 0x102, 0x101][node.rights as usize]);
@@ -472,16 +479,20 @@ fn w_fr8_a_tree_that_no_volume_can_have_is_refused() {
 #[ignore = "needs an administrator of Windows, and attaches a disk"]
 fn w_fr8_windows_finds_nothing_wrong_with_a_volume() {
     use dsw_volume::disk::Disk;
+    use dsw_volume::letters;
     use std::io::Write;
     use std::process::Command;
 
     let len = 256u64 << 20;
-    let disk = Disk::new(
-        volume(len),
-        sectors_of_volume(len).unwrap(),
-        [7; 16],
-        [9; 16],
-    );
+    // It compares the letters with its own.
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let letters = std::fs::read(system.join("System32").join(letters::FILE)).unwrap();
+    let sectors = sectors_of_volume(len).unwrap();
+    let form = Form {
+        letters: letters::large(&letters).unwrap(),
+        ..form(sectors)
+    };
+    let disk = Disk::new(volume_with(form), sectors, [7; 16], [9; 16]);
     let path = std::env::temp_dir().join(format!("dsw-volume-{}.vhd", std::process::id()));
     let mut file = std::fs::File::create(&path).unwrap();
     for at in (0..len).step_by(1 << 20) {
@@ -513,9 +524,10 @@ fn w_fr8_windows_finds_nothing_wrong_with_a_volume() {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&ran.stdout).into_owned();
-    println!("{said}{}", String::from_utf8_lossy(&ran.stderr));
+    let all = format!("{said}{}", String::from_utf8_lossy(&ran.stderr));
+    println!("{all}");
     std::fs::remove_file(&path).unwrap();
-    assert!(ran.status.success());
+    assert!(ran.status.success(), "Windows says:\n{all}");
     assert!(said.contains("names: 5000"));
     assert!(said.contains("links: 900"));
     assert!(said.contains("sum: "));

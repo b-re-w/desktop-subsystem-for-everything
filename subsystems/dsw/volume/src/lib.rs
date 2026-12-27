@@ -6,6 +6,7 @@
 //!
 //! - [`tree`]: the files, as whoever has them tells of them.
 //! - [`table`]: where each of them is on the volume. This is all that is kept in memory.
+//! - [`letters`]: the large letter of each, for the order of names.
 //! - [`volume`]: the bytes of the volume, for any place that is read.
 //! - [`disk`]: a disk with the volume as its one partition.
 //!
@@ -19,6 +20,7 @@
 mod attribute;
 pub mod disk;
 mod index;
+pub mod letters;
 mod own;
 pub mod table;
 pub mod tree;

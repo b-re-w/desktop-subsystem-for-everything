@@ -286,6 +286,10 @@ impl Table {
         });
         let mut top = made.next().transpose()?;
         let when = self.form.made;
+        // Of every disk the top folder is hidden and of the system, whatever the folder is that it is made of.
+        if let Some(top) = &mut top {
+            top.node.attributes |= HIDDEN_OF_SYSTEM;
+        }
         let times = Times {
             made: when,
             written: when,

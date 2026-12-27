@@ -51,9 +51,10 @@ mod work {
 
     use dsw_nt::linked::Files;
     use dsw_system::folder::Installed;
+    use dsw_system::listed;
     use dsw_system::source::{choose, Source};
-    use dsw_system::{letters, listed};
     use dsw_volume::disk::{end_of_vhd, sectors_of_volume, Disk, BEFORE};
+    use dsw_volume::letters;
     use dsw_volume::table::{Form, Table};
     use dsw_volume::volume::Volume;
     use dsw_volume::CLUSTER;

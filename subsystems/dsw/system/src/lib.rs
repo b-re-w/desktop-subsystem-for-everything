@@ -13,7 +13,6 @@
 //! - [`kept`]: which image the user gave.
 //! - `signed` (Windows): whether the system's maker signed a program of this computer's system.
 //! - `listed` (Windows): the files of this computer's system for the guest's disk, where they are.
-//! - [`letters`]: the order of names on that disk.
 //! - [`checked`]: which of them were found to be the maker's before.
 //! - [`identity`]: whether a file is still the one that was looked at.
 //! - [`parts`]: what a new system begins with, by what the parts of an installed one say.
@@ -26,7 +25,6 @@ pub mod here;
 pub mod identity;
 pub mod image;
 pub mod kept;
-pub mod letters;
 #[cfg(windows)]
 #[path = "listed.mingw.rs"]
 pub mod listed;
