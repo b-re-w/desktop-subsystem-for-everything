@@ -279,27 +279,32 @@ enum Place {
     Inside {
         stands: u64,
         touched: Vec<(Touch, u64)>,
-        /// It came back to it.
-        is_back: bool,
+        /// How often it was sent to a gate from there.
+        sent: u32,
     },
     /// It handles an interrupt or a fault, and comes back to the instruction there.
     Away {
         stands: u64,
+        sent: u32,
     },
 }
 
 #[cfg(target_arch = "x86_64")]
 impl Place {
-    fn inside(stands: u64, is_back: bool) -> Place {
+    fn inside(stands: u64, sent: u32) -> Place {
         Place::Inside {
             stands,
             touched: Vec::new(),
-            is_back,
+            sent,
         }
     }
 
-    fn is_away_from(&self, at: u64) -> bool {
-        matches!(self, Place::Away { stands } if *stands == at)
+    /// How often the code was sent away from `at`, when that is where it comes back to.
+    fn away_from(&self, at: u64) -> Option<u32> {
+        match self {
+            Place::Away { stands, sent } if *stands == at => Some(*sent),
+            _ => None,
+        }
     }
 }
 
@@ -450,7 +455,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                     (from..*end).contains(&at).then_some(())
                 });
                 if within.is_some() {
-                    place = Place::inside(at, false);
+                    place = Place::inside(at, 0);
                 } else {
                     // It returned, or called something.
                     bare.look_at_all(false).map_err(failed)?;
@@ -472,7 +477,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 let Place::Inside {
                     stands,
                     touched,
-                    is_back,
+                    sent,
                 } = &mut place
                 else {
                     continue;
@@ -480,19 +485,21 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 let tables = bare.standing().map_err(failed)?.tables;
                 let leads = |address: u64| crate::space::leads_from(memory, tables, address);
                 // Whoever is interrupted reads its gate first. Its handler may be in the page of the instruction, and
-                // is not seen to begin then. An instruction that reads the gates itself does so again when it is
-                // back.
-                let is_sent = !*is_back && address.is_some_and(|address| gates.contains(&address));
+                // is not seen to begin then. An instruction that reads a gate itself looks the same and would be
+                // sent away for ever: after so many times in a row it is taken for one.
+                const MOST: u32 = 64;
+                let is_gate = address.is_some_and(|address| gates.contains(&address));
+                let is_sent = is_gate && *sent < MOST;
                 if is_sent || runs && from != *stands {
                     // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
                     // did so far is done again when the handler is ready.
-                    let stands = *stands;
+                    let (stands, sent) = (*stands, *sent + 1);
                     interrupted.set(interrupted.get() + 1);
                     bare.look_at_all(false).map_err(failed)?;
                     place = Place::Outside;
                     if let Some(at) = leads(stands) {
                         bare.look_at(&[(at, 1)]).map_err(failed)?;
-                        place = Place::Away { stands };
+                        place = Place::Away { stands, sent };
                     }
                     continue;
                 }
@@ -512,9 +519,9 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             }
             Left::Touch {
                 from, runs: true, ..
-            } if place.is_away_from(from) => {
+            } if place.away_from(from).is_some() => {
                 bare.look_at_all(true).map_err(failed)?;
-                place = Place::inside(from, true);
+                place = Place::inside(from, place.away_from(from).unwrap_or(0));
             }
             Left::Touch { from, .. }
                 if watch
@@ -528,7 +535,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             Left::Touch { from, .. } if watch.as_ref().is_some_and(|it| it.from == Some(from)) => {
                 if watch.as_ref().is_some_and(|it| it.within.is_some()) {
                     bare.look_at_all(true).map_err(failed)?;
-                    place = Place::inside(from, false);
+                    place = Place::inside(from, 0);
                     continue;
                 }
                 bare.tell_steps().map_err(failed)?;
@@ -1342,9 +1349,9 @@ mod tests {
 
         /// Runs a stretch of three instructions whose code is interrupted by what `arms` has the processor's
         /// interrupt controller do, whose page is at rcx. What it ended with, which is how often the handler ran, how
-        /// often the stretch was interrupted, and whether all that it touches was told, once each.
+        /// often the stretch was interrupted, and what was told where that is not what it touches, once each.
         #[cfg(windows)]
-        fn interrupted(arms: &[[u8; 10]]) -> (Ended, u32, bool) {
+        fn interrupted(arms: &[[u8; 10]]) -> (Ended, u32, Option<String>) {
             use std::sync::mpsc::{channel, RecvTimeoutError};
             const HANDLER: usize = 112;
             let memory = Pool::create(64 << 20).unwrap();
@@ -1424,7 +1431,8 @@ mod tests {
             });
             let stack = told.get(1).map_or(0, |(_, address, _)| *address);
             let all = [(0, data, false), (7, stack, true), (8, stack, false)];
-            (ran.ended, ran.interrupted, told == all)
+            let other = (told != all).then(|| format!("{told:#x?} and not {all:#x?}"));
+            (ran.ended, ran.interrupted, other)
         }
 
         #[cfg(windows)]
@@ -1433,7 +1441,7 @@ mod tests {
         fn w_fr1_an_interrupt_does_not_end_a_stretch_of_code_and_is_not_told() {
             // The processor interrupts itself: `mov dword ptr [rcx + 0x300], ...`.
             let itself = [0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0];
-            assert_eq!(interrupted(&[itself]), (Ended::Returned(1), 1, true));
+            assert_eq!(interrupted(&[itself]), (Ended::Returned(1), 1, None));
         }
 
         #[cfg(windows)]
@@ -1444,7 +1452,7 @@ mod tests {
             // stands still while it is looked at, so the timer may not come in the stretch. The processor interrupts
             // itself as well, so that the stretch is interrupted once at least.
             let [a, b, c, d] = 100_000u32.to_le_bytes();
-            let (ended, times, is_told) = interrupted(&[
+            let (ended, times, other) = interrupted(&[
                 [0xC7, 0x81, 0xE0, 3, 0, 0, 0xB, 0, 0, 0],
                 [0xC7, 0x81, 0x20, 3, 0, 0, VECTOR, 0, 2, 0],
                 [0xC7, 0x81, 0x80, 3, 0, 0, a, b, c, d],
@@ -1452,7 +1460,8 @@ mod tests {
             ]);
             // It came to its end, and all that it touches was told once, with nothing of the handler's.
             assert!(matches!(ended, Ended::Returned(1..)), "{ended:?}");
-            assert!(times > 0 && is_told, "{times}");
+            assert_eq!(other, None, "after {times} interrupts");
+            assert!(times > 0);
         }
 
         #[cfg(windows)]
