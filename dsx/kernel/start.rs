@@ -2722,6 +2722,25 @@ fn file_hole(open: u64, at: u64, length: u64, past: *mut u64) -> i64 {
 }
 }
 
+/// The interrupt that tells the kernel that a piece of a file came that it asked for, or did not.
+const IRQ_PIECES: u64 = 2097152;
+
+kernel_abi! {
+fn file_comes(open: u64) -> i64 {
+    with_folders(|folders| folders.comes(open).map(u64::from))
+}
+}
+
+kernel_abi! {
+fn file_ready(open: u64, at: u64, length: u64, asked: *mut u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes a word of its own that nothing else uses meanwhile.
+        let ready = folders.ready(open, at, length, unsafe { &mut *asked })?;
+        Ok(ready.map_or(0, |compared| compared + 1))
+    })
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -4910,6 +4929,10 @@ fn run_from(
         Ordering::Release,
     );
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
+    folders.on_pieces({
+        let time = time.share();
+        move || time.raise(0, IRQ_PIECES)
+    });
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
     let links = Links::new(&options.links, {
         let time = time.share();

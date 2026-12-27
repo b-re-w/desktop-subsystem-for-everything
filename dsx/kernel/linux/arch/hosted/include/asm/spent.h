@@ -195,6 +195,9 @@ u64 hosted_spent_told_times(enum hosted_spent_why why);
 /* A page went through the cipher since `since`, on hosted_spent_now()'s clock. */
 void hosted_spent_ciphered(enum hosted_spent_cipher what, u64 since);
 
+/* The host compared `pieces` pieces of a file with their list, for a call that began at `since`. */
+void hosted_spent_compared(unsigned long pieces, u64 since);
+
 /* Says all of it in the kernel's log, since the start. */
 void hosted_spent_say(void);
 #else
@@ -280,6 +283,10 @@ static inline pte_t hosted_page_entry(struct mm_struct *mm, unsigned long addres
 }
 
 static inline void hosted_spent_ciphered(enum hosted_spent_cipher what, u64 since)
+{
+}
+
+static inline void hosted_spent_compared(unsigned long pieces, u64 since)
 {
 }
 

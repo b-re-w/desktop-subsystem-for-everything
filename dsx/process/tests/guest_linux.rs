@@ -1514,6 +1514,204 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
     );
 }
 
+/// Where each file of [`system_disk`] has the page that [`pieces_program`] reads: in the middle of its three
+/// pieces, so that no other file has a part of that piece.
+const IN_THE_MIDDLE: u64 = 96 << 10;
+/// The files, in the order they are on the disk, whose first block is the superblock's.
+const SLOW: u64 = 0;
+const FIRST: u64 = 1;
+const SECOND: u64 = 2;
+const BROKEN: u64 = 3;
+
+/// The piece of the disk that is only one file's.
+fn piece_of(file: u64) -> u64 {
+    use dsx_files::pieces::PIECE;
+    (4096 + file * 3 * PIECE + IN_THE_MIDDLE) / PIECE
+}
+
+/// An EROFS with four files of three pieces each, full of [`FILLED`].
+fn system_disk() -> Vec<u8> {
+    use dsx_files::image::erofs::{About, Kind, Writer};
+    let mut disk = std::io::Cursor::new(Vec::new());
+    let mut writer = Writer::new(&mut disk).unwrap();
+    let size = 3 * dsx_files::pieces::PIECE;
+    for name in ["slow", "first", "second", "broken"] {
+        let about = About {
+            mode: 0o644,
+            ..About::default()
+        };
+        let data = &mut std::io::repeat(FILLED).take(size);
+        let kind = Kind::File { size, data };
+        writer.add(name.as_bytes(), about, kind).unwrap();
+    }
+    writer.finish().unwrap();
+    disk.into_inner()
+}
+
+/// Where the disk comes from. The piece of "first" comes once that of "slow" is asked for, and that of
+/// "slow" only once "second" is: a program that waits for one with a lock that the other needs never ends.
+struct InOrder {
+    disk: Vec<u8>,
+    asked: Mutex<std::collections::BTreeSet<u64>>,
+    more: std::sync::Condvar,
+}
+
+impl dsx_files::bytes::Bytes for InOrder {
+    fn read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()> {
+        use dsx_files::bytes::Bytes;
+        let piece = at / dsx_files::pieces::PIECE;
+        let mut asked = self.asked.lock().unwrap();
+        asked.insert(piece);
+        self.more.notify_all();
+        let after = [(FIRST, SLOW), (SLOW, SECOND)];
+        for (_, before) in after.iter().filter(|(file, _)| piece_of(*file) == piece) {
+            while !asked.contains(&piece_of(*before)) {
+                asked = self.more.wait(asked).unwrap();
+            }
+        }
+        drop(asked);
+        if piece == piece_of(BROKEN) {
+            return Err(std::io::ErrorKind::ConnectionReset.into());
+        }
+        self.disk.read(at, into)
+    }
+}
+
+/// A program with a thread that touches a page of "slow", which it has as its memory, while the first one
+/// reads the other files and gets new memory. Then "broken" does not come. It ends with [`STATUS`], or
+/// says the step that went wrong.
+fn pieces_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const AT: u64 = 0x1000_0000;
+    const PREAD: u64 = libc::SYS_pread64 as u64;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let page = |index: u64| AT + index * PAGE;
+
+    let mut data = Vec::new();
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let tenth = place(&[0u64.to_le_bytes(), 100_000_000u64.to_le_bytes()].concat());
+    let (folder, disk) = (place(b"/pieces\0"), place(b"/disk\0"));
+    let (kind, options) = (place(b"erofs\0"), place(b"dax=always\0"));
+    let files = [
+        place(b"/pieces/slow\0"),
+        place(b"/pieces/first\0"),
+        place(b"/pieces/second\0"),
+        place(b"/pieces/broken\0"),
+    ];
+
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address.
+    steps.call(number::MMAP, &[AT, 4 * PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, folder, 0o755]);
+    steps.expect(0, 21);
+    steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8]);
+    steps.expect(0, 22);
+    let mount = [disk, folder, kind, libc::MS_RDONLY, options];
+    steps.call(libc::SYS_mount as u64, &mount);
+    steps.expect(0, 23);
+    // The first descriptors after the three the program has.
+    for (descriptor, file) in (3..).zip(files) {
+        steps.call(number::OPENAT, &[HERE, file, 0, 0]);
+        steps.expect(descriptor, 24);
+    }
+    let slow = page(16);
+    // To read, shared and at that address.
+    let map = [slow, PAGE, 1, 0x11, 3 + SLOW, IN_THE_MIDDLE];
+    steps.call(number::MMAP, &map);
+    steps.expect(slow, 25);
+
+    let (came, to) = (page(0), page(1));
+    steps.write(came, 0);
+    let mut thread = Steps::default();
+    thread.read(slow);
+    thread.expect(FILLED.into(), 40);
+    thread.write(came, 1);
+    thread.call(libc::SYS_exit as u64, &[0]);
+    steps.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    steps.branch(0, true, &thread);
+    steps.call(PREAD, &[3 + FIRST, to, 8, IN_THE_MIDDLE]);
+    steps.expect(8, 26);
+    // The thread waits for its page now. This one gets new memory, for which it needs the lock of the
+    // memory that both have alone.
+    steps.call(number::MMAP, &[page(32), PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(page(32), 27);
+    steps.write(page(32), 1);
+    steps.read(came);
+    steps.expect(0, 28);
+    steps.call(PREAD, &[3 + SECOND, to, 8, IN_THE_MIDDLE]);
+    steps.expect(8, 29);
+    let mut looked = Steps::default();
+    looked.call(libc::SYS_nanosleep as u64, &[tenth, 0]);
+    looked.read(came);
+    steps.until(1, &looked);
+    steps.call(PREAD, &[3 + BROKEN, to, 8, IN_THE_MIDDLE]);
+    steps.expect(-i64::from(libc::EIO) as u64, 30);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn x_fr36_a_thread_that_waits_for_a_piece_holds_up_nothing_and_one_that_does_not_come_is_an_error()
+{
+    use dsx_files::folder::{Bringing, Offered};
+    use dsx_files::pieces::{Pieces, Sums};
+    use dsx_process::link_listener::{Carries, LinkListener};
+    use std::sync::Arc;
+
+    // A socket's path is short on every host.
+    let scratch = std::env::temp_dir().join(format!("dsx-pieces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let folder = scratch.join("system");
+    std::fs::create_dir_all(&folder).unwrap();
+    let disk = system_disk();
+    let sums = Sums::of(&mut &disk[..]).unwrap();
+    let pieces = Arc::new(Pieces::make(&folder.join("system.erofs"), sums).unwrap());
+    let from = Arc::new(InOrder {
+        disk,
+        asked: Mutex::default(),
+        more: std::sync::Condvar::new(),
+    });
+    let offered = Arc::new(Offered::new());
+    let by = Bringing::new(Arc::clone(&pieces), from);
+    offered.bring("system", "/system.erofs", by);
+    offered.lend("system", &folder).unwrap();
+    let place = scratch.join("place").display().to_string();
+    let mut listener = LinkListener::bind(&place, Carries::Bytes, None).unwrap();
+    std::thread::spawn(move || {
+        while let Ok(connection) = listener.accept_passing() {
+            let offered = Arc::clone(&offered);
+            std::thread::spawn(move || offered.serve(connection));
+        }
+    });
+    let said = run_with(
+        "guest-pieces",
+        &pieces_program(),
+        &["--offered", &place],
+        "hosted_disk=spare=system/system.erofs",
+    );
+    assert!(ended_well(&said), "the program did not come to its end");
+    // Nothing came that nobody read.
+    let here = pieces.here();
+    for file in [SLOW, FIRST, SECOND] {
+        assert!(here.has(piece_of(file)));
+    }
+    assert!(!here.has(piece_of(BROKEN)) && !here.has(piece_of(SLOW) + 1));
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
 /// An address and a port as the guest's kernel takes them (`struct sockaddr_in`).
 fn socket_address(at: std::net::SocketAddrV4) -> [u8; 16] {
     let mut bytes = [0; 16];
