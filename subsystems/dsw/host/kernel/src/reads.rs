@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use dsw_nt::space::{self, KERNEL};
 use dsw_nt::start::{Ready, Touch};
-use dsw_nt::symbols::{names, Symbols};
+use dsw_nt::symbols::names;
 use dsx_memory::Pool;
 
-use crate::stopped::{address, tables};
+use crate::stopped::{address, layout, tables};
 
 struct Structure {
     asked: String,
@@ -36,11 +36,10 @@ impl Reads {
             .collect();
         names.sort();
         let read = |at: u64| space::read(memory, tables(ready)?, at);
-        let known = Symbols::read(symbols).ok();
         let structure = |asked: &String| {
             let (place, name) = asked.split_once(':')?;
             let at = address(ready, symbols, &read, place)?.checked_sub(KERNEL)?;
-            let layout = known.as_ref()?.layout(name).ok()?;
+            let layout = layout(symbols, name).ok()?;
             let mut fields = BTreeMap::new();
             for (name, place) in &layout.fields {
                 fields.entry(*place as u64).or_insert(name.clone());
