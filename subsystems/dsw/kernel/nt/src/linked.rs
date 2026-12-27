@@ -277,6 +277,26 @@ mod tests {
         assert!(bytes == there);
     }
 
+    /// A library that only names what others give has no address of its own, and so no list of them. A file
+    /// whose list was taken out says so itself.
+    #[test]
+    fn w_fr1_a_file_without_a_list_of_addresses_stands_anywhere_unless_the_list_was_taken_out() {
+        const HEAD: usize = 0x80;
+        let mut hal = files().0.remove("hal.dll").unwrap();
+        // Its place and its length in the header.
+        hal[HEAD + 24 + 112 + 5 * 8..][..8].fill(0);
+        let image = Image::read(&hal).unwrap();
+        let mut bytes = image.laid_out();
+        image.relocate(&mut bytes, KERNEL).unwrap();
+        let mut as_built = image.laid_out();
+        as_built[HEAD + 24 + 24..][..8].copy_from_slice(&KERNEL.to_le_bytes());
+        assert!(bytes == as_built, "only the header says where it stands");
+        hal[HEAD + 22] |= 1;
+        let image = Image::read(&hal).unwrap();
+        let why = image.relocate(&mut image.laid_out(), KERNEL).unwrap_err();
+        assert!(why.contains("built to"), "{why}");
+    }
+
     #[test]
     fn w_fr1_what_is_missing_is_named() {
         let memory = Pool::create(32 << 20).unwrap();
