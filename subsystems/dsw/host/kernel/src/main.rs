@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
-//!            [--show <place>[:<structure>]]... [--trace <depth>]
+//!            [--show <place>[:<structure>]]... [--trace <depth>] [--mark <place>:<structure>]...
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
 //!                          in that time, then how, and ends. `--show` has it say what is
@@ -11,7 +11,9 @@
 //!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
 //!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
-//!                          what each returns, which takes many times as long
+//!                          what each returns, which takes many times as long. `--mark` puts a
+//!                          number of its own into every empty word of a structure, such as
+//!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -41,7 +43,8 @@ use dsx_memory::Pool;
 const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] \
+    [--mark <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -56,6 +59,7 @@ struct Asked {
     seconds: Option<u64>,
     show: Vec<String>,
     trace: Option<u64>,
+    mark: Vec<String>,
 }
 
 /// A number as it is typed, `0x` before one of base 16.
@@ -77,6 +81,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
             "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--mark" => asked.mark.push(words.next()?.clone()),
             "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
             "--call" => {
@@ -221,6 +226,10 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         Some(stopper) => stop_when_asked(stopper, asked.seconds, says.clone()),
         None => println!("on this host the run cannot be stopped from outside"),
     };
+    let mut marks = 0;
+    for one in &asked.mark {
+        stopped::mark(ready, symbols, memory, one, &mut marks);
+    }
     let depth = asked.trace.and_then(|depth| usize::try_from(depth).ok());
     let mut trace = depth.map(|depth| trace::Trace::new(ready, symbols, memory, depth));
     let mut step = |at: u64, standing: &dyn Fn() -> Option<_>| {
@@ -283,6 +292,8 @@ mod tests {
         assert_eq!(asked.show, ["a:_B", "c:_D"]);
         let asked = read(&words("--symbols k.pdb --trace 4")).unwrap();
         assert_eq!(asked.trace, Some(4));
+        let asked = read(&words("--symbols k.pdb --mark handed:_B")).unwrap();
+        assert_eq!(asked.mark, ["handed:_B"]);
         for wrong in [
             "--system s",
             "--about --symbols k.pdb",

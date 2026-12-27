@@ -112,7 +112,8 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
 }
 
 /// The address that `place` is: a name of the symbols', a number, `gates` for where the processor's gates are
-/// or `processor` for what the kernel keeps of it, with `+` and a number behind it for what is further on.
+/// `processor` for what the kernel keeps of it or `handed` for
+/// what the loader hands it, with `+` and a number behind it for what is further on.
 /// With `*` before it, it is where that place leads.
 fn address(
     ready: &Ready,
@@ -140,11 +141,56 @@ fn address(
     match place {
         "gates" => Some(ready.start.gates.base),
         "processor" => register(Reg::GsBase),
+        "handed" => register(Reg::Rcx),
         _ => number(place).or_else(|| {
             let kernel = ready.linked.libraries.first()?;
             let inside = place_of(symbols, &kernel.sections, place)?;
             Some(kernel.base + u64::from(inside))
         }),
+    }
+}
+
+/// What a mark is: 32 bits that no address has, and the number of the mark.
+const MARK: u64 = 0xAAAA_0000;
+
+/// Puts a mark of its own into every word that is zero of the structure that `asked` names, as [`show`] takes
+/// it, before the kernel starts, and says which is whose: a mark that turns up later says which field was
+/// read. `next` counts them.
+pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mut u64) {
+    let tables = ready
+        .start
+        .registers
+        .iter()
+        .find_map(|(reg, value)| match value {
+            Value::Word(word) if *reg == Reg::Cr3 => Some(*word),
+            _ => None,
+        });
+    let Some(tables) = tables else {
+        return;
+    };
+    let read = |at: u64| space::read(memory, tables, at);
+    let found = asked.split_once(':').and_then(|(place, name)| {
+        let at = address(ready, symbols, &read, place)?;
+        Some((at, Symbols::read(symbols).ok()?.layout(name).ok()?))
+    });
+    let Some((at, layout)) = found else {
+        return println!("{asked}: there is no such place or structure to mark");
+    };
+    let mut places: BTreeMap<usize, &str> = BTreeMap::new();
+    for (name, place) in &layout.fields {
+        places.entry(*place).or_insert(name);
+    }
+    let ends = places.keys().copied().skip(1).chain([layout.len]);
+    for ((place, name), end) in places.iter().zip(ends) {
+        let into = at + *place as u64;
+        if end - place != 8 || read(into) != Some(0) {
+            continue;
+        }
+        *next += 1;
+        let word = MARK + *next;
+        if space::write(memory, tables, into, &word.to_le_bytes()).is_some() {
+            println!("mark {word:#x}: {asked} +{place:#x} {name}");
+        }
     }
 }
 
