@@ -5,7 +5,8 @@
 //! and asks by one instruction for each request, which comes back when the request is done. What is read goes where the
 //! guest's tables say, page by page, so whole pages may later be shown there instead of copied.
 
-use crate::settings::{Settings, BYTES, TEXTS};
+use crate::hive::Hive;
+use crate::settings::{self, Settings, BYTES, TEXTS};
 use dsx_memory::Pool;
 use std::collections::VecDeque;
 
@@ -50,6 +51,11 @@ pub trait Disk {
 
     /// Nobody needs these bytes any more. They read as zeros from then on.
     fn forget(&self, at: u64, len: u64) -> std::io::Result<()>;
+
+    /// The settings of the system that is on the disk, as whoever used it last left them. `None` where the disk has none.
+    fn settings(&self) -> Option<Result<Vec<u8>, String>> {
+        None
+    }
 
     /// What is at `at`, in words for whoever looks into a start.
     fn tells(&self, at: u64) -> String {
@@ -148,6 +154,27 @@ pub fn answer(
         Ok(()) => (0, None),
         Err(why) => (WRONG, Some(why)),
     }
+}
+
+/// The settings `file` of a new system for a guest that starts from our disk.
+pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
+    let hive = Hive::read(file)?;
+    let set = current(&hive)?;
+    let mut more = Settings::default();
+    add_to_system(&mut more, &set);
+    // There is no file for what has no room in memory: the guest's memory is the host's own, which has one already.
+    // A user who wants none says it so too.
+    let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
+    memory.set("PagingFiles", TEXTS, vec![0; 2]);
+    settings::with(file, &more)
+}
+
+/// The path of the set of settings that holds.
+pub fn current(settings: &Hive<'_>) -> Result<String, String> {
+    let set = (settings.key("Select"))
+        .and_then(|select| select.number("Current"))
+        .ok_or("the settings do not say which set of them holds")?;
+    Ok(format!("ControlSet{set:03}"))
 }
 
 /// Adds the driver to the settings of a system: as a service that begins with the kernel, as a package of drivers, by
@@ -288,14 +315,11 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
     use crate::drivers::{first, List};
-    use crate::hive::Hive;
-    use crate::{made, settings};
+    use crate::made;
 
     #[test]
     fn w_fr8_the_disks_driver_begins_with_the_kernel_by_the_settings() {
-        let mut more = Settings::default();
-        add_to_system(&mut more, "ControlSet001");
-        let system = settings::with(&made::system(), &more).unwrap();
+        let system = for_a_start(&made::system()).unwrap();
         let hive = Hive::read(&system).unwrap();
         let drivers = first(&hive, "ControlSet001", None);
         assert_eq!(drivers.len(), 1);

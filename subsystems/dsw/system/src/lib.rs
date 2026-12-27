@@ -13,6 +13,7 @@
 //! - [`kept`]: which image the user gave.
 //! - `signed` (Windows): whether the system's maker signed a program of this computer's system.
 //! - `disk` (Windows): the guest's disk, which is made of this computer's system once and looked after since.
+//! - `given` (Windows): what that disk has beside this computer's files: the folders and the settings of a new system.
 //! - `journal` (Windows): what changed on a disk of the host.
 //! - `listed` (Windows): the files of this computer's system for the guest's disk, where they are.
 //! - [`checked`]: which of them were found to be the maker's before.
@@ -24,6 +25,9 @@ pub mod checked;
 #[path = "disk.mingw.rs"]
 pub mod disk;
 pub mod folder;
+#[cfg(windows)]
+#[path = "given.mingw.rs"]
+pub mod given;
 #[cfg(windows)]
 #[path = "here.mingw.rs"]
 pub mod here;
@@ -38,6 +42,8 @@ pub mod kept;
 pub mod listed;
 pub mod own;
 pub mod parts;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod rights;
 #[cfg(windows)]
 #[path = "signed.mingw.rs"]
 pub mod signed;
@@ -106,20 +112,57 @@ fn made(folder: &Path, release: Release, edition: String) -> Result<parts::made:
     Ok(parts::made::Made::new(system, release, edition, kept))
 }
 
-/// The disk of a guest that uses this computer's system, which is in `folder`.
+/// The disk of a guest that uses this computer's system, which is in `folder`. It begins with the settings of a new one,
+/// or with those in `image`.
 #[cfg(windows)]
-pub fn disk(folder: PathBuf) -> Result<disk::Disk, String> {
-    Ok(disk::Disk::new(folder, kept::folder()?.join("disk")))
+fn disk(
+    folder: PathBuf,
+    release: Release,
+    edition: String,
+    image: Option<&Path>,
+) -> Result<disk::Disk, String> {
+    let new = given::New {
+        made: made(&folder, release, edition)?,
+        image: image.map(Path::to_owned),
+    };
+    let kept = kept::folder()?.join("disk");
+    Ok(disk::Disk::new(folder, kept, Box::new(new)))
+}
+
+/// The settings of a new system, out of the image at `image`.
+#[cfg(windows)]
+fn settings_of(image: &Path) -> Result<Box<dyn Files>, String> {
+    in_image(image::Image::open(image), image, kept::EDITION, false).map(|(files, _)| files)
+}
+
+/// The disk that a guest gets here when nothing else is said.
+#[cfg(windows)]
+pub fn disk_here() -> Result<disk::Disk, String> {
+    match source::choose(&facts())? {
+        source::Source::Host {
+            folder,
+            release,
+            edition,
+        } => disk(folder, release, edition, None),
+        source::Source::Image { why } => {
+            Err(format!("this computer's own files cannot be used: {why}"))
+        }
+    }
 }
 
 /// The disk that a guest of this computer's system starts from, which gets ready meanwhile. `None` where the guest's
-/// system is not this computer's own.
+/// system is not this computer's own. With `image` it begins with the settings that are in there.
 #[cfg(windows)]
 pub fn first_disk(
+    image: Option<&Path>,
     says: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Option<disk::First>, String> {
     match source::choose(&facts())? {
-        source::Source::Host { folder, .. } => disk(folder)?.first(says).map(Some),
+        source::Source::Host {
+            folder,
+            release,
+            edition,
+        } => disk(folder, release, edition, image)?.first(says).map(Some),
         source::Source::Image { .. } => Ok(None),
     }
 }
@@ -133,9 +176,9 @@ pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
             release,
             edition,
         } => {
-            let made = made(&folder, release, edition)?.ready(says)?;
+            let made = made(&folder, release, edition.clone())?.ready(says)?;
             #[cfg(windows)]
-            let made = disk(folder)?.ready(says)? || made;
+            let made = disk(folder, release, edition, None)?.ready(says)? || made;
             Ok(made)
         }
         // An image has all of it as it is.

@@ -86,7 +86,7 @@ mod work {
     }
 
     pub fn as_a_guest() -> Result<(), String> {
-        let disk = dsw_system::disk(system()?)?;
+        let disk = dsw_system::disk_here()?;
         let begun = Instant::now();
         let volume = disk.open(&|line| println!("{line}"))?;
         println!("the disk was ready after {:?}", begun.elapsed());
@@ -141,7 +141,7 @@ mod work {
         println!("again, for a file of {} MiB", len >> 20);
         let volume = Volume {
             table: table(len)?,
-            contents: listed::Held::new(system.clone()),
+            contents: listed::Held::new(system.clone(), PathBuf::new()),
         };
         let failed = |why: std::io::Error| format!("{}: {why}", file.display());
         let mut into = File::create_new(file).map_err(failed)?;
@@ -183,7 +183,7 @@ mod work {
     fn times(table: Table, system: PathBuf) -> Result<(), String> {
         let volume = Volume {
             table,
-            contents: listed::Held::new(system),
+            contents: listed::Held::new(system, PathBuf::new()),
         };
         // The first record is right behind the first sectors.
         let (first, all) = (2 * CLUSTER, u64::from(volume.table.records()));

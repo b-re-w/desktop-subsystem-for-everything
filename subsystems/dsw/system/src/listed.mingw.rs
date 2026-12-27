@@ -404,6 +404,8 @@ fn from_before(before: &Before<'_>, which: Which) -> Found {
         node: before.table.node(one),
         was: Some(one),
     });
+    // What the disk was given is not this computer's system's, and is given anew.
+    let seen = seen.filter(|one| one.node.id != 0);
     Found {
         seen: seen.collect(),
         ..Found::default()
@@ -649,14 +651,17 @@ pub const CHANGED: &str =
 /// computer's system puts another in its place.
 pub struct Held {
     system: PathBuf,
+    /// Where the files are that the disk was given ([`crate::given`]).
+    given: PathBuf,
     open: Mutex<HashMap<Which, Arc<File>>>,
 }
 
 impl Held {
-    /// Those of the folder `system`.
-    pub fn new(system: PathBuf) -> Held {
+    /// Those of the folder `system`, and those that the disk was given, below `given`.
+    pub fn new(system: PathBuf, given: PathBuf) -> Held {
         Held {
             system,
+            given,
             open: Mutex::default(),
         }
     }
@@ -667,8 +672,14 @@ impl Held {
             return Ok(known.clone());
         }
         let path = table.path(file);
-        let below = path.split_once('\\').map_or("", |(_, below)| below);
-        let path = self.system.join(below);
+        let known = table.node(file);
+        let (below, path) = match known.id {
+            0 => (&*path, self.given.join(&path)),
+            _ => {
+                let below = path.split_once('\\').map_or("", |(_, below)| below);
+                (below, self.system.join(below))
+            }
+        };
         let failed = |why: io::Error| io::Error::new(why.kind(), format!("{below}: {why}"));
         // Whoever writes to it would change the guest's file.
         let found = OpenOptions::new()
@@ -676,10 +687,13 @@ impl Held {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .open(path)
             .map_err(failed)?;
-        let known = table.node(file);
         let times: FILE_BASIC_INFO = ask(&found, FileBasicInfo).map_err(failed)?;
         let len = found.metadata().map_err(failed)?.len();
-        let now = (id(&found).map_err(failed)?, len, times.LastWriteTime as u64);
+        let id = match known.id {
+            0 => 0,
+            _ => id(&found).map_err(failed)?,
+        };
+        let now = (id, len, times.LastWriteTime as u64);
         if now != (known.id, known.len, known.times.written) {
             return Err(io::Error::other(format!(
                 "{below} is another one than when the disk was made: {CHANGED}"
@@ -824,7 +838,7 @@ mod tests {
         let table = Table::new(listed.tree, form()).unwrap();
         let library = (0..table.count()).find(|one| table.node(*one).len == 7);
         let mut read = [0; 4];
-        let held = Held::new(system.clone());
+        let held = Held::new(system.clone(), PathBuf::new());
         held.read(&table, library.unwrap(), 3, &mut read).unwrap();
         assert_eq!(&read, b"rary");
         drop(held);
@@ -855,7 +869,7 @@ mod tests {
             assert_ne!(paths(&now), known);
             // What was changed is no longer read as it was.
             let changed = which("b.dll").unwrap();
-            let held = Held::new(system.clone());
+            let held = Held::new(system.clone(), PathBuf::new());
             assert!(held.read(&table, changed, 0, &mut read).is_err());
         }
         fs::remove_dir_all(system).unwrap();
