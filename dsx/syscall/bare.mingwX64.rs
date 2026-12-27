@@ -404,7 +404,7 @@ impl<'a> Bare<'a> {
                     WHvRunVpExitReasonX64Cpuid => {
                         let asked = &context.Anonymous.CpuidAccess;
                         let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
-                        let values = match leaf {
+                        let mut values = match leaf {
                             // Its caches and how fast it is are the host's.
                             2 | 4 | 0x15 | 0x16 => host_cpuid(leaf, subleaf),
                             // What it can do is what the platform has registers for here, which it says
@@ -417,6 +417,14 @@ impl<'a> Bare<'a> {
                             ]
                             .map(|word| word as u32),
                         };
+                        // Its counter is the host's own, from another beginning, and the code never goes
+                        // to another computer. So it runs as evenly as the host's, which the platform does
+                        // not say.
+                        const POWER: u32 = 0x8000_0007;
+                        const EVEN: u32 = 1 << 8;
+                        if leaf == POWER {
+                            values[3] |= host_cpuid(leaf, subleaf)[3] & EVEN;
+                        }
                         let on = self.word(WHvX64RegisterCr4)?;
                         let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, &self.name, on);
                         self.set_word(WHvX64RegisterRax, eax.into())?;
