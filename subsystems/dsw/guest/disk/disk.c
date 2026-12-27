@@ -12,6 +12,9 @@
 /* What the process is asked for. The numbers are those of kernel/nt/src/disk.rs. */
 #define ASK_ABOUT 0
 #define ASK_READ 1
+#define ASK_WRITE 2
+#define ASK_KEEP 3
+#define ASK_FORGET 4
 
 /* What it is asked with, and 0 for what it did. */
 ULONG DswAsk(ULONG64 What, ULONG64 At, ULONG64 Length, PVOID Memory);
@@ -19,6 +22,10 @@ ULONG DswAsk(ULONG64 What, ULONG64 At, ULONG64 Length, PVOID Memory);
 #define BLOCK 512
 /* As much as the memory manager reads in one go, and more than it writes. */
 #define LONGEST (1024 * 1024)
+/* How many stretches of blocks may be told of at once that nobody needs. */
+#define STRETCHES 256
+/* The bit of a write that is to be sure when it is done. */
+#define FORCED 0x08
 
 typedef struct _ABOUT {
     /* How many bytes the disk has, and what tells it from others: the same as its list of partitions says. */
@@ -65,7 +72,8 @@ DiskFind(
     Configuration->InitiatorBusId[0] = 1;
     Configuration->ScatterGather = TRUE;
     Configuration->Master = TRUE;
-    Configuration->CachesData = FALSE;
+    /* What is written is sure only after the disk is told to keep all. */
+    Configuration->CachesData = TRUE;
     Configuration->WmiDataProvider = FALSE;
     Configuration->SynchronizationModel = StorSynchronizeFullDuplex;
     return SP_RETURN_FOUND;
@@ -151,7 +159,7 @@ Inquiry(_In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ const 
 {
     static const UCHAR pages[] = {
         VPD_SUPPORTED_PAGES, VPD_SERIAL_NUMBER, VPD_DEVICE_IDENTIFIERS, VPD_BLOCK_LIMITS,
-        VPD_BLOCK_DEVICE_CHARACTERISTICS};
+        VPD_BLOCK_DEVICE_CHARACTERISTICS, VPD_LOGICAL_BLOCK_PROVISIONING};
     static const CHAR digits[] = "0123456789ABCDEF";
     UCHAR page[64];
     ULONG index;
@@ -198,11 +206,21 @@ Inquiry(_In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ const 
     case VPD_BLOCK_LIMITS:
         page[3] = 0x3C;
         *(ULONG UNALIGNED *)(page + 8) = RtlUlongByteSwap(LONGEST / BLOCK);
+        /* What may be forgotten at once: any number of blocks, in so many stretches, each of whole pages. */
+        *(ULONG UNALIGNED *)(page + 20) = MAXULONG;
+        *(ULONG UNALIGNED *)(page + 24) = RtlUlongByteSwap(STRETCHES);
+        *(ULONG UNALIGNED *)(page + 28) = RtlUlongByteSwap(PAGE_SIZE / BLOCK);
         break;
     case VPD_BLOCK_DEVICE_CHARACTERISTICS:
         /* It does not turn: nothing is won by reading in an order. */
         page[3] = 0x3C;
         page[5] = 1;
+        break;
+    case VPD_LOGICAL_BLOCK_PROVISIONING:
+        /* Blocks that nobody needs can be told of, and are zeros then. Nothing is taken before it is written. */
+        page[3] = 4;
+        page[5] = 0x80 | 0x04;
+        page[6] = 2;
         break;
     default:
         return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_INVALID_CDB);
@@ -223,6 +241,8 @@ Capacity(_In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ BOOLE
         data.BytesPerBlock = RtlUlongByteSwap(BLOCK);
         /* A page of memory is eight blocks here: 2 to the power of 3. */
         data.LogicalPerPhysicalExponent = 3;
+        data.LBPME = 1;
+        data.LBPRZ = 1;
         return Answer(Srb, &data, sizeof(data));
     } else {
         READ_CAPACITY_DATA data;
@@ -233,7 +253,7 @@ Capacity(_In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ BOOLE
     }
 }
 
-/* What the disk says of how it works. Nothing can be written to it yet, and it says so. */
+/* What the disk says of how it works. */
 static UCHAR
 Mode(_Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ const CDB *Cdb, _In_ BOOLEAN IsLong)
 {
@@ -248,18 +268,19 @@ Mode(_Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ const CDB *Cdb, _In_ BOOLEAN IsLon
 
         caching->PageCode = MODE_PAGE_CACHING;
         caching->PageLength = sizeof(*caching) - 2;
+        caching->WriteCacheEnable = 1;
         length += sizeof(*caching);
     }
     if (IsLong) {
         PMODE_PARAMETER_HEADER10 header = (PMODE_PARAMETER_HEADER10)data;
 
         header->ModeDataLength[1] = (UCHAR)(length - 2);
-        header->DeviceSpecificParameter = MODE_DSP_WRITE_PROTECT;
+        header->DeviceSpecificParameter = MODE_DSP_FUA_SUPPORTED;
     } else {
         PMODE_PARAMETER_HEADER header = (PMODE_PARAMETER_HEADER)data;
 
         header->ModeDataLength = (UCHAR)(length - 1);
-        header->DeviceSpecificParameter = MODE_DSP_WRITE_PROTECT;
+        header->DeviceSpecificParameter = MODE_DSP_FUA_SUPPORTED;
     }
     return Answer(Srb, data, length);
 }
@@ -273,11 +294,28 @@ Units(_Inout_ PSTORAGE_REQUEST_BLOCK Srb)
     return Answer(Srb, list, sizeof(list));
 }
 
+/* Has all that was written be kept. */
 static UCHAR
-Read(_In_ PVOID Extension, _In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLOCK Srb, _In_ ULONG64 Block, _In_ ULONG Count)
+Keep(_Inout_ PSTORAGE_REQUEST_BLOCK Srb)
+{
+    if (DswAsk(ASK_KEEP, 0, 0, NULL) != 0) {
+        return Refuse(Srb, SCSI_SENSE_MEDIUM_ERROR, SCSI_ADSENSE_WRITE_ERROR);
+    }
+    return SRB_STATUS_SUCCESS;
+}
+
+/* Reads or writes, by what the process is asked. */
+static UCHAR
+Move(
+    _In_ PVOID Extension,
+    _In_ const ABOUT *About,
+    _Inout_ PSTORAGE_REQUEST_BLOCK Srb,
+    _In_ ULONG What,
+    _In_ ULONG64 Block,
+    _In_ ULONG Count)
 {
     ULONG64 blocks = About->Length / BLOCK;
-    PVOID into;
+    PVOID memory;
 
     if (Block > blocks || Count > blocks - Block) {
         return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_ILLEGAL_BLOCK);
@@ -289,11 +327,44 @@ Read(_In_ PVOID Extension, _In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLO
         return SRB_STATUS_INVALID_REQUEST;
     }
     /* Whole pages, and one address for all of them. The process finds each page by the guest's own tables. */
-    if (StorPortGetSystemAddress(Extension, (PSCSI_REQUEST_BLOCK)Srb, &into) != STOR_STATUS_SUCCESS) {
+    if (StorPortGetSystemAddress(Extension, (PSCSI_REQUEST_BLOCK)Srb, &memory) != STOR_STATUS_SUCCESS) {
         return SRB_STATUS_INSUFFICIENT_RESOURCES;
     }
-    if (DswAsk(ASK_READ, Block * BLOCK, (ULONG64)Count * BLOCK, into) != 0) {
-        return Refuse(Srb, SCSI_SENSE_MEDIUM_ERROR, SCSI_ADSENSE_UNRECOVERED_ERROR);
+    if (DswAsk(What, Block * BLOCK, (ULONG64)Count * BLOCK, memory) != 0) {
+        return Refuse(
+            Srb, SCSI_SENSE_MEDIUM_ERROR,
+            What == ASK_READ ? SCSI_ADSENSE_UNRECOVERED_ERROR : SCSI_ADSENSE_WRITE_ERROR);
+    }
+    return SRB_STATUS_SUCCESS;
+}
+
+/* Tells of blocks that nobody needs any more: a list of where they are and how many. */
+static UCHAR
+Forget(_In_ const ABOUT *About, _Inout_ PSTORAGE_REQUEST_BLOCK Srb)
+{
+    const UCHAR *list = SrbGetDataBuffer(Srb);
+    ULONG room = SrbGetDataTransferLength(Srb);
+    ULONG64 blocks = About->Length / BLOCK;
+    ULONG length;
+    ULONG at;
+
+    if (room == 0) {
+        return SRB_STATUS_SUCCESS;
+    }
+    if (list == NULL || room < 8) {
+        return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_INVALID_FIELD_PARAMETER_LIST);
+    }
+    length = min(room - 8, (ULONG)RtlUshortByteSwap(*(const USHORT UNALIGNED *)(list + 2)));
+    for (at = 8; at + 16 <= 8 + length; at += 16) {
+        ULONG64 block = RtlUlonglongByteSwap(*(const ULONG64 UNALIGNED *)(list + at));
+        ULONG count = RtlUlongByteSwap(*(const ULONG UNALIGNED *)(list + at + 8));
+
+        if (block > blocks || count > blocks - block) {
+            return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_ILLEGAL_BLOCK);
+        }
+        if (count != 0 && DswAsk(ASK_FORGET, block * BLOCK, (ULONG64)count * BLOCK, NULL) != 0) {
+            return Refuse(Srb, SCSI_SENSE_MEDIUM_ERROR, SCSI_ADSENSE_WRITE_ERROR);
+        }
     }
     return SRB_STATUS_SUCCESS;
 }
@@ -303,6 +374,10 @@ Command(_In_ PVOID Extension, _Inout_ PSTORAGE_REQUEST_BLOCK Srb)
 {
     const ABOUT *about = Extension;
     const CDB *cdb = SrbGetCdb(Srb);
+    ULONG what = ASK_READ;
+    ULONG64 block;
+    ULONG count;
+    UCHAR status;
 
     if (SrbGetPathId(Srb) != 0 || SrbGetTargetId(Srb) != 0 || SrbGetLun(Srb) != 0) {
         return SRB_STATUS_NO_DEVICE;
@@ -326,28 +401,44 @@ Command(_In_ PVOID Extension, _Inout_ PSTORAGE_REQUEST_BLOCK Srb)
         if (cdb->READ_CAPACITY16.ServiceAction == SERVICE_ACTION_READ_CAPACITY16) {
             return Capacity(about, Srb, TRUE);
         }
-        break;
+        return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_INVALID_CDB);
     case SCSIOP_REPORT_LUNS:
         return Units(Srb);
     case SCSIOP_MODE_SENSE:
         return Mode(Srb, cdb, FALSE);
     case SCSIOP_MODE_SENSE10:
         return Mode(Srb, cdb, TRUE);
-    case SCSIOP_READ:
-        return Read(
-            Extension, about, Srb, RtlUlongByteSwap(*(const ULONG UNALIGNED *)(cdb->AsByte + 2)),
-            RtlUshortByteSwap(*(const USHORT UNALIGNED *)(cdb->AsByte + 7)));
-    case SCSIOP_READ16:
-        return Read(
-            Extension, about, Srb, RtlUlonglongByteSwap(*(const ULONG64 UNALIGNED *)(cdb->AsByte + 2)),
-            RtlUlongByteSwap(*(const ULONG UNALIGNED *)(cdb->AsByte + 10)));
+    case SCSIOP_SYNCHRONIZE_CACHE:
+    case SCSIOP_SYNCHRONIZE_CACHE16:
+        return Keep(Srb);
+    case SCSIOP_UNMAP:
+        return Forget(about, Srb);
     case SCSIOP_WRITE:
-    case SCSIOP_WRITE16:
-        return Refuse(Srb, SCSI_SENSE_DATA_PROTECT, SCSI_ADSENSE_WRITE_PROTECT);
-    default:
+    case SCSIOP_READ:
+        if (cdb->AsByte[0] == SCSIOP_WRITE) {
+            what = ASK_WRITE;
+        }
+        block = RtlUlongByteSwap(*(const ULONG UNALIGNED *)(cdb->AsByte + 2));
+        count = RtlUshortByteSwap(*(const USHORT UNALIGNED *)(cdb->AsByte + 7));
+        status = Move(Extension, about, Srb, what, block, count);
         break;
+    case SCSIOP_WRITE16:
+    case SCSIOP_READ16:
+        if (cdb->AsByte[0] == SCSIOP_WRITE16) {
+            what = ASK_WRITE;
+        }
+        block = RtlUlonglongByteSwap(*(const ULONG64 UNALIGNED *)(cdb->AsByte + 2));
+        count = RtlUlongByteSwap(*(const ULONG UNALIGNED *)(cdb->AsByte + 10));
+        status = Move(Extension, about, Srb, what, block, count);
+        break;
+    default:
+        return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_ILLEGAL_COMMAND);
     }
-    return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_ILLEGAL_COMMAND);
+    /* A write may ask to be sure at once. */
+    if (what == ASK_WRITE && status == SRB_STATUS_SUCCESS && (cdb->AsByte[1] & FORCED) != 0) {
+        return Keep(Srb);
+    }
+    return status;
 }
 
 BOOLEAN
@@ -362,6 +453,8 @@ DiskStartIo(_In_ PVOID Extension, _In_ PSCSI_REQUEST_BLOCK Request)
         break;
     case SRB_FUNCTION_FLUSH:
     case SRB_FUNCTION_SHUTDOWN:
+        status = Keep(srb);
+        break;
     case SRB_FUNCTION_RESET_BUS:
     case SRB_FUNCTION_RESET_DEVICE:
     case SRB_FUNCTION_RESET_LOGICAL_UNIT:

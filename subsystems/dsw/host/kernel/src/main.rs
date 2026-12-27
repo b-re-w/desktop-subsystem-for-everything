@@ -209,6 +209,18 @@ impl Disk for NoDisk {
     fn read(&self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
         Err(std::io::ErrorKind::NotFound.into())
     }
+
+    fn write(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn keep(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn forget(&self, _: u64, _: u64) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
 }
 
 fn start(asked: &Asked) -> Result<(), String> {
@@ -406,10 +418,17 @@ fn run(
             counts.reads,
             counts.bytes / 1024
         );
-        println!("the last of them, the latest first:");
-        for (at, len) in &counts.last {
+        println!(
+            "and written {} times, {} KiB in all, and {} times it was to keep all",
+            counts.writes,
+            counts.written / 1024,
+            counts.kept
+        );
+        println!("the last of these, the latest first:");
+        for (at, len, is_write) in &counts.last {
+            let did = if *is_write { "wrote" } else { "read" };
             let what = disk.map(|disk| disk.tells(*at)).unwrap_or_default();
-            println!("  {at:#x}, {len:#x} bytes: {what}");
+            println!("  {did} {len:#x} bytes at {at:#x}: {what}");
         }
         for wrong in &ran.asked.wrong {
             println!("the disk: {wrong}");

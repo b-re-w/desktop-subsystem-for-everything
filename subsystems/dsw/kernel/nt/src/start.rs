@@ -1069,7 +1069,7 @@ mod tests {
             letters: &letters,
             faults: &faults,
             drivers: &drivers_of_ours(),
-            disk: Some(&Counted(1 << 20)),
+            disk: Some(&Counted::new(1 << 20)),
         };
         make_ready(memory, &files, &structures(), found, "WORDS").unwrap()
     }
@@ -1972,7 +1972,7 @@ mod tests {
                 ..Program::default()
             };
             let files = Files([("hal.dll", own.file())].into());
-            let disk = Counted(1 << 20);
+            let disk = Counted::new(1 << 20);
             let asks = |what: u64, at: u64, len: u64| {
                 let mut ready =
                     function(&memory, &files, "hal.dll", "Own", &[what, at, len]).unwrap();
@@ -1988,7 +1988,8 @@ mod tests {
             let read = disk::Counts {
                 reads: 1,
                 bytes: LEN,
-                last: [(5 * 512, LEN)].into(),
+                last: [(5 * 512, LEN, false)].into(),
+                ..disk::Counts::default()
             };
             assert_eq!(
                 (ended, asked.disk, asked.wrong),
@@ -1998,6 +1999,15 @@ mod tests {
             assert_eq!(last, 0x1C1C_1C1C_1C1C_1C1C);
             let (ended, _, len, _) = asks(0, 0, 24);
             assert_eq!((ended, len), (Ended::Returned(0), 1 << 20));
+            // What is written comes out of the guest's memory, whatever is there, and is read again.
+            let (ended, asked, there, _) = asks(2, 8 * 512, LEN);
+            assert_eq!((ended, asked.disk.written), (Ended::Returned(0), LEN));
+            let (ended, _, first, _) = asks(1, 8 * 512, LEN);
+            assert_eq!((ended, first), (Ended::Returned(0), there));
+            for what in [3, 4] {
+                assert_eq!(asks(what, 8 * 512, 4096).0, Ended::Returned(0));
+            }
+            assert_eq!(asks(1, 8 * 512, 512).2, 0);
             // Behind its end there is nothing, and the driver hears it.
             let (ended, asked, ..) = asks(1, 1 << 20, 512);
             assert_eq!((ended, asked.wrong.len()), (Ended::Returned(1), 1));

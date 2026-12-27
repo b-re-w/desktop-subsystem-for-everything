@@ -15,6 +15,9 @@ pub const PORT: u16 = 0xE6;
 // What it asks, in the first register of a function. Behind that are a place on the disk, a length, and an address.
 const ABOUT: u64 = 0;
 const READ: u64 = 1;
+const WRITE: u64 = 2;
+const KEEP: u64 = 3;
+const FORGET: u64 = 4;
 /// What is answered for one that was not done.
 const WRONG: u32 = 1;
 /// How much is copied in one go.
@@ -40,6 +43,14 @@ pub trait Disk {
 
     fn read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()>;
 
+    fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Has all that was written until now be there after whatever happens to the host.
+    fn keep(&self) -> std::io::Result<()>;
+
+    /// Nobody needs these bytes any more. They read as zeros from then on.
+    fn forget(&self, at: u64, len: u64) -> std::io::Result<()>;
+
     /// What is at `at`, in words for whoever looks into a start.
     fn tells(&self, at: u64) -> String {
         let _ = at;
@@ -59,11 +70,15 @@ pub struct Own<'a> {
 pub struct Counts {
     pub reads: u64,
     pub bytes: u64,
-    /// Where the last reads were, and how long.
-    pub last: VecDeque<(u64, u64)>,
+    pub writes: u64,
+    pub written: u64,
+    /// How often all was to be kept.
+    pub kept: u64,
+    /// Where the last reads and writes were, how long, and which of the two each was.
+    pub last: VecDeque<(u64, u64, bool)>,
 }
 
-/// How many of the last reads are kept.
+/// How many of them are kept.
 const LAST: usize = 64;
 
 /// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered, and 0 when it
@@ -92,7 +107,7 @@ pub fn answer(
             counts.reads += 1;
             counts.bytes += len;
             counts.last.truncate(LAST - 1);
-            counts.last.push_front((at, len));
+            counts.last.push_front((at, len, false));
             let mut part = vec![0; len.min(PART) as usize];
             (0..len.div_ceil(PART)).try_for_each(|index| {
                 let from = index * PART;
@@ -101,6 +116,31 @@ pub fn answer(
                 read.map_err(|why| format!("reading the disk at {at:#x}: {why}"))?;
                 put(into.wrapping_add(from), part)
             })
+        }
+        WRITE => {
+            counts.writes += 1;
+            counts.written += len;
+            counts.last.truncate(LAST - 1);
+            counts.last.push_front((at, len, true));
+            let mut part = vec![0; len.min(PART) as usize];
+            (0..len.div_ceil(PART)).try_for_each(|index| {
+                let from = index * PART;
+                let part = &mut part[..(len - from).min(PART) as usize];
+                let address = into.wrapping_add(from);
+                let read = crate::space::read_all(memory, tables, address, part);
+                read.ok_or_else(|| format!("the disk's driver has nothing at {address:#x}"))?;
+                let written = disk.write(at.saturating_add(from), part);
+                written.map_err(|why| format!("writing to the disk at {at:#x}: {why}"))
+            })
+        }
+        KEEP => {
+            counts.kept += 1;
+            let kept = disk.keep();
+            kept.map_err(|why| format!("keeping what is on the disk: {why}"))
+        }
+        FORGET => {
+            let done = disk.forget(at, len);
+            done.map_err(|why| format!("forgetting a part of the disk at {at:#x}: {why}"))
         }
         what => Err(format!("the disk's driver asks for {what}")),
     };
@@ -191,9 +231,17 @@ pub fn add_to_system(all: &mut Settings, set: &str) {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
 
-    /// A disk whose bytes tell where they are.
-    pub struct Counted(pub u64);
+    /// A disk whose bytes tell where they are, but for those that were written.
+    pub struct Counted(pub u64, pub RefCell<HashMap<u64, u8>>);
+
+    impl Counted {
+        pub fn new(len: u64) -> Counted {
+            Counted(len, RefCell::default())
+        }
+    }
 
     impl Disk for Counted {
         fn len(&self) -> u64 {
@@ -211,7 +259,27 @@ pub(crate) mod testing {
             for (index, into) in into.iter_mut().enumerate() {
                 *into = ((at + index as u64) / 512) as u8;
             }
+            let written = self.1.borrow();
+            for (index, into) in into.iter_mut().enumerate() {
+                if let Some(byte) = written.get(&(at + index as u64)) {
+                    *into = *byte;
+                }
+            }
             Ok(())
+        }
+
+        fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+            let all = (at..).zip(bytes.iter().copied());
+            self.1.borrow_mut().extend(all);
+            Ok(())
+        }
+
+        fn keep(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn forget(&self, at: u64, len: u64) -> std::io::Result<()> {
+            self.write(at, &vec![0; len as usize])
         }
     }
 }
