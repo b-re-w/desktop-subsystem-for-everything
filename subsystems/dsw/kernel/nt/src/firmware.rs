@@ -32,6 +32,7 @@ const ENTRY: usize = 48;
 const LOADERS: u32 = 2;
 const SERVICES_CODE: u32 = 5;
 const SERVICES_DATA: u32 = 6;
+const TABLES: u32 = 9;
 /// It is ordinary memory, and the services use it for as long as the computer runs.
 const ORDINARY: u64 = 1 << 3;
 const STAYS: u64 = 1 << 63;
@@ -53,9 +54,14 @@ fn asks(port: u16) -> Vec<u8> {
     code
 }
 
-/// Puts the firmware into `space`. What the kernel is handed of it, and where in that its list of resources
-/// is, which is empty and still to be closed; or `None` for a kernel whose symbols know of no such firmware.
-pub fn put(space: &mut Space<'_>, symbols: &Symbols) -> Result<Option<(Vec<u8>, usize)>> {
+/// Puts the firmware into `space`. `tables` is the page with the tables of what the computer has. What the
+/// kernel is handed of it, and where in that its list of resources is, which is empty and still to be closed;
+/// or `None` for a kernel whose symbols know of no such firmware.
+pub fn put(
+    space: &mut Space<'_>,
+    symbols: &Symbols,
+    tables: u64,
+) -> Result<Option<(Vec<u8>, usize)>> {
     let Ok(whole) = symbols.layout("_FIRMWARE_INFORMATION_LOADER_BLOCK") else {
         return Ok(None);
     };
@@ -97,7 +103,9 @@ pub fn put(space: &mut Space<'_>, symbols: &Symbols) -> Result<Option<(Vec<u8>, 
     let mut map = Vec::new();
     for (kind, from, to, rights) in [
         // What the loader left there is told of in the loader's own list.
-        (LOADERS, 0, code_at, ORDINARY),
+        (LOADERS, 0, tables, ORDINARY),
+        (TABLES, tables, tables + PAGE, ORDINARY),
+        (LOADERS, tables + PAGE, code_at, ORDINARY),
         (SERVICES_CODE, code_at, code_at + PAGE, ORDINARY | STAYS),
         (LOADERS, code_at + PAGE, data_at, ORDINARY),
         (SERVICES_DATA, data_at, after, ORDINARY | STAYS),
@@ -229,7 +237,8 @@ mod tests {
         .unwrap();
         let memory = Pool::create(16 << 20).unwrap();
         let mut space = Space::new(&memory).unwrap();
-        let (handed, resources) = put(&mut space, &symbols).unwrap().unwrap();
+        let tables = space.take(PAGE, PAGE, Holds::Firmware).unwrap();
+        let (handed, resources) = put(&mut space, &symbols, tables).unwrap().unwrap();
         assert_eq!((handed[0], resources), (1, 32));
         let read = |address: u64, len: usize| {
             let at = space.find(address).unwrap().unwrap();
@@ -248,6 +257,7 @@ mod tests {
         let mut at = 0;
         for entry in map.chunks(ENTRY) {
             assert_eq!(u64_at(entry, 8), Some(at));
+            assert_eq!(u32_at(entry, 0) == Some(TABLES), at == tables);
             at += u64_at(entry, 24).unwrap() * PAGE;
         }
         assert_eq!(at, memory.len());

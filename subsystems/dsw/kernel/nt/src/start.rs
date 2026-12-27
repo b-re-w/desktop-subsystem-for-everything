@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(read(word(block + 120), 6), b"WORDS\0");
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
         assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
-        assert_eq!(read(word(word(block + 144) + 8), 8), b"RSD PTR ");
+        assert_eq!(read(word(word(block + 144) + 8), 8), &b"XSDT\x34\0\0\0"[..]);
 
         // What is kept of the first processor, by which GS begins as well.
         let processor = register(&ready.start, Reg::GsBase);

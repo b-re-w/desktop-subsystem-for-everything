@@ -255,7 +255,7 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     }
     let mut resources = None;
     if block.has("FirmwareInformation") {
-        if let Some((told, list)) = firmware::put(space, symbols)? {
+        if let Some((told, list)) = firmware::put(space, symbols, given.tables.at)? {
             block.put("FirmwareInformation", &told)?;
             resources = Some(block_at + (layout.field("FirmwareInformation")? + list) as u64);
         }

@@ -74,16 +74,18 @@ fn controllers(processors: u8) -> Vec<u8> {
 /// Where the tables are, for whoever is to look for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tables {
-    /// The first of them, by its place in memory and by the kernel's address of it.
+    /// The page with all of them, by its place in memory.
     pub at: u64,
+    /// The kernel's address of the one that lists the others, and its length. A loader looks for that one
+    /// itself, by what the firmware gives, and hands on only this.
     pub address: u64,
     pub len: u32,
 }
 
 /// Puts the tables for `processors` into `space`.
 pub fn put(space: &mut Space<'_>, processors: u8) -> Result<Tables> {
-    // One page has all of them. They name each other by their places in memory.
-    let at = space.take(PAGE, PAGE, Holds::Data)?;
+    // They name each other by their places in memory.
+    let at = space.take(PAGE, PAGE, Holds::Firmware)?;
     let mut bytes = Vec::new();
     let mut add = |table: Vec<u8>| {
         let place = at + bytes.len() as u64;
@@ -91,30 +93,17 @@ pub fn put(space: &mut Space<'_>, processors: u8) -> Result<Tables> {
         bytes.resize(bytes.len().next_multiple_of(16), 0);
         place
     };
-    // First, the one that leads to the rest: its place is known before they are.
-    const ROOT: usize = 36;
-    add(vec![0; ROOT]);
     let devices = add(table(b"DSDT", 2, &[]));
     let listed = [add(facts(devices)), add(controllers(processors))];
-    let all = add(table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat()));
-
-    let mut root = b"RSD PTR ".to_vec();
-    root.push(0);
-    root.extend(MAKER);
-    root.push(2);
-    root.extend(0u32.to_le_bytes());
-    root.extend((ROOT as u32).to_le_bytes());
-    root.extend(all.to_le_bytes());
-    root.extend([0; 4]);
-    root[8] = sum(&root[..20]);
-    root[32] = sum(&root);
-    bytes[..ROOT].copy_from_slice(&root);
+    let list = table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat());
+    let len = list.len() as u32;
+    let list = add(list);
     space.put(at, &bytes)?;
     space.map(KERNEL + at, at, PAGE, dsx_memory::Access::READ_WRITE)?;
     Ok(Tables {
         at,
-        address: KERNEL + at,
-        len: ROOT as u32,
+        address: KERNEL + list,
+        len,
     })
 }
 
@@ -140,12 +129,9 @@ mod tests {
             assert_eq!(sum(&bytes), 0, "{:?}", &bytes[..4]);
             bytes
         };
-        let root = read(tables.at, 36);
-        assert_eq!(
-            (&root[..8], sum(&root[..20]), sum(&root)),
-            (&b"RSD PTR "[..], 0, 0)
-        );
-        let all = table(u64_at(&root, 24).unwrap());
+        let all = table(tables.address - KERNEL);
+        assert_eq!(all.len(), tables.len as usize);
+        assert!((tables.at..tables.at + PAGE).contains(&(tables.address - KERNEL)));
         assert_eq!((&all[..4], all.len()), (&b"XSDT"[..], HEADER + 16));
         let facts = table(u64_at(&all, HEADER).unwrap());
         assert_eq!((&facts[..4], facts.len()), (&b"FACP"[..], FACTS));
