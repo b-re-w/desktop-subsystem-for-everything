@@ -1,4 +1,6 @@
-//! Makes a package of the system's installer (`.msi`) that installs the probe.
+//! Makes a package of the system's installer (`.msi`) that installs the probe, for the tests that install it
+//! in the guest, and sees that the system's own reader takes it for one.
+#![cfg(windows)]
 
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -438,7 +440,8 @@ impl Package {
     }
 }
 
-/// The host itself takes the package at `path` for one, so what a test finds is the sandbox's doing.
+/// The host itself takes the package at `path` for one, so what a test finds in the guest is the guest's
+/// doing.
 fn opens(path: &Path) {
     let _com = dsx_base::com_apartment::ComApartment::enter();
     let mut session = 0;
@@ -488,5 +491,31 @@ fn summarize(database: &Handle) {
         // Its files are packed.
         set(15, NUMBER, 2, "");
         assert_eq!(MsiSummaryInfoPersist(summary.0), 0);
+    }
+}
+
+/// What the workspace's build left beside the probe.
+fn built(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_dsw-probe")).with_file_name(name);
+    assert!(path.is_file(), "no {}: build the workspace", path.display());
+    path
+}
+
+#[test]
+fn x_fr34_the_package_of_the_tests_is_one_that_the_system_installs() {
+    for beside in [false, true] {
+        let name = format!("dsw-package-{}-{beside}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let package = Package {
+            program: built("dsw-probe.exe"),
+            library: built("dsw_probe_action.dll"),
+            beside,
+            value_end: "[SCRIPTED]",
+            condition: "1",
+        };
+        let path = package.write(&folder);
+        assert!(path.is_file() && folder.join("probe.cab").exists() == beside);
+        fs::remove_dir_all(folder).unwrap();
     }
 }

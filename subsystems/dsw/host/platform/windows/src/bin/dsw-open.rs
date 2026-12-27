@@ -31,18 +31,12 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn command(words: &[&str]) -> Result<u32, String> {
-    use dsw_host::host::Windows;
     use dsw_host::installing;
-    use dsw_host::notice::cannot_run;
-    use dsw_host_core::sandbox::{Outcome, Sandbox};
 
-    let sandbox = Sandbox(Windows::of_this_user()?);
+    let sandbox = dsw_host::host::of_this_user()?;
     match words {
         ["install", file, allowed @ ..] => installing::serve(&sandbox, file, allowed)?,
-        ["run", id, program] => match sandbox.run(id, Some(program))? {
-            Outcome::Done(code) => return Ok(code),
-            Outcome::CannotRun { open_in_dsw, .. } => return cannot_run(open_in_dsw),
-        },
+        ["run", id, program] => return sandbox.run(id, Some(program)),
         ["remove", id] => sandbox.remove(id)?,
         _ => return Err(USAGE.to_owned()),
     }

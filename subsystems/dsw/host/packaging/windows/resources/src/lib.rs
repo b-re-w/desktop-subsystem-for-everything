@@ -44,39 +44,22 @@ pub mod names {
         "Pembuka aplikasi untuk DSW",
         "Uygulama başlatıcı (DSW için)",
     ];
-    /// `dsw-package.exe` and its other kinds: what installs a package inside the sandbox.
-    pub const PACKAGES: Name = [
-        "Package installer for DSW",
-        "DSW용 패키지 설치 프로그램",
-        "パッケージ インストーラー (DSW 用)",
-        "适用于 DSW 的软件包安装程序",
-        "適用於 DSW 的套件安裝程式",
-        "Instalador de paquetes para DSW",
-        "Programme d'installation de paquets pour DSW",
-        "Paketinstallation für DSW",
-        "Instalador de pacotes para DSW",
-        "Установщик пакетов для DSW",
-        "Programma di installazione pacchetti per DSW",
-        "Trình cài đặt gói cho DSW",
-        "Penginstal paket untuk DSW",
-        "Paket yükleyici (DSW için)",
-    ];
-    /// `dsw-helper64.exe` and `dsw-helper32.exe`: what makes a program ready to run in the sandbox.
-    pub const HELPER: Name = [
-        "App start helper for DSW",
-        "DSW용 앱 시작 도우미",
-        "アプリ起動ヘルパー (DSW 用)",
-        "适用于 DSW 的应用启动助手",
-        "適用於 DSW 的應用程式啟動協助程式",
-        "Asistente de inicio de aplicaciones para DSW",
-        "Assistant de démarrage d'applications pour DSW",
-        "App-Starthilfe für DSW",
-        "Auxiliar de início de apps para DSW",
-        "Помощник запуска приложений для DSW",
-        "Assistente di avvio app per DSW",
-        "Trình trợ giúp khởi động ứng dụng cho DSW",
-        "Pembantu mulai aplikasi untuk DSW",
-        "Uygulama başlatma yardımcısı (DSW için)",
+    /// `dsw-kernel.exe`: the kernel's process.
+    pub const KERNEL: Name = [
+        "Kernel for DSW",
+        "DSW용 커널",
+        "カーネル (DSW 用)",
+        "适用于 DSW 的内核",
+        "適用於 DSW 的核心",
+        "Núcleo para DSW",
+        "Noyau pour DSW",
+        "Kernel für DSW",
+        "Kernel para DSW",
+        "Ядро для DSW",
+        "Kernel per DSW",
+        "Nhân cho DSW",
+        "Kernel untuk DSW",
+        "Çekirdek (DSW için)",
     ];
 }
 
@@ -97,12 +80,7 @@ mod tests {
 
     #[test]
     fn x_fr13_every_program_says_it_is_dsws_and_has_no_other_companys_mark() {
-        let all = [
-            names::COMMAND,
-            names::OPENER,
-            names::PACKAGES,
-            names::HELPER,
-        ];
+        let all = [names::COMMAND, names::OPENER, names::KERNEL];
         for text in all.iter().flatten() {
             assert!(text.contains("DSW"), "{text} does not say whose it is");
             for mark in ["Windows", "Microsoft", "Win32"] {

@@ -1,7 +1,7 @@
 [package]
 name = "dsw-probe"
 version = "0.1.0"
-description = "What the sandbox's tests run inside a container. No part of what is shipped"
+description = "What the tests run in the guest: an app that installs itself. No part of what is shipped"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -20,10 +20,14 @@ name = "dsw-probe"
 path = "main.rs"
 test = false
 
-# It is built for 32 bits as well, which the parts of the core that run guests are not. So it makes
-# its shortcut as any installer does.
+[[test]]
+name = "package"
+path = "package.rs"
+
+# It is built for 32 bits as well, as many apps are, which the parts of the core that run guests are not.
+# So it makes its shortcut as any installer does.
 [target.'cfg(windows)'.dependencies]
-dsx-base = { path = "../../../../../../dsx/base" }
+dsx-base = { path = "../../../../dsx/base" }
 windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

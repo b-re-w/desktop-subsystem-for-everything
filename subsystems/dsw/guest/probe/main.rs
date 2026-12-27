@@ -1,5 +1,5 @@
-//! What the tests run inside a container: a program that installs itself as an installer does, and
-//! one that tries things and writes down how they went.
+//! What the tests run in the guest: a program that installs itself as an installer does, and one that
+//! tries things and writes down how they went. It is an ordinary app, and knows nothing of DSW.
 //!
 //! Its name says what it installs: `Probe Setup.exe` a program, `Disk Setup.exe` one that is in a
 //! file beside it, `Lasting Setup.exe` one that goes on, `Command Setup.exe` and `Library Setup.exe`
@@ -32,8 +32,8 @@ mod inside {
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ,
     };
     use windows_sys::Win32::System::Services::{
-        CreateServiceW, OpenSCManagerW, SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS,
-        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, SERVICE_KERNEL_DRIVER,
+        CloseServiceHandle, CreateServiceW, OpenSCManagerW, SC_MANAGER_CREATE_SERVICE,
+        SERVICE_ALL_ACCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, SERVICE_KERNEL_DRIVER,
     };
     use windows_sys::Win32::System::Threading::{Sleep, INFINITE};
     use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
@@ -186,7 +186,7 @@ mod inside {
         read == 0 && String::from_utf16_lossy(&value).starts_with("probe\0")
     }
 
-    /// Asks for a driver's service, as an installer of one does, and then waits: it is ended.
+    /// Has the system install a driver's service, as an installer of one does.
     fn driver() -> Result<(), String> {
         // SAFETY: every text ends with a zero.
         unsafe {
@@ -210,12 +210,16 @@ mod inside {
                 null(),
                 null(),
             );
-            if !service.is_null() {
-                return Err("the host made the service".into());
-            }
-            Sleep(INFINITE);
+            let made = if service.is_null() {
+                let why = std::io::Error::last_os_error();
+                Err(format!("making the service: {why}"))
+            } else {
+                CloseServiceHandle(service);
+                Ok(())
+            };
+            CloseServiceHandle(manager);
+            made
         }
-        Ok(())
     }
 
     fn answer(words: &[&str]) -> i32 {

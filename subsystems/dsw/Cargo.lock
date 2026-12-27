@@ -306,14 +306,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
-name = "dsw-detours"
-version = "0.1.0"
-dependencies = [
- "cc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "dsw-exe-resources"
 version = "0.1.0"
 dependencies = [
@@ -321,22 +313,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "dsw-helper"
-version = "0.1.0"
-dependencies = [
- "dsw-detours",
- "dsw-exe-resources",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "dsw-host"
 version = "0.1.0"
 dependencies = [
- "dsw-detours",
  "dsw-exe-resources",
  "dsw-host-core",
- "dsw-view",
  "dsx-base",
  "dsx-window",
  "serde_json",
@@ -348,32 +329,8 @@ dependencies = [
 name = "dsw-host-core"
 version = "0.1.0"
 dependencies = [
- "dsw-view",
  "dsx-base",
  "serde_json",
-]
-
-[[package]]
-name = "dsw-inside"
-version = "0.1.0"
-dependencies = [
- "dsw-detours",
- "dsw-view",
- "dsx-base",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dsw-package"
-version = "0.1.0"
-dependencies = [
- "dsw-detours",
- "dsw-exe-resources",
- "dsw-view",
- "dsx-base",
- "serde_json",
- "windows",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -384,10 +341,6 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "dsw-view"
-version = "0.1.0"
 
 [[package]]
 name = "dsx-base"

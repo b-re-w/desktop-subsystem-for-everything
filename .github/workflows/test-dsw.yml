@@ -1,8 +1,7 @@
-# DSW's sandbox on a Windows host. Started by hand; nothing starts it on a push.
+# DSW on a Windows host. Started by hand; nothing starts it on a push.
 #
 # On each processor it checks the format and the lints, builds what is shipped with build.ps1, and
-# runs every test. The tests install a program of our own in containers of their own, for each kind
-# of program the computer runs, and remove it again. What they printed is kept with the build.
+# runs every test. No file of the guest's own system is fetched, read or run.
 name: DSW test
 
 on:
@@ -22,14 +21,14 @@ env:
   MANIFEST: subsystems/dsw/Cargo.toml
 
 jobs:
-  sandbox:
-    name: Run the sandbox (${{ matrix.os }})
+  host:
+    name: Test the host's side (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, others: i686-pc-windows-msvc }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, others: "i686-pc-windows-msvc,x86_64-pc-windows-msvc" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -42,7 +41,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},${{ matrix.others }}
+          targets: ${{ matrix.target }}
           components: rustfmt, clippy
 
       - name: Show the host
@@ -58,9 +57,6 @@ jobs:
           workspaces: subsystems/dsw -> target
           key: dsw-${{ matrix.os }}
 
-      - name: Fetch the source of Detours
-        run: ./subsystems/dsw/host/platform/windows/detours/fetch.ps1
-
       - name: Check the format
         run: cargo fmt --all --manifest-path $env:MANIFEST -- --check
 
@@ -73,45 +69,25 @@ jobs:
         run: |
           ./subsystems/dsw/host/packaging/windows/build.ps1 -Out .scratch/dsw *>&1 |
             Tee-Object .scratch/logs/build.txt
-          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-package32.exe', 'dsw-helper64.exe', 'dsw-helper32.exe', 'dsw-inside64.dll', 'dsw-inside32.dll') {
+          foreach ($file in 'dsw.exe', 'dsw-open.exe') {
             if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
-          }
-          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-package.exe', 'dsw-helper64.exe') {
             $says = (Get-Item ".scratch/dsw/$file").VersionInfo
             "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"
             if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
           }
 
-      - name: Build the library and the probe for every kind of program
+      # The tests look for what the workspace makes beside their own programs.
+      - name: Build the workspace
         if: ${{ !cancelled() }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
-          # As they are shipped: this computer may have no C runtime for programs of another kind.
-          $env:RUSTFLAGS = '-C target-feature=+crt-static'
-          foreach ($target in '${{ matrix.others }}'.Split(',')) {
-            cargo build --locked -p dsw-inside -p dsw-package -p dsw-helper -p dsw-probe --target $target --manifest-path $env:MANIFEST
-          }
+        run: cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
 
       - name: Run the tests
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        env:
-          DSW_TEST_NARROW: ${{ github.workspace }}/subsystems/dsw/target/i686-pc-windows-msvc/debug
-          DSW_TEST_X64: ${{ github.workspace }}/subsystems/dsw/target/x86_64-pc-windows-msvc/debug
         run: |
           cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- --include-ignored --nocapture --test-threads=1 *>&1 |
             Tee-Object .scratch/logs/tests.txt
           exit $LASTEXITCODE
-
-      # A program that breaks before it can write its answer leaves only what the host wrote of it.
-      - name: Keep what the host wrote of broken programs
-        if: ${{ !cancelled() }}
-        run: |
-          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddHours(-1) } -ErrorAction SilentlyContinue |
-            Where-Object ProviderName -in 'Application Error', 'Windows Error Reporting', 'SideBySide' |
-            Format-List TimeCreated, ProviderName, Message | Out-File .scratch/logs/events.txt
-          exit 0
 
       - name: Keep the logs and the build
         if: ${{ !cancelled() }}

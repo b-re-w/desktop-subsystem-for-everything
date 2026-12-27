@@ -1,43 +1,26 @@
-//! What a Windows host does for DSW's sandbox.
+//! What a Windows host keeps and shows of the apps of DSW's guest.
 //!
-//! An app is shut in by an AppContainer and a job, which the host's kernel enforces: it reaches no
-//! file, key, program, network or device that was not opened to it. What it installs is in the
-//! container's own folder and under one key of the user's, and a library in each of its programs
-//! (`dsw-inside`) sends it there. Nothing is installed on the host for an app, so removing those
-//! two and the container removes the app.
+//! The guest is a Windows of its own on its own kernel, so what an app installs is there and not here.
+//! The host has what was written down of each app, an entry for each of its programs, and nothing else;
+//! removing those removes every trace of the app from the host.
 //!
-//! - [`container`]: the container and what it may use.
-//! - [`keys`]: the app's keys, and what its programs report through them.
-//! - [`store`]: the app's files, and what is written down of each app.
-//! - [`copies`]: starting a program of a folder the user opened to the app.
+//! - [`records`]: what is written down of each app, and its pictures.
 //! - [`entries`]: the app in the host's start menu and in its list of installed apps.
-//! - [`launch`]: running a program inside, and hearing when it and all it started are gone.
-//! - [`offered`]: opening files of the folders the user opened to the app.
-//! - [`notice`]: the dialogs for an app that cannot run here, and for what failed.
-//! - [`installing`]: installing in a program of its own, which stays while the app goes on.
 //! - `shown_before`: what the desktop kept of an app that is removed.
-//! - [`variables`]: the variables an app starts with.
-//! - [`host`]: all of it for `dsw-host-core`.
+//! - [`installing`]: installing in a program of its own, which stays while the app goes on.
+//! - [`notice`]: the dialog for what failed where no terminal shows it.
+//! - [`host`]: all of it for `dsw-host-core`, and the guest that the apps run in.
+//! - `keys`: the user's keys of the registry that the desktop reads.
 #![cfg(windows)]
 
-pub mod container;
-pub mod copies;
 pub mod entries;
 pub mod host;
 pub mod installing;
-pub mod keys;
-pub mod launch;
+mod keys;
 pub mod notice;
-pub mod offered;
+pub mod records;
 mod shown_before;
-pub mod store;
-pub mod variables;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
-}
-
-/// What the last call failed with, after what was being done.
-fn failed(doing: &str) -> String {
-    format!("{doing}: {}", std::io::Error::last_os_error())
 }

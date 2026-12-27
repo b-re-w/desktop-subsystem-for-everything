@@ -1,6 +1,7 @@
 //! An installed app, as the sandbox keeps it.
 
-use dsw_view::paths::{below, same};
+use crate::paths::{below, same};
+use dsx_base::allowed::{Grants, Use};
 use serde_json::{json, Value};
 
 /// What an app is called in commands and in the names of its folder and key: small letters,
@@ -8,7 +9,8 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Id(String);
 
-/// The host allows 64 characters for the name of a container, and ours begins with `dsw.`.
+/// The host's desktop allows 128 characters for what it tells windows apart by, and a program's own name
+/// comes behind this.
 const LONGEST: usize = 40;
 
 impl Id {
@@ -58,13 +60,11 @@ impl std::fmt::Display for Id {
     }
 }
 
-/// What an app may use of the host. Nothing, unless the user allows it.
+/// What an app may use of the host. Nothing, unless the user allows it. Where the host's own things are
+/// opened for the guest, the core asks for it (`dsx_base::allowed`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Permissions {
-    pub network: bool,
-    pub camera: bool,
-    pub microphone: bool,
-    pub usb: bool,
+    pub grants: Grants,
     /// The folders that are open to it, and whether it may write there.
     pub folders: Vec<(String, bool)>,
 }
@@ -72,20 +72,16 @@ pub struct Permissions {
 impl Permissions {
     /// Allows or refuses the thing called `name`; `false` when there is none of that name.
     pub fn set(&mut self, name: &str, on: bool) -> bool {
-        let what = match name {
-            "network" => &mut self.network,
-            "camera" => &mut self.camera,
-            "microphone" => &mut self.microphone,
-            "usb" => &mut self.usb,
-            _ => return false,
+        let Some(one) = Use::named(name) else {
+            return false;
         };
-        *what = on;
+        self.grants.set(one, on);
         true
     }
 
     /// Opens `folder` to the app, to write in or only to read. The folders in `kept` are the
-    /// system's and the programs': an app that installs there does so in files of its own, and with
-    /// the host's folder open it would do so on the host.
+    /// host's system's and its programs': the host's programs are not run in the guest, and what is
+    /// installed belongs on the guest's own drive.
     pub fn open(&mut self, folder: &str, writes: bool, kept: &[String]) -> Result<(), String> {
         let folder = folder.trim_end_matches(['\\', '/']).replace('/', r"\");
         let mut letters = folder.chars();
@@ -102,7 +98,7 @@ impl Permissions {
         for kept in kept {
             if below(&folder, kept).is_some() || below(kept, &folder).is_some() {
                 return Err(format!(
-                    "{folder} cannot be opened to an app, since what apps install belongs in \
+                    "{folder} cannot be opened to an app, since the programs of this computer are in \
                      {kept}: open a folder of your own files"
                 ));
             }
@@ -177,23 +173,26 @@ impl App {
             .iter()
             .map(|(path, writes)| json!({ "path": path, "writes": writes }))
             .collect();
-        json!({
+        let mut app = json!({
             "id": self.id.as_str(),
             "name": self.name,
             "programs": programs,
-            "network": self.permissions.network,
-            "camera": self.permissions.camera,
-            "microphone": self.permissions.microphone,
-            "usb": self.permissions.usb,
             "folders": folders,
-        })
+        });
+        for one in Use::ALL {
+            app[one.name()] = self.permissions.grants.has(one).into();
+        }
+        app
     }
 
     /// The app `text` describes; `None` when it is no such text.
     pub fn read(text: &str) -> Option<App> {
         let value: Value = serde_json::from_str(text).ok()?;
         let word = |value: &Value, name: &str| Some(value.get(name)?.as_str()?.to_owned());
-        let allowed = |name: &str| value.get(name)?.as_bool();
+        let mut grants = Grants::default();
+        for one in Use::ALL {
+            grants.set(one, value.get(one.name())?.as_bool()?);
+        }
         let programs = value.get("programs")?.as_array()?.iter().map(|program| {
             Some(Program {
                 name: word(program, "name")?,
@@ -217,10 +216,7 @@ impl App {
             name: word(&value, "name")?,
             programs: programs.collect::<Option<_>>()?,
             permissions: Permissions {
-                network: allowed("network")?,
-                camera: allowed("camera")?,
-                microphone: allowed("microphone")?,
-                usb: allowed("usb")?,
+                grants,
                 folders: folders.collect::<Option<_>>()?,
             },
         })
@@ -232,7 +228,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn w_fr11_an_app_is_kept_as_it_was_written_down() {
+    fn x_fr34_an_app_is_kept_as_it_was_written_down() {
+        let mut grants = Grants::default();
+        grants.set(Use::Network, true);
         let app = App {
             id: Id::new("notes-2").unwrap(),
             name: "메모 \"Notes\"".into(),
@@ -245,9 +243,8 @@ mod tests {
                 window_id: "Company.App".into(),
             }],
             permissions: Permissions {
-                network: true,
+                grants,
                 folders: vec![(r"D:\Notes".into(), true)],
-                ..Permissions::default()
             },
         };
         assert_eq!(App::read(&app.json().to_string()), Some(app));
@@ -256,19 +253,19 @@ mod tests {
     }
 
     #[test]
-    fn w_fr11_an_app_may_use_nothing_until_the_user_allows_it() {
+    fn x_fr34_an_app_may_use_nothing_until_the_user_allows_it() {
         let mut may = Permissions::default();
-        assert!(!may.network && !may.camera && !may.microphone && !may.usb);
-        assert!(may.folders.is_empty());
+        assert_eq!(may, Permissions::default());
+        assert!(Use::ALL.iter().all(|one| !may.grants.has(*one)) && may.folders.is_empty());
         for name in ["network", "camera", "microphone", "usb"] {
             assert!(may.set(name, true), "{name}");
         }
-        assert!(may.network && may.camera && may.microphone && may.usb);
+        assert_eq!(may.grants, Grants::EVERYTHING);
         assert!(!may.set("everything", true));
     }
 
     #[test]
-    fn w_fr11_a_folder_apps_install_to_is_never_opened() {
+    fn x_fr34_a_folder_with_programs_of_the_host_is_never_opened() {
         let kept = [r"C:\Windows".to_owned(), r"C:\Program Files".to_owned()];
         let mut may = Permissions::default();
         for folder in [
@@ -289,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn w_fr11_each_app_has_an_id_of_its_own() {
+    fn x_fr34_each_app_has_an_id_of_its_own() {
         assert_eq!(
             Id::of_name("Notepad++ 8.6 (x64)", |_| false).as_str(),
             "notepad-8-6-x64"

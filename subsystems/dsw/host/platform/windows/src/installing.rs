@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use dsw_host_core::app::Permissions;
-use dsw_host_core::sandbox::{Outcome, Sandbox, With};
+use dsw_host_core::sandbox::{Guest, Sandbox, With};
 use serde_json::{json, Value};
 use windows_sys::Win32::System::Console::{
     AttachConsole, FreeConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS,
@@ -28,8 +28,6 @@ pub const OPENER: &str = "dsw-open.exe";
 pub enum Answer {
     /// The app is installed, and is called this from now on.
     Installed(String),
-    /// It cannot run in the sandbox, and the user was told and chose whether to open it in DSW.
-    CannotRun { open_in_dsw: bool },
     /// Why it is not installed.
     Failed(String),
 }
@@ -38,7 +36,6 @@ impl Answer {
     fn text(&self) -> String {
         match self {
             Answer::Installed(id) => json!({ "installed": id }),
-            Answer::CannotRun { open_in_dsw } => json!({ "open_in_dsw": open_in_dsw }),
             Answer::Failed(why) => json!({ "failed": why }),
         }
         .to_string()
@@ -50,10 +47,6 @@ impl Answer {
         word("installed")
             .map(Answer::Installed)
             .or_else(|| word("failed").map(Answer::Failed))
-            .or_else(|| {
-                let open_in_dsw = value.get("open_in_dsw")?.as_bool()?;
-                Some(Answer::CannotRun { open_in_dsw })
-            })
     }
 }
 
@@ -127,13 +120,17 @@ impl Asking {
 }
 
 /// Installs for a command that asks, and returns when the last program of the installer is gone.
-pub fn serve(sandbox: &Sandbox<Windows>, file: &str, allowed: &[&str]) -> Result<(), String> {
+pub fn serve<G: Guest>(
+    sandbox: &Sandbox<Windows, G>,
+    file: &str,
+    allowed: &[&str],
+) -> Result<(), String> {
     let mut asking = Asking::new();
     let mut install = || {
         let (with, permissions) = read_allowed(allowed)?;
         let file = std::path::absolute(file).map_err(|why| format!("finding {file}: {why}"))?;
         // The folder the command was typed in stays the user's to move or remove.
-        let _ = std::env::set_current_dir(&sandbox.0.programs);
+        let _ = std::env::set_current_dir(&sandbox.host.programs);
         sandbox.install(&file, with, permissions, |app| {
             asking.answer(&Answer::Installed(app.id.to_string()))
         })
@@ -141,8 +138,7 @@ pub fn serve(sandbox: &Sandbox<Windows>, file: &str, allowed: &[&str]) -> Result
     let done = install();
     let was_told = asking.0.is_none();
     asking.answer(&match done {
-        Ok(Outcome::Done(app)) => Answer::Installed(app.id.to_string()),
-        Ok(Outcome::CannotRun { open_in_dsw, .. }) => Answer::CannotRun { open_in_dsw },
+        Ok(app) => Answer::Installed(app.id.to_string()),
         // Nobody waits for this one any more.
         Err(why) if was_told => return Err(why),
         Err(why) => Answer::Failed(why),
@@ -155,10 +151,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn w_fr11_the_command_reads_what_came_of_an_installation() {
+    fn x_fr34_the_command_reads_what_came_of_an_installation() {
         for answer in [
             Answer::Installed("app".into()),
-            Answer::CannotRun { open_in_dsw: true },
             Answer::Failed("two\nlines \"quoted\"".into()),
         ] {
             assert!(!answer.text().contains('\n'));
@@ -168,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn w_fr11_an_installer_is_allowed_only_what_was_said() {
+    fn x_fr34_an_installer_is_allowed_only_what_was_said() {
         let (with, allowed) = read_allowed(&["with-folder", "network"]).unwrap();
         assert_eq!(with, With::ItsFolder);
         let mut expected = Permissions::default();

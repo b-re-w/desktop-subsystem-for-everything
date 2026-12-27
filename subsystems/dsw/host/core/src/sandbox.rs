@@ -1,13 +1,13 @@
-//! Installing, running and removing an app of the sandbox.
+//! Installing, running and removing an app.
+//!
+//! The guest is one computer with its own system: an installer runs there as on any other, with that
+//! system's own rights, services and drivers, and nothing of it is on the host. The host has what is
+//! written down here, and shows the app.
 
 use std::path::Path;
 
-use dsx_base::ui_language::UiLanguage;
-
-use dsw_view::paths::same;
-
 use crate::app::{App, Id, Permissions, Program};
-use crate::notice::{cannot_run, Need, Notice};
+use crate::paths::same;
 
 /// A run of one program of an app.
 #[derive(Debug, Clone, Copy)]
@@ -22,7 +22,7 @@ pub struct Run<'a> {
 /// What an installer reads beside itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum With {
-    /// Nothing: it is one file, and the app gets a copy of it.
+    /// Nothing: it is one file, and the guest gets a copy of it.
     Nothing,
     /// Files of the folder it is in, which is open to it while it installs, to read.
     ItsFolder,
@@ -33,28 +33,10 @@ pub enum With {
 pub struct Ended {
     /// What the program that was started ended with.
     pub code: u32,
-    /// The app tried to install a driver, and was ended.
-    pub driver: bool,
-    /// The app tried to install a service, and was refused it.
-    pub service: bool,
 }
 
-impl Ended {
-    /// What the app cannot do without, when that kept it from running. An installer that goes on
-    /// without its service installed an app that works.
-    fn need(&self) -> Option<Need> {
-        if self.driver {
-            Some(Need::Driver)
-        } else if self.service && self.code != 0 {
-            Some(Need::Service)
-        } else {
-            None
-        }
-    }
-}
-
-/// What a host does for the sandbox.
-pub trait Platform {
+/// What a host keeps and shows of the apps.
+pub trait Host {
     /// What was written down of each app.
     fn records(&self) -> Result<Vec<String>, String>;
     /// What was written down of the app `id`; `None` when there is no such app.
@@ -65,46 +47,45 @@ pub trait Platform {
     fn keep(&self, id: &Id, record: &str) -> Result<(), String>;
     /// The host's folders for its system, its programs and what those keep.
     fn system_folders(&self) -> Result<Vec<String>, String>;
-    /// Makes the container of an app, its folder and its key.
-    fn make(&self, id: &Id) -> Result<(), String>;
-    /// Copies the host's file `file` to the app's own files, and says what program it is there.
-    fn bring(&self, id: &Id, file: &Path) -> Result<Program, String>;
-    /// What installs `file`: the program itself, or for a package the program that reads it.
-    fn installer(&self, file: Program) -> Program;
-    /// Shows the app in the host's start menu and in its list of installed apps, as it is now.
-    fn show_app(&self, app: &App) -> Result<(), String>;
-    /// The programs the app put into the start menu and on the desktop of its own.
-    fn programs(&self, id: &Id) -> Result<Vec<Program>, String>;
-    /// Runs a program, until it and all it started are gone. When it ended and programs it started
-    /// go on, `goes_on` is asked with how it ended, and again each time one more of them is gone,
-    /// until it says that nothing more is waited for.
-    fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String>;
-    /// Ends the app's programs, and removes what the host shows of it, its files, its keys, its container, and last what was
-    /// written down of it.
+    /// Shows the app in the host's menu of programs and in its list of installed apps, as it is now.
+    /// `pictures` are those of its programs, in their order, each as an icon file has it.
+    fn show_app(&self, app: &App, pictures: &[Option<Vec<u8>>]) -> Result<(), String>;
+    /// Removes what the host shows of the app and keeps of it, and last what was written down.
     fn remove(&self, id: &Id) -> Result<(), String>;
-    /// The language the user reads.
-    fn language(&self) -> UiLanguage;
-    /// Shows a notice. `true` when the user chose to open the app in DSW.
-    fn show(&self, notice: &Notice) -> Result<bool, String>;
 }
 
-/// What came of an app that was installed or run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome<T> {
-    Done(T),
-    /// The app cannot run in the sandbox, and the user was told. `open_in_dsw` is what they chose.
-    CannotRun {
-        need: Need,
-        open_in_dsw: bool,
-    },
+/// What is done in the guest, by the program that DSW has there. It knows an app by the id it was given
+/// here.
+pub trait Guest {
+    /// Returns once the guest runs, which it is started for, or says why it does not. Nothing is asked of
+    /// one that does not.
+    fn ready(&self) -> Result<(), String>;
+    /// Copies the host's file `file` to where the guest's user finds what was downloaded, for the app
+    /// `id`, and says what program it is there.
+    fn bring(&self, id: &Id, file: &Path) -> Result<Program, String>;
+    /// Opens a program or a package as the guest's desktop does, until it and all it started are gone.
+    /// What its processes may use of the host is what `run` says, from the first one on. When it ended and
+    /// programs it started go on, `goes_on` is asked with how it ended, and again each time one more of
+    /// them is gone, until it says that nothing more is waited for.
+    fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String>;
+    /// The programs the app put into the guest's menu of programs and on its desktop.
+    fn programs(&self, id: &Id) -> Result<Vec<Program>, String>;
+    /// The picture of a program, as an icon file has it. `None` for one without any.
+    fn picture(&self, program: &Program) -> Result<Option<Vec<u8>>, String>;
+    /// Ends the app's programs and has the guest remove the app.
+    fn remove(&self, id: &Id) -> Result<(), String>;
 }
 
-pub struct Sandbox<P>(pub P);
+/// The apps of the guest `guest`, as `host` shows them.
+pub struct Sandbox<H, G> {
+    pub host: H,
+    pub guest: G,
+}
 
-impl<P: Platform> Sandbox<P> {
+impl<H: Host, G: Guest> Sandbox<H, G> {
     /// Every installed app.
     pub fn list(&self) -> Result<Vec<App>, String> {
-        let records = self.0.records()?;
+        let records = self.host.records()?;
         let mut apps: Vec<App> = records.iter().filter_map(|text| App::read(text)).collect();
         apps.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(apps)
@@ -112,7 +93,7 @@ impl<P: Platform> Sandbox<P> {
 
     pub fn find(&self, id: &str) -> Result<App, String> {
         let id = self.existing(id)?;
-        let text = self.0.record(&id)?.unwrap_or_default();
+        let text = self.host.record(&id)?.unwrap_or_default();
         App::read(&text).ok_or_else(|| {
             format!("what was written down of {id} cannot be read: remove it and install it again")
         })
@@ -121,14 +102,14 @@ impl<P: Platform> Sandbox<P> {
     fn existing(&self, id: &str) -> Result<Id, String> {
         let unknown = || format!("no app {id} is installed: `dsw list` shows them");
         let found = Id::new(id).ok_or_else(unknown)?;
-        match self.0.record(&found)? {
+        match self.host.record(&found)? {
             Some(_) => Ok(found),
             None => Err(unknown()),
         }
     }
 
-    /// Runs the installer `file` with files and settings of its own. When the app cannot be
-    /// installed, nothing of it stays.
+    /// Runs the installer `file` in the guest. When the app cannot be installed, nothing of it stays on
+    /// the host.
     ///
     /// Installers like to start what they installed. `installed` is told of the app as soon as it is
     /// there, and this returns when the last program is gone.
@@ -138,32 +119,35 @@ impl<P: Platform> Sandbox<P> {
         with: With,
         permissions: Permissions,
         mut installed: impl FnMut(&App),
-    ) -> Result<Outcome<App>, String> {
+    ) -> Result<App, String> {
         let name = file
             .file_stem()
             .map(|name| name.to_string_lossy().into_owned())
             .ok_or_else(|| format!("{} is not a file", file.display()))?;
         let mut app = App {
-            id: Id::of_name(&name, |id| !matches!(self.0.record(id), Ok(None))),
+            id: Id::of_name(&name, |id| !matches!(self.host.record(id), Ok(None))),
             name,
             programs: Vec::new(),
             permissions,
         };
+        self.guest.ready()?;
         // Written down first: an installation that is cut off can then be found and removed.
-        if !self.0.claim(&app.id, &app.json().to_string())? {
+        if !self.host.claim(&app.id, &app.json().to_string())? {
             return Err(format!("{} is being installed already", app.id));
         }
         match self.fill(&mut app, file, with, &mut installed) {
-            Ok(Outcome::Done(())) => Ok(Outcome::Done(app)),
-            Ok(Outcome::CannotRun { need, open_in_dsw }) => {
-                self.0.remove(&app.id)?;
-                Ok(Outcome::CannotRun { need, open_in_dsw })
-            }
-            Err(why) => match self.0.remove(&app.id) {
+            Ok(()) => Ok(app),
+            Err(why) => match self.take_out(&app.id) {
                 Ok(()) => Err(why),
                 Err(left) => Err(format!("{why}; and what it left was not removed: {left}")),
             },
         }
+    }
+
+    /// Out of the guest first: as long as something is there, the user finds it here.
+    fn take_out(&self, id: &Id) -> Result<(), String> {
+        self.guest.remove(id)?;
+        self.host.remove(id)
     }
 
     fn fill(
@@ -172,29 +156,27 @@ impl<P: Platform> Sandbox<P> {
         file: &Path,
         with: With,
         installed: &mut dyn FnMut(&App),
-    ) -> Result<Outcome<()>, String> {
-        self.0.make(&app.id)?;
+    ) -> Result<(), String> {
         let mut permissions = app.permissions.clone();
         let brought = match with {
-            With::Nothing => self.0.bring(&app.id, file)?,
+            With::Nothing => self.guest.bring(&app.id, file)?,
             With::ItsFolder => {
                 let (folder, installer) = in_its_folder(file)?;
-                permissions.open(&folder, false, &self.0.system_folders()?)?;
+                permissions.open(&folder, false, &self.host.system_folders()?)?;
                 installer
             }
         };
-        let installer = self.0.installer(brought.clone());
         let id = app.id.clone();
         let mut is_there = false;
         let run = Run {
             id: &id,
-            program: &installer,
+            program: &brought,
             permissions: &permissions,
             installs: true,
         };
         // One that only starts the real installer has put nothing into the start menu yet.
-        let ended = self.0.run(run, &mut |ended| {
-            let programs = match self.0.programs(&id) {
+        let ended = self.guest.run(run, &mut |ended| {
+            let programs = match self.guest.programs(&id) {
                 Ok(programs) if ended.code == 0 && !programs.is_empty() => programs,
                 _ => return false,
             };
@@ -206,12 +188,12 @@ impl<P: Platform> Sandbox<P> {
             is_there
         })?;
         if is_there {
-            return self.after_install(app, &ended);
+            if let Some(now) = self.look_again(&app.id)? {
+                *app = now;
+            }
+            return Ok(());
         }
-        if let Some(need) = ended.need() {
-            return self.refuse(&app.name, need);
-        }
-        app.take(self.0.programs(&app.id)?);
+        app.take(self.guest.programs(&app.id)?);
         if app.programs.is_empty() {
             if ended.code != 0 {
                 return Err(format!(
@@ -222,32 +204,23 @@ impl<P: Platform> Sandbox<P> {
             }
             // What a package installs is there, and is started by its path. Only a program can be
             // one that needs no installation.
-            if installer == brought {
+            if is_program(&brought.path) {
                 app.take(vec![brought]);
                 // It goes on needing what is beside it.
                 app.permissions = permissions;
             }
         }
-        self.keep(app)?;
-        Ok(Outcome::Done(()))
+        self.keep(app)
     }
 
     /// Writes `app` down as it is now, and has the host show it.
     fn keep(&self, app: &App) -> Result<(), String> {
-        self.0.keep(&app.id, &app.json().to_string())?;
-        self.0.show_app(app)
-    }
-
-    /// What is left to do for an app that was installed while programs of it went on.
-    fn after_install(&self, app: &mut App, ended: &Ended) -> Result<Outcome<()>, String> {
-        if ended.driver {
-            // The app itself tried, on its first run.
-            self.refuse::<()>(&app.name, Need::Driver)?;
-        }
-        if let Some(now) = self.look_again(&app.id)? {
-            *app = now;
-        }
-        Ok(Outcome::Done(()))
+        self.host.keep(&app.id, &app.json().to_string())?;
+        // An app without its picture is shown all the same.
+        let pictures: Vec<_> = (app.programs.iter())
+            .map(|program| self.guest.picture(program).unwrap_or_default())
+            .collect();
+        self.host.show_app(app, &pictures)
     }
 
     /// Has the host show the programs that are in the app's start menu now: it may have brought
@@ -256,7 +229,7 @@ impl<P: Platform> Sandbox<P> {
         let Ok(mut app) = self.find(id.as_str()) else {
             return Ok(None);
         };
-        let programs = self.0.programs(id)?;
+        let programs = self.guest.programs(id)?;
         if !programs.is_empty() && programs != app.programs {
             app.take(programs);
             self.keep(&app)?;
@@ -266,7 +239,7 @@ impl<P: Platform> Sandbox<P> {
 
     /// Runs the program of the app `id` that is called `program`, or is at that path as the app
     /// sees it. Without a name it is the only one the app has.
-    pub fn run(&self, id: &str, program: Option<&str>) -> Result<Outcome<u32>, String> {
+    pub fn run(&self, id: &str, program: Option<&str>) -> Result<u32, String> {
         let app = self.find(id)?;
         let by_path;
         let program = match program {
@@ -291,31 +264,21 @@ impl<P: Platform> Sandbox<P> {
                 }
             }
         };
+        self.guest.ready()?;
         let run = Run {
             id: &app.id,
             program,
             permissions: &app.permissions,
             installs: false,
         };
-        let ended = self.0.run(run, &mut |_| true)?;
+        let ended = self.guest.run(run, &mut |_| true)?;
         self.look_again(&app.id)?;
-        match ended.need() {
-            Some(need) => self.refuse(&program.name, need),
-            None => Ok(Outcome::Done(ended.code)),
-        }
+        Ok(ended.code)
     }
 
-    fn refuse<T>(&self, name: &str, need: Need) -> Result<Outcome<T>, String> {
-        let notice = cannot_run(self.0.language(), name, need);
-        Ok(Outcome::CannotRun {
-            need,
-            open_in_dsw: self.0.show(&notice)?,
-        })
-    }
-
-    /// Removes the app `id` with everything it ever wrote.
+    /// Removes the app `id`. Nothing of it is left on the host.
     pub fn remove(&self, id: &str) -> Result<(), String> {
-        self.0.remove(&self.existing(id)?)
+        self.take_out(&self.existing(id)?)
     }
 
     /// Changes what the app `id` may use, from its next start on.
@@ -325,9 +288,15 @@ impl<P: Platform> Sandbox<P> {
         change: impl FnOnce(&mut Permissions, &[String]) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut app = self.find(id)?;
-        change(&mut app.permissions, &self.0.system_folders()?)?;
-        self.0.keep(&app.id, &app.json().to_string())
+        change(&mut app.permissions, &self.host.system_folders()?)?;
+        self.host.keep(&app.id, &app.json().to_string())
     }
+}
+
+/// Whether the file at `path` is a program itself, and no package that another one reads.
+fn is_program(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ending)| same(ending, "exe"))
 }
 
 /// The folder of the installer `file`, and the installer where it is.
@@ -363,31 +332,37 @@ fn several(id: &str, programs: &[Program]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
+
+    use dsx_base::allowed::Use;
 
     use super::*;
 
-    /// A host that has what a test gives it.
+    /// What a host keeps and shows.
     #[derive(Default)]
-    struct Host {
+    struct Desktop {
         records: RefCell<BTreeMap<String, String>>,
-        /// What was made for an app and is there still.
-        made: RefCell<Vec<Id>>,
-        /// How each run ends, and what the installer leaves in the start menu.
+        /// The names in its menu of programs, and how many have a picture.
+        entries: RefCell<BTreeMap<String, (Vec<String>, usize)>>,
+    }
+
+    /// A guest that has what a test gives it.
+    #[derive(Default)]
+    struct Inside {
+        is_off: bool,
+        /// The apps that something of is in the guest.
+        has: RefCell<Vec<Id>>,
+        /// How each run ends, and what the installer leaves in the menu.
         ends: Ended,
         installs: Vec<Program>,
-        /// The start menu each time a program of the run is gone while others go on.
+        /// The menu each time a program of the run is gone while others go on.
         goes_on: Vec<Vec<Program>>,
         now: RefCell<Option<Vec<Program>>>,
         ran: RefCell<Vec<(String, bool, Permissions)>>,
-        /// The names in the host's start menu.
-        entries: RefCell<BTreeMap<String, Vec<String>>>,
-        shown: RefCell<Vec<Notice>>,
-        opens_in_dsw: Cell<bool>,
     }
 
-    impl Platform for Host {
+    impl Host for Desktop {
         fn records(&self) -> Result<Vec<String>, String> {
             Ok(self.records.borrow().values().cloned().collect())
         }
@@ -406,37 +381,40 @@ mod tests {
             records.insert(id.to_string(), record.to_owned());
             Ok(())
         }
-        fn show_app(&self, app: &App) -> Result<(), String> {
-            let names = app.programs.iter().map(|program| program.name.clone());
-            let mut entries = self.entries.borrow_mut();
-            entries.insert(app.id.to_string(), names.collect());
-            Ok(())
-        }
         fn system_folders(&self) -> Result<Vec<String>, String> {
             Ok(vec![r"C:\Windows".into()])
         }
-        fn make(&self, id: &Id) -> Result<(), String> {
-            self.made.borrow_mut().push(id.clone());
+        fn show_app(&self, app: &App, pictures: &[Option<Vec<u8>>]) -> Result<(), String> {
+            assert_eq!(pictures.len(), app.programs.len());
+            let names = app.programs.iter().map(|program| program.name.clone());
+            let shown = (names.collect(), pictures.iter().flatten().count());
+            self.entries.borrow_mut().insert(app.id.to_string(), shown);
             Ok(())
         }
-        fn bring(&self, _: &Id, file: &Path) -> Result<Program, String> {
-            Ok(program(&file.file_stem().unwrap().to_string_lossy()))
+        fn remove(&self, id: &Id) -> Result<(), String> {
+            self.records.borrow_mut().remove(id.as_str());
+            self.entries.borrow_mut().remove(id.as_str());
+            Ok(())
         }
-        fn installer(&self, file: Program) -> Program {
-            if !file.name.starts_with("Package") {
-                return file;
-            }
-            Program {
-                arguments: file.path,
-                ..program("reader")
+    }
+
+    impl Guest for Inside {
+        fn ready(&self) -> Result<(), String> {
+            match self.is_off {
+                true => Err("it does not run".into()),
+                false => Ok(()),
             }
         }
-        fn programs(&self, _: &Id) -> Result<Vec<Program>, String> {
-            let now = self.now.borrow().clone();
-            Ok(now.unwrap_or(self.installs.clone()))
+        fn bring(&self, id: &Id, file: &Path) -> Result<Program, String> {
+            self.has.borrow_mut().push(id.clone());
+            let name = file.file_name().unwrap().to_string_lossy();
+            Ok(Program {
+                name: file.file_stem().unwrap().to_string_lossy().into_owned(),
+                path: format!(r"C:\Users\Me\Downloads\{name}"),
+                ..Program::default()
+            })
         }
         fn run(&self, run: Run, goes_on: &mut dyn FnMut(&Ended) -> bool) -> Result<Ended, String> {
-            assert!(self.made.borrow().contains(run.id));
             self.ran.borrow_mut().push((
                 run.program.path.clone(),
                 run.installs,
@@ -451,18 +429,26 @@ mod tests {
             self.now.replace(None);
             Ok(self.ends.clone())
         }
+        fn programs(&self, _: &Id) -> Result<Vec<Program>, String> {
+            let now = self.now.borrow().clone();
+            Ok(now.unwrap_or(self.installs.clone()))
+        }
+        fn picture(&self, program: &Program) -> Result<Option<Vec<u8>>, String> {
+            match &*program.name {
+                "Tool" => Err("it has gone".into()),
+                _ => Ok(Some(vec![1])),
+            }
+        }
         fn remove(&self, id: &Id) -> Result<(), String> {
-            self.made.borrow_mut().retain(|made| made != id);
-            self.records.borrow_mut().remove(id.as_str());
-            self.entries.borrow_mut().remove(id.as_str());
+            self.has.borrow_mut().retain(|has| has != id);
             Ok(())
         }
-        fn language(&self) -> UiLanguage {
-            UiLanguage::English
-        }
-        fn show(&self, notice: &Notice) -> Result<bool, String> {
-            self.shown.borrow_mut().push(notice.clone());
-            Ok(self.opens_in_dsw.get())
+    }
+
+    fn sandbox(guest: Inside) -> Sandbox<Desktop, Inside> {
+        Sandbox {
+            host: Desktop::default(),
+            guest,
         }
     }
 
@@ -474,45 +460,41 @@ mod tests {
         }
     }
 
-    fn install(host: Host) -> (Sandbox<Host>, Result<Outcome<App>, String>) {
-        let sandbox = Sandbox(host);
-        let installed = sandbox.install(
-            Path::new("App Setup.exe"),
-            With::Nothing,
-            Permissions::default(),
-            |_| {},
-        );
-        (sandbox, installed)
+    fn installed(sandbox: &Sandbox<Desktop, Inside>, file: &str) -> Result<App, String> {
+        let permissions = Permissions::default();
+        sandbox.install(Path::new(file), With::Nothing, permissions, |_| {})
     }
 
-    fn is_empty(sandbox: &Sandbox<Host>) -> bool {
-        sandbox.0.records.borrow().is_empty()
-            && sandbox.0.made.borrow().is_empty()
-            && sandbox.0.entries.borrow().is_empty()
+    fn is_empty(sandbox: &Sandbox<Desktop, Inside>) -> bool {
+        sandbox.host.records.borrow().is_empty()
+            && sandbox.host.entries.borrow().is_empty()
+            && sandbox.guest.has.borrow().is_empty()
     }
 
     #[test]
-    fn w_fr11_an_installed_app_runs_with_what_it_is_allowed_and_leaves_nothing() {
-        let (sandbox, installed) = install(Host {
+    fn x_fr34_an_installed_app_runs_with_what_it_is_allowed_and_leaves_nothing() {
+        let sandbox = sandbox(Inside {
             installs: vec![program("App")],
-            ..Host::default()
+            ..Inside::default()
         });
-        let Ok(Outcome::Done(app)) = installed else {
-            panic!("{installed:?}");
-        };
+        let app = installed(&sandbox, "App Setup.exe").unwrap();
         assert_eq!((app.id.as_str(), &*app.name), ("app-setup", "App"));
         assert_eq!(sandbox.list().unwrap(), std::slice::from_ref(&app));
         sandbox
-            .permit("app-setup", |may, kept| may.open(r"D:\Work", true, kept))
+            .permit("app-setup", |may, kept| {
+                may.set("network", true);
+                may.open(r"D:\Work", true, kept)
+            })
             .unwrap();
-        assert_eq!(sandbox.run("app-setup", None), Ok(Outcome::Done(0)));
-        assert_eq!(sandbox.run("app-setup", Some("app")), Ok(Outcome::Done(0)));
-        let ran = sandbox.0.ran.take();
-        assert_eq!(ran[0].0, r"C:\Program Files\App\App Setup.exe");
+        assert_eq!(sandbox.run("app-setup", None), Ok(0));
+        assert_eq!(sandbox.run("app-setup", Some("app")), Ok(0));
+        let ran = sandbox.guest.ran.take();
+        assert_eq!(ran[0].0, r"C:\Users\Me\Downloads\App Setup.exe");
         assert!(ran[0].1 && ran[0].2 == Permissions::default());
         assert_eq!(ran[1].0, r"C:\Program Files\App\App.exe");
         assert!(!ran[1].1);
         assert_eq!(ran[1].2.folders, [(r"D:\Work".to_owned(), true)]);
+        assert!(ran[1].2.grants.has(Use::Network) && !ran[1].2.grants.has(Use::Camera));
         sandbox.remove("app-setup").unwrap();
         assert!(is_empty(&sandbox));
         assert!(sandbox.run("app-setup", None).is_err());
@@ -520,51 +502,54 @@ mod tests {
     }
 
     #[test]
-    fn w_fr11_an_app_is_installed_when_its_installer_ended_though_it_goes_on() {
+    fn x_fr34_an_app_is_installed_when_its_installer_ended_though_it_goes_on() {
         // A program that starts the real installer and ends, the installer, and then the app.
-        let sandbox = Sandbox(Host {
+        let sandbox = sandbox(Inside {
             goes_on: vec![vec![], vec![program("App")]],
             installs: vec![program("App"), program("Tool")],
-            ..Host::default()
+            ..Inside::default()
         });
         let mut told = Vec::new();
         let file = Path::new("App Setup.exe");
-        let installed = sandbox.install(file, With::Nothing, Permissions::default(), |app| {
+        let app = sandbox.install(file, With::Nothing, Permissions::default(), |app| {
             assert_eq!(sandbox.list().unwrap(), std::slice::from_ref(app));
             told.push(app.programs.len());
         });
         assert_eq!(told, [1]);
         // What came later is there as well.
-        let Ok(Outcome::Done(app)) = installed else {
-            panic!("{installed:?}");
-        };
+        let app = app.unwrap();
         assert_eq!(app.programs.len(), 2);
         assert_eq!(sandbox.list().unwrap(), [app]);
     }
 
     #[test]
-    fn w_fr11_the_host_shows_the_programs_the_app_has_now() {
-        let (sandbox, _) = install(Host {
+    fn x_fr34_the_host_shows_the_programs_the_app_has_now() {
+        let before = sandbox(Inside {
             installs: vec![program("App")],
-            ..Host::default()
+            ..Inside::default()
         });
-        let shown = |sandbox: &Sandbox<Host>| sandbox.0.entries.borrow()["app-setup"].clone();
-        assert_eq!(shown(&sandbox), ["App"]);
-        // It brings itself up to date while it runs.
-        let sandbox = Sandbox(Host {
-            installs: vec![program("App"), program("Tool")],
-            ..sandbox.0
-        });
-        sandbox.run("app-setup", None).unwrap();
-        assert_eq!(shown(&sandbox), ["App", "Tool"]);
-        assert_eq!(sandbox.find("app-setup").unwrap().programs.len(), 2);
+        installed(&before, "App Setup.exe").unwrap();
+        let shown = |it: &Sandbox<Desktop, Inside>| it.host.entries.borrow()["app-setup"].clone();
+        assert_eq!(shown(&before), (vec!["App".to_owned()], 1));
+        // It brings itself up to date while it runs. The new one has no picture, and is shown.
+        let after = Sandbox {
+            host: before.host,
+            guest: Inside {
+                installs: vec![program("App"), program("Tool")],
+                ..Inside::default()
+            },
+        };
+        after.run("app-setup", None).unwrap();
+        let names = ["App", "Tool"].map(str::to_owned).to_vec();
+        assert_eq!(shown(&after), (names, 1));
+        assert_eq!(after.find("app-setup").unwrap().programs.len(), 2);
     }
 
     #[test]
-    fn w_fr11_an_app_removed_while_it_goes_on_stays_removed() {
-        let sandbox = Sandbox(Host {
+    fn x_fr34_an_app_removed_while_it_goes_on_stays_removed() {
+        let sandbox = sandbox(Inside {
             goes_on: vec![vec![program("App")]],
-            ..Host::default()
+            ..Inside::default()
         });
         let file = Path::new("App Setup.exe");
         sandbox
@@ -576,72 +561,74 @@ mod tests {
     }
 
     #[test]
-    fn w_fr11_an_installer_that_fails_leaves_nothing() {
-        let (sandbox, installed) = install(Host {
-            ends: Ended {
-                code: 5,
-                ..Ended::default()
-            },
-            ..Host::default()
+    fn x_fr34_an_installer_that_fails_leaves_nothing() {
+        let sandbox = sandbox(Inside {
+            ends: Ended { code: 5 },
+            ..Inside::default()
         });
-        assert!(installed.unwrap_err().contains("ended with 5"));
+        let why = installed(&sandbox, "App Setup.exe").unwrap_err();
+        assert!(why.contains("ended with 5"));
         assert!(is_empty(&sandbox));
-        assert!(sandbox.0.shown.borrow().is_empty());
     }
 
     #[test]
-    fn w_fr11_a_program_that_needs_no_installation_is_the_app() {
-        let (sandbox, installed) = install(Host::default());
-        let Ok(Outcome::Done(app)) = installed else {
-            panic!("{installed:?}");
-        };
-        assert_eq!(app.programs, [program("App Setup")]);
-        assert_eq!(sandbox.run("app-setup", None), Ok(Outcome::Done(0)));
+    fn x_fr34_nothing_is_written_down_of_an_app_while_the_guest_does_not_run() {
+        let sandbox = sandbox(Inside {
+            is_off: true,
+            ..Inside::default()
+        });
+        let why = installed(&sandbox, "App Setup.exe").unwrap_err();
+        assert_eq!(why, "it does not run");
+        assert!(is_empty(&sandbox) && sandbox.guest.ran.borrow().is_empty());
     }
 
     #[test]
-    fn w_fr11_a_package_is_installed_by_what_reads_it_and_is_no_program() {
+    fn x_fr34_a_program_that_needs_no_installation_is_the_app() {
+        let sandbox = sandbox(Inside::default());
+        let app = installed(&sandbox, "App Setup.exe").unwrap();
+        assert_eq!(app.programs.len(), 1);
+        assert_eq!(app.programs[0].path, r"C:\Users\Me\Downloads\App Setup.exe");
+        assert_eq!(sandbox.run("app-setup", None), Ok(0));
+    }
+
+    #[test]
+    fn x_fr34_a_package_is_no_program() {
         for installs in [vec![program("App")], vec![]] {
-            let sandbox = Sandbox(Host {
+            let sandbox = sandbox(Inside {
                 installs: installs.clone(),
-                ..Host::default()
+                ..Inside::default()
             });
-            let file = Path::new("Package.msi");
-            let installed = sandbox.install(file, With::Nothing, Permissions::default(), |_| {});
-            let Ok(Outcome::Done(app)) = installed else {
-                panic!("{installed:?}");
-            };
-            assert_eq!(sandbox.0.ran.borrow()[0].0, program("reader").path);
+            let app = installed(&sandbox, "Package.msi").unwrap();
+            let opened = sandbox.guest.ran.borrow()[0].0.clone();
+            assert_eq!(opened, r"C:\Users\Me\Downloads\Package.msi");
             assert_eq!(app.programs, installs);
             // One that shows no program has them all the same.
             assert_eq!(sandbox.run("package", None).is_ok(), !installs.is_empty());
             let by_path = sandbox.run("package", Some(r"C:\Tools\tool.exe"));
-            assert_eq!(by_path, Ok(Outcome::Done(0)));
+            assert_eq!(by_path, Ok(0));
         }
     }
 
     #[test]
-    fn w_fr11_an_installer_of_several_files_reads_its_folder_while_it_installs() {
+    fn x_fr34_an_installer_of_several_files_reads_its_folder_while_it_installs() {
         let folder = std::path::absolute("disk").unwrap();
         let file = folder.join("App Setup.exe");
         let folder = folder.to_string_lossy().into_owned();
         // What installs nothing is a program that needs the files beside it from then on.
         for (installs, stays_open) in [(vec![program("App")], false), (vec![], true)] {
-            let sandbox = Sandbox(Host {
+            let sandbox = sandbox(Inside {
                 installs,
-                ..Host::default()
+                ..Inside::default()
             });
-            let installed = sandbox.install(&file, With::ItsFolder, Permissions::default(), |_| {});
+            let app = sandbox.install(&file, With::ItsFolder, Permissions::default(), |_| {});
             if !cfg!(windows) {
                 // The folder has no drive there.
-                assert!(installed.is_err());
+                assert!(app.is_err());
                 continue;
             }
-            let Ok(Outcome::Done(app)) = installed else {
-                panic!("{installed:?}");
-            };
+            let app = app.unwrap();
             let open = [(folder.clone(), false)];
-            let ran = sandbox.0.ran.take();
+            let ran = sandbox.guest.ran.take();
             assert_eq!(ran[0].0, file.to_string_lossy());
             assert_eq!(ran[0].2.folders, open);
             assert_eq!(app.permissions.folders == open, stays_open);
@@ -650,11 +637,12 @@ mod tests {
     }
 
     #[test]
-    fn w_fr11_of_several_programs_the_user_says_which() {
-        let (sandbox, _) = install(Host {
+    fn x_fr34_of_several_programs_the_user_says_which() {
+        let sandbox = sandbox(Inside {
             installs: vec![program("One"), program("Two")],
-            ..Host::default()
+            ..Inside::default()
         });
+        installed(&sandbox, "App Setup.exe").unwrap();
         assert!(sandbox
             .run("app-setup", None)
             .unwrap_err()
@@ -664,47 +652,6 @@ mod tests {
         assert!(sandbox
             .run("app-setup", Some(r"C:\Tools\three.exe"))
             .is_ok());
-        assert_eq!(sandbox.0.ran.borrow()[2].0, r"C:\Tools\three.exe");
-    }
-
-    #[test]
-    fn w_fr12_an_app_that_installs_a_driver_is_told_of_and_offered_in_dsw() {
-        for opens in [false, true] {
-            let (sandbox, installed) = install(Host {
-                ends: Ended {
-                    driver: true,
-                    ..Ended::default()
-                },
-                opens_in_dsw: Cell::new(opens),
-                ..Host::default()
-            });
-            let expected = Outcome::CannotRun {
-                need: Need::Driver,
-                open_in_dsw: opens,
-            };
-            assert_eq!(installed, Ok(expected));
-            assert!(is_empty(&sandbox));
-            let shown = sandbox.0.shown.take();
-            assert_eq!(shown.len(), 1);
-            assert_eq!(shown[0].open_in_dsw, "Open in DSW");
-            assert!(shown[0].heading.contains("App Setup"));
-        }
-    }
-
-    #[test]
-    fn w_fr12_an_installer_that_does_without_its_service_installed_the_app() {
-        for (code, is_told) in [(0, false), (1603, true)] {
-            let (sandbox, installed) = install(Host {
-                ends: Ended {
-                    code,
-                    service: true,
-                    driver: false,
-                },
-                installs: vec![program("App")],
-                ..Host::default()
-            });
-            assert_eq!(matches!(installed, Ok(Outcome::CannotRun { .. })), is_told);
-            assert_eq!(is_empty(&sandbox), is_told);
-        }
+        assert_eq!(sandbox.guest.ran.borrow()[2].0, r"C:\Tools\three.exe");
     }
 }
