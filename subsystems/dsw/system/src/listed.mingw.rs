@@ -521,6 +521,10 @@ pub fn list(system: &Path, folders: &[&str], before: Option<&Before<'_>>) -> io:
     })
 }
 
+/// What the user is told when this computer's system put another file in the place of one that the guest did not read yet.
+pub const CHANGED: &str =
+    "Windows on this computer was updated: close the apps of DSW and open them again";
+
 /// What those files hold. A file that was read once stays open, so that it is the same one until the end, also when this
 /// computer's system puts another in its place.
 pub struct Held {
@@ -558,7 +562,7 @@ impl Held {
         let now = (id(&found).map_err(failed)?, len, times.LastWriteTime as u64);
         if now != (known.id, known.len, known.times.written) {
             return Err(io::Error::other(format!(
-                "{below} is another one than when the disk was made"
+                "{below} is another one than when the disk was made: {CHANGED}"
             )));
         }
         let found = Arc::new(found);

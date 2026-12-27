@@ -22,6 +22,8 @@ roxmltree = "0.20"
 dsx-base = { path = "../../../dsx/base" }
 # The table of the disk, as memory that the host may take back.
 dsx-memory = { path = "../../../dsx/memory" }
+# Whoever reads the disk reads it as any other bytes.
+dsx-files = { path = "../../../dsx/files" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

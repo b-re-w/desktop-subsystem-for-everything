@@ -9,13 +9,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
 use dsw_volume::disk::{sectors_of_volume, BEFORE};
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
 use dsw_volume::volume::Volume;
+use dsx_files::bytes::Bytes;
 use dsx_memory::ShownFile;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
@@ -73,6 +75,42 @@ impl State {
     }
 }
 
+type Found = Result<Volume<Held>, String>;
+
+/// The disk of a guest that starts meanwhile. Whoever reads it first waits until it is ready.
+///
+/// A guest is given nothing of a disk that is not looked at yet, not even of a folder that is: a file may have a name in
+/// another one, and what is in use on the disk is told by all of them together.
+pub struct Coming {
+    thread: Mutex<Option<JoinHandle<Found>>>,
+    volume: OnceLock<Found>,
+}
+
+impl Coming {
+    /// The volume, once it is ready.
+    pub fn volume(&self) -> Result<&Volume<Held>, String> {
+        let volume = self.volume.get_or_init(|| {
+            let thread = self
+                .thread
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let done = thread.map(JoinHandle::join);
+            match done {
+                Some(Ok(volume)) => volume,
+                _ => Err("looking at the disk broke off".to_owned()),
+            }
+        });
+        volume.as_ref().map_err(Clone::clone)
+    }
+}
+
+impl Bytes for Coming {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        self.volume().map_err(io::Error::other)?.read(at, into)
+    }
+}
+
 fn open_table(path: &Path) -> io::Result<Option<Table>> {
     let file = match File::open(path) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -119,6 +157,15 @@ impl Disk {
     /// Sees that the disk is as this computer's system is now. Whether there was anything to do.
     pub fn ready(&self, says: Says<'_>) -> Result<bool, String> {
         self.look(says).map(|(_, done)| done)
+    }
+
+    /// Gets the disk ready beside what the caller goes on with. `says` is told what goes on, by another thread.
+    pub fn begin(self, says: impl Fn(&str) + Send + Sync + 'static) -> Coming {
+        let thread = std::thread::spawn(move || self.open(&says));
+        Coming {
+            thread: Mutex::new(Some(thread)),
+            volume: OnceLock::new(),
+        }
     }
 
     /// The disk's volume, as this computer's system is now.
@@ -308,6 +355,14 @@ mod tests {
         fs::remove_file(system.join("INF/one.inf")).unwrap();
         let third = disk.open(quiet).unwrap();
         assert!(!names(&third).contains(&r"Windows\INF\one.inf".to_owned()));
+        // Whoever starts goes on meanwhile, and hears of what is wrong when it reads.
+        let coming = Disk::new(system.clone(), top.join("kept")).begin(|_| {});
+        let mut boot = [0; 512];
+        coming.read(0, &mut boot).unwrap();
+        assert_eq!(&boot[3..7], b"NTFS");
+        let none = Disk::new(top.join("none"), top.join("other")).begin(|_| {});
+        assert!(none.read(0, &mut boot).is_err() && none.volume().is_err());
+        drop(coming);
         // A table that is cut off is made again.
         drop((first, second, third));
         let number = State::read(&disk.folder).unwrap().table;

@@ -460,6 +460,7 @@ dependencies = [
  "dsw-nt",
  "dsw-volume",
  "dsx-base",
+ "dsx-files",
  "dsx-memory",
  "roxmltree",
  "sha1",
