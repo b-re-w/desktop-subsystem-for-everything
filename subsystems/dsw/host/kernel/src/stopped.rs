@@ -13,7 +13,7 @@ use dsx_syscall::x86_64::{Reg, Value};
 use crate::reasons::{advice, name};
 
 const PAGE_FAULT: u8 = 14;
-/// How many faults are told with their stacks: the first one, and of the next those that are no page faults.
+/// How many faults are told with their stacks beside the first one: of those that only a mistake makes.
 const WHOLE: usize = 4;
 
 /// The place `at` as `library+distance`, and by its name when it is the kernel's. `None` when no library
@@ -267,6 +267,13 @@ pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, a
     }
 }
 
+/// Whether nothing but a mistake makes such a fault. Page faults are ordinary, but for the lowest addresses:
+/// nothing is ever there, and code comes there by a pointer that was not filled in.
+fn is_wrong(fault: &Fault) -> bool {
+    const LOWEST: u64 = 0x1_0000;
+    fault.vector != PAGE_FAULT || fault.address < LOWEST
+}
+
 /// Says what is known of how a run stands, and gives where it does.
 pub fn told(
     ready: &Ready,
@@ -275,6 +282,7 @@ pub fn told(
     ran: &Ran,
     standing: &Standing,
 ) -> String {
+    let mut whole = 0;
     for (
         index,
         Met {
@@ -285,7 +293,8 @@ pub fn told(
     ) in ran.faults.iter().enumerate()
     {
         println!("{}", fault(ready, symbols, one));
-        if index == 0 || (index < WHOLE && one.vector != PAGE_FAULT) {
+        if index == 0 || (whole < WHOLE && is_wrong(one)) {
+            whole += 1;
             let [rcx, rdx, r8, r9] = standing.given;
             println!(
                 "  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}, rax {:#x}",
@@ -350,4 +359,21 @@ pub fn told(
         );
     }
     stands(ready, symbols, standing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr1_a_fault_at_a_pointer_that_was_not_filled_in_is_told_whole() {
+        let fault = |vector: u8, address: u64| Fault {
+            vector,
+            code: 0x10,
+            address,
+            at: 0,
+        };
+        assert!(is_wrong(&fault(PAGE_FAULT, 0)) && is_wrong(&fault(13, 0)));
+        assert!(!is_wrong(&fault(PAGE_FAULT, 0xFFFF_C182_CD00_0000)));
+    }
 }
