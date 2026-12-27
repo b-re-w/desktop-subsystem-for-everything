@@ -554,6 +554,14 @@ pub trait Process: Send + Sync + 'static {
         String::new()
     }
 
+    /// What is known of the page that the kernel has at byte `at` of its memory and the guest at `guest`, in
+    /// words: for a report of one that has not what the guest wrote. It waits for whoever changes the
+    /// process's memory.
+    #[cfg(feature = "settle-dump")]
+    fn page_said(&self, _guest: u64, _at: u64) -> String {
+        String::new()
+    }
+
     /// Ends the process, whose address space the kernel closed. Once this returns, none of its
     /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
     fn over(&self);
@@ -2133,6 +2141,9 @@ pub struct Guests<H: Host = ThisHost> {
     /// garbage.
     #[cfg(feature = "settle-dump")]
     bursts: crate::spent_since::Bursts,
+    /// What was done lately to pages of the kernel's memory.
+    #[cfg(feature = "settle-dump")]
+    pages_done: crate::spent_since::PagesDone,
 }
 
 /// The processes that `host` makes ahead over `memory`.
@@ -2210,6 +2221,8 @@ impl<H: Host> Guests<H> {
             reached: Default::default(),
             #[cfg(feature = "settle-dump")]
             bursts: Default::default(),
+            #[cfg(feature = "settle-dump")]
+            pages_done: Default::default(),
         }
     }
 
@@ -3306,6 +3319,9 @@ impl<H: Host> Guests<H> {
                 },
             );
             moved.insert(at, place);
+            #[cfg(feature = "settle-dump")]
+            self.pages_done
+                .note("goes to a process that begins", at, 1, space);
         }
         if moved.is_empty() {
             return Vec::new();
@@ -3441,6 +3457,9 @@ impl<H: Host> Guests<H> {
             if owner == Owner::New {
                 self.zero(at);
                 if owners.from_new(at, Owner::Kernel) {
+                    #[cfg(feature = "settle-dump")]
+                    self.pages_done
+                        .note("new, and zeros in the kernel's memory", at, 1, 0);
                     fresh.push(at);
                     continue;
                 }
@@ -3501,6 +3520,15 @@ impl<H: Host> Guests<H> {
                 self.zero(at);
             }
             owners.set(at, if lost { Owner::Lost } else { Owner::Kernel });
+            #[cfg(feature = "settle-dump")]
+            {
+                let what = if lost {
+                    "lost with its process"
+                } else {
+                    "brought"
+                };
+                self.pages_done.note(what, at, 1, space);
+            }
         }
         fresh
     }
@@ -3739,6 +3767,11 @@ impl<H: Host> Guests<H> {
     /// of ([`Guests::let_go_copies`]).
     fn copy_into(&self, to: u64, from: u64, space: u64, later: bool) -> bool {
         #[cfg(feature = "settle-dump")]
+        {
+            self.pages_done.note("is copied", from, 1, space);
+            self.pages_done.note("is to be a copy", to, 1, space);
+        }
+        #[cfg(feature = "settle-dump")]
         let _reached = self.reached.copy(to == from);
         let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
             return false;
@@ -3943,6 +3976,13 @@ impl<H: Host> Guests<H> {
         if let (Some(memory), Some(owners)) = (self.memory.get(), self.owners.get()) {
             owners.empty(at, pages, |at, pages| {
                 #[cfg(feature = "settle-dump")]
+                (self.pages_done).note(
+                    "the host has the kernel's page, as it is elsewhere",
+                    at,
+                    pages,
+                    0,
+                );
+                #[cfg(feature = "settle-dump")]
                 {
                     let mut held = vec![0; pages as usize];
                     memory.pages_held(at, &mut held);
@@ -3981,6 +4021,8 @@ impl<H: Host> Guests<H> {
     /// now. When that was the last page in use of its piece of the pool, the processes that were
     /// given the piece let go of it too: the host has its memory back only then.
     fn let_go_of(&self, memory: &Pool, at: u64) {
+        #[cfg(feature = "settle-dump")]
+        (self.pages_done).note("the host has the kernel's copy", at, 1, 0);
         if let Ok(gone) = memory.give_back(at, PAGE) {
             if !gone.is_empty() {
                 self.pieces_gone(&gone);
@@ -5423,6 +5465,8 @@ impl<H: Host> Spaces for Guests<H> {
             }
             let let_go = owners.release(at);
             owners.set(at, Owner::Kernel);
+            #[cfg(feature = "settle-dump")]
+            self.pages_done.note("free", at, 1, 0);
             if let Owner::Space { space, .. } = owner {
                 self.shut(at, 1, false);
                 // A space whose process went on with another program, or that is closed, has
@@ -6275,6 +6319,23 @@ impl<H: Host> Spaces for Guests<H> {
             }
         }
         format!("no space that is not locked has it, and {locked} are locked")
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn page_said(&self, space: u64, guest: u64, at: u64) -> String {
+        let owner = self
+            .owners
+            .get()
+            .map(|owners| (owners.of(at), owners.is_double(at)));
+        let theirs = self
+            .process_of(space)
+            .map_or_else(String::new, |it| it.page_said(guest, at));
+        let mut done = String::new();
+        // The pages that were there before it are named among its process's changes.
+        for page in crate::spent_since::pages_named(&theirs, at) {
+            done += &format!(" {page:#x}:{};", self.pages_done.of(page));
+        }
+        format!("space {space}, whose page it is and whether it has it twice: {owner:?};{done} {theirs}")
     }
 
     fn end_silent(&self, process: u32) -> bool {

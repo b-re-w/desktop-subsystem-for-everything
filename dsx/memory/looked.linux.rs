@@ -556,8 +556,10 @@ impl Looked {
     }
 
     fn due(&mut self, at: u64, len: u64, what: Due) {
+        // A copy is of one page. Two of the same page whose places lie side by side are two.
+        let joins = !matches!(what, Due::As { .. });
         if let Some((from, before, last)) = self.due.last_mut() {
-            if *last == what && *from + *before == at {
+            if joins && *last == what && *from + *before == at {
                 *before += len;
                 return;
             }
@@ -931,6 +933,22 @@ impl Calls for Looked {
         self.give_back()
     }
 
+    #[cfg(feature = "history")]
+    fn said_of(&self, at: u64) -> String {
+        self.inner.said_of(at)
+    }
+
+    #[cfg(feature = "history")]
+    fn came(&self, at: u64, len: u64) -> Option<u64> {
+        self.inner.came(at, len)
+    }
+
+    #[cfg(feature = "history")]
+    fn done_to(&self, at: u64, len: u64) -> String {
+        let how = self.part(at, len, at).and_then(|(.., how)| how);
+        format!("looked after: {how:?}; {}", self.history.of(at, len))
+    }
+
     fn unlooked(&mut self, at: u64) -> Result<Option<(u64, u64)>> {
         let around = self.unlooked_place(at)?;
         Ok(around
@@ -965,18 +983,38 @@ impl Calls for Looked {
             return Ok(());
         };
         // Looked after before any page can come there: the host would put one there itself. Where no code
-        // runs nobody touches it before, and it has its rights from the start.
+        // runs nobody is to touch it before, and it has its rights from the start.
         let first = if still { Access::READ_WRITE } else { NO_ACCESS };
         self.inner.map(at, len, first, Shows::Nothing)?;
+        #[cfg(feature = "history")]
+        let mut came = None;
         let looked = (self.inner.finish())
             .and_then(|()| outside.look_after(at, len).map_err(ended))
-            .and_then(|()| match still {
-                true => Ok(()),
-                false => {
-                    self.inner.protect(at, len, Access::READ_WRITE)?;
-                    self.inner.finish()
+            .and_then(|()| {
+                #[cfg(feature = "history")]
+                {
+                    came = self.inner.came(at, len);
+                }
+                // Until just now a touch or a read of the addresses, by whomever, had the host put a page
+                // there, and the guest's kernel has none there. Such a page would be in the way of the next
+                // one. From here on none comes but those that are put there, and these come after this.
+                self.inner.empty(at, len)?;
+                match still {
+                    true => Ok(()),
+                    false => {
+                        self.inner.protect(at, len, Access::READ_WRITE)?;
+                        self.inner.finish()
+                    }
                 }
             });
+        #[cfg(feature = "history")]
+        if let Some(came) = came {
+            self.note("a page had come before it was looked after", came, PAGE);
+            eprintln!(
+                "a page had come at {came:#x} before the {len:#x} bytes from {at:#x} were looked after, {}",
+                if still { "while no code ran" } else { "while the code could run" }
+            );
+        }
         match looked {
             Ok(()) => {
                 self.mark(at, len, How::Missing);

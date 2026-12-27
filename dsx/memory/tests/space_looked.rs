@@ -34,6 +34,8 @@ struct Counted {
     bare: Arc<AtomicU64>,
     /// Where it was asked last to let pages go.
     emptied: Arc<AtomicU64>,
+    /// An address that somebody reads as soon as it can be, once. 0 for none.
+    read_soon: Arc<AtomicU64>,
 }
 
 impl Counted {
@@ -93,6 +95,11 @@ impl Calls for Counted {
         self.one().take_file(number)
     }
     fn finish(&mut self) -> Result<()> {
+        let at = self.read_soon.load(Ordering::Relaxed);
+        let mut bytes = [1; 8];
+        if at != 0 && copy(false, at, bytes.as_mut_ptr()).is_ok() {
+            self.read_soon.store(0, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -106,6 +113,7 @@ struct Guest {
     count: Arc<AtomicU32>,
     bare: Arc<AtomicU64>,
     emptied: Arc<AtomicU64>,
+    read_soon: Arc<AtomicU64>,
     at: u64,
 }
 
@@ -126,12 +134,14 @@ fn guest_with(looked: bool, away: bool) -> Guest {
     let at = reserve(GUEST);
     let (count, bare) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU64::new(0)));
     let emptied = Arc::new(AtomicU64::new(0));
+    let read_soon = Arc::new(AtomicU64::new(0));
     let calls = Box::new(Counted {
         // SAFETY: the room and the guest's addresses were set aside above for this alone.
         inner: unsafe { local::Local::new(file) }.unwrap(),
         count: count.clone(),
         bare: bare.clone(),
         emptied: emptied.clone(),
+        read_soon: read_soon.clone(),
     });
     let calls: Box<dyn Calls> = match looked {
         true => {
@@ -162,6 +172,7 @@ fn guest_with(looked: bool, away: bool) -> Guest {
         count,
         bare,
         emptied,
+        read_soon,
         at,
     }
 }
@@ -1199,6 +1210,69 @@ fn nfr5_a_copy_comes_beside_a_page_that_came_back_to_its_place() {
     }
     assert_eq!(g.read(here), Some([6; 8]));
     assert_eq!(g.read(g.space.room().shelf(2 * PAGE)), Some([7; 8]));
+}
+
+/// Two threads write to a page they share at the same time, and the kernel copies it for each. The copies' places
+/// lie side by side, and each has what the page held: also the one that is mapped, whichever that is.
+#[test]
+fn nfr5_two_copies_of_one_page_whose_places_lie_side_by_side_both_have_its_bytes() {
+    let lets = host_lets();
+    for looked in [false, true] {
+        for mapped in [20, 21] {
+            let mut g = guest(looked);
+            let (at, other) = (g.page(3), g.page(4));
+            g.asks(&[own(at, 1, 0, BOTH), own(other, 1, 5 * PAGE, BOTH)]);
+            assert!(g.write(at, [7; 8]) && g.write(other, [6; 8]));
+            let copy = |to: u64, from: u64| Change::Copy {
+                at: to * PAGE,
+                from,
+            };
+            let unmap = |guest| Change::Unmap { guest, pages: 1 };
+            // The places around are looked after from here on.
+            g.asks(&[
+                own(at, 1, 0, Access::READ),
+                own(other, 1, 5 * PAGE, Access::READ),
+                copy(30, 5 * PAGE),
+                unmap(other),
+                own(other, 1, 30 * PAGE, BOTH),
+            ]);
+            g.asks(&[copy(20, 0), copy(21, 0), unmap(at)]);
+            g.asks(&[own(at, 1, mapped * PAGE, BOTH)]);
+            assert_eq!(g.read(at), Some([7; 8]), "changed from outside: {lets:?}");
+            assert!(g.write(at, [8; 8]));
+            let left = g.space.room().shelf((41 - mapped) * PAGE);
+            assert_eq!(g.read(left), Some([7; 8]));
+        }
+    }
+}
+
+/// Whoever reads an address in the moment before it is looked after has the host put a page there. The first
+/// page of the guest's comes there all the same, and is its own.
+#[test]
+fn nfr5_a_page_that_came_before_its_address_was_looked_after_is_in_nobodys_way() {
+    if host_lets() != Some(true) {
+        return;
+    }
+    let zeros = |guest| Change::Map {
+        guest,
+        pages: 1,
+        at: ZEROS,
+        access: Access::READ,
+    };
+    for write in [false, true] {
+        let mut g = guest(true);
+        let at = g.page(3);
+        g.read_soon.store(at, Ordering::Relaxed);
+        g.asks_still(&[match write {
+            true => own(at, 1, 0, BOTH),
+            false => zeros(at),
+        }]);
+        assert_eq!(g.read_soon.load(Ordering::Relaxed), 0, "it was read before");
+        assert_eq!(g.read(at), Some([0; 8]));
+        assert_eq!(g.write(at, [7; 8]), write);
+        // Nothing came to be where the guest has nothing.
+        assert_eq!(g.read(at + PAGE), None);
+    }
 }
 
 /// The kernel's process looks for a page on its place first, at any time: while the places are made ready

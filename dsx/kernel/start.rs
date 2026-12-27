@@ -3348,6 +3348,20 @@ fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
 }
 
 kernel_abi! {
+fn page_said(space: u64, address: u64, at: u64, text: *mut u8, capacity: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    let mut says = spaces.page_said(space, address, at);
+    says.retain(|letter| letter.is_ascii());
+    // What was done last is at the end.
+    let over = says.len().saturating_sub(capacity as usize);
+    // SAFETY: the kernel passes room of its own.
+    unsafe { told(&says[over..], text, capacity) as u64 }
+}
+}
+
+kernel_abi! {
 fn space_state(space: u64, state: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.state(space, State::of(state));

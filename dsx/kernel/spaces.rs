@@ -452,6 +452,14 @@ pub trait Spaces: Sync {
         String::new()
     }
 
+    /// What is known of the page that the program of `space` has at `guest` and the kernel at byte `at` of its
+    /// memory, in words: where it is, and what was done to it last. For a report of a page that has not what a
+    /// program wrote. It waits for whoever changes the process's memory. Only where a host is made to be
+    /// tested is anything known.
+    fn page_said(&self, _space: u64, _guest: u64, _at: u64) -> String {
+        String::new()
+    }
+
     /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
     /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
     /// runs it again at once. Otherwise the host keeps `task` in mind, and once the thread asks

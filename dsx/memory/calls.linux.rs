@@ -126,6 +126,20 @@ pub trait Calls: Send {
         String::new()
     }
 
+    /// The first of the `len` bytes from `at` where the process has a page, which this does not bring, among the
+    /// first 512 pages. `None` also where the host does not say.
+    #[cfg(feature = "history")]
+    fn came(&self, _at: u64, _len: u64) -> Option<u64> {
+        None
+    }
+
+    /// What was done lately to a page at the `len` bytes from `at`, in words, for a message about one that has
+    /// not what a program wrote.
+    #[cfg(feature = "history")]
+    fn done_to(&self, _at: u64, _len: u64) -> String {
+        String::new()
+    }
+
     /// Has every call asked for so far made, without waiting for them.
     fn leave(&mut self) -> Result<()> {
         self.finish()

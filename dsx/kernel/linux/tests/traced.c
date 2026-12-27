@@ -125,7 +125,7 @@ struct own *touch(struct own *own);
 long start_thread(word top, struct own *own);
 void handled(void);
 void work(struct own *own);
-void begin(void);
+void begin(const word *stack);
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f);
 
@@ -140,7 +140,8 @@ static long call(long number, long a, long b, long c, long d)
 enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
        PTRACE = 101, USAGE = 98, READ_AT = 17, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
        READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
-       PROTECT = 10, UNMAP = 11, MEMORY_FILE = 319, TRUNCATE = 77, KILL = 62, READ_LIST = 19, WRITE_LIST = 20 };
+       PROTECT = 10, UNMAP = 11, MEMORY_FILE = 319, TRUNCATE = 77, KILL = 62, READ_LIST = 19, WRITE_LIST = 20,
+       EXECVE = 59, MOUNT = 165, REBOOT = 169 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -254,6 +255,7 @@ __asm__(
 "	.text\n"
 "	.globl _start\n"
 "_start:	xorl %ebp, %ebp\n"
+"	movq %rsp, %rdi\n"
 "	andq $-16, %rsp\n"
 "	call begin\n"
 "	ud2\n"
@@ -284,7 +286,8 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
        PTRACE = 117, USAGE = 165, READ_AT = 67, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
        READ_OTHER = 270, WRITE_OTHER = 271, OPEN = 56, CLOSE = 57, MAP = 222,
-       PROTECT = 226, UNMAP = 215, MEMORY_FILE = 279, TRUNCATE = 46, KILL = 129, READ_LIST = 65, WRITE_LIST = 66 };
+       PROTECT = 226, UNMAP = 215, MEMORY_FILE = 279, TRUNCATE = 46, KILL = 129, READ_LIST = 65, WRITE_LIST = 66,
+       EXECVE = 221, MOUNT = 40, REBOOT = 142 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -386,6 +389,7 @@ __asm__(
 "	.text\n"
 "	.globl _start\n"
 "_start:	mov x29, #0\n"
+"	mov x0, sp\n"
 "	bl begin\n"
 "	brk #1\n"
 "	.globl start_thread\n"
@@ -489,6 +493,36 @@ static __attribute__((noreturn)) void wrong(const char *what, word one, word two
 {
 	const word both[2] = { one, two };
 
+	say(what, both, 2);
+	for (;;)
+		call(EXIT_ALL, 1, 0, 0, 0);
+}
+
+/*
+ * Has the kernel say in its log what is known of the page at `at`, where it was made to be tested: what its
+ * tables have there, where the host has it, and what was done to it last (arch/hosted/mm/page_said_test.c).
+ */
+static void say_page(const volatile void *at)
+{
+	const word address = (word)at;
+	long file = call(OPEN, -100, (long)"/proc/hosted_page", 1, 0);
+
+	if (file < 0)
+		return;
+	call(WRITE, file, (long)&address, sizeof(address), 0);
+	call(CLOSE, file, 0, 0, 0);
+}
+
+/* A word at `at` is not what its thread wrote last: what it is now, and all that is known of its page. */
+static __attribute__((noreturn)) void lost(const char *what, volatile word *at, word had, word has)
+{
+	const word both[2] = { had, has };
+	word now;
+
+	/* First: it is the end of what was done, and the other threads go on. */
+	say_page(at);
+	now = *at;
+	say("... and the word is this by now:", &now, 1);
 	say(what, both, 2);
 	for (;;)
 		call(EXIT_ALL, 1, 0, 0, 0);
@@ -678,10 +712,10 @@ static void count_on(struct own *own, word side)
 	while (!counted) {
 		has = *mine;
 		if (has != count)
-			wrong("a page of a thread's own lost what it wrote, had and has:", count, has);
+			lost("a page of a thread's own lost what it wrote, had and has:", mine, count, has);
 		has = *ours;
 		if (has != count)
-			wrong("a page threads share lost what one wrote, had and has:", count, has);
+			lost("a page threads share lost what one wrote, had and has:", ours, count, has);
 		count++;
 		*mine = count;
 		*ours = count;
@@ -1673,15 +1707,64 @@ static void control_words(void)
 }
 #endif
 
-void begin(void)
+static int same(const char *one, const char *other)
+{
+	while (*one && *one == *other)
+		one++, other++;
+	return *one == *other;
+}
+
+/*
+ * The first program of a kernel of its own (rdinit=/traced -- counts <how often>, which
+ * .github/scripts/kernel/many-times.sh runs) has the threads that count do so again and again, and nothing
+ * else: a write that is lost once in many thousand copies of a process shows there and not in one run of all.
+ * Each time is a run of the program, whose memory is as new as it is when it is run once.
+ */
+static __attribute__((noreturn)) void count_again(const char *program, word times)
+{
+	static const char again[] = "round";
+	const char *const arguments[] = { program, again, 0 }, *const none[] = { 0 };
+	word at;
+
+	must(call_with(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0),
+	     "there is no /proc:");
+	for (at = 0; at < times; at++) {
+		long process = must(copy_process(), "copying the process failed:");
+
+		if (!process) {
+			must(call(EXECVE, (long)program, (long)arguments, (long)none, 0),
+			     "running the program again failed:");
+			leave(1);
+		}
+		ends_well(process, "the program that counts ended with:");
+	}
+	say("each word was what its thread wrote, in this many runs with as many copies each:",
+	    (const word[]){ times, COPIES }, 2);
+	call(REBOOT, 0xfee1dead, 672274793, 0x4321fedc, 0);
+	leave(1);
+}
+
+void begin(const word *stack)
 {
 	struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void);
 		 word held; } action = { on_fault, SIGNAL_INFO, handled, 0 };
 	static const char well[] =
 		"traced: threads that others stopped and let go kept their registers and memory\n";
+	const char *const *arguments = (const char *const *)(stack + 1);
 	long process;
 	word at;
 
+	if (stack[0] == 3 && same(arguments[1], "counts")) {
+		word times = 0;
+
+		for (at = 0; arguments[2][at] >= '0' && arguments[2][at] <= '9'; at++)
+			times = times * 10 + arguments[2][at] - '0';
+		count_again(arguments[0], times);
+	}
+	if (stack[0] == 2 && same(arguments[1], "round")) {
+		count_while_copied();
+		leave(ANSWER);
+	}
 	must(call(SIGACTION, SIGSEGV, (long)&action, 0, sizeof(action.held)), "a handler failed:");
 	control_words();
 	must(call(PIPE, (long)pipes[0], 0, 0, 0), "a pipe failed:");
