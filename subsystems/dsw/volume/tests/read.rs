@@ -5,7 +5,7 @@ use std::io;
 
 use dsw_volume::disk::{sectors_of_volume, BEFORE};
 use dsw_volume::table::{Form, Table};
-use dsw_volume::tree::{Contents, Name, Node, Times, Tree, Which, TOP};
+use dsw_volume::tree::{Contents, Extended, Name, Node, Times, Tree, Which, TOP};
 use dsw_volume::volume::Volume;
 use dsx_files::bytes::Bytes;
 
@@ -61,6 +61,7 @@ fn tree() -> Tree {
         attributes: 0x20,
         times,
         rights,
+        extended: None,
         id: 0,
     };
     // `O:BAG:BAD:(A;OICI;FA;;;WD)`, and the same without what is below it.
@@ -78,6 +79,16 @@ fn tree() -> Tree {
         nodes: vec![node(true, 0, 0)],
         names: Vec::new(),
         rights: vec![rights(3), rights(0), rights(3)],
+        extended: vec![
+            Extended {
+                name: "$ONE".to_owned(),
+                value: vec![7; 5],
+            },
+            Extended {
+                name: "$LONGER".to_owned(),
+                value: (0..=255).collect(),
+            },
+        ],
     };
     let mut add = |folder: Which, node: Node, names: &[String]| {
         let of = tree.nodes.len() as Which;
@@ -108,6 +119,11 @@ fn tree() -> Tree {
     }
     for (id, node) in (1..).zip(&mut tree.nodes) {
         node.id = id;
+    }
+    // Of the last four files, one with names that would have room without it, and one with a list of attributes that is
+    // elsewhere.
+    for (of, node) in tree.nodes.iter_mut().rev().take(4).enumerate() {
+        node.extended = Some(of as u32 % 2);
     }
     tree
 }
@@ -414,6 +430,23 @@ fn check(given: &Tree, volume: &Volume<Made>) -> (Names, Vec<Vec<u8>>) {
             assert_eq!(bytes.len() as u64, node.len);
             assert!((0..).zip(bytes).all(|(at, it)| *it == byte(node.id, at)));
         }
+        let of_kind = |kind: usize| all.get(&(kind, String::new()));
+        let Some(extended) = node.extended else {
+            assert!(of_kind(0xD0).is_none() && of_kind(0xE0).is_none());
+            continue;
+        };
+        // One entry: how long it is, how long its name and its value are, and these, with a zero between them.
+        let (one, bytes) = (&given.extended[extended as usize], of_kind(0xE0).unwrap());
+        let (len, end) = (one.name.len(), 9 + one.name.len() + one.value.len());
+        assert_eq!((number(bytes, 0), bytes.len() % 4), (bytes.len(), 0));
+        assert_eq!((bytes[4], bytes[5] as usize), (0, len));
+        assert_eq!(half(bytes, 6), one.value.len());
+        assert_eq!(&bytes[8..8 + len], one.name.as_bytes());
+        assert_eq!((bytes[8 + len], &bytes[9 + len..end]), (0, &one.value[..]));
+        assert!(bytes.len() - end < 4);
+        let about = of_kind(0xD0).unwrap();
+        assert_eq!((half(about, 0), half(about, 2)), (end - 4, 0));
+        assert_eq!((number(about, 4), about.len()), (bytes.len(), 8));
     }
     // The rights are found by their number, and are what was told.
     let all = &held[&9];

@@ -330,6 +330,7 @@ mod tests {
             nodes: vec![folder(0), folder(1), folder(2), folder(3)],
             names: Vec::new(),
             rights: vec![own.bytes()],
+            extended: Vec::new(),
         };
         tree.nodes.push(Node {
             id: 4,

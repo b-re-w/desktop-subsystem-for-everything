@@ -11,6 +11,8 @@ pub const DATA: u32 = 0x80;
 pub const ROOT: u32 = 0x90;
 pub const BLOCKS: u32 = 0xA0;
 pub const BITMAP: u32 = 0xB0;
+pub const ABOUT_EXTENDED: u32 = 0xD0;
+pub const EXTENDED: u32 = 0xE0;
 
 /// How long a record is.
 pub const RECORD: usize = 1024;
