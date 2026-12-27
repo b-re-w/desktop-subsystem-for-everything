@@ -153,13 +153,16 @@ pub fn place(all: &[Program], tables: u64, at: u64) -> Option<String> {
     })
 }
 
-/// Says why the program at `at` ended.
-pub fn tell(all: &[Program], at: u64) {
-    let Some(one) = all.iter().find(|one| one.at == at) else {
-        return println!("no program of the kernel's list is at {at:#x}");
-    };
-    println!("{} ended with {}", one.name, status(one.ended));
-    for (at, ended, last) in &one.threads {
+/// Says of every program how it is: one that ended stays in the kernel's list as long as another one asks after it.
+pub fn tell(all: &[Program]) {
+    all.iter().for_each(tell_one);
+}
+
+fn tell_one(one: &Program) {
+    println!("{} at {:#x}: {}", one.name, one.at, status(one.ended));
+    // The kernel's own threads are never refused anything.
+    let own = one.threads.iter().filter(|(.., last)| last.is_some());
+    for (at, ended, last) in own {
         let last = last.map_or("nothing that can be read".to_owned(), status);
         println!(
             "  its thread {at:#x}: {}; the last that it was refused: {last}",

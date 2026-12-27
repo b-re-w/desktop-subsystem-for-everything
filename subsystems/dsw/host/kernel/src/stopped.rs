@@ -15,8 +15,6 @@ use crate::programs::{self, Program};
 use crate::reasons::{advice, name};
 
 const PAGE_FAULT: u8 = 14;
-/// Why the kernel gives up when a program ends that it cannot be without. The first word is where it keeps that one.
-const PROGRAM_DIED: u64 = 0xEF;
 /// How many faults are told with their stacks beside the first one: of those that only a mistake makes.
 const WHOLE: usize = 4;
 
@@ -140,7 +138,7 @@ fn callers(ready: &Ready, symbols: &[u8], stack: &[u64]) {
 }
 
 /// Says why the kernel gave up, if it did: it keeps the number of the reason and four more there.
-fn gave_up(ready: &Ready, symbols: &[u8], programs: &[Program], read: &dyn Fn(u64) -> Option<u64>) {
+fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     let Some(kernel) = ready.linked.libraries.first() else {
         return;
     };
@@ -163,9 +161,6 @@ fn gave_up(ready: &Ready, symbols: &[u8], programs: &[Program], read: &dyn Fn(u6
             }
             if let Some(advice) = advice {
                 println!("{advice}");
-            }
-            if *why == PROGRAM_DIED {
-                programs::tell(programs, word(0));
             }
         }
         _ => println!("why the kernel gave up cannot be read"),
@@ -496,7 +491,8 @@ pub fn told(
         }
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
-    gave_up(ready, symbols, &programs, &read);
+    gave_up(ready, symbols, &read);
+    programs::tell(&programs);
     let asked = &ran.asked;
     println!("left the compartment so far: {:?}", ran.counts);
     if ran.interrupted > 0 {
