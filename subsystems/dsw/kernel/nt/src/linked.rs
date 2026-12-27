@@ -5,7 +5,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::api_sets::{is_set, ApiSets};
 use crate::bytes::u64_at;
+use crate::hive::Hive;
 use crate::pe::{put_word, Export, Image, Import, SymbolsOf, Wanted};
+use crate::release::{self, Release};
 use crate::space::{Space, KERNEL};
 use crate::Result;
 use dsx_memory::{Access, PAGE};
@@ -21,6 +23,15 @@ const FARTHEST: usize = 8;
 pub trait Files {
     /// The file `name` of the installed system, in small letters. `None` when it has none.
     fn file(&self, name: &str) -> Option<Vec<u8>>;
+
+    /// Which release the system is, by what its settings say, or why it is not started.
+    fn release(&self) -> Result<Release> {
+        const SOFTWARE: &str = "software";
+        let settings = self.file(SOFTWARE);
+        let settings = settings.ok_or_else(|| format!("the installed system has no {SOFTWARE}"))?;
+        let settings = Hive::read(&settings).map_err(|why| format!("{SOFTWARE}: {why}"))?;
+        release::of(&settings)
+    }
 
     /// Which folder below the system's own has the file `name`: `system32` or `system32\drivers`.
     fn folder(&self, name: &str) -> &'static str {

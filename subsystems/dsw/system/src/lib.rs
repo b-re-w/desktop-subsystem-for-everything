@@ -46,6 +46,7 @@ pub mod sums;
 
 use std::path::{Path, PathBuf};
 
+pub use dsw_nt::linked::Files;
 use dsw_nt::release::Release;
 
 /// What this computer is, as [`source::choose`] asks for it.

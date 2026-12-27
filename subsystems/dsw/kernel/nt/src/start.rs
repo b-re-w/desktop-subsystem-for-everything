@@ -9,7 +9,7 @@ use crate::handed::{hand, Faults, Given, Letters, TESTSIGNING};
 use crate::hive::Hive;
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
-use crate::release;
+use crate::release::Release;
 use crate::settings::{self, Settings};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
@@ -26,9 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The kernel's file.
 pub const KERNEL_FILE: &str = "ntoskrnl.exe";
-/// The two hives the start reads: of the system, and of its programs, which has the release.
+/// The settings of the system, which the start reads.
 const SYSTEM: &str = "system";
-const SOFTWARE: &str = "software";
 
 /// The port that our own page writes to once the function that was called returns. A kernel that runs
 /// by itself never returns, and what it writes to any port goes nowhere.
@@ -104,9 +103,7 @@ pub fn prepare(
 ) -> Result<Ready> {
     let begun = Instant::now();
     let said = |name: &str, why: String| format!("{name}: {why}");
-    let programs = needed(files, SOFTWARE)?;
-    let programs = Hive::read(&programs).map_err(|why| said(SOFTWARE, why))?;
-    release::of(&programs)?;
+    files.release()?;
     let mut settings = needed(files, SYSTEM)?;
     let mut options = options.to_owned();
     if own.is_some() {
@@ -143,6 +140,10 @@ struct WithOwn<'a> {
 impl Files for WithOwn<'_> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         self.files.file(name)
+    }
+
+    fn release(&self) -> Result<Release> {
+        self.files.release()
     }
 
     fn folder(&self, name: &str) -> &'static str {

@@ -14,9 +14,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use dsw_nt::hive::Hive;
 use dsw_nt::linked::{Files, Program};
-use dsw_nt::release::{self, Release};
 
 use wim::{Edition, Installed};
 
@@ -173,15 +171,6 @@ impl<B: Bytes> System<B> {
 }
 
 impl<B: Bytes> System<B> {
-    /// Which release it is, by its own settings, or why DSW does not start it.
-    pub fn release(&self) -> Result<Release, String> {
-        let programs = self.read("software").map_err(|why| why.to_string())?;
-        let programs = programs.ok_or("the system has no settings")?;
-        release::of(&Hive::read(&programs)?)
-    }
-}
-
-impl<B: Bytes> System<B> {
     fn found(&self, bytes: Vec<u8>) -> Program {
         Program {
             bytes,
@@ -228,6 +217,7 @@ pub mod made;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsw_nt::release;
 
     fn image() -> Vec<u8> {
         made::image(&[
@@ -267,6 +257,20 @@ mod tests {
         }
         let why = Image::of(image()).unwrap().system("Server").err().unwrap();
         assert!(why.to_string().contains("Core, Professional"));
+    }
+
+    #[test]
+    fn w_fr4_a_file_of_many_parts_is_whole_whoever_unpacked_them() {
+        // More than one processor has something to do, and the last part is a short one.
+        let mut long = made::long().repeat(100 * lzx::CHUNK / made::long().len() + 1);
+        for (part, bytes) in long.chunks_mut(lzx::CHUNK).enumerate() {
+            bytes[..2].copy_from_slice(&(part as u16).to_le_bytes());
+        }
+        long.truncate(100 * lzx::CHUNK + 5);
+        let files = vec![("Windows/System32/long.dll", long.clone())];
+        let image = Image::of(made::image(&[("Professional", files)])).unwrap();
+        let system = image.system("Professional").unwrap();
+        assert!(system.read("long.dll").unwrap() == Some(long));
     }
 
     #[test]

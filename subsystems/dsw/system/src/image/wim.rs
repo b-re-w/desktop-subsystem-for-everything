@@ -23,6 +23,9 @@ const IS_OTHERWISE: u8 = 0x18;
 /// The longest file that is read as one, and the longest list.
 const LONGEST: u64 = 1 << 30;
 
+/// How many parts of a file are worth a thread: half a MiB of it unpacked.
+const EACH: usize = 16;
+
 /// What a file is known by.
 type Sum = [u8; 20];
 
@@ -122,8 +125,7 @@ impl<B: Bytes> Installed<B> {
         // Not more than what is there is taken for it.
         let packed = self.bytes.take(stored.at, len)?;
         let places = part(&packed, 0, list).ok_or_else(cut)?;
-        let mut all = Vec::with_capacity(whole);
-        for index in 0..parts {
+        let unpack = |index: usize, into: &mut [u8]| {
             let begins = match index {
                 0 => 0,
                 _ => place(places, (index - 1) * 4).ok_or_else(cut)?,
@@ -131,14 +133,38 @@ impl<B: Bytes> Installed<B> {
             let ends = place(places, index * 4).unwrap_or(len - list);
             let count = ends.checked_sub(begins).ok_or_else(cut)?;
             let from = part(&packed[list..], begins, count).ok_or_else(cut)?;
-            let left = (whole - all.len()).min(lzx::CHUNK);
-            if from.len() == left {
+            if from.len() == into.len() {
                 // It could not be made shorter.
-                all.extend_from_slice(from);
+                into.copy_from_slice(from);
             } else {
-                all.extend(lzx::unpack(from, left).ok_or_else(cut)?);
+                into.copy_from_slice(&lzx::unpack(from, into.len()).ok_or_else(cut)?);
             }
-        }
+            Ok(())
+        };
+        let mut all = vec![0; whole];
+        // Every part stands for itself, so a long file is unpacked by as many processors as there are.
+        let several = std::thread::available_parallelism().map_or(1, usize::from);
+        let several = several.min(parts / EACH).max(1);
+        let each = parts.div_ceil(several).max(1);
+        std::thread::scope(|threads| {
+            let some = all.chunks_mut(each * lzx::CHUNK).enumerate();
+            let some = some.map(|(first, some)| {
+                let unpack = &unpack;
+                move || {
+                    let mut ones = some.chunks_mut(lzx::CHUNK).enumerate();
+                    ones.try_for_each(|(index, one)| unpack(first * each + index, one))
+                }
+            });
+            if several == 1 {
+                return some.into_iter().try_for_each(|mut does| does());
+            }
+            let running: Vec<_> = some.map(|does| threads.spawn(does)).collect();
+            let done = running.into_iter().map(|one| {
+                let done = one.join();
+                done.unwrap_or_else(|why| std::panic::resume_unwind(why))
+            });
+            done.collect::<io::Result<()>>()
+        })?;
         Ok(all)
     }
 

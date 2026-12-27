@@ -13,7 +13,7 @@ use std::process::{Command, ExitCode, Stdio};
 use dsw_system::image::Image;
 use dsw_system::kept::{self, Kept, EDITION};
 use dsw_system::source::{choose, Source};
-use dsw_system::sums;
+use dsw_system::{sums, Files};
 use dsx_api::web::{Policy, Web};
 
 /// How large the image is, for whoever is about to get it.

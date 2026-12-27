@@ -9,10 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
-use dsw_nt::hive::Hive;
 use dsw_nt::linked::{Files, Program};
 use dsw_nt::made;
-use dsw_nt::release::{self, Release};
+use dsw_nt::release::Release;
 
 use crate::checked::Checked;
 use crate::folder;
@@ -31,8 +30,7 @@ impl Own {
     /// Has the guest begin with the settings of `image`, which is a system of the same release: they name the
     /// parts of the release that they belong to.
     pub fn with_settings(mut self, image: Box<dyn Files>) -> Result<Own, String> {
-        let programs = image.file(SOFTWARE).ok_or("the image has no settings")?;
-        let release = release::of(&Hive::read(&programs)?)?;
+        let release = image.release()?;
         if release != self.release {
             return Err(format!(
                 "the image has the settings of {}, and this computer's system is {}",
@@ -106,6 +104,11 @@ impl Files for Own {
         }
     }
 
+    /// It was found out before, and the settings are of the same one.
+    fn release(&self) -> dsw_nt::Result<Release> {
+        Ok(self.release)
+    }
+
     fn folder(&self, name: &str) -> &'static str {
         folder::has(&self.folder, name)
     }
@@ -124,6 +127,8 @@ impl Files for Own {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsw_nt::hive::Hive;
+    use dsw_nt::release;
     use std::fs;
 
     #[test]
