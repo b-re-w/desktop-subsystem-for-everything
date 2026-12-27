@@ -1419,12 +1419,15 @@ mod tests {
         let mut menu = window(2, (200, 300));
         menu.window.as_mut().unwrap().package_name.clear();
         menu.parent_id = 1;
-        menu.popup = Some(Popup {
-            left: 40,
-            top: 10,
-            touchable: true,
-            ..Default::default()
-        }.into());
+        menu.popup = Some(
+            Popup {
+                left: 40,
+                top: 10,
+                touchable: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         let done = say(&mut tasks, Body::WindowUpdated(menu));
         let shown = task(&done);
         assert!(shown.task_id > OVERLAY_ID_BASE);
@@ -1461,11 +1464,14 @@ mod tests {
         let (mut tasks, _) = placed();
         let mut menu = window(2, (200, 300));
         menu.parent_id = 1;
-        menu.popup = Some(Popup {
-            left: 40,
-            top: 10,
-            ..Default::default()
-        }.into());
+        menu.popup = Some(
+            Popup {
+                left: 40,
+                top: 10,
+                ..Default::default()
+            }
+            .into(),
+        );
         let place = |done: &[Do]| {
             let at = done.iter().position(|one| matches!(one, Do::Place(..)));
             let shown =
@@ -1479,20 +1485,23 @@ mod tests {
         let done = say(&mut tasks, Body::WindowUpdated(menu.clone()));
         assert_eq!(place(&done), PopupPlace::at((40, 10)));
         // Its other places are numbered as this desktop's are, whatever the guest's are.
-        menu.popup = Some(Popup {
-            beside: Some(control::Rect {
-                left: 1,
-                top: 2,
-                right: 3,
-                bottom: 4,
-            }),
-            anchor: Edge::BottomLeft as i32,
-            gravity: Edge::BottomRight as i32,
-            offset_x: 5,
-            offset_y: 6,
-            adjust: 9,
-            ..Default::default()
-        }.into());
+        menu.popup = Some(
+            Popup {
+                beside: Some(control::Rect {
+                    left: 1,
+                    top: 2,
+                    right: 3,
+                    bottom: 4,
+                }),
+                anchor: Edge::BottomLeft as i32,
+                gravity: Edge::BottomRight as i32,
+                offset_x: 5,
+                offset_y: 6,
+                adjust: 9,
+                ..Default::default()
+            }
+            .into(),
+        );
         let done = say(&mut tasks, Body::WindowUpdated(menu));
         let wanted = PopupPlace {
             beside: Bounds {
