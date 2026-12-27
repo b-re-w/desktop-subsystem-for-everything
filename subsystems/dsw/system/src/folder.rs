@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dsw_nt::linked::Files;
+use dsw_nt::linked::{Files, Program};
 
 /// The system's folder, in which `System32` is.
 pub struct Installed(pub PathBuf);
@@ -32,6 +32,11 @@ fn find(folder: &Path, name: &str) -> Option<PathBuf> {
 /// The file `name` of the first of `places` in `system` that has it. It is opened to be read alone, and
 /// whoever uses it goes on using it.
 pub(crate) fn read(system: &Path, places: &[&str], name: &str) -> Option<Vec<u8>> {
+    std::fs::read(place(system, places, name)?).ok()
+}
+
+/// Where that file is.
+pub(crate) fn place(system: &Path, places: &[&str], name: &str) -> Option<PathBuf> {
     // A name out of a file is a name, and never a way elsewhere.
     if name.contains(['/', '\\', ':']) || name == ".." {
         return None;
@@ -40,36 +45,31 @@ pub(crate) fn read(system: &Path, places: &[&str], name: &str) -> Option<Vec<u8>
         let folder = place
             .split('/')
             .try_fold(system.to_owned(), |folder, name| find(&folder, name))?;
-        let file = find(&folder, name).filter(|file| file.is_file())?;
-        std::fs::read(file).ok()
+        find(&folder, name).filter(|file| file.is_file())
     })
 }
 
 /// Which folder of `system` has the file `name`, as [`Files::folder`] says it.
 pub(crate) fn has(system: &Path, name: &str) -> &'static str {
-    match read_at(system, &format!(r"System32\drivers\{name}"), |file| {
-        file.is_file()
-    }) {
-        true => r"system32\drivers",
-        false => "system32",
+    match place_at(system, &format!(r"System32\drivers\{name}")) {
+        Some(_) => r"system32\drivers",
+        None => "system32",
     }
 }
 
-/// What `then` makes of the file at `path` below `system`, whose folders have a `\` between them.
-fn read_at<T: Default>(system: &Path, path: &str, then: impl Fn(&Path) -> T) -> T {
+/// Where the file at `path` below `system` is, whose folders have a `\` between them.
+fn place_at(system: &Path, path: &str) -> Option<PathBuf> {
     let mut names = path.split('\\');
     let is_name = |name: &str| !name.is_empty() && name != ".." && !name.contains(['/', ':']);
     let found = names.try_fold(system.to_owned(), |folder, name| {
         is_name(name).then(|| find(&folder, name))?
     });
-    found.map(|file| then(&file)).unwrap_or_default()
+    found.filter(|file| file.is_file())
 }
 
-/// The driver at `path` below `system`. Drivers are in two folders, and nothing else is read there.
-pub(crate) fn driver(system: &Path, path: &str) -> Option<Vec<u8>> {
-    is_driver(path)
-        .then(|| read_at(system, path, |file| std::fs::read(file).ok()))
-        .flatten()
+/// Where the driver at `path` below `system` is. Drivers are in two folders, and nothing else is read there.
+pub(crate) fn driver(system: &Path, path: &str) -> Option<PathBuf> {
+    is_driver(path).then(|| place_at(system, path)).flatten()
 }
 
 /// Whether `path` is one that a driver of the system may have.
@@ -88,8 +88,13 @@ impl Files for Installed {
         has(&self.0, name)
     }
 
-    fn driver(&self, path: &str) -> Option<Vec<u8>> {
-        driver(&self.0, path)
+    fn driver(&self, path: &str) -> dsw_nt::Result<Option<Program>> {
+        let Some(file) = driver(&self.0, path) else {
+            return Ok(None);
+        };
+        let bytes = std::fs::read(&file).map_err(|why| format!("reading it: {why}"))?;
+        // Whoever names a folder says that it is a system's.
+        Ok(Some(Program::unchecked(bytes)))
     }
 }
 
@@ -113,7 +118,7 @@ mod tests {
         std::fs::create_dir_all(top.join("system32/drivers")).unwrap();
         std::fs::write(top.join("system32/drivers/Disk.sys"), "disk").unwrap();
         let disk = files.driver(r"System32\Drivers\disk.sys");
-        assert_eq!(disk.unwrap(), b"disk");
+        assert_eq!(disk, Ok(Some(Program::unchecked(b"disk".to_vec()))));
         assert_eq!(files.folder("disk.sys"), r"system32\drivers");
         assert_eq!(files.folder("ntoskrnl.exe"), "system32");
         for path in [
@@ -122,7 +127,7 @@ mod tests {
             r"system32\drivers\..\..\other.sys",
             r"system32\drivers\none.sys",
         ] {
-            assert_eq!(files.driver(path), None, "{path}");
+            assert_eq!(files.driver(path), Ok(None), "{path}");
         }
         std::fs::remove_dir_all(top).unwrap();
     }

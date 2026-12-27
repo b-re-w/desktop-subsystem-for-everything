@@ -612,6 +612,10 @@ pub fn empty(symbols: &Symbols, read: &dyn Fn(u64) -> Option<u64>, block: u64) -
 /// without that call a library of drivers has nothing set up when the first of them calls it.
 const ASKED_FOR: u32 = 0x0400_0000;
 
+/// Says of an entry whose image is not to run unchecked that its signature was looked at, and is right. The older headers
+/// call it `LDRP_IMAGE_INTEGRITY_FORCED`. Some of the kernel's functions are only for the code of such images.
+const CHECKED: u32 = 0x20;
+
 /// How much longer an entry of the loader's is than the kernel's own, `_KLDR_DATA_TABLE_ENTRY`, which it begins with.
 /// The kernel's symbols do not tell of it. The header `arc.h` of the driver kits of Windows 10 did, as
 /// `_BLDR_DATA_TABLE_ENTRY`: who signed the image and its hash, and flags at the end, `0x48` bytes in all. It has grown
@@ -653,9 +657,14 @@ fn libraries(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Res
         let name = (name, at + (path.len() - 2 - name) as u64);
         entry.text("BaseDllName", name)?;
         entry.put("LoadCount", &1u16.to_le_bytes())?;
+        let mut told = 0;
         if library.is_asked_for {
-            entry.number("Flags", ASKED_FOR)?;
+            told |= ASKED_FOR;
         }
+        if library.asks_for_check && library.is_checked {
+            told |= CHECKED;
+        }
+        entry.number("Flags", told)?;
         let by = asked_for.iter().filter(|(those, _)| those.contains(&index));
         let flags = by.fold(0, |flags, (_, flag)| flags | flag);
         let mut bytes = entry.bytes;

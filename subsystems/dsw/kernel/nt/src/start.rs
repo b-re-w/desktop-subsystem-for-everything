@@ -6,7 +6,7 @@ use crate::drivers::{self, Driver};
 use crate::firmware;
 use crate::handed::{hand, Faults, Given, Letters};
 use crate::hive::Hive;
-use crate::linked::{link, link_with, Files, Linked};
+use crate::linked::{link, link_with, Files, Linked, Place as Came};
 use crate::processor::{self, Area};
 use crate::release;
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
@@ -41,6 +41,8 @@ pub struct Ready {
     pub taken: Vec<Stretch>,
     /// The files of drivers that the settings have begin with the kernel and that are not there.
     pub missing: Vec<String>,
+    /// The files of those that are there and are not started, and why.
+    pub refused: Vec<(String, String)>,
 }
 
 fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
@@ -125,17 +127,24 @@ pub fn make_ready(
     let paths: Vec<&str> = found.drivers.iter().map(|one| &*one.path).collect();
     let linked = link_with(&mut space, KERNEL_FILE, &paths, files)?;
     let mut missing = Vec::new();
+    let mut refused = Vec::new();
     let mut there = Vec::new();
     for (driver, index) in found.drivers.iter().zip(&linked.drivers) {
         match index {
-            Some(index) => there.push((driver, *index)),
-            None if driver.is_critical => {
+            Came::At(index) => there.push((driver, *index)),
+            Came::Refused(why) if driver.is_critical => {
+                return Err(format!(
+                    "{why}, and the installed system is not to start without it"
+                ))
+            }
+            Came::Refused(why) => refused.push((driver.path.clone(), why.clone())),
+            Came::Missing if driver.is_critical => {
                 return Err(format!(
                     "the installed system has no {}, and is not to start without it",
                     driver.path
                 ))
             }
-            None => missing.push(driver.path.clone()),
+            Came::Missing => missing.push(driver.path.clone()),
         }
     }
     let kernel = &linked.libraries[0];
@@ -172,6 +181,7 @@ pub fn make_ready(
         start,
         taken,
         missing,
+        refused,
     })
 }
 
@@ -214,6 +224,7 @@ pub fn function(
         start,
         taken,
         missing: Vec::new(),
+        refused: Vec::new(),
     })
 }
 

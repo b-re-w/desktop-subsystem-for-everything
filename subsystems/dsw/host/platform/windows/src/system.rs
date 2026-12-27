@@ -105,6 +105,8 @@ fn take(image: &Path, edition: &str) -> Result<(), String> {
     let release = release.map_err(|why| format!("{}: {why}", image.display()))?;
     let mut file = File::open(&image).map_err(failed)?;
     let len = file.metadata().map_err(failed)?.len().max(1);
+    // Before its sum: whoever writes to it meanwhile makes it another one.
+    let identity = dsw_system::identity::of(&file).map_err(failed)?;
     let mut screen = std::io::stderr();
     // Only a person reads how far it is.
     let is_read = screen.is_terminal();
@@ -128,7 +130,11 @@ fn take(image: &Path, edition: &str) -> Result<(), String> {
         ));
     }
     let edition = edition.to_owned();
-    let kept = Kept { image, edition };
+    let kept = Kept {
+        image,
+        edition,
+        identity,
+    };
     kept.write(&kept::folder()?)?;
     println!(
         "the guest is started from {} ({}, build {}) where this computer's own files cannot be used. The \

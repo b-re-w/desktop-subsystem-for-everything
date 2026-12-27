@@ -11,16 +11,24 @@
 //! - [`image`]: files of a system in the image that its maker gives.
 //! - [`sums`]: whether an image is the maker's.
 //! - [`kept`]: which image the user gave.
+//! - `signed` (Windows): whether the system's maker signed a program of this computer's system.
+//! - [`checked`]: which of them were found to be the maker's before.
+//! - [`identity`]: whether a file is still the one that was looked at.
 //! - [`parts`]: what a new system begins with, by what the parts of an installed one say.
 
+pub mod checked;
 pub mod folder;
 #[cfg(windows)]
 #[path = "here.mingw.rs"]
 pub mod here;
+pub mod identity;
 pub mod image;
 pub mod kept;
 pub mod own;
 pub mod parts;
+#[cfg(windows)]
+#[path = "signed.mingw.rs"]
+pub mod signed;
 pub mod source;
 pub mod sums;
 
@@ -54,7 +62,7 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
             // They are made of its own parts, so nothing is to be got. They are the guest's, and not this
             // computer's settings.
             let made = made(&folder, release, edition)?;
-            let (mut own, said) = own(folder, release);
+            let (mut own, said) = own(folder, release)?;
             own.settings = Some(Box::new(made));
             Ok((Box::new(own), said))
         }
@@ -65,7 +73,16 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
                     "an image of the system is needed: {why}. `dsw system get` says how to get it"
                 )
             })?;
-            in_image(&kept.image, &kept.edition)
+            let failed = |why: std::io::Error| format!("{}: {why}", kept.image.display());
+            let file = std::fs::File::open(&kept.image).map_err(failed)?;
+            if identity::of(&file).map_err(failed)? != kept.identity {
+                return Err(format!(
+                    "{} is not as it was when it was found to be the maker's: `dsw system use` looks at it again",
+                    kept.image.display()
+                ));
+            }
+            let image = image::Image::of(std::sync::Mutex::new(file));
+            in_image(image, &kept.image, &kept.edition, true)
         }
     }
 }
@@ -104,7 +121,7 @@ pub fn go_behind() -> Result<(), String> {
 
 type Said = (own::Own, String);
 
-fn own(folder: PathBuf, release: Release) -> Said {
+fn own(folder: PathBuf, release: Release) -> Result<Said, String> {
     let said = format!(
         "this computer's own files in {}: {} (build {})",
         folder.display(),
@@ -112,17 +129,19 @@ fn own(folder: PathBuf, release: Release) -> Said {
         release.build
     );
     let settings = None;
+    let checked = kept::folder().map(checked::Checked::read)?;
     let own = own::Own {
         folder,
+        checked,
         release,
         settings,
     };
-    (own, said)
+    Ok((own, said))
 }
 
 fn with_settings(own: Said, image: &Path, edition: &str) -> Result<Said, String> {
     let (own, said) = own;
-    let (image, name) = in_image(image, edition)?;
+    let (image, name) = in_image(image::Image::open(image), image, edition, false)?;
     let own = (own.with_settings(image)).map_err(|why| format!("{name}: {why}"))?;
     Ok((own, format!("{said}, with the settings of {name}")))
 }
@@ -134,7 +153,7 @@ pub fn files_with(image: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, Strin
         source::Source::Host {
             folder, release, ..
         } => {
-            let (own, said) = with_settings(own(folder, release), image, kept::EDITION)?;
+            let (own, said) = with_settings(own(folder, release)?, image, kept::EDITION)?;
             Ok((Box::new(own), said))
         }
         source::Source::Image { why } => Err(format!("an image has all of the system: {why}")),
@@ -144,17 +163,21 @@ pub fn files_with(image: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, Strin
 /// The files of the system at `path`, for whoever tries one: its folder, or an image of it.
 pub fn named(path: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
     if path.is_file() {
-        return in_image(path, kept::EDITION);
+        return in_image(image::Image::open(path), path, kept::EDITION, false);
     }
     let folder = folder::Installed(path.to_owned());
     Ok((Box::new(folder), path.display().to_string()))
 }
 
+/// The files of `edition` of `image`, which is at `path`. `is_makers` says that it was found to be the maker's.
 fn in_image(
+    image: std::io::Result<image::Image<std::sync::Mutex<std::fs::File>>>,
     path: &Path,
     edition: &str,
+    is_makers: bool,
 ) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
-    let system = image::Image::open(path).and_then(|image| image.system(edition));
-    let system = system.map_err(|why| format!("{}: {why}", path.display()))?;
+    let system = image.and_then(|image| image.system(edition));
+    let mut system = system.map_err(|why| format!("{}: {why}", path.display()))?;
+    system.is_makers = is_makers;
     Ok((Box::new(system), format!("{edition} of {}", path.display())))
 }

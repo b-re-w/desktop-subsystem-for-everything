@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub struct Kept {
     pub image: PathBuf,
     pub edition: String,
+    /// Which file it was, and how, when it was found to be the maker's ([`crate::identity`]).
+    pub identity: String,
 }
 
 /// The edition that is taken when the user names none.
@@ -56,12 +58,15 @@ impl Kept {
             Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
             Err(why) => return Err(format!("reading {}: {why}", file.display())),
         };
-        let (edition, image) = text
-            .split_once('\n')
-            .ok_or_else(|| format!("{} is not whole: name the image again", file.display()))?;
+        let lines: Vec<&str> = text.split_terminator('\n').collect();
+        let [edition, image, identity] = lines[..] else {
+            let file = file.display();
+            return Err(format!("{file} is not whole: name the image again"));
+        };
         Ok(Some(Kept {
-            image: image.trim_end_matches('\n').into(),
+            image: image.into(),
             edition: edition.to_owned(),
+            identity: identity.to_owned(),
         }))
     }
 
@@ -72,7 +77,10 @@ impl Kept {
         // Beside it first, so that no half of it is ever read.
         let fresh = folder.join(format!("{NAME}.new"));
         fs::create_dir_all(folder)
-            .and_then(|()| fs::write(&fresh, format!("{}\n{image}\n", self.edition)))
+            .and_then(|()| {
+                let text = format!("{}\n{image}\n{}\n", self.edition, self.identity);
+                fs::write(&fresh, text)
+            })
             .and_then(|()| fs::rename(&fresh, &file))
             .map_err(|why| format!("writing {}: {why}", file.display()))
     }
@@ -89,14 +97,17 @@ mod tests {
         let mut kept = Kept {
             image: "D:\\내 파일\\a b.iso".into(),
             edition: EDITION.into(),
+            identity: "1-2".into(),
         };
         kept.write(&folder).unwrap();
         assert_eq!(Kept::read(&folder), Ok(Some(kept.clone())));
         kept.edition = "Core".into();
         kept.write(&folder).unwrap();
         assert_eq!(Kept::read(&folder), Ok(Some(kept)));
-        fs::write(folder.join(NAME), "Core").unwrap();
-        assert!(Kept::read(&folder).is_err());
+        for part in ["Core", "Core\nD:\\a.iso\n"] {
+            fs::write(folder.join(NAME), part).unwrap();
+            assert!(Kept::read(&folder).is_err());
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 }
