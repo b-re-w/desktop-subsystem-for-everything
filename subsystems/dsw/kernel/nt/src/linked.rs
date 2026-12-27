@@ -88,7 +88,7 @@ pub struct Library {
     /// write it, and not as the disk does. The kernel tells the name so, as every loader does: `WDFLDR.SYS` is on the
     /// disk as `WdfLdr.sys`.
     pub path: String,
-    /// It is there because another one asked for it, and was not there before.
+    /// It is there only because another one asked for it: the settings do not have it begin.
     pub is_asked_for: bool,
     /// It was found to be the system's maker's.
     pub is_checked: bool,
@@ -320,8 +320,10 @@ impl Linker<'_, '_> {
         let file = file.ok_or_else(|| format!("the installed system has no {name}"))?;
         let path = format!(r"{}\{asked}", self.files.folder(&name));
         let index = self.add(&name, path, &file)?;
-        // Nobody asked for the first one, the kernel.
-        self.loaded[index].library.is_asked_for = index > 0;
+        // Nobody asked for the first one, the kernel. A loader has the next two for itself in any case, and the system
+        // does not say of them that another one asked.
+        let is_own = index == 0 || matches!(stem(&name), "hal" | "kdcom");
+        self.loaded[index].library.is_asked_for = !is_own;
         Ok(Some(index))
     }
 
@@ -335,6 +337,9 @@ impl Linker<'_, '_> {
         // The kernel's libraries are drivers as well, some of them, and nothing is there twice.
         let known = self.loaded.iter().position(|one| one.library.name == name);
         if let Some(known) = known {
+            // It is one of the settings' own, whoever asked for it before: the kernel begins it as a driver. A library
+            // alone cannot be begun again, which stops the first session where that one is dxgkrnl.
+            self.loaded[known].library.is_asked_for = false;
             return Ok(Place::At(known));
         }
         match self.files.driver(path) {
@@ -480,7 +485,7 @@ mod tests {
             .iter()
             .map(|one| one.is_asked_for)
             .collect();
-        assert_eq!(asked, [false, true]);
+        assert_eq!(asked, [false, false]);
         assert!(linked.absent.is_empty());
         let (kernel, hal) = (&linked.libraries[0], &linked.libraries[1]);
         let symbols = kernel.symbols.as_ref().unwrap();
@@ -560,8 +565,8 @@ mod tests {
                 (r"system32\ntoskrnl.exe", false),
                 (r"d\A.sys", false),
                 (r"system32\SHARED.SYS", true),
-                // Another one asked for it before the settings did.
-                (r"system32\c.sys", true),
+                // Another one asked for it before the settings did, and it is a driver of theirs all the same.
+                (r"system32\c.sys", false),
                 (r"d\B.sys", false),
             ]
         );
