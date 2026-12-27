@@ -728,7 +728,9 @@ impl MediaFoundationDecoder {
         picture_from_surface_area(id, bytes, format, pitch, chroma, area)
     }
 
-    fn input_sample(&self, packet: &Packet, time: i64) -> Result<IMFSample, String> {
+    /// `time` is none for codec configuration: the decoder puts the time of the first packet it had for a picture on
+    /// that picture, and parameter sets come before one.
+    fn input_sample(&self, packet: &Packet, time: Option<i64>) -> Result<IMFSample, String> {
         // SAFETY: a new sample and buffer, written within their length.
         unsafe {
             let sample = MFCreateSample().map_err(|e| e.to_string())?;
@@ -744,7 +746,9 @@ impl MediaFoundationDecoder {
                 .SetCurrentLength(packet.data.len() as u32)
                 .map_err(|e| e.to_string())?;
             sample.AddBuffer(&buffer).map_err(|e| e.to_string())?;
-            sample.SetSampleTime(time).map_err(|e| e.to_string())?;
+            if let Some(time) = time {
+                sample.SetSampleTime(time).map_err(|e| e.to_string())?;
+            }
             Ok(sample)
         }
     }
@@ -1050,7 +1054,7 @@ impl VideoDecoder for MediaFoundationDecoder {
             return Ok(Vec::new());
         }
         let decoder = self.mft()?;
-        let time = self.times.add(packet.id, packet.timestamp_us);
+        let time = (!packet.codec_config).then(|| self.times.add(packet.id, packet.timestamp_us));
         let sample = self.input_sample(&packet, time)?;
         let mut out = Vec::new();
         loop {
@@ -1369,6 +1373,10 @@ impl VideoDecoders for MediaFoundationDecoders {
 }
 
 #[cfg(test)]
+#[path = "video_held.mingw.rs"]
+mod held;
+
+#[cfg(test)]
 mod settings_tests {
     use super::*;
 
@@ -1399,5 +1407,33 @@ mod settings_tests {
             assert_eq!(on.Anonymous.Anonymous.vt, VT_BOOL);
             assert_eq!(on.Anonymous.Anonymous.Anonymous.boolVal, VARIANT_TRUE);
         }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU that decodes video, which CI's computers have not"]
+    fn nfr2_nobody_has_the_device_once_the_last_decoder_closed() {
+        let shared = Mutex::default();
+        let open = || {
+            let decoder =
+                MediaFoundationDecoder::open(Codec::H264, 1280, 720, &shared, Arc::new(|| ()));
+            decoder.expect("a GPU that decodes H.264")
+        };
+        let (first, second) = (open(), open());
+        let device = |decoder: &MediaFoundationDecoder| decoder.platform.device().unwrap().clone();
+        let kept = device(&first);
+        assert_eq!(kept, device(&second), "they share one");
+        drop(first);
+        assert_eq!(shared.lock().unwrap().strong_count(), 1);
+        drop(second);
+        assert_eq!(shared.lock().unwrap().strong_count(), 0);
+        // SAFETY: the one hold of this test's, as what every object is, is let go of once and used no more. A cast would
+        // have made a second one beside it.
+        let left = unsafe {
+            let kept = windows::core::IUnknown::from_raw(kept.into_raw());
+            let left = (kept.vtable().Release)(kept.as_raw());
+            std::mem::forget(kept);
+            left
+        };
+        assert_eq!(left, 0, "somebody has the device still");
     }
 }
