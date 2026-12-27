@@ -854,3 +854,155 @@ fn mask(len: u8) -> u64 {
 fn nothing_asked() -> Error {
     Error::other("the code asked for nothing that could be answered so")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: u64 = 0x1000;
+    const DATA: u64 = 0x2000;
+
+    /// One way to take memory from a processor that runs, and what the processor leaves for then.
+    struct Way {
+        name: &'static str,
+        take: fn(&mut Bare<'_>) -> Result<()>,
+    }
+
+    /// Runs until the processor leaves for something: the page that it has not, or `None` when it wrote to its port.
+    fn leaves(bare: &Bare<'_>) -> Result<Option<u64>> {
+        let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
+        // SAFETY: the buffer is the exit context the call fills, of the size given.
+        check("WHvRunVirtualProcessor", unsafe {
+            WHvRunVirtualProcessor(
+                bare.partition.0,
+                0,
+                (&raw mut context).cast(),
+                size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
+            )
+        })?;
+        let next = context.VpContext.Rip + u64::from(context.VpContext._bitfield & 0xF);
+        // SAFETY: each arm reads what its reason has.
+        unsafe {
+            match context.ExitReason {
+                WHvRunVpExitReasonMemoryAccess => {
+                    let at = context.Anonymous.MemoryAccess.Gpa;
+                    Ok(Some(at - at % PAGE))
+                }
+                WHvRunVpExitReasonX64IoPortAccess => {
+                    bare.set_word(WHvX64RegisterRip, next)?;
+                    Ok(None)
+                }
+                WHvRunVpExitReasonException => {
+                    let flags = context.VpContext.Rflags;
+                    bare.set_word(WHvX64RegisterRflags, flags & !EACH)?;
+                    leaves(bare)
+                }
+                other => panic!("it left for {other:#x} at {:#x}", context.VpContext.Rip),
+            }
+        }
+    }
+
+    /// The processors of some hosts were seen to go on using memory that was taken from them, where the host is a virtual
+    /// machine itself. This says which ways of taking it are right on the computer that it runs on.
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_nfr7_memory_that_is_taken_is_gone_for_a_processor_that_runs() {
+        const ROUNDS: usize = 50;
+        let ways = [
+            Way {
+                name: "a page",
+                take: |bare| bare.unmap(DATA, PAGE),
+            },
+            Way {
+                name: "the page of the code",
+                take: |bare| bare.unmap(CODE, PAGE),
+            },
+            Way {
+                name: "a whole piece",
+                take: |bare| bare.unmap(0, VIEW),
+            },
+            Way {
+                name: "a whole piece, page by page",
+                take: |bare| (0..VIEW / PAGE).try_for_each(|page| bare.unmap(page * PAGE, PAGE)),
+            },
+            Way {
+                name: "a whole piece, twice",
+                take: |bare| bare.unmap(0, VIEW).and_then(|()| bare.unmap(0, VIEW)),
+            },
+            Way {
+                name: "a whole piece, with the time standing still",
+                take: |bare| {
+                    // SAFETY: the call takes the handle, and the one processor is not running.
+                    check("WHvSuspendPartitionTime", unsafe {
+                        WHvSuspendPartitionTime(bare.partition.0)
+                    })?;
+                    bare.unmap(0, VIEW)
+                },
+            },
+            Way {
+                name: "a whole piece behind a page of it that was given again",
+                take: |bare| {
+                    bare.unmap(CODE, PAGE)?;
+                    assert_eq!(leaves(bare)?, Some(CODE));
+                    bare.map(CODE, PAGE)?;
+                    bare.unmap(0, VIEW)
+                },
+            },
+            Way {
+                name: "the same, and the next instruction is told of",
+                take: |bare| {
+                    bare.unmap(CODE, PAGE)?;
+                    assert_eq!(leaves(bare)?, Some(CODE));
+                    bare.map(CODE, PAGE)?;
+                    let flags = bare.word(WHvX64RegisterRflags)?;
+                    bare.set_word(WHvX64RegisterRflags, flags | EACH)?;
+                    bare.unmap(0, VIEW)
+                },
+            },
+        ];
+        let name = [0x8000_0002u32, 0x8000_0003, 0x8000_0004].map(|leaf| host_cpuid(leaf, 0));
+        let name = name.into_iter().flatten().flat_map(u32::to_le_bytes);
+        println!("{}", String::from_utf8_lossy(&name.collect::<Vec<u8>>()));
+
+        let pool = Pool::create(1 << 20).unwrap();
+        pool.commit(0, VIEW).unwrap();
+        // As a processor is after it was turned on, with addresses of 16 bits that are those of the memory:
+        // `mov al, [DATA]`, `out 0x80, al`, and again.
+        let code = [0xA0, 0x00, 0x20, 0xE6, 0x80, 0xEB, 0xF9];
+        pool.write(CODE, &code).unwrap();
+        let mut wrong = 0;
+        for way in ways {
+            let mut bare = Bare::new(&pool, Some(false)).unwrap();
+            bare.map(0, VIEW).unwrap();
+            let code = WHV_REGISTER_VALUE {
+                Segment: WHV_X64_SEGMENT_REGISTER {
+                    Base: 0,
+                    Limit: 0xFFFF,
+                    Selector: 0,
+                    Anonymous: WHV_X64_SEGMENT_REGISTER_0 { Attributes: 0x9B },
+                },
+            };
+            bare.set(WHvX64RegisterCs, code).unwrap();
+            bare.set_word(WHvX64RegisterRip, CODE).unwrap();
+            let mut stale = 0;
+            for _ in 0..ROUNDS {
+                assert_eq!(leaves(&bare).unwrap(), None);
+                (way.take)(&mut bare).unwrap();
+                match leaves(&bare).unwrap() {
+                    Some(_) => {
+                        bare.map(0, VIEW).unwrap();
+                        assert_eq!(leaves(&bare).unwrap(), None);
+                    }
+                    // It read what it no longer had, by code that it no longer had.
+                    None => {
+                        stale += 1;
+                        bare.map(0, VIEW).unwrap();
+                    }
+                }
+            }
+            println!("{}: {stale} of {ROUNDS} times it was still there", way.name);
+            wrong += stale;
+        }
+        assert_eq!(wrong, 0);
+    }
+}
