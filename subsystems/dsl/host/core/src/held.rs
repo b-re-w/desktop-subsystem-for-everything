@@ -224,7 +224,7 @@ impl Held {
         features::change_here(&self.state, id, None, asked)
     }
 
-    /// A distribution started, or ended: what belongs with what it read may come now.
+    /// A distribution started, or ended: what nobody waits for may come now.
     pub fn has_started(&self, id: &str) {
         if let Some(by) = self.by(id) {
             by.go_on_with_more();

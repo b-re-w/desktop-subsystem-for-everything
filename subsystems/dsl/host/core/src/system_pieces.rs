@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 
 use crate::distros::Pin;
 use crate::fetch;
-use crate::image::comes::{Ahead, Disk};
+use crate::image::comes::{self, Ahead, Disk};
 use crate::image::packages;
 use crate::kernel::SYSTEM_FILE;
 
@@ -56,6 +56,10 @@ const IS_ON: bool = false;
 /// What says so for one run of `dsl`, for a test: `1` as [`IS_ON`] would, and `record` also with a list that
 /// does not say yet what a first start reads, which such a run is there to find out.
 const FOR_A_TEST: &str = "DSL_SYSTEM_IN_PIECES";
+
+/// Has the service say in its log how each question to the server went, for a test that looks for what a user waits
+/// for.
+const SAYS: &str = "DSL_SAYS_PIECES";
 
 const MARK: &str = "dsl-pieces 1\n";
 /// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes.
@@ -524,6 +528,25 @@ fn bringing_from(
     let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
     let from = record.made(system, remote);
     let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
+    if std::env::var_os(SAYS).is_some() {
+        by.on_stream(|went| {
+            let ms = |time: std::time::Duration| time.as_millis();
+            eprintln!(
+                "dsl: pieces: {} waited for, {} joined, {} of {} came, {} streams beside; first after {} ms, \
+                 answered {} ms, all {} ms, of it compared and written {} ms; unpacked so far {} ms",
+                went.waited,
+                went.joined,
+                went.came,
+                went.pieces,
+                went.beside,
+                ms(went.first),
+                ms(went.answered),
+                ms(went.whole),
+                ms(went.put),
+                ms(comes::unpack_took())
+            );
+        });
+    }
     by.on_came({
         let system = system.to_owned();
         move || tell_changed(&system)

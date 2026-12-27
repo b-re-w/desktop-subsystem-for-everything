@@ -291,16 +291,42 @@ fn x_fr38_what_belongs_with_a_piece_comes_by_itself_and_holds_up_nobody() {
     both.from.hold(8, false);
     // The one that is read comes, and its reader waits for no other.
     assert_eq!(both.wait(5, &mut 0), Ok(1));
-    // Those others come one after the other, and the first is held. Who reads the last has it all the same.
-    assert_eq!(both.wait(10, &mut 0), Ok(1));
+    // Those others come behind it in the same answer, and the first is held. Who reads something else has it all
+    // the same.
+    assert_eq!(both.wait(3, &mut 0), Ok(1));
     assert!(!both.by.pieces().has(8));
     both.from.let_go(8);
     let news = both.news.lock().unwrap();
     while !(8..11).all(|piece| both.by.pieces().has(piece)) {
         news.recv().unwrap();
     }
+    assert!((8..11).all(|piece| both.from.times(piece) == 1));
     assert!(!both.by.pieces().has(7) && !both.by.pieces().has(11));
     assert_eq!(both.by.pieces().kept().count(), 0, "nobody chose them");
+}
+
+#[test]
+fn x_fr36_who_reads_what_is_on_its_way_waits_for_that_and_asks_no_more() {
+    let both = both("joins");
+    both.from.hold(8, false);
+    let went = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&went);
+    both.by
+        .on_stream(move |one| told.lock().unwrap().push(*one));
+    assert_eq!(both.wait(5, &mut 0), Ok(1));
+    let mut asked = 0;
+    assert_eq!(both.ready(9, &mut asked), Ok(None));
+    // Somebody else reads something else. What is on its way goes on until the one that waits has its piece.
+    assert_eq!(both.wait(3, &mut 0), Ok(1));
+    both.from.let_go(8);
+    assert_eq!(both.wait(9, &mut asked), Ok(1));
+    assert_eq!(both.wait(10, &mut 0), Ok(1));
+    assert!([3, 5, 8, 9, 10]
+        .iter()
+        .all(|&piece| both.from.times(piece) == 1));
+    let went = went.lock().unwrap();
+    let first = went.iter().find(|one| one.pieces == 4).unwrap();
+    assert_eq!((first.waited, first.joined), (1, 1), "{first:?}");
 }
 
 #[test]
@@ -311,11 +337,15 @@ fn x_fr36_as_the_guest_starts_only_what_it_reads_comes() {
     assert_eq!(both.wait(3, &mut 0), Ok(1));
     assert_eq!(both.by.pieces().here().count(), 2);
     assert!((8..11).all(|piece| both.from.times(piece) == 0));
+    // What the user asked for comes once it started. Nothing comes for what the start read a little of.
+    both.by.have([12].into_iter());
+    assert_eq!(both.from.times(12), 0);
     both.by.go_on_with_more();
     let news = both.news.lock().unwrap();
-    while !(8..11).all(|piece| both.by.pieces().has(piece)) {
+    while !both.by.pieces().has(12) {
         news.recv().unwrap();
     }
+    assert!((8..11).all(|piece| both.from.times(piece) == 0));
 }
 
 #[test]

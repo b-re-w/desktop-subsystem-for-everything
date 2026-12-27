@@ -18,6 +18,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -825,7 +826,11 @@ pub struct Bringing {
     on_full: OnceLock<Room>,
     on_waits: OnceLock<Waiting>,
     on_came: OnceLock<Came>,
+    on_stream: OnceLock<Streams>,
 }
+
+/// Hears how each answer of the server's went.
+type Streams = Box<dyn Fn(&Went) + Send + Sync>;
 
 /// Hears that some pieces came.
 type Came = Box<dyn Fn() + Send + Sync>;
@@ -836,6 +841,10 @@ type Waiting = Box<dyn Fn(Waits) + Send + Sync>;
 type Uses = Box<dyn Fn(&[u64]) + Send + Sync>;
 /// Makes so many bytes of room on the host's disk, and says whether it made any.
 type Room = Box<dyn Fn(u64) -> bool + Send + Sync>;
+
+/// How many pieces may come before one that somebody waits for: 4 MiB. A server far away takes a third of a second
+/// to answer another question, in which it could have sent about so much.
+const SOON: usize = 64;
 
 /// How many of the pieces that nobody waits for come at a time, before it is told that they did.
 const TOGETHER: usize = 256;
@@ -871,9 +880,9 @@ struct Brings {
     more: BTreeSet<u64>,
     queue: VecDeque<Vec<u64>>,
     is_queued: bool,
-    /// Those that the thread gets now. It leaves them for a while when it `yields`.
-    flying: BTreeSet<u64>,
-    yields: bool,
+    /// What comes now: one for each question to the server, which has an answer that may be long.
+    streams: Vec<Stream>,
+    last_stream: u64,
     /// None is to come yet ([`Bringing::hold_more`]).
     holds: bool,
     /// Those of which nobody waits for any, and that come once there is a connection.
@@ -891,10 +900,72 @@ struct Brings {
     is_over: bool,
 }
 
+/// What one answer of the server's brings.
+struct Stream {
+    number: u64,
+    /// The pieces that did not come yet, in the order in which they do.
+    left: VecDeque<u64>,
+    /// Those of them that somebody waits for.
+    waited: BTreeSet<u64>,
+    /// Somebody waits for something else: it ends once nobody waits for any of these, and the rest comes later.
+    yields: bool,
+}
+
+/// What became of the pieces of a [`Stream`] that did not come.
+#[derive(Default)]
+struct NotCome {
+    /// Those that somebody waits for here.
+    waited: BTreeSet<u64>,
+    /// Nobody could be asked for them.
+    away: Vec<u64>,
+    /// The disk has no room.
+    full: Vec<u64>,
+    /// They were left for others.
+    left: Vec<u64>,
+    failed: Vec<(u64, Errno, String)>,
+}
+
+/// How a [`Stream`] went, for who looks for what a user waits for ([`Bringing::on_stream`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Went {
+    /// How many pieces somebody waited for as it began, and how many were to come in all.
+    pub waited: usize,
+    pub pieces: usize,
+    /// How many of them came, and how many that somebody began to wait for on the way.
+    pub came: usize,
+    pub joined: usize,
+    /// How many others came at the same time as it began.
+    pub beside: usize,
+    /// From the question to the first piece, to the last that somebody waited for, and to the end.
+    pub first: Duration,
+    pub answered: Duration,
+    pub whole: Duration,
+    /// How long it took of that to compare the pieces and to write them.
+    pub put: Duration,
+}
+
 impl Brings {
     /// Whether to have something come that nobody waits for.
     fn may_have_more(&self) -> bool {
         self.getting == 0 && !self.holds && !self.is_over && !self.queue.is_empty()
+    }
+
+    /// Somebody waits for `piece`. `None` when it is not on its way. Else whether it is there about as soon as it
+    /// would be if it was asked for by itself, and then its stream brings it for them.
+    fn joins(&mut self, piece: u64) -> Option<bool> {
+        let behind = |stream: &Stream| stream.left.iter().position(|one| *one == piece);
+        let found = self.streams.iter_mut();
+        let found = found.filter_map(|one| Some((behind(one)?, one)));
+        let (behind, stream) = found.min_by_key(|(behind, _)| *behind)?;
+        let is_soon = behind < SOON;
+        if is_soon {
+            stream.waited.insert(piece);
+        }
+        Some(is_soon)
+    }
+
+    fn stream(&mut self, number: u64) -> Option<&mut Stream> {
+        self.streams.iter_mut().find(|one| one.number == number)
     }
 }
 
@@ -911,6 +982,7 @@ impl Bringing {
             on_full: OnceLock::new(),
             on_waits: OnceLock::new(),
             on_came: OnceLock::new(),
+            on_stream: OnceLock::new(),
         })
     }
 
@@ -931,6 +1003,7 @@ impl Bringing {
             on_full: OnceLock::new(),
             on_waits: OnceLock::new(),
             on_came: OnceLock::new(),
+            on_stream: OnceLock::new(),
         })
     }
 
@@ -973,6 +1046,11 @@ impl Bringing {
     /// Has `tell` called once some pieces came, and not for each. Said once.
     pub fn on_came(&self, tell: impl Fn() + Send + Sync + 'static) {
         let _ = self.on_came.set(Box::new(tell));
+    }
+
+    /// Has `tell` called with how each question went, for who looks for what a user waits for. Said once.
+    pub fn on_stream(&self, tell: impl Fn(&Went) + Send + Sync + 'static) {
+        let _ = self.on_stream.set(Box::new(tell));
     }
 
     fn tell_came(&self) {
@@ -1419,8 +1497,12 @@ impl Bringing {
 
     fn came(&self, piece: u64) {
         {
-            let mut state = lock(&self.state);
+            let state = &mut *lock(&self.state);
             state.asked.remove(&piece);
+            state.more.remove(&piece);
+            for stream in &mut state.streams {
+                stream.waited.remove(&piece);
+            }
         }
         self.say([&[CAME][..], &piece.to_le_bytes()].concat());
     }
@@ -1433,7 +1515,7 @@ impl Bringing {
 
     fn want(self: &Arc<Self>, wanted: impl Iterator<Item = u64>) {
         let mut these = Vec::new();
-        let mut is_near = false;
+        let mut is_beside = false;
         for piece in wanted {
             let number = piece & !DOUBTED;
             if number >= self.pieces.count() {
@@ -1450,14 +1532,17 @@ impl Bringing {
                 if !state.asked.insert(number) {
                     continue;
                 }
-                is_near |= state.flying.contains(&number);
-                these.push(number);
+                let on_its_way = state.joins(number);
+                is_beside |= on_its_way.is_some();
+                if on_its_way != Some(true) {
+                    these.push(number);
+                }
             }
         }
         // What comes behind is of the same package when it has this one, and likely to be read next. It goes on
         // beside it then. Else it is in the way.
-        if !these.is_empty() && !is_near {
-            lock(&self.state).yields = true;
+        if !these.is_empty() && !is_beside {
+            (lock(&self.state).streams.iter_mut()).for_each(|stream| stream.yields = true);
         }
         self.start(these);
     }
@@ -1499,38 +1584,57 @@ impl Bringing {
         }
     }
 
-    /// The pieces that are best had with `these`, which are noted as asked for from now on.
+    /// What is best had with `these`, which somebody waits for: the rest of their files, and once the guest
+    /// started what else belongs with them, when it is the first that is read of that. It is one question with
+    /// them, since a server far away answers one about as fast as it answers more. Nobody waits for it.
     fn along(&self, these: &[u64]) -> Vec<u64> {
         let length = self.pieces.length();
-        let mut more = Vec::new();
-        for &piece in these {
-            // Without the answer only the piece itself comes, and says why it does not.
-            let Ok(along) = self.from.along(pieces::place(piece, length)) else {
-                break;
-            };
-            let end = along.end.min(length).div_ceil(pieces::PIECE);
-            for near in along.start / pieces::PIECE..end {
-                if !self.pieces.has(near) && lock(&self.state).asked.insert(near) {
-                    more.push(near);
-                }
-            }
-        }
-        more
-    }
-
-    /// Has what else belongs with `these` come, without anybody waiting for it.
-    fn have_more(self: &Arc<Self>, these: &[u64]) {
         let here = self.pieces.here();
         let numbers =
             |part: &Range<u64>| part.start / pieces::PIECE..part.end.div_ceil(pieces::PIECE);
         let is_there = |part: &Range<u64>| numbers(part).any(|piece| here.has(piece));
+        let starts = lock(&self.state).holds;
+        let (mut along, mut more) = (Vec::new(), Vec::new());
         for &piece in these {
-            let part = pieces::place(piece, self.pieces.length());
+            let part = pieces::place(piece, length);
+            // Without the answer only the piece itself comes, and says why it does not.
+            let Ok(file) = self.from.along(part.clone()) else {
+                break;
+            };
+            along.extend(numbers(&(file.start..file.end.min(length))));
             match self.from.more(part, &is_there) {
-                Ok(more) => self.have(more.iter().flat_map(numbers)),
+                Ok(_) if starts => {}
+                Ok(parts) => more.extend(parts.iter().flat_map(numbers)),
                 Err(why) => eprintln!("what belongs with piece {piece} is not known: {why}"),
             }
         }
+        // What is read next is likely to be behind this one in its file.
+        if let Some(first) = these.first() {
+            along.sort_by_key(|piece| (piece < first, *piece));
+        }
+        let state = &mut *lock(&self.state);
+        let count = self.pieces.count();
+        // What was left of it for others goes on with it.
+        let (of_it, others): (VecDeque<_>, _) = (std::mem::take(&mut state.queue).into_iter())
+            .partition(|some| some.iter().any(|piece| these.contains(piece)));
+        state.queue = others;
+        let mut seen: BTreeSet<u64> = (state.streams.iter())
+            .flat_map(|stream| stream.left.iter().copied())
+            .collect();
+        let all = along
+            .into_iter()
+            .chain(more)
+            .chain(of_it.into_iter().flatten());
+        let all = all.filter(|&piece| piece < count && !here.has(piece));
+        let all = all.filter(|piece| !state.asked.contains(piece));
+        let all: Vec<u64> = all.filter(|&piece| seen.insert(piece)).collect();
+        // Nor does it come by itself any more.
+        for some in &mut state.queue {
+            some.retain(|piece| !seen.contains(piece));
+        }
+        state.queue.retain(|some| !some.is_empty());
+        state.more.extend(&all);
+        all
     }
 
     /// Has `these` come after what somebody waits for, or once there is a connection. One that does not come for
@@ -1551,12 +1655,13 @@ impl Bringing {
     }
 
     /// Has nothing come that nobody waits for before [`Bringing::go_on_with_more`]: the guest starts, for which
-    /// every piece is wanted at once.
+    /// every piece is wanted at once. It reads a little of many packages then, and the rest of those does not come
+    /// for that.
     pub fn hold_more(&self) {
         lock(&self.state).holds = true;
     }
 
-    /// The guest started: whatever belongs with what it read comes now.
+    /// The guest started: what nobody waits for may come from now on.
     pub fn go_on_with_more(self: &Arc<Self>) {
         lock(&self.state).holds = false;
         self.go_on();
@@ -1589,10 +1694,12 @@ impl Bringing {
         loop {
             let these = {
                 let mut state = lock(&self.state);
-                let mut these = match state.may_have_more() {
-                    true => state.queue.pop_front().unwrap_or_default(),
-                    false => Vec::new(),
-                };
+                let mut these = Vec::new();
+                while these.is_empty() && state.may_have_more() {
+                    these = state.queue.pop_front().unwrap_or_default();
+                    // Somebody asks for it already.
+                    these.retain(|piece| !state.asked.contains(piece));
+                }
                 if these.is_empty() {
                     state.is_queued = false;
                     break;
@@ -1601,67 +1708,175 @@ impl Bringing {
                     let rest = these.split_off(TOGETHER);
                     state.queue.push_front(rest);
                 }
-                state.flying = these.iter().copied().collect();
-                state.yields = false;
                 these
             };
-            let (mut failed, mut is_full) = (None, false);
-            let (mut away, mut left) = (Vec::new(), Vec::new());
-            // Somebody may wait for another meanwhile, which has all of the connection then.
-            let goes_on = || !lock(&self.state).yields;
-            self.pieces.bring_while(
-                &these,
-                &*self.from,
-                &goes_on,
-                &mut |piece, came| match came {
-                    Ok(()) => self.came(piece),
-                    Err(why) if why.kind() == ErrorKind::Interrupted => left.push(piece),
-                    Err(why) if why.kind() == ErrorKind::NetworkUnreachable => away.push(piece),
-                    Err(why) => {
-                        is_full |= errno_of(why) == errno::ENOSPC;
-                        failed = Some(why.to_string());
-                    }
-                },
-            );
-            let follows = {
-                let state = &mut *lock(&self.state);
-                state.flying.clear();
-                // One that is not in `more` any more was let go of meanwhile.
-                left.retain(|piece| state.more.contains(piece));
-                away.retain(|piece| state.more.contains(piece));
-                for piece in &these {
-                    if !left.contains(piece) {
-                        state.more.remove(piece);
-                    }
-                }
-                if !left.is_empty() {
-                    state.queue.push_front(left);
-                }
-                if let (Some(why), false) = (failed, state.is_over) {
-                    eprintln!("some pieces that nobody waits for did not come: {why}");
-                }
-                if is_full {
-                    // The others would only come to find no room either.
-                    state.queue.clear();
-                    state.more.clear();
-                }
-                let is_away = !away.is_empty() && !state.is_over && self.reconnects.is_some();
-                if is_away {
-                    state.later.extend(away);
-                    // The others would come no more than these did.
-                    for piece in std::mem::take(&mut state.queue).into_iter().flatten() {
-                        state.more.remove(&piece);
-                        state.later.insert(piece);
-                    }
-                }
-                !is_away || state.follows.is_some()
-            };
+            let not_come = self.stream(these, &[]);
+            self.settle(not_come);
             self.tell_came();
-            if let (Some(reconnects), false) = (&self.reconnects, follows) {
-                self.follow_connection(reconnects);
-            }
         }
         self.rest();
+    }
+
+    /// Asks for `waited`, which somebody waits for, and then for `more`, in one question, and puts in what comes.
+    fn stream(&self, more: Vec<u64>, waited: &[u64]) -> NotCome {
+        let these = [waited, &more].concat();
+        let (number, beside) = {
+            let state = &mut *lock(&self.state);
+            state.last_stream += 1;
+            let beside = state.streams.len();
+            state.streams.push(Stream {
+                number: state.last_stream,
+                left: these.iter().copied().collect(),
+                waited: waited.iter().copied().collect(),
+                yields: false,
+            });
+            (state.last_stream, beside)
+        };
+        let began = Instant::now();
+        let mut went = Went {
+            waited: waited.len(),
+            pieces: these.len(),
+            came: 0,
+            joined: 0,
+            beside,
+            first: Duration::ZERO,
+            answered: Duration::ZERO,
+            whole: Duration::ZERO,
+            put: Duration::ZERO,
+        };
+        let mut not_come = NotCome::default();
+        // It is the next that comes. Whether somebody waits for it.
+        let is_waited = |piece: u64| {
+            let mut state = lock(&self.state);
+            let Some(stream) = state.stream(number) else {
+                return false;
+            };
+            if let Some(at) = stream.left.iter().position(|one| *one == piece) {
+                stream.left.drain(..=at);
+            }
+            stream.waited.contains(&piece)
+        };
+        let goes_on = || {
+            let mut state = lock(&self.state);
+            let stream = state.stream(number);
+            stream.is_some_and(|stream| !stream.yields || !stream.waited.is_empty())
+        };
+        let before = self.pieces.put_took();
+        let mut told = |piece: u64, came: Result<(), &io::Error>| match came {
+            Ok(()) => {
+                let now = began.elapsed();
+                if went.came == 0 {
+                    went.first = now;
+                }
+                if is_waited(piece) {
+                    went.answered = now;
+                    went.joined += usize::from(went.came >= went.waited);
+                }
+                went.came += 1;
+                self.came(piece);
+            }
+            Err(why) => match why.kind() {
+                ErrorKind::Interrupted => not_come.left.push(piece),
+                ErrorKind::NetworkUnreachable => not_come.away.push(piece),
+                _ if errno_of(why) == errno::ENOSPC => not_come.full.push(piece),
+                _ => not_come
+                    .failed
+                    .push((piece, errno_of(why), why.to_string())),
+            },
+        };
+        (self.pieces).bring_while(&these, &*self.from, &goes_on, &mut told);
+        went.whole = began.elapsed();
+        went.put = self.pieces.put_took().saturating_sub(before);
+        {
+            let state = &mut *lock(&self.state);
+            let at = state.streams.iter().position(|one| one.number == number);
+            not_come.waited = at.map_or_else(BTreeSet::new, |at| state.streams.remove(at).waited);
+            // In one with that: whoever wants one from here on finds it there.
+            let left = std::mem::take(&mut not_come.left).into_iter();
+            let (again, left): (Vec<_>, Vec<_>) =
+                left.partition(|piece| not_come.waited.contains(piece));
+            not_come.left = again;
+            // One that is not in `more` any more was let go of meanwhile.
+            let is_free = |piece: &u64| state.more.contains(piece) && !state.asked.contains(piece);
+            let left: Vec<u64> = left.into_iter().filter(is_free).collect();
+            if !left.is_empty() {
+                state.queue.push_front(left);
+            }
+        }
+        if let Some(tell) = self.on_stream.get() {
+            tell(&went);
+        }
+        not_come
+    }
+
+    /// Does with what did not come as who waits for it needs, and for the others as nobody does.
+    fn settle(self: &Arc<Self>, not_come: NotCome) {
+        let NotCome {
+            waited,
+            away,
+            full,
+            left,
+            failed,
+        } = not_come;
+        let of_waited = |pieces: &[u64]| -> Vec<u64> {
+            let some = pieces.iter().filter(|piece| waited.contains(piece));
+            some.copied().collect()
+        };
+        let (waited_away, waited_full) = (of_waited(&away), of_waited(&full));
+        let mut why_not = None;
+        let mut waited_failed = Vec::new();
+        let follows = {
+            let state = &mut *lock(&self.state);
+            if state.is_over {
+                return;
+            }
+            for (piece, number, why) in failed {
+                match waited.contains(&piece) {
+                    true => waited_failed.push((piece, number, why)),
+                    false => why_not = Some(why),
+                }
+                state.more.remove(&piece);
+            }
+            for piece in full.iter().chain(&away) {
+                let is_free = !state.asked.contains(piece) && state.more.contains(piece);
+                state.more.remove(piece);
+                if is_free && self.reconnects.is_some() && away.contains(piece) {
+                    state.later.insert(*piece);
+                }
+            }
+            if !full.is_empty() {
+                // The others would only come to find no room either.
+                state.queue.clear();
+                state.more.clear();
+            }
+            if !away.is_empty() && self.reconnects.is_some() {
+                // The others would come no more than these did.
+                for piece in std::mem::take(&mut state.queue).into_iter().flatten() {
+                    state.more.remove(&piece);
+                    state.later.insert(piece);
+                }
+            }
+            state.later.is_empty() || state.follows.is_some()
+        };
+        if let Some(why) = why_not {
+            eprintln!("some pieces that nobody waits for did not come: {why}");
+        }
+        for (piece, number, why) in waited_failed {
+            eprintln!("piece {piece} did not come: {why}");
+            self.failed(piece, number);
+        }
+        if !waited_full.is_empty() {
+            self.get_with_room(&waited_full);
+        }
+        match &self.reconnects {
+            Some(reconnects) if !waited_away.is_empty() => {
+                self.wait_for_connection(&waited_away, reconnects);
+            }
+            Some(reconnects) if !follows => self.follow_connection(reconnects),
+            Some(_) => {}
+            None => (waited_away.iter()).for_each(|&piece| self.failed(piece, errno::EIO)),
+        }
+        self.start(left);
     }
 
     /// Gets `these`, for which the disk had no room, once more when some could be made.
@@ -1681,41 +1896,16 @@ impl Bringing {
     fn get(self: &Arc<Self>, mut these: Vec<u64>) {
         while !these.is_empty() {
             let along = self.along(&these);
-            let wanted = these.clone();
-            // What somebody waits for is first, and the rest of its file is in the same answer.
-            these.extend(along);
-            let (mut away, mut any_came) = (Vec::new(), false);
-            let mut full = Vec::new();
-            self.pieces
-                .bring(&these, &*self.from, &mut |piece, came| match came {
-                    Ok(()) => {
-                        any_came = true;
-                        self.came(piece);
-                    }
-                    Err(why)
-                        if why.kind() == ErrorKind::NetworkUnreachable
-                            && self.reconnects.is_some() =>
-                    {
-                        away.push(piece);
-                    }
-                    Err(_) if lock(&self.state).is_over => {}
-                    Err(why) if errno_of(why) == errno::ENOSPC => full.push(piece),
-                    Err(why) => {
-                        eprintln!("piece {piece} did not come: {why}");
-                        self.failed(piece, errno_of(why));
-                    }
-                });
-            if !full.is_empty() {
-                self.get_with_room(&full);
-            }
-            if let (false, Some(reconnects)) = (away.is_empty(), &self.reconnects) {
-                self.wait_for_connection(&away, reconnects);
-            }
+            let not_come = self.stream(along, &these);
+            let is_away = !not_come.away.is_empty();
+            // Whether it was cut off or not, somebody answered.
+            let any_came = these.iter().any(|&piece| self.pieces.has(piece));
+            self.settle(not_come);
             let mut later = BTreeSet::new();
             {
                 let mut state = lock(&self.state);
                 these = std::mem::take(&mut state.waiting);
-                if any_came && away.is_empty() {
+                if any_came && !is_away {
                     // The connection is there: whatever waits for one is asked for too.
                     these.extend(std::mem::take(&mut state.away));
                     later = std::mem::take(&mut state.later);
@@ -1725,7 +1915,6 @@ impl Bringing {
                 }
             }
             self.have(later.into_iter());
-            self.have_more(&wanted);
         }
         // Nobody waits now, as far as it is known here.
         self.go_on();

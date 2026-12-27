@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dsx_files::bytes::{length_of, Bytes, Taker};
 use dsx_files::features::Places;
@@ -23,6 +25,13 @@ pub(super) const BLOCK: u64 = 4096;
 const AHEAD: u64 = 4 << 20;
 /// The most bytes of the disk that are made at once, as they are in memory meanwhile.
 const AT_ONCE: u64 = 64 << 20;
+
+/// How long this program took so far to unpack blocks, in nanoseconds.
+static UNPACKED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn unpack_took() -> Duration {
+    Duration::from_nanos(UNPACKED.load(Ordering::Relaxed))
+}
 
 /// An image, some parts of which are here already.
 pub struct Ahead {
@@ -281,7 +290,9 @@ impl Disk {
         give(&mut parts, &left)?;
         let read = self.image.read_each(&places, &mut |index, stored| {
             let ((_, word), shares) = &blocks[index];
+            let began = Instant::now();
             let block = self.contents.unpack(&mut unpacker, stored, *word)?;
+            UNPACKED.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
             for share in shares {
                 let own = block
                     .get(share.from..)

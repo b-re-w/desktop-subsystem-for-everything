@@ -26,7 +26,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -224,6 +226,8 @@ pub struct Pieces {
     /// The pieces that somebody puts in or lets go of now, one at a time each.
     busy: Mutex<BTreeSet<u64>>,
     rests: Condvar,
+    /// In nanoseconds ([`Pieces::put_took`]).
+    put_took: AtomicU64,
 }
 
 struct Files {
@@ -289,6 +293,7 @@ impl Pieces {
             }),
             busy: Mutex::default(),
             rests: Condvar::new(),
+            put_took: AtomicU64::new(0),
         })
     }
 
@@ -327,6 +332,7 @@ impl Pieces {
             }),
             busy: Mutex::default(),
             rests: Condvar::new(),
+            put_took: AtomicU64::new(0),
         })
     }
 
@@ -585,7 +591,11 @@ impl Pieces {
             let read = from.read_each(&places, &mut |index, bytes| {
                 let piece = missing[index];
                 came = index + 1;
-                match self.put(piece, &bytes) {
+                let began = Instant::now();
+                let put = self.put(piece, &bytes);
+                let took = began.elapsed().as_nanos() as u64;
+                self.put_took.fetch_add(took, Ordering::Relaxed);
+                match put {
                     Ok(()) => told(piece, Ok(())),
                     Err(why) if why.kind() == io::ErrorKind::InvalidData && !is_last => {
                         again.push(piece);
@@ -610,6 +620,11 @@ impl Pieces {
                 return;
             }
         }
+    }
+
+    /// How long all pieces took so far to be compared with their sums and written.
+    pub fn put_took(&self) -> Duration {
+        Duration::from_nanos(self.put_took.load(Ordering::Relaxed))
     }
 
     /// How much room the file has on the host's disk, as far as its pieces say.

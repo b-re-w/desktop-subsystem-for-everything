@@ -98,6 +98,8 @@ fn taken(shell: &Shell) -> u64 {
 #[test]
 #[ignore = "needs DSL's kernel and the list of a distribution's pieces"]
 fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
+    // The service that a command starts has it from here.
+    std::env::set_var("DSL_SAYS_PIECES", "1");
     let shell = fetched("pieces-0", Some("record"));
     shell.must(&["true"]);
     shell.power_off();
@@ -148,7 +150,13 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         "a program that does nothing takes {} us from its start to its end, and {ends_whole} us where all is there",
         start_and_end(&shell)
     );
+    let said = shell.log().len();
     let first = python(&shell);
+    let log = shell.log();
+    let of_it = log.get(said..).unwrap_or_default().lines();
+    for line in of_it.filter(|line| line.contains("dsl: pieces: ")) {
+        println!("{line}");
+    }
     println!(
         "python3 took {first:?} the first time, and {python_whole:?} where all is there: {:?} longer",
         first.saturating_sub(python_whole)
@@ -178,10 +186,18 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     }
     // They came by themselves: only what a start needs is kept.
     let kept = pieces.kept();
-    let python3 = came_by_feature
-        .iter()
-        .find(|one| one.2 == "python3-minimal");
-    assert!(python3.is_some_and(|one| one.0 > 0), "{python3:?}");
+    // With the first piece of the program that was opened all of its package came, and what that needs.
+    for package in ["python3.12-minimal", "libpython3.12-minimal"] {
+        let all = Features::open(list.features.clone()).unwrap();
+        let mut all = (0..all.count()).map(|number| all.get(number).unwrap());
+        let own = all.find(|one| one.name == package).unwrap().pieces;
+        let count = |here: &Here| own.clone().filter(|&piece| here.has(piece)).count() as u64;
+        let (came, was_read) = (count(&came), count(&read));
+        assert!(
+            was_read > 0 && came == own.end - own.start,
+            "{package}: {came} of {own:?} came, {was_read} were read"
+        );
+    }
     let first: Vec<u64> = (0..list.sums.count()).filter(|&it| kept.has(it)).collect();
     assert_eq!(first, list.first);
     drop(pieces);
@@ -348,7 +364,11 @@ fn x_fr38_features_go_and_come_while_the_distribution_runs() {
     features(&shell, &["remove", "bc"]);
     features(&shell, &["remove", "--unchosen"]);
     let after = is_all(&shell);
-    assert!(after <= before + MIB, "{after} after {before}");
+    assert!(
+        after <= before + MIB,
+        "{after} after {before}; there are {}",
+        features(&shell, &["list"])
+    );
     assert!(
         !task.exists(),
         "nothing could go, and the host is to do something"

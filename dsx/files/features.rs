@@ -185,7 +185,8 @@ impl<B: Bytes> Features<B> {
 
     /// The pieces that belong with `piece`: those of its feature, and those of what this needs and nobody used
     /// yet, as `is_there` says when it knows no piece of it. What has some pieces is used already, and what
-    /// it needs came with it.
+    /// it needs came with it. So nothing belongs with a piece of a feature that is used already: the guest starts
+    /// with a little of many, most of which nobody opens after that.
     pub fn with(
         &self,
         piece: u64,
@@ -198,6 +199,9 @@ impl<B: Bytes> Features<B> {
         let record = self.record(own)?;
         let mut with = Vec::new();
         with.push(record[0].into()..record[1].into());
+        if is_there(&with[0]) {
+            return Ok(Vec::new());
+        }
         let mut left = self.needs(record)?;
         while let Some(next) = left.pop() {
             if !seen.insert(next) {
@@ -283,5 +287,8 @@ mod tests {
         // Of what is used already only the pieces come that somebody reads.
         let with = list.with(9, &|pieces| *pieces == (5..9)).unwrap();
         assert_eq!(with, [9..10, 2..5]);
+        // One of which some is there was opened before, or is of what the guest starts with.
+        let with = list.with(3, &|pieces| *pieces == (2..5)).unwrap();
+        assert_eq!(with, []);
     }
 }
