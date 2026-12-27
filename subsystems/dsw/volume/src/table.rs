@@ -27,9 +27,8 @@ pub(crate) const NONE: u32 = u32::MAX;
 pub(crate) const FREE: u32 = u32::MAX;
 pub(crate) const FURTHER: u32 = 1 << 31;
 
-/// What the names of a folder say beside its attributes, and those of a list of another kind.
+/// What the names of a folder say beside its attributes.
 const IS_FOLDER: u32 = 0x1000_0000;
-const IS_LIST: u32 = 0x2000_0000;
 
 /// How long an entry of the list of attributes is, and how much of such a list has room in a record.
 pub(crate) const ENTRY: usize = 32;
@@ -820,12 +819,7 @@ impl Table {
             times.read
         );
         numbers!(value, room, place.len);
-        let is_list = one.of as usize == own::RIGHTS || own::IN_MORE.contains(&(one.of as usize));
-        let beside = match (place.is_folder(), is_list) {
-            (true, _) => IS_FOLDER,
-            (_, true) => IS_LIST,
-            _ => 0,
-        };
+        let beside = if place.is_folder() { IS_FOLDER } else { 0 };
         numbers!(value, place.attributes | beside, 0u32);
         value.push(text.encode_utf16().count() as u8);
         value.push(one.kind as u8);
@@ -894,6 +888,10 @@ impl Table {
                     0 => Attribute::here(attribute::DATA, "", &[]),
                     len => Attribute::elsewhere(attribute::DATA, "", Some(place.at), len),
                 });
+                if index == own::LETTERS {
+                    let about = own::about_letters(self.letters.bytes(0..self.letters.count()));
+                    into.push(Attribute::here(attribute::DATA, "$Info", &about));
+                }
                 if index == own::BROKEN {
                     // A file as long as the volume, with the clusters that cannot be used in it: none.
                     let len = self.clusters * CLUSTER;

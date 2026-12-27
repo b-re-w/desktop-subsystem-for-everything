@@ -551,26 +551,195 @@ fn w_fr8_a_tree_that_no_volume_can_have_is_refused() {
     assert!(small.contains("the volume has"), "{small}");
 }
 
+/// The volume of the tests with the large letters of the Windows that it runs on.
+#[cfg(windows)]
+fn as_windows_has(sectors: u64) -> Volume<Made> {
+    use dsw_volume::letters;
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let letters = std::fs::read(system.join("System32").join(letters::FILE)).unwrap();
+    volume_with(Form {
+        letters: letters::large(&letters).unwrap(),
+        ..form(sectors)
+    })
+}
+
+/// What a record of one of NTFS's own files says, by names. What is different on every volume is left out: places, times
+/// and lengths of what depends on how large the volume is.
+#[cfg(windows)]
+fn told(record: &[u8]) -> BTreeMap<String, String> {
+    let mut told = BTreeMap::new();
+    let mut say = |what: String, number: usize| told.insert(what, format!("{number:#x}"));
+    say("sequence".into(), half(record, 0x10));
+    say("names".into(), half(record, 0x12));
+    say("flags".into(), half(record, 0x16));
+    for (kind, _, one) in attributes(record) {
+        let name_at = half(one, 10);
+        let name = text(&one[name_at..name_at + usize::from(one[9]) * 2]);
+        let of = format!("attribute {kind:#x} {name}");
+        say(format!("{of}: elsewhere"), one[8].into());
+        say(format!("{of}: flags"), half(one, 12));
+        if one[8] != 0 {
+            let [room, len, there] = [0x28, 0x30, 0x38].map(|at| word(one, at));
+            say(format!("{of}: is filled"), usize::from(len == there));
+            say(format!("{of}: has room"), usize::from(room >= len));
+            continue;
+        }
+        let value = &one[half(one, 0x14)..][..number(one, 0x10)];
+        say(format!("{of}: length"), value.len());
+        say(format!("{of}: is listed"), one[0x16].into());
+        match kind {
+            0x10 => {
+                say(format!("{of}: attributes"), number(value, 0x20));
+                if value.len() > 0x34 {
+                    say(format!("{of}: rights"), number(value, 0x34));
+                }
+            }
+            0x30 => {
+                say(format!("{of}: attributes"), number(value, 0x38));
+                say(format!("{of}: beside"), number(value, 0x3C));
+                say(format!("{of}: rules"), value[0x41].into());
+                say(
+                    format!("{of}: has bytes"),
+                    usize::from(word(value, 0x30) > 0),
+                );
+            }
+            0x70 => {
+                say(format!("{of}: version"), half(value, 8));
+                say(format!("{of}: flags of the volume"), half(value, 10));
+            }
+            0x80 if name == "$Info" => {
+                for at in (0..value.len() - 3).step_by(4) {
+                    say(format!("{of}: word at {at:#x}"), number(value, at));
+                }
+            }
+            0x90 => {
+                for (at, what) in [(0, "of"), (4, "order"), (8, "block"), (12, "clusters")] {
+                    say(format!("{of}: {what}"), number(value, at));
+                }
+                // Behind the head of the list, the first entry.
+                say(format!("{of}: leads"), number(value, 28));
+                say(format!("{of}: first length"), half(value, 32 + 8));
+                say(format!("{of}: first flags"), half(value, 32 + 12));
+            }
+            _ => {}
+        }
+    }
+    told
+}
+
+/// Says how NTFS's own files are on a volume that Windows formats, where they are not so on ours. It is for whoever looks
+/// for what `chkdsk` means. Nothing of that volume is kept, and only numbers of these fields are said.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs an administrator of Windows, and attaches a disk"]
+fn w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes() {
+    use std::process::Command;
+    use std::sync::Mutex;
+
+    let path = std::env::temp_dir().join(format!("dsw-formatted-{}.vhd", std::process::id()));
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        $image = $env:DSW_VOLUME
+        $steps = "create vdisk file=`"$image`" maximum=256 type=fixed", "select vdisk file=`"$image`"",
+            'attach vdisk', 'convert gpt', 'create partition primary', 'format fs=ntfs quick label=Windows'
+        $said = $steps | diskpart
+        if ($LASTEXITCODE -ne 0) { throw ($said -join "`n") }
+        $parts = Get-DiskImage -ImagePath $image | Get-Disk | Get-Partition
+        $path = ($parts | Where-Object Type -eq 'Basic').AccessPaths | Where-Object { $_ -like '\\?\Volume*' }
+        "path:$path"
+    "#;
+    let ask = |script: &str| {
+        let mut ran = Command::new("powershell");
+        let ran = ran.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        ran.env("DSW_VOLUME", &path).output().unwrap()
+    };
+    let ran = ask(script);
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let found = said
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("path:"));
+    let look = |found: &str| -> io::Result<()> {
+        let theirs = Mutex::new(std::fs::File::open(found.trim_end_matches('\\'))?);
+        let boot = theirs.take(0, 512)?;
+        let ours = as_windows_has(word(&boot, 0x28) + 1);
+        for (at, what) in [(13, "sectors"), (0x40, "record"), (0x44, "block")] {
+            println!("boot: {what}: ours and Windows' {:#x}", boot[at]);
+        }
+        let records = |volume: &dyn Bytes| -> io::Result<Vec<Vec<u8>>> {
+            let first = word(&volume.take(0, 512)?, 0x30) * 4096;
+            let all = volume.take(first, 32 * 1024)?;
+            Ok(all
+                .chunks(1024)
+                .map(|one| opened(one.to_vec(), b"FILE"))
+                .collect())
+        };
+        let (own, other) = (records(&ours)?, records(&theirs)?);
+        let mut different = 0;
+        for (index, (own, other)) in own.iter().zip(&other).enumerate() {
+            let (own, other) = (told(own), told(other));
+            let all: std::collections::BTreeSet<_> = own.keys().chain(other.keys()).collect();
+            for what in all {
+                let none = "nothing".to_owned();
+                let (own, other) = (own.get(what), other.get(what));
+                if own != other {
+                    different += 1;
+                    let (own, other) = (own.unwrap_or(&none), other.unwrap_or(&none));
+                    println!("record {index:#x}: {what}: ours {own}, Windows' {other}");
+                }
+            }
+        }
+        println!("{different} are different");
+        let letters = |volume: &dyn Bytes, record: &[u8]| {
+            let boot = volume.take(0, 512).unwrap();
+            let mut reader = Reader {
+                volume,
+                records: Vec::new(),
+                used: vec![false; word(&boot, 0x28) as usize / 8],
+            };
+            let all = attributes(record);
+            let data = all
+                .iter()
+                .find(|(kind, _, one)| *kind == 0x80 && one[9] == 0);
+            reader.value(data.unwrap().2)
+        };
+        let (own, other) = (letters(&ours, &own[10]), letters(&theirs, &other[10]));
+        println!(
+            "letters: ours {} bytes, Windows' {}",
+            own.len(),
+            other.len()
+        );
+        let pairs = own.chunks(2).zip(other.chunks(2)).enumerate();
+        let pairs: Vec<_> = pairs.filter(|(_, (own, other))| own != other).collect();
+        println!("letters: {} are different", pairs.len());
+        for (unit, (own, other)) in pairs.iter().take(40) {
+            println!(
+                "letter {unit:#x}: ours {:#x}, Windows' {:#x}",
+                half(own, 0),
+                half(other, 0)
+            );
+        }
+        Ok(())
+    };
+    let looked = found.map(look);
+    ask("Dismount-DiskImage -ImagePath $env:DSW_VOLUME");
+    let _ = std::fs::remove_file(&path);
+    let why = String::from_utf8_lossy(&ran.stderr);
+    looked.unwrap_or_else(|| panic!("{said}{why}")).unwrap();
+}
+
 /// Windows itself looks after such a volume, and reads its files. A disk is attached to this computer for it.
 #[cfg(windows)]
 #[test]
 #[ignore = "needs an administrator of Windows, and attaches a disk"]
 fn w_fr8_windows_finds_nothing_wrong_with_a_volume() {
     use dsw_volume::disk::Disk;
-    use dsw_volume::letters;
     use std::io::Write;
     use std::process::Command;
 
     let len = 256u64 << 20;
     // It compares the letters with its own.
-    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-    let letters = std::fs::read(system.join("System32").join(letters::FILE)).unwrap();
     let sectors = sectors_of_volume(len).unwrap();
-    let form = Form {
-        letters: letters::large(&letters).unwrap(),
-        ..form(sectors)
-    };
-    let disk = Disk::new(volume_with(form), sectors, [7; 16], [9; 16]);
+    let disk = Disk::new(as_windows_has(sectors), sectors, [7; 16], [9; 16]);
     let path = std::env::temp_dir().join(format!("dsw-volume-{}.vhd", std::process::id()));
     let mut file = std::fs::File::create(&path).unwrap();
     for at in (0..len).step_by(1 << 20) {

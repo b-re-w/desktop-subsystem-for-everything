@@ -32,6 +32,36 @@ pub const KEPT: std::ops::Range<u32> = 12..16;
 /// The first record of another file than these.
 pub const FIRST: u32 = 64;
 
+pub const HIDDEN_OF_SYSTEM: u32 = 6;
+
+/// What Windows says of the file `index`. Those with lists that are of no folder say so, and those of the last folder are
+/// to be archived as well.
+pub fn attributes(index: usize) -> u32 {
+    const WITH_LISTS: u32 = 0x2000_0000;
+    const TO_BE_ARCHIVED: u32 = 0x20;
+    HIDDEN_OF_SYSTEM
+        | match index {
+            RIGHTS => WITH_LISTS,
+            _ if IN_MORE.contains(&index) => WITH_LISTS | TO_BE_ARCHIVED,
+            _ => 0,
+        }
+}
+
+/// What is said of the table of large letters beside it: how long this is, and the sum of the table (a CRC of 64 bits, as
+/// NVMe has it). The version of Windows that made the table would come behind, and there is none.
+pub fn about_letters(letters: &[u8]) -> [u8; 32] {
+    const TURNED: u64 = 0x9A6C_9329_AC4B_C9B5;
+    let sum = letters.iter().fold(u64::MAX, |sum, byte| {
+        (0..8).fold(sum ^ u64::from(*byte), |sum, _| {
+            sum >> 1 ^ (TURNED & (sum & 1).wrapping_neg())
+        })
+    });
+    let mut about = [0; 32];
+    about[0] = 32;
+    about[8..16].copy_from_slice(&(!sum).to_le_bytes());
+    about
+}
+
 /// How long the log is. It is as after a format: every byte is 0xFF, and the file system begins one when it first writes.
 pub const LOG_LEN: u64 = 64 << 20;
 pub const BOOT_LEN: u64 = 2 * CLUSTER;
@@ -206,6 +236,9 @@ mod tests {
         }
         assert_eq!(sum_of_rights(&[1, 0, 0, 0x20, 2, 0, 0, 0]), 0xB);
         assert_eq!(definitions().len() as u64, DEFINITIONS_LEN);
+        // What everybody who has such a sum compares it with.
+        let about = about_letters(b"123456789");
+        assert_eq!(about[8..16], 0xAE8B_1486_0A79_9888u64.to_le_bytes());
         assert_eq!(super::rights().len(), 0x68);
     }
 }

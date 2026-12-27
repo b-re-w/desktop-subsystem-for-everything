@@ -23,7 +23,6 @@ const MOST_NAMES: usize = 1024;
 /// What of the attributes of Windows a volume says: read-only, hidden, of the system, to be archived, temporary, and
 /// not to be searched. The others are of how a file is kept, and here each is kept in the same way.
 const KEPT_ATTRIBUTES: u32 = 0x2127;
-const HIDDEN_OF_SYSTEM: u32 = 6;
 
 fn is_name(name: &str) -> bool {
     let len = name.encode_utf16().count();
@@ -149,13 +148,13 @@ impl Plan<'_> {
         let mut top = made.next().transpose()?;
         // Of every disk the top folder is hidden and of the system, whatever the folder is that it is made of.
         if let Some(top) = &mut top {
-            top.attributes |= HIDDEN_OF_SYSTEM;
+            top.attributes |= own::HIDDEN_OF_SYSTEM;
         }
         let when = self.form.made;
         for index in 0..own::NAMES.len() {
             let own = Node {
                 is_folder: index == own::MORE,
-                attributes: HIDDEN_OF_SYSTEM,
+                attributes: own::attributes(index),
                 times: Times {
                     made: when,
                     written: when,
