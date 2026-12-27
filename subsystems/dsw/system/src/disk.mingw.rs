@@ -19,9 +19,10 @@ use dsw_volume::disk::{sectors_of_volume, BEFORE};
 use dsw_volume::file::Place;
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
+use dsw_volume::tree::Tree;
 use dsw_volume::volume::Volume;
 use dsw_volume::written::{belongs_to, Start, Written};
-use dsw_volume::SECTOR;
+use dsw_volume::{CLUSTER, SECTOR};
 use dsx_files::bytes::Bytes;
 use dsx_memory::ShownFile;
 use windows_sys::Wdk::System::SystemInformation::{
@@ -47,7 +48,7 @@ const MARKS: &str = "written.marks";
 /// What the disk was given beside the files of this computer's system, for each table.
 const GIVEN: &str = "given-";
 /// Raised when the same files are to give another table.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Whoever is told what goes on, a line at a time.
 pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -305,8 +306,8 @@ fn host_start() -> io::Result<Start> {
     Ok(start)
 }
 
-/// How large the disk with `folder` is: the guest sees a disk as large as the one that has what it writes.
-fn len_of_disk(folder: &Path) -> io::Result<u64> {
+/// How much room is left on the disk with `folder`, which has what the guest writes.
+fn room_on_disk(folder: &Path) -> io::Result<u64> {
     let mut name: Vec<u16> = folder.to_string_lossy().encode_utf16().collect();
     name.push(0);
     let mut len = 0;
@@ -314,8 +315,8 @@ fn len_of_disk(folder: &Path) -> io::Result<u64> {
     let done = unsafe {
         GetDiskFreeSpaceExW(
             name.as_ptr(),
-            std::ptr::null_mut(),
             &mut len,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
     };
@@ -551,7 +552,7 @@ impl Disk {
         let old = before.as_ref().map(|it| it.table);
         let form = match old {
             Some(old) => old.form(),
-            None => self.form(found.tree.nodes[0].times.made)?,
+            None => self.form(&found.tree)?,
         };
         let file = Table::file(found.tree, form, old)?;
         let path = self.table(number);
@@ -604,11 +605,21 @@ impl Disk {
         }
     }
 
-    fn form(&self, made: u64) -> Result<Form, String> {
+    /// A volume as large as its files and what is free on the host's disk: what the guest sees as free is what there is.
+    /// NTFS reads what says which parts are in use when it begins, so a larger one costs something at each start.
+    fn form(&self, tree: &Tree) -> Result<Form, String> {
+        /// What NTFS keeps of each file, twice for those that come, and what it has beside that.
+        const EACH: u64 = 4096;
+        const BESIDE: u64 = 1 << 30;
         let large = fs::read(self.system.join("System32").join(letters::FILE));
         let large = large.ok().and_then(|file| letters::large(&file));
-        let len = len_of_disk(&self.folder);
-        let len = len.map_err(|why| format!("the disk of {}: {why}", self.folder.display()))?;
+        let room = room_on_disk(&self.folder);
+        let room = room.map_err(|why| format!("the disk of {}: {why}", self.folder.display()))?;
+        let files = tree.nodes.iter();
+        let files: u64 = files
+            .map(|one| one.len.next_multiple_of(CLUSTER) + EACH)
+            .sum();
+        let len = (files + BESIDE + room).next_multiple_of(1 << 20);
         let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
         Ok(Form {
             sectors: sectors_of_volume(len).ok_or("the disk is too small")?,
@@ -617,7 +628,7 @@ impl Disk {
             serial: now.unwrap_or_default().as_nanos() as u64,
             name: "Windows".to_owned(),
             letters: large.ok_or_else(|| format!("the system has no {}", letters::FILE))?,
-            made,
+            made: tree.nodes[0].times.made,
         })
     }
 }
