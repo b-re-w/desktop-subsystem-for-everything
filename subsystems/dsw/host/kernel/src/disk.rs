@@ -1,0 +1,179 @@
+//! Looks at the disk that a guest gets, without a guest: how long it takes to find its files, how much memory it needs,
+//! and what it is as a file, for whoever has a program that reads one. It writes nothing but the file that it is told to.
+//!
+//! ```text
+//! dsw-disk measure [<folder>]...
+//! dsw-disk make <file> [<folder>]...
+//! ```
+//!
+//! A folder is one of the system's, such as `INF`, and without one there are all that a guest gets. A file that ends with
+//! `.vhd` is a disk that Windows can attach, and every other one is the volume alone.
+
+use std::process::ExitCode;
+
+const USAGE: &str =
+    "usage: dsw-disk measure [<folder>]...\n       dsw-disk make <file> [<folder>]...";
+
+fn main() -> ExitCode {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let done = match words.as_slice() {
+        ["measure", folders @ ..] => work::start(None, folders),
+        ["make", file, folders @ ..] => work::start(Some(file.as_ref()), folders),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("dsw-disk: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod work {
+    pub fn start(_: Option<&std::path::Path>, _: &[&str]) -> Result<(), String> {
+        Err("only a Windows computer has the files of a disk".to_owned())
+    }
+}
+
+#[cfg(windows)]
+mod work {
+    use std::collections::BTreeMap;
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    use dsw_nt::linked::Files;
+    use dsw_system::folder::Installed;
+    use dsw_system::source::{choose, Source};
+    use dsw_system::{letters, listed};
+    use dsw_volume::disk::{end_of_vhd, sectors_of_volume, Disk, BEFORE};
+    use dsw_volume::table::{Form, Table};
+    use dsw_volume::volume::Volume;
+    use dsw_volume::CLUSTER;
+    use dsx_files::bytes::Bytes;
+
+    /// How much is written in one go.
+    const PART: u64 = 1 << 20;
+    /// What a file has beside what is in use, and how large the disk is that is only measured.
+    const FREE: u64 = 64 << 20;
+    const LARGE: u64 = 1 << 40;
+    /// What this disk is known by. There is one at a time.
+    const ID: [u8; 16] = *b"dsw-disk looks a";
+
+    fn system() -> Result<PathBuf, String> {
+        match choose(&dsw_system::facts())? {
+            Source::Host { folder, .. } => Ok(folder),
+            Source::Image { why } => {
+                Err(format!("this computer's own files cannot be used: {why}"))
+            }
+        }
+    }
+
+    pub fn start(file: Option<&Path>, folders: &[&str]) -> Result<(), String> {
+        let system = system()?;
+        let folders = if folders.is_empty() {
+            &listed::FOLDERS[..]
+        } else {
+            folders
+        };
+        let table = |len: u64| -> Result<Table, String> {
+            let begun = Instant::now();
+            let found = listed::list(&system, folders);
+            let found = found.map_err(|why| format!("{}: {why}", system.display()))?;
+            let (files, names) = (found.tree.nodes.len(), found.tree.names.len());
+            let rights = found.tree.rights.len();
+            println!("{files} files and folders with {names} names and {rights} kinds of rights");
+            println!("they were found in {:?}", begun.elapsed());
+            say_left_out(&found.left_out);
+            let large = Installed(system.clone()).file(letters::FILE);
+            let large = large.and_then(|file| letters::large(&file));
+            let form = Form {
+                sectors: sectors_of_volume(len).ok_or("the disk is too small")?,
+                before: BEFORE,
+                serial: 0x4453_5700_0000_0001,
+                name: "Windows".to_owned(),
+                letters: large.ok_or_else(|| format!("the system has no {}", letters::FILE))?,
+                made: found.tree.nodes[0].times.made,
+            };
+            let begun = Instant::now();
+            let table = Table::new(found.tree, form)?;
+            println!("their places were found in {:?}", begun.elapsed());
+            println!("the table of the places takes {} KiB", table.len() / 1024);
+            println!("{} MiB of the volume are in use", table.used() >> 20);
+            Ok(table)
+        };
+        let first = table(LARGE)?;
+        let Some(file) = file else {
+            return times(first, system);
+        };
+        // A volume has bits for all of it and is otherwise the same, so the second is no larger than this.
+        let len = (first.used() + FREE + BEFORE * 1024).next_multiple_of(PART);
+        drop(first);
+        println!("again, for a file of {} MiB", len >> 20);
+        let volume = Volume {
+            table: table(len)?,
+            contents: listed::Held::new(system.clone()),
+        };
+        let failed = |why: std::io::Error| format!("{}: {why}", file.display());
+        let mut into = File::create_new(file).map_err(failed)?;
+        let mut write = |from: &dyn Bytes, len: u64| -> Result<(), String> {
+            for at in (0..len).step_by(PART as usize) {
+                let part = from.take(at, PART.min(len - at) as usize);
+                let part = part.map_err(|why| format!("reading the disk at {at:#x}: {why}"))?;
+                into.write_all(&part).map_err(failed)?;
+            }
+            Ok(())
+        };
+        let is_disk = file
+            .extension()
+            .is_some_and(|it| it.eq_ignore_ascii_case("vhd"));
+        if is_disk {
+            let sectors = volume.len() / 512;
+            let disk = Disk::new(volume, sectors, ID, ID);
+            write(&disk, disk.len())?;
+            into.write_all(&end_of_vhd(disk.len(), ID))
+                .map_err(failed)?;
+        } else {
+            write(&volume, volume.len())?;
+        }
+        println!("written");
+        Ok(())
+    }
+
+    fn say_left_out(all: &[(PathBuf, String)]) {
+        let mut by_why: BTreeMap<&str, (usize, &Path)> = BTreeMap::new();
+        for (path, why) in all {
+            by_why.entry(why).or_insert((0, path)).0 += 1;
+        }
+        for (why, (count, first)) in by_why {
+            println!("left out {count}, such as {}: {why}", first.display());
+        }
+    }
+
+    /// How long it takes to work out what NTFS keeps of the files. What the files hold is not read.
+    fn times(table: Table, system: PathBuf) -> Result<(), String> {
+        let volume = Volume {
+            table,
+            contents: listed::Held::new(system),
+        };
+        // The first record is right behind the first sectors.
+        let (first, all) = (2 * CLUSTER, u64::from(volume.table.records()));
+        let begun = Instant::now();
+        let mut count = 0;
+        for record in (0..all).step_by(4) {
+            let part = volume.take(first + record * 1024, CLUSTER as usize);
+            part.map_err(|why| why.to_string())?;
+            count += 1;
+        }
+        let each = begun.elapsed() / count;
+        println!("{count} parts of {CLUSTER} bytes with four records each were worked out, one in {each:?}");
+        Ok(())
+    }
+}

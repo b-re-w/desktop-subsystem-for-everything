@@ -429,6 +429,8 @@ dependencies = [
  "dsw-exe-resources",
  "dsw-nt",
  "dsw-system",
+ "dsw-volume",
+ "dsx-files",
  "dsx-memory",
  "dsx-syscall",
 ]
@@ -456,6 +458,7 @@ name = "dsw-system"
 version = "0.1.0"
 dependencies = [
  "dsw-nt",
+ "dsw-volume",
  "dsx-base",
  "roxmltree",
  "sha1",
