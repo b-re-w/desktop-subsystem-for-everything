@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# The release of DSX (.github/workflows/release.yml and .github/scripts/release): what may publish
+# one, which files it has, that each says the version, and that it publishes nothing incomplete.
+# No requirement names the release, but for what `dsl update` does without a key (l_fr17).
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+scripts=.github/scripts/release
+workflow=.github/workflows/release.yml
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fail() {
+    echo "release.test.sh: $*" >&2
+    exit 1
+}
+# Runs a command that has to fail, and has its words in $said.
+refused() {
+    if said="$("$@" 2>&1)"; then fail "it did not refuse: $*"; fi
+}
+
+the_branch_decides() {
+    local branch ref
+    for branch in preview release; do
+        [[ "$(bash $scripts/release-branch-channel.sh refs/heads/$branch 0.0.1 prerelease)" == prerelease ]] \
+            || fail "$branch does not publish 0.0.1 as a pre-release"
+        refused bash $scripts/release-branch-channel.sh refs/heads/$branch 0.0.1 stable
+    done
+    for ref in refs/heads/main refs/heads/develop refs/heads/feat/x refs/tags/v0.0.1 refs/pull/1/merge; do
+        refused bash $scripts/release-branch-channel.sh "$ref" 0.0.1 prerelease
+        [[ -n "$said" ]] || fail "$ref is refused without a word"
+    done
+}
+
+the_version_follows_the_last_one() {
+    local check="$scripts/check-release-version.sh"
+    bash $check check 0.0.1 prerelease < /dev/null > /dev/null || fail "0.0.1 cannot be the first release"
+    refused bash $check check 0.0.1 prerelease <<< v0.0.1
+    bash $check check 0.0.1 prerelease --replace <<< v0.0.1 > /dev/null || fail "0.0.1 cannot be replaced"
+    bash $check check 0.0.2 prerelease <<< v0.0.1 > /dev/null || fail "0.0.2 cannot follow 0.0.1"
+    refused bash $check check 0.0.1-dev.3 prerelease < /dev/null
+}
+
+only_the_official_repository_publishes() {
+    GITHUB_REPOSITORY=thisisthepy/desktop-subsystem-for-everything bash $scripts/official-repository.sh --require > /dev/null
+    refused env GITHUB_REPOSITORY=someone/desktop-subsystem-for-everything bash $scripts/official-repository.sh --require
+}
+
+# Programs that read a package, for files whose text is the version it says.
+readers() {
+    mkdir -p "$work/bin"
+    printf '#!/usr/bin/env bash\necho FileVersion\necho ProductVersion\ncat "${@: -1}"\n' > "$work/bin/strings"
+    printf '#!/usr/bin/env bash\ncat "$2"\n' > "$work/bin/dpkg-deb"
+    printf '#!/usr/bin/env bash\ncat "${@: -1}"\n' > "$work/bin/rpm"
+    printf '#!/usr/bin/env bash\necho "    <pkg-ref id=\\"org.thisisthepy.dsl\\" version=\\"$(cat "$2")\\" onConclusion=\\"none\\">"\n' > "$work/bin/bsdtar"
+    chmod +x "$work"/bin/*
+    PATH="$work/bin:$PATH"
+}
+
+# The artifacts of an Installer build, as release.yml downloads them.
+artifacts() {
+    local from="$1" arch
+    mkdir -p "$from"/dsl-{windows-{x64,arm64},linux-{amd64,arm64},macos-arm64,linux-{amd64,arm64}-glibc-source}
+    for arch in x64 arm64; do echo 0.0.1 > "$from/dsl-windows-$arch/setup-0.0.1-$arch.exe"; done
+    for arch in amd64 arm64; do
+        echo 0.0.1 > "$from/dsl-linux-$arch/desktop-subsystem-for-linux_0.0.1_$arch.deb"
+        echo source > "$from/dsl-linux-$arch-glibc-source/glibc_2.39.dsc"
+    done
+    echo 0.0.1 > "$from/dsl-linux-amd64/desktop-subsystem-for-linux-0.0.1-1.x86_64.rpm"
+    echo 0.0.1 > "$from/dsl-linux-arm64/desktop-subsystem-for-linux-0.0.1-1.aarch64.rpm"
+    echo 0.0.1 > "$from/dsl-macos-arm64/dsl-0.0.1-macos-arm64.pkg"
+    for arch in x86_64 arm64 arm64-macos; do
+        mkdir -p "$from/dsl-kernel-source-$arch"
+        echo source > "$from/dsl-kernel-source-$arch/kernel-source.tar.gz"
+    done
+}
+
+a_release_has_every_file_and_no_other() {
+    local all="windows-x64 windows-arm64 linux-x64 linux-arm64 macos-arm64" hosts out file
+    artifacts "$work/artifacts"
+    for hosts in "" "$all"; do
+        out="$work/out"
+        rm -rf "$out"
+        bash $scripts/assets.sh gather --version 0.0.1 ${hosts:+--hosts "$hosts"} "$work/artifacts" "$out"
+        bash $scripts/assets.sh check --version 0.0.1 ${hosts:+--hosts "$hosts"} "$out" > /dev/null
+        diff <(bash $scripts/assets.sh names --version 0.0.1 ${hosts:+--hosts "$hosts"} | sort) <(ls "$out" | sort) \
+            || fail "the files are not those that were named"
+    done
+    out="$work/out"
+    rm -rf "$out"
+    bash $scripts/assets.sh gather --version 0.0.1 "$work/artifacts" "$out"
+    bash $scripts/assets.sh sums --version 0.0.1 "$out" > /dev/null
+    (cd "$out" && sha256sum --quiet -c SHA256SUMS.txt) || fail "the checksums are not those of the files"
+    [[ "$(wc -l < "$out/SHA256SUMS.txt")" == "$(bash $scripts/assets.sh names --version 0.0.1 | wc -l)" ]] \
+        || fail "SHA256SUMS.txt does not have every file"
+    bash $scripts/assets.sh check --version 0.0.1 "$out" > /dev/null || fail "the checksums are taken for a wrong file"
+
+    echo 0.0.1-dev.7 > "$out/DSL-v0.0.1-win-x64-setup.exe"
+    echo 0.0.2 > "$out/DSL-v0.0.1-linux-x64.deb"
+    rm "$out/DSL-v0.0.1-kernel-source-arm64.tar.gz"
+    : > "$out/DSL-v0.0.1-linux-arm64.rpm"
+    echo other > "$out/other.txt"
+    refused bash $scripts/assets.sh check --version 0.0.1 "$out"
+    for file in DSL-v0.0.1-win-x64-setup.exe DSL-v0.0.1-linux-x64.deb DSL-v0.0.1-kernel-source-arm64.tar.gz \
+        DSL-v0.0.1-linux-arm64.rpm other.txt; do
+        [[ "$said" == *"$file"* ]] || fail "the check does not name $file"
+    done
+    for file in dsl-linux-arm64-glibc-source/glibc_2.39.dsc dsl-kernel-source-x86_64/kernel-source.tar.gz \
+        dsl-windows-x64/setup-0.0.1-x64.exe; do
+        rm "$work/artifacts/$file"
+        refused bash $scripts/assets.sh gather --version 0.0.1 "$work/artifacts" "$work/again"
+        [[ "$said" == *"${file%%/*}"* ]] || fail "a release without $file does not name its artifact"
+        mkdir -p "$work/artifacts/${file%%/*}"
+        echo source > "$work/artifacts/$file"
+    done
+}
+
+the_notes_are_the_changelogs() {
+    local log="$work/CHANGELOG.md" notes
+    printf '# Changelog\n\n## v0.0.2 (2027-01-02)\n\nLater.\n\n## v0.0.1 (2027-01-01)\n\nThe first.\n\n### More\n- one\n\n## v0.0.0 (2026-01-01)\n\nOld.\n' > "$log"
+    [[ "$(bash $scripts/release-notes.sh section 0.0.1 "$log")" == $'The first.\n\n### More\n- one' ]] \
+        || fail "the section is not the version's: $(bash $scripts/release-notes.sh section 0.0.1 "$log")"
+    refused bash $scripts/release-notes.sh section 0.0.3 "$log"
+    printf '## v0.0.1 (draft)\n\nThe first.\n' > "$work/draft.md"
+    refused bash $scripts/release-notes.sh section 0.0.1 "$work/draft.md"
+    [[ "$said" == *draft* ]] || fail "a draft is refused for another reason: $said"
+    printf '## v0.0.1 (2027-01-01)\n\n## v0.0.0 (2026-01-01)\n\nOld.\n' > "$work/empty.md"
+    refused bash $scripts/release-notes.sh section 0.0.1 "$work/empty.md"
+
+    notes="$(bash $scripts/release-notes.sh notes 0.0.1 "$log" "$work/out")"
+    for file in $(bash $scripts/assets.sh names --version 0.0.1); do
+        [[ ! -f "$work/out/$file" || "$notes" == *"$file"* ]] || fail "the notes do not name $file"
+    done
+    [[ "$notes" != *macos-arm64* && "$notes" != *kernel-source-arm64* ]] || fail "the notes name a file that is not there"
+    for words in "The first." "not signed" "does not update itself" \
+        "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos" "winfsp/tree/v"; do
+        [[ "$notes" == *"$words"* ]] || fail "the notes do not say \"$words\""
+    done
+}
+
+the_changelog_has_a_section() {
+    grep -q '^## v0\.0\.1 (' CHANGELOG.md || fail "CHANGELOG.md has no section of 0.0.1"
+}
+
+nothing_but_a_hand_starts_a_release() {
+    local on
+    on="$(sed -n '/^on:/,/^concurrency:/p' "$workflow" | grep -E '^  [a-z_]+:')"
+    [[ "$on" == "  workflow_dispatch:" ]] || fail "a release is started by: $on"
+    # No other workflow makes one.
+    [[ "$(grep -l 'gh release create' .github/workflows/*.yml)" == "$workflow" ]] || fail "another workflow makes a release"
+    grep -q 'needs: channel$' "$workflow" || fail "the build does not wait for the check of the branch"
+}
+
+# Without the key of the owner a build knows no list of releases, says that it does not update
+# itself, and is not signed as if somebody could be asked for it.
+l_fr17_a_release_without_a_key_does_not_look_as_if_it_had_one() {
+    if grep -nE 'secrets\.|DSL_UPDATE_(KEYS|LISTS): |publish-program-list' "$workflow" .github/workflows/build-installers.yml; then
+        fail "a build takes a key, and this test and the notes have to say how it is tested"
+    fi
+    grep -q 'names no list of releases' subsystems/dsl/host/core/src/update.rs || fail "the notes quote dsl update wrongly"
+    grep -q 'names no list of releases' $scripts/release-notes.sh || fail "the notes do not say what dsl update says"
+    grep -qF "if (\$env:VERSION -match '-dev\\.') {" .github/workflows/build-installers.yml \
+        || fail "a release is signed with the certificate of a test"
+}
+
+readers
+for test in the_branch_decides the_version_follows_the_last_one only_the_official_repository_publishes \
+    a_release_has_every_file_and_no_other the_notes_are_the_changelogs the_changelog_has_a_section \
+    nothing_but_a_hand_starts_a_release l_fr17_a_release_without_a_key_does_not_look_as_if_it_had_one; do
+    "$test"
+    echo "ok    $test"
+done

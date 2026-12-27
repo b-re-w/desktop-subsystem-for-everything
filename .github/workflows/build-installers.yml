@@ -1,16 +1,22 @@
 # Builds DSL's installers: setup.exe for Windows (x64 and ARM64), a .deb and an .rpm for Linux
-# (x86_64 and ARM64) and a .pkg for macOS (Apple silicon). Started by hand, or by the
-# Installer test, which installs what this builds. It publishes nothing: what it made stays as
-# artifacts of the run, ready to be tried or to be put on a release by hand.
+# (x86_64 and ARM64) and a .pkg for macOS (Apple silicon). Started by hand, by the Installer test,
+# which installs what this builds, or by the Release (release.yml), which publishes some of it. It
+# publishes nothing itself: what it made stays as artifacts of the run.
 #
 #   dsl-windows-x64, dsl-windows-arm64    setup-<version>-<arch>.exe
 #   dsl-linux-amd64, dsl-linux-arm64      the .deb and the .rpm
 #   dsl-macos-arm64                       dsl-<version>-macos-arm64.pkg
+#   dsl-linux-<arch>-glibc-source         the source of the C library inside dsl-process
+#   dsl-kernel-source-<kernel>            with a release's version: the source of the kernel in them
 #
-# Without a version it is a development build, 0.1.0-dev.<number of the run>. Programs and
-# packages are signed with a certificate made for the run, whose key is gone with it: it shows
-# that everything is signed, and says nothing of who made it. The packages for Linux and macOS
-# are not signed.
+# Without a version it is a development build, 0.1.0-dev.<number of the run>. Its programs and
+# packages for Windows are signed with a certificate made for the run, whose key is gone with it: it
+# shows that everything can be signed, and says nothing of who made it. A release's are not signed
+# until the project has a certificate: one that nobody can check would only look like a signature.
+# The packages for Linux and macOS are not signed.
+#
+# No build here knows a key that signs lists of releases, but for the test of an update, whose key
+# is made for it. So what this builds does not update itself, and `dsl update` says so.
 name: Installer build
 
 on:
@@ -51,6 +57,7 @@ jobs:
     uses: ./.github/workflows/test-dsl.yml
     with:
       without_boot: true
+      kernel_source: ${{ inputs.version != '' && !contains(inputs.version, '-dev.') }}
 
   windows:
     name: Build setup.exe (Windows, ${{ matrix.arch }})
@@ -123,13 +130,16 @@ jobs:
 
       - name: Build setup.exe
         run: |
-          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=DSL test build' `
-            -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
+          $signed = @{}
+          if ($env:VERSION -match '-dev\.') {
+            $signed.Certificate = (New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=DSL test build' `
+              -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable).Thumbprint
+          }
           foreach ($version in $env:VERSION, $env:NEXT | Where-Object { $_ }) {
             $settings = if (Test-Path .scratch/settings-$version) { @{ Settings = ".scratch/settings-$version" } } else { @{} }
-            subsystems/dsl/host/packaging/windows/build.ps1 @settings -Version $version -Arch ${{ matrix.arch }} `
+            subsystems/dsl/host/packaging/windows/build.ps1 @settings @signed -Version $version -Arch ${{ matrix.arch }} `
               -Kernel .scratch/guest/kernel/vmlinux -FirstFiles .scratch/guest/dsl-first-files.cpio `
-              -Cuda .scratch/guest/cuda -Certificate $certificate.Thumbprint
+              -Cuda .scratch/guest/cuda
           }
 
       # An installer with a part missing has to fail here, not on a user's computer.
