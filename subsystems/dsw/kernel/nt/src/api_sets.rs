@@ -14,6 +14,8 @@ pub struct ApiSets {
     /// The names without what follows their last hyphen, and the library of each. None for one that this
     /// system has nothing for.
     sets: Vec<(String, Option<String>)>,
+    /// The list as it is in the library.
+    pub list: Vec<u8>,
 }
 
 /// Whether `library` is such a name.
@@ -65,6 +67,7 @@ impl ApiSets {
         });
         Some(ApiSets {
             sets: sets.collect::<Option<_>>()?,
+            list: list.to_vec(),
         })
     }
 

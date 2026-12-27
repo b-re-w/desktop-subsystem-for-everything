@@ -29,6 +29,8 @@ pub struct Library {
     pub base: u64,
     pub len: u32,
     pub entry: u64,
+    /// Where its sections begin in it, in their order.
+    pub sections: Vec<u32>,
     /// Which file of symbols belongs to it.
     pub symbols: Option<SymbolsOf>,
     exports: HashMap<Wanted, Export>,
@@ -50,6 +52,8 @@ pub struct Linked {
     pub libraries: Vec<Library>,
     /// The API sets that this system has nothing for. The addresses that were to lead there are 0.
     pub absent: Vec<String>,
+    /// The list of the API sets, as the system has it. The kernel looks there for its programs.
+    pub sets: Vec<u8>,
 }
 
 /// A library whose addresses are not all filled in yet.
@@ -115,7 +119,11 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         }
         libraries.push(one.library);
     }
-    Ok(Linked { libraries, absent })
+    Ok(Linked {
+        libraries,
+        absent,
+        sets: linker.sets.map(|sets| sets.list).unwrap_or_default(),
+    })
 }
 
 impl Linker<'_, '_> {
@@ -165,6 +173,7 @@ impl Linker<'_, '_> {
                 base,
                 len: image.len,
                 entry: base + u64::from(image.entry),
+                sections: image.sections.iter().map(|section| section.at).collect(),
                 symbols,
                 exports,
             },

@@ -103,6 +103,12 @@ pub fn enter(start: &mut Start, argument: u64, stack: u64) {
     start.registers.extend(registers);
 }
 
+/// Has the kernel find what it keeps of the processor, which is at `at`, by GS.
+pub fn keeps(start: &mut Start, at: u64) {
+    let registers = [Reg::GsBase, Reg::KernelGsBase].map(|reg| (reg, Value::Word(at)));
+    start.registers.extend(registers);
+}
+
 /// What a register that the host's hypervisor does not know says here. `None` where a processor has none,
 /// and reading it is a fault.
 ///

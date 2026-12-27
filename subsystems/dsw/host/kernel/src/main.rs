@@ -16,6 +16,8 @@
 //! wrong and where the processor stood. It ends with 0 when a function returned, with 2 when its words
 //! were wrong, and with 1 otherwise: a system that runs does not end by itself so far.
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod stopped;
 mod system;
 
 use std::path::PathBuf;
@@ -131,11 +133,15 @@ fn start(asked: &Asked) -> Result<(), String> {
     for absent in &ready.linked.absent {
         println!("nothing stands for {absent}");
     }
-    run(&memory, &ready)
+    let symbols = match &asked.symbols {
+        Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    run(&memory, &ready, &symbols)
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn run(memory: &Pool, ready: &Ready) -> Result<(), String> {
+fn run(memory: &Pool, ready: &Ready, symbols: &[u8]) -> Result<(), String> {
     use dsw_nt::start::{run, Ended};
 
     let (ended, asked) = run(memory, &ready.start)?;
@@ -149,14 +155,7 @@ fn run(memory: &Pool, ready: &Ready) -> Result<(), String> {
             Ok(())
         }
         Ended::Stopped(why, standing) => {
-            let libraries = ready.linked.libraries.iter();
-            let place = libraries
-                .filter_map(|one| Some((one, standing.at.checked_sub(one.base)?)))
-                .find(|(one, inside)| *inside < one.len.into());
-            let place = place.map_or_else(
-                || format!("{:#x}", standing.at),
-                |(one, inside)| format!("{}+{inside:#x}", one.name),
-            );
+            let place = stopped::told(ready, symbols, memory, &standing);
             let fault = standing.fault;
             Err(format!(
                 "the kernel stopped at {place}: {why} (last fault at {fault:#x})"
@@ -166,7 +165,7 @@ fn run(memory: &Pool, ready: &Ready) -> Result<(), String> {
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready) -> Result<(), String> {
+fn run(_: &Pool, _: &Ready, _: &[u8]) -> Result<(), String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 

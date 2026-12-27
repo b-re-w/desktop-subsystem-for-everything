@@ -341,6 +341,7 @@ dependencies = [
  "dsw-nt",
  "dsw-system",
  "dsx-memory",
+ "dsx-syscall",
 ]
 
 [[package]]

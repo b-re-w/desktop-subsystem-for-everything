@@ -94,19 +94,21 @@ pub fn make_ready(
         ));
     }
     let tables = acpi::put(&mut space, 1)?;
+    // The processor's own things come first: what the kernel is handed tells of all memory.
+    let mut start = processor::start(&mut space, kernel.entry)?;
+    let shared = space.take(PAGE, PAGE, Holds::Data)?;
+    space.map(SHARED_WITH_PROGRAMS, shared, PAGE, Access::READ_WRITE)?;
     let given = Given {
         linked: &linked,
         settings,
         letters,
         tables,
         options,
+        processor: &start,
     };
-    // The processor's own things come first: what the kernel is handed tells of all memory.
-    let mut start = processor::start(&mut space, kernel.entry)?;
-    let shared = space.take(PAGE, PAGE, Holds::Data)?;
-    space.map(SHARED_WITH_PROGRAMS, shared, PAGE, Access::READ_WRITE)?;
     let handed = hand(&mut space, &symbols, &given)?;
     processor::enter(&mut start, handed.block, handed.stack);
+    processor::keeps(&mut start, handed.processor);
     Ok(Ready { linked, start })
 }
 
@@ -267,8 +269,10 @@ mod tests {
                 (128, "NlsData"),
                 (136, "ArcDiskInformation"),
                 (144, "Extension"),
+                (152, "Prcb"),
+                (160, "Process"),
             ]),
-            structure(0, 0x1000, 160, "_LOADER_PARAMETER_BLOCK"),
+            structure(0, 0x1000, 168, "_LOADER_PARAMETER_BLOCK"),
             list(&[(0, "Size"), (8, "AcpiTable"), (16, "AcpiTableSize")]),
             structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
@@ -296,6 +300,15 @@ mod tests {
             structure(0, 0x1008, 40, "_MEMORY_ALLOCATION_DESCRIPTOR"),
             fields(&kinds),
             symbols::numbers(0x100A, "_TYPE_OF_MEMORY"),
+            list(&[
+                (0, "GdtBase"),
+                (8, "TssBase"),
+                (24, "Self"),
+                (32, "CurrentPrcb"),
+                (56, "IdtBase"),
+                (384, "Prcb"),
+            ]),
+            structure(0, 0x100C, 512, "_KPCR"),
         ])
     }
 
@@ -351,7 +364,7 @@ mod tests {
             }
         };
         let block = register(&ready.start, Reg::Rcx);
-        assert_eq!((number(block), number(block + 8)), (10, 160));
+        assert_eq!((number(block), number(block + 8)), (10, 168));
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
         assert_eq!(
             read(word(block + 80), number(block + 72) as usize),
@@ -361,6 +374,18 @@ mod tests {
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
         assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
         assert_eq!(read(word(word(block + 144) + 8), 8), b"RSD PTR ");
+
+        // What is kept of the first processor, by which GS begins as well.
+        let processor = register(&ready.start, Reg::GsBase);
+        assert_eq!(word(block + 152), processor + 384);
+        assert_eq!(
+            (word(processor + 24), word(processor + 32)),
+            (processor, processor + 384)
+        );
+        assert_eq!(word(processor), ready.start.segments.base);
+        let symbols = Symbols::read(&structures()).unwrap();
+        let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);
+        assert_eq!(names, ["Process"]);
 
         let libraries = parts(block + 16);
         assert_eq!(libraries.len(), 2);

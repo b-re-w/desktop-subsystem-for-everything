@@ -107,8 +107,9 @@ impl Symbols {
 
     /// How the structure `name` is laid out.
     pub fn layout(&self, name: &str) -> Result<Layout> {
-        let mut numbers = self.first..self.first.saturating_add(self.records.len() as u32);
-        let found = numbers.find_map(|number| {
+        let numbers = self.first..self.first.saturating_add(self.records.len() as u32);
+        // Some are there twice: as drivers know them, cut short, and as the kernel itself does.
+        let found = numbers.filter_map(|number| {
             let (kind, record) = self.record(number)?;
             if !matches!(kind, CLASS | STRUCTURE) || u16_at(record, 2)? & ONLY_NAMED != 0 {
                 return None;
@@ -116,6 +117,7 @@ impl Symbols {
             let (len, used) = number_at(record, 16)?;
             (text(record, 16 + used)? == name).then_some((u32_at(record, 4)?, len))
         });
+        let found = found.max_by_key(|(_, len)| *len);
         let (list, len) = found.ok_or_else(|| format!("this kernel has no structure {name}"))?;
         let mut fields = BTreeMap::new();
         self.fields(list, &mut fields)
@@ -194,6 +196,38 @@ impl Symbols {
     }
 }
 
+/// A place in the kernel by the name before it: the name, and how far behind it is. `sections` are where
+/// the image's sections begin, in their order.
+pub fn name_of(file: &[u8], sections: &[u32], at: u32) -> Option<(String, u32)> {
+    const PLACES: usize = 3;
+    const NAMED: u16 = 0x110E;
+    let grain = place(file, 32)?;
+    let stream = |wanted| stream(file, grain, wanted)?.bytes(file, grain);
+    let names = stream(u16_at(&stream(PLACES)?, 20)?.into())?;
+    let (mut from, mut best) = (0, None);
+    while let Some(len) = u16_at(&names, from).filter(|len| *len >= 2) {
+        let one = part(&names, from + 2, len.into())?;
+        from += 2 + usize::from(len);
+        if u16_at(one, 0)? != NAMED {
+            continue;
+        }
+        let section = usize::from(u16_at(one, 10)?).checked_sub(1);
+        let Some(section) = section.and_then(|section| sections.get(section)) else {
+            continue;
+        };
+        let place = section.checked_add(u32_at(one, 6)?)?;
+        if place <= at
+            && best
+                .as_ref()
+                .is_none_or(|(before, _): &(u32, String)| *before <= place)
+        {
+            best = Some((place, text(one, 12)?.to_owned()));
+        }
+    }
+    let (place, name) = best?;
+    Some((name, at - place))
+}
+
 impl Stream {
     fn bytes(&self, file: &[u8], grain: usize) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -254,11 +288,12 @@ mod tests {
             fields(&[member(70_000, "Last")]),
             fields(&[member(8, "Second"), more(0x1000)]),
             structure(ONLY_NAMED, 0, 0, "_BLOCK"),
+            structure(0, 0x1000, 32, "_BLOCK"),
             structure(0, 0x1001, 64, "_BLOCK"),
             fields(&many),
-            structure(0, 0x1004, 240, "_OTHER"),
+            structure(0, 0x1005, 240, "_OTHER"),
             fields(&[enumeration(3, "Third"), enumeration(0x9000, "Far")]),
-            crate::testing::symbols::numbers(0x1006, "_KINDS"),
+            crate::testing::symbols::numbers(0x1007, "_KINDS"),
         ]);
         let symbols = Symbols::read(&file).unwrap();
         assert_eq!(symbols.id, ID);
