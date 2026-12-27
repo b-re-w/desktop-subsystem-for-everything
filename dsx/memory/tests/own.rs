@@ -404,6 +404,78 @@ fn nfr1_words_are_read_only_from_pages_of_its_own_that_may_be_read() {
     }
 }
 
+/// A compartment that counts how often the host is asked to have pages of the process's own be there.
+struct Asks<'a>(&'a Pages, Cell<u32>);
+
+impl Attach for Asks<'_> {
+    type Error = Error;
+
+    unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: Memory,
+        at: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<()> {
+        // SAFETY: the caller's promise is passed on.
+        unsafe { self.0.attach(guest, memory, at, len, access) }
+    }
+
+    fn detach(&self, guest: u64, len: u64) -> Result<()> {
+        self.0.detach(guest, len)
+    }
+
+    fn settle(&self) -> Result<()> {
+        self.0.settle()
+    }
+
+    fn release(&self, memory: Memory) -> Result<()> {
+        self.0.release(memory)
+    }
+
+    fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+        (self.1).set(self.1.get() + u32::from(matches!(step, Step::Make)));
+        self.0.host(step, work)
+    }
+}
+
+/// A copy has its memory as it is made. The change that maps it, which comes next, does not ask for it once
+/// more; any other page is asked for as ever, also one that was copied and went in between.
+#[test]
+fn nfr4_a_copy_is_not_asked_for_again_as_it_is_mapped() {
+    let (_pool, mut space, code) = space();
+    let asks = Asks(&code, Cell::new(0));
+    space
+        .apply(&asks, [own(AT, 1, 5, Access::READ_WRITE)])
+        .unwrap();
+    assert_eq!(asks.1.take(), 1);
+    code.write(AT + 3, 7);
+    let copy = |at: u64| Change::Copy {
+        at: at * PAGE,
+        from: 5 * PAGE,
+    };
+    let maps = |page: u64, at: u64| own(AT + page * PAGE, 1, at, Access::READ_WRITE);
+    space.apply(&asks, [copy(20), maps(8, 20)]).unwrap();
+    assert_eq!(asks.1.take(), 2, "the copy and what it is of");
+    assert_eq!(code.read(AT + 8 * PAGE + 3), 7);
+    // Another page is mapped first, and the copy after that.
+    space
+        .apply(&asks, [copy(21), maps(9, 22), maps(10, 21)])
+        .unwrap();
+    assert_eq!(asks.1.take(), 4);
+    assert_eq!(code.read(AT + 10 * PAGE + 3), 7);
+    // The copy goes before it is mapped: the page that comes there is a new one.
+    let gone = Change::Drop {
+        pages: 1,
+        at: 23 * PAGE,
+        own: 23 * PAGE,
+    };
+    space.apply(&asks, [copy(23), gone, maps(11, 23)]).unwrap();
+    assert_eq!(asks.1.take(), 3);
+    assert_eq!(code.read(AT + 11 * PAGE + 3), 0);
+}
+
 /// The process copies a page of its own among the changes: the copy has what the page held then,
 /// whatever becomes of the page after, and no thread that could still write to either is left to.
 #[test]

@@ -106,6 +106,8 @@ pub struct AddressSpace {
     left: bool,
     // The host had no memory for a page of the process's own, which was left out.
     refused: bool,
+    // The page of its own that the last change made a copy, which is there: only until the next change.
+    copied: Option<u64>,
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
     // is no part of the compartment.
     in_pieces: BTreeMap<u64, u64>,
@@ -167,6 +169,7 @@ impl AddressSpace {
             dropped: false,
             left: false,
             refused: false,
+            copied: None,
             in_pieces: BTreeMap::new(),
         }
     }
@@ -483,8 +486,11 @@ impl AddressSpace {
     ) -> Result<(), T::Error> {
         // Pages of its own the kernel let go of, one after the other: they leave together.
         let mut gone: Vec<(u64, u64)> = Vec::new();
+        // The pages may have gone with everything else since the last pass.
+        self.copied = None;
         for change in changes {
             let change = *change.borrow();
+            let copied = self.copied.take();
             // The process maps pages of the pool alone, and is given pieces of all that the kernel has.
             change.check(match change {
                 Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
@@ -538,6 +544,8 @@ impl AddressSpace {
                     access,
                     ..
                 } => {
+                    // Nearly always the page that was copied just before, and the host has given its memory.
+                    self.copied = copied.filter(|&at| (at, 1) == (own, pages));
                     let from = Source::Own;
                     self.put(
                         to,
@@ -688,6 +696,7 @@ impl AddressSpace {
                 false => std::ptr::copy_nonoverlapping(own.address(from), copy, PAGE as usize),
             }
         }
+        self.copied = Some(at);
         Ok(())
     }
 
@@ -841,8 +850,13 @@ impl AddressSpace {
                     if self.dropped {
                         self.settle(to)?;
                     }
+                    let there = self.copied.take() == Some(run.at) && run.pages == 1;
                     let own = self.own_pages()?;
-                    match to.host(Step::Make, || own.have(run.at, run.pages * PAGE)) {
+                    let made = match there {
+                        true => Ok(()),
+                        false => to.host(Step::Make, || own.have(run.at, run.pages * PAGE)),
+                    };
+                    match made {
                         Err(why) if is_refusal(&why) => {
                             self.refused = true;
                             self.take(to, start, run.pages)?;
