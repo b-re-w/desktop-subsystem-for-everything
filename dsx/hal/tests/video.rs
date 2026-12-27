@@ -912,3 +912,117 @@ fn fr26_the_pictures_a_drain_brings_out_count_as_decoded() {
         "{line}"
     );
 }
+
+/// Of each two packets, which are the fields of a frame, the first gives the picture.
+struct OfFields;
+
+impl VideoDecoder for OfFields {
+    fn decode(&mut self, packet: Packet) -> Result<Vec<Picture>, String> {
+        let is_first = !packet.codec_config && packet.data[0] == 1;
+        Ok(is_first
+            .then(|| picture(packet.id, 1))
+            .into_iter()
+            .collect())
+    }
+
+    fn drain(&mut self) -> Result<Vec<Picture>, String> {
+        Ok(Vec::new())
+    }
+
+    fn flush(&mut self) {}
+
+    fn take_report(&mut self) -> DecoderReport {
+        DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: Arc<dsx_hal::video_slots::StreamSlots>) {}
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
+}
+
+struct AllOfFields;
+
+impl VideoDecoders for AllOfFields {
+    fn capabilities(&self) -> Vec<CodecSupport> {
+        vec![CodecSupport {
+            codec: Codec::H264,
+            max_width: 1920,
+            max_height: 1088,
+        }]
+    }
+
+    fn open(&self, _: Codec, _: u32, _: u32) -> Result<Box<dyn VideoDecoder>, String> {
+        Ok(Box::new(OfFields))
+    }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
+    }
+}
+
+/// Plays 60 frames of two packets each, as an app that is let in with `most_held` packets and the framework's four, and
+/// gives the frame indexes that came back with a picture and without one.
+fn play_fields(time_of: fn(u64) -> i64) -> (Vec<u64>, Vec<u64>) {
+    let (mut listener, mut connector) = memory::pair();
+    let host = thread::spawn(move || {
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
+        serve_connection(connection, &AllOfFields, "host test")
+    });
+    let mut guest = connector.connect(WAIT).expect("connects");
+    let guest = guest.as_mut();
+    send(guest, Body::Hello(local_hello(Role::GuestVideo, "fields")));
+    open(guest, VideoCodec::H264, 320, 240);
+    assert!(matches!(next(guest), Body::VideoDecoderOpened(_)));
+    let field = |index: u64, codec_config: bool, end_of_stream: bool| {
+        // A key frame's slice begins as an IDR does, and which field it is stands in front.
+        let mut data = vec![(index % 2 == 0) as u8, 0, 0, 1, 0x65, 0x88];
+        if codec_config {
+            data = vec![0, 0, 0, 1, 0x67, 0x42, 0, 0x1e, 0x95];
+        }
+        Body::VideoPacket(VideoPacket {
+            frame_index: index,
+            timestamp_us: time_of(index),
+            data: data.into(),
+            codec_config,
+            end_of_stream,
+        })
+    };
+    // Its work ends in the guest by itself.
+    send(guest, field(1000, true, false));
+    let (mut with, mut without) = (Vec::new(), Vec::new());
+    let mut waiting = 0;
+    for index in 0..120 {
+        send(guest, field(index, false, index == 119));
+        waiting += 1;
+        while waiting == Codec::H264.most_held() + 4 || index == 119 {
+            let came = frame(next(guest));
+            if came.end_of_stream {
+                break;
+            }
+            waiting -= 1;
+            match came.width {
+                0 => without.push(came.frame_index),
+                _ => with.push(came.frame_index),
+            }
+        }
+    }
+    guest.close();
+    host.join().expect("the host's end ends");
+    (with, without)
+}
+
+#[test]
+fn pr4_a_packet_without_a_picture_of_its_own_does_not_stop_the_stream() {
+    let (with, without) = play_fields(|index| index as i64 * 16_667);
+    assert_eq!(with, (0..120).step_by(2).collect::<Vec<u64>>());
+    // Each second field, in order, but for those that a decoder might still hold as the stream ends.
+    let count = without.len() as u64;
+    assert_eq!(without, (0..count).map(|n| 2 * n + 1).collect::<Vec<u64>>());
+    assert!(count >= 60 - Codec::H264.most_held() as u64, "{count}");
+}

@@ -118,61 +118,46 @@ fn nfr3_the_decoder_libraries_go_with_back_to_back_calls_and_no_wait() {
     assert!(started.elapsed() < std::time::Duration::from_millis(100));
 }
 
+/// Gives the host's decoder all of `stream`, and gives how many pictures were out after each packet of one, before the
+/// decoder was asked for the rest. All of them come, in order, and are grey.
 #[cfg(windows)]
-#[test]
-#[ignore = "needs a GPU that decodes video, which CI's computers have not"]
-fn pr4_a_short_h264_stream_gives_its_pictures_before_its_picture_buffer_fills() {
+fn out_after_each(stream: &h264::Stream) -> Vec<usize> {
     use dsx_hal::video::host::MediaFoundationDecoders;
     use dsx_hal::video::{Packet, VideoDecoders};
 
-    // Fewer packets than the framework lets in while no picture has come back (about 15),
-    // and than the decoder's picture buffer holds (16).
-    const PICTURES: u32 = 10;
     let decoders =
         MediaFoundationDecoders::lazy(Box::new(|_: &str| {}), Box::new(|| {}), no_picture_region());
     let mut decoder = decoders
         .open(Codec::H264, 320, 240)
         .expect("a GPU that decodes H.264");
-    // It cannot tell from the stream that nothing is reordered.
-    let (config, frames) = h264::Stream::grey(PICTURES).packets();
+    let (config, frames) = stream.packets();
+    let count = frames.len() as u64;
     let mut id = 0;
+    let mut give = |data: Vec<u8>, codec_config: bool, timestamp_us: i64| {
+        let packet = Packet {
+            id,
+            data: data.into(),
+            codec_config,
+            timestamp_us,
+        };
+        id += 1;
+        decoder.decode(packet).expect("the decoder takes it")
+    };
+    let first = config.len() as u64;
     for data in config {
-        let pictures = decoder
-            .decode(Packet {
-                id,
-                data: data.into(),
-                codec_config: true,
-                timestamp_us: 0,
-            })
-            .expect("the decoder takes the parameter sets");
-        assert!(pictures.is_empty(), "parameter sets are no picture");
-        id += 1;
+        assert!(
+            give(data, true, 0).is_empty(),
+            "parameter sets are no picture"
+        );
     }
-    let first_frame = id;
-    let mut pictures = Vec::new();
+    let (mut pictures, mut out) = (Vec::new(), Vec::new());
     for (n, data) in frames.into_iter().enumerate() {
-        let came = decoder
-            .decode(Packet {
-                id,
-                data: data.into(),
-                codec_config: false,
-                timestamp_us: n as i64 * 33_333,
-            })
-            .expect("the decoder takes each picture");
-        pictures.extend(came);
-        id += 1;
+        pictures.extend(give(data, false, n as i64 * 33_333));
+        out.push(pictures.len());
     }
-    // Before any drain: the app sends no more packets until pictures come back, so a decoder
-    // that holds them until its picture buffer is full gives none, and the video stays black.
-    // A decoder in low latency keeps at most the two or three in its own pipeline.
-    assert!(
-        pictures.len() + 3 >= PICTURES as usize,
-        "{} of {PICTURES} pictures came out before the end of the stream",
-        pictures.len()
-    );
     pictures.extend(decoder.drain().expect("the decoder drains"));
     let ids: Vec<u64> = pictures.iter().map(|p| p.id).collect();
-    let expected: Vec<u64> = (first_frame..first_frame + u64::from(PICTURES)).collect();
+    let expected: Vec<u64> = (first..first + count).collect();
     assert_eq!(
         ids, expected,
         "each packet gives its picture once, in order"
@@ -186,6 +171,60 @@ fn pr4_a_short_h264_stream_gives_its_pictures_before_its_picture_buffer_fills() 
             "picture {} is grey (luma {luma}, chroma {chroma})",
             picture.id
         );
+    }
+    out
+}
+
+/// This is what the decoder's low latency is for: without it, it holds these as any others.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a GPU that decodes video, which CI's computers have not"]
+fn pr4_an_h264_stream_that_says_it_reorders_nothing_gives_each_picture_at_once() {
+    let grey = h264::Stream::grey(10);
+    let says = h264::Stream {
+        restriction: Some((0, 1)),
+        ..grey.clone()
+    };
+    let by_its_kind = h264::Stream {
+        pic_order_cnt_type: 2,
+        ..grey
+    };
+    for stream in [says, by_its_kind] {
+        let each: Vec<usize> = (1..=10).collect();
+        assert_eq!(out_after_each(&stream), each, "{stream:?}");
+    }
+}
+
+/// Nothing in it says that no picture is to be shown before those that came, so the decoder may wait for one until its
+/// buffer is full. The guest's codec lets in more than that ([`Codec::most_held`]).
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a GPU that decodes video, which CI's computers have not"]
+fn pr4_an_h264_stream_that_says_nothing_of_its_order_is_held_by_no_more_than_its_buffer() {
+    use dsx_hal::video::PICTURE_BUFFER;
+
+    let out = out_after_each(&h264::Stream::grey(3 * PICTURE_BUFFER as u32));
+    for (n, out) in out.into_iter().enumerate() {
+        let held = n + 1 - out;
+        assert!(
+            held <= PICTURE_BUFFER,
+            "{held} are held after {} packets",
+            n + 1
+        );
+    }
+}
+
+#[test]
+fn pr4_the_guest_lets_in_as_many_packets_as_a_decoder_may_hold() {
+    let header = include_str!("../include/dsx_video_held.h");
+    for (codec, name) in [
+        (Codec::H264, "H264"),
+        (Codec::Hevc, "Hevc"),
+        (Codec::Vp9, "Vp9"),
+        (Codec::Av1, "Av1"),
+    ] {
+        let line = format!("kMostHeld{name} = {};", codec.most_held());
+        assert!(header.contains(&line), "{line}");
     }
 }
 
