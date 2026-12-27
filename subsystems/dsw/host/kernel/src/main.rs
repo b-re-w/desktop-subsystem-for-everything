@@ -260,13 +260,13 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
     for one in &asked.add {
         stopped::add(ready, symbols, memory, one);
     }
-    let mut texts = 0;
+    let mut words = stopped::Words::default();
     for one in &asked.word {
-        stopped::word(ready, symbols, memory, one, &mut texts);
+        stopped::word(ready, symbols, memory, one, &mut words);
     }
     let mut marks = 0;
     for one in &asked.mark {
-        stopped::mark(ready, symbols, memory, one, &mut marks);
+        stopped::mark(ready, symbols, memory, one, &words, &mut marks);
     }
     let from = match &asked.from {
         Some((function, _)) => {

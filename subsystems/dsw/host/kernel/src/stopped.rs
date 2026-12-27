@@ -225,10 +225,17 @@ pub fn add(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str) {
     }
 }
 
+/// The words that were put into memory before the kernel starts.
+#[derive(Default)]
+pub struct Words {
+    at: Vec<u64>,
+    texts: u64,
+}
+
 /// Puts a word into memory before the kernel starts, for `asked` as `place=value`. The value is a number or what
 /// [`address`] takes, or with `text:` before it a text, which is put behind what the loader hands the kernel: the
-/// word is its address then. `texts` counts those.
-pub fn word(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, texts: &mut u64) {
+/// word is its address then.
+pub fn word(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, words: &mut Words) {
     /// Where the texts are, and how much room each has.
     const TEXTS: &str = "handed+0x900";
     const ROOM: usize = 0x80;
@@ -242,17 +249,18 @@ pub fn word(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, texts: &m
         let value = match value.strip_prefix("text:") {
             Some(text) => {
                 let text = wide(text);
-                if text.len() > ROOM || *texts == MOST {
+                if text.len() > ROOM || words.texts == MOST {
                     return None;
                 }
-                let room = address(ready, symbols, &read, TEXTS)? + *texts * ROOM as u64;
-                *texts += 1;
+                let room = address(ready, symbols, &read, TEXTS)? + words.texts * ROOM as u64;
+                words.texts += 1;
                 space::write(memory, tables, room, &text)?;
                 room
             }
             None => address(ready, symbols, &read, value)?,
         };
         space::write(memory, tables, at, &value.to_le_bytes())?;
+        words.at.push(at);
         Some((at, value))
     };
     match put() {
@@ -272,8 +280,15 @@ const MARK: u64 = 0xAAAA_0000;
 
 /// Puts a mark of its own into every word that is zero of the structure that `asked` names, as [`show`] takes
 /// it, before the kernel starts, and says which is whose: a mark that turns up later says which field was
-/// read. `next` counts them. Behind a `-` are the fields that are left alone, with commas between them.
-pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mut u64) {
+/// read. `next` counts them, and what is in `words` stays. Behind a `-` are the fields that are left alone, with commas between them.
+pub fn mark(
+    ready: &Ready,
+    symbols: &[u8],
+    memory: &Pool,
+    asked: &str,
+    words: &Words,
+    next: &mut u64,
+) {
     let Some(tables) = tables(ready) else {
         return;
     };
@@ -294,7 +309,11 @@ pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mu
     let ends = places.keys().copied().skip(1).chain([layout.len]);
     for ((place, name), end) in places.iter().zip(ends) {
         let into = at + *place as u64;
-        if end - place != 8 || read(into) != Some(0) || without.contains(name) {
+        if end - place != 8
+            || read(into) != Some(0)
+            || without.contains(name)
+            || words.at.contains(&into)
+        {
             continue;
         }
         *next += 1;
