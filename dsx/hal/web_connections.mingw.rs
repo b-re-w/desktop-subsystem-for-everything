@@ -158,6 +158,8 @@ struct Asks {
     /// The answer's head, and how much of it was read.
     head: Vec<u8>,
     read: usize,
+    /// How much of the body is still to come, where the server said how long it is.
+    left: Option<u64>,
 }
 
 /// Why a question has no answer.
@@ -274,9 +276,15 @@ impl Asks {
             .split(' ')
             .nth(1)
             .and_then(|status| status.parse().ok());
+        let left = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            let is_length = name.trim().eq_ignore_ascii_case("content-length");
+            is_length.then(|| value.trim().parse().ok())?
+        });
         Ok(Asks {
             request,
             _server: server,
+            left,
             status: status.unwrap_or(0),
             head: head.into_bytes(),
             read: 0,
@@ -299,6 +307,12 @@ impl Asks {
                     &mut read,
                 ))?;
             }
+        }
+        match &mut self.left {
+            // Windows says of a connection that ended early only that nothing more is there.
+            Some(1..) if read == 0 => return Err(ERROR_WINHTTP_CONNECTION_ERROR),
+            Some(left) => *left = left.saturating_sub(read.into()),
+            None => {}
         }
         Ok(read as usize)
     }
