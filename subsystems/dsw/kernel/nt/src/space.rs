@@ -116,6 +116,19 @@ impl<'a> Space<'a> {
         self.memory
     }
 
+    /// Has the kernel read the first page of memory at address 0. The start of every PC has it so, with what
+    /// the firmware of old kept there, and the kernel copies it whichever firmware there is. It is empty, and
+    /// nobody can write there.
+    pub fn lowest(&mut self) -> Result<()> {
+        let first = Stretch {
+            at: 0,
+            len: PAGE,
+            holds: Holds::Firmware,
+        };
+        self.taken.insert(0, first);
+        self.map(0, 0, PAGE, Access::READ)
+    }
+
     /// Takes `len` bytes for what `holds` says, whole pages from a multiple of `grain` on.
     pub fn take(&mut self, len: u64, grain: u64, holds: Holds) -> Result<u64> {
         let at = self.next.next_multiple_of(grain.max(PAGE));
@@ -331,6 +344,8 @@ mod tests {
         let mut space = Space::new(&memory).unwrap();
         let image = space.take_image(3 * PAGE + 1).unwrap();
         assert_eq!(image % LARGE, 0);
+        space.lowest().unwrap();
+        assert_eq!(space.find(8), Ok(Some(8)));
         let settings = space.give(&[7; 5000], Holds::Settings).unwrap();
         assert_eq!(
             space.find(settings + 4999),

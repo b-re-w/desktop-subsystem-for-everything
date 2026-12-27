@@ -105,6 +105,7 @@ pub fn make_ready(
     let mut start = processor::start(&mut space, &Area::of(&symbols)?, kernel.entry)?;
     let shared = space.take(PAGE, PAGE, Holds::Data)?;
     space.map(SHARED_WITH_PROGRAMS, shared, PAGE, Access::READ_WRITE)?;
+    space.lowest()?;
     let given = Given {
         linked: &linked,
         settings,
@@ -259,6 +260,34 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
         counts: bare.counts(),
         controller: bare.controller(),
     };
+    let is_watched = watch.is_some();
+    let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
+        if faults.len() == FIRST + LAST {
+            faults.remove(FIRST);
+        }
+        let standing = bare.standing().map_err(failed)?;
+        let stack = stack(memory, &standing);
+        faults.push(Met {
+            fault,
+            standing,
+            stack,
+        });
+        Ok(())
+    };
+    // A register that there is not is a fault as well, which is made here and so not told of.
+    let refused = |bare: &Bare<'_>, faults: &mut Vec<Met>| -> Result<()> {
+        const PROTECTION: u8 = 13;
+        if !is_watched {
+            return Ok(());
+        }
+        let fault = Fault {
+            vector: PROTECTION,
+            code: 0,
+            address: 0,
+            at: bare.standing().map_err(failed)?.at,
+        };
+        meet(bare, faults, fault)
+    };
     let note = |list: &mut Vec<u32>, number: u32| {
         if !list.contains(&number) {
             list.push(number);
@@ -310,26 +339,19 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                 Some(value) => bare.give(value).map_err(failed)?,
                 None => {
                     note(&mut asked.read, number);
+                    refused(&bare, &mut faults)?;
                     bare.refuse().map_err(failed)?;
                 }
             },
             Left::RegisterWrite { number, .. } => {
                 if processor::register(number).is_none() {
                     note(&mut asked.written, number);
+                    refused(&bare, &mut faults)?;
                     bare.refuse().map_err(failed)?;
                 }
             }
             Left::Fault(fault) => {
-                if faults.len() == FIRST + LAST {
-                    faults.remove(FIRST);
-                }
-                let standing = bare.standing().map_err(failed)?;
-                let stack = stack(memory, &standing);
-                faults.push(Met {
-                    fault,
-                    standing,
-                    stack,
-                });
+                meet(&bare, &mut faults, fault)?;
             }
             Left::Halted => break "it stopped its processor".to_owned(),
             Left::Missing { at, write } => {
@@ -485,7 +507,13 @@ mod tests {
                 (384, "Prcb"),
             ]),
             structure(0, 0x100C, 512, "_KPCR"),
-            list(&[(0, "Idt"), (4096, "Tss"), (12208, "Gdt")]),
+            list(&[
+                (0, "Idt"),
+                (4096, "Tss"),
+                (4208, "KernelGsBase"),
+                (4216, "IdleStack"),
+                (12208, "Gdt"),
+            ]),
             structure(0, 0x100E, 20480, "_KPROCESSOR_DESCRIPTOR_AREA"),
         ])
     }
@@ -561,6 +589,12 @@ mod tests {
             (processor, processor + 384)
         );
         assert_eq!(word(processor), ready.start.segments.base);
+        let gates = ready.start.gates.base;
+        assert_eq!(word(gates + 4208), processor);
+        // The end of a stack of its own.
+        let idle = word(gates + 4216);
+        assert_ne!(idle, word(block + 64));
+        assert_eq!(read(idle - 8, 8), [0; 8]);
         let symbols = Symbols::read(&structures()).unwrap();
         let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);
         assert_eq!(names, ["Process"]);

@@ -3,9 +3,13 @@
 //!
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
+//!            [--show <place>:<structure>]...
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
-//!                          in that time, then how, and ends
+//!                          in that time, then how, and ends. `--show` has it say what is
+//!                          in a structure then, such as `KiInitialThread:_KTHREAD`,
+//!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
+//!                          `gates:_KPROCESSOR_DESCRIPTOR_AREA`
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -33,7 +37,7 @@ use dsx_memory::Pool;
 const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] [--for <seconds>] | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--options <words>] [--for <seconds>] [--show <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -46,6 +50,7 @@ struct Asked {
     call: Option<(String, String, Vec<u64>)>,
     about: bool,
     seconds: Option<u64>,
+    show: Vec<String>,
 }
 
 /// A number as it is typed, `0x` before one of base 16.
@@ -66,6 +71,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
+            "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
             "--call" => {
                 let (library, name) = (words.next()?.clone(), words.next()?.clone());
@@ -136,7 +142,7 @@ fn start(asked: &Asked) -> Result<(), String> {
         Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
         None => Vec::new(),
     };
-    run(&memory, &ready, &symbols, asked.seconds)
+    run(&memory, &ready, &symbols, asked)
 }
 
 /// How often a run with an end says where it stands.
@@ -183,7 +189,7 @@ fn stop_when_asked(
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Result<(), String> {
+fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<(), String> {
     use dsw_nt::start::{run, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
@@ -206,7 +212,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Re
         goes_on
     };
     let mut begins = |stopper: Option<_>| match stopper {
-        Some(stopper) => stop_when_asked(stopper, seconds, says.clone()),
+        Some(stopper) => stop_when_asked(stopper, asked.seconds, says.clone()),
         None => println!("on this host the run cannot be stopped from outside"),
     };
     // Only whoever has the symbols looks into a run.
@@ -222,6 +228,9 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Re
         }
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
+            for one in &asked.show {
+                stopped::show(ready, symbols, memory, standing, one);
+            }
             let fault = standing.fault;
             Err(format!(
                 "the kernel stopped at {place}: {why} (last fault at {fault:#x})"
@@ -231,7 +240,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Re
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready, _: &[u8], _: Option<u64>) -> Result<(), String> {
+fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked) -> Result<(), String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 
@@ -253,6 +262,8 @@ mod tests {
         assert!(read(&words("--about")).unwrap().about);
         let asked = read(&words("--symbols k.pdb --for 20")).unwrap();
         assert_eq!(asked.seconds, Some(20));
+        let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
+        assert_eq!(asked.show, ["a:_B", "c:_D"]);
         for wrong in [
             "--system s",
             "--about --symbols k.pdb",

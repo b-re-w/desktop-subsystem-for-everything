@@ -8,8 +8,9 @@ use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
-/// How many of the first faults are told with their stacks.
-const WHOLE: usize = 2;
+const PAGE_FAULT: u8 = 14;
+/// How many faults are told with their stacks: the first one, and of the next those that are no page faults.
+const WHOLE: usize = 4;
 
 /// The place `at` as `library+distance`, and by its name when it is the kernel's. `None` when no library
 /// is there.
@@ -48,7 +49,6 @@ fn region(ready: &Ready, symbols: &[u8], at: u64) -> String {
 
 /// A fault in words.
 fn fault(ready: &Ready, symbols: &[u8], fault: &Fault) -> String {
-    const PAGE_FAULT: u8 = 14;
     let from = region(ready, symbols, fault.at);
     let mut said = format!("fault {} (code {:#x}) at {from}", fault.vector, fault.code);
     if fault.vector == PAGE_FAULT {
@@ -101,6 +101,59 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     }
 }
 
+/// Says what is in a structure of the kernel's now, for `asked` as `place:_STRUCTURE`: every field that is not
+/// zero, by its first word. The place is a name of the symbols', a number, or `gates` for where the
+/// processor's gates are; with `*` before it, it is where that place leads.
+pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, asked: &str) {
+    let read = |at: u64| space::read(memory, standing.tables, at);
+    let found = || {
+        let (place, name) = asked.split_once(':')?;
+        let (leads, place) = match place.strip_prefix('*') {
+            Some(place) => (true, place),
+            None => (false, place),
+        };
+        let at = match place {
+            "gates" => ready.start.gates.base,
+            _ => match place.strip_prefix("0x") {
+                Some(digits) => u64::from_str_radix(digits, 16).ok()?,
+                None => {
+                    let kernel = ready.linked.libraries.first()?;
+                    let inside = place_of(symbols, &kernel.sections, place)?;
+                    kernel.base + u64::from(inside)
+                }
+            },
+        };
+        let at = if leads { read(at)? } else { at };
+        Some((at, Symbols::read(symbols).ok()?.layout(name).ok()?))
+    };
+    let Some((at, layout)) = found() else {
+        return println!("{asked}: there is no such place or structure");
+    };
+    println!("{asked} at {at:#x}:");
+    let mut fields: Vec<_> = layout.fields.iter().collect();
+    fields.sort_by_key(|(_, place)| **place);
+    for (name, place) in fields.iter().copied() {
+        let ends = layout.fields.values().copied().filter(|next| next > place);
+        let len = ends.min().unwrap_or(layout.len) - place;
+        let Some(word) = read(at + *place as u64) else {
+            println!("  +{place:#x} {name}: no page is there");
+            continue;
+        };
+        let word = if len < 8 {
+            word & ((1 << (len * 8)) - 1)
+        } else {
+            word
+        };
+        if word != 0 {
+            let what = match region(ready, symbols, word) {
+                what if word >= KERNEL => format!(", {what}"),
+                _ => String::new(),
+            };
+            println!("  +{place:#x} {name}: {word:#x}{what}");
+        }
+    }
+}
+
 /// Says what is known of how a run stands, and gives where it does.
 pub fn told(
     ready: &Ready,
@@ -119,7 +172,7 @@ pub fn told(
     ) in ran.faults.iter().enumerate()
     {
         println!("{}", fault(ready, symbols, one));
-        if index < WHOLE {
+        if index == 0 || (index < WHOLE && one.vector != PAGE_FAULT) {
             let [rcx, rdx, r8, r9] = standing.given;
             println!("  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}");
             callers(ready, symbols, stack);

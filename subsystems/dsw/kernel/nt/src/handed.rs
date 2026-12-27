@@ -182,7 +182,12 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     if block.has("KernelStackSize") {
         block.number("KernelStackSize", STACK as u32)?;
     }
-    let (processor, inner) = first_processor(space, symbols, given.processor)?;
+    // The thread that runs when there is nothing to do has a stack of its own, since the first one is in use
+    // as that thread is made.
+    let idle = space.take(STACK, PAGE, Holds::Stack)?;
+    space.map(KERNEL + idle, idle, STACK, dsx_memory::Access::READ_WRITE)?;
+    let idle = KERNEL + idle + STACK;
+    let (processor, inner) = first_processor(space, symbols, given.processor, idle)?;
     block.word("Prcb", inner)?;
     block.number("RegistryLength", given.settings.len() as u32)?;
     let settings = space.give(given.settings, Holds::Settings)?;
@@ -273,7 +278,12 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
 
 /// What the kernel keeps of its first processor (KPCR), which its loader makes: empty, with where it is
 /// itself and where the processor's tables are. Its place, and that of its inner part, which it is told.
-fn first_processor(space: &mut Space<'_>, symbols: &Symbols, begins: &Start) -> Result<(u64, u64)> {
+fn first_processor(
+    space: &mut Space<'_>,
+    symbols: &Symbols,
+    begins: &Start,
+    idle: u64,
+) -> Result<(u64, u64)> {
     let layout = symbols.layout("_KPCR")?;
     let at = space.give(&vec![0; layout.len], Holds::Processor)?;
     let inner = at + layout.field("Prcb")? as u64;
@@ -284,6 +294,14 @@ fn first_processor(space: &mut Space<'_>, symbols: &Symbols, begins: &Start) -> 
     filled.word("Self", at)?;
     filled.word("CurrentPrcb", inner)?;
     space.change(at - KERNEL, &filled.bytes)?;
+    // Beside the processor's tables it finds this structure again, and the stack.
+    let area = symbols.layout("_KPROCESSOR_DESCRIPTOR_AREA")?;
+    let begin = begins.gates.base - area.field("Idt")? as u64 - KERNEL;
+    for (field, word) in [("KernelGsBase", at), ("IdleStack", idle)] {
+        if let Some(place) = area.fields.get(field) {
+            space.change(begin + *place as u64, &word.to_le_bytes())?;
+        }
+    }
     Ok((at, inner))
 }
 
