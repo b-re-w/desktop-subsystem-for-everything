@@ -25,12 +25,17 @@ pub struct Program {
     /// Its tables: those with the kernel, and those that it has by itself, where the two differ.
     tables: [u64; 2],
     /// The files that are in it, each with its first address and its length. None before it has got itself ready.
-    files: Vec<(u64, u64, String)>,
+    pub files: Vec<(u64, u64, String)>,
     /// Its threads: what each ended with, and what the kernel answered last that was no success.
     pub threads: Vec<(u64, u32, Option<u32>)>,
 }
 
 impl Program {
+    /// The tables in which its own memory is.
+    pub fn own_tables(&self) -> u64 {
+        self.tables[0]
+    }
+
     /// Which one it is, who started it, and with which words.
     pub fn origin(&self) -> String {
         let session = self.session;

@@ -1,0 +1,168 @@
+//! Where the threads of a guest's program are in its own code, for whoever looks for what it waits for: the kernel only sees
+//! that it waits. A stack has the places that calls come back to, and those of calls that are over as well.
+//!
+//! A library's places have names when its public file of symbols is in the folder that was named, as `<library>.pdb`.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use dsw_nt::bytes::{u16_at, u32_at};
+use dsw_nt::space;
+use dsw_nt::start::Ready;
+use dsw_nt::symbols::{names, Symbols};
+use dsx_memory::Pool;
+
+use crate::programs::Program;
+
+/// How many words of a stack are looked at, and how many callers are said of each thread.
+const WORDS: u64 = 4096;
+const SAID: usize = 40;
+const PAGE: usize = 4096;
+
+/// The names of a library's places, in the order of these.
+type Names = Vec<(u32, String)>;
+
+/// Where the sections of a program's file begin in it, by its head.
+fn sections(head: &[u8]) -> Option<Vec<u32>> {
+    let at = u32_at(head, 0x3C)? as usize;
+    let count = usize::from(u16_at(head, at + 6)?);
+    let first = at + 24 + usize::from(u16_at(head, at + 20)?);
+    (0..count)
+        .map(|index| u32_at(head, first + index * 40 + 12))
+        .collect()
+}
+
+/// The place `at` in a library whose places have `names`.
+fn named(names: &Names, at: u32) -> Option<String> {
+    let behind = names.partition_point(|(place, _)| *place <= at);
+    let (place, name) = names.get(behind.checked_sub(1)?)?;
+    Some(format!("{name}+{:#x}", at - place))
+}
+
+/// Whether a call is right before `at`: near ones, and those by an address in memory or in a register.
+fn is_behind_call(read: &dyn Fn(u64) -> Option<u64>, at: u64) -> bool {
+    let byte = |back: u64| {
+        let at = at.checked_sub(back)?;
+        read(at & !7).map(|word| (word >> (at % 8 * 8)) as u8)
+    };
+    let is_other = |first: u64| {
+        byte(first) == Some(0xFF) && byte(first - 1).is_some_and(|more| more >> 3 & 7 == 2)
+    };
+    byte(5) == Some(0xE8) || [2, 3, 4, 6, 7].into_iter().any(is_other)
+}
+
+/// Says it of all programs in `all` that are called `wanted`.
+pub fn tell(
+    symbols: &[u8],
+    memory: &Pool,
+    (all, tables): (&[Program], u64),
+    wanted: &str,
+    folder: Option<&Path>,
+) -> dsw_nt::Result<()> {
+    let known = Symbols::read(symbols)?;
+    let (thread, frame) = (known.layout("_KTHREAD")?, known.layout("_KTRAP_FRAME")?);
+    let (frame_at, block_at) = (thread.field("TrapFrame")?, thread.field("Teb")?);
+    let (stack_at, code_at) = (frame.field("Rsp")?, frame.field("Rip")?);
+    /// Where the block of a thread says where its stack begins.
+    const BASE: u64 = 8;
+    let read = |at: u64| space::read(memory, tables, at);
+    let mut libraries: HashMap<u64, Names> = HashMap::new();
+    for one in all
+        .iter()
+        .filter(|one| one.name.eq_ignore_ascii_case(wanted))
+    {
+        println!("inside {} at {:#x}:", one.name, one.at);
+        let own = one.own_tables();
+        let its = |at: u64| space::read(memory, own, at);
+        let mut place = |at: u64| {
+            let (base, _, name) =
+                (one.files.iter()).find(|(base, len, _)| (*base..base + len).contains(&at))?;
+            let names = libraries.entry(*base).or_insert_with(|| {
+                let mut head = vec![0; PAGE];
+                let read = space::read_all(memory, own, *base, &mut head);
+                let sections = read.and_then(|()| sections(&head)).unwrap_or_default();
+                let stem = name.rsplit_once('.').map_or(&**name, |(stem, _)| stem);
+                let file = folder.map(|folder| folder.join(format!("{stem}.pdb")));
+                let file = file.and_then(|file| std::fs::read(file).ok());
+                let mut all = file.map_or(Names::new(), |file| names(&file, &sections));
+                all.sort_unstable();
+                all
+            });
+            let inside = (at - base) as u32;
+            let known = named(names, inside);
+            let known = known.map_or(String::new(), |known| format!(" ({known})"));
+            Some(format!("{name}+{inside:#x}{known}"))
+        };
+        for (at, ..) in &one.threads {
+            let word = |of: usize| read(at + of as u64).filter(|word| *word != 0);
+            let (Some(frame), Some(block)) = (word(frame_at), word(block_at)) else {
+                continue;
+            };
+            let (stack, code) = (
+                read(frame + stack_at as u64).unwrap_or(0),
+                read(frame + code_at as u64).unwrap_or(0),
+            );
+            let base = its(block + BASE).unwrap_or(0);
+            let now = place(code).unwrap_or_else(|| format!("{code:#x}"));
+            println!("  its thread {at:#x} is at {now}, called from:");
+            let words = base.saturating_sub(stack) / 8;
+            let mut said = 0;
+            for index in 0..words.min(WORDS) {
+                let Some(word) = its(stack + index * 8) else {
+                    break;
+                };
+                let caller = place(word).filter(|_| is_behind_call(&its, word));
+                if let Some(caller) = caller {
+                    println!("    {caller}");
+                    said += 1;
+                }
+                if said == SAID {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The programs of a run, as [`crate::programs::all`] gives them, or none.
+pub fn all(ready: &Ready, symbols: &[u8], memory: &Pool, tables: u64) -> Vec<Program> {
+    crate::programs::all(ready, symbols, memory, tables).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr1_a_place_in_a_library_is_told_by_the_name_before_it() {
+        let names = vec![(0x1000, "First".to_owned()), (0x1100, "Second".to_owned())];
+        assert_eq!(named(&names, 0x10FF).as_deref(), Some("First+0xff"));
+        assert_eq!(named(&names, 0x1100).as_deref(), Some("Second+0x0"));
+        assert_eq!(named(&names, 0xFFF), None);
+        let mut head = vec![0; 0x200];
+        head[0x3C] = 0x80;
+        // Two sections, behind an optional head of 0x10 bytes.
+        head[0x86] = 2;
+        head[0x94] = 0x10;
+        for (index, at) in [0x1000u32, 0x5000].into_iter().enumerate() {
+            let place = 0x80 + 24 + 0x10 + index * 40 + 12;
+            head[place..place + 4].copy_from_slice(&at.to_le_bytes());
+        }
+        assert_eq!(sections(&head), Some(vec![0x1000, 0x5000]));
+        assert_eq!(sections(&head[..0x90]), None);
+    }
+
+    #[test]
+    fn w_fr1_only_what_a_call_comes_back_to_is_a_caller() {
+        let code = [
+            0x90, 0x90, 0x90, 0xE8, 0, 0, 0, 0, 0xFF, 0xD0, 0x90, 0x90, 0, 0, 0, 0,
+        ];
+        let read = |at: u64| {
+            let some = code.get(at as usize..at as usize + 8)?;
+            Some(u64::from_le_bytes(some.try_into().ok()?))
+        };
+        let found: Vec<u64> = (0..12).filter(|at| is_behind_call(&read, *at)).collect();
+        assert_eq!(found, [8, 11]);
+    }
+}

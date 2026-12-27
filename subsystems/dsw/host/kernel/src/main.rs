@@ -47,6 +47,8 @@
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod devices;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod inside;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod programs;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reads;
@@ -75,7 +77,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--again] [--threads] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--again] [--threads] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -95,6 +97,8 @@ struct Asked {
     touches: Option<(String, u64, u64)>,
     no_disk: bool,
     again: bool,
+    inside: Vec<String>,
+    names: Option<PathBuf>,
     threads: bool,
     add: Vec<String>,
     word: Vec<String>,
@@ -129,6 +133,8 @@ fn read(words: &[String]) -> Option<Asked> {
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
+            "--inside" => asked.inside.push(words.next()?.clone()),
+            "--names" => asked.names = Some(words.next()?.into()),
             "--threads" => asked.threads = true,
             "--touches" => {
                 let said = words.next()?;
@@ -518,6 +524,17 @@ fn run(
                 threads::tell(ready, symbols, memory, standing);
                 devices::tell(ready, symbols, memory, standing.tables);
             }
+            let all = match asked.inside.is_empty() {
+                true => Vec::new(),
+                false => inside::all(ready, symbols, memory, standing.tables),
+            };
+            for one in &asked.inside {
+                let all = (&*all, standing.tables);
+                let told = inside::tell(symbols, memory, all, one, asked.names.as_deref());
+                if let Err(why) = told {
+                    println!("inside {one}: {why}");
+                }
+            }
             for one in &asked.show {
                 stopped::show(ready, symbols, memory, standing, one);
             }
@@ -572,6 +589,9 @@ mod tests {
         assert_eq!(asked.add, ["handed:_B.List"]);
         let asked = read(&words("--symbols k.pdb --word handed+8=text:A")).unwrap();
         assert_eq!(asked.word, ["handed+8=text:A"]);
+        let asked = read(&words("--symbols k.pdb --inside a.exe --names n")).unwrap();
+        assert_eq!(asked.inside, ["a.exe"]);
+        assert_eq!(asked.names, Some("n".into()));
         let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();
         assert_eq!(asked.reads, ["handed:_B"]);
         for wrong in [
