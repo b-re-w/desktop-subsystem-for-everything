@@ -12,7 +12,11 @@ const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
              {"name":"hosts-file","switch":true,"value":"on","chosen":false}],
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
-           {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}]},
+           {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}],
+  "features":{"always":2097152,"shared":4096,"options":[{"name":"unused-features","switch":true,"value":"on"},{"name":"days-once","switch":false,"value":"7"}],
+   "features":[{"name":"bash","state":"always","chosen":false,"size":0,"frees":0,"comes":0,"last_used":null},
+   {"name":"less","state":"as used","chosen":false,"size":65536,"frees":65536,"comes":131072,"last_used":"2026-12-27"},
+   {"name":"python3","state":"none","chosen":true,"size":0,"frees":0,"comes":4194304,"last_used":null}]}},
  {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,"state":"stopped","problem":"","options":[],
   "shares":[],"folders":[],"ports":[]}]}"#;
 
@@ -30,6 +34,46 @@ fn x_fr20_two_distributions_are_two_entries_with_values_of_their_own() {
     assert_eq!(ubuntu.ports.len(), 2);
     assert!(zorin.ports.is_empty());
     assert!(Report::parse("no report").is_none());
+}
+
+#[test]
+fn x_fr38_features_are_shown_found_added_and_removed() {
+    let (ubuntu, zorin, texts) = two();
+    // One that was installed whole has none.
+    assert!(zorin.features.is_none());
+    let features = ubuntu.features.as_ref().unwrap();
+    let names = |search: &str| -> Vec<_> {
+        let found = features.found(search).into_iter();
+        found.map(|one| one.name.as_str()).collect()
+    };
+    assert_eq!(names(""), ["less"], "what is on this computer");
+    assert_eq!(names(" S"), ["bash", "less"], "every one that is found");
+    assert!(names("nothing").is_empty());
+    assert!(features.has_unchosen());
+    let [bash, less, python] = &features.all[..] else {
+        panic!("{:?}", features.all);
+    };
+    let text = |one: &dsx_settings::report::Feature| one.text(&texts, |day| format!("<{day}>"));
+    assert_eq!(text(bash), "Always on this computer");
+    assert_eq!(
+        text(less),
+        "On this computer as far as it was used, Last used on <2026-12-27>"
+    );
+    assert_eq!(text(python), "Not on this computer, Chosen by you");
+    assert!(!bash.offers_add() && !bash.offers_remove());
+    assert!(less.offers_add() && less.offers_remove());
+    assert!(python.offers_add() && !python.offers_remove());
+    let id = "ubuntu-24.04";
+    let added = ubuntu.feature("python3", true);
+    assert_eq!(added, ["features", id, "add", "python3"]);
+    let removed = ubuntu.feature("less", false);
+    assert_eq!(removed, ["features", id, "remove", "less"]);
+    let all = ubuntu.remove_unchosen();
+    assert_eq!(all, ["features", id, "remove", "--unchosen"]);
+    let days = &features.options[1];
+    assert_eq!(days.title(&texts), "Days after one day of use");
+    let set = ubuntu.set(days, "3").unwrap();
+    assert_eq!(set, ["option", id, "days-once", "3"]);
 }
 
 #[test]

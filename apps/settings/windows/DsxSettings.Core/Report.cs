@@ -25,7 +25,27 @@ public sealed record Instance(
     [property: JsonPropertyName("options")] IReadOnlyList<Option> Options,
     [property: JsonPropertyName("shares")] IReadOnlyList<Share> Shares,
     [property: JsonPropertyName("folders")] IReadOnlyList<string> Folders,
-    [property: JsonPropertyName("ports")] IReadOnlyList<Port> Ports);
+    [property: JsonPropertyName("ports")] IReadOnlyList<Port> Ports,
+    [property: JsonPropertyName("features")] Features? Features = null);
+
+/// <summary>What a system comes with, piece by piece: its features, and how they go. A system that was
+/// installed whole says nothing of them.</summary>
+public sealed record Features(
+    [property: JsonPropertyName("always")] long Always,
+    [property: JsonPropertyName("shared")] long Shared,
+    [property: JsonPropertyName("options")] IReadOnlyList<Option> Options,
+    [property: JsonPropertyName("features")] IReadOnlyList<Feature> All);
+
+/// <summary>A feature of a system: a package it comes with. Its state is "none", "as used", "all" or
+/// "always"; the sizes are in bytes.</summary>
+public sealed record Feature(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("chosen")] bool Chosen,
+    [property: JsonPropertyName("size")] long Size,
+    [property: JsonPropertyName("frees")] long Frees,
+    [property: JsonPropertyName("comes")] long Comes,
+    [property: JsonPropertyName("last_used")] string? LastUsed);
 
 /// <summary>A setting of a system: a switch, which is "on" or "off", or a text.</summary>
 public sealed record Option(

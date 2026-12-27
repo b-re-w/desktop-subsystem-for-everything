@@ -92,6 +92,7 @@ public sealed class InstanceRow : Row<Instance>
         Program = program;
         _text = text;
         _failed = failed;
+        Features = new FeatureList(this, text);
         Updated();
     }
 
@@ -117,6 +118,7 @@ public sealed class InstanceRow : Row<Instance>
     public bool HasNoPorts => Ports.Count == 0;
     public ObservableCollection<ShareRow> Shares { get; } = new();
     public ObservableCollection<FolderRow> Folders { get; } = new();
+    public FeatureList Features { get; }
 
     // The lists of two equal reports are two lists.
     protected override bool Same(Instance before, Instance after) => false;
@@ -127,6 +129,7 @@ public sealed class InstanceRow : Row<Instance>
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));
+        Features.Value = Value.Features;
     }
 
     /// <summary>Has the subsystem change something of this system. What changed is told by its
@@ -154,6 +157,150 @@ public sealed class InstanceRow : Row<Instance>
 
     /// <summary>Shares one of the host's folders with this system.</summary>
     public Task AddFolderAsync(string folder) => DoAsync("share", folder, "on");
+}
+
+/// <summary>The features of a system: those that are on this computer, or every one that a search
+/// finds.</summary>
+public sealed class FeatureList : Row<Features?>
+{
+    /// <summary>How many rows are drawn at once, and more each time the user asks.</summary>
+    private const int Page = 100;
+
+    private readonly InstanceRow _owner;
+    private readonly ITextSource _text;
+    private string _search = "";
+    private int _most = Page;
+    private int _found;
+    private bool _busy;
+
+    internal FeatureList(InstanceRow owner, ITextSource text) : base(null)
+    {
+        _owner = owner;
+        _text = text;
+    }
+
+    public ObservableCollection<OptionRow> Options { get; } = new();
+    public ObservableCollection<FeatureRow> Rows { get; } = new();
+
+    /// <summary>Whether this system has any: one that was installed whole has none.</summary>
+    public bool IsShown => Value is not null;
+
+    public string AlwaysSize => FeatureRow.SizeText(Value?.Always ?? 0);
+    public string SharedSize => FeatureRow.SizeText(Value?.Shared ?? 0);
+    public bool HasNoMatch => _found == 0 && _search.Length > 0;
+    public bool HasMore => _found > Rows.Count;
+    public string Count => string.Format(CultureInfo.CurrentCulture, _text.Get("Features_Count"), Rows.Count, _found);
+    public bool CanRemoveUnchosen => !_busy && Value?.All.Any(one => one.Size > 0 && !one.Chosen) == true;
+
+    public string Search
+    {
+        get => _search;
+        set
+        {
+            _search = value.Trim();
+            _most = Page;
+            Updated();
+            Changed();
+        }
+    }
+
+    public void ShowMore()
+    {
+        _most += Page;
+        Updated();
+        Changed();
+    }
+
+    // The lists of two equal reports are two lists.
+    protected override bool Same(Features? before, Features? after) => before is null && after is null;
+
+    protected override void Updated()
+    {
+        var found = (Value?.All ?? Array.Empty<Feature>()).Where(one => _search.Length > 0
+            ? one.Name.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0
+            : one.Size > 0).ToList();
+        _found = found.Count;
+        Options.Show(Value?.Options ?? Array.Empty<Option>(), option => option.Name,
+            option => new OptionRow(_owner, _text, option));
+        Rows.Show(found.Take(_most).ToList(), one => one.Name, one => new FeatureRow(_owner, _text, one));
+    }
+
+    public async Task RemoveUnchosenAsync()
+    {
+        _busy = true;
+        Changed();
+        await _owner.DoAsync("features", "remove", "--unchosen");
+        _busy = false;
+        Changed();
+    }
+}
+
+/// <summary>A feature of a system.</summary>
+public sealed class FeatureRow : Row<Feature>
+{
+    private readonly InstanceRow _owner;
+    private readonly ITextSource _text;
+    private bool _busy;
+
+    public FeatureRow(InstanceRow owner, ITextSource text, Feature value) : base(value)
+    {
+        _owner = owner;
+        _text = text;
+    }
+
+    private string Format(string key, object value) => string.Format(CultureInfo.CurrentCulture, _text.Get(key), value);
+
+    public string Title => Value.Name;
+    public string Size => Value.Size > 0 ? SizeText(Value.Size) : "";
+
+    /// <summary>How it is, whose choice that was, and when it was used last.</summary>
+    public string Detail
+    {
+        get
+        {
+            var detail = _text.Get("Feature_" + Value.State);
+            if (Value.Chosen && Value.State != "always")
+            {
+                detail = AccessibleText.ItemName(_text, detail, _text.Get("Feature_Chosen"));
+            }
+            return LastUsed is { } day
+                ? AccessibleText.ItemName(_text, detail, Format("Feature_Last", day.ToString("d", CultureInfo.CurrentCulture)))
+                : detail;
+        }
+    }
+
+    private DateTime? LastUsed => DateTime.TryParseExact(Value.LastUsed, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+        DateTimeStyles.None, out var day) ? day : null;
+
+    public bool CanPress => !_busy;
+    public bool OffersAdd => Value.State is "none" or "as used";
+    public bool OffersRemove => Value.State is "as used" or "all";
+    public string AddName => AccessibleText.ItemName(_text, _text.Get("Feature_Add"), Title);
+    public string AddTip => Format("Feature_Comes", SizeText(Value.Comes));
+    public string RemoveName => AccessibleText.ItemName(_text, _text.Get("Feature_Remove"), Title);
+    public string RemoveTip => Format("Feature_Frees", SizeText(Value.Frees));
+
+    public Task AddAsync() => ChangeAsync("add");
+    public Task RemoveAsync() => ChangeAsync("remove");
+
+    private async Task ChangeAsync(string what)
+    {
+        // What comes may take a while: the buttons wait for it.
+        _busy = true;
+        Changed();
+        await _owner.DoAsync("features", what, Value.Name);
+        _busy = false;
+        Changed();
+    }
+
+    /// <summary>A size as Explorer writes it.</summary>
+    internal static string SizeText(long bytes)
+    {
+        var (size, unit) = bytes >= 1L << 30 ? (bytes / (double)(1L << 30), "GB")
+            : bytes >= 1L << 20 ? (bytes / (double)(1L << 20), "MB")
+            : (bytes / 1024.0, "KB");
+        return size.ToString(size < 10 ? "0.#" : "0", CultureInfo.CurrentCulture) + " " + unit;
+    }
 }
 
 /// <summary>A setting of a system.</summary>

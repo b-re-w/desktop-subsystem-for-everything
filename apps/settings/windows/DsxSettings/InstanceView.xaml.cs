@@ -114,6 +114,32 @@ public partial class InstanceView : UserControl
         }
     }
 
+    private async void OnFeatureAdded(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<FeatureRow>(sender) is { } feature)
+        {
+            await feature.AddAsync();
+        }
+    }
+
+    private async void OnFeatureRemoved(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<FeatureRow>(sender) is { } feature)
+        {
+            await feature.RemoveAsync();
+        }
+    }
+
+    private async void OnUnchosenRemoved(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<FeatureList>(sender) is { } features)
+        {
+            await features.RemoveUnchosenAsync();
+        }
+    }
+
+    private void OnMoreFeatures(object sender, RoutedEventArgs e) => RowOf<FeatureList>(sender)?.ShowMore();
+
     private async void OnFolderAdded(object sender, RoutedEventArgs e)
     {
         if (DataContext is InstanceRow instance && Window.GetWindow(this) is { } window

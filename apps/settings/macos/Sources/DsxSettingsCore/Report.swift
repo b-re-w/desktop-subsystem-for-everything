@@ -26,6 +26,67 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var shares: [Share]
     public var folders: [String]
     public var ports: [GuestPort]
+    /// Nil for a system that was installed whole.
+    public var features: Features?
+}
+
+/// What a system comes with, piece by piece: its features, and how they go.
+public struct Features: Decodable, Equatable, Sendable {
+    /// How many bytes it takes to start, and how many are of no feature.
+    public var always: Int64
+    public var shared: Int64
+    public var options: [Setting]
+    public var all: [Feature]
+
+    enum CodingKeys: String, CodingKey {
+        case always, shared, options
+        case all = "features"
+    }
+
+    /// Those that are on this computer, or every one that `search` finds.
+    public func found(_ search: String) -> [Feature] {
+        let search = search.trimmingCharacters(in: .whitespaces)
+        if search.isEmpty { return all.filter { $0.size > 0 } }
+        return all.filter { $0.name.range(of: search, options: .caseInsensitive) != nil }
+    }
+
+    /// Whether any came by itself.
+    public var hasUnchosen: Bool { all.contains { $0.size > 0 && !$0.chosen } }
+}
+
+/// A feature of a system: a package it comes with. The sizes are in bytes.
+public struct Feature: Decodable, Equatable, Sendable {
+    public var name: String
+    /// "none", "as used", "all" or "always".
+    public var state: String
+    /// The user chose it, so it does not go by itself.
+    public var chosen: Bool
+    public var size: Int64
+    /// How much comes back when it is removed, and how much comes when it is added.
+    public var frees: Int64
+    public var comes: Int64
+    /// As "2026-12-27".
+    public var lastUsed: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, state, chosen, size, frees, comes
+        case lastUsed = "last_used"
+    }
+
+    public var offersAdd: Bool { ["none", "as used"].contains(state) }
+    public var offersRemove: Bool { ["as used", "all"].contains(state) }
+
+    /// How it is, whose choice that was, and when it was used last, a day that `date` writes.
+    public func text(_ texts: Texts, date: (String) -> String) -> String {
+        var text = texts["Feature_\(state)"]
+        if chosen && state != "always" {
+            text = texts.fill("Item_Name", text, texts["Feature_Chosen"])
+        }
+        if let lastUsed {
+            text = texts.fill("Item_Name", text, texts.fill("Feature_Last", date(lastUsed)))
+        }
+        return text
+    }
 }
 
 /// A setting of a system: a switch, which is "on" or "off", or a text.
@@ -107,6 +168,14 @@ extension Instance {
         let none = typed.isEmpty && setting.name != "boot-command"
         return ["option", id, setting.name, none ? "--reset" : typed]
     }
+
+    /// The words that add a feature, or remove it.
+    public func feature(_ name: String, adds: Bool) -> [String] {
+        ["features", id, adds ? "add" : "remove", name]
+    }
+
+    /// The words that remove every feature that came by itself.
+    public func removeUnchosen() -> [String] { ["features", id, "remove", "--unchosen"] }
 
     /// The words that share a folder of the host's, by its name or its path, or end that.
     public func share(_ what: String, _ on: Bool) -> [String] { ["share", id, what, on ? "on" : "off"] }
