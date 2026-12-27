@@ -263,6 +263,11 @@ fn sizes(shell: &Shell, name: &str) -> (u64, u64) {
 /// What the file of the system takes on the host's disk: the lists beside it are no part of it.
 fn on_disk(shell: &Shell) -> u64 {
     let system = system(shell);
+    // NTFS gives a file with holes its room only as what was written goes to the disk.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(system.join(SYSTEM_FILE));
+    file.unwrap().sync_all().unwrap();
     let beside = std::fs::read_dir(&system).unwrap().map(Result::unwrap);
     let beside = beside.filter(|file| file.file_name() != SYSTEM_FILE);
     let beside: u64 = beside.map(|file| file.metadata().unwrap().len()).sum();
@@ -280,6 +285,15 @@ fn move_back(shell: &Shell, days: u32) {
     std::fs::write(path, uses).unwrap();
 }
 
+/// Has the publisher's server be out of reach from the next start on, until what this gives is called.
+fn away(shell: &Shell) -> impl Fn() {
+    let from = system(shell).join(format!("{SYSTEM_FILE}.from"));
+    let text = std::fs::read_to_string(&from).unwrap();
+    let (_, rest) = text.split_once('\n').unwrap();
+    std::fs::write(&from, format!("url https://dsl.invalid/image\n{rest}")).unwrap();
+    move || std::fs::write(&from, &text).unwrap()
+}
+
 /// After the first test of this file, whose list this one needs.
 #[test]
 #[ignore = "needs DSL's kernel and the recorded list of a distribution's pieces"]
@@ -288,8 +302,13 @@ fn x_fr38_features_go_and_come_while_the_distribution_runs() {
     let shell = fetched("pieces-go", Some("1"));
     shell.must(&["true"]);
     let is_all = |shell: &Shell| {
+        // More may come meanwhile, though nobody waits for it.
         let (said, disk) = (sizes(shell, "").0, on_disk(shell));
-        assert!(said.abs_diff(disk) <= disk / 100, "{said} of {disk}");
+        let after = sizes(shell, "").0;
+        assert!(
+            disk + disk / 100 >= said && disk <= after + disk / 100,
+            "{said} to {after} of {disk}"
+        );
         said
     };
     let before = is_all(&shell);
@@ -336,16 +355,39 @@ fn x_fr38_features_go_and_come_while_the_distribution_runs() {
     );
 
     // Without a connection it still starts.
-    let from = system(&shell).join(format!("{SYSTEM_FILE}.from"));
-    let text = std::fs::read_to_string(&from).unwrap();
-    let (url, rest) = text.split_once('\n').unwrap();
-    std::fs::write(&from, format!("url https://dsl.invalid/image\n{rest}")).unwrap();
+    let back = away(&shell);
     shell.must(&["true"]);
     shell.power_off();
-    std::fs::write(&from, format!("{url}\n{rest}")).unwrap();
+    back();
     // And what went comes as it was.
     python(&shell);
     is_all(&shell);
+    let state = shell.state.clone();
+    drop(shell);
+    std::fs::remove_dir_all(state).unwrap();
+}
+
+/// After the first test of this file, whose list this one needs.
+#[test]
+#[ignore = "needs DSL's kernel and the recorded list of a distribution's pieces"]
+fn x_fr37_without_a_connection_runs_what_ran_before_and_what_the_user_added() {
+    let shell = fetched("pieces-away", Some("1"));
+    python(&shell);
+    // Added, and never opened.
+    features(&shell, &["add", "bc"]);
+    shell.power_off();
+    let back = away(&shell);
+    python(&shell);
+    let done = shell.feed(&["sh"], "echo '6 * 7' | bc");
+    assert_eq!(String::from_utf8_lossy(&done.stdout).trim(), "42");
+    // One that is not here waits. It can be ended meanwhile, and is in nobody's way.
+    let ended = shell.feed(&["sh"], "timeout -s KILL 5 ed --version; echo $?");
+    assert_eq!(String::from_utf8_lossy(&ended.stdout).trim(), "137");
+    python(&shell);
+    shell.power_off();
+    back();
+    let came = shell.must(&["ed", "--version"]);
+    assert!(came.contains("ed"), "{came}");
     let state = shell.state.clone();
     drop(shell);
     std::fs::remove_dir_all(state).unwrap();

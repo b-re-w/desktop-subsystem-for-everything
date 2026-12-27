@@ -645,6 +645,11 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr38_features_go_and_come_while_the_distribution_runs 1200
 
+      - name: Run what ran before without the publisher's server
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr37_without_a_connection_runs_what_ran_before_and_what_the_user_added 1200
+
       # With what a first start reads in it, as a release has it.
       - name: Keep the list of Ubuntu's pieces
         if: ${{ !cancelled() }}
