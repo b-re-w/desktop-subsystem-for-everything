@@ -102,7 +102,6 @@ pub mod child;
 #[path = "clock.linux.rs"]
 mod clock;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-mod cold;
 pub mod console;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
