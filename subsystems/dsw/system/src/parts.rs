@@ -90,9 +90,6 @@ pub fn version(text: &str) -> Option<Version> {
 }
 
 /// Does `work` for each of `all` on all processors, and gives what came out in the order of `all`.
-///
-/// Each begins with opening a file, and waits while the host's own guard looks at it, so there are more at once than
-/// there are processors.
 fn each<I: Sync, O: Send>(
     all: &[I],
     work: impl Fn(&I) -> Result<O, String> + Sync,
@@ -108,9 +105,8 @@ fn each<I: Sync, O: Send>(
             done.push((index, work(one)?));
         }
     };
-    const FOR_EACH_PROCESSOR: usize = 2;
     let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
-    let workers = (processors * FOR_EACH_PROCESSOR).min(all.len());
+    let workers = processors.min(all.len());
     let done: Result<Vec<_>, String> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..workers).map(|_| scope.spawn(some)).collect();
         let done = workers.into_iter().map(|worker| {
