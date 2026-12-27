@@ -2,13 +2,12 @@
 //! the names it showed, and the files they opened last. It writes these into the user's own keys
 //! and folders, for every program, and nothing takes out those of an app that is removed.
 
-use dsw_view::paths::{below, same};
+use dsw_host_core::paths::{below, same};
 use windows::core::HSTRING;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{
     ApplicationDestinations, DestinationList, IApplicationDestinations, ICustomDestinationList,
 };
-use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
 use crate::keys;
 
@@ -23,8 +22,8 @@ pub struct Known<'a> {
     pub first: &'a str,
     /// The names of its entries in the start menu.
     pub entries: &'a [String],
-    /// The folder of its container.
-    pub folder: Option<&'a str>,
+    /// The folder of what this host has of it.
+    pub folder: &'a str,
 }
 
 impl Known<'_> {
@@ -35,9 +34,7 @@ impl Known<'_> {
             same(&name.chars().take(length).collect::<String>(), first)
         };
         starts(self.first)
-            || self
-                .folder
-                .is_some_and(|folder| below(name, folder).is_some())
+            || below(name, self.folder).is_some()
             || below(name, PROGRAMS)
                 .is_some_and(|file| self.entries.iter().any(|entry| same(entry, file)))
     }
@@ -63,12 +60,12 @@ pub fn forget(app: &Known) -> Result<(), String> {
 
 fn forget_below(explorer: &str, names: &str, app: &Known) -> Result<(), String> {
     let starts = format!(r"{explorer}\UserAssist");
-    for list in keys::below(HKEY_CURRENT_USER, &starts)? {
+    for list in keys::below(&starts)? {
         let list = format!(r"{starts}\{list}\Count");
         keys::remove_values(&list, |name| app.is(&moved(name)))?;
     }
     let uses = format!(r"{explorer}\FeatureUsage");
-    for list in keys::below(HKEY_CURRENT_USER, &uses)? {
+    for list in keys::below(&uses)? {
         keys::remove_values(&format!(r"{uses}\{list}"), |name| app.is(name))?;
     }
     keys::remove_values(names, |name| app.is(name))
@@ -100,16 +97,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn w_fr11_the_desktop_forgets_an_app_that_is_removed_and_no_other() {
+    fn x_fr34_the_desktop_forgets_an_app_that_is_removed_and_no_other() {
         let root = format!(r"Software\DSW-Test-{}.starts", std::process::id());
         let explorer = format!(r"{root}\Explorer");
         let starts = format!(r"{explorer}\UserAssist\{{F4E57C4B}}\Count");
         let uses = format!(r"{explorer}\FeatureUsage\AppLaunch");
         let names = format!(r"{root}\MuiCache");
-        let folder = r"C:\Users\Me\AppData\Local\Packages\dsw.app\AC";
+        let folder = r"C:\Users\Me\AppData\Local\DSW\apps\app";
         let entry = format!(r"{PROGRAMS}\App (Sandbox).lnk");
         let other = format!(r"{PROGRAMS}\App.lnk");
-        let program = format!(r"{folder}\S\C\App\app.exe.FriendlyAppName");
+        let program = format!(r"{folder}\App (Sandbox).exe.FriendlyAppName");
         let write = |key: &str, all: &[&str]| {
             let all: Vec<_> = all.iter().map(|name| (*name, 1)).collect();
             keys::write(key, &[], &all).unwrap();
@@ -124,15 +121,15 @@ mod tests {
         let app = Known {
             first: "DSW.app.",
             entries: &["App (Sandbox).lnk".to_owned()],
-            folder: Some(folder),
+            folder,
         };
         let done = forget_below(&explorer, &names, &app);
         let left = [&starts, &uses, &names].map(|key| {
-            let mut names = keys::values(HKEY_CURRENT_USER, key).unwrap();
+            let mut names = keys::values(key).unwrap();
             names.sort();
             names
         });
-        keys::remove_one(&root).unwrap();
+        keys::remove(&root).unwrap();
         done.unwrap();
         let mut others = [moved(ids[1]), moved(&other)];
         others.sort();

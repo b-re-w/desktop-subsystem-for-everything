@@ -1,0 +1,21 @@
+[package]
+name = "dsw-host-kernel"
+version = "0.1.0"
+description = "DSW's kernel as a program of the host"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The kernel's process. The host process of each of the guest's processes comes with the first of those:
+# until the kernel starts one, there is nothing for it to run.
+[[bin]]
+name = "dsw-kernel"
+path = "src/main.rs"
+
+[dependencies]
+dsw-nt = { path = "../../kernel/nt" }
+dsx-memory = { path = "../../../../dsx/memory" }
+
+[build-dependencies]
+dsw-exe-resources = { path = "../packaging/windows/resources" }

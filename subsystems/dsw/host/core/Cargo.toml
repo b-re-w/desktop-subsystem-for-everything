@@ -1,13 +1,13 @@
 [package]
 name = "dsw-host-core"
 version = "0.1.0"
-description = "What DSW's sandbox does with an app, whatever the host does it with"
+description = "What DSW does with the apps of its guest, whatever the host shows them with"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-dsw-view = { path = "../view" }
+# The switches of each app (`allowed`).
 dsx-base = { path = "../../../../dsx/base" }
 serde_json = "1"

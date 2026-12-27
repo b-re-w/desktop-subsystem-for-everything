@@ -1,13 +1,15 @@
-//! DSW's sandbox: apps of the host's own system, each shut in with files and settings of its own.
+//! What DSW does with the apps of its guest, whatever the host shows them with.
 //!
-//! What is decided here is the same however the host shuts an app in: what an app may use, how one
-//! is installed, run and removed, and what the user is told when one cannot run here. What the host
-//! does for it is behind [`sandbox::Platform`].
+//! What is decided here is the same on every host: what an app may use, how one is installed, run and
+//! removed, and what the host shows of it. The apps run in the guest, on its own kernel, and what is
+//! done there is behind [`sandbox::Guest`]. What the host keeps and shows is behind [`sandbox::Host`].
 //!
 //! - [`app`]: an installed app, its programs and what it may use, as it is written down.
 //! - [`sandbox`]: installing, running and removing.
-//! - [`notice`]: the words for an app that cannot run in the sandbox.
+//! - [`shown`]: what the host's taskbar knows an app's windows by.
+//! - [`paths`]: comparing paths as the guest and a host with the same system do.
 
 pub mod app;
-pub mod notice;
+pub mod paths;
 pub mod sandbox;
+pub mod shown;

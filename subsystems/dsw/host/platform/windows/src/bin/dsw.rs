@@ -1,10 +1,10 @@
-//! `dsw`: DSW's command, for now for its sandbox.
+//! `dsw`: DSW's command, for the apps of its guest.
 //!
 //! ```text
 //! dsw list [--json]        the installed apps, their programs and what they may use
 //! dsw install <installer> [with-folder] [network] [camera] [microphone] [usb]
-//!                          runs an installer, or a program that needs no installation, in a
-//!                          sandbox of its own, and says what the app is called from then on;
+//!                          runs an installer, or a program that needs no installation, in the
+//!                          guest, and says what the app is called from then on;
 //!                          with-folder lets it read the folder it is in, for one that needs
 //!                          the files beside it; it ends when the app is installed, and the
 //!                          app may go on
@@ -14,17 +14,14 @@
 //!                          allows the app something or refuses it, from its next start on
 //! dsw permit <id> <folder> read|write|off
 //!                          opens a folder to the app or closes it, from its next start on
-//! dsw remove <id>          ends an app and removes it with everything it wrote
+//! dsw remove <id>          ends an app and removes it
 //! ```
-//!
-//! An app that cannot run in the sandbox, since it installs a driver or cannot do without a
-//! service, ends the command with 3 after its notice.
 
 use std::process::ExitCode;
 
 #[cfg(not(windows))]
 fn main() -> ExitCode {
-    eprintln!("dsw: the sandbox shares the host's kernel, and this host has another one");
+    eprintln!("dsw: the apps are shown by the desktop of Windows alone so far");
     ExitCode::FAILURE
 }
 
@@ -43,12 +40,9 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn command(words: &[&str]) -> Result<ExitCode, String> {
-    use dsw_host::host::Windows;
     use dsw_host::installing::{self, Answer};
-    use dsw_host::notice::cannot_run;
-    use dsw_host_core::sandbox::{Outcome, Sandbox};
 
-    let sandbox = Sandbox(Windows::of_this_user()?);
+    let sandbox = dsw_host::host::of_this_user()?;
     match words {
         ["list"] => {
             for app in sandbox.list()? {
@@ -59,6 +53,11 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
                 );
                 for program in &app.programs {
                     println!("    {}  {}", program.name, program.path);
+                }
+                for one in dsx_base::allowed::Use::ALL {
+                    if app.permissions.grants.has(one) {
+                        println!("    uses {}", one.name());
+                    }
                 }
                 for (folder, writes) in &app.permissions.folders {
                     println!("    {} {folder}", if *writes { "writes" } else { "reads" });
@@ -71,22 +70,15 @@ fn command(words: &[&str]) -> Result<ExitCode, String> {
             }
         }
         ["install", file, allowed @ ..] => {
-            match installing::ask(&sandbox.0.programs, file, allowed)? {
+            match installing::ask(&sandbox.host.programs, file, allowed)? {
                 Answer::Installed(id) => println!("installed {id}"),
-                Answer::CannotRun { open_in_dsw } => {
-                    std::process::exit(cannot_run(open_in_dsw)? as i32)
-                }
                 Answer::Failed(why) => return Err(why),
             }
         }
         ["run", id, rest @ ..] if rest.len() < 2 => {
-            match sandbox.run(id, rest.first().copied())? {
-                // The whole number, which is more than an `ExitCode` holds.
-                Outcome::Done(code) => std::process::exit(code as i32),
-                Outcome::CannotRun { open_in_dsw, .. } => {
-                    std::process::exit(cannot_run(open_in_dsw)? as i32)
-                }
-            }
+            let code = sandbox.run(id, rest.first().copied())?;
+            // The whole number, which is more than an `ExitCode` holds.
+            std::process::exit(code as i32)
         }
         ["permit", id, what, "off"] => sandbox.permit(id, |may, _| {
             if may.set(what, false) || may.close(what) {

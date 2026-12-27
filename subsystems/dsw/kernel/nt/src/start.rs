@@ -1,0 +1,657 @@
+//! The start: the files of an installed system become a kernel that is ready to run, and it runs.
+
+use crate::acpi;
+use crate::handed::{hand, Given, Letters};
+use crate::hive::Hive;
+use crate::linked::{link, Files, Linked};
+use crate::processor;
+use crate::release;
+use crate::space::{Holds, Space, KERNEL, SHARED_WITH_PROGRAMS};
+use crate::symbols::Symbols;
+use crate::Result;
+use dsx_memory::{Access, Pool, PAGE};
+use dsx_syscall::bare::Start;
+#[cfg(target_arch = "x86_64")]
+use dsx_syscall::bare::{Bare, Left, Standing};
+use dsx_syscall::x86_64::{Reg, Value};
+
+/// The kernel's file.
+pub const KERNEL_FILE: &str = "ntoskrnl.exe";
+/// The two hives the start reads: of the system, and of its programs, which has the release.
+const SYSTEM: &str = "system";
+const SOFTWARE: &str = "software";
+
+/// What the hypervisor under the guest is called, as the guest reads it.
+pub const NAME: &[u8; 12] = b"DSX DSX DSX ";
+
+/// The port that our own page writes to once the function that was called returns. A kernel that runs
+/// by itself never returns, and what it writes to any port goes nowhere.
+const RETURNED: u16 = 0xF4;
+/// `out 0xF4, al`, and `hlt` for good.
+const RETURN_PAGE: [u8; 5] = [0xE6, RETURNED as u8, 0xF4, 0xEB, 0xFD];
+
+/// A kernel in the guest's memory, and how its processor enters it.
+pub struct Ready {
+    pub linked: Linked,
+    pub start: Start,
+}
+
+fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
+    (files.file(name)).ok_or_else(|| format!("the installed system has no {name}"))
+}
+
+/// The tables of letters that the settings name.
+fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
+    let set = (settings.key("Select"))
+        .and_then(|select| select.number("Current"))
+        .ok_or("the settings do not say which set of them holds")?;
+    let pages = settings.key(&format!(r"ControlSet{set:03}\Control\Nls\CodePage"));
+    let pages = pages.ok_or("the settings name no tables of letters")?;
+    let table = |which: &str| {
+        let number = pages.text(which);
+        let name = number.and_then(|number| pages.text(&number));
+        let name = name.ok_or_else(|| format!("the settings name no table of letters {which}"))?;
+        needed(files, &name.to_ascii_lowercase())
+    };
+    Ok(Letters {
+        ansi: table("ACP")?,
+        oem: table("OEMCP")?,
+        cases: needed(files, "l_intl.nls")?,
+    })
+}
+
+/// Makes the kernel of the system in `files` ready in `memory`, which is new. `symbols` is the file of
+/// symbols that belongs to the kernel.
+pub fn prepare(memory: &Pool, files: &dyn Files, symbols: &[u8], options: &str) -> Result<Ready> {
+    let said = |name: &str, why: String| format!("{name}: {why}");
+    let programs = needed(files, SOFTWARE)?;
+    let programs = Hive::read(&programs).map_err(|why| said(SOFTWARE, why))?;
+    release::of(&programs)?;
+    let settings = needed(files, SYSTEM)?;
+    let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
+    let letters = letters(&hive, files)?;
+    make_ready(memory, files, symbols, &settings, &letters, options)
+}
+
+/// As [`prepare`], with what that finds in the settings.
+pub fn make_ready(
+    memory: &Pool,
+    files: &dyn Files,
+    symbols: &[u8],
+    settings: &[u8],
+    letters: &Letters,
+    options: &str,
+) -> Result<Ready> {
+    let mut space = Space::new(memory)?;
+    let linked = link(&mut space, KERNEL_FILE, files)?;
+    let kernel = &linked.libraries[0];
+    let symbols = Symbols::read(symbols).map_err(|why| format!("the kernel's symbols: {why}"))?;
+    let wanted = kernel.symbols.as_ref();
+    if wanted.is_none_or(|wanted| wanted.id != symbols.id) {
+        let name = wanted.map_or("one that it does not name", |wanted| &wanted.name);
+        return Err(format!(
+            "the file of symbols is not this kernel's: it was made with {name}"
+        ));
+    }
+    let tables = acpi::put(&mut space, 1)?;
+    let given = Given {
+        linked: &linked,
+        settings,
+        letters,
+        tables,
+        options,
+    };
+    // The processor's own things come first: what the kernel is handed tells of all memory.
+    let mut start = processor::start(&mut space, kernel.entry)?;
+    let shared = space.take(PAGE, PAGE, Holds::Data)?;
+    space.map(SHARED_WITH_PROGRAMS, shared, PAGE, Access::READ_WRITE)?;
+    let handed = hand(&mut space, &symbols, &given)?;
+    processor::enter(&mut start, handed.block, handed.stack);
+    Ok(Ready { linked, start })
+}
+
+/// Makes one function that the library `library` gives as `name` ready to be called with `arguments`, four
+/// at most: the first proof that the files stand in memory as they are to.
+pub fn function(
+    memory: &Pool,
+    files: &dyn Files,
+    library: &str,
+    name: &str,
+    arguments: &[u64],
+) -> Result<Ready> {
+    const REGISTERS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+    if arguments.len() > REGISTERS.len() {
+        return Err("a function is called with four arguments at most".to_owned());
+    }
+    let mut space = Space::new(memory)?;
+    let linked = link(&mut space, library, files)?;
+    let entry = linked.libraries[0].export(name);
+    let entry = entry.ok_or_else(|| format!("{library} gives no {name} of its own"))?;
+    let page = space.give(&RETURN_PAGE, Holds::Data)?;
+    let at = page - KERNEL;
+    let len = RETURN_PAGE.len() as u64;
+    space.map(page, at, len, Access::READ_EXECUTE)?;
+    const STACK: u64 = 4 * PAGE;
+    let stack = space.take(STACK, PAGE, Holds::Stack)?;
+    let end = KERNEL + stack + STACK;
+    space.map(end - STACK, stack, STACK, Access::READ_WRITE)?;
+    let mut start = processor::start(&mut space, entry)?;
+    processor::enter(&mut start, 0, end);
+    // Where a function returns to.
+    space.put(stack + STACK - processor::LEFT, &page.to_le_bytes())?;
+    for (reg, argument) in REGISTERS.into_iter().zip(arguments) {
+        start.registers.retain(|(known, _)| *known != reg);
+        start.registers.push((reg, Value::Word(*argument)));
+    }
+    Ok(Ready { linked, start })
+}
+
+/// How a run of the kernel's code ended.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// The function returned this.
+    Returned(u64),
+    /// It cannot go on: why, and where the processor stands.
+    Stopped(String, Standing),
+}
+
+/// What the kernel asked its processor for that no processor of the host's has, once each.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub read: Vec<u32>,
+    pub written: Vec<u32>,
+}
+
+/// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops.
+#[cfg(target_arch = "x86_64")]
+pub fn run(memory: &Pool, start: &Start) -> Result<(Ended, Asked)> {
+    let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
+    let mut bare = Bare::new(memory, NAME).map_err(failed)?;
+    bare.start(start).map_err(failed)?;
+    let mut asked = Asked::default();
+    let note = |list: &mut Vec<u32>, number: u32| {
+        if !list.contains(&number) {
+            list.push(number);
+        }
+    };
+    let why = loop {
+        match bare.run().map_err(failed)? {
+            // No device is at any port, which reads as all ones.
+            Left::PortRead { .. } => bare.give(u64::MAX).map_err(failed)?,
+            Left::PortWrite { port: RETURNED, .. } => {
+                let result = bare.standing().map_err(failed)?.result;
+                return Ok((Ended::Returned(result), asked));
+            }
+            Left::PortWrite { .. } | Left::Interrupted => {}
+            Left::RegisterRead { number } => match processor::register(number) {
+                Some(value) => bare.give(value).map_err(failed)?,
+                None => {
+                    note(&mut asked.read, number);
+                    bare.refuse().map_err(failed)?;
+                }
+            },
+            Left::RegisterWrite { number, .. } => {
+                if processor::register(number).is_none() {
+                    note(&mut asked.written, number);
+                    bare.refuse().map_err(failed)?;
+                }
+            }
+            Left::Halted => break "it stopped its processor".to_owned(),
+            Left::Missing { at, write } => {
+                let what = if write { "wrote to" } else { "read" };
+                break format!("it {what} {at:#x}, where the computer has nothing");
+            }
+            Left::Broken(why) => break why,
+        }
+    };
+    let standing = bare.standing().map_err(failed)?;
+    Ok((Ended::Stopped(why, standing), asked))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytes::{u32_at, u64_at, wide};
+    use crate::testing::program::{Gives, Program, CODE, DATA};
+    use crate::testing::symbols::{self, enumeration, fields, member, structure};
+    use crate::testing::Files;
+
+    const BASE: u64 = 0x1_4000_0000;
+
+    fn kernel(code: Vec<u8>) -> Files {
+        let own = Program {
+            base: BASE,
+            code,
+            data: vec![(0x100, (BASE + u64::from(DATA)).to_le_bytes().to_vec())],
+            addresses: vec![DATA + 0x100],
+            imports: vec![("hal.dll", vec!["Twice"])],
+            symbols: Some(symbols::ID),
+            ..Program::default()
+        };
+        // `lea rax, [rcx + rcx]`, `ret`.
+        let hal = Program {
+            base: 0x1_8000_0000,
+            code: vec![0x48, 0x8D, 0x04, 0x09, 0xC3],
+            exports: vec![("Twice", Gives::At(CODE))],
+            ..Program::default()
+        };
+        Files([(KERNEL_FILE, own.file()), ("hal.dll", hal.file())].into())
+    }
+
+    /// Structures of our own, with the names of the fields that are filled in.
+    fn structures() -> Vec<u8> {
+        let list = |names: &[(u32, &str)]| {
+            let members: Vec<_> = names.iter().map(|(at, name)| member(*at, name)).collect();
+            fields(&members)
+        };
+        let kinds: Vec<_> = (Holds::ALL.iter().zip(1..))
+            .map(|(holds, number)| enumeration(number, holds.name()))
+            .collect();
+        symbols::file(&[
+            list(&[
+                (0, "OsMajorVersion"),
+                (4, "OsMinorVersion"),
+                (8, "Size"),
+                (16, "LoadOrderListHead"),
+                (32, "MemoryDescriptorListHead"),
+                (48, "BootDriverListHead"),
+                (64, "KernelStack"),
+                (72, "RegistryLength"),
+                (80, "RegistryBase"),
+                (88, "ArcBootDeviceName"),
+                (96, "ArcHalDeviceName"),
+                (104, "NtBootPathName"),
+                (112, "NtHalPathName"),
+                (120, "LoadOptions"),
+                (128, "NlsData"),
+                (136, "ArcDiskInformation"),
+                (144, "Extension"),
+            ]),
+            structure(0, 0x1000, 160, "_LOADER_PARAMETER_BLOCK"),
+            list(&[(0, "Size"), (8, "AcpiTable"), (16, "AcpiTableSize")]),
+            structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
+            list(&[
+                (0, "AnsiCodePageData"),
+                (8, "OemCodePageData"),
+                (16, "UnicodeCaseTableData"),
+            ]),
+            structure(0, 0x1004, 24, "_NLS_DATA_BLOCK"),
+            list(&[
+                (0, "InLoadOrderLinks"),
+                (48, "DllBase"),
+                (56, "EntryPoint"),
+                (64, "SizeOfImage"),
+                (72, "FullDllName"),
+                (88, "BaseDllName"),
+                (104, "LoadCount"),
+            ]),
+            structure(0, 0x1006, 160, "_KLDR_DATA_TABLE_ENTRY"),
+            list(&[
+                (0, "ListEntry"),
+                (16, "MemoryType"),
+                (24, "BasePage"),
+                (32, "PageCount"),
+            ]),
+            structure(0, 0x1008, 40, "_MEMORY_ALLOCATION_DESCRIPTOR"),
+            fields(&kinds),
+            symbols::numbers(0x100A, "_TYPE_OF_MEMORY"),
+        ])
+    }
+
+    fn letters_of_ours() -> Letters {
+        Letters {
+            ansi: vec![1; 16],
+            oem: vec![2; 16],
+            cases: vec![3; 5000],
+        }
+    }
+
+    fn ready(memory: &Pool, code: Vec<u8>) -> Ready {
+        let (files, letters) = (kernel(code), letters_of_ours());
+        let settings = b"regf and more";
+        make_ready(memory, &files, &structures(), settings, &letters, "WORDS").unwrap()
+    }
+
+    fn register(start: &Start, wanted: Reg) -> u64 {
+        let found = start.registers.iter().rev().find(|(reg, _)| *reg == wanted);
+        match found.unwrap().1 {
+            Value::Word(word) => word,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn w_fr1_the_kernel_is_handed_its_memory_its_libraries_and_its_settings() {
+        let memory = Pool::create(64 << 20).unwrap();
+        let ready = ready(&memory, vec![0xF4]);
+        // Everything that the start gives is at the same distance from its place in memory.
+        let read = |address: u64, len: usize| {
+            let at = address
+                .checked_sub(KERNEL)
+                .expect("an address of the kernel's");
+            let mut bytes = vec![0; len];
+            memory.commit(at, len as u64).unwrap();
+            memory.read(at, &mut bytes).unwrap();
+            bytes
+        };
+        let word = |address: u64| u64_at(&read(address, 8), 0).unwrap();
+        let number = |address: u64| u32_at(&read(address, 4), 0).unwrap();
+        // The parts of a list, which goes round both ways.
+        let parts = |head: u64| {
+            let (mut all, mut at) = (Vec::new(), head);
+            loop {
+                let next = word(at);
+                assert_eq!(word(next + 8), at);
+                if next == head {
+                    return all;
+                }
+                all.push(next);
+                at = next;
+            }
+        };
+        let block = register(&ready.start, Reg::Rcx);
+        assert_eq!((number(block), number(block + 8)), (10, 160));
+        assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
+        assert_eq!(
+            read(word(block + 80), number(block + 72) as usize),
+            b"regf and more"
+        );
+        assert_eq!(read(word(block + 120), 6), b"WORDS\0");
+        assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
+        assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
+        assert_eq!(read(word(word(block + 144) + 8), 8), b"RSD PTR ");
+
+        let libraries = parts(block + 16);
+        assert_eq!(libraries.len(), 2);
+        for (entry, library) in libraries.iter().zip(&ready.linked.libraries) {
+            assert_eq!(word(entry + 48), library.base);
+            assert_eq!(word(entry + 56), library.entry);
+            let len = u32_at(&read(entry + 88, 4), 0).unwrap() & 0xFFFF;
+            assert_eq!(wide(&read(word(entry + 96), len as usize)), library.name);
+        }
+        // All of memory once, and each part as what it is.
+        let mut at = 0;
+        for entry in parts(block + 32) {
+            assert_eq!(word(entry + 24), at);
+            let kind = number(entry + 16) as usize - 1;
+            if Holds::ALL[kind] == Holds::SystemCode {
+                assert!(ready.linked.libraries.iter().any(|one| {
+                    let first = (one.base - KERNEL) / PAGE;
+                    (at..at + word(entry + 32)).contains(&first)
+                }));
+            }
+            at += word(entry + 32);
+        }
+        assert_eq!(at, memory.len() / PAGE);
+    }
+
+    #[test]
+    fn w_fr1_symbols_of_another_kernel_are_refused() {
+        let memory = Pool::create(64 << 20).unwrap();
+        let mut files = kernel(vec![0xF4]);
+        let other = Program {
+            base: BASE,
+            code: vec![0xF4],
+            symbols: Some([8; 16]),
+            ..Program::default()
+        };
+        files.0.insert(KERNEL_FILE, other.file());
+        let made = make_ready(&memory, &files, &structures(), b"", &letters_of_ours(), "");
+        assert!(made.err().unwrap().contains("own.pdb"));
+    }
+
+    /// Code of our own that runs where the kernel's does. It is put into a program file and linked, so it
+    /// finds everything by its own place or by what the file lists.
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    mod runs {
+        use super::*;
+        use dsx_syscall::x86_64::Segment;
+
+        std::arch::global_asm!(
+            ".globl dsw_nt_starts",
+            ".globl dsw_nt_starts_end",
+            ".globl dsw_nt_calls",
+            ".globl dsw_nt_calls_end",
+            ".globl dsw_nt_program",
+            ".globl dsw_nt_program_end",
+            // The start, with what it is handed in rcx: the number of what was wrong, or 100 and more.
+            ".balign 16",
+            "dsw_nt_starts:",
+            "lea r12, [rip + dsw_nt_starts]",
+            "add r12, 0x1000",
+            "mov r14, rcx",
+            "mov r15d, 1",
+            "cmp [r12 + 0x100], r12",
+            "jne 9f",
+            // What another library gives.
+            "mov r15d, 2",
+            "mov ecx, 21",
+            "call qword ptr [r12]",
+            "cmp rax, 42",
+            "jne 9f",
+            // What was handed, at the kernel's addresses.
+            "mov r15d, 3",
+            "cmp dword ptr [r14], 10",
+            "jne 9f",
+            // The top table leads to itself.
+            "mov r15d, 4",
+            "movabs rbx, 0xFFFFF6FB7DBED000",
+            "mov rbx, [rbx + 0x1ED * 8]",
+            "mov rax, cr3",
+            "xor rbx, rax",
+            "shr rbx, 12",
+            "shl rbx, 25",
+            "jnz 9f",
+            // Its processor says that a hypervisor is there, and gives its name.
+            "mov r15d, 5",
+            "mov eax, 1",
+            "cpuid",
+            "bt ecx, 31",
+            "jnc 9f",
+            "mov eax, 0x40000000",
+            "cpuid",
+            "cmp ebx, 0x20585344",
+            "jne 9f",
+            // A port that nothing is at, and a register that every processor has.
+            "mov r15d, 6",
+            "mov edx, 0x71",
+            "in al, dx",
+            "cmp al, 0xFF",
+            "jne 9f",
+            "mov ecx, 0x8B",
+            "rdmsr",
+            "mov r15d, 100",
+            "9:",
+            "mov rax, r15",
+            "out 0xF4, al",
+            "2:",
+            "hlt",
+            "jmp 2b",
+            "dsw_nt_starts_end:",
+            // The kernel of the second test: it takes calls and page faults itself, and goes to a program
+            // at rcx whose stack ends at rdx.
+            ".balign 16",
+            "dsw_nt_calls:",
+            "lea r12, [rip + dsw_nt_calls]",
+            "add r12, 0x1000",
+            "mov r13, rcx",
+            "mov r14, rdx",
+            // The state segment's stack for whoever comes from a program.
+            "sgdt [rsp + 8]",
+            "mov rbx, [rsp + 10]",
+            "add rbx, 0x100",
+            "mov [rbx + 4], rsp",
+            // Its own gates, with one for page faults.
+            "lea rax, [rip + 5f]",
+            "lea rdi, [r12 + 0x200]",
+            "mov [rdi + 14 * 16], ax",
+            "mov word ptr [rdi + 14 * 16 + 2], 0x10",
+            "mov word ptr [rdi + 14 * 16 + 4], 0x8E00",
+            "shr rax, 16",
+            "mov [rdi + 14 * 16 + 6], ax",
+            "shr rax, 16",
+            "mov [rdi + 14 * 16 + 8], eax",
+            "mov word ptr [rsp + 8], 0xFFF",
+            "mov [rsp + 10], rdi",
+            "lidt [rsp + 8]",
+            // Where calls go: the segments, the address, and the flags that are off.
+            "mov ecx, 0xC0000080",
+            "rdmsr",
+            "or eax, 1",
+            "wrmsr",
+            "mov ecx, 0xC0000081",
+            "xor eax, eax",
+            "mov edx, 0x230010",
+            "wrmsr",
+            "lea rax, [rip + 4f]",
+            "mov rdx, rax",
+            "shr rdx, 32",
+            "mov ecx, 0xC0000082",
+            "wrmsr",
+            "mov ecx, 0xC0000084",
+            "mov eax, 0x4700",
+            "xor edx, edx",
+            "wrmsr",
+            "xor r15d, r15d",
+            // To the program.
+            "push 0x2B",
+            "push r14",
+            "push 2",
+            "push 0x33",
+            "push r13",
+            "iretq",
+            // A call. The stack stays the program's, which is mapped for the kernel too.
+            "4:",
+            "add r15, rax",
+            "sysretq",
+            // A page fault: its code, and where it was from.
+            "5:",
+            "mov rax, cr2",
+            "cmp rax, r12",
+            "jne 6f",
+            "mov rax, [rsp]",
+            "shl rax, 16",
+            "add rax, r15",
+            "mov ecx, [rsp + 16]",
+            "and ecx, 3",
+            "shl rcx, 32",
+            "or rax, rcx",
+            "6:",
+            "out 0xF4, al",
+            "2:",
+            "hlt",
+            "jmp 2b",
+            "dsw_nt_calls_end:",
+            // A program: three calls, and then it reads what is the kernel's.
+            ".balign 16",
+            "dsw_nt_program:",
+            "mov eax, 5",
+            "syscall",
+            "mov eax, 6",
+            "syscall",
+            "mov eax, 7",
+            "syscall",
+            "mov rax, [r12]",
+            "ud2",
+            "dsw_nt_program_end:",
+        );
+
+        extern "C" {
+            static dsw_nt_starts: u8;
+            static dsw_nt_starts_end: u8;
+            static dsw_nt_calls: u8;
+            static dsw_nt_calls_end: u8;
+            static dsw_nt_program: u8;
+            static dsw_nt_program_end: u8;
+        }
+
+        /// The code between two labels.
+        ///
+        /// # Safety
+        ///
+        /// Both are of the code above, `end` behind `begin`.
+        unsafe fn between(begin: *const u8, end: *const u8) -> Vec<u8> {
+            // SAFETY: the caller's contract; the program's code is never written.
+            unsafe { std::slice::from_raw_parts(begin, end.offset_from(begin) as usize) }.to_vec()
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_a_kernel_out_of_a_program_file_starts_and_finds_what_it_is_handed() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // SAFETY: the labels of one piece of code.
+            let code = unsafe { between(&raw const dsw_nt_starts, &raw const dsw_nt_starts_end) };
+            let ready = ready(&memory, code);
+            let (ended, asked) = run(&memory, &ready.start).unwrap();
+            assert_eq!(ended, Ended::Returned(100));
+            assert_eq!(asked, Asked::default());
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_one_function_of_a_file_is_called_and_returns() {
+            let memory = Pool::create(64 << 20).unwrap();
+            let files = kernel(vec![0xF4]);
+            let ready = function(&memory, &files, "hal.dll", "Twice", &[21]).unwrap();
+            let (ended, _) = run(&memory, &ready.start).unwrap();
+            assert_eq!(ended, Ended::Returned(42));
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn x_fr33_calls_and_faults_of_a_program_go_to_the_kernels_own_code_in_the_compartment() {
+            const PROGRAM: u64 = 0x40_0000;
+            let memory = Pool::create(64 << 20).unwrap();
+            // SAFETY: the labels of one piece of code each.
+            let (code, program) = unsafe {
+                (
+                    between(&raw const dsw_nt_calls, &raw const dsw_nt_calls_end),
+                    between(&raw const dsw_nt_program, &raw const dsw_nt_program_end),
+                )
+            };
+            let mut space = Space::new(&memory).unwrap();
+            let linked = link(&mut space, KERNEL_FILE, &kernel(code)).unwrap();
+            let stack = space.give(&[0; 4 * PAGE as usize], Holds::Stack).unwrap();
+            let at = space.take(2 * PAGE, PAGE, Holds::Data).unwrap();
+            space.put(at, &program).unwrap();
+            let maps = [(0, Access::READ_EXECUTE), (PAGE, Access::READ_WRITE)];
+            for (from, access) in maps {
+                (space.map_for_programs(PROGRAM + from, at + from, PAGE, access)).unwrap();
+            }
+            let mut start = processor::start(&mut space, linked.libraries[0].entry).unwrap();
+            processor::enter(&mut start, PROGRAM, stack + 4 * PAGE);
+            start
+                .registers
+                .push((Reg::Rdx, Value::Word(PROGRAM + 2 * PAGE)));
+            let (ended, asked) = run(&memory, &start).unwrap();
+            // The calls' sum; a read of a page that is there, by a program; and from ring 3. No call left
+            // the compartment on the way, or its end would be here.
+            let expected = 3 << 32 | 5 << 16 | (5 + 6 + 7);
+            assert_eq!(
+                (ended, asked),
+                (Ended::Returned(expected), Asked::default())
+            );
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn x_nfr7_a_kernel_that_goes_wrong_ends_with_the_reason_and_where_it_stood() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // `ud2`, before the kernel has any gate.
+            let ready = ready(&memory, vec![0x0F, 0x0B]);
+            let (ended, _) = run(&memory, &ready.start).unwrap();
+            assert!(matches!(ended, Ended::Stopped(..)), "{ended:?}");
+            let code = ready
+                .start
+                .registers
+                .iter()
+                .find(|(reg, _)| *reg == Reg::Cs);
+            let kernels = Segment {
+                selector: 0x10,
+                attributes: 0xA09B,
+            };
+            assert_eq!(code.unwrap().1, Value::Segment(kernels));
+        }
+    }
+}
