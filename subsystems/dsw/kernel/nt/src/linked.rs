@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::api_sets::{is_set, ApiSets};
+use crate::bytes::u64_at;
 use crate::pe::{put_word, Export, Image, Import, SymbolsOf, Wanted};
 use crate::space::{Space, KERNEL};
 use crate::Result;
@@ -110,9 +111,20 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
                     import.wanted, import.library
                 )
             })?;
-            let bytes = &mut linker.loaded[index].bytes;
-            put_word(bytes, import.at as usize, address.unwrap_or(0));
-            if address.is_none() && !absent.contains(&import.library) {
+            let one = &mut linker.loaded[index];
+            let at = import.at as usize;
+            if let Some(address) = address {
+                put_word(&mut one.bytes, at, address);
+                continue;
+            }
+            // The image has a function of its own there for a system that has nothing for the set, and calls it
+            // without asking. Where it has none, what is there is no address.
+            let own = u64_at(&one.bytes, at).unwrap_or(0);
+            let inside = own.checked_sub(one.library.base);
+            if !inside.is_some_and(|inside| inside < one.library.len.into()) {
+                put_word(&mut one.bytes, at, 0);
+            }
+            if !absent.contains(&import.library) {
                 absent.push(import.library);
             }
         }
@@ -133,6 +145,30 @@ pub fn link(space: &mut Space<'_>, kernel: &str, files: &dyn Files) -> Result<Li
         sets: linker.sets.map(|sets| sets.list).unwrap_or_default(),
         behind: linker.behind,
     })
+}
+
+/// Whether there is what the second one of a function is for, by the numbers that the kernel's image has for it.
+/// What a number means is told by the functions that its image has for it.
+fn has(number: u32) -> bool {
+    /// Long runs of bytes are written fast by one instruction. It is asked for `memset` alone here.
+    #[cfg(target_arch = "x86_64")]
+    const FAST_BYTES: u32 = 0;
+    /// The choice is made at all. The kernel finds out by a function whose second one says so, and does not
+    /// start with a loader that did not make it.
+    const CHOSEN: u32 = 315;
+    match number {
+        CHOSEN => true,
+        #[cfg(target_arch = "x86_64")]
+        FAST_BYTES => {
+            // SAFETY: every processor of 64 bits has the instruction, and answers for this leaf.
+            #[allow(unused_unsafe)]
+            let said = unsafe { std::arch::x86_64::__cpuid_count(7, 0) };
+            said.ebx & 1 << 9 != 0
+        }
+        // The rest is for kinds of processors that copy pages in another way, and for guards that the
+        // kernel has not turned on. The first one of each function is right on every processor.
+        _ => false,
+    }
 }
 
 impl Linker<'_, '_> {
@@ -177,6 +213,9 @@ impl Linker<'_, '_> {
         let (imports, exports) = (image.imports(&bytes)?, image.exports(&bytes)?);
         let symbols = image.symbols(&bytes);
         image.relocate(&mut bytes, base)?;
+        if self.loaded.is_empty() {
+            image.choose_functions(&mut bytes, &has)?;
+        }
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).map_err(|why| format!("random numbers: {why}"))?;
         image.put_cookie(&mut bytes, base, u64::from_le_bytes(random))?;
@@ -253,6 +292,7 @@ mod tests {
             exports: vec![("KeOwn", Gives::At(CODE + 8))],
             symbols: Some([7; 16]),
             cookie: Some(DATA + 0x400),
+            choices: Vec::new(),
         };
         let hal = Program {
             base: 0x1_8000_0000,
@@ -341,6 +381,119 @@ mod tests {
         let image = Image::read(&hal).unwrap();
         let why = image.relocate(&mut image.laid_out(), KERNEL).unwrap_err();
         assert!(why.contains("built to"), "{why}");
+    }
+
+    #[test]
+    fn w_fr1_the_kernels_calls_lead_to_the_functions_that_its_file_has_for_them() {
+        const CHOSEN: u32 = 315;
+        let words = |all: &[u32]| {
+            all.iter()
+                .flat_map(|it| it.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        // Two functions with a call each, at the bytes 1 and 6 of the code. The first is another one when it is
+        // chosen at all, and the second only with something that nobody has.
+        let question = |number: u32| {
+            let node = |no: u16, yes: u16, value: u32| {
+                [
+                    &no.to_le_bytes()[..],
+                    &yes.to_le_bytes(),
+                    &value.to_le_bytes(),
+                ]
+                .concat()
+            };
+            [
+                words(&[1, 24]),
+                node(2, 1, number),
+                node(1, 1, 0),
+                node(0, 0, 0),
+            ]
+            .concat()
+        };
+        let function = |of: u32, asked: u32, other: u32, call: u32| {
+            let mut told = words(&[CODE + of, asked, 4, 12, CODE + other, CODE, 12]);
+            told.extend((1u16 << 12 | call as u16).to_le_bytes());
+            told.extend([0; 2]);
+            told
+        };
+        let functions = [function(16, 0, 32, 1), function(24, 32, 40, 6)].concat();
+        let mut entry = words(&[functions.len() as u32]);
+        entry.extend(functions);
+        entry.extend([question(CHOSEN), question(359)].concat());
+        let mut list = words(&[1, 12 + entry.len() as u32, 7, 0, entry.len() as u32]);
+        list.extend(&entry);
+
+        let code = vec![0xE8, 11, 0, 0, 0, 0xE8, 14, 0, 0, 0];
+        let kernel = Program {
+            base: 0x1_4000_0000,
+            code: code.clone(),
+            choices: list,
+            ..Program::default()
+        };
+        let files = Files([("ntoskrnl.exe", kernel.file())].into());
+        let memory = Pool::create(32 << 20).unwrap();
+        let mut space = Space::new(&memory).unwrap();
+        let linked = link(&mut space, "ntoskrnl.exe", &files).unwrap();
+        let at = linked.libraries[0].base + u64::from(CODE) - KERNEL;
+        let mut read = vec![0; code.len()];
+        memory.read(at, &mut read).unwrap();
+        // From behind the first call to the byte 32, and the second as it was.
+        let mut expected = code;
+        expected[1] = 27;
+        assert_eq!(read, expected);
+        // A list that is wrong is an error, and nothing outside the image is written.
+        for wrong in (0..kernel.choices.len()).step_by(4) {
+            let mut kernel = Program {
+                base: 0x1_4000_0000,
+                code: read.clone(),
+                choices: kernel.choices.clone(),
+                ..Program::default()
+            };
+            kernel.choices[wrong..wrong + 4].fill(0xFF);
+            let file = kernel.file();
+            let image = Image::read(&file).unwrap();
+            let _ = image.choose_functions(&mut image.laid_out(), &|_| true);
+        }
+    }
+
+    #[test]
+    fn w_fr1_an_image_keeps_its_own_function_where_nothing_stands_for_a_set() {
+        const BASE: u64 = 0x1_4000_0000;
+        let own = BASE + u64::from(CODE) + 8;
+        let kernel = Program {
+            base: BASE,
+            code: vec![0xC3; 32],
+            // The first has a function of the image's in its place, and the second only what names it.
+            data: vec![(0, own.to_le_bytes().to_vec())],
+            addresses: vec![DATA],
+            imports: vec![("ext-ms-win-none-l1-1-0.dll", vec!["Has", "HasNot"])],
+            ..Program::default()
+        };
+        // A list of sets, with none in it.
+        let empty = [6u32, 0, 0, 0, 28, 0, 0];
+        let sets = Program {
+            base: BASE,
+            code: vec![0xC3],
+            data: vec![(
+                0,
+                empty.iter().flat_map(|word| word.to_le_bytes()).collect(),
+            )],
+            ..Program::default()
+        };
+        let mut sets = sets.file();
+        let name = sets.windows(6).position(|it| it == b".data\0").unwrap();
+        sets[name..name + 8].copy_from_slice(b".apiset\0");
+        let files = Files([("ntoskrnl.exe", kernel.file()), (API_SETS, sets)].into());
+        let memory = Pool::create(32 << 20).unwrap();
+        let mut space = Space::new(&memory).unwrap();
+        let linked = link(&mut space, "ntoskrnl.exe", &files).unwrap();
+        assert_eq!(linked.absent, ["ext-ms-win-none-l1-1-0.dll"]);
+        let base = linked.libraries[0].base;
+        let mut slots = [0; 16];
+        let at = base + u64::from(DATA) - KERNEL;
+        memory.read(at, &mut slots).unwrap();
+        assert_eq!(u64_at(&slots, 0), Some(base + u64::from(CODE) + 8));
+        assert_eq!(u64_at(&slots, 8), Some(0));
     }
 
     #[test]

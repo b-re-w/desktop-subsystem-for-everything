@@ -1,6 +1,8 @@
 //! What the numbers mean that the kernel gives up with, by the names of its maker's public headers
 //! (`bugcodes.h`, and those of `FAST_FAIL_` in `winnt.h`).
 
+use dsw_nt::handed::LOADER_SECURITY_VERSION;
+
 /// The number of a corruption that code found itself. The first word behind it says which.
 const FAST_FAIL: u64 = 0x139;
 
@@ -16,6 +18,18 @@ pub fn name(why: u64, which: u64) -> Option<String> {
         Some(found) => Some(format!("{name}, {found}")),
         None => Some(name.to_owned()),
     }
+}
+
+/// What there is to do about the reason `why`, with the two words behind it. `None` when nothing is known.
+pub fn advice(why: u64, [_, wanted]: [u64; 2]) -> Option<String> {
+    /// The first word is the loader's security version, and the second the one that the system asks for.
+    const LOADER_ROLLBACK: u64 = 0x196;
+    (why == LOADER_ROLLBACK && wanted > LOADER_SECURITY_VERSION.into()).then(|| {
+        format!(
+            "this Windows asks for loader security version {wanted}, which nobody has checked for DSW: it knows \
+             {LOADER_SECURITY_VERSION}. Look at what changed before the number is raised"
+        )
+    })
 }
 
 /// What code can find.
@@ -588,5 +602,16 @@ mod tests {
         let found = name(FAST_FAIL, 6).unwrap();
         assert!(found.ends_with(", GS_COOKIE_INIT"), "{found}");
         assert_eq!(name(0xFFFF_FFFF, 0), None);
+    }
+
+    #[test]
+    fn w_fr1_a_kernel_that_asks_for_a_later_loader_is_told_of() {
+        let said = advice(0x196, [2, 3]).unwrap();
+        assert!(
+            said.contains("asks for loader security version 3"),
+            "{said}"
+        );
+        assert_eq!(advice(0x196, [0, 2]), None);
+        assert_eq!(advice(0x1A, [2, 3]), None);
     }
 }

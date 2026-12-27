@@ -113,6 +113,66 @@ pub struct Image<'a> {
     fixed: bool,
 }
 
+/// The calls that `entry` lists of functions of which another one is chosen: the place of each distance, and the
+/// function it is to lead to. `None` for a list that is not whole.
+fn chosen(entry: &[u8], has: &dyn Fn(u32) -> bool) -> Option<Vec<(u32, u32)>> {
+    /// A distance of 32 bits, counted from behind it.
+    const DISTANCE: u16 = 1;
+    let len = place(entry, 0)?;
+    let (functions, questions) = (part(entry, 4, len)?, 4 + len);
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < functions.len() {
+        let [asked, others, calls] = [4, 8, 12].map(|field| place(functions, at + field));
+        let (others, calls) = (others?, calls?);
+        let targets = part(functions, at + 16, others)?;
+        let list = part(functions, at + 16 + others, calls)?;
+        at += 16 + others + calls;
+        let Some(which) = answer(entry, questions.checked_add(asked?)?, has)? else {
+            continue;
+        };
+        let to = u32_at(targets, which.checked_mul(4)?)?;
+        let mut from = 0;
+        while from < list.len() {
+            let (page, len) = (u32_at(list, from)?, place(list, from + 4)?);
+            for index in (8..len).step_by(2) {
+                let place = u16_at(list, from + index)?;
+                match place >> 12 {
+                    // It only fills the list up.
+                    0 => {}
+                    DISTANCE => found.push((page.checked_add(u32::from(place & 0xFFF))?, to)),
+                    _ => return None,
+                }
+            }
+            from += len.max(8);
+        }
+    }
+    Some(found)
+}
+
+/// Goes through the questions at `at` of `entry`: each is the number of what is asked for, and leads to one more
+/// for no and for yes. One that leads to itself is the answer, the number of the function, and one that leads
+/// back to the first is that it stays the one that it is, which is `None` inside.
+fn answer(entry: &[u8], at: usize, has: &dyn Fn(u32) -> bool) -> Option<Option<usize>> {
+    const FORM: u32 = 1;
+    if u32_at(entry, at)? != FORM {
+        return None;
+    }
+    let all = part(entry, at + 8, place(entry, at + 4)?)?;
+    let mut index = 0usize;
+    // Each is asked once at most.
+    for _ in 0..=all.len() / 8 {
+        let node = part(all, index.checked_mul(8)?, 8)?;
+        let (no, yes) = (usize::from(u16_at(node, 0)?), usize::from(u16_at(node, 2)?));
+        let value = u32_at(node, 4)?;
+        if no == yes {
+            return Some((no == index).then_some(value as usize));
+        }
+        index = if has(value) { yes } else { no };
+    }
+    None
+}
+
 /// A cookie of `random`. Its highest 16 bits are zeros, which stop whoever writes over it as a text, and it is
 /// neither nothing nor the number of a file without one.
 fn cookie(random: u64) -> u64 {
@@ -202,6 +262,83 @@ impl<'a> Image<'a> {
     fn directory(&self, number: usize) -> Option<(usize, usize)> {
         let (at, len) = *self.directories.get(number)?;
         (len != 0).then_some((at as usize, len as usize))
+    }
+
+    /// Has the code of the image `bytes` call the second one of the functions that the file has more than once,
+    /// where the processor and the start have what that one is for (`has`, by the numbers of the file's maker).
+    /// The file lists every such call and, for each function, the questions that lead to the one to call.
+    /// How many calls were changed.
+    ///
+    /// A loader does this to the kernel's own image. The kernel does it to every other image itself.
+    pub fn choose_functions(&self, bytes: &mut [u8], has: &dyn Fn(u32) -> bool) -> Result<usize> {
+        // Where the list is: how far in a section, and the number of the section from 1 on.
+        const LIST: usize = 0xE0;
+        const SECTION: usize = 0xE4;
+        const FORM: u32 = 1;
+        const CHOICES: u64 = 7;
+        let wrong =
+            || "its list of functions to choose from is cut off or of a new form".to_owned();
+        let Some((at, _)) = self.directory(LOADING) else {
+            return Ok(0);
+        };
+        if place(bytes, at).ok_or_else(wrong)? < SECTION + 2 {
+            return Ok(0);
+        }
+        let inside = place(bytes, at + LIST).ok_or_else(wrong)?;
+        let section = u16_at(bytes, at + SECTION).ok_or_else(wrong)?;
+        let Some(section) = usize::from(section).checked_sub(1) else {
+            return Ok(0);
+        };
+        let section = self.sections.get(section).ok_or_else(wrong)?.at as usize;
+        let list = section.checked_add(inside).ok_or_else(wrong)?;
+        if u32_at(bytes, list) != Some(FORM) {
+            return Err(wrong());
+        }
+        let len = place(bytes, list + 4).ok_or_else(wrong)?;
+        let all = part(bytes, list + 8, len).ok_or_else(wrong)?.to_vec();
+        let mut changed = 0;
+        let mut at = 0;
+        while at < all.len() {
+            let kind = u64_at(&all, at).ok_or_else(wrong)?;
+            let len = place(&all, at + 8).ok_or_else(wrong)?;
+            let entry = part(&all, at + 12, len).ok_or_else(wrong)?;
+            at += 12 + len;
+            if kind == CHOICES {
+                for (place, to) in chosen(entry, has).ok_or_else(wrong)? {
+                    // The distance is counted from behind it.
+                    let distance = to.wrapping_sub(place).wrapping_sub(4);
+                    let into = bytes.get_mut(place as usize..place as usize + 4);
+                    into.ok_or_else(wrong)?
+                        .copy_from_slice(&distance.to_le_bytes());
+                    changed += 1;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// The first thing of the kind `kind` that the image keeps beside its code.
+    pub fn resource<'b>(&self, bytes: &'b [u8], kind: u32) -> Option<&'b [u8]> {
+        const KEPT: usize = 2;
+        const BELOW: u32 = 1 << 31;
+        let (top, _) = self.directory(KEPT)?;
+        // Lists of lists: by kind, by number and by language.
+        let first = |at: usize, wanted: Option<u32>| -> Option<u32> {
+            let named = usize::from(u16_at(bytes, at + 12)?);
+            let count = named + usize::from(u16_at(bytes, at + 14)?);
+            let mut entries = (0..count).map(|index| at + 16 + index * 8);
+            let found = entries.find(|entry| wanted.is_none() || u32_at(bytes, *entry) == wanted);
+            u32_at(bytes, found? + 4)
+        };
+        let (mut wanted, mut at) = (Some(kind), top);
+        for _ in 0..3 {
+            let found = first(at, wanted.take())?;
+            at = top.checked_add((found & !BELOW) as usize)?;
+            if found & BELOW == 0 {
+                break;
+            }
+        }
+        part(bytes, place(bytes, at)?, place(bytes, at + 4)?)
     }
 
     /// Puts `random` where the image `bytes`, which stands at `base`, keeps its cookie. Its loader does so for

@@ -11,6 +11,7 @@
 //! - [`image`]: files of a system in the image that its maker gives.
 //! - [`sums`]: whether an image is the maker's.
 //! - [`kept`]: which image the user gave.
+//! - [`parts`]: what a new system begins with, by what the parts of an installed one say.
 
 pub mod folder;
 #[cfg(windows)]
@@ -19,10 +20,13 @@ pub mod here;
 pub mod image;
 pub mod kept;
 pub mod own;
+pub mod parts;
 pub mod source;
 pub mod sums;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use dsw_nt::release::Release;
 
 /// What this computer is, as [`source::choose`] asks for it.
 pub fn facts() -> source::Facts {
@@ -42,14 +46,17 @@ pub fn facts() -> source::Facts {
 /// The files of the guest's system on this computer, and what they are in words.
 pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
     match source::choose(&facts())? {
-        source::Source::Host { folder, release } => {
-            let said = format!(
-                "this computer's own files in {}: {} (build {})",
-                folder.display(),
-                release.name,
-                release.build
-            );
-            Ok((Box::new(own::Own { folder, release }), said))
+        source::Source::Host {
+            folder,
+            release,
+            edition,
+        } => {
+            // They are made of its own parts, so nothing is to be got. They are the guest's, and not this
+            // computer's settings.
+            let made = made(&folder, release, edition)?;
+            let (mut own, said) = own(folder, release);
+            own.settings = Some(Box::new(made));
+            Ok((Box::new(own), said))
         }
         source::Source::Image { why } => {
             let kept = kept::Kept::read(&kept::folder()?)?;
@@ -60,6 +67,77 @@ pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
             })?;
             in_image(&kept.image, &kept.edition)
         }
+    }
+}
+
+fn made(folder: &Path, release: Release, edition: String) -> Result<parts::made::Made, String> {
+    let kept = kept::folder()?.join("made");
+    let system = folder.to_owned();
+    Ok(parts::made::Made::new(system, release, edition, kept))
+}
+
+/// Makes ahead what a guest's first start would wait for. `says` is told what goes on, a line at a time. Whether there
+/// was anything to do.
+pub fn ready(says: &(dyn Fn(&str) + Sync)) -> Result<bool, String> {
+    match source::choose(&facts())? {
+        source::Source::Host {
+            folder,
+            release,
+            edition,
+        } => made(&folder, release, edition)?.ready(says),
+        // An image has all of it as it is.
+        source::Source::Image { .. } => Ok(false),
+    }
+}
+
+/// Has this program work behind all others from here on: its processors, its disk and its memory come last.
+pub fn go_behind() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        here::go_behind().map_err(|why| format!("working behind other programs: {why}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("only Windows has something to make ahead".to_owned())
+    }
+}
+
+type Said = (own::Own, String);
+
+fn own(folder: PathBuf, release: Release) -> Said {
+    let said = format!(
+        "this computer's own files in {}: {} (build {})",
+        folder.display(),
+        release.name,
+        release.build
+    );
+    let settings = None;
+    let own = own::Own {
+        folder,
+        release,
+        settings,
+    };
+    (own, said)
+}
+
+fn with_settings(own: Said, image: &Path, edition: &str) -> Result<Said, String> {
+    let (own, said) = own;
+    let (image, name) = in_image(image, edition)?;
+    let own = (own.with_settings(image)).map_err(|why| format!("{name}: {why}"))?;
+    Ok((own, format!("{said}, with the settings of {name}")))
+}
+
+/// This computer's own files with the settings of a new system out of the image at `image`, for whoever tries
+/// that without giving the image to DSW.
+pub fn files_with(image: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
+    match source::choose(&facts())? {
+        source::Source::Host {
+            folder, release, ..
+        } => {
+            let (own, said) = with_settings(own(folder, release), image, kept::EDITION)?;
+            Ok((Box::new(own), said))
+        }
+        source::Source::Image { why } => Err(format!("an image has all of the system: {why}")),
     }
 }
 

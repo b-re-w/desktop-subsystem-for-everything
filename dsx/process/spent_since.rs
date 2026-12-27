@@ -738,6 +738,22 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::PagesMissed),
                 us(Work::PagesMissing)
             )?;
+            write!(to, ", as counted for {} runs", count(Work::RunsLooked))?;
+        }
+        if count(Work::CalledRun) != 0 {
+            to.write_str(", thousand cycles in the platform's calls")?;
+            for (called, calling, what) in [
+                (Work::CalledRun, Work::CallingRun, "runs"),
+                (Work::CalledRead, Work::CallingRead, "registers read"),
+                (Work::CalledWrite, Work::CallingWrite, "registers written"),
+                (Work::CalledState, Work::CallingState, "extended states"),
+                (Work::CalledMake, Work::CallingMake, "processors made"),
+                (Work::CalledMap, Work::CallingMap, "memory attached"),
+                (Work::CalledTakeUp, Work::CallingTakeUp, "memory taken up"),
+                (Work::CalledLook, Work::CallingLook, "looks for this count"),
+            ] {
+                write!(to, " {what} {}x{}", count(called), count(calling) / 1000)?;
+            }
         }
         if count(Work::LongRuns) != 0 {
             write!(
@@ -959,6 +975,9 @@ mod tests {
         channel.did(Work::ProcessorsRan, 9_000);
         channel.did(Work::HypervisorRan, 4_000);
         channel.did(Work::PagesMissed, 2);
+        channel.did(Work::RunsLooked, 16);
+        channel.did(Work::CalledRun, 3);
+        channel.did(Work::CallingRun, 7_000);
         let passes = Passes {
             times: 1,
             changes: 6,
@@ -983,6 +1002,11 @@ mod tests {
             second.contains(
                 "ran 9 us by the hypervisor's count, 4 us of them in the hypervisor itself, 2 pages"
             ),
+            "{second}"
+        );
+        assert!(second.contains(", as counted for 16 runs"), "{second}");
+        assert!(
+            second.contains(" in the platform's calls runs 3x7 registers read 0x0"),
             "{second}"
         );
         assert!(

@@ -10,11 +10,12 @@
 
 use crate::bare::{
     described, is_on_way, then, Controller, Counts, Fault, Left, Standing, Start, Table, Then, Way,
-    DOUBLE_FAULT, PAGE_FAULT,
+    DOUBLE_FAULT, HYPERVISORS, PAGE_FAULT,
 };
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, PAGE, VIEW};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -97,7 +98,6 @@ impl Drop for Partition {
 pub struct Bare<'a> {
     partition: Partition,
     pool: &'a Pool,
-    name: [u8; 12],
     /// Which pieces of the pool the partition has.
     has: Vec<bool>,
     asked: Asked,
@@ -107,7 +107,11 @@ pub struct Bare<'a> {
     /// The pages that are looked at, and those of them that the code has for one instruction.
     looked_at: Vec<u64>,
     open: Vec<u64>,
+    /// Every page is looked at, and those in the list are not there.
+    all: bool,
     counts: Counts,
+    /// The top of the stack as it was last asked for.
+    seen: Cell<u64>,
 }
 
 /// A fault whose handler the processor was sent to, and where the code stood.
@@ -125,7 +129,7 @@ const STEP: u8 = 1;
 const EACH: u64 = 1 << 8;
 
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, name: [u8; 12], watch: Option<bool>) -> Result<Self> {
+    pub fn new(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: room for the handle.
         check("WHvCreatePartition", unsafe {
@@ -175,14 +179,15 @@ impl<'a> Bare<'a> {
         Ok(Self {
             partition,
             pool,
-            name,
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
             steps: watch == Some(true),
             sent: None,
             looked_at: Vec::new(),
             open: Vec::new(),
+            all: false,
             counts: Counts::default(),
+            seen: Cell::new(0),
         })
     }
 
@@ -303,7 +308,9 @@ impl<'a> Bare<'a> {
         let start = at - at % VIEW;
         let len = VIEW.min(self.pool.len() - start);
         self.pool.commit(start, len)?;
-        self.map(start, len)?;
+        if !self.all {
+            self.map(start, len)?;
+        }
         self.has[(at / VIEW) as usize] = true;
         Ok(true)
     }
@@ -320,10 +327,10 @@ impl<'a> Bare<'a> {
         })
     }
 
-    fn unmap(&self, page: u64) -> Result<()> {
-        // SAFETY: the call takes the handle and plain values, and only the partition loses the page.
+    fn unmap(&self, start: u64, len: u64) -> Result<()> {
+        // SAFETY: the call takes the handle and plain values, and only the partition loses the pages.
         check("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.partition.0, page, PAGE)
+            WHvUnmapGpaRange(self.partition.0, start, len)
         })
     }
 
@@ -332,7 +339,7 @@ impl<'a> Bare<'a> {
             for page in (at / PAGE..(at + len).div_ceil(PAGE)).map(|page| page * PAGE) {
                 if !self.looked_at.contains(&page) {
                     self.bring(page)?;
-                    self.unmap(page)?;
+                    self.unmap(page, PAGE)?;
                     self.looked_at.push(page);
                 }
             }
@@ -340,10 +347,112 @@ impl<'a> Bare<'a> {
         Ok(())
     }
 
+    /// Gives the partition back the pages that are looked at. Those that are open are its own already.
+    fn look_away(&mut self) -> Result<()> {
+        for page in std::mem::take(&mut self.looked_at) {
+            if !self.open.contains(&page) {
+                self.map(page, PAGE)?;
+            }
+        }
+        self.open.clear();
+        Ok(())
+    }
+
+    pub fn look_at_all(&mut self, all: bool) -> Result<()> {
+        if self.all == all {
+            return Ok(());
+        }
+        // From here on, what is there is there as a whole or not at all.
+        if self.all {
+            self.close()?;
+        } else {
+            self.look_away()?;
+        }
+        let pieces = (0u64..).zip(&self.has).filter(|(_, has)| **has);
+        for start in pieces.map(|(index, _)| index * VIEW) {
+            let len = VIEW.min(self.pool.len() - start);
+            if all {
+                self.unmap(start, len)?;
+            } else {
+                self.map(start, len)?;
+            }
+        }
+        self.all = all;
+        Ok(())
+    }
+
+    pub fn tell_steps(&mut self) -> Result<()> {
+        self.look_away()?;
+        self.steps = true;
+        self.seen.set(self.word(WHvX64RegisterRsp)?);
+        let flags = self.word(WHvX64RegisterRflags)?;
+        self.set_word(WHvX64RegisterRflags, flags | EACH)
+    }
+
+    /// What a processor answers for a leaf that it has not: one of Intel's what it does for its last ordinary
+    /// one, and any other nothing.
+    fn beyond(&self, subleaf: u32) -> Result<[u32; 4]> {
+        const INTELS: u32 = u32::from_le_bytes(*b"Genu");
+        let [last, vendor, ..] = self.platforms(0, 0)?;
+        if vendor != INTELS {
+            return Ok([0; 4]);
+        }
+        self.platforms(last, subleaf)
+    }
+
+    /// What the platform itself says of its processor for a leaf.
+    fn platforms(&self, leaf: u32, subleaf: u32) -> Result<[u32; 4]> {
+        let mut said = WHV_CPUID_OUTPUT::default();
+        // SAFETY: room for the four numbers.
+        check("WHvGetVirtualProcessorCpuidOutput", unsafe {
+            WHvGetVirtualProcessorCpuidOutput(self.partition.0, 0, leaf, subleaf, &mut said)
+        })?;
+        Ok([said.Eax, said.Ebx, said.Ecx, said.Edx])
+    }
+
+    /// Has the run end after the code's next instruction, from how it stood as it left.
+    ///
+    /// One that lets interrupts in keeps them off for one more instruction. A processor that is entered so,
+    /// and is to tell of each instruction, tells of one before it did any, and would stay where it is for
+    /// ever. So an interrupt may come that one instruction earlier here.
+    fn tell_of_next(&self, stood: &WHV_VP_EXIT_CONTEXT) -> Result<()> {
+        const KEPT_OFF: u16 = 1 << 12;
+        // SAFETY: any bits are a value of the number.
+        if unsafe { stood.ExecutionState.AsUINT16 } & KEPT_OFF != 0 {
+            // The lowest bit is this one. Another keeps off what nothing else does.
+            let kept = self.word(WHvRegisterInterruptState)?;
+            self.set_word(WHvRegisterInterruptState, kept & !1)?;
+        }
+        if stood.Rflags & EACH == 0 {
+            self.set_word(WHvX64RegisterRflags, stood.Rflags | EACH)?;
+        }
+        Ok(())
+    }
+
+    /// Has the run tell of instructions again if it does not, though it is to: an interrupt may give the processor
+    /// to other code, which has flags of its own, and what comes back may have been put away without that one.
+    ///
+    /// Whoever handles an interrupt or a fault is left alone. It is on another stack, or further down on this one
+    /// than the code that was told of.
+    fn find_again(&mut self, stood: &WHV_VP_EXIT_CONTEXT) -> Result<()> {
+        /// No stack of a kernel is longer.
+        const LONGEST: u64 = 0x2_0000;
+        if !self.steps || stood.Rflags & EACH != 0 {
+            return Ok(());
+        }
+        let seen = self.seen.get();
+        let stack = self.word(WHvX64RegisterRsp)?;
+        if (seen..seen.saturating_add(LONGEST)).contains(&stack) {
+            self.counts.lost += 1;
+            self.set_word(WHvX64RegisterRflags, stood.Rflags | EACH)?;
+        }
+        Ok(())
+    }
+
     /// Takes back what the code had for one instruction.
     fn close(&mut self) -> Result<()> {
         while let Some(page) = self.open.pop() {
-            self.unmap(page)?;
+            self.unmap(page, PAGE)?;
         }
         Ok(())
     }
@@ -368,9 +477,23 @@ impl<'a> Bare<'a> {
                     size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
                 )
             })?;
+            if self.all || !self.looked_at.is_empty() {
+                // What is done here for one instruction takes longer than the code's timer does, which would
+                // interrupt it again and again before it did any. The next run has the time go on.
+                // SAFETY: the call takes the handle, and the one processor is not running.
+                check("WHvSuspendPartitionTime", unsafe {
+                    WHvSuspendPartitionTime(self.partition.0)
+                })?;
+            }
             let at = context.VpContext.Rip;
             // The low four bits are the length of the instruction that left.
             let next = at.wrapping_add(u64::from(context.VpContext._bitfield & 0xF));
+            let is_step = context.ExitReason == WHvRunVpExitReasonException
+                // SAFETY: that is what the reason has.
+                && unsafe { context.Anonymous.VpException.ExceptionType } == STEP;
+            if !is_step {
+                self.find_again(&context.VpContext)?;
+            }
             match context.ExitReason {
                 WHvRunVpExitReasonX64Cpuid => self.counts.cpuid += 1,
                 WHvRunVpExitReasonMemoryAccess => self.counts.memory += 1,
@@ -385,9 +508,10 @@ impl<'a> Bare<'a> {
                     WHvRunVpExitReasonX64Cpuid => {
                         let asked = &context.Anonymous.CpuidAccess;
                         let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
-                        let values = match leaf {
+                        let mut values = match leaf {
                             // Its caches and how fast it is are the host's.
                             2 | 4 | 0x15 | 0x16 => host_cpuid(leaf, subleaf),
+                            leaf if HYPERVISORS.contains(&leaf) => self.beyond(subleaf)?,
                             // What it can do is what the platform has registers for here, which it says
                             // itself. The host's own processor has more.
                             _ => [
@@ -398,8 +522,16 @@ impl<'a> Bare<'a> {
                             ]
                             .map(|word| word as u32),
                         };
+                        // Its counter is the host's own, from another beginning, and the code never goes
+                        // to another computer. So it runs as evenly as the host's, which the platform does
+                        // not say.
+                        const POWER: u32 = 0x8000_0007;
+                        const EVEN: u32 = 1 << 8;
+                        if leaf == POWER {
+                            values[3] |= host_cpuid(leaf, subleaf)[3] & EVEN;
+                        }
                         let on = self.word(WHvX64RegisterCr4)?;
-                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, &self.name, on);
+                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, on);
                         self.set_word(WHvX64RegisterRax, eax.into())?;
                         self.set_word(WHvX64RegisterRbx, ebx.into())?;
                         self.set_word(WHvX64RegisterRcx, ecx.into())?;
@@ -412,12 +544,25 @@ impl<'a> Bare<'a> {
                         let write = access.AccessInfo.AsUINT32 & 3 == 1;
                         let (from, at) = (at, access.Gpa);
                         let page = at - at % PAGE;
-                        if self.looked_at.contains(&page) && !self.open.contains(&page) {
+                        let is_looked_at = match self.all {
+                            true => page < self.pool.len(),
+                            false => self.looked_at.contains(&page),
+                        };
+                        if is_looked_at && !self.open.contains(&page) {
+                            // One that the pool never gave yet.
+                            self.bring(page)?;
                             self.map(page, PAGE)?;
                             self.open.push(page);
-                            let flags = context.VpContext.Rflags;
-                            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
-                            return Ok(Left::Touch { at, write, from });
+                            self.tell_of_next(&context.VpContext)?;
+                            let info = access.AccessInfo.AsUINT32;
+                            return Ok(Left::Touch {
+                                at,
+                                write,
+                                from,
+                                runs: info & 3 == 2,
+                                // The bit that says whether it is there.
+                                address: (info & 1 << 3 != 0).then_some(access.Gva),
+                            });
                         }
                         if !self.bring(at)? {
                             return Ok(Left::Missing { at, write });
@@ -455,20 +600,19 @@ impl<'a> Bare<'a> {
                         let value = access.Rdx << 32 | access.Rax & mask(4);
                         return Ok(Left::RegisterWrite { number, value });
                     }
-                    WHvRunVpExitReasonException
-                        if (self.steps || !self.looked_at.is_empty())
-                            && context.Anonymous.VpException.ExceptionType == STEP =>
-                    {
+                    // Only a compartment that is watched leaves for one, and it is never the code's own.
+                    WHvRunVpExitReasonException if is_step => {
                         // The code may have loaded flags of its own.
                         let flags = context.VpContext.Rflags;
                         self.close()?;
                         if !self.steps {
                             self.set_word(WHvX64RegisterRflags, flags & !EACH)?;
+                            if self.all {
+                                return Ok(Left::Step { at });
+                            }
                             continue;
                         }
-                        if flags & EACH == 0 {
-                            self.set_word(WHvX64RegisterRflags, flags | EACH)?;
-                        }
+                        self.tell_of_next(&context.VpContext)?;
                         return Ok(Left::Step { at });
                     }
                     WHvRunVpExitReasonException => {
@@ -669,9 +813,11 @@ impl<'a> Bare<'a> {
             )?;
             code.0.Segment.Selector
         };
+        let stack = self.word(WHvX64RegisterRsp)?;
+        self.seen.set(stack);
         Ok(Standing {
             at: self.word(WHvX64RegisterRip)?,
-            stack: self.word(WHvX64RegisterRsp)?,
+            stack,
             flags: self.word(WHvX64RegisterRflags)?,
             result: self.word(WHvX64RegisterRax)?,
             given: [

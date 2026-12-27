@@ -3,7 +3,7 @@
 //! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
 //! sleeps in the host until there is something for it.
 
-use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISOR};
+use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISORS};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
     CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_TSC_KHZ, GET_VCPU_MMAP_SIZE,
@@ -91,7 +91,7 @@ impl Drop for Bare<'_> {
 
 impl<'a> Bare<'a> {
     /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
-    pub fn new(pool: &'a Pool, name: [u8; 12], watch: Option<bool>) -> Result<Self> {
+    pub fn new(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
         if watch.is_some() {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -138,7 +138,7 @@ impl<'a> Bare<'a> {
         let vcpu = owned(unsafe { asked(vm.as_raw_fd(), CREATE_VCPU, 0)? });
 
         let mut leaves = supported(&kvm)?;
-        describe(&mut leaves, &name);
+        describe(&mut leaves);
         unsafe { asked(vcpu.as_raw_fd(), SET_CPUID2, leaves.as_ptr() as u64)? };
         let page_len = unsafe { asked(kvm.as_raw_fd(), GET_VCPU_MMAP_SIZE, 0)? } as usize;
         let page = Page::map(vcpu.as_raw_fd(), page_len)?;
@@ -165,6 +165,14 @@ impl<'a> Bare<'a> {
 
     /// Nothing is watched here.
     pub fn look_at(&mut self, _: &[(u64, u64)]) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
+    pub fn look_at_all(&mut self, _: bool) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
+    pub fn tell_steps(&mut self) -> Result<()> {
         Err(Error::from(ErrorKind::Unsupported))
     }
 
@@ -331,22 +339,24 @@ fn nothing_asked() -> Error {
 
 /// Changes what KVM says of a processor to what it says of the one here, but for what the code turns on,
 /// which KVM adds itself: a count, a gap, and entries of ten words, the leaf, the one below it, flags,
-/// four values, and room.
-fn describe(leaves: &mut Vec<u32>, name: &[u8; 12]) {
+/// four values, and room. KVM's own leaves are taken out, and it answers for one that is not there as a
+/// processor does.
+fn describe(leaves: &mut Vec<u32>) {
     let count = leaves[0] as usize;
-    let mut is_named = false;
-    for entry in leaves[2..][..count * 10].chunks_exact_mut(10) {
+    let mut own = Vec::with_capacity(count * 10);
+    for entry in leaves[2..][..count * 10].chunks_exact(10) {
+        if HYPERVISORS.contains(&entry[0]) {
+            continue;
+        }
         let values = [entry[3], entry[4], entry[5], entry[6]];
-        let values = described(entry[0], entry[1], values, name, 0);
-        entry[3..7].copy_from_slice(&values);
-        is_named |= entry[0] == HYPERVISOR;
+        let values = described(entry[0], entry[1], values, 0);
+        own.extend_from_slice(&entry[..3]);
+        own.extend(values);
+        own.extend_from_slice(&entry[7..]);
     }
-    if !is_named {
-        let [a, b, c, d] = described(HYPERVISOR, 0, [0; 4], name, 0);
-        leaves.truncate(2 + count * 10);
-        leaves.extend([HYPERVISOR, 0, 0, a, b, c, d, 0, 0, 0]);
-        leaves[0] += 1;
-    }
+    leaves.truncate(2);
+    leaves[0] = (own.len() / 10) as u32;
+    leaves.extend(own);
 }
 
 impl State {
@@ -413,19 +423,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x_fr24_every_leaf_the_host_has_is_said_and_the_hypervisors_once() {
-        let name = b"DSX DSX DSX ";
-        let mut leaves = vec![2, 0];
-        leaves.extend([1, 0, 0, 5, 6, 7, 8, 0, 0, 0]);
+    fn x_fr24_every_leaf_the_host_has_is_said_but_the_hypervisors() {
+        let mut leaves = vec![3, 0];
+        leaves.extend([1, 0, 0, 5, 6, 1 << 31, 8, 0, 0, 0]);
+        leaves.extend([0x4000_0000, 0, 0, 1, 2, 3, 4, 0, 0, 0]);
         leaves.extend([7, 0, 1, 1, 2, 3, 4, 0, 0, 0]);
         // Room that KVM left empty.
         leaves.extend([0; 20]);
-        describe(&mut leaves, name);
-        assert_eq!((leaves[0], leaves.len()), (3, 32));
-        assert_eq!(leaves[22], HYPERVISOR);
-        assert_eq!(leaves[15..19], [1, 2, 3, 4]);
-        describe(&mut leaves, name);
-        assert_eq!(leaves[0], 3);
+        describe(&mut leaves);
+        assert_eq!((leaves[0], leaves.len()), (2, 22));
+        assert_eq!(leaves[2..9], [1, 0, 0, 5, 6 | 1 << 16, 0, 8]);
+        assert_eq!(leaves[12..19], [7, 0, 1, 1, 2, 3, 4]);
     }
 
     #[test]

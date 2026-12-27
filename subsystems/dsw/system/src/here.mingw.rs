@@ -7,7 +7,9 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF
 use windows_sys::Win32::System::SystemInformation::{
     GetSystemWindowsDirectoryW, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, IsWow64Process2, SetPriorityClass, PROCESS_MODE_BACKGROUND_BEGIN,
+};
 
 use crate::source::{Facts, Windows};
 
@@ -57,6 +59,15 @@ fn processor() -> String {
     }
 }
 
+/// Has this process work in the background, as the host calls it.
+pub fn go_behind() -> std::io::Result<()> {
+    // SAFETY: plain values, and the handle is this process's own.
+    match unsafe { SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 pub fn facts() -> Facts {
     let windows = said("CurrentBuildNumber").zip(folder());
     Facts {
@@ -64,6 +75,7 @@ pub fn facts() -> Facts {
             build,
             name: said("DisplayVersion").unwrap_or_else(|| "a release without a name".to_owned()),
             kind: said("InstallationType").unwrap_or_default(),
+            edition: said("EditionID").unwrap_or_default(),
             folder,
         }),
         processor: processor(),
@@ -79,6 +91,7 @@ mod tests {
         let facts = facts();
         let windows = facts.windows.unwrap();
         assert!(windows.build.parse::<u32>().is_ok() && !windows.kind.is_empty());
+        assert!(!windows.edition.is_empty());
         assert!(windows.folder.join("System32").is_dir());
         assert!(["x86_64", "aarch64"].contains(&&*facts.processor));
     }

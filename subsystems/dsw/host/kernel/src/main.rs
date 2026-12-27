@@ -10,13 +10,25 @@
 //!                          in that time, then how, and ends. `--show` has it say what is
 //!                          in a structure then, such as `KiInitialThread:_KTHREAD`,
 //!                          `*KeLoaderBlock:_LOADER_PARAMETER_BLOCK` or
-//!                          `processor+0x180:_KPRCB`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
+//!                          `processor+0x180:_KPRCB`, in several, such as
+//!                          `CmpMachineHiveList:_HIVE_LIST_ENTRY[7]`, or in a word, such as `KeNumberNodes`. `--trace` has it say which
 //!                          functions the kernel goes into, as many inside each other as `depth`, and
-//!                          what each returns, which takes many times as long. `--mark` puts a
+//!                          what each returns, which takes many times as long; with
+//!                          `--from` it begins when the kernel first goes into that function, or to the instruction
+//!                          at `Function+0x10`, or with `#2`
+//!                          behind it the second time. `--mark` puts a
 //!                          number of its own into every empty word of a structure, such as
 //!                          `handed:_LOADER_PARAMETER_BLOCK`, to see where the kernel reads it, but for
 //!                          the fields that are named. `--reads` has it say which fields of a structure
-//!                          the kernel reads and writes, and where it first does
+//!                          the kernel reads and writes, and where it first does. `--add` puts a part with
+//!                          nothing in it into an empty list, such as
+//!                          `*handed+0xf0:_LOADER_PARAMETER_EXTENSION.AttachedHives`, at `handed+0x800`. A
+//!                          structure that no symbols tell of is `#` and its length: `handed+0x800:#0x80`.
+//!                          `--word` puts a word somewhere: `handed+0x810=text:NAME` the address of a text, and
+//!                          `handed+0x818=*handed+0x50` what is at another place
+//!                          `--touches Function+0x10~0x40` has it say every address that the kernel reads or
+//!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile, until it leaves the
+//!                          stretch. Both are places of instructions
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -24,6 +36,7 @@
 //!
 //! The system is this computer's own where that is a release that DSW starts. `--system <folder>` before the
 //! rest names another one: the folder that has its System32, or an image of it (`.iso`).
+//! `--settings <image>` instead has this computer's own begin with the settings of a new system out of the image.
 //!
 //! The files are read and never written, and nothing of them is said but names and numbers: what went
 //! wrong and where the processor stood. It ends with 0 when a function returned, with 2 when its words
@@ -49,15 +62,16 @@ use dsx_memory::Pool;
 /// How much memory the guest is told it has, in MiB. The host gives what is used of it alone.
 const MEMORY: u64 = 2048;
 
-const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth>] \
-    [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
+    [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
+    [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
     system: Option<PathBuf>,
+    settings: Option<PathBuf>,
     symbols: Option<PathBuf>,
     memory: Option<u64>,
     options: String,
@@ -66,6 +80,10 @@ struct Asked {
     seconds: Option<u64>,
     show: Vec<String>,
     trace: Option<u64>,
+    from: Option<(String, u32)>,
+    touches: Option<(String, u64, u64)>,
+    add: Vec<String>,
+    word: Vec<String>,
     mark: Vec<String>,
     reads: Vec<String>,
 }
@@ -84,12 +102,28 @@ fn read(words: &[String]) -> Option<Asked> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--system" => asked.system = Some(words.next()?.into()),
+            "--settings" => asked.settings = Some(words.next()?.into()),
             "--about" => asked.about = true,
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
+            "--from" => {
+                let said = words.next()?;
+                let (name, time) = said.rsplit_once('#').unwrap_or((said, "1"));
+                asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
+            }
             "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--touches" => {
+                let said = words.next()?;
+                let (said, time) = said.rsplit_once('#').unwrap_or((said, "1"));
+                let (name, stretch) = said.split_once('+')?;
+                let (begin, end) = stretch.split_once('~')?;
+                asked.touches = Some((name.to_owned(), number(begin)?, number(end)?));
+                asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
+            }
             "--reads" => asked.reads.push(words.next()?.clone()),
+            "--add" => asked.add.push(words.next()?.clone()),
+            "--word" => asked.word.push(words.next()?.clone()),
             "--mark" => asked.mark.push(words.next()?.clone()),
             "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
@@ -132,9 +166,11 @@ fn about(files: &dyn Files) -> Result<(), String> {
 }
 
 fn start(asked: &Asked) -> Result<(), String> {
-    let (files, said): (Box<dyn Files>, _) = match &asked.system {
-        Some(path) => dsw_system::named(path)?,
-        None => dsw_system::files()?,
+    let (files, said): (Box<dyn Files>, _) = match (&asked.system, &asked.settings) {
+        (Some(path), None) => dsw_system::named(path)?,
+        (None, Some(image)) => dsw_system::files_with(image)?,
+        (None, None) => dsw_system::files()?,
+        (Some(_), Some(_)) => return Err(USAGE.to_owned()),
     };
     println!("the guest's system: {said}");
     if asked.about {
@@ -235,10 +271,26 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
         Some(stopper) => stop_when_asked(stopper, asked.seconds, says.clone()),
         None => println!("on this host the run cannot be stopped from outside"),
     };
+    for one in &asked.add {
+        stopped::add(ready, symbols, memory, one);
+    }
+    let mut words = stopped::Words::default();
+    for one in &asked.word {
+        stopped::word(ready, symbols, memory, one, &mut words);
+    }
     let mut marks = 0;
     for one in &asked.mark {
-        stopped::mark(ready, symbols, memory, one, &mut marks);
+        stopped::mark(ready, symbols, memory, one, &words, &mut marks);
     }
+    let from = match &asked.from {
+        Some((function, _)) => {
+            let (function, inside) = function.split_once('+').unwrap_or((function, "0"));
+            let found = stopped::function(ready, symbols, function).zip(number(inside));
+            let found = found.ok_or_else(|| format!("the kernel has no function {function}"))?;
+            Some(found.0 + found.1 + asked.touches.as_ref().map_or(0, |(_, begin, _)| *begin))
+        }
+        None => None,
+    };
     let depth = asked.trace.and_then(|depth| usize::try_from(depth).ok());
     let mut trace = depth.map(|depth| trace::Trace::new(ready, symbols, memory, depth));
     let mut step = |at: u64, standing: &dyn Fn() -> Option<_>| {
@@ -249,11 +301,17 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
     let mut reads = reads::Reads::new(ready, symbols, memory, &asked.reads);
     let stretches = reads.stretches();
     let mut touched = |touch: &_| reads.touched(touch);
+    let mut touches = |touch: &_, address| stopped::touched(ready, symbols, touch, address);
+    let within = asked.touches.as_ref().zip(from);
+    let within = within.map(|((_, begin, end), from)| (from - begin + end, &mut touches));
     // Only whoever has the symbols looks into a run.
     let watch = (!symbols.is_empty()).then_some(Watch {
         begins: &mut begins,
         stands: &mut stands,
         steps: depth.is_some().then_some(&mut step),
+        from,
+        within: within.map(|(end, touched)| (end, touched as _)),
+        before: asked.from.as_ref().map_or(0, |(_, time)| time - 1),
         looks: (!stretches.is_empty()).then_some((stretches, &mut touched)),
     });
     let ran = run(memory, &ready.start, watch)?;
@@ -299,14 +357,28 @@ mod tests {
         let asked = read(&words("--symbols k.pdb")).unwrap();
         assert_eq!((asked.system, asked.about), (None, false));
         assert!(read(&words("--about")).unwrap().about);
+        let asked = read(&words("--settings a.iso --symbols k.pdb")).unwrap();
+        assert_eq!(asked.settings, Some("a.iso".into()));
         let asked = read(&words("--symbols k.pdb --for 20")).unwrap();
         assert_eq!(asked.seconds, Some(20));
         let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
         assert_eq!(asked.show, ["a:_B", "c:_D"]);
         let asked = read(&words("--symbols k.pdb --trace 4")).unwrap();
         assert_eq!(asked.trace, Some(4));
+        let asked = read(&words("--symbols k.pdb --trace 4 --from F")).unwrap();
+        assert_eq!(asked.from, Some(("F".to_owned(), 1)));
+        let asked = read(&words("--symbols k.pdb --trace 4 --from F#2")).unwrap();
+        assert_eq!(asked.from, Some(("F".to_owned(), 2)));
+        assert!(read(&words("--symbols k.pdb --trace 4 --from F#0")).is_none());
+        let asked = read(&words("--symbols k.pdb --touches F+0x10~0x20#2")).unwrap();
+        assert_eq!(asked.touches, Some(("F".to_owned(), 0x10, 0x20)));
+        assert_eq!(asked.from, Some(("F".to_owned(), 2)));
         let asked = read(&words("--symbols k.pdb --mark handed:_B")).unwrap();
         assert_eq!(asked.mark, ["handed:_B"]);
+        let asked = read(&words("--symbols k.pdb --add handed:_B.List")).unwrap();
+        assert_eq!(asked.add, ["handed:_B.List"]);
+        let asked = read(&words("--symbols k.pdb --word handed+8=text:A")).unwrap();
+        assert_eq!(asked.word, ["handed+8=text:A"]);
         let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();
         assert_eq!(asked.reads, ["handed:_B"]);
         for wrong in [

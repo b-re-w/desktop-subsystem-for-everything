@@ -120,10 +120,12 @@ pub struct System<B: Bytes> {
 
 /// Where a start looks, as in a folder of an installed system. The settings here are the maker's own, of a
 /// system that nobody used yet.
-const PLACES: [&[&str]; 3] = [
+const PLACES: [&[&str]; 5] = [
     &["Windows", "System32"],
     &["Windows", "System32", "drivers"],
     &["Windows", "System32", "config"],
+    &["Windows", "INF"],
+    &["Windows", "apppatch"],
 ];
 
 impl<B: Bytes> System<B> {
@@ -136,6 +138,30 @@ impl<B: Bytes> System<B> {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+impl<B: Bytes> System<B> {
+    /// The names of what is in the folder at `path`.
+    pub fn names(&self, path: &[&str]) -> io::Result<Vec<String>> {
+        let all = self.tree.list(path)?;
+        Ok(all.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// Every file in the folder at `path`, by its name.
+    pub fn all_in(&self, path: &[&str]) -> io::Result<Vec<(String, Vec<u8>)>> {
+        let files = self.tree.list(path)?.into_iter();
+        let files = files.filter_map(|(name, sum)| Some((name, sum?)));
+        files
+            .map(|(name, sum)| Ok((name, self.image.0.file(&sum)?)))
+            .collect()
+    }
+
+    /// The file at `path`. `None` when there is none.
+    pub fn at(&self, path: &[&str]) -> io::Result<Option<Vec<u8>>> {
+        let found = self.tree.find(path)?;
+        found.map(|sum| self.image.0.file(&sum)).transpose()
     }
 }
 

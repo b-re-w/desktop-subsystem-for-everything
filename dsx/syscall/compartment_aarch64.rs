@@ -518,6 +518,12 @@ impl Thread<'_> {
         self.host.hypervisor_counted()
     }
 
+    /// How many runs that is of, since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn runs_looked(&self) -> u64 {
+        self.host.runs_looked()
+    }
+
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
     pub(crate) fn host(&self) -> &HostThread<'_> {

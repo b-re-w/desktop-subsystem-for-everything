@@ -3,7 +3,7 @@
 use crate::acpi;
 #[cfg(target_arch = "x86_64")]
 use crate::firmware;
-use crate::handed::{hand, Given, Letters};
+use crate::handed::{hand, Faults, Given, Letters};
 use crate::hive::Hive;
 use crate::linked::{link, Files, Linked};
 use crate::processor::{self, Area};
@@ -26,9 +26,6 @@ pub const KERNEL_FILE: &str = "ntoskrnl.exe";
 const SYSTEM: &str = "system";
 const SOFTWARE: &str = "software";
 
-/// What the hypervisor under the guest is called, as the guest reads it.
-pub const NAME: &[u8; 12] = b"DSX DSX DSX ";
-
 /// The port that our own page writes to once the function that was called returns. A kernel that runs
 /// by itself never returns, and what it writes to any port goes nowhere.
 const RETURNED: u16 = 0xF4;
@@ -47,12 +44,29 @@ fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
     (files.file(name)).ok_or_else(|| format!("the installed system has no {name}"))
 }
 
-/// The tables of letters that the settings name.
-fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
+/// The path of `below` in the set of settings that holds.
+fn control(settings: &Hive<'_>, below: &str) -> Result<String> {
     let set = (settings.key("Select"))
         .and_then(|select| select.number("Current"))
         .ok_or("the settings do not say which set of them holds")?;
-    let pages = settings.key(&format!(r"ControlSet{set:03}\Control\Nls\CodePage"));
+    Ok(format!(r"ControlSet{set:03}\Control\{below}"))
+}
+
+/// The lists of faults. The settings may name the one of computers.
+fn faults(settings: &Hive<'_>, files: &dyn Files) -> Result<Faults> {
+    let errata = settings.key(&control(settings, "Errata")?);
+    let named = errata.and_then(|errata| errata.text("InfName"));
+    let named = named.unwrap_or_else(|| "errata.inf".to_owned());
+    Ok(Faults {
+        computers: needed(files, &named.to_ascii_lowercase())?,
+        drivers: needed(files, "drvmain.sdb")?,
+        more_drivers: files.file("drvpatch.sdb").unwrap_or_default(),
+    })
+}
+
+/// The tables of letters that the settings name.
+fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
+    let pages = settings.key(&control(settings, r"Nls\CodePage")?);
     let pages = pages.ok_or("the settings name no tables of letters")?;
     let table = |which: &str| {
         let number = pages.text(which);
@@ -77,16 +91,28 @@ pub fn prepare(memory: &Pool, files: &dyn Files, symbols: &[u8], options: &str) 
     let settings = needed(files, SYSTEM)?;
     let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
     let letters = letters(&hive, files)?;
-    make_ready(memory, files, symbols, &settings, &letters, options)
+    let found = Found {
+        settings: &settings,
+        letters: &letters,
+        faults: &faults(&hive, files)?,
+    };
+    make_ready(memory, files, symbols, found, options)
 }
 
-/// As [`prepare`], with what that finds in the settings.
+/// What [`prepare`] finds in the settings and by them.
+#[derive(Clone, Copy)]
+pub struct Found<'a> {
+    pub settings: &'a [u8],
+    pub letters: &'a Letters,
+    pub faults: &'a Faults,
+}
+
+/// As [`prepare`], with what that finds.
 pub fn make_ready(
     memory: &Pool,
     files: &dyn Files,
     symbols: &[u8],
-    settings: &[u8],
-    letters: &Letters,
+    found: Found<'_>,
     options: &str,
 ) -> Result<Ready> {
     let mut space = Space::new(memory)?;
@@ -108,8 +134,9 @@ pub fn make_ready(
     space.lowest()?;
     let given = Given {
         linked: &linked,
-        settings,
-        letters,
+        settings: found.settings,
+        letters: found.letters,
+        faults: found.faults,
         tables,
         options,
         processor: &start,
@@ -185,6 +212,10 @@ pub struct Asked {
     pub ports: BTreeMap<u16, u64>,
 }
 
+/// Where a stretch of code ends, and who hears of what is touched in it, with the code's own address for it.
+#[cfg(target_arch = "x86_64")]
+pub type Within<'a> = (u64, &'a mut dyn FnMut(&Touch, u64));
+
 /// Whoever looks into a run of the kernel's code.
 #[cfg(target_arch = "x86_64")]
 pub struct Watch<'a> {
@@ -195,7 +226,16 @@ pub struct Watch<'a> {
     /// Hears where the code goes on after every instruction, with how to learn how it stands. It takes many
     /// times as long.
     pub steps: Option<Steps<'a>>,
-    /// The stretches of memory that are looked at, and who hears of every touch of their pages.
+    /// The address of the function that `steps` hears from on, once the code goes into it. Until then it runs
+    /// as fast as ever.
+    pub from: Option<u64>,
+    /// How many times the code goes into it before that.
+    pub before: u32,
+    /// Hears of everything that the code reads and writes from `from` on, instead of `steps`, until it goes to an
+    /// instruction that is not before the address here: it returned, or called something.
+    pub within: Option<Within<'a>>,
+    /// The stretches of memory that are looked at, and who hears of every touch of their pages. Not together
+    /// with `from`.
     pub looks: Option<Looks<'a>>,
 }
 
@@ -235,7 +275,7 @@ const FIRST: usize = 8;
 const LAST: usize = 24;
 /// How many words of the stack are looked at for where the code came from.
 #[cfg(target_arch = "x86_64")]
-const WORDS: u64 = 128;
+const WORDS: u64 = 512;
 
 /// The words of the stack that `standing` has in `memory`.
 #[cfg(target_arch = "x86_64")]
@@ -256,6 +296,46 @@ pub struct Ran {
     pub faults: Vec<Met>,
     pub counts: Counts,
     pub controller: Option<Controller>,
+    /// How often something else ran in the stretch that everything is told of ([`Watch::within`]), before an
+    /// instruction of it was done.
+    pub interrupted: u32,
+}
+
+/// Where the code is for the stretch that everything is told of ([`Watch::within`]).
+#[cfg(target_arch = "x86_64")]
+enum Place {
+    Outside,
+    /// It is about to do the instruction at `stands`, or in the middle of it, and touched this.
+    Inside {
+        stands: u64,
+        touched: Vec<(Touch, u64)>,
+        /// How often it was sent to a gate from there.
+        sent: u32,
+    },
+    /// It handles an interrupt or a fault, and comes back to the instruction there.
+    Away {
+        stands: u64,
+        sent: u32,
+    },
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Place {
+    fn inside(stands: u64, sent: u32) -> Place {
+        Place::Inside {
+            stands,
+            touched: Vec::new(),
+            sent,
+        }
+    }
+
+    /// How often the code was sent away from `at`, when that is where it comes back to.
+    fn away_from(&self, at: u64) -> Option<u32> {
+        match self {
+            Place::Away { stands, sent } if *stands == at => Some(*sent),
+            _ => None,
+        }
+    }
 }
 
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
@@ -264,11 +344,13 @@ pub struct Ran {
 pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
     let made = match &watch {
-        Some(watch) => match Bare::watching(memory, NAME, watch.steps.is_some()) {
-            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory, NAME),
-            made => made,
-        },
-        None => Bare::new(memory, NAME),
+        Some(watch) => {
+            match Bare::watching(memory, watch.steps.is_some() && watch.from.is_none()) {
+                Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory),
+                made => made,
+            }
+        }
+        None => Bare::new(memory),
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
@@ -276,18 +358,27 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
         if let Some((stretches, _)) = &watch.looks {
             bare.look_at(stretches).map_err(failed)?;
         }
+        // Whoever goes into the function touches its page. The kernel's code is as far from its address as the
+        // start put it.
+        if let Some(place) = watch.from.and_then(|from| from.checked_sub(KERNEL)) {
+            bare.look_at(&[(place, 1)]).map_err(failed)?;
+        }
         (watch.begins)(bare.stopper().ok());
     }
     let mut asked = Asked::default();
     let mut faults: Vec<Met> = Vec::new();
+    let interrupted = std::cell::Cell::new(0);
     let ran = |bare: &Bare<'_>, ended, asked: &Asked, faults: &[Met]| Ran {
         ended,
         asked: asked.clone(),
         faults: faults.to_vec(),
         counts: bare.counts(),
         controller: bare.controller(),
+        interrupted: interrupted.get(),
     };
     let is_watched = watch.is_some();
+    let mut place = Place::Outside;
+    let gates = start.gates.base..=start.gates.base + u64::from(start.gates.limit);
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
             faults.remove(FIRST);
@@ -380,13 +471,112 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             Left::Fault(fault) => {
                 meet(&bare, &mut faults, fault)?;
             }
+            Left::Step { at } if matches!(place, Place::Inside { .. }) => {
+                let Place::Inside { touched, .. } = std::mem::replace(&mut place, Place::Outside)
+                else {
+                    continue;
+                };
+                let within = watch.as_mut().and_then(|watch| {
+                    let from = watch.from?;
+                    let (end, tells) = watch.within.as_mut()?;
+                    touched
+                        .iter()
+                        .for_each(|(touch, address)| tells(touch, *address));
+                    (from..*end).contains(&at).then_some(())
+                });
+                if within.is_some() {
+                    place = Place::inside(at, 0);
+                } else {
+                    // It returned, or called something.
+                    bare.look_at_all(false).map_err(failed)?;
+                }
+            }
             Left::Step { at } => {
                 let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
                 if let Some(steps) = steps {
                     steps(at, &|| bare.standing().ok());
                 }
             }
-            Left::Touch { at, write, from } => {
+            Left::Touch {
+                at,
+                write,
+                from,
+                runs,
+                address,
+            } if matches!(place, Place::Inside { .. }) => {
+                let Place::Inside {
+                    stands,
+                    touched,
+                    sent,
+                } = &mut place
+                else {
+                    continue;
+                };
+                let tables = bare.standing().map_err(failed)?.tables;
+                let leads = |address: u64| crate::space::leads_from(memory, tables, address);
+                // Whoever is interrupted reads its gate first. Its handler may be in the page of the instruction, and
+                // is not seen to begin then. An instruction that reads a gate itself looks the same and would be
+                // sent away for ever: after so many times in a row it is taken for one.
+                const MOST: u32 = 64;
+                let is_gate = address.is_some_and(|address| gates.contains(&address));
+                let is_sent = is_gate && *sent < MOST;
+                if is_sent || runs && from != *stands {
+                    // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
+                    // did so far is done again when the handler is ready.
+                    let (stands, sent) = (*stands, *sent + 1);
+                    interrupted.set(interrupted.get() + 1);
+                    bare.look_at_all(false).map_err(failed)?;
+                    place = Place::Outside;
+                    if let Some(at) = leads(stands) {
+                        bare.look_at(&[(at, 1)]).map_err(failed)?;
+                        place = Place::Away { stands, sent };
+                    }
+                    continue;
+                }
+                // Else it is one of the tables that lead there.
+                if let Some(address) = address.filter(|it| !runs && leads(*it) == Some(at)) {
+                    let mut had = [0; 8];
+                    memory.read(at - at % 8, &mut had).map_err(failed)?;
+                    let had = u64::from_le_bytes(had);
+                    let touch = Touch {
+                        at,
+                        had,
+                        write,
+                        from,
+                    };
+                    touched.push((touch, address));
+                }
+            }
+            Left::Touch {
+                from, runs: true, ..
+            } if place.away_from(from).is_some() => {
+                bare.look_at_all(true).map_err(failed)?;
+                place = Place::inside(from, place.away_from(from).unwrap_or(0));
+            }
+            Left::Touch { from, .. }
+                if watch
+                    .as_ref()
+                    .is_some_and(|it| it.from == Some(from) && it.before > 0) =>
+            {
+                if let Some(watch) = &mut watch {
+                    watch.before -= 1;
+                }
+            }
+            Left::Touch { from, .. } if watch.as_ref().is_some_and(|it| it.from == Some(from)) => {
+                if watch.as_ref().is_some_and(|it| it.within.is_some()) {
+                    bare.look_at_all(true).map_err(failed)?;
+                    place = Place::inside(from, 0);
+                    continue;
+                }
+                bare.tell_steps().map_err(failed)?;
+                let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
+                if let Some(steps) = steps {
+                    steps(from, &|| bare.standing().ok());
+                }
+            }
+            Left::Touch {
+                at, write, from, ..
+            } => {
                 let mut had = [0; 8];
                 memory.read(at - at % 8, &mut had).map_err(failed)?;
                 let looks = watch.as_mut().and_then(|watch| watch.looks.as_mut());
@@ -424,7 +614,7 @@ mod tests {
 
     fn kernel(code: Vec<u8>) -> Files {
         // The form, the version, the release, and how long the two structures are.
-        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 32];
+        let expects: [u32; 6] = [0, 10, 0, 0x0A00_0010, 176, 80];
         let own = Program {
             base: BASE,
             code,
@@ -440,6 +630,7 @@ mod tests {
             imports: vec![("hal.dll", vec!["Twice"])],
             symbols: Some(symbols::ID),
             cookie: None,
+            choices: Vec::new(),
         };
         // `lea rax, [rcx + rcx]`, `ret`.
         let hal = Program {
@@ -486,6 +677,9 @@ mod tests {
                         heard == 1
                     },
                     steps: None,
+                    from: None,
+                    before: 0,
+                    within: None,
                     looks: None,
                 }),
             );
@@ -511,6 +705,7 @@ mod tests {
                 (0, "OsMajorVersion"),
                 (4, "OsMinorVersion"),
                 (8, "Size"),
+                (12, "OsLoaderSecurityVersion"),
                 (16, "LoadOrderListHead"),
                 (32, "MemoryDescriptorListHead"),
                 (48, "BootDriverListHead"),
@@ -530,8 +725,17 @@ mod tests {
                 (168, "ConfigurationRoot"),
             ]),
             structure(0, 0x1000, 176, "_LOADER_PARAMETER_BLOCK"),
-            list(&[(0, "Size"), (24, "MajorRelease")]),
-            structure(0, 0x1002, 32, "_LOADER_PARAMETER_EXTENSION"),
+            list(&[
+                (0, "Size"),
+                (20, "KernelLargeStackSize"),
+                (24, "MajorRelease"),
+                (32, "AttachedHives"),
+                (48, "EmInfFileImage"),
+                (56, "EmInfFileSize"),
+                (64, "DrvDBImage"),
+                (72, "DrvDBSize"),
+            ]),
+            structure(0, 0x1002, 80, "_LOADER_PARAMETER_EXTENSION"),
             list(&[
                 (0, "AnsiCodePageData"),
                 (8, "OemCodePageData"),
@@ -601,10 +805,27 @@ mod tests {
         }
     }
 
+    /// What says that it is settings, and how long they are.
+    fn settings() -> Vec<u8> {
+        let mut settings = b"regf and more".to_vec();
+        settings.resize(40, 0);
+        settings.extend(0x3000u32.to_le_bytes());
+        settings
+    }
+
     fn ready(memory: &Pool, code: Vec<u8>) -> Ready {
         let (files, letters) = (kernel(code), letters_of_ours());
-        let settings = b"regf and more";
-        make_ready(memory, &files, &structures(), settings, &letters, "WORDS").unwrap()
+        let faults = Faults {
+            computers: b"computers".to_vec(),
+            drivers: b"drivers".to_vec(),
+            more_drivers: Vec::new(),
+        };
+        let found = Found {
+            settings: &settings(),
+            letters: &letters,
+            faults: &faults,
+        };
+        make_ready(memory, &files, &structures(), found, "WORDS").unwrap()
     }
 
     fn register(start: &Start, wanted: Reg) -> u64 {
@@ -646,12 +867,34 @@ mod tests {
         };
         let block = register(&ready.start, Reg::Rcx);
         assert_eq!((number(block), number(block + 8)), (10, 176));
+        // The one that was looked at, and not whatever a kernel asks for.
+        assert_eq!(number(block + 12), 2);
         assert_eq!(register(&ready.start, Reg::Rsp) + 0x28, word(block + 64));
         assert_eq!(
             read(word(block + 80), number(block + 72) as usize),
-            b"regf and more"
+            settings()
         );
         assert_eq!(read(word(block + 120), 6), b"WORDS\0");
+        // The lists of faults, as they are in their files.
+        for (place, file) in [(48, &b"computers"[..]), (64, b"drivers")] {
+            let at = word(block + 144) + place;
+            assert_eq!(number(at + 8) as usize, file.len());
+            assert_eq!(read(word(at), file.len()), file);
+        }
+        // The settings are among the hives that are attached, by the name of their file and with nothing changed.
+        let hives = parts(word(block + 144) + 32);
+        assert_eq!(hives.len(), 1);
+        assert_eq!(wide(&read(word(hives[0] + 0x10), 12)), "SYSTEM");
+        assert_eq!(wide(&read(word(hives[0] + 0x38), 16)), "MACHINE\\");
+        assert_eq!(wide(&read(word(hives[0] + 0x30), 12)), "SYSTEM");
+        assert_eq!(word(hives[0] + 0x20), word(block + 80));
+        // It is the system's own.
+        assert_eq!(word(hives[0] + 0x18), 1);
+        for (place, count) in [(0x68, 0x70), (0x78, 0x80)] {
+            // One for each 512 bytes of what the file says is its length.
+            assert_eq!(word(hives[0] + count), 24);
+            assert_eq!(word(word(hives[0] + place)), 0);
+        }
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
         assert!(parts(block + 48).is_empty() && parts(word(block + 136)).is_empty());
         // Below the computer is the part with the ACPI tables, which says where their list is in memory.
@@ -680,6 +923,8 @@ mod tests {
         assert_eq!(word(ready.start.task.1.base + 4), idle);
         // The release that the kernel says it is.
         assert_eq!(number(word(block + 144) + 24), 0x0A00_0010);
+        // What the maker's public header says of large stacks.
+        assert_eq!(number(word(block + 144) + 20), 0x12000);
         assert_eq!(read(idle - 8, 8), [0; 8]);
         let symbols = Symbols::read(&structures()).unwrap();
         let names = crate::handed::empty(&symbols, &|at| Some(word(at)), block);
@@ -695,6 +940,11 @@ mod tests {
         }
         // All of memory once, and each part as what it is.
         let mut at = 0;
+        // The page below each stack is no other's: the kernel takes it away.
+        let mut below = vec![word(block + 64), idle];
+        for end in &mut below {
+            *end = (*end - KERNEL) / PAGE - 7;
+        }
         for entry in parts(block + 32) {
             assert_eq!(word(entry + 24), at);
             let kind = number(entry + 16) as usize - 1;
@@ -704,9 +954,43 @@ mod tests {
                     (at..at + word(entry + 32)).contains(&first)
                 }));
             }
-            at += word(entry + 32);
+            let end = at + word(entry + 32);
+            if Holds::ALL[kind] == Holds::Stack {
+                below.retain(|page| !(at..end).contains(page));
+            }
+            at = end;
         }
         assert_eq!(at, memory.len() / PAGE);
+        assert_eq!(below, []);
+    }
+
+    #[test]
+    fn w_fr1_a_system_without_its_lists_of_faults_is_not_started_and_the_file_is_named() {
+        let mut settings = crate::settings::Settings::default();
+        settings.key("Select").number("Current", 1);
+        let named = |settings: &crate::settings::Settings, files: Files| {
+            let file = settings.file("SYSTEM");
+            faults(&Hive::read(&file).unwrap(), &files)
+        };
+        let both = || Files([("errata.inf", vec![1]), ("drvmain.sdb", vec![2])].into());
+        let found = named(&settings, both()).unwrap();
+        assert_eq!((found.computers, found.drivers), (vec![1], vec![2]));
+        // What an update brings is not in every system.
+        assert!(found.more_drivers.is_empty());
+        let mut updated = both();
+        updated.0.insert("drvpatch.sdb", vec![3]);
+        assert_eq!(named(&settings, updated).unwrap().more_drivers, [3]);
+        for name in ["errata.inf", "drvmain.sdb"] {
+            let mut files = both();
+            files.0.remove(name);
+            let why = named(&settings, files).unwrap_err();
+            assert!(why.contains(name), "{why}");
+        }
+        // The settings may name another one.
+        let errata = settings.key(r"ControlSet001\Control\Errata");
+        errata.text("InfName", "Other.inf");
+        let why = named(&settings, both()).unwrap_err();
+        assert!(why.contains("other.inf"), "{why}");
     }
 
     #[test]
@@ -720,7 +1004,12 @@ mod tests {
             ..Program::default()
         };
         files.0.insert(KERNEL_FILE, other.file());
-        let made = make_ready(&memory, &files, &structures(), b"", &letters_of_ours(), "");
+        let found = Found {
+            settings: b"",
+            letters: &letters_of_ours(),
+            faults: &Faults::default(),
+        };
+        let made = make_ready(&memory, &files, &structures(), found, "");
         assert!(made.err().unwrap().contains("own.pdb"));
     }
 
@@ -766,15 +1055,24 @@ mod tests {
             "shr rbx, 12",
             "shl rbx, 25",
             "jnz 9f",
-            // Its processor says that a hypervisor is there, and gives its name.
+            // Its processor says nothing of a hypervisor, and answers for one's leaf as for the one behind it,
+            // which nobody has either.
             "mov r15d, 5",
             "mov eax, 1",
             "cpuid",
             "bt ecx, 31",
-            "jnc 9f",
+            "jc 9f",
             "mov eax, 0x40000000",
+            "xor ecx, ecx",
             "cpuid",
-            "cmp ebx, 0x20585344",
+            "mov r13d, eax",
+            "mov r12d, ebx",
+            "mov eax, 0x4FFFFFFF",
+            "xor ecx, ecx",
+            "cpuid",
+            "cmp eax, r13d",
+            "jne 9f",
+            "cmp ebx, r12d",
             "jne 9f",
             // A port that nothing is at, and a register that every processor has.
             "mov r15d, 6",
@@ -952,6 +1250,9 @@ mod tests {
                 begins: &mut |_| {},
                 stands: &mut |_| true,
                 steps: None,
+                from: None,
+                before: 0,
+                within: None,
                 looks: Some((vec![(data - KERNEL, 8)], &mut |touch| {
                     told.push((touch.had, touch.write))
                 })),
@@ -959,6 +1260,318 @@ mod tests {
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
             assert_eq!(ended, Ended::Returned(40));
             assert_eq!(told, [(0, false), (0, true), (40, false)]);
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_the_processors_clocks_are_said_to_be_as_steady_as_the_hosts() {
+            // `push rbx`, `mov eax, ecx`, `cpuid`, `shl rdx, 32`, `or rax, rdx`, `pop rbx`, `ret`.
+            let own = Program {
+                base: 0x1_8000_0000,
+                code: vec![
+                    0x53, 0x89, 0xC8, 0x0F, 0xA2, 0x48, 0xC1, 0xE2, 0x20, 0x48, 0x09, 0xD0, 0x5B,
+                    0xC3,
+                ],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ask = |leaf: u64| {
+                let memory = Pool::create(64 << 20).unwrap();
+                let ready = function(&memory, &files, "hal.dll", "Own", &[leaf]).unwrap();
+                match run(&memory, &ready.start, None).unwrap().ended {
+                    Ended::Returned(words) => words,
+                    other => panic!("{other:?}"),
+                }
+            };
+            // The timer goes on while the processor waits.
+            assert_ne!(ask(6) & 1 << 2, 0);
+            // The counter runs evenly when the host's does.
+            // SAFETY: every processor of 64 bits has the instruction.
+            #[allow(unused_unsafe)]
+            let host = unsafe { std::arch::x86_64::__cpuid(0x8000_0007) }.edx;
+            assert_eq!(ask(0x8000_0007) >> 32 & 1 << 8, u64::from(host & 1 << 8));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_code_that_lets_interrupts_in_goes_on_when_every_instruction_is_told() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // `sti`, `nop`, `cli`, `mov eax, 7`, `ret`.
+            let own = Program {
+                base: 0x1_8000_0000,
+                code: vec![0xFB, 0x90, 0xFA, 0xB8, 7, 0, 0, 0, 0xC3],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            use std::sync::mpsc::{channel, RecvTimeoutError};
+            let (done, waits) = channel::<()>();
+            let mut waits = Some(waits);
+            let ran = std::thread::scope(|threads| {
+                let watch = Watch {
+                    // One that stays where it is would do so for ever.
+                    begins: &mut |stopper| {
+                        let (stopper, waits) = (stopper.unwrap(), waits.take().unwrap());
+                        threads.spawn(move || {
+                            // It hears at once when the run is over.
+                            let most = std::time::Duration::from_secs(5);
+                            if waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+                                stopper.stop().unwrap();
+                            }
+                        });
+                    },
+                    stands: &mut |_| false,
+                    steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
+                    from: None,
+                    before: 0,
+                    within: None,
+                    looks: None,
+                };
+                let ran = run(&memory, &ready.start, Some(watch)).unwrap();
+                drop(done);
+                ran
+            });
+            assert_eq!(ran.ended, Ended::Returned(7));
+            assert_eq!(told[..4], [1, 2, 3, 8]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_instructions_are_told_from_a_function_on() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // `nop`, `nop`, `call` to the byte 16, `ret`; and there `mov eax, 7`, `ret`.
+            let mut code = vec![0x90, 0x90, 0xE8, 9, 0, 0, 0, 0xC3];
+            code.resize(16, 0xCC);
+            code.extend([0xB8, 7, 0, 0, 0, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
+                from: Some(entry + 16),
+                before: 0,
+                within: None,
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            assert_eq!(told[..4], [16, 21, 7, told[3]]);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_all_that_a_stretch_of_code_touches_is_told() {
+            let memory = Pool::create(64 << 20).unwrap();
+            let [low, high] = (DATA - CODE - 7).to_le_bytes()[..2] else {
+                unreachable!()
+            };
+            // `mov rax, [the data]`, `push rax`, `pop rcx`, `nop`; and behind the stretch `mov eax, 7`, `ret`.
+            let mut code = vec![0x48, 0x8B, 0x05, low, high, 0, 0, 0x50, 0x59, 0x90];
+            code.extend([0xB8, 7, 0, 0, 0, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                data: vec![(0, 0x1234u64.to_le_bytes().to_vec())],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let library = &ready.linked.libraries[0];
+            let (entry, data) = (
+                library.export("Own").unwrap(),
+                library.base + u64::from(DATA),
+            );
+            let mut told = Vec::new();
+            let mut touched = |touch: &Touch, address: u64| {
+                told.push((touch.from - entry, address, touch.write, touch.had));
+            };
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                from: Some(entry),
+                before: 0,
+                within: Some((entry + 10, &mut touched)),
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            let stack = told[1].1;
+            // What was on the stack before nobody says.
+            assert_eq!(told[0], (0, data, false, 0x1234));
+            assert_eq!((told[1].0, told[1].2), (7, true));
+            assert_eq!(told[2..], [(8, stack, false, 0x1234)]);
+        }
+
+        /// The interrupt of the next test's code.
+        #[cfg(windows)]
+        const VECTOR: u8 = 0x40;
+
+        /// Runs a stretch of three instructions whose code is interrupted by what `arms` has the processor's
+        /// interrupt controller do, whose page is at rcx. What it ended with, which is how often the handler ran, how
+        /// often the stretch was interrupted, and what was told where that is not what it touches, once each.
+        #[cfg(windows)]
+        fn interrupted(arms: &[[u8; 10]]) -> (Ended, u32, Option<String>) {
+            use std::sync::mpsc::{channel, RecvTimeoutError};
+            const HANDLER: usize = 112;
+            let memory = Pool::create(64 << 20).unwrap();
+            // `xor r8d, r8d`, `mov r9, rcx`. The controller is turned on: `mov dword ptr [rcx + 0xF0], 0x1FF`.
+            let mut code = vec![0x45, 0x31, 0xC0, 0x49, 0x89, 0xC9];
+            code.extend([0xC7, 0x81, 0xF0, 0, 0, 0, 0xFF, 1, 0, 0]);
+            code.extend(arms.concat());
+            // `sti`.
+            code.push(0xFB);
+            let begin = code.len();
+            // The stretch: `mov rcx, [the data]`, `push rcx`, `pop rdx`. Then `cli`, `mov eax, r8d`, `ret`.
+            code.extend([0x48, 0x8B, 0x0D]);
+            code.extend((DATA - CODE - begin as u32 - 7).to_le_bytes());
+            code.extend([0x51, 0x5A, 0xFA, 0x44, 0x89, 0xC0, 0xC3]);
+            // The handler: `inc r8d`, `mov dword ptr [r9 + 0xB0], 0`, `iretq`.
+            assert!(code.len() < HANDLER);
+            code.resize(HANDLER, 0xCC);
+            code.extend([0x41, 0xFF, 0xC0, 0x41, 0xC7, 0x81, 0xB0, 0, 0, 0]);
+            code.extend([0, 0, 0, 0, 0x48, 0xCF]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                data: vec![(0, 0x1234u64.to_le_bytes().to_vec())],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let mut ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let library = &ready.linked.libraries[0];
+            let data = library.base + u64::from(DATA);
+            let entry = library.export("Own").unwrap();
+            let tables = register(&ready.start, Reg::Cr3);
+            let write = |at: u64, bytes: &[u8]| {
+                crate::space::write(&memory, tables, at, bytes).unwrap();
+            };
+            let handler = entry + HANDLER as u64;
+            let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
+            let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
+            write(ready.start.gates.base + u64::from(VECTOR) * 16, &gate);
+            // A page of the stack that nothing uses leads to the controller: the last table, by the way on which
+            // the tables lead to themselves.
+            let page = (register(&ready.start, Reg::Rsp) & !(PAGE - 1)) - 2 * PAGE;
+            let place = 0xFFFF << 48 | 0x1ED << 39 | (page & 0xFFFF_FFFF_F000) >> 9;
+            write(place, &(0xFEE0_0000u64 | 0x13).to_le_bytes());
+            ready.start.registers.push((Reg::Rcx, Value::Word(page)));
+
+            let begins_at = entry + begin as u64;
+            let mut told = Vec::new();
+            let mut touched = |touch: &Touch, address: u64| {
+                told.push((touch.from - begins_at, address, touch.write));
+            };
+            let (done, waits) = channel::<()>();
+            let mut waits = Some(waits);
+            let ran = std::thread::scope(|threads| {
+                let watch = Watch {
+                    // One that is interrupted again and again would go on for ever.
+                    begins: &mut |stopper| {
+                        let (stopper, waits) = (stopper.unwrap(), waits.take().unwrap());
+                        threads.spawn(move || {
+                            // It hears at once when the run is over.
+                            let most = std::time::Duration::from_secs(5);
+                            if waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+                                stopper.stop().unwrap();
+                            }
+                        });
+                    },
+                    stands: &mut |_| false,
+                    steps: None,
+                    from: Some(begins_at),
+                    before: 0,
+                    within: Some((begins_at + 9, &mut touched)),
+                    looks: None,
+                };
+                let ran = run(&memory, &ready.start, Some(watch)).unwrap();
+                drop(done);
+                ran
+            });
+            let stack = told.get(1).map_or(0, |(_, address, _)| *address);
+            let all = [(0, data, false), (7, stack, true), (8, stack, false)];
+            let other = (told != all).then(|| format!("{told:#x?} and not {all:#x?}"));
+            (ran.ended, ran.interrupted, other)
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_an_interrupt_does_not_end_a_stretch_of_code_and_is_not_told() {
+            // The processor interrupts itself: `mov dword ptr [rcx + 0x300], ...`.
+            let itself = [0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0];
+            assert_eq!(interrupted(&[itself]), (Ended::Returned(1), 1, None));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_a_timer_that_goes_on_does_not_keep_a_stretch_of_code_from_its_end() {
+            // Its timer counts down from here at each turn of its clock, and begins anew each time. The code's time
+            // stands still while it is looked at, so the timer may not come in the stretch. The processor interrupts
+            // itself as well, so that the stretch is interrupted once at least.
+            let [a, b, c, d] = 100_000u32.to_le_bytes();
+            let (ended, times, other) = interrupted(&[
+                [0xC7, 0x81, 0xE0, 3, 0, 0, 0xB, 0, 0, 0],
+                [0xC7, 0x81, 0x20, 3, 0, 0, VECTOR, 0, 2, 0],
+                [0xC7, 0x81, 0x80, 3, 0, 0, a, b, c, d],
+                [0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0],
+            ]);
+            // It came to its end, and all that it touches was told once, with nothing of the handler's.
+            assert!(matches!(ended, Ended::Returned(1..)), "{ended:?}");
+            assert_eq!(other, None, "after {times} interrupts");
+            assert!(times > 0);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_instructions_are_told_from_the_second_time_on() {
+            let memory = Pool::create(64 << 20).unwrap();
+            // Two times `call` to the byte 16, and `ret`; and there `mov eax, 7`, `ret`.
+            let mut code = vec![0xE8, 11, 0, 0, 0, 0xE8, 6, 0, 0, 0, 0xC3];
+            code.resize(16, 0xCC);
+            code.extend([0xB8, 7, 0, 0, 0, 0xC3]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            let mut told = Vec::new();
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
+                from: Some(entry + 16),
+                before: 1,
+                within: None,
+                looks: None,
+            };
+            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
+            assert_eq!(ended, Ended::Returned(7));
+            assert_eq!(told[..3], [16, 21, 10]);
         }
 
         #[cfg(windows)]
@@ -973,6 +1586,9 @@ mod tests {
                 begins: &mut |_| {},
                 stands: &mut |_| true,
                 steps: Some(&mut |at, standing| told.push((at, standing().unwrap().result))),
+                from: None,
+                before: 0,
+                within: None,
                 looks: None,
             };
             let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
@@ -1053,6 +1669,9 @@ mod tests {
                 begins: &mut |_| {},
                 stands: &mut |_| true,
                 steps: None,
+                from: None,
+                before: 0,
+                within: None,
                 looks: None,
             };
             let ran = run(&memory, &ready.start, Some(watch)).unwrap();
@@ -1076,6 +1695,9 @@ mod tests {
                     begins: &mut |_| {},
                     stands: &mut |_| true,
                     steps: None,
+                    from: None,
+                    before: 0,
+                    within: None,
                     looks: None,
                 }),
             )

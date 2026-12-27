@@ -4,16 +4,17 @@ use std::collections::BTreeMap;
 
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
-use dsw_nt::start::{stack, Met, Ran, Ready};
-use dsw_nt::symbols::{name_of, place_of, Symbols};
+use dsw_nt::start::{stack, Met, Ran, Ready, Touch};
+use dsw_nt::symbols::{name_of, place_of, Layout, Symbols};
 use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
-use crate::reasons::name;
+use crate::number;
+use crate::reasons::{advice, name};
 
 const PAGE_FAULT: u8 = 14;
-/// How many faults are told with their stacks: the first one, and of the next those that are no page faults.
+/// How many faults are told with their stacks beside the first one: of those that only a mistake makes.
 const WHOLE: usize = 4;
 
 /// The place `at` as `library+distance`, and by its name when it is the kernel's. `None` when no library
@@ -109,8 +110,9 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     match words.collect::<Option<Vec<_>>>().as_deref() {
         Some([0, ..]) => println!("the kernel did not give up"),
         Some([why, with @ ..]) => {
-            let which = with.first().copied().unwrap_or(0);
-            let name = name(*why, which).unwrap_or_else(|| "no name is known".to_owned());
+            let word = |index: usize| with.get(index).copied().unwrap_or(0);
+            let advice = advice(*why, [word(0), word(1)]);
+            let name = name(*why, word(0)).unwrap_or_else(|| "no name is known".to_owned());
             let with: Vec<_> = (with.iter())
                 .map(|word| word_told(ready, symbols, *word))
                 .collect();
@@ -118,9 +120,19 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
             for word in with {
                 println!("  {word}");
             }
+            if let Some(advice) = advice {
+                println!("{advice}");
+            }
         }
         _ => println!("why the kernel gave up cannot be read"),
     }
+}
+
+/// Where the kernel's function `name` is.
+pub fn function(ready: &Ready, symbols: &[u8], name: &str) -> Option<u64> {
+    let kernel = ready.linked.libraries.first()?;
+    let inside = place_of(symbols, &kernel.sections, name)?;
+    Some(kernel.base + u64::from(inside))
 }
 
 /// The address that `place` is: a name of the symbols', a number, `gates` for where the processor's gates are
@@ -136,10 +148,6 @@ pub fn address(
     if let Some(place) = place.strip_prefix('*') {
         return read(address(ready, symbols, read, place)?);
     }
-    let number = |text: &str| match text.strip_prefix("0x") {
-        Some(digits) => u64::from_str_radix(digits, 16).ok(),
-        None => text.parse().ok(),
-    };
     if let Some((place, more)) = place.split_once('+') {
         return address(ready, symbols, read, place)?.checked_add(number(more)?);
     }
@@ -154,12 +162,19 @@ pub fn address(
         "gates" => Some(ready.start.gates.base),
         "processor" => register(Reg::GsBase),
         "handed" => register(Reg::Rcx),
-        _ => number(place).or_else(|| {
-            let kernel = ready.linked.libraries.first()?;
-            let inside = place_of(symbols, &kernel.sections, place)?;
-            Some(kernel.base + u64::from(inside))
-        }),
+        _ => number(place).or_else(|| function(ready, symbols, place)),
     }
+}
+
+/// Says what the kernel is about to touch at `address`.
+pub fn touched(ready: &Ready, symbols: &[u8], touch: &Touch, address: u64) {
+    let from = word_told(ready, symbols, touch.from);
+    let did = if touch.write { "writes" } else { "reads" };
+    println!(
+        "{from} {did} {}, which had {:#x} in its word",
+        word_told(ready, symbols, address),
+        touch.had
+    );
 }
 
 /// The first of the tables that the processor begins with.
@@ -174,13 +189,117 @@ pub fn tables(ready: &Ready) -> Option<u64> {
         })
 }
 
+/// The fields of the structure `name`, or with `#` and a length for it, such as `#0x80`, those of one that nobody
+/// tells of: each of its words by its place.
+pub fn layout(symbols: &[u8], name: &str) -> Result<Layout, String> {
+    /// Longer than any that this is for.
+    const MOST: u64 = 0x1000;
+    let Some(len) = name.strip_prefix('#') else {
+        return Symbols::read(symbols)?.layout(name);
+    };
+    let len = number(len).filter(|len| *len <= MOST);
+    let len = len.ok_or_else(|| format!("{name} is no length of a structure"))? as usize;
+    Ok(Layout {
+        name: name.to_owned(),
+        len,
+        fields: (0..len / 8)
+            .map(|index| (format!("word{index}"), index * 8))
+            .collect(),
+    })
+}
+
+/// Puts one more part into the empty list that `asked` names, as `place:_STRUCTURE.Field`, before the kernel
+/// starts. The part has nothing in it but the list: what the kernel reads of it says what it is to be. It is behind
+/// what the loader hands the kernel, at `handed+0x800`.
+pub fn add(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str) {
+    const BEHIND: &str = "handed+0x800";
+    let put = || {
+        let tables = tables(ready)?;
+        let read = |at: u64| space::read(memory, tables, at);
+        let (place, field) = asked.split_once(':')?;
+        let (name, field) = field.split_once('.')?;
+        let field = layout(symbols, name).ok()?.field(field).ok()?;
+        let head = address(ready, symbols, &read, place)?.checked_add(field as u64)?;
+        let part = address(ready, symbols, &read, BEHIND)?;
+        if read(head)? != head || read(part)? != 0 {
+            return None;
+        }
+        for (at, to) in [(head, part), (part, head)] {
+            let both = [to, to].map(u64::to_le_bytes).concat();
+            space::write(memory, tables, at, &both)?;
+        }
+        Some(part)
+    };
+    match put() {
+        Some(part) => println!("{asked} has a part at {part:#x} ({BEHIND})"),
+        None => println!("{asked}: there is no such list, or it is not empty"),
+    }
+}
+
+/// The words that were put into memory before the kernel starts.
+#[derive(Default)]
+pub struct Words {
+    at: Vec<u64>,
+    texts: u64,
+}
+
+/// Puts a word into memory before the kernel starts, for `asked` as `place=value`. The value is a number or what
+/// [`address`] takes, or with `text:` before it a text, which is put behind what the loader hands the kernel: the
+/// word is its address then.
+pub fn word(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, words: &mut Words) {
+    /// Where the texts are, and how much room each has.
+    const TEXTS: &str = "handed+0x900";
+    const ROOM: usize = 0x80;
+    /// How many there is room for in the page.
+    const MOST: u64 = 14;
+    let mut put = || {
+        let tables = tables(ready)?;
+        let read = |at: u64| space::read(memory, tables, at);
+        let (place, value) = asked.split_once('=')?;
+        let at = address(ready, symbols, &read, place)?;
+        let value = match value.strip_prefix("text:") {
+            Some(text) => {
+                let text = wide(text);
+                if text.len() > ROOM || words.texts == MOST {
+                    return None;
+                }
+                let room = address(ready, symbols, &read, TEXTS)? + words.texts * ROOM as u64;
+                words.texts += 1;
+                space::write(memory, tables, room, &text)?;
+                room
+            }
+            None => address(ready, symbols, &read, value)?,
+        };
+        space::write(memory, tables, at, &value.to_le_bytes())?;
+        words.at.push(at);
+        Some((at, value))
+    };
+    match put() {
+        Some((at, value)) => println!("{asked}: {value:#x} is at {at:#x}"),
+        None => println!("{asked}: there is no such place, or the text is too long"),
+    }
+}
+
+/// `text` as the kernel has texts, with a zero at its end.
+fn wide(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().chain([0]);
+    units.flat_map(u16::to_le_bytes).collect()
+}
+
 /// What a mark is: 32 bits that no address has, and the number of the mark.
 const MARK: u64 = 0xAAAA_0000;
 
 /// Puts a mark of its own into every word that is zero of the structure that `asked` names, as [`show`] takes
 /// it, before the kernel starts, and says which is whose: a mark that turns up later says which field was
-/// read. `next` counts them. Behind a `-` are the fields that are left alone, with commas between them.
-pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mut u64) {
+/// read. `next` counts them, and what is in `words` stays. Behind a `-` are the fields that are left alone, with commas between them.
+pub fn mark(
+    ready: &Ready,
+    symbols: &[u8],
+    memory: &Pool,
+    asked: &str,
+    words: &Words,
+    next: &mut u64,
+) {
     let Some(tables) = tables(ready) else {
         return;
     };
@@ -189,7 +308,7 @@ pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mu
     let without: Vec<&str> = without.split(',').collect();
     let found = whole.split_once(':').and_then(|(place, name)| {
         let at = address(ready, symbols, &read, place)?;
-        Some((at, Symbols::read(symbols).ok()?.layout(name).ok()?))
+        Some((at, layout(symbols, name).ok()?))
     });
     let Some((at, layout)) = found else {
         return println!("{asked}: there is no such place or structure to mark");
@@ -201,7 +320,11 @@ pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mu
     let ends = places.keys().copied().skip(1).chain([layout.len]);
     for ((place, name), end) in places.iter().zip(ends) {
         let into = at + *place as u64;
-        if end - place != 8 || read(into) != Some(0) || without.contains(name) {
+        if end - place != 8
+            || read(into) != Some(0)
+            || without.contains(name)
+            || words.at.contains(&into)
+        {
             continue;
         }
         *next += 1;
@@ -213,7 +336,8 @@ pub fn mark(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, next: &mu
 }
 
 /// Says what is in the kernel's memory now, for `asked` as `place:_STRUCTURE`: every field that is not zero, by
-/// its first word. Without a structure it is the word at the place. The place is what [`address`] takes.
+/// its first word. With `[8]` behind the structure it is 8 of them,
+/// one behind another. Without a structure it is the word at the place. The place is what [`address`] takes.
 pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, asked: &str) {
     let read = |at: u64| space::read(memory, standing.tables, at);
     let (place, name) = match asked.split_once(':') {
@@ -223,13 +347,23 @@ pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, a
     let Some(at) = address(ready, symbols, &read, place) else {
         return println!("{asked}: there is no such place");
     };
+    if let Some((name, count)) = name.and_then(|name| name.strip_suffix(']')?.split_once('[')) {
+        let len = layout(symbols, name).map(|layout| layout.len as u64);
+        let (Ok(len), Some(count)) = (len, number(count)) else {
+            return println!("{asked}: there is no such structure, or no such number of them");
+        };
+        for index in 0..count {
+            let one = format!("{:#x}:{name}", at + index * len);
+            show(ready, symbols, memory, standing, &one);
+        }
+        return;
+    }
     let Some(name) = name else {
         let word = read(at).map(|word| word_told(ready, symbols, word));
         let word = word.unwrap_or_else(|| "no page is there".to_owned());
         return println!("{asked} at {at:#x}: {word}");
     };
-    let layout = Symbols::read(symbols).and_then(|known| known.layout(name));
-    let layout = match layout {
+    let layout = match layout(symbols, name) {
         Ok(layout) => layout,
         Err(why) => return println!("{asked}: {why}"),
     };
@@ -260,6 +394,13 @@ pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, a
     }
 }
 
+/// Whether nothing but a mistake makes such a fault. Page faults are ordinary, but for the lowest addresses:
+/// nothing is ever there, and code comes there by a pointer that was not filled in.
+fn is_wrong(fault: &Fault) -> bool {
+    const LOWEST: u64 = 0x1_0000;
+    fault.vector != PAGE_FAULT || fault.address < LOWEST
+}
+
 /// Says what is known of how a run stands, and gives where it does.
 pub fn told(
     ready: &Ready,
@@ -268,6 +409,7 @@ pub fn told(
     ran: &Ran,
     standing: &Standing,
 ) -> String {
+    let mut whole = 0;
     for (
         index,
         Met {
@@ -278,7 +420,8 @@ pub fn told(
     ) in ran.faults.iter().enumerate()
     {
         println!("{}", fault(ready, symbols, one));
-        if index == 0 || (index < WHOLE && one.vector != PAGE_FAULT) {
+        if index == 0 || (whole < WHOLE && is_wrong(one)) {
+            whole += 1;
             let [rcx, rdx, r8, r9] = standing.given;
             println!(
                 "  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}, rax {:#x}",
@@ -306,6 +449,12 @@ pub fn told(
     gave_up(ready, symbols, &read);
     let asked = &ran.asked;
     println!("left the compartment so far: {:?}", ran.counts);
+    if ran.interrupted > 0 {
+        println!(
+            "the stretch that is looked at was interrupted {} times",
+            ran.interrupted
+        );
+    }
     println!(
         "asked for what is not there: ports {:x?}, registers read {:x?}, written {:x?}",
         asked.ports, asked.read, asked.written
@@ -343,4 +492,29 @@ pub fn told(
         );
     }
     stands(ready, symbols, standing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr1_a_structure_that_nobody_tells_of_is_told_by_its_words() {
+        let layout = layout(&[], "#0x18").unwrap();
+        assert_eq!((layout.len, layout.fields.len()), (24, 3));
+        assert_eq!(layout.field("word2"), Ok(16));
+        assert!(super::layout(&[], "#x").is_err() && super::layout(&[], "_A").is_err());
+    }
+
+    #[test]
+    fn w_fr1_a_fault_at_a_pointer_that_was_not_filled_in_is_told_whole() {
+        let fault = |vector: u8, address: u64| Fault {
+            vector,
+            code: 0x10,
+            address,
+            at: 0,
+        };
+        assert!(is_wrong(&fault(PAGE_FAULT, 0)) && is_wrong(&fault(13, 0)));
+        assert!(!is_wrong(&fault(PAGE_FAULT, 0xFFFF_C182_CD00_0000)));
+    }
 }

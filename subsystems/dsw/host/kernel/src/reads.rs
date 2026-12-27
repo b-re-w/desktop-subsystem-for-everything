@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use dsw_nt::space::{self, KERNEL};
 use dsw_nt::start::{Ready, Touch};
-use dsw_nt::symbols::{names, Symbols};
+use dsw_nt::symbols::names;
 use dsx_memory::Pool;
 
-use crate::stopped::{address, tables};
+use crate::stopped::{address, layout, tables};
 
 struct Structure {
     asked: String,
@@ -23,7 +23,7 @@ pub struct Reads {
     structures: Vec<Structure>,
     /// The kernel's places with names, in their order.
     names: Vec<(u64, String)>,
-    told: HashSet<(u64, bool)>,
+    told: HashSet<(u64, bool, u64)>,
 }
 
 impl Reads {
@@ -36,11 +36,10 @@ impl Reads {
             .collect();
         names.sort();
         let read = |at: u64| space::read(memory, tables(ready)?, at);
-        let known = Symbols::read(symbols).ok();
         let structure = |asked: &String| {
             let (place, name) = asked.split_once(':')?;
             let at = address(ready, symbols, &read, place)?.checked_sub(KERNEL)?;
-            let layout = known.as_ref()?.layout(name).ok()?;
+            let layout = layout(symbols, name).ok()?;
             let mut fields = BTreeMap::new();
             for (name, place) in &layout.fields {
                 fields.entry(*place as u64).or_insert(name.clone());
@@ -72,7 +71,7 @@ impl Reads {
         all.map(|one| (one.at, one.len)).collect()
     }
 
-    /// Tells of the first read and the first write of each field.
+    /// Tells of the first read and the first write of each field by each instruction.
     pub fn touched(&mut self, touch: &Touch) {
         let found =
             (self.structures.iter()).find(|one| (one.at..one.at + one.len).contains(&touch.at));
@@ -82,7 +81,7 @@ impl Reads {
         let inside = touch.at - one.at;
         let field = one.fields.range(..=inside).next_back();
         let (begins, name) = field.map_or((0, "?"), |(at, name)| (*at, name));
-        if !self.told.insert((one.at + begins, touch.write)) {
+        if !self.told.insert((one.at + begins, touch.write, touch.from)) {
             return;
         }
         let before = self.names.partition_point(|(at, _)| *at <= touch.from);

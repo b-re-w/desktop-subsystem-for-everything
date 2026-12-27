@@ -9,9 +9,9 @@
 //! it is what no memory answers: a port, a register of the processor's that the hypervisor does not
 //! know, an address where nothing is. There is no device among them.
 //!
-//! The processor is described as the host's own, with three differences that are true of it: it is
-//! alone, it runs under a hypervisor, whose name is the one that is given, and it can do only what that
-//! hypervisor lets it.
+//! The processor is described as the host's own, with two differences that are true of it: it is alone, and
+//! it can do only what the host's hypervisor lets it. It says nothing of that hypervisor: a kernel that
+//! hears of one asks it for services, and there are none here to give.
 
 use crate::x86_64::{Reg, Value};
 
@@ -68,7 +68,16 @@ pub enum Left {
     Step { at: u64 },
     /// It is about to touch the byte `at` of the memory that is looked at ([`Bare::look_at`]), with the
     /// instruction at `from`. The next run has it do so.
-    Touch { at: u64, write: bool, from: u64 },
+    Touch {
+        at: u64,
+        write: bool,
+        from: u64,
+        /// It reads the instruction itself there.
+        runs: bool,
+        /// The address that the code has for what it wants, where the host tells it. The processor also touches
+        /// the tables that lead there, for the same address.
+        address: Option<u64>,
+    },
     /// It reached for memory where the compartment has none.
     Missing { at: u64, write: bool },
     /// Whoever runs it was interrupted ([`Error`]'s kind of the same name).
@@ -101,6 +110,8 @@ pub struct Counts {
     pub registers: u64,
     /// It made a fault, where they are watched for.
     pub faults: u64,
+    /// It went on without telling of its instructions, and was found to and told to go on telling.
+    pub lost: u64,
 }
 
 /// The processor's own interrupt controller, as a report has it.
@@ -202,7 +213,7 @@ fn is_on_way(fault: &Fault, way: &Way) -> bool {
 /// Where a processor has its own interrupt controller as it starts. The hypervisor answers there.
 pub const LOCAL_APIC: u64 = 0xFEE0_0000;
 
-/// The first of the leaves in which a hypervisor says what it is.
+/// The leaves in which a hypervisor says what it is. No processor has any of them.
 #[cfg_attr(
     not(all(
         target_arch = "x86_64",
@@ -210,7 +221,7 @@ pub const LOCAL_APIC: u64 = 0xFEE0_0000;
     )),
     allow(dead_code)
 )]
-const HYPERVISOR: u32 = 0x4000_0000;
+const HYPERVISORS: std::ops::Range<u32> = 0x4000_0000..0x5000_0000;
 
 /// What `cpuid` says of the one processor of such a compartment, for the four `values` that the
 /// host's hypervisor says for the leaf: eax, ebx, ecx and edx. `on` is what the code turned on (CR4), of which two bits
@@ -223,30 +234,30 @@ const HYPERVISOR: u32 = 0x4000_0000;
     )),
     allow(dead_code)
 )]
-fn described(leaf: u32, subleaf: u32, values: [u32; 4], name: &[u8; 12], on: u64) -> [u32; 4] {
+fn described(leaf: u32, subleaf: u32, values: [u32; 4], on: u64) -> [u32; 4] {
     let [eax, ebx, ecx, edx] = values;
-    let word = |at: usize| u32::from_le_bytes([name[at], name[at + 1], name[at + 2], name[at + 3]]);
     let follows =
         |word: u32, bit: u32, of: u32| word & !(1 << bit) | ((on >> of & 1) as u32) << bit;
     match (leaf, subleaf) {
-        // One processor, the first, and a hypervisor under it. Whether the extended state is on is the
+        // One processor, the first. The highest bit of the third word is a hypervisor's to set. Whether the extended state is on is the
         // code's own to turn on, and so is the use of protection keys.
         (1, _) => [
             eax,
             (ebx & 0xFFFF) | 1 << 16,
-            follows(ecx | 1 << 31, 27, 18),
+            follows(ecx & !(1 << 31), 27, 18),
             edx,
         ],
         (7, 0) => [eax, ebx, follows(ecx, 4, 22), edx],
+        // The timer of its interrupt controller goes on whatever the processor does: the hypervisor keeps it by
+        // the host's clock, and a processor that waits is woken by it. Without this bit a kernel looks for
+        // another clock, and there is none.
+        (6, _) => [eax | 1 << 2, ebx, ecx, edx],
         // The caches are shared with no other processor.
         (4, _) => [eax & 0x3FFF, ebx, ecx, edx],
         // A core of one thread, and a package of one core.
         (0xB | 0x1F, 0) => [0, 1, 0x100, 0],
         (0xB | 0x1F, 1) => [0, 1, 0x201, 0],
         (0xB | 0x1F, _) => [0, 0, subleaf & 0xFF, 0],
-        // It has a name, and no interface that others know.
-        (HYPERVISOR, _) => [HYPERVISOR, word(0), word(4), word(8)],
-        (0x4000_0001..=0x4FFF_FFFF, _) => [0; 4],
         // The same in AMD's words.
         (0x8000_0008, _) => [eax, ebx, ecx & 0xFFFF_0000, edx],
         (0x8000_001E, _) => [0, ebx & 0xFFFF_0000, 0, 0],
@@ -303,31 +314,25 @@ mod tests {
     }
 
     #[test]
-    fn x_fr24_the_one_processor_is_the_hosts_and_says_that_a_hypervisor_is_there() {
-        let name = b"DSX DSX DSX ";
+    fn x_fr24_the_one_processor_is_the_hosts_and_says_nothing_of_a_hypervisor() {
         let all = [u32::MAX; 4];
-        let [eax, ebx, ecx, edx] = described(1, 0, [7, 0x1234_5678, 1 << 5, 9], name, 0);
+        let [eax, ebx, ecx, edx] = described(1, 0, [7, 0x1234_5678, 1 << 31 | 1 << 5, 9], 0);
         assert_eq!((eax, edx), (7, 9));
         assert_eq!(ebx, 0x0001_5678);
-        assert_eq!(ecx, 1 << 31 | 1 << 5);
-        let [last, a, b, c] = described(HYPERVISOR, 0, all, name, 0);
-        assert_eq!(last, HYPERVISOR);
-        assert_eq!([a, b, c].map(u32::to_le_bytes).concat(), name);
-        assert_eq!(described(HYPERVISOR + 1, 0, all, name, 0), [0; 4]);
+        assert_eq!(ecx, 1 << 5);
+        // Its timer never stops, also where a hypervisor does not say so.
+        assert_eq!(described(6, 0, [1, 2, 3, 4], 0), [5, 2, 3, 4]);
         // A processor alone in its core, which is alone in its package.
-        assert_eq!(described(0xB, 0, all, name, 0)[1], 1);
-        assert_eq!(described(0xB, 1, all, name, 0)[2] >> 8, 2);
-        assert_eq!(described(0xB, 2, all, name, 0), [0, 0, 2, 0]);
+        assert_eq!(described(0xB, 0, all, 0)[1], 1);
+        assert_eq!(described(0xB, 1, all, 0)[2] >> 8, 2);
+        assert_eq!(described(0xB, 2, all, 0), [0, 0, 2, 0]);
         // What it can do is the host's, and what is turned on is the code's.
-        assert_eq!(described(7, 1, all, name, 0), all);
+        assert_eq!(described(7, 1, all, 0), all);
         let keys = 1 << 4;
-        assert_eq!(described(7, 0, all, name, 0)[2], !keys);
-        assert_eq!(described(7, 0, all, name, 1 << 22)[2], u32::MAX);
+        assert_eq!(described(7, 0, all, 0)[2], !keys);
+        assert_eq!(described(7, 0, all, 1 << 22)[2], u32::MAX);
         let extended = 1 << 27;
-        assert_eq!(described(1, 0, all, name, 0)[2] & extended, 0);
-        assert_eq!(
-            described(1, 0, [0; 4], name, 1 << 18)[2] & extended,
-            extended
-        );
+        assert_eq!(described(1, 0, all, 0)[2] & extended, 0);
+        assert_eq!(described(1, 0, [0; 4], 1 << 18)[2] & extended, extended);
     }
 }

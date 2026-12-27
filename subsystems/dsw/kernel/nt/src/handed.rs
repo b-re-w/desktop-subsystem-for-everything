@@ -2,6 +2,7 @@
 //! where the settings and the tables of letters are. Where each field is, the kernel's own symbols say.
 
 use crate::acpi::Tables;
+use crate::bytes::u32_at;
 use crate::firmware;
 use crate::linked::Linked;
 use crate::space::{Holds, Space, KERNEL};
@@ -16,6 +17,18 @@ const STACK: u64 = 6 * PAGE;
 /// interrupts, each behind a page that it leaves alone, without a word in what it is handed. It was seen to
 /// use two.
 const MORE_STACKS: u64 = 4 * STACK;
+/// How long the large stacks are that the kernel gives to code that needs more: `KERNEL_LARGE_STACK_SIZE` of the
+/// public `ntddk.h`. The kernel has no length of its own for them, and reserves too few addresses with none.
+const LARGE_STACK: u32 = 0x12000;
+
+/// The security version of its loader that the kernel is told. A kernel that asks for a higher one stops with
+/// `LOADER_ROLLBACK_DETECTED`, so that nobody starts it with an old loader of its maker's.
+///
+/// This loader is one of our own and none of those. What its maker asks of a loader of version 2 is not public,
+/// and nobody here could check it. So this is a number that a person wrote down for the kernels that were
+/// looked at: it is never read out of a kernel or out of what one stops with. When a kernel asks for more, it
+/// is right that it stops, until somebody has looked at what changed.
+pub const LOADER_SECURITY_VERSION: u32 = 2;
 
 /// The tables of letters: of the two old sets of them, and of small and large ones.
 #[derive(Debug, Clone, Default)]
@@ -25,12 +38,24 @@ pub struct Letters {
     pub cases: Vec<u8>,
 }
 
+/// What the system's maker knows of faults of others, each a file as it is.
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// Of computers and their firmware. The kernel does not start without it.
+    pub computers: Vec<u8>,
+    /// Of drivers: which of them are not to be loaded.
+    pub drivers: Vec<u8>,
+    /// What an update added to the list of drivers. Empty where none did.
+    pub more_drivers: Vec<u8>,
+}
+
 /// What the kernel is handed beside itself.
 pub struct Given<'a> {
     pub linked: &'a Linked,
     /// The hive `SYSTEM`, whole.
     pub settings: &'a [u8],
     pub letters: &'a Letters,
+    pub faults: &'a Faults,
     pub tables: Tables,
     /// The words of its command line.
     pub options: &'a str,
@@ -134,10 +159,7 @@ fn linked(space: &mut Space<'_>, head: u64, parts: &[u64]) -> Result<()> {
 pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Result<Handed> {
     let layout = symbols.layout("_LOADER_PARAMETER_BLOCK")?;
     let more = symbols.layout("_LOADER_PARAMETER_EXTENSION")?;
-    let whole = STACK + MORE_STACKS;
-    let stack = space.take(whole, PAGE, Holds::Stack)?;
-    space.map(KERNEL + stack, stack, whole, dsx_memory::Access::READ_WRITE)?;
-    let stack = KERNEL + stack + STACK;
+    let stack = KERNEL + space.take_stack(STACK + MORE_STACKS)? + STACK;
 
     // First a place for each, so that they can name each other.
     let block_at = space.give(&vec![0; layout.len], Holds::Heap)?;
@@ -168,8 +190,38 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     if let Some(ticks) = ticks().filter(|_| extension.has("ProcessorCounterFrequency")) {
         extension.word("ProcessorCounterFrequency", ticks)?;
     }
+    if extension.has("KernelLargeStackSize") {
+        extension.number("KernelLargeStackSize", LARGE_STACK)?;
+    }
     if extension.has("KernelScpReserveSize") {
         extension.number("KernelScpReserveSize", given.linked.behind)?;
+    }
+    for (at, len, file) in [
+        ("EmInfFileImage", "EmInfFileSize", &given.faults.computers),
+        ("DrvDBImage", "DrvDBSize", &given.faults.drivers),
+        (
+            "DrvDBPatchImage",
+            "DrvDBPatchSize",
+            &given.faults.more_drivers,
+        ),
+    ] {
+        if extension.has(at) && !file.is_empty() {
+            extension.word(at, space.give(file, Holds::Settings)?)?;
+            extension.number(len, file.len() as u32)?;
+        }
+    }
+    if let Ok(layout) = symbols.layout("_RTL_FUNCTION_OVERRIDE_CAPABILITIES") {
+        // Images have some functions twice, the second time for processors that can do more, and the kernel
+        // asks here which kinds its loader has a say about, and which the user chose. Nothing is said of any,
+        // so none is claimed that the processor has not.
+        for field in [
+            "FunctionOverrideCapabilityMask",
+            "FunctionOverrideOptinCapabilities",
+        ] {
+            if extension.has(field) {
+                extension.word(field, space.give(&vec![0; layout.len], Holds::Heap)?)?;
+            }
+        }
     }
     if extension.has("SystemTime") {
         extension.word("SystemTime", now())?;
@@ -198,15 +250,16 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     block.number("OsMajorVersion", major)?;
     block.number("OsMinorVersion", minor)?;
     block.number("Size", layout.len as u32)?;
+    if block.has("OsLoaderSecurityVersion") {
+        block.number("OsLoaderSecurityVersion", LOADER_SECURITY_VERSION)?;
+    }
     block.word("KernelStack", stack)?;
     if block.has("KernelStackSize") {
         block.number("KernelStackSize", STACK as u32)?;
     }
     // The first thread, which runs on when there is nothing to do, has a stack of its own: the kernel keeps
     // the one that it begins on for other things.
-    let idle = space.take(STACK, PAGE, Holds::Stack)?;
-    space.map(KERNEL + idle, idle, STACK, dsx_memory::Access::READ_WRITE)?;
-    let idle = KERNEL + idle + STACK;
+    let idle = KERNEL + space.take_stack(STACK)? + STACK;
     let (processor, inner) = first_processor(space, symbols, given.processor, idle)?;
     block.word("Prcb", inner)?;
     block.number("RegistryLength", given.settings.len() as u32)?;
@@ -281,6 +334,11 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     let libraries = libraries(space, symbols, given.linked)?;
     let head = layout.field("LoadOrderListHead")? as u64;
     linked(space, block_at + head, &libraries)?;
+    if more.fields.contains_key("AttachedHives") {
+        let head = more.field("AttachedHives")? as u64;
+        let hive = attached(space, given.settings, settings)?;
+        linked(space, more_at + head, &[hive])?;
+    }
     // Last: what was taken until here is in it.
     let memory = memory(space, symbols)?;
     let head = layout.field("MemoryDescriptorListHead")? as u64;
@@ -290,6 +348,52 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         stack,
         processor,
     })
+}
+
+/// The part that the hive `SYSTEM`, whose bytes are `file` and which is at `at`, has in the list of hives that the
+/// loader attached. Without it the kernel stops with `CONFIG_INITIALIZATION_FAILED`: that list is what it mounts.
+///
+/// No symbols tell what such a part is. What is here was found out by handing one in and looking at which words the
+/// kernel (26H2) read and what it did with them. Those that it was not seen to read are zero.
+fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
+    /// Longer than the last word that it read.
+    const LEN: usize = 0x100;
+    /// A text with a zero at its end: the kernel puts it behind the folder of its hives.
+    const NAME: usize = 0x10;
+    /// Two more: the kernel puts them behind `\REGISTRY\`, the first and then the second, for the place where the hive
+    /// is mounted. It asks for nothing where one is zero.
+    const PLACE: [(usize, &str); 2] = [(0x38, "MACHINE\\\0"), (0x30, "SYSTEM\0")];
+    /// Where the hive is, with its first page. The kernel sums that page up and copies from behind it.
+    const HIVE: usize = 0x20;
+    /// What the hive is: bits, of which the lowest says that it is `SYSTEM` itself. With it the kernel's
+    /// `CmpInitializeSystemHive` reads the hive, and `CmpMachineHiveList` has it as that one. Without it the hive is
+    /// mounted as any other, and the kernel ends with `CONFIG_INITIALIZATION_FAILED` for want of `SYSTEM`. Each of the
+    /// other 31 was tried alone and does not change that. What they say is not known.
+    const KIND: usize = 0x18;
+    const IS_SYSTEM: u64 = 1;
+    /// Where bits are, twice, each with a word behind it. The kernel copied a bit for each 512 bytes of the hive from
+    /// what the first said, whatever was in the word behind it. That one is taken to be how many bits there are, and
+    /// the bits to say which parts the loader changed and the file does not have yet, as `DirtyVector` and
+    /// `UnreconciledVector` of the kernel's `_HHIVE` do.
+    const BITS: [(usize, usize); 2] = [(0x68, 0x70), (0x78, 0x80)];
+    const BIT_IS: u32 = 512;
+    let len = u32_at(file, 40).unwrap_or(0);
+    let bits = len.div_ceil(BIT_IS);
+    let mut part = vec![0; LEN];
+    let mut put = |at: usize, word: u64| part[at..at + 8].copy_from_slice(&word.to_le_bytes());
+    for (place, text) in [(NAME, "SYSTEM\0")].into_iter().chain(PLACE) {
+        let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        put(place, space.give(&text, Holds::Heap)?);
+    }
+    put(HIVE, at);
+    put(KIND, IS_SYSTEM);
+    for (place, count) in BITS {
+        // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
+        let none = vec![0; bits.div_ceil(64) as usize * 8];
+        put(count, bits.into());
+        put(place, space.give(&none, Holds::Heap)?);
+    }
+    space.give(&part, Holds::Heap)
 }
 
 /// The parts of the computer as the firmware tells of them, a tree: the computer, and below it the ACPI
