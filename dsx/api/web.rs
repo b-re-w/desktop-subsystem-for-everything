@@ -13,7 +13,8 @@
 //! - Whether a server may send on to another address is the caller's to say ([`Policy`]). Nobody
 //!   is ever sent on from `https:` to `http:`.
 //! - A download that was cut off goes on where it ended ([`Web::resume`]), if the server can.
-//! - Parts of a file come over one connection ([`Remote`]).
+//! - Parts of a file come over one connection, which is kept from one question to the next where the host's own
+//!   library does what its `curl` does ([`Remote`], [`dsx_hal::web_connections`]).
 //! - An answer is a body only with the status that says so, and no longer than the caller allows.
 
 use std::fs::{File, OpenOptions};
@@ -23,6 +24,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use dsx_hal::web_connections::{Answers, Connections, Question, Stopped};
 use dsx_proxy::Way;
 
 use crate::update::download::{Fetch, FileFetch};
@@ -128,6 +130,8 @@ pub struct Web {
     agent: String,
     policy: Policy,
     prepare: Option<Prepare>,
+    /// Kept for who asks for many parts, one question after the other ([`Remote`]).
+    kept: Option<Connections>,
 }
 
 impl Web {
@@ -137,6 +141,7 @@ impl Web {
             agent: agent.into(),
             policy: Policy::DOWNLOAD,
             prepare: None,
+            kept: None,
         }
     }
 
@@ -333,6 +338,9 @@ impl Web {
         what: &What<'_>,
         way: Option<&Way>,
     ) -> Result<Answer, Refusal> {
+        if let Some(answers) = self.over_kept(url, agent, policy, what, way) {
+            return begin(url, Output::Kept(answers));
+        }
         if !host::ARGUMENTS.is_empty() {
             match self.run(
                 url,
@@ -343,6 +351,29 @@ impl Web {
             }
         }
         self.run(url, &questions(url, agent, policy, what, way, &[]))
+    }
+
+    /// The same over a connection that is kept, where the host has what can.
+    fn over_kept(
+        &self,
+        url: &str,
+        agent: &str,
+        policy: &Policy,
+        what: &What<'_>,
+        way: Option<&Way>,
+    ) -> Option<Box<dyn Answers>> {
+        let (Some(kept), What::Parts(groups), None) = (&self.kept, what, policy.whole) else {
+            return None;
+        };
+        let question = |group: &&[Range<u64>]| Question {
+            url: url.to_owned(),
+            agent: agent.to_owned(),
+            range: in_range(group),
+            connect: policy.connect,
+            silence: policy.silence,
+            way: way.cloned(),
+        };
+        kept.ask(groups.iter().map(question).collect())
     }
 
     /// Runs curl with these questions. Several are more than a command line has room for, so curl reads
@@ -381,27 +412,31 @@ impl Web {
             // curl reads all of it before it asks anybody. One that ended already says why below.
             let _ = input.write_all(text.as_bytes());
         }
-        let mut answer = Answer {
-            url: url.to_owned(),
-            child,
-            body: BufReader::with_capacity(64 << 10, output),
-            head: Head::default(),
-            goes_on: false,
-            was_cut_off: false,
-        };
-        match Head::read(&mut answer.body) {
-            Ok(Some(head)) => {
-                answer.goes_on = head.status == 206;
-                answer.head = head;
-                Ok(answer)
-            }
-            // It ended before a server said anything: curl says why.
-            Ok(None) => Err(answer
-                .end()
-                .err()
-                .unwrap_or_else(|| Refusal::last(format!("{url}: the server gave no answer")))),
-            Err(why) => Err(Refusal::last(format!("{url}: {why}"))),
+        begin(url, Output::Curl(child, output))
+    }
+}
+
+/// Reads the head of the answer that `output` begins with.
+fn begin(url: &str, output: Output) -> Result<Answer, Refusal> {
+    let mut answer = Answer {
+        url: url.to_owned(),
+        body: BufReader::with_capacity(64 << 10, output),
+        head: Head::default(),
+        goes_on: false,
+        was_cut_off: false,
+    };
+    match Head::read(&mut answer.body) {
+        Ok(Some(head)) => {
+            answer.goes_on = head.status == 206;
+            answer.head = head;
+            Ok(answer)
         }
+        // It ended before a server said anything: curl says why.
+        Ok(None) => Err(answer
+            .end()
+            .err()
+            .unwrap_or_else(|| Refusal::last(format!("{url}: the server gave no answer")))),
+        Err(why) => Err(Refusal::last(format!("{url}: {why}"))),
     }
 }
 
@@ -454,11 +489,35 @@ impl Refusal {
     }
 }
 
+/// What curl writes, or the host's library in its place.
+enum Output {
+    Curl(Child, std::process::ChildStdout),
+    Kept(Box<dyn Answers>),
+}
+
+impl Read for Output {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Output::Curl(_, output) => output.read(into),
+            Output::Kept(answers) => answers.read(into),
+        }
+    }
+}
+
+impl From<Stopped> for Refusal {
+    fn from(Stopped { why, code }: Stopped) -> Refusal {
+        Refusal {
+            why,
+            may_pass: code == TIMED_OUT,
+            code: Some(code),
+        }
+    }
+}
+
 /// A server's answer, whose body is still to be read.
 struct Answer {
     url: String,
-    child: Child,
-    body: BufReader<std::process::ChildStdout>,
+    body: BufReader<Output>,
     head: Head,
     /// The body begins where was asked, and not at the beginning.
     goes_on: bool,
@@ -469,11 +528,15 @@ struct Answer {
 impl Answer {
     /// Waits for curl, once its output ended.
     fn end(&mut self) -> Result<(), Refusal> {
+        let child = match self.body.get_mut() {
+            Output::Kept(answers) => return answers.end().map_err(Refusal::from),
+            Output::Curl(child, _) => child,
+        };
         let mut said = String::new();
-        if let Some(stderr) = self.child.stderr.take() {
+        if let Some(stderr) = child.stderr.take() {
             let _ = stderr.take(4096).read_to_string(&mut said);
         }
-        let ended = self.child.wait();
+        let ended = child.wait();
         let status = ended.map_err(|why| Refusal::last(format!("waiting for curl: {why}")))?;
         if status.success() {
             return Ok(());
@@ -487,13 +550,23 @@ impl Answer {
             code: status.code(),
         })
     }
+
+    /// All that was asked for came: a connection that is kept is free for the next question.
+    fn finish(mut self) {
+        if let Output::Kept(answers) = self.body.get_mut() {
+            // What was read is whole, whatever the server says after it.
+            let _ = answers.end();
+        }
+    }
 }
 
 impl Drop for Answer {
     /// One whose body nobody reads to its end is not downloaded any further.
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Output::Curl(child, _) = self.body.get_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -569,13 +642,16 @@ fn questions(
         What::From(0) => vec![question(None)],
         What::From(from) => vec![question(Some(format!("{from}-")))],
         What::Parts(groups) => (groups.iter())
-            .map(|group| {
-                let parts = group.iter();
-                let parts = parts.map(|part| format!("{}-{}", part.start, part.end - 1));
-                question(Some(parts.collect::<Vec<_>>().join(",")))
-            })
+            .map(|group| question(Some(in_range(group))))
             .collect(),
     }
+}
+
+/// `parts` as a question has them: `0-9,20-29`.
+fn in_range(parts: &[Range<u64>]) -> String {
+    let parts = parts.iter();
+    let parts = parts.map(|part| format!("{}-{}", part.start, part.end - 1));
+    parts.collect::<Vec<_>>().join(",")
 }
 
 /// Several of curl's questions as a file of its settings has them.

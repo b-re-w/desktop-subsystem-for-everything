@@ -85,10 +85,23 @@ pub(super) struct Unpacker {
 }
 
 impl Unpacker {
-    fn new(how: u64) -> Self {
+    pub(super) fn new(how: u64) -> Self {
         Self {
             how,
             zstd: FrameDecoder::new(),
+        }
+    }
+
+    /// What the `stored` bytes of a block hold that has this length word, at most `whole`.
+    pub(super) fn block(
+        &mut self,
+        stored: Vec<u8>,
+        word: u64,
+        whole: usize,
+    ) -> io::Result<Vec<u8>> {
+        match word >> 24 & 1 != 0 {
+            true => Ok(stored),
+            false => self.unpack(&stored, whole),
         }
     }
 
@@ -215,26 +228,7 @@ pub(super) struct Contents {
     pub(super) ends: Vec<(u64, u64)>,
     /// How much a block holds.
     pub(super) whole: usize,
-    how: u64,
-}
-
-impl Contents {
-    pub(super) fn unpacker(&self) -> Unpacker {
-        Unpacker::new(self.how)
-    }
-
-    /// What the `stored` bytes of a block with this length word hold.
-    pub(super) fn unpack(
-        &self,
-        unpacker: &mut Unpacker,
-        stored: Vec<u8>,
-        word: u64,
-    ) -> io::Result<Vec<u8>> {
-        match word >> 24 & 1 != 0 {
-            true => Ok(stored),
-            false => unpacker.unpack(&stored, self.whole),
-        }
-    }
+    pub(super) how: u64,
 }
 
 /// How many bytes a block with this length word has in the image: 0 for a hole.

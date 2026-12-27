@@ -2,9 +2,10 @@
 //! for. It is byte for byte the disk that an install writes of the same image ([`super::squashfs::read`]).
 //!
 //! The names, the owners and the places of all files are in the squashfs' tables, which are less than a
-//! hundredth of it and are read first. With them it is known which block of the image has each byte of the disk.
+//! hundredth of it and are read first. With them it is known which block of the image has each byte of the disk
+//! ([`Layout`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,8 +14,10 @@ use std::time::{Duration, Instant};
 
 use dsx_files::bytes::{length_of, Bytes, Taker};
 use dsx_files::features::Places;
+use dsx_files::pieces::Sum;
 
 use super::erofs::{Later, Writer};
+use super::layout::{overlay, Layout};
 use super::squashfs::{self, Contents};
 use super::wrong;
 
@@ -22,6 +25,14 @@ use super::wrong;
 pub(super) const BLOCK: u64 = 4096;
 /// The most bytes of the disk that are made at once, as they are in memory meanwhile.
 const AT_ONCE: u64 = 64 << 20;
+
+/// Notes how long `unpack` took.
+pub(super) fn unpacked<T>(unpack: impl FnOnce() -> T) -> T {
+    let began = Instant::now();
+    let done = unpack();
+    UNPACKED.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    done
+}
 
 /// How long this program took so far to unpack blocks, in nanoseconds.
 static UNPACKED: AtomicU64 = AtomicU64::new(0);
@@ -122,106 +133,152 @@ impl Seek for Written {
     }
 }
 
-/// The disk of a squashfs.
-pub struct Disk {
-    image: Ahead,
-    contents: Contents,
-    written: Written,
-    /// Where each file's data is, in the order of the disk.
-    files: Vec<Later>,
-    length: u64,
+/// The names of a disk's files and all that is said of them, which are its last part, as they are written to `to`. Its
+/// first block is kept, and nothing is between the two.
+struct Names<W> {
+    beginning: Vec<u8>,
+    from: u64,
+    at: u64,
+    to: W,
 }
 
-/// Bytes of a block that belong to a part of the disk that is asked for.
-struct Share {
-    /// Which of those that are asked for, and where in it.
-    part: usize,
-    at: usize,
-    /// Where they are in the block.
-    from: usize,
-    length: usize,
+impl<W: Write> Write for Names<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = self.at + bytes.len() as u64;
+        if self.at >= self.from {
+            self.to.write_all(bytes)?;
+        } else if end <= BLOCK {
+            self.beginning[self.at as usize..end as usize].copy_from_slice(bytes);
+        } else {
+            return Err(wrong("something is written between a disk's files"));
+        }
+        self.at = end;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
+impl<W> Seek for Names<W> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(_) => None,
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+/// Lays out the disk of `image` with the files where `places` has them, for what is known by `source`: gives where each
+/// file's data is, and writes the disk from there on to `names`, one part after the other.
+pub fn lay_out(
+    image: &Ahead,
+    places: &Places,
+    source: &Sum,
+    names: &mut dyn Write,
+) -> io::Result<Layout<Vec<u8>>> {
+    let mut written = Names {
+        beginning: vec![0; BLOCK as usize],
+        from: places.end,
+        at: 0,
+        to: names,
+    };
+    let (contents, length, files) = laid(image, &mut written, Some(places), &mut |_, _| ())?;
+    Layout::of(
+        &contents,
+        &files,
+        &written.beginning,
+        places.end,
+        length,
+        source,
+    )
+}
+
+/// Writes all of the disk of `image` to `out` but the files' data, and gives where that is and how long the disk is.
+fn laid<W: Write + Seek>(
+    image: &Ahead,
+    out: &mut W,
+    places: Option<&Places>,
+    named: squashfs::Named<'_>,
+) -> io::Result<(Contents, u64, Vec<Later>)> {
+    let began = Instant::now();
+    let mut writer = Writer::new(out)?;
+    let contents = squashfs::lay(image, &mut writer, named)?;
+    let (length, files) = writer.lay(&mut |files| {
+        let Some(places) = places else {
+            return Ok(None);
+        };
+        for file in files {
+            let block = places.blocks.get(file.file as usize);
+            let block = block.ok_or_else(|| wrong("a file has no place on the disk"))?;
+            file.at = u64::from(*block) * BLOCK;
+        }
+        Ok(Some(places.end))
+    })?;
+    LAID.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    Ok((contents, length, files))
+}
+
+/// How many of the first of `wanted` are made at once.
+pub(crate) fn at_once(wanted: &[Range<u64>]) -> usize {
+    let mut bytes = 0;
+    let count = wanted.iter().take_while(|one| {
+        let is_first = bytes == 0;
+        bytes += one.end.saturating_sub(one.start);
+        is_first || bytes <= AT_ONCE
+    });
+    count.count()
+}
+
+/// The disk of a squashfs, all of it in memory but the files' data: for who makes the list of its pieces.
+pub struct Disk {
+    image: Ahead,
+    layout: Layout<Vec<u8>>,
+    written: Written,
 }
 
 impl Disk {
     /// The disk with the files where `places` has them, or one after the other as an install writes them.
     pub fn of(image: Ahead, places: Option<&Places>) -> io::Result<Self> {
-        Self::named(image, places, &mut |_, _| ())
+        Self::named(image, places, &mut |_, _| ()).map(|(disk, _, _)| disk)
     }
 
-    /// The same. `named` hears each file's path, and its number or the path that it is another name of.
+    /// The same, with where each file's data is, in the order of the disk, and how many files the image has, also empty
+    /// ones. `named` hears each file's path, and its number or the path that it is another name of.
     pub(super) fn named(
         image: Ahead,
         places: Option<&Places>,
         named: squashfs::Named<'_>,
-    ) -> io::Result<Self> {
-        let began = Instant::now();
+    ) -> io::Result<(Self, Vec<Later>, usize)> {
         let mut written = Written::default();
-        let mut writer = Writer::new(&mut written)?;
-        let contents = squashfs::lay(&image, &mut writer, named)?;
-        let (length, files) = writer.lay(&mut |files| {
-            let Some(places) = places else {
-                return Ok(None);
-            };
-            for file in files {
-                let block = places.blocks.get(file.file as usize);
-                let block = block.ok_or_else(|| wrong("a file has no place on the disk"))?;
-                file.at = u64::from(*block) * BLOCK;
+        let (contents, length, files) = laid(&image, &mut written, places, named)?;
+        let names = match places {
+            Some(places) => places.end,
+            None => {
+                (files.last()).map_or(BLOCK, |file| (file.at + file.size).next_multiple_of(BLOCK))
             }
-            Ok(Some(places.end))
-        })?;
-        LAID.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        Ok(Self {
+        };
+        let mut beginning = vec![0; BLOCK as usize];
+        let start = 0..BLOCK;
+        for (at, bytes) in &written.parts {
+            overlay(&mut beginning, &start, *at, bytes);
+        }
+        let layout = Layout::of(&contents, &files, &beginning, names, length, &[0; 32])?;
+        let disk = Self {
             image,
-            contents,
+            layout,
             written,
-            files,
-            length,
-        })
-    }
-
-    /// Where the disk of `image` has the files at these paths. One that the image does not have has no part.
-    pub fn parts_of(
-        image: Ahead,
-        places: &Places,
-        paths: &BTreeSet<&str>,
-    ) -> io::Result<Vec<Range<u64>>> {
-        let plain = |path: &[u8]| path.strip_prefix(b"/").unwrap_or(path).to_vec();
-        let wanted: BTreeSet<Vec<u8>> = paths.iter().map(|path| plain(path.as_bytes())).collect();
-        // A file with several names is known by the first, which may be none of these.
-        let (mut numbers, mut first) = (BTreeSet::new(), BTreeMap::new());
-        let disk = Self::named(image, Some(places), &mut |path, file| {
-            let path = plain(path);
-            let number = match file {
-                Ok(number) => {
-                    first.insert(path.clone(), number);
-                    Some(number)
-                }
-                Err(name) => first.get(&plain(name)).copied(),
-            };
-            if wanted.contains(&path) {
-                numbers.extend(number);
-            }
-        })?;
-        let files = disk
-            .files
-            .iter()
-            .filter(|file| numbers.contains(&file.file));
-        Ok(files.map(|file| file.at..file.at + file.size).collect())
-    }
-
-    /// Where each file's data is, in the order of the disk.
-    pub(super) fn files(&self) -> &[Later] {
-        &self.files
-    }
-
-    /// How many files the image has, also empty ones.
-    pub(super) fn count(&self) -> usize {
-        self.contents.files.len()
+        };
+        Ok((disk, files, contents.files.len()))
     }
 
     /// How long the disk is.
     pub fn length(&self) -> u64 {
-        self.length
+        self.layout.length()
     }
 
     /// All of it from the start on, for who makes the list of its pieces.
@@ -232,154 +289,37 @@ impl Disk {
             now: io::Cursor::new(Vec::new()),
         }
     }
-
-    /// Adds the bytes of `file` that the part `index`, which is `wanted` of the disk, has to what is needed of
-    /// each block of the image, by the block's place and its length word.
-    fn needs(
-        &self,
-        file: &Later,
-        index: usize,
-        wanted: &Range<u64>,
-        blocks: &mut BTreeMap<(u64, u64), Vec<Share>>,
-    ) -> io::Result<()> {
-        let broken = || wrong("the squashfs is broken");
-        let data = &self.contents.files[file.file as usize];
-        let whole = self.contents.whole as u64;
-        let from = wanted.start.max(file.at) - file.at;
-        let to = wanted.end.min(file.at + file.size) - file.at;
-        let mut place = data.place;
-        let full = data.blocks.len() as u64 * whole;
-        for (number, &word) in (0..).zip(&data.blocks) {
-            let block = number * whole..((number + 1) * whole).min(file.size);
-            let (first, last) = (from.max(block.start), to.min(block.end));
-            let stored = squashfs::stored(word);
-            // One without bytes is a hole, which the disk has as zeros.
-            if first < last && stored > 0 {
-                blocks.entry((place, word)).or_default().push(Share {
-                    part: index,
-                    at: (file.at + first - wanted.start) as usize,
-                    from: (first - block.start) as usize,
-                    length: (last - first) as usize,
-                });
-            }
-            place += stored;
-        }
-        // The end of the file, which is in a block with those of others.
-        let first = from.max(full);
-        if first < to {
-            let (end, at) = data.end.ok_or_else(broken)?;
-            let &(place, word) = self.contents.ends.get(end as usize).ok_or_else(broken)?;
-            blocks.entry((place, word)).or_default().push(Share {
-                part: index,
-                at: (file.at + first - wanted.start) as usize,
-                from: (at + first - full) as usize,
-                length: (to - first) as usize,
-            });
-        }
-        Ok(())
-    }
-
-    /// Makes the parts `wanted`, and gives `got` each with its number, counted from `before` on.
-    fn make(&self, wanted: &[Range<u64>], before: usize, got: Taker<'_>) -> io::Result<()> {
-        let mut parts = Vec::with_capacity(wanted.len());
-        let mut blocks = BTreeMap::new();
-        for (index, one) in wanted.iter().enumerate() {
-            let mut part = vec![0; length_of(one)?];
-            for (at, bytes) in &self.written.parts {
-                let (first, last) = (one.start.max(*at), one.end.min(at + bytes.len() as u64));
-                if first < last {
-                    let from = (first - at) as usize..(last - at) as usize;
-                    let to = (first - one.start) as usize..(last - one.start) as usize;
-                    part[to].copy_from_slice(&bytes[from]);
-                }
-            }
-            parts.push(part);
-            let next = self
-                .files
-                .partition_point(|file| file.at + file.size <= one.start);
-            let files = self.files[next..].iter();
-            for file in files.take_while(|file| file.at < one.end) {
-                self.needs(file, index, one, &mut blocks)?;
-            }
-        }
-        // How many blocks each part waits for.
-        let mut left = vec![0; parts.len()];
-        blocks
-            .values()
-            .flatten()
-            .for_each(|share| left[share.part] += 1);
-        let blocks: Vec<_> = blocks.into_iter().collect();
-        let places: Vec<_> = (blocks.iter())
-            .map(|((place, word), _)| *place..place + squashfs::stored(*word))
-            .collect();
-        let mut unpacker = self.contents.unpacker();
-        let mut given = 0;
-        // Each part as soon as it and those before it are whole, so that nobody waits for all of them.
-        let mut give = |parts: &mut Vec<Vec<u8>>, left: &[usize]| {
-            while given < parts.len() && left[given] == 0 {
-                given += 1;
-                got(before + given - 1, std::mem::take(&mut parts[given - 1]))?;
-            }
-            io::Result::Ok(())
-        };
-        give(&mut parts, &left)?;
-        let read = self.image.read_each(&places, &mut |index, stored| {
-            let ((_, word), shares) = &blocks[index];
-            let began = Instant::now();
-            let block = self.contents.unpack(&mut unpacker, stored, *word)?;
-            UNPACKED.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            for share in shares {
-                let own = block
-                    .get(share.from..)
-                    .and_then(|own| own.get(..share.length));
-                let own = own.ok_or_else(|| wrong("the squashfs is broken"))?;
-                parts[share.part][share.at..][..share.length].copy_from_slice(own);
-                left[share.part] -= 1;
-            }
-            give(&mut parts, &left)
-        });
-        read
-    }
 }
 
 impl Bytes for Disk {
     fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
         let end = at.checked_add(into.len() as u64);
-        let end = end.filter(|end| *end <= self.length);
         let wanted = at..end.ok_or(io::ErrorKind::UnexpectedEof)?;
-        self.make(&[wanted], 0, &mut |_, bytes| {
+        self.read_each(&[wanted], &mut |_, bytes| {
             into.copy_from_slice(&bytes);
             Ok(())
         })
     }
 
     fn read_each(&self, wanted: &[Range<u64>], got: Taker<'_>) -> io::Result<()> {
-        if wanted.iter().any(|one| one.end > self.length) {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
         let mut done = 0;
         while done < wanted.len() {
-            let mut bytes = 0;
             let rest = &wanted[done..];
-            let count = rest.iter().take_while(|one| {
-                let is_first = bytes == 0;
-                bytes += one.end.saturating_sub(one.start);
-                is_first || bytes <= AT_ONCE
-            });
-            let count = count.count();
-            self.make(&rest[..count], done, got)?;
-            done += count;
+            let rest = &rest[..at_once(rest)];
+            let mut plan = self.layout.plan(rest)?;
+            for (part, one) in plan.parts().iter_mut().zip(rest) {
+                for (at, bytes) in &self.written.parts {
+                    overlay(part, one, *at, bytes);
+                }
+            }
+            plan.get(&self.image, done, got)?;
+            done += rest.len();
         }
         Ok(())
     }
 
     fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
-        let next = self
-            .files
-            .partition_point(|file| file.at + file.size <= part.start);
-        let files = self.files[next..].iter();
-        let files = files.take_while(|file| file.at < part.end);
-        Ok(files.map(|file| file.at..file.at + file.size).collect())
+        Ok(self.layout.along(part))
     }
 }
 
@@ -392,7 +332,7 @@ struct Whole<'a> {
 impl Read for Whole<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         if self.now.position() == self.now.get_ref().len() as u64 {
-            let end = self.disk.length.min(self.at + AT_ONCE);
+            let end = self.disk.length().min(self.at + AT_ONCE);
             let next = self.at..end;
             self.now = io::Cursor::new(self.disk.take(self.at, length_of(&next)?)?);
             self.at = end;

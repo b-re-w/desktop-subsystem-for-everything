@@ -1037,6 +1037,7 @@ impl Bringing {
         };
         self.moved.notify_all();
         drop(follows);
+        self.from.close();
         self.pieces.close();
     }
 
@@ -1419,8 +1420,8 @@ impl Bringing {
         drop(over);
     }
 
-    /// What the pieces are made of rests once nobody gets any, and the program that did ended. Until then it asks for
-    /// one after the other, and each time all of that would be made anew first.
+    /// The connections to where the pieces come from end once nobody gets any, and the program that did ended. Until
+    /// then it asks for one after the other, and each would begin with a new connection.
     fn let_source_rest(&self) {
         let rests = {
             let state = lock(&self.state);

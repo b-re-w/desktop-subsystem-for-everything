@@ -2,7 +2,8 @@
 //!
 //! A server far away takes as long to answer as a message takes to it and back, whatever is asked for.
 //! So many parts are asked for in one question, whose answer has them one after the other, and one curl
-//! has several such questions over the connection it has. Each part is given on as it comes. A server that
+//! has several such questions over the connection it has. The next question goes over that connection too, where the
+//! host's library keeps it, until who reads says that nobody does for a while. Each part is given on as it comes. A server that
 //! does not answer so is asked for each part by itself. When the connection ends in between, the rest is asked for
 //! again, from the first part that did not come whole. When nobody can be reached at all the error is
 //! [`io::ErrorKind::NetworkUnreachable`], and not that a server refused.
@@ -12,7 +13,7 @@ use std::ops::Range;
 
 use dsx_files::bytes::{length_of, Bytes, Taker};
 
-use super::{part_of, Answer, Head, Refusal, Web, What};
+use super::{part_of, Answer, Connections, Head, Refusal, Web, What};
 
 /// The most stretches in one question. A server that takes several takes at least so many: Apache's limit is
 /// 200, and the head of a question may be some 8 KB.
@@ -31,7 +32,8 @@ pub struct Remote {
 
 impl Remote {
     /// What `url` holds, which is `size` bytes long.
-    pub fn new(web: Web, url: impl Into<String>, size: u64) -> Remote {
+    pub fn new(mut web: Web, url: impl Into<String>, size: u64) -> Remote {
+        web.kept = Some(Connections::default());
         Remote {
             web,
             url: url.into(),
@@ -99,6 +101,7 @@ impl Remote {
                 }
             }
         }
+        answer.finish();
         Ok(())
     }
 }
@@ -253,6 +256,12 @@ impl Bytes for Remote {
             }
         }
         Ok(())
+    }
+
+    fn rest(&self) {
+        if let Some(kept) = &self.web.kept {
+            kept.rest();
+        }
     }
 }
 

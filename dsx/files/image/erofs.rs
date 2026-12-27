@@ -16,8 +16,10 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 
 use super::wrong;
+use crate::bytes::Bytes;
 
 const BLOCK: usize = 4096;
 const MAGIC: u32 = 0xE0F5_E1E2;
@@ -683,6 +685,80 @@ pub fn show(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Where `disk`, which [`Writer`] wrote, has the data of the file at `path`. `None` when no file with data is there. No
+/// link on the way is followed. Only the folders on the way are read.
+pub fn data_of(disk: &dyn Bytes, path: &[u8]) -> io::Result<Option<Range<u64>>> {
+    /// More than any folder has.
+    const MOST: u64 = 64 << 20;
+    let broken = || wrong("the disk is broken");
+    let word = |bytes: &[u8], at: usize| {
+        u64::from(u32::from_le_bytes([
+            bytes[at],
+            bytes[at + 1],
+            bytes[at + 2],
+            bytes[at + 3],
+        ]))
+    };
+    let short = |bytes: &[u8], at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let superblock = disk.take(SUPERBLOCK, 128)?;
+    if word(&superblock, 0) != u64::from(MAGIC) {
+        return Err(broken());
+    }
+    let inodes = word(&superblock, 40) * BLOCK as u64;
+    // Its kind, and where its data is.
+    let inode = |number: u64| -> io::Result<(u16, Range<u64>)> {
+        let at = number.checked_mul(SLOT as u64).map(|at| at + inodes);
+        let inode = disk.take(at.ok_or_else(broken)?, INODE)?;
+        let size = word(&inode, 8) | word(&inode, 12) << 32;
+        let from = word(&inode, 16) * BLOCK as u64;
+        let end = from.checked_add(size).ok_or_else(broken)?;
+        Ok((short(&inode, 4) & 0o170_000, from..end))
+    };
+    let mut now = inode(short(&superblock, 14).into())?;
+    for name in parts(path)? {
+        let (FOLDER, data) = now else {
+            return Ok(None);
+        };
+        if data.end - data.start > MOST {
+            return Err(broken());
+        }
+        let mut found = None;
+        let mut at = data.start;
+        while at < data.end && found.is_none() {
+            let block = disk.take(at, (data.end - at).min(BLOCK as u64) as usize)?;
+            at += BLOCK as u64;
+            if block.len() < ENTRY {
+                return Err(broken());
+            }
+            let count = usize::from(short(&block, 8)) / ENTRY;
+            for entry in 0..count {
+                let own = block.get(entry * ENTRY..).filter(|own| own.len() >= ENTRY);
+                let own = own.ok_or_else(broken)?;
+                let rest = block.get(usize::from(short(own, 8))..).ok_or_else(broken)?;
+                // It ends where the next one's name begins, or with the first zero.
+                let is_it = rest.strip_prefix(name.as_slice()).is_some_and(|after| {
+                    let next = (entry + 1 < count).then(|| usize::from(short(own, ENTRY + 8)));
+                    let begins = usize::from(short(own, 8));
+                    match next {
+                        Some(next) => next == begins + name.len(),
+                        None => after.first().is_none_or(|byte| *byte == 0),
+                    }
+                });
+                if is_it {
+                    found = Some(word(own, 0) | word(own, 4) << 32);
+                    break;
+                }
+            }
+        }
+        let Some(number) = found else {
+            return Ok(None);
+        };
+        now = inode(number)?;
+    }
+    let (kind, data) = now;
+    Ok((kind == 0o100_000 && !data.is_empty()).then_some(data))
+}
+
 /// Reads a disk back that [`Writer`] wrote, by the numbers in the disk alone, for the tests of whoever
 /// writes one: it panics at any other disk.
 pub mod read {
@@ -854,6 +930,20 @@ mod tests {
         assert_eq!(files["/bin"].data, b"usr/bin");
         assert_eq!(files["/usr"].mode, 0o040_755);
         assert_eq!((files["/empty"].data.len(), files[""].names), (0, 4));
+        let found = |path: &str| data_of(&disk, path.as_bytes()).unwrap();
+        let data = found("/usr/bin/tool").unwrap();
+        assert_eq!(disk[data.start as usize..data.end as usize], long);
+        for none in [
+            "/usr/bin",
+            "/usr/bin/too",
+            "/usr/bin/tools",
+            "/bin/tool",
+            "/empty",
+            "/dev/console",
+            "/",
+        ] {
+            assert_eq!(found(none), None, "{none}");
+        }
     }
 
     #[test]
