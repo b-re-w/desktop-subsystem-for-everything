@@ -80,9 +80,6 @@ struct hosted_thread {
 	unsigned long number;           /* the host's for the thread, 0 when it has none */
 	unsigned long space;            /* the program's memory it was opened for (pm_space) */
 	void *page;                     /* the vm_page_t that this is in */
-	/* Where the host's pages of the thread are (hosted_space_thread_pages), and a reference to their map. */
-	vm_map_offset_t host_at;
-	vm_map_t host_map;
 	uint64_t fs_base;               /* where the program's FS begins */
 	uint64_t dr6;                   /* what the processor said of the last debug exception */
 	/* FS or GS begins elsewhere than the thread left with: it cannot go on by itself. */
@@ -130,6 +127,8 @@ hosted_is_inside(void)
 extern bool hosted_thread_open(thread_t thread);
 extern void hosted_thread_close(thread_t thread);
 extern void hosted_thread_free(thread_t thread);
+/* In hosted_program.c: waits until the thread the host only began to make is there, and says whether it is. */
+extern bool hosted_thread_begins(struct hosted_thread *hosted);
 /* Whether it has one, for the memory that it uses now. */
 extern bool hosted_thread_is_open(thread_t thread);
 

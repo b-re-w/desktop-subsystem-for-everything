@@ -5,9 +5,9 @@
 //! memory or handle of its own. One side writes (the kernel's process) and one side reads
 //! (the guest process, before its code runs again).
 //!
-//! The kernel's process reaches the queue through its view of the pool ([`Changes::new`]). A
-//! guest process that has no view of the whole pool (Linux) maps only the queue's pages, from the
-//! pool's file, among the host's own pages ([`Changes::map`]).
+//! The kernel's process reaches the queue through its view of the pool ([`Changes::new`]). On
+//! Linux both ends are there: a guest process can reach neither the queue nor the pool, and the
+//! kernel's process applies the changes to it from outside.
 //!
 //! Where a process is given pieces of the pool (Windows), the last words of the queue's pages go
 //! the other way: the process names the pieces it has no page of any more ([`Changes::tell_idle`]),
@@ -86,9 +86,6 @@ enum Keep {
     Pool(Arc<Pool>, u64),
     /// Memory the caller keeps there.
     Given,
-    /// The queue's pages, mapped from the pool's file at their address in this process.
-    #[cfg(target_os = "linux")]
-    Mapped,
 }
 
 /// Whether the kernel's code in the process's compartment may queue changes ([`Changes::open`]).
@@ -135,21 +132,6 @@ impl Drop for Changes {
             #[cfg(not(windows))]
             Keep::Pool(..) => {}
             Keep::Given => {}
-            // The addresses stay the host's own: nothing else lands where the queue was.
-            #[cfg(target_os = "linux")]
-            Keep::Mapped => {
-                // SAFETY: the pages are this value's own mapping, which nothing reads any more.
-                let _ = unsafe {
-                    crate::own::map_fixed(
-                        self.base as u64,
-                        self.pages * PAGE,
-                        libc::PROT_NONE,
-                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                        -1,
-                        0,
-                    )
-                };
-            }
         }
     }
 }
@@ -209,53 +191,6 @@ impl Changes {
         static NOTHING: Nothing = Nothing([const { AtomicU64::new(0) }; PAGE as usize / 8]);
         // SAFETY: the page is there for as long as the process, and is only reached through atomics.
         unsafe { Self::over(NOTHING.0.as_ptr().cast_mut().cast(), 1) }
-    }
-
-    /// The queue in `pages` pages of the pool from `at`, mapped from the pool's file `pool` at
-    /// `place` in this process and nowhere else: the guest process of a host whose processes
-    /// have no view of the whole pool. `place` is among the host's own pages of the process, and
-    /// keeps a reservation that takes no memory when the value goes.
-    ///
-    /// # Safety
-    ///
-    /// The `pages` pages from `place` are the caller's to replace, and stay the value's until it
-    /// goes.
-    #[cfg(target_os = "linux")]
-    pub unsafe fn map(
-        pool: &crate::PoolFile,
-        at: u64,
-        pages: u64,
-        place: u64,
-    ) -> std::io::Result<Self> {
-        let fits = (pages.checked_mul(PAGE))
-            .and_then(|len| at.checked_add(len))
-            .is_some_and(|end| end <= pool.len());
-        if at % PAGE != 0 || place % PAGE != 0 || pages == 0 || !fits {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-        // SAFETY: the caller's contract.
-        unsafe {
-            crate::own::map_fixed(
-                place,
-                pages * PAGE,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                pool.descriptor(),
-                at,
-            )?
-        };
-        Ok(Self {
-            base: place as *mut u8,
-            pages,
-            capacity: Self::capacity_of(pages),
-            queued: AtomicU64::new(0),
-            shared: false,
-            hold: AtomicU64::new(0),
-            #[cfg(windows)]
-            heard: AtomicU64::new(0),
-            keep: Keep::Mapped,
-        }
-        .counted())
     }
 
     /// The queue, whose count goes on from what is in it.
@@ -514,8 +449,7 @@ impl Changes {
     /// memory the page was in before is applied.
     ///
     /// The changes are read from the queue's records one at a time as `apply` goes through them,
-    /// into no memory of their own: a guest process applies them from a signal handler, which
-    /// may not ask the program's allocator for any.
+    /// into no memory of their own.
     pub fn apply<R>(&self, apply: impl FnOnce(Taken<'_>) -> R) -> R {
         self.apply_after(|taken, _| apply(taken))
     }

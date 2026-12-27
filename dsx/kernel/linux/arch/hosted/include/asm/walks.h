@@ -53,6 +53,11 @@ bool hosted_walk_begins(struct vm_area_struct *vma, unsigned long address, struc
 /* The page at `address` came: brings the others. With the same lock. */
 void hosted_walk_goes_on(struct vm_area_struct *vma, unsigned long address, struct hosted_run *run);
 /*
+ * The same where the lock was let go of meanwhile and is held again: something else may be there by now, and
+ * then no others come.
+ */
+void hosted_walk_goes_on_again(struct mm_struct *mm, unsigned long address, struct hosted_run *run);
+/*
  * Ends the run, however it went. With `held` the caller has the lock of the address space, and else the run
  * may take it.
  */
@@ -95,6 +100,8 @@ static inline bool hosted_walk_begins(struct vm_area_struct *vma, unsigned long 
 }
 static inline void hosted_walk_goes_on(struct vm_area_struct *vma, unsigned long address,
 				       struct hosted_run *run) { }
+static inline void hosted_walk_goes_on_again(struct mm_struct *mm, unsigned long address,
+					     struct hosted_run *run) { }
 static inline void hosted_walk_over(struct mm_struct *mm, struct hosted_run *run, bool held) { }
 static inline void hosted_walk_wrote(struct mm_struct *mm, unsigned long from, unsigned long to) { }
 static inline unsigned long hosted_walk_reads(struct vm_area_struct *vma, unsigned long from,

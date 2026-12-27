@@ -364,6 +364,15 @@ static long must(long result, const char *what)
 	return result;
 }
 
+/* How long this thread ran on a processor so far, by the kernel's own count. */
+static word ran_now(void)
+{
+	word at[2];
+
+	must(call(CLOCK, 3, (long)at, 0, 0, 0, 0), "the thread's own time");
+	return at[0] * 1000000000 + at[1];
+}
+
 static word nanoseconds(word counts)
 {
 	return (counts << 20) / rate;
@@ -961,20 +970,26 @@ static void used(long whose, word *own, word *kernel)
  * instruction of the process or of the program it runs, and from its last one until its maker hears.
  * All by the monotonic clock, which every process reads alike. The processes are made by fork, by fork
  * and exec, and by vfork and exec.
+ *
+ * How long the maker itself was on a processor until it goes on is a line of its own: the rest of that time
+ * it waited, for the host or for a turn on a processor, and not for its own work.
  */
 #define MOST_STEPS 32
 static void time_steps(char *own, char **environment, word rounds)
 {
-	static const char *const lines[3][4] = {
+	static const char *const lines[3][5] = {
 		{ "fork, until the maker goes on", "... until the child's first instruction",
-		  "... its last, until the maker hears of its end", "... all of it" },
+		  "... its last, until the maker hears of its end", "... all of it",
+		  "... on a processor, until its maker goes on" },
 		{ "fork and exec, until the maker goes on", "... until the program's first instruction",
-		  "... its last, until the maker hears of its end", "... all of it" },
+		  "... its last, until the maker hears of its end", "... all of it",
+		  "... on a processor, until its maker goes on" },
 		{ "vfork and exec, until the maker goes on",
 		  "... until the program's first instruction",
-		  "... its last, until the maker hears of its end", "... all of it" },
+		  "... its last, until the maker hears of its end", "... all of it",
+		  "... on a processor, until its maker goes on" },
 	};
-	static word times[4][MOST_STEPS];
+	static word times[5][MOST_STEPS];
 	char place[2] = { 0, 0 };
 	char *arguments[] = { own, "+", place, 0 };
 	half pipe[2];
@@ -991,7 +1006,7 @@ static void time_steps(char *own, char **environment, word rounds)
 		used(0, &before[0], &before[1]);
 		used(-1, &before[2], &before[3]);
 		for (at = 0; at < rounds; at++) {
-			word from = clock_now(), goes_on, began, heard;
+			word ran = ran_now(), from = clock_now(), goes_on, began, heard;
 			half status = 0;
 			long child;
 
@@ -1013,6 +1028,7 @@ static void time_steps(char *own, char **environment, word rounds)
 				}
 			}
 			goes_on = clock_now();
+			times[4][at] = ran_now() - ran;
 			must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
 			heard = clock_now();
 			if (status != ANSWER << 8)
@@ -1025,7 +1041,7 @@ static void time_steps(char *own, char **environment, word rounds)
 		}
 		used(0, &after[0], &after[1]);
 		used(-1, &after[2], &after[3]);
-		for (line_of = 0; line_of < 4; line_of++)
+		for (line_of = 0; line_of < 5; line_of++)
 			tell_times(lines[way][line_of], times[line_of], rounds);
 		put("cost: ... on a processor (ns), the maker's code and kernel, the child's:");
 		for (processor = 0; processor < 4; processor++)
@@ -3009,7 +3025,8 @@ void begin(word *start)
 	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
-	time_steps(arguments[0], environment, part == 1 ? 20 : 4);
+	/* Whether a processor is free for the maker differs from one to the next: four of them say little. */
+	time_steps(arguments[0], environment, 20);
 	grow();
 	time_processes(arguments[0], environment, part == 1 ? 10 : 3, "as large as an app: made",
 		       "as large as an app: ended and waited for",

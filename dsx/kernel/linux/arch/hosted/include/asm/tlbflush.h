@@ -94,6 +94,8 @@ void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long
 void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end);
 /* The same for what the task changed and for what others did who have not told the host yet. */
 void hosted_gather_flush_all(struct mm_struct *mm);
+/* The pages of a flush are let go of next. */
+void hosted_pages_go(void);
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

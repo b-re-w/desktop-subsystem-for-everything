@@ -79,6 +79,8 @@ static inline void tlb_flush(struct mmu_gather *tlb)
 	}
 	hosted_walks_gone(tlb->mm, tlb->start, tlb->end);
 	hosted_gather_flush(tlb->mm, tlb->start, tlb->end);
+	if (tlb->active && tlb->active->nr)
+		hosted_pages_go();
 }
 
 #endif

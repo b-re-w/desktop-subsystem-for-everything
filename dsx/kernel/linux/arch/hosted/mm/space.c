@@ -32,6 +32,7 @@
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
 
+#include <asm/ending.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
@@ -122,6 +123,9 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.walks = NULL;
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
+	atomic_set(&mm->context.leaving, 0);
+	atomic_set(&mm->context.lives, 0);
+	mm->context.stops = false;
 	mm->context.vdso = 0;
 #ifdef CONFIG_HOSTED_ARM64
 	/* The host's process may have been another program's. */
@@ -425,11 +429,16 @@ void destroy_context(struct mm_struct *mm)
  * nobody else lives in the old address space: a process made by vfork shares its maker's. The
  * caller still holds the old space, so its count is 1 then. A kernel thread that becomes a
  * process has no thread on the host, and `prev` is not its own.
+ *
+ * Nor can it when that process stays (hosted_space_stays), or while a thread that the old program had
+ * besides the caller may still be on its pages of the host's (mm/host.c), where the new one's map could
+ * have something else: the caller's own are counted by now.
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
+	hosted_lives(current, next);
 	if (current->thread.guest && prev->context.space && !hosted_space_stays(prev) &&
-	    atomic_read(&prev->mm_users) == 1) {
+	    atomic_read(&prev->context.leaving) <= 1 && atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 		/* The host process's own pages stay where they are (mm/host.c). */
@@ -1334,6 +1343,22 @@ void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned lon
 	settle(mm);
 }
 
+/*
+ * A page that came a moment ago is held by the list of new pages of the processor it came on, until that
+ * has enough of them. So it would not be free with the flush that takes it from its program, and a process
+ * that has its own memory would first be told to keep the page out of the program's reach, then to put it
+ * somewhere else as the next one comes there, and at last that it is free: a thread of it wakes for each.
+ * Emptied here, the list lets the page go with the flush, and the process hears of both at once. The pages
+ * of it go where they would have gone a little later, and nothing else changes. That takes the lock of the
+ * lists of pages once for each flush that frees some, which is far less than a wake. A page that came on
+ * another processor stays held.
+ */
+void hosted_pages_go(void)
+{
+	if (hosted_host->passes)
+		lru_add_drain();
+}
+
 /* The first that has the number `from` or a later one. The caller holds mm->context.lock. */
 static struct hosted_gather *gather_from(struct mm_struct *mm, unsigned long from)
 {
@@ -1629,3 +1654,10 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned l
 	hosted_walks_gone(vma->vm_mm, start, end);
 	take_away(vma->vm_mm, start, end, HOSTED_SPENT_FLUSH_RANGE);
 }
+
+static int __init say_zeros(void)
+{
+	hosted_host->page_of_zeros(__pa(empty_zero_page));
+	return 0;
+}
+core_initcall(say_zeros);

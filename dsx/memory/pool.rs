@@ -100,6 +100,10 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// Whether what [`Pool::empty`] takes is gone for every process that shows the pages too, and each
+    /// page takes memory again only once one of them touches it.
+    pub const EMPTIES_FOR_ALL: bool = host::Section::EMPTIES_FOR_ALL;
+
     /// A pool of up to `len` bytes, a whole number of pages. No page of it is committed yet.
     pub fn create(len: u64) -> Result<Self> {
         Self::make(len, 0, crate::VIEW)

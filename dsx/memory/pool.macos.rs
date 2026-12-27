@@ -350,6 +350,9 @@ unsafe impl Send for Section {}
 unsafe impl Sync for Section {}
 
 impl Section {
+    /// The host takes the pages when it needs some, and until then a process may find what was there.
+    pub(crate) const EMPTIES_FOR_ALL: bool = false;
+
     pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
         let host_page = mach::host_page();
         if len % host_page != 0 || room % host_page != 0 {

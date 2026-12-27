@@ -75,6 +75,9 @@ mod kernel_memory;
 // for both kinds of processor, and tested, everywhere.
 #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 pub mod inside;
+#[cfg(target_os = "linux")]
+#[path = "own_call.linux.rs"]
+mod own_call;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")

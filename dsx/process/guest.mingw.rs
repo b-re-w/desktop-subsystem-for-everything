@@ -1206,6 +1206,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 // One longer than the channel has room for is not told: the kernel hears 0.
                 let fits = channel.leave_state(&area);
                 request = Request::Extended {
+                    at: 0,
                     len: if fits { area.len() as u64 } else { 0 },
                     features: registers::features(thread),
                 };
@@ -1299,18 +1300,13 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
-            Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())
             }
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.
-            Reply::Pass(_)
-            | Reply::Host(_)
-            | Reply::Wait { .. }
-            | Reply::TakeDescriptor { .. }
-            | Reply::Narrow { .. } => {
+            Reply::Pass(_) | Reply::Host(_) | Reply::Wait { .. } | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
             Reply::End | Reply::Exit(_) | Reply::Empty => {
