@@ -161,6 +161,14 @@ unsafe impl GlobalAlloc for Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// The heap is the whole process's, and one of the tests counts what is in it: they take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn turn() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn layout(size: usize) -> Layout {
         Layout::from_size_align(size, 8).unwrap()
@@ -169,6 +177,7 @@ mod tests {
     /// A few blocks of each of many sizes, as a guest's process has.
     #[test]
     fn nfr1_few_blocks_of_many_sizes_take_little_more_than_themselves() {
+        let _turn = turn();
         begin();
         let sizes = || (1..=60).flat_map(|size| std::iter::repeat_n(size * 32, 24));
         let (blocks, held) = crate::heap::takes_of(heap());
@@ -194,6 +203,7 @@ mod tests {
 
     #[test]
     fn nfr1_a_block_keeps_what_is_in_it_from_one_heap_to_the_other() {
+        let _turn = turn();
         begin();
         // SAFETY: the block is read and written inside its length, and is freed once.
         unsafe {
