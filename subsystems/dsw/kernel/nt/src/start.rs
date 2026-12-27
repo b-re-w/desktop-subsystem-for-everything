@@ -1728,7 +1728,7 @@ mod tests {
         #[cfg(windows)]
         fn interrupted(arms: &[[u8; 10]]) -> (Ended, u32, Option<String>) {
             use std::sync::mpsc::{channel, RecvTimeoutError};
-            const HANDLER: usize = 112;
+            const HANDLER: u32 = 64;
             let memory = Pool::create(64 << 20).unwrap();
             // `xor r8d, r8d`, `mov r9, rcx`. The controller is turned on: `mov dword ptr [rcx + 0xF0], 0x1FF`.
             let mut code = vec![0x45, 0x31, 0xC0, 0x49, 0x89, 0xC9];
@@ -1742,30 +1742,38 @@ mod tests {
             // the processor likes.
             code.extend([0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0]);
             code.extend([0x48, 0x8B, 0x0D]);
-            code.extend((DATA - CODE - begin as u32 - 17).to_le_bytes());
+            code.extend((DATA + 0x100 - CODE - begin as u32 - 17).to_le_bytes());
             code.extend([0x51, 0x5A, 0xFA, 0x44, 0x89, 0xC0, 0xC3]);
-            // The handler: `inc r8d`, `mov dword ptr [r9 + 0xB0], 0`, `iretq`.
-            assert!(code.len() < HANDLER);
-            code.resize(HANDLER, 0xCC);
-            code.extend([0x41, 0xFF, 0xC0, 0x41, 0xC7, 0x81, 0xB0, 0, 0, 0]);
-            code.extend([0, 0, 0, 0, 0x48, 0xCF]);
+            // The handler: `inc r8d`, `mov dword ptr [r9 + 0xB0], 0`, `iretq`. It is in another page, as a kernel's is:
+            // AMD's processors seem to tell nothing of an `iretq` that ends the telling of instructions, and so would go on in
+            // the page that they had for it.
+            let mut handler = vec![0xCC; HANDLER as usize];
+            handler.extend([0x41, 0xFF, 0xC0, 0x41, 0xC7, 0x81, 0xB0, 0, 0, 0]);
+            handler.extend([0, 0, 0, 0, 0x48, 0xCF]);
+            let handler = Program {
+                base: 0x1_8000_0000,
+                code: handler,
+                exports: vec![("Handler", Gives::At(CODE + HANDLER))],
+                ..Program::default()
+            };
             let own = Program {
                 base: 0x1_8000_0000,
                 code,
-                data: vec![(0, 0x1234u64.to_le_bytes().to_vec())],
+                data: vec![(0x100, 0x1234u64.to_le_bytes().to_vec())],
+                imports: vec![("handler.dll", vec!["Handler"])],
                 exports: vec![("Own", Gives::At(CODE))],
                 ..Program::default()
             };
-            let files = Files([("hal.dll", own.file())].into());
+            let files = Files([("hal.dll", own.file()), ("handler.dll", handler.file())].into());
             let mut ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
             let library = &ready.linked.libraries[0];
-            let data = library.base + u64::from(DATA);
+            let data = library.base + u64::from(DATA) + 0x100;
             let entry = library.export("Own").unwrap();
+            let handler = ready.linked.libraries[1].export("Handler").unwrap();
             let tables = register(&ready.start, Reg::Cr3);
             let write = |at: u64, bytes: &[u8]| {
                 crate::space::write(&memory, tables, at, bytes).unwrap();
             };
-            let handler = entry + HANDLER as u64;
             let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
             let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
             write(ready.start.gates.base + u64::from(VECTOR) * 16, &gate);
