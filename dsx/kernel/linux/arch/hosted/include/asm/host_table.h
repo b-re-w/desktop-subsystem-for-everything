@@ -1425,6 +1425,14 @@ struct hosted_host {
 	long (*file_goes)(unsigned long open, unsigned long *pieces, unsigned long capacity);
 	void (*file_left)(unsigned long open, unsigned long piece, unsigned long gone);
 	void (*file_used)(unsigned long open, unsigned long piece, unsigned long ends);
+	/*
+	 * The host's volume is full. room_want asks whoever has files that come let some of what nobody uses go, for `bytes`
+	 * at least, on the volume of the open file `open`, or of the folder `folder` when `open` is 0. It gives a number, or 0
+	 * when there is nothing. room_made says with it whether room was made (1), none could be (-1), or that is not known
+	 * yet (0): the host sets HOSTED_IRQ_PIECES once it is.
+	 */
+	long (*room_want)(unsigned long open, unsigned long folder, unsigned long bytes);
+	long (*room_made)(unsigned long number);
 };
 
 #endif

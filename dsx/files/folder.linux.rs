@@ -58,6 +58,11 @@ pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
         .open(path)
 }
 
+/// The number of the volume that a file is on.
+pub(super) fn volume(file: &File) -> Result<u64> {
+    file.metadata().map(|about| about.dev())
+}
+
 /// Where the host says the file is, with every link on the way followed.
 pub(super) fn real_path(file: &File) -> Result<PathBuf> {
     std::fs::read_link(itself(file))

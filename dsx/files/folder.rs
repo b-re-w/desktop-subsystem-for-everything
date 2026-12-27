@@ -135,6 +135,10 @@ trait Opener: Send + Sync {
     fn remove(&self, path: &str, kind: u32) -> Result<(), Errno>;
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<(), Errno>;
     fn space(&self, path: &str) -> Result<(u64, u64), Errno>;
+    /// The host's number of the volume that the folder is on, when it is one and on one.
+    fn volume(&self) -> Result<u64, Errno> {
+        Err(errno::EIO)
+    }
     /// The names in the folder at `path`, when it is the one with `id`.
     fn list(&self, path: &str, id: u64) -> Result<Vec<Entry>, Errno>;
     /// Returns when the names in the folder at `path` are on the disk, when it is the one with
@@ -409,6 +413,14 @@ impl Opener for Own {
         }
     }
 
+    fn volume(&self) -> Result<u64, Errno> {
+        let folder = self.below("/")?.ok_or(errno::EIO)?;
+        let folder = host::open(&folder.place.path, host::For::Looking);
+        folder
+            .and_then(|folder| host::volume(&folder))
+            .map_err(number_of)
+    }
+
     fn list(&self, path: &str, id: u64) -> Result<Vec<Entry>, Errno> {
         match self.known(path, id, host::For::Reading)? {
             Opened {
@@ -493,6 +505,7 @@ struct Shelf {
     /// How the program is reached that offers folders, which also has the content of files brought.
     connect: OnceLock<Connect>,
     news: coming::News,
+    rooms: Arc<coming::Rooms>,
 }
 
 impl Shelf {
@@ -768,25 +781,47 @@ impl Folders {
                 Ok(written) => done += written,
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) if done > 0 => break,
-                Err(why) => {
-                    let why = number_of(why);
-                    if why == errno::ENOSPC {
-                        self.is_full();
-                    }
-                    return Err(why);
-                }
+                Err(why) => return Err(number_of(why)),
             }
         }
         Ok(done)
     }
 
-    /// A write found the host's disk full. Who brings the pieces of files may let go of some then, which
-    /// gives room to the writes after it.
-    fn is_full(&self) {
+    /// The files whose content comes that are open, on the volume that `volume` is the number of.
+    fn coming_on(&self, volume: u64) -> Vec<Arc<coming::Coming>> {
         let open: Vec<_> = self.shelf.files().values().cloned().collect();
+        let mut found: Vec<Arc<coming::Coming>> = Vec::new();
         for coming in open.iter().filter_map(|open| open.coming.get()) {
-            coming.is_full();
+            if coming.volume() == Some(volume) && !found.iter().any(|one| Arc::ptr_eq(one, coming))
+            {
+                found.push(Arc::clone(coming));
+            }
         }
+        found
+    }
+
+    /// The host's volume of an open file, or of a folder when `open` is 0, is full: has who brings the content
+    /// of files there let go of `bytes` of what nobody uses, or as much as there is. Gives the number to ask
+    /// [`Folders::room_made`] with, or 0 when there is no such file. [`Folders::on_pieces`] is told when it is
+    /// worth to ask.
+    pub fn want_room(&self, open: u64, folder: usize, bytes: u64) -> Result<u64, Errno> {
+        let volume = match open {
+            0 => self.shelf.opener(folder)?.volume()?,
+            open => host::volume(self.known(open)?.file()?).map_err(number_of)?,
+        };
+        let files = self.coming_on(volume);
+        Ok(self.shelf.rooms.want(files, bytes))
+    }
+
+    /// How much of an open file whose content comes goes at once when its volume is full.
+    pub fn spare_of(&self, open: u64) -> Result<u64, Errno> {
+        let open = self.known(open)?;
+        Ok(open.coming.get().ok_or(errno::EINVAL)?.spare())
+    }
+
+    /// Whether the room of that number was made, or `None` as long as that is not known. It is told once.
+    pub fn room_made(&self, number: u64) -> Option<bool> {
+        self.shelf.rooms.made(number)
     }
 
     /// Whether the content of an open file comes a piece at a time ([`crate::pieces`]). Of one that does,
@@ -802,9 +837,11 @@ impl Folders {
             shared.map(|shared| shared.name.clone()).ok_or(errno::EIO)?
         };
         let connect = self.shelf.connect.get().cloned();
-        let news = Arc::clone(&self.shelf.news);
+        let news = (Arc::clone(&self.shelf.news), Arc::clone(&self.shelf.rooms));
+        let volume = host::volume(open.file()?).ok();
         let opener = &*open.opener;
-        let coming = coming::Coming::of(opener, connect, &folder, &open.path, length, news)?;
+        let file = (&*open.path, length, volume);
+        let coming = coming::Coming::of(opener, connect, &folder, file, news)?;
         Ok(match coming {
             Some(coming) => open.coming.set(coming).is_ok(),
             None => false,
@@ -1070,7 +1107,14 @@ impl Folders {
     /// The size of the disk that `path` of folder `folder` is on, and what is free of it for the
     /// user. The folder that has the drives is on none.
     pub fn space(&self, folder: usize, path: &[u8]) -> Result<(u64, u64), Errno> {
-        self.shelf.opener(folder)?.space(text(path)?)
+        let opener = self.shelf.opener(folder)?;
+        let (total, free) = opener.space(text(path)?)?;
+        // What of files goes before a write finds no room is room for the guest. Only that counts which is sure to
+        // go: a guest that is told of too much begins with what it cannot end.
+        let files = opener.volume().map(|volume| self.coming_on(volume));
+        let files = files.unwrap_or_default();
+        let spare: u64 = files.iter().map(|coming| coming.spare()).sum();
+        Ok((total, (free + spare).min(total)))
     }
 
     fn known(&self, open: u64) -> Result<Arc<Open>, Errno> {
@@ -1116,6 +1160,16 @@ fn entries(
     };
     let names = host::names(folder).map_err(number_of)?;
     Ok(names.into_iter().filter_map(entry).collect())
+}
+
+/// Whether two files or folders are on the same volume of the host's. What cannot be looked at is on none.
+pub fn is_same_volume(one: &Path, other: &Path) -> bool {
+    let volume = |path: &Path| {
+        let file = host::open(path, host::For::Looking).ok()?;
+        host::volume(&file).ok()
+    };
+    let volume_of_one = volume(one);
+    volume_of_one.is_some() && volume_of_one == volume(other)
 }
 
 /// Where each drive of the host is that the guest sees at `/` of [`EVERY_DRIVE`] now, by the name

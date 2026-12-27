@@ -1130,3 +1130,9 @@ call file_ready(open: u64, at: u64, length: u64, asked: words_out) -> i64
 call file_goes(open: u64, pieces: words_out, capacity: u64) -> i64
 call file_left(open: u64, piece: u64, gone: u64)
 call file_used(open: u64, piece: u64, ends: u64)
+/// The host's volume is full. room_want asks whoever has files that come let some of what nobody uses go, for `bytes`
+/// at least, on the volume of the open file `open`, or of the folder `folder` when `open` is 0. It gives a number, or 0
+/// when there is nothing. room_made says with it whether room was made (1), none could be (-1), or that is not known
+/// yet (0): the host sets HOSTED_IRQ_PIECES once it is.
+call room_want(open: u64, folder: u64, bytes: u64) -> i64
+call room_made(number: u64) -> i64

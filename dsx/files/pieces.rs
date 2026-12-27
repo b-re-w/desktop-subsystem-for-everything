@@ -41,7 +41,7 @@ const MAGIC: &[u8; 8] = b"dsxsums1";
 pub(crate) const HEAD: usize = 16;
 /// What the names of the two files beside it end with.
 pub(crate) const SUMS: &str = ".sums";
-const HERE: &str = ".here";
+pub(crate) const HERE: &str = ".here";
 
 pub type Sum = [u8; 32];
 

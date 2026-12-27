@@ -290,7 +290,7 @@ static int disk_move(struct disk *disk, char *bytes, unsigned long at, unsigned 
 		if (disk->room)
 			some = room_find(disk->room, from, some, &open, &from);
 		if (write)
-			moved = hosted_host->file_write(open, from, bytes + done, some);
+			moved = hosted_file_write(open, from, bytes + done, some);
 		else
 			moved = hosted_host->file_read(open, from, bytes + done, some);
 		/* The host's volume was full after some of it: the next call says so. */
@@ -522,7 +522,7 @@ static int disk_zeros(struct disk *disk, u64 at, u64 length)
 		}
 		for (; !error && at < next; at += min_t(u64, next - at, PAGE_SIZE << order)) {
 			unsigned long some = min_t(u64, next - at, PAGE_SIZE << order);
-			long put = hosted_host->file_write(disk->open, at, page_address(pages), some);
+			long put = hosted_file_write(disk->open, at, page_address(pages), some);
 
 			if (put != some)
 				error = put < 0 ? put : -EIO;
@@ -1051,23 +1051,6 @@ static int disk_remove(const char *name)
 	disk_end(disk);
 	put_disk(gendisk);
 	return 0;
-}
-
-/* The host wants pieces of some disk's file to go. */
-static void disks_go(struct work_struct *work)
-{
-	struct disk *disk;
-
-	mutex_lock(&disks_lock);
-	list_for_each_entry(disk, &disks, among)
-		pieces_go(&disk->pieces);
-	mutex_unlock(&disks_lock);
-}
-static DECLARE_WORK(goes, disks_go);
-
-void hosted_goes_interrupt(void)
-{
-	schedule_work(&goes);
 }
 
 /* What the command line asks for. It is kept as long as the kernel runs. */

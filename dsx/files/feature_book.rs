@@ -4,6 +4,11 @@
 //! full, the one first that was not used for longest. One that the user chose never does, nor one that a
 //! feature needs which stays. What the guest starts with is no feature's to give: it stays whatever goes.
 //!
+//! A use is told as a piece is shown to the guest first and as a program ends that had it in its memory. A guest
+//! that runs for long may read a piece every day which was shown long ago, and nobody hears of it. So before a
+//! feature goes that was shown to the guest, its pieces are shown no more, and it is on trial ([`Use::on_trial`])
+//! for a week: whoever reads one has it shown anew, and that is told.
+//!
 //! Everything here is worked out from what the files say, when somebody asks for it or something happened.
 
 use std::collections::BTreeSet;
@@ -17,6 +22,10 @@ use crate::pieces::{place, Here};
 /// A day, counted from the first of 1970.
 pub type Day = u32;
 
+/// What [`Use::days`] says of a feature that is on trial, and how long that lasts.
+const TRIAL: u32 = 3;
+const TRIAL_DAYS: u32 = 7;
+
 /// When a feature was used: the last day, and on how many days, of which more than two are as two.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Use {
@@ -29,8 +38,26 @@ impl Use {
     /// How long one is in its file.
     pub const LENGTH: usize = 8;
 
+    /// Its pieces are shown no more since `day`: when nobody uses it for a week from then on it goes.
+    pub fn on_trial(&mut self, day: Day) -> bool {
+        *self = Self {
+            last: day,
+            days: TRIAL,
+        };
+        true
+    }
+
+    /// Whether it is on trial, or was as it went.
+    pub fn is_on_trial(self) -> bool {
+        self.days == TRIAL
+    }
+
     /// It is used on `day`. Whether that is news.
     pub fn on(&mut self, day: Day) -> bool {
+        if self.is_on_trial() {
+            *self = Self { last: day, days: 2 };
+            return true;
+        }
         if self.last >= day {
             return false;
         }
@@ -243,6 +270,10 @@ impl Book {
             for need in self.with_needs(&[one]) {
                 let of = &mut uses[need as usize];
                 *of = match (*of, own) {
+                    // A trial of another is no use of this one.
+                    (Some(of), Some(own)) if own.is_on_trial() => Some(of),
+                    (Some(of), Some(own)) if of.is_on_trial() && own.last < of.last => Some(of),
+                    (Some(of), Some(own)) if of.is_on_trial() => Some(own),
                     (Some(of), Some(own)) => Some(Use {
                         last: of.last.max(own.last),
                         days: of.days.max(own.days),
@@ -259,7 +290,11 @@ impl Book {
         let uses = self.uses_with_needs();
         let ends = self.unchosen().into_iter().filter_map(move |one| {
             let of = uses[one as usize]?;
-            let days = if of.days > 1 { after.often } else { after.once };
+            let days = match of.days {
+                TRIAL => TRIAL_DAYS,
+                0 | 1 => after.once,
+                _ => after.often,
+            };
             Some((of.last.saturating_add(days), one))
         });
         ends.collect::<Vec<_>>().into_iter()
@@ -283,21 +318,18 @@ impl Book {
         all.filter(|&one| self.is_there(one)).collect()
     }
 
-    /// Those to go for `bytes` of room, the longest unused first, whatever day it is. All that could, when that
-    /// is less.
-    pub fn for_room(&self, bytes: u64) -> BTreeSet<u32> {
-        let mut ends: Vec<_> = self.ends(After { once: 0, often: 0 }).collect();
-        ends.sort_unstable();
-        let mut room = 0;
-        let mut these = BTreeSet::new();
-        for (_, one) in ends {
-            if room >= bytes {
-                break;
-            }
-            room += self.size(self.there(one));
-            these.insert(one);
-        }
-        these
+    /// Whether a feature is on trial.
+    pub fn is_on_trial(&self, number: u32) -> bool {
+        self.uses[number as usize].is_on_trial()
+    }
+
+    /// Those that could go for room on a full disk, the longest unused first, whatever day it is.
+    pub fn for_room(&self) -> Vec<u32> {
+        let uses = self.uses_with_needs();
+        let last = |one: u32| Some((uses[one as usize]?.last, one));
+        let mut all: Vec<_> = self.unchosen().into_iter().filter_map(last).collect();
+        all.sort_unstable();
+        all.into_iter().map(|(_, one)| one).collect()
     }
 
     /// How each feature is that has a piece, in the order of their names.
@@ -449,17 +481,17 @@ mod tests {
         now.kept.extend([2, 3]);
         let gone = book(&now).expired(Day::MAX, after);
         assert_eq!(gone, [shell, TABLES, VIEWER].into());
-        assert_eq!(book(&now).for_room(u64::MAX), gone);
+        let all: BTreeSet<u32> = book(&now).for_room().into_iter().collect();
+        assert_eq!(all, gone);
         now.kept = (0..13).collect();
         assert_eq!(book(&now).next_end(after), None);
-        assert_eq!(book(&now).for_room(u64::MAX), [].into());
+        assert_eq!(book(&now).for_room(), []);
     }
 
     #[test]
     fn x_fr38_for_room_the_longest_unused_go_first() {
         let book = book(&all_here());
-        assert_eq!(book.for_room(1), [TABLES].into());
-        assert_eq!(book.for_room(2 * PIECE + 1), [TABLES, VIEWER].into());
+        assert_eq!(book.for_room(), [TABLES, VIEWER, EDITOR, SHARED, 2]);
         assert_eq!(book.unknown(), [SHARED, TABLES]);
     }
 
@@ -486,6 +518,24 @@ mod tests {
         assert_eq!((first, nobodys), (2 * PIECE, PIECE + 100));
         let sizes: u64 = rows.iter().map(|row| row.size).sum();
         assert_eq!(first + nobodys + sizes, 7 * PIECE + 100);
+    }
+
+    #[test]
+    fn x_fr38_one_that_was_shown_for_long_goes_a_week_after_nobody_asked_for_it() {
+        let after = After::default();
+        let mut now = all_here();
+        now.uses[VIEWER as usize] = (200, TRIAL);
+        // It is on trial, and what only it needs has its own day.
+        assert!(book(&now).is_on_trial(VIEWER));
+        assert!(!book(&now).expired(206, after).contains(&VIEWER));
+        assert!(book(&now).expired(207, after).contains(&VIEWER));
+        // The editor was used since, and what both need with it.
+        now.uses[EDITOR as usize] = (203, 2);
+        assert!(!book(&now).expired(207, after).contains(&SHARED));
+        let mut one = Use::default();
+        one.on_trial(200);
+        assert!(one.on(200) && !one.on(200), "a use on the same day ends it");
+        assert_eq!(one, Use { last: 200, days: 2 });
     }
 
     #[test]

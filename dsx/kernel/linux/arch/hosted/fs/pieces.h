@@ -47,9 +47,6 @@ int pieces_ready(struct pieces *pieces, u64 at, u64 length);
  */
 int pieces_come(struct pieces *pieces);
 
-/* Has the pieces go that the host wants to (file_goes), but those that somebody uses. May wait. */
-void pieces_go(struct pieces *pieces);
-
 /*
  * What is read between these is there from the last pieces_ready() on: no piece goes meanwhile that was there
  * then. pieces_use() says whether the bytes are there, as pieces_ready(), and does not wait: -EAGAIN when it would.

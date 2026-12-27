@@ -516,8 +516,20 @@ void hosted_gone_interrupt(void);
 void hosted_pieces_interrupt(void);
 /* Says what files that come `mm`, which nobody has any more, had in its memory. */
 void hosted_pieces_exit(struct mm_struct *mm);
-/* In fs/disk.c. */
 void hosted_goes_interrupt(void);
+
+/*
+ * As the host's calls of these names. When its volume is full, pieces of files that can come again go first, and
+ * the call is made again: it fails only once nothing of that is left. May wait.
+ */
+long hosted_file_write(unsigned long open, unsigned long at, const char *bytes, unsigned long length);
+long hosted_file_reserve(unsigned long open, unsigned long at, unsigned long length);
+long hosted_file_fill(unsigned long open, unsigned long at, unsigned long length);
+long hosted_file_skip(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
+long hosted_file_make(unsigned long folder, const char *path, unsigned long length, unsigned long kind,
+		      struct hosted_about *about);
+/* The same for `call(of)`, which needs `bytes` where the host's folder `folder` is. */
+long hosted_with_room(unsigned long folder, u64 bytes, long (*call)(void *), void *of);
 #else
 static inline void hosted_pieces_interrupt(void)
 {
@@ -529,6 +541,17 @@ static inline void hosted_pieces_exit(struct mm_struct *mm)
 
 static inline void hosted_goes_interrupt(void)
 {
+}
+
+#define hosted_file_write	hosted_host->file_write
+#define hosted_file_reserve	hosted_host->file_reserve
+#define hosted_file_fill	hosted_host->file_fill
+#define hosted_file_skip	hosted_host->file_skip
+#define hosted_file_make	hosted_host->file_make
+
+static inline long hosted_with_room(unsigned long folder, u64 bytes, long (*call)(void *), void *of)
+{
+	return call(of);
 }
 #endif
 /* The host's process of `task`'s program, whose space is `space`, is gone. */

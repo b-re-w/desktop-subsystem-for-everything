@@ -2766,6 +2766,27 @@ fn file_used(open: u64, piece: u64, ends: u64) {
 }
 }
 
+kernel_abi! {
+fn room_want(open: u64, folder: u64, bytes: u64) -> i64 {
+    with_folders(|folders| folders.want_room(open, folder as usize, bytes))
+}
+}
+
+kernel_abi! {
+fn room_made(number: u64) -> i64 {
+    let made = with_folders(|folders| {
+        let made = folders.room_made(number);
+        Ok(made.map_or(0, |made| if made { 1 } else { 2 }))
+    });
+    // One that nobody knows was not made.
+    if made == 1 || made == 0 {
+        made
+    } else {
+        -1
+    }
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 

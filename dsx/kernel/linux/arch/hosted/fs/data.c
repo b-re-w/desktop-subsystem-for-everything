@@ -361,14 +361,14 @@ long data_open_host(struct data_fs *fs, unsigned long ino, struct hosted_about *
 	answer = hosted_host->file_open(fs->folder, path, length, how, about, &open);
 	if (answer != -ENOENT || !make)
 		return answer == -ENOENT ? 0 : answer ?: (long)open;
-	answer = hosted_host->file_make(fs->folder, path, length, HOSTED_FILE, about);
+	answer = hosted_file_make(fs->folder, path, length, HOSTED_FILE, about);
 	if (answer == -ENOENT) {
 		/* The first of 4096 numbers: its folder is made too. */
-		answer = hosted_host->file_make(fs->folder, path, folder_length, HOSTED_FOLDER,
+		answer = hosted_file_make(fs->folder, path, folder_length, HOSTED_FOLDER,
 						about);
 		if (answer && answer != -EEXIST)
 			return answer;
-		answer = hosted_host->file_make(fs->folder, path, length, HOSTED_FILE, about);
+		answer = hosted_file_make(fs->folder, path, length, HOSTED_FILE, about);
 	}
 	if (answer && answer != -EEXIST)
 		return answer;
@@ -1084,7 +1084,7 @@ static long data_extend(struct data_inode *di, loff_t pos, loff_t end)
 	long answer = 0;
 
 	if (di->host_end < pos)
-		answer = hosted_host->file_skip(di->host, di->host_end, pos, end - pos);
+		answer = hosted_file_skip(di->host, di->host_end, pos, end - pos);
 	if (!answer && di->host_end < end)
 		WRITE_ONCE(di->host_end, end);
 	return answer;
@@ -1121,7 +1121,7 @@ static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
 		if (put)
 			return put;
 	}
-	put = hosted_host->file_write(host, pos, page_address(page), length);
+	put = hosted_file_write(host, pos, page_address(page), length);
 	if (put < 0)
 		return put;
 	if (put != length)
@@ -1512,6 +1512,8 @@ out:
 struct data_ask {
 	struct super_block *sb;
 	u64 own;
+	/* How much is asked for. */
+	u64 length;
 };
 
 /* Asks the host of its volume, for what the files here take of it (taken.c). */
@@ -1538,11 +1540,18 @@ static bool data_may_all(void *of)
 }
 
 /* Takes room of the host's volume for `length` bytes, `own` of which are counted as given already. */
+static long data_take_once(void *of)
+{
+	struct data_ask *ask = of;
+
+	return taken_take(&FS(ask->sb)->taken, ask->length, data_ask_host, data_may_all, ask);
+}
+
 static int data_take_room(struct super_block *sb, u64 length, u64 own)
 {
-	struct data_ask ask = { .sb = sb, .own = own };
+	struct data_ask ask = { .sb = sb, .own = own, .length = length };
 
-	return taken_take(&FS(sb)->taken, length, data_ask_host, data_may_all, &ask);
+	return hosted_with_room(FS(sb)->folder, length, data_take_once, &ask);
 }
 
 /* Whether the ext4 has room for more names and files, as when somebody else had it grow just now. */

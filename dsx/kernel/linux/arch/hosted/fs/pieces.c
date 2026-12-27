@@ -14,11 +14,23 @@
  * which every other thread of it may need: the fault ends without the piece, lets go of the lock, waits,
  * and is made once more, as for a page of any file that has to be read first.
  *
- * Such a piece may also go again (pieces_go), when the host wants the room. Whoever finds a piece uses it between
- * dax_read_lock() and dax_read_unlock(), or for a fault until its end, and that is counted (SRCU). A piece that
- * is to go is marked, and once all who may have found it before are done it is taken from every program that
- * has it and from the kernel's records of the files. Whoever finds it marked meanwhile takes the mark away and
- * uses it: the piece stays, and nobody waits for one that goes.
+ * Such a piece may also go again (pieces_go), when the host wants the room. Whoever is about to use a piece says
+ * so in its own task first (struct pieces_use), until dax_read_unlock() or the end of the fault. A piece that is
+ * to go is marked, and stays when a task says that it uses it. Else it is taken from every program that has it
+ * and from the kernel's records of the files. Whoever finds it marked meanwhile takes the mark away and uses it:
+ * the piece stays, and nobody waits for one that goes.
+ *
+ * A write that finds the host's volume full waits here until pieces made room for it (hosted_make_room()), with
+ * whatever locks its file system has. So the work that takes pieces away waits for nothing that such a write
+ * may have, nor for memory, which may be had only once something is written:
+ *
+ *  - It has a worker of its own, and what it writes down is there from the start.
+ *  - It waits for no task that uses a piece: one may be about to write to a page of its own that needs room.
+ *  - It takes the lock of a file and that of showing only when nobody has them. The piece stays then.
+ *  - It finds the files in a list of its own, and not by their file systems, whose locks who unmounts one has
+ *    until everything is written.
+ *  - The locks that it does wait for, of its lists, of a file's mappings and of a program's tables, are of tasks
+ *    that wait for nobody's write while they have them.
  */
 
 #define pr_fmt(fmt) "hosted_file: " fmt
@@ -36,9 +48,9 @@
 #include <linux/printk.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
-#include <linux/srcu.h>
 #include <linux/timekeeping.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include <asm/host.h>
 #include <asm/spent.h>
@@ -68,23 +80,60 @@ static DEFINE_XARRAY_ALLOC(coming);
 static DEFINE_XARRAY(placed);
 #define FILE_SHIFT	32
 
-/* Who uses pieces of such files that they found. */
-DEFINE_STATIC_SRCU(uses);
+/* Held by who adds or removes such a file, and by the work that takes pieces away. */
+static DEFINE_MUTEX(coming_lock);
+static struct workqueue_struct *goes_queue;
 
-static void use_begin(void)
+/* Which of a task's words says that it uses a piece: a read has one until the next, and in the middle of it may
+ * handle a fault, and either may read the disk itself. */
+enum { USE_READ, USE_FAULT, USE_DISK };
+
+/* The task is about to look for these pieces, and uses them if they are there. */
+static void use_begin(unsigned int word, struct pieces *pieces, unsigned long first, unsigned long last)
 {
-	struct thread_struct *thread = &current->thread;
+	struct pieces_use *use = &current->thread.pieces_uses[word];
 
-	if (!thread->pieces_uses++)
-		thread->pieces_count = srcu_read_lock(&uses);
+	WRITE_ONCE(use->first, first);
+	WRITE_ONCE(use->last, last);
+	WRITE_ONCE(use->pieces, pieces);
+	/* Before it is looked whether they are to go (uses_keep()). */
+	smp_mb();
 }
 
-static void use_end(void)
+static void use_end(unsigned int word)
 {
-	struct thread_struct *thread = &current->thread;
+	/* After the last access to what it used. */
+	smp_store_release(&current->thread.pieces_uses[word].pieces, NULL);
+}
 
-	if (!--thread->pieces_uses)
-		srcu_read_unlock(&uses, thread->pieces_count);
+static unsigned int use_word(void)
+{
+	return current->thread.pieces_fault ? USE_FAULT : USE_READ;
+}
+
+/* Those of the marked pieces stay that some task uses, or is about to. */
+static void uses_keep(struct pieces *pieces)
+{
+	struct task_struct *process, *task;
+	unsigned int word;
+
+	/* After they were marked (use_begin()). */
+	smp_mb();
+	rcu_read_lock();
+	for_each_process_thread(process, task) {
+		for (word = 0; word < ARRAY_SIZE(task->thread.pieces_uses); word++) {
+			struct pieces_use *use = &task->thread.pieces_uses[word];
+			unsigned long number, last;
+
+			if (smp_load_acquire(&use->pieces) != pieces)
+				continue;
+			/* Of a task that changes them just now they may be of two pieces: it sees the mark itself. */
+			last = min(READ_ONCE(use->last), pieces->pages / PIECE_PAGES);
+			for (number = READ_ONCE(use->first); number <= last; number++)
+				xa_clear_mark(&pieces->shown, number, GOES);
+		}
+	}
+	rcu_read_unlock();
 }
 
 /* What a task that handles a fault found missing, and asked for. */
@@ -130,46 +179,35 @@ int pieces_use(struct pieces *pieces, u64 at, u64 length)
 	unsigned long asked = 0;
 	int ready;
 
-	if (!pieces->come)
+	if (!pieces->come || !length)
 		return 0;
-	use_begin();
+	use_begin(USE_DISK, pieces, at >> PIECE_SHIFT, (at + length - 1) >> PIECE_SHIFT);
 	ready = pieces_look(pieces, at, length, &asked);
 	if (ready > 0)
 		return 0;
-	use_end();
+	use_end(USE_DISK);
 	return ready ?: -EAGAIN;
 }
 
 void pieces_use_end(struct pieces *pieces)
 {
 	if (pieces->come)
-		use_end();
-}
-
-/*
- * As pieces_ready(), for a task that began to use pieces. One that has none yet does not count as a user while it
- * waits, which may be long. Two uses are a fault's, which has not found any either. With three it is a fault as the
- * task copies from a piece, which stays its own.
- */
-static int pieces_ready_in_use(struct pieces *pieces, u64 at, u64 length)
-{
-	struct thread_struct *thread = &current->thread;
-	bool rests = thread->pieces_uses <= 2;
-	int error;
-
-	if (rests)
-		srcu_read_unlock(&uses, thread->pieces_count);
-	error = pieces_ready(pieces, at, length);
-	if (rests)
-		thread->pieces_count = srcu_read_lock(&uses);
-	return error;
+		use_end(USE_DISK);
 }
 
 int pieces_come(struct pieces *pieces)
 {
-	int error = xa_alloc(&coming, &pieces->id, pieces, xa_limit_31b, GFP_KERNEL);
+	int error = 0;
 
+	mutex_lock(&coming_lock);
+	if (!goes_queue)
+		goes_queue = alloc_workqueue("hosted_pieces", WQ_MEM_RECLAIM | WQ_UNBOUND, 1);
+	if (!goes_queue)
+		error = -ENOMEM;
+	if (!error)
+		error = xa_alloc(&coming, &pieces->id, pieces, xa_limit_31b, GFP_KERNEL);
 	pieces->come = !error;
+	mutex_unlock(&coming_lock);
 	return error;
 }
 
@@ -272,8 +310,10 @@ static int piece_come(struct pieces *pieces, u64 at, u64 length)
 	unsigned long asked = 0;
 	int ready;
 
+	/* It uses none while it waits, which may be long. */
+	use_end(use_word());
 	if (!wanted)
-		return pieces_ready_in_use(pieces, at, length);
+		return pieces_ready(pieces, at, length);
 	ready = pieces_look(pieces, at, length, &asked);
 	if (ready)
 		return min(ready, 0);
@@ -287,11 +327,14 @@ static long piece_place(struct pieces *pieces, unsigned long number)
 	u64 length = min((u64)SZ_64K, ((u64)pieces->pages << PAGE_SHIFT) - at);
 
 	for (;;) {
-		long place = piece_known(pieces, number);
 		unsigned long asked = 0;
 		bool is_new;
 		int ready = 1;
+		long place;
 
+		if (pieces->come)
+			use_begin(use_word(), pieces, number, number);
+		place = piece_known(pieces, number);
 		if (place != -ENOENT)
 			return place;
 		if (pieces->come) {
@@ -299,6 +342,7 @@ static long piece_place(struct pieces *pieces, unsigned long number)
 
 			if (error)
 				return error;
+			use_begin(use_word(), pieces, number, number);
 		}
 		mutex_lock(&pieces->showing);
 		/* It may have gone since it came, and goes only with this lock held. */
@@ -342,6 +386,12 @@ void pieces_end(struct pieces *pieces)
 	unsigned long number;
 	void *entry;
 
+	if (pieces->come) {
+		/* Nobody is told to take a piece of it away from here on. */
+		mutex_lock(&coming_lock);
+		xa_erase(&coming, pieces->id);
+		mutex_unlock(&coming_lock);
+	}
 	xa_for_each(&pieces->shown, number, entry) {
 		if (pieces->come)
 			xa_erase(&placed, xa_to_value(entry));
@@ -349,8 +399,6 @@ void pieces_end(struct pieces *pieces)
 		place_give(xa_to_value(entry));
 	}
 	xa_destroy(&pieces->shown);
-	if (pieces->come)
-		xa_erase(&coming, pieces->id);
 }
 
 /* What the page `pfn` is of: the file, which is there as long as somebody has its page, and the piece. */
@@ -397,22 +445,113 @@ void hosted_pieces_exit(struct mm_struct *mm)
 	mmap_read_unlock(mm);
 }
 
-#ifdef CONFIG_FS_DAX
-/* As upstream's, for whoever finds a page of a device to use it until the other (--wrap in the Makefile). */
-int __real_dax_read_lock(void);
-int __wrap_dax_read_lock(void);
-int __wrap_dax_read_lock(void)
+/* -------- room on a full volume -------- */
+
+/* One asks the host at a time, and whoever comes meanwhile tries its write again after that. */
+static DEFINE_MUTEX(room_lock);
+static unsigned long rooms_made;
+
+/*
+ * The host's volume is full, as a write to its file `open`, or one in its folder `folder` when `open` is 0, was
+ * told since rooms_made was `seen`. Whether pieces of files went, for some `bytes` at least: the write is to be
+ * made again then. When there is nothing that could go, no time passes.
+ *
+ * The caller may have any lock but those of this file, and be the one who frees memory.
+ */
+static bool hosted_make_room(unsigned long open, unsigned long folder, u64 bytes, unsigned long seen)
 {
-	use_begin();
-	return __real_dax_read_lock();
+	long ticket, answer = 0;
+	bool made;
+
+	if (xa_empty(&coming))
+		return false;
+	might_sleep();
+	mutex_lock(&room_lock);
+	made = rooms_made != seen;
+	if (!made) {
+		ticket = hosted_host->room_want(open, folder, bytes);
+		while (ticket > 0 && !answer) {
+			/* As in pieces_await(). */
+			int told = atomic_read_acquire(&pieces_told);
+
+			answer = hosted_host->room_made(ticket);
+			if (!answer)
+				wait_event(pieces_wait, atomic_read(&pieces_told) != told);
+		}
+		made = answer > 0;
+		if (made)
+			WRITE_ONCE(rooms_made, rooms_made + 1);
+	}
+	mutex_unlock(&room_lock);
+	return made;
 }
 
+#define WITH_ROOM(open, folder, bytes, call)						\
+({											\
+	unsigned long __seen;								\
+	long __answer;									\
+											\
+	do {										\
+		__seen = READ_ONCE(rooms_made);						\
+		__answer = (call);							\
+	} while ((__answer == -ENOSPC || __answer == -EDQUOT) &&			\
+		 hosted_make_room(open, folder, bytes, __seen));			\
+	__answer;									\
+})
+
+long hosted_file_write(unsigned long open, unsigned long at, const char *bytes, unsigned long length)
+{
+	unsigned long done = 0;
+	long put;
+
+	/* The host writes as much as there is room for, and says that there is none the next time. */
+	do {
+		put = WITH_ROOM(open, 0, length - done,
+				hosted_host->file_write(open, at == HOSTED_END ? at : at + done, bytes + done,
+							length - done));
+		if (put <= 0)
+			return done ?: put;
+		done += put;
+	} while (done < length);
+	return done;
+}
+
+long hosted_file_reserve(unsigned long open, unsigned long at, unsigned long length)
+{
+	return WITH_ROOM(open, 0, length, hosted_host->file_reserve(open, at, length));
+}
+
+long hosted_file_fill(unsigned long open, unsigned long at, unsigned long length)
+{
+	return WITH_ROOM(open, 0, length, hosted_host->file_fill(open, at, length));
+}
+
+long hosted_file_skip(unsigned long open, unsigned long from, unsigned long at, unsigned long length)
+{
+	return WITH_ROOM(open, 0, length, hosted_host->file_skip(open, from, at, length));
+}
+
+long hosted_file_make(unsigned long folder, const char *path, unsigned long length, unsigned long kind,
+		      struct hosted_about *about)
+{
+	return WITH_ROOM(0, folder, PAGE_SIZE, hosted_host->file_make(folder, path, length, kind, about));
+}
+
+long hosted_with_room(unsigned long folder, u64 bytes, long (*call)(void *), void *of)
+{
+	return WITH_ROOM(0, folder, bytes, call(of));
+}
+
+#ifdef CONFIG_FS_DAX
+/* As upstream's, by which a read is done with the last piece it found (--wrap in the Makefile). */
 void __real_dax_read_unlock(int id);
 void __wrap_dax_read_unlock(int id);
 void __wrap_dax_read_unlock(int id)
 {
+	/* What a fault found it has until its end. */
+	if (!current->thread.pieces_fault)
+		use_end(USE_READ);
 	__real_dax_read_unlock(id);
-	use_end();
 }
 
 static bool piece_goes(unsigned long pfn)
@@ -439,6 +578,16 @@ static void entry_ends(struct address_space *mapping, unsigned long bits)
 		folio->index = 0;
 }
 
+/* The files that have pages of such pieces, or had: by where the kernel has each one's pages. */
+static DEFINE_XARRAY(files);
+/* Held by the work that goes through them, and by who takes one away. */
+static DEFINE_MUTEX(files_lock);
+
+static unsigned long file_index(struct address_space *mapping)
+{
+	return (unsigned long)mapping / __alignof__(struct address_space);
+}
+
 /* An inode loses all its pages, as it goes (--wrap in the Makefile). */
 void __real_dax_break_layout_final(struct inode *inode);
 void __wrap_dax_break_layout_final(struct inode *inode);
@@ -448,10 +597,22 @@ void __wrap_dax_break_layout_final(struct inode *inode)
 	unsigned long index;
 	void *entry;
 
+	if (xa_load(&files, file_index(mapping))) {
+		mutex_lock(&files_lock);
+		xa_erase(&files, file_index(mapping));
+		mutex_unlock(&files_lock);
+	}
 	xa_for_each(&mapping->i_pages, index, entry)
 		if (xa_is_value(entry))
 			entry_ends(mapping, xa_to_value(entry));
 	__real_dax_break_layout_final(inode);
+}
+
+/* A fault is about to bring a page into the file. One that is not in the list only keeps its pieces. */
+static void file_noted(struct address_space *mapping)
+{
+	if (!xa_empty(&coming) && !xa_load(&files, file_index(mapping)))
+		xa_store(&files, file_index(mapping), mapping, GFP_NOFS | __GFP_NOWARN);
 }
 
 /* Takes the pages of pieces that are to go from a file, and from every program that has them by it. */
@@ -483,32 +644,15 @@ static void file_leaves(struct address_space *mapping)
 	up_write(&mapping->invalidate_lock);
 }
 
-static void files_leave(struct super_block *sb, void *nothing)
+static void files_leave(void)
 {
-	struct inode *inode, *before = NULL;
+	struct address_space *mapping;
+	unsigned long index;
 
-	if (!sb_rdonly(sb))
-		return;
-	spin_lock(&sb->s_inode_list_lock);
-	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
-		spin_lock(&inode->i_lock);
-		if ((inode->i_state & (I_FREEING | I_WILL_FREE | I_NEW)) || !IS_DAX(inode) ||
-		    mapping_empty(inode->i_mapping)) {
-			spin_unlock(&inode->i_lock);
-			continue;
-		}
-		__iget(inode);
-		spin_unlock(&inode->i_lock);
-		spin_unlock(&sb->s_inode_list_lock);
-		file_leaves(inode->i_mapping);
-		/* The one before is what the list goes on from until here. */
-		iput(before);
-		before = inode;
-		cond_resched();
-		spin_lock(&sb->s_inode_list_lock);
-	}
-	spin_unlock(&sb->s_inode_list_lock);
-	iput(before);
+	mutex_lock(&files_lock);
+	xa_for_each(&files, index, mapping)
+		file_leaves(mapping);
+	mutex_unlock(&files_lock);
 }
 
 /* Whether no file and no program has a page of the piece in place `place`. */
@@ -540,58 +684,71 @@ static bool place_mapped(unsigned long place)
 /* Has the piece go if it is marked still and at rest, and tells the host. */
 static void piece_go(struct pieces *pieces, unsigned long number)
 {
+	bool gone = false;
 	void *entry;
-	bool gone;
 
-	mutex_lock(&pieces->showing);
-	entry = xa_load(&pieces->shown, number);
-	gone = !entry || (xa_get_mark(&pieces->shown, number, GOES) && place_rests(xa_to_value(entry)));
-	if (entry && gone) {
-		xa_erase(&pieces->shown, number);
-		xa_erase(&placed, xa_to_value(entry));
-		hosted_host->file_hide(place_at(xa_to_value(entry)));
-		place_give(xa_to_value(entry));
-	} else if (entry) {
-		xa_clear_mark(&pieces->shown, number, GOES);
+	if (mutex_trylock(&pieces->showing)) {
+		entry = xa_load(&pieces->shown, number);
+		gone = !entry || (xa_get_mark(&pieces->shown, number, GOES) && place_rests(xa_to_value(entry)));
+		if (entry && gone) {
+			xa_erase(&pieces->shown, number);
+			xa_erase(&placed, xa_to_value(entry));
+			hosted_host->file_hide(place_at(xa_to_value(entry)));
+			place_give(xa_to_value(entry));
+		}
+		/* With the lock held: whoever wants the piece next asks the host after this. */
+		if (gone)
+			hosted_host->file_left(pieces->open, number, true);
+		mutex_unlock(&pieces->showing);
 	}
-	/* With the lock held: whoever wants the piece next asks the host after this. */
-	hosted_host->file_left(pieces->open, number, gone);
-	mutex_unlock(&pieces->showing);
+	if (!gone) {
+		xa_clear_mark(&pieces->shown, number, GOES);
+		hosted_host->file_left(pieces->open, number, false);
+	}
 }
 
 #define GO_TOGETHER	64
 
-void pieces_go(struct pieces *pieces)
+/* With coming_lock held. */
+static void pieces_go(struct pieces *pieces)
 {
-	unsigned long *numbers;
+	static unsigned long numbers[GO_TOGETHER];
 	long count, at;
 
-	if (!pieces->come)
-		return;
-	numbers = kmalloc_array(GO_TOGETHER, sizeof(*numbers), GFP_KERNEL | __GFP_NOFAIL);
 	while ((count = hosted_host->file_goes(pieces->open, numbers, GO_TOGETHER)) > 0) {
-		bool any = false;
-
 		for (at = 0; at < count; at++) {
 			unsigned long number = numbers[at] & ~HOSTED_PIECE_UNUSED;
-			void *entry;
+			void *entry = xa_load(&pieces->shown, number);
 
-			mutex_lock(&pieces->showing);
-			entry = xa_load(&pieces->shown, number);
-			if (entry && !(numbers[at] & HOSTED_PIECE_UNUSED && place_mapped(xa_to_value(entry)))) {
+			/* Only this work takes one away: what is shown in the place stays while it is looked at. */
+			if (entry && !(numbers[at] & HOSTED_PIECE_UNUSED && place_mapped(xa_to_value(entry))))
 				xa_set_mark(&pieces->shown, number, GOES);
-				any = true;
-			}
-			mutex_unlock(&pieces->showing);
 		}
-		if (any) {
-			synchronize_srcu(&uses);
-			iterate_supers(files_leave, NULL);
-		}
+		uses_keep(pieces);
+		if (xa_marked(&pieces->shown, GOES))
+			files_leave();
 		for (at = 0; at < count; at++)
 			piece_go(pieces, numbers[at] & ~HOSTED_PIECE_UNUSED);
 	}
-	kfree(numbers);
+}
+
+static void all_go(struct work_struct *work)
+{
+	struct pieces *pieces;
+	unsigned long id;
+
+	mutex_lock(&coming_lock);
+	xa_for_each(&coming, id, pieces)
+		pieces_go(pieces);
+	mutex_unlock(&coming_lock);
+}
+static DECLARE_WORK(goes, all_go);
+
+void hosted_goes_interrupt(void)
+{
+	/* It is there since the first file that comes, and nothing goes before. */
+	if (goes_queue)
+		queue_work(goes_queue, &goes);
 }
 
 /*
@@ -615,11 +772,13 @@ static vm_fault_t fault_in_use(struct vm_fault *vmf, unsigned int order, unsigne
 	bool locks = mapping->host->i_sb->s_magic == EROFS_SUPER_MAGIC_V1;
 	vm_fault_t fault;
 
+	file_noted(mapping);
 	if (locks)
 		filemap_invalidate_lock_shared(mapping);
-	use_begin();
+	current->thread.pieces_fault = true;
 	fault = __real_dax_iomap_fault(vmf, order, pfn, error, operations);
-	use_end();
+	use_end(USE_FAULT);
+	current->thread.pieces_fault = false;
 	if (locks)
 		filemap_invalidate_unlock_shared(mapping);
 	return fault;
@@ -648,7 +807,7 @@ vm_fault_t __wrap_dax_iomap_fault(struct vm_fault *vmf, unsigned int order, unsi
 	return VM_FAULT_RETRY;
 }
 #else
-void pieces_go(struct pieces *pieces)
+void hosted_goes_interrupt(void)
 {
 }
 #endif

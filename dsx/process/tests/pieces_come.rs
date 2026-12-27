@@ -340,6 +340,99 @@ fn x_nfr11_pieces_go_once_the_kernel_let_go_of_them_and_those_in_use_stay() {
 }
 
 #[test]
+fn x_nfr11_a_full_volume_has_room_once_pieces_went_and_none_when_nothing_could_go() {
+    let both = both("room");
+    for piece in 0..6 {
+        assert_eq!(both.wait(piece, &mut 0), Ok(1));
+    }
+    let (mib, folder) = (1 << 20, 0);
+    let answer = |number: u64| {
+        let news = both.news.lock().unwrap();
+        loop {
+            if let Some(made) = both.folders.room_made(number) {
+                return made;
+            }
+            news.recv().unwrap();
+        }
+    };
+    // Nobody could make any: the answer comes all the same.
+    let number = both.folders.want_room(both.open, folder, mib).unwrap();
+    assert!(number > 0);
+    assert!(!answer(number));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    both.by.on_full({
+        let asked = Arc::clone(&asked);
+        move |bytes| {
+            asked.lock().unwrap().push(bytes);
+            true
+        }
+    });
+    // Of an open file and of a folder, on the same volume.
+    for open in [both.open, 0] {
+        let number = both.folders.want_room(open, folder, 100 * mib).unwrap();
+        assert!(answer(number));
+    }
+    assert_eq!(*asked.lock().unwrap(), [100 * mib; 2]);
+    // With the end of who could make some nobody waits for ever.
+    both.offered.end();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match both.folders.want_room(both.open, folder, mib).unwrap() {
+            0 => break,
+            number if !answer(number) => break,
+            _ => assert!(std::time::Instant::now() < end),
+        }
+    }
+}
+
+#[test]
+fn x_nfr11_what_goes_first_is_free_room_for_the_guest() {
+    let both = both("spare");
+    let free = || both.folders.space(0, b"/").unwrap().1;
+    let pieces = both.by.pieces();
+    let some: Vec<u64> = (0..18).collect();
+    both.by.get_now(&some).unwrap();
+    // The host's own programs write meanwhile, so what is free is only about as it was.
+    let spare = 18 * PIECE;
+    let without = |free: u64| free - spare;
+    pieces.keep(&some, true).unwrap();
+    let kept = free();
+    pieces.keep(&some, false).unwrap();
+    let now = without(free());
+    println!("{kept} bytes are free, and {now} without what could go");
+    assert_eq!(both.folders.spare_of(both.open), Ok(spare));
+    // What the kernel looked at is not sure to go.
+    assert_eq!(both.wait(3, &mut 0), Ok(1));
+    assert_eq!(both.folders.spare_of(both.open), Ok(spare - PIECE));
+}
+
+#[test]
+fn x_fr38_what_the_kernel_was_shown_rests_and_is_told_from_what_it_was_not() {
+    let both = Arc::new(both("rests"));
+    both.by.get_now(&[3, 4, 5]).unwrap();
+    for piece in [3, 4] {
+        assert_eq!(both.wait(piece, &mut 0), Ok(1));
+    }
+    let of = Arc::clone(&both);
+    let rests = std::thread::spawn(move || of.by.rest_all(&[3, 4, 5]).unwrap());
+    both.goes.lock().unwrap().recv().unwrap();
+    let mut numbers = [0; 8];
+    let count = both.folders.goes(both.open, &mut numbers).unwrap();
+    assert_eq!(
+        numbers[..count],
+        [3, 4].map(|piece| piece | Folders::UNUSED)
+    );
+    both.folders.left(both.open, 3, true).unwrap();
+    // A program has this one.
+    both.folders.left(both.open, 4, false).unwrap();
+    assert_eq!(rests.join().unwrap(), [3, 4].into());
+    // All are on the disk still, and nothing is asked for to read one again.
+    assert!([3, 4, 5].iter().all(|&piece| both.by.pieces().has(piece)));
+    assert_eq!(both.ready(3, &mut 0), Ok(Some(1)), "it is compared anew");
+    assert_eq!(both.from.times(3), 1);
+}
+
+#[test]
 fn x_fr38_what_programs_used_is_told() {
     let both = both("used");
     let (tell, told) = channel();

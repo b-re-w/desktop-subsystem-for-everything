@@ -22,7 +22,7 @@ mod program;
 
 use std::collections::BTreeSet;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
@@ -53,7 +53,11 @@ fn piece_of(file: u64) -> u64 {
     (4096 + file * 3 * PIECE + IN_THE_MIDDLE) / PIECE
 }
 
-/// An EROFS with four files of three pieces each, full of [`FILLED`].
+/// The pieces of a file that no program here reads: some four megabytes.
+#[cfg(target_os = "linux")]
+const UNREAD: std::ops::Range<u64> = 13..75;
+
+/// An EROFS with four files of three pieces each, full of [`FILLED`], and a longer one that is only there.
 fn system_disk() -> Vec<u8> {
     let mut disk = std::io::Cursor::new(Vec::new());
     let mut writer = Writer::new(&mut disk).unwrap();
@@ -67,6 +71,15 @@ fn system_disk() -> Vec<u8> {
         let kind = Kind::File { size, data };
         writer.add(name.as_bytes(), about, kind).unwrap();
     }
+    let size = 64 * PIECE;
+    let data = &mut std::io::repeat(FILLED).take(size);
+    let about = About {
+        mode: 0o644,
+        ..About::default()
+    };
+    writer
+        .add(b"unread", about, Kind::File { size, data })
+        .unwrap();
     writer.finish().unwrap();
     disk.into_inner()
 }
@@ -294,10 +307,25 @@ fn run(
     program: &[u8],
     waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
 ) -> Arc<Pieces> {
+    run_in(&std::env::temp_dir(), name, program, "", |_| (), waits)
+}
+
+/// The same with the disk's file in a folder in `place`, where `more` are words that name other disks there.
+/// `begins` is called with who brings the pieces before the kernel starts.
+fn run_in(
+    place: &Path,
+    name: &str,
+    program: &[u8],
+    more: &str,
+    begins: impl FnOnce(&Arc<Bringing>),
+    waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
+) -> Arc<Pieces> {
     // A socket's path is short on every host.
     let scratch = std::env::temp_dir().join(format!("dsx-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let folder = scratch.join("system");
+    let folder = place.join(format!("dsx-{name}-{}-system", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&scratch).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
     let disk = system_disk();
     let sums = Sums::of(&mut &disk[..]).unwrap();
@@ -309,6 +337,7 @@ fn run(
     });
     let offered = Arc::new(Offered::new());
     let by = Bringing::new(Arc::clone(&pieces), from);
+    begins(&by);
     offered.bring("system", "/system.erofs", Arc::clone(&by));
     offered.lend("system", &folder).unwrap();
     let place = match cfg!(windows) {
@@ -336,7 +365,7 @@ fn run(
         .arg(&files)
         .args(["--offered", &place])
         .arg(image)
-        .arg("hosted_disk=spare=system/system.erofs")
+        .arg(format!("hosted_disk=spare=system/system.erofs {more}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -380,6 +409,7 @@ fn run(
     );
     assert!(said.contains(&end), "the program did not come to its end");
     let _ = std::fs::remove_dir_all(scratch);
+    let _ = std::fs::remove_dir_all(folder);
     pieces
 }
 
@@ -559,5 +589,131 @@ fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
     assert!(
         pieces.has(piece_of(SECOND)),
         "the program read it after that"
+    );
+}
+
+/// A volume of this computer that is soon full, for as long as this is there.
+#[cfg(target_os = "linux")]
+struct Small(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Small {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("dsx-small-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        // SAFETY: has no arguments and cannot fail.
+        let user = unsafe { libc::getuid() };
+        let done = Command::new("sudo")
+            .args(["-n", "mount", "-t", "tmpfs", "-o"])
+            .arg(format!("size=4500k,mode=700,uid={user}"))
+            .arg("tmpfs")
+            .arg(&path)
+            .status();
+        assert!(
+            done.is_ok_and(|done| done.success()),
+            "a small volume needs `sudo` without a password"
+        );
+        Self(path)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Small {
+    fn drop(&mut self) {
+        let _ = Command::new("sudo")
+            .args(["-n", "umount", "-l"])
+            .arg(&self.0)
+            .status();
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// Writes a megabyte to a disk that has none of it yet, each part for good before the next. All of it is written,
+/// or, when `fails`, there is no room for the last. The files of the other disk are there as before.
+#[cfg(target_os = "linux")]
+fn writing_program(fails: bool) -> Vec<u8> {
+    const ENOSPC: i64 = 28;
+    const PART: u64 = 4 * PAGE;
+    // O_RDWR | O_DSYNC
+    const HOW: u64 = 0x1002;
+    let mut it = begun();
+    let disk = put(&mut it.data, b"/written\0");
+    let steps = &mut it.steps;
+    steps.write(page(0), 1);
+    // The second disk that the kernel's command line names.
+    steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8 | 1]);
+    steps.expect(0, 51);
+    steps.call(number::OPENAT, &[HERE, disk, HOW, 0]);
+    let open = 3 + NAMES.len() as u64;
+    steps.expect(open, 52);
+    let count = (1 << 20) / PART;
+    for part in 0..count {
+        steps.call(number::PWRITE64, &[open, AT, PART, part * PART]);
+        if !fails {
+            steps.expect(PART, 53);
+        }
+    }
+    if fails {
+        steps.expect(-ENOSPC as u64, 54);
+    }
+    reads(steps, SECOND, page(1), 8, 55);
+    it.end()
+}
+
+/// Runs that program where the host's volume has room for the pieces that nobody reads, or for what it writes.
+/// Returns how often room was asked for, and whether those pieces are there still.
+#[cfg(target_os = "linux")]
+fn write_on_a_full_volume(name: &str, are_kept: bool) -> (usize, bool) {
+    let small = Small::new(name);
+    let asked = Arc::new(Mutex::new(0));
+    let begins = {
+        let asked = Arc::clone(&asked);
+        move |by: &Arc<Bringing>| {
+            let unread: Vec<u64> = UNREAD.collect();
+            by.get_now(&unread).unwrap();
+            by.pieces().keep(&unread, are_kept).unwrap();
+            let of = Arc::downgrade(by);
+            by.on_full(move |_| {
+                *asked.lock().unwrap() += 1;
+                let by = of.upgrade().unwrap();
+                !by.leave(&unread, true).unwrap().is_empty()
+            });
+        }
+    };
+    let program = writing_program(are_kept);
+    // The folder of the other disk's file is the only one that the kernel has, so both are in it.
+    let more = "hosted_disk_writable=written=system/written.img";
+    let folder = small
+        .0
+        .join(format!("dsx-{name}-{}-system", std::process::id()));
+    let begins = move |by: &Arc<Bringing>| {
+        let written = std::fs::File::create(folder.join("written.img")).unwrap();
+        written.set_len(4 << 20).unwrap();
+        begins(by);
+    };
+    let pieces = run_in(&small.0, name, &program, more, begins, |_, _| ());
+    let asked = *asked.lock().unwrap();
+    (asked, pieces.has(UNREAD.start))
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE) and `sudo` for a small volume"]
+fn x_nfr11_a_write_on_a_full_volume_has_the_room_of_what_nobody_uses() {
+    let (asked, is_there) = write_on_a_full_volume("full", false);
+    assert!(
+        asked > 0 && !is_there,
+        "asked {asked} times; there: {is_there}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE) and `sudo` for a small volume"]
+fn x_nfr11_a_write_on_a_full_volume_fails_when_nothing_could_go() {
+    let (asked, is_there) = write_on_a_full_volume("full-kept", true);
+    assert!(
+        asked > 0 && is_there,
+        "asked {asked} times; there: {is_there}"
     );
 }

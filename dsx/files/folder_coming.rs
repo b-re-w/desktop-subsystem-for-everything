@@ -33,6 +33,107 @@ use super::{errno, number_of, Connect, Errno, Opener, Passing};
 pub(super) const NEWS: &[u8] = b"news of ";
 pub(super) const WANTS: &[u8] = b"wants of ";
 
+/// Those who asked for room on a full volume ([`super::Folders::want_room`]).
+#[derive(Default)]
+pub(super) struct Rooms(Mutex<Asked>);
+
+#[derive(Default)]
+struct Asked {
+    last: u64,
+    all: HashMap<u64, AskedOne>,
+}
+
+struct AskedOne {
+    bytes: u64,
+    /// Who is asked now, and who is after that when it has none.
+    asks: Option<Arc<Coming>>,
+    left: Vec<Arc<Coming>>,
+    /// The answer.
+    made: Option<bool>,
+}
+
+impl Rooms {
+    pub(super) fn want(&self, left: Vec<Arc<Coming>>, bytes: u64) -> u64 {
+        if left.is_empty() {
+            return 0;
+        }
+        let number = {
+            let mut asked = lock(&self.0);
+            asked.last += 1;
+            let one = AskedOne {
+                bytes,
+                asks: None,
+                left,
+                made: None,
+            };
+            let number = asked.last;
+            asked.all.insert(number, one);
+            number
+        };
+        self.ask_next(number);
+        number
+    }
+
+    /// Asks the next one, until there is none. Whether the answer is known now.
+    fn ask_next(&self, number: u64) -> bool {
+        loop {
+            let (next, bytes) = {
+                let mut asked = lock(&self.0);
+                let Some(one) = asked.all.get_mut(&number) else {
+                    return false;
+                };
+                one.asks = one.left.pop();
+                if one.asks.is_none() {
+                    one.made = Some(false);
+                    return true;
+                }
+                (one.asks.clone(), one.bytes)
+            };
+            // Without the lock: the answer may be here before this is done.
+            if next.is_some_and(|next| next.want_room(number, bytes)) {
+                return false;
+            }
+        }
+    }
+
+    /// Whether somebody waits for this answer.
+    fn answered(&self, number: u64, made: bool) -> bool {
+        if !made {
+            return self.ask_next(number);
+        }
+        let mut asked = lock(&self.0);
+        let one = asked.all.get_mut(&number);
+        one.is_some_and(|one| {
+            one.asks = None;
+            one.made = Some(true);
+            true
+        })
+    }
+
+    /// `coming` answers nothing any more. Whether somebody has an answer by that.
+    fn without(&self, coming: *const Coming) -> bool {
+        let numbers: Vec<u64> = {
+            let asked = lock(&self.0);
+            let waits = asked.all.iter().filter(|(_, one)| {
+                let asks = one.asks.as_ref();
+                asks.is_some_and(|asks| std::ptr::eq(Arc::as_ptr(asks), coming))
+            });
+            waits.map(|(number, _)| *number).collect()
+        };
+        let answered = numbers.iter().filter(|&&number| self.ask_next(number));
+        answered.count() > 0
+    }
+
+    pub(super) fn made(&self, number: u64) -> Option<bool> {
+        let mut asked = lock(&self.0);
+        let made = asked.all.get(&number).map_or(Some(false), |one| one.made);
+        if made.is_some() {
+            asked.all.remove(&number);
+        }
+        made
+    }
+}
+
 /// What is told: a piece is there, or did not come, with the [`Errno`] that says why.
 const CAME: u8 = 1;
 const FAILED: u8 = 2;
@@ -42,11 +143,16 @@ const GOES: u8 = 3;
 pub(super) const UNUSED: u64 = 1 << 63;
 /// Added to the number of a piece that is wanted: it was said to be there, and is not what it should be.
 const DOUBTED: u64 = 1 << 63;
+/// The answer to [`FULL`]: its number, and whether there is room now.
+const ROOM: u8 = 4;
+/// On a piece that is to go as well: it only is shown no more, and stays on the disk. The answer is whether it was
+/// shown until then.
+const RESTS: u64 = 1 << 62;
 /// On a number instead: the piece went, or stays, or a program used it.
 const LEFT: u64 = 1 << 62;
 const STAYS: u64 = 1 << 61;
 const USED: u64 = 1 << 60;
-/// Alone: the guest found the host's disk full.
+/// On the number of a request for room, with how many bytes after it: the guest found the volume full.
 const FULL: u64 = 1 << 59;
 
 /// How many uses are told together at the most. Whoever is told wants them once a program ends, not at each.
@@ -128,6 +234,11 @@ pub(super) struct Coming {
     /// The connection that says what is wanted, while the program is there.
     wants: Mutex<Option<Link>>,
     news: News,
+    rooms: Arc<Rooms>,
+    /// The host's number of the volume that the file is on.
+    volume: Option<u64>,
+    /// The note of what is there and what is kept, which whoever brings the pieces writes.
+    note: Option<File>,
 }
 
 /// The two connections. Both end with it.
@@ -154,6 +265,8 @@ struct State {
     wrong: HashSet<u64>,
     /// Those that are to go and that the kernel was not told of yet.
     goes: VecDeque<u64>,
+    /// Those of them that stay on the disk ([`RESTS`]).
+    resting: HashSet<u64>,
     /// Those that programs used, until it is told.
     used: Vec<u64>,
 }
@@ -177,9 +290,8 @@ impl Coming {
         opener: &dyn Opener,
         connect: Option<Connect>,
         folder: &str,
-        path: &str,
-        length: u64,
-        news: News,
+        (path, length, volume): (&str, u64, Option<u64>),
+        (news, rooms): (News, Arc<Rooms>),
     ) -> Result<Option<Arc<Self>>, Errno> {
         let sums = match opener.open(&format!("{path}{}", pieces::SUMS), For::Reading) {
             Ok(sums) => sums.file.ok_or(errno::EIO)?,
@@ -200,6 +312,12 @@ impl Coming {
             state: Mutex::default(),
             wants: Mutex::new(None),
             news,
+            rooms,
+            volume,
+            note: opener
+                .open(&format!("{path}{}", pieces::HERE), For::Reading)
+                .ok()
+                .and_then(|note| note.file),
             sums,
         });
         coming.check_list().map_err(number_of)?;
@@ -289,8 +407,35 @@ impl Coming {
                 }
             }
             Some((&GOES, rest)) => {
-                lock(&self.state).goes.extend(numbers(rest));
+                // One that nothing of the kernel's looked at rests already.
+                let is_shown = |number: &u64| self.right.has(number & !(UNUSED | RESTS));
+                let (known, rest): (Vec<u64>, Vec<u64>) =
+                    numbers(rest).partition(|number| number & RESTS == 0 || is_shown(number));
+                let rest: Vec<u64> = rest
+                    .iter()
+                    .map(|it| it & !(UNUSED | RESTS) | LEFT)
+                    .collect();
+                if !rest.is_empty() {
+                    self.say(&rest);
+                }
+                {
+                    let mut state = lock(&self.state);
+                    let resting = known.iter().filter(|&number| number & RESTS != 0);
+                    state
+                        .resting
+                        .extend(resting.map(|number| number & !(UNUSED | RESTS)));
+                    state
+                        .goes
+                        .extend(known.iter().map(|number| number & !RESTS));
+                }
                 return self.tell(PieceNews::Goes);
+            }
+            Some((&ROOM, rest)) if rest.len() == 16 => {
+                let mut both = numbers(rest);
+                let (number, made) = (both.next().unwrap_or(0), both.next());
+                if !self.rooms.answered(number, made == Some(1)) {
+                    return;
+                }
             }
             _ => return,
         }
@@ -313,12 +458,15 @@ impl Coming {
     }
 
     pub(super) fn left(&self, piece: u64, gone: bool) {
-        if gone {
+        let rests = lock(&self.state).resting.remove(&piece);
+        if gone && !rests {
             // Before it is said, so that whoever reads it from now on asks for it anew.
             self.here.set(piece, false);
+        }
+        if gone {
             self.right.set(piece, false);
         }
-        self.say(&[piece | if gone { LEFT } else { STAYS }]);
+        self.say(&[piece | if gone && !rests { LEFT } else { STAYS }]);
     }
 
     pub(super) fn used(&self, piece: u64, ends: bool) {
@@ -333,8 +481,33 @@ impl Coming {
         self.say(&used);
     }
 
-    pub(super) fn is_full(&self) {
-        self.say(&[FULL]);
+    pub(super) fn volume(&self) -> Option<u64> {
+        self.volume
+    }
+
+    /// Asks for room. False when nobody is there who could make some.
+    fn want_room(&self, number: u64, bytes: u64) -> bool {
+        let mut wants = lock(&self.wants);
+        let asked = bytes_of(&[number | FULL, bytes]);
+        (wants.as_mut()).is_some_and(|link| link.wants.send(&asked, None).is_ok())
+    }
+
+    /// How many bytes go at once when the volume is full: of the pieces that are there and not kept, those that
+    /// nothing of this kernel's has looked at.
+    pub(super) fn spare(&self) -> u64 {
+        let count = pieces::count(self.length);
+        let half = count.div_ceil(8) as usize;
+        let mut note = vec![0; 2 * half];
+        let read = self.note.as_ref().map(|file| read_all(file, 0, &mut note));
+        if !matches!(read, Some(Ok(()))) || lock(&self.wants).is_none() {
+            return 0;
+        }
+        let (here, kept) = note.split_at(half);
+        let (here, kept) = (Here::from(here.to_vec()), Here::from(kept.to_vec()));
+        let spare = (0..count).filter(|&piece| here.has(piece) && !kept.has(piece));
+        let spare = spare.filter(|&piece| !self.right.has(piece));
+        let places = spare.map(|piece| pieces::place(piece, self.length));
+        places.map(|place| place.end - place.start).sum()
     }
 
     /// Says something that nobody waits for here. When the program is not there it does not matter.
@@ -358,6 +531,7 @@ impl Coming {
                 state.fail(piece, errno::EIO);
             }
         }
+        self.rooms.without(self);
         self.tell(PieceNews::Came);
     }
 
@@ -559,6 +733,8 @@ const SOME_ROOM: u64 = 64 << 20;
 /// Pieces that the kernel is asked to let go of.
 struct Going {
     left: BTreeSet<u64>,
+    /// They stay on the disk, and `gone` are those that were not shown.
+    rests: bool,
     also_kept: bool,
     gone: Vec<u64>,
     failed: Option<io::Error>,
@@ -670,8 +846,25 @@ impl Bringing {
     /// With `unused` one stays as well that a program has in its memory or that is kept ([`Pieces::keep`]).
     /// Without it such a program has it come anew when it goes on.
     pub fn leave(&self, these: &[u64], unused: bool) -> io::Result<Vec<u64>> {
+        self.go(these, unused, false)
+    }
+
+    /// Those of `these` that the kernel looked at since it has the file open. All stay on the disk, but the kernel
+    /// shows those no more that no program has in its memory: when somebody reads one after this it is told as a
+    /// use ([`Bringing::on_used`]).
+    pub fn rest_all(&self, these: &[u64]) -> io::Result<BTreeSet<u64>> {
+        let unshown: BTreeSet<u64> = self.go(these, true, true)?.into_iter().collect();
+        let here = self.pieces.here();
+        let shown = these.iter().copied();
+        let shown = shown.filter(|piece| here.has(*piece) && !unshown.contains(piece));
+        Ok(shown.collect())
+    }
+
+    fn go(&self, these: &[u64], unused: bool, rests: bool) -> io::Result<Vec<u64>> {
         let _one = lock(&self.leaves);
         let mut gone = Vec::new();
+        // Those that stay had their answer.
+        let mut answered = BTreeSet::new();
         loop {
             let over = {
                 let mut state = lock(&self.state);
@@ -682,9 +875,14 @@ impl Bringing {
                 let kept = self.pieces.kept();
                 let left: BTreeSet<u64> = (these.iter().copied())
                     .filter(|&piece| here.has(piece) && !(unused && kept.has(piece)))
+                    .filter(|piece| !answered.contains(piece))
                     .collect();
                 match state.readers.len() {
                     // No kernel has the file open. One that opens it now waits to hear what is there.
+                    0 if rests => {
+                        gone.extend(left);
+                        return Ok(gone);
+                    }
                     0 => {
                         for piece in left {
                             if self.pieces.let_go(piece, !unused)? {
@@ -698,11 +896,13 @@ impl Bringing {
                     // Each would have to let go of it.
                     _ => return Err(ErrorKind::ResourceBusy.into()),
                 }
-                let mark = if unused { UNUSED } else { 0 };
+                let mark = if unused { UNUSED } else { 0 } | if rests { RESTS } else { 0 };
+                answered.extend(&left);
                 let numbers: Vec<u64> = left.iter().map(|piece| piece | mark).collect();
                 let (tell, over) = channel();
                 state.going = Some(Going {
                     left,
+                    rests,
                     also_kept: !unused,
                     gone: Vec::new(),
                     failed: None,
@@ -727,6 +927,7 @@ impl Bringing {
             if going.left.is_empty() {
                 return Ok(gone);
             }
+            answered.retain(|piece| !going.left.contains(piece));
             // The kernel's process went before it answered: what is left may go without it.
         }
     }
@@ -740,7 +941,9 @@ impl Bringing {
         if !going.left.remove(&piece) {
             return;
         }
-        if is_let_go {
+        if is_let_go && going.rests {
+            going.gone.push(piece);
+        } else if is_let_go {
             match self.pieces.let_go(piece, going.also_kept) {
                 Ok(true) => going.gone.push(piece),
                 Ok(false) => {}
@@ -874,28 +1077,44 @@ impl Bringing {
         heard
     }
 
-    /// Makes some room for the guest. This thread hears what the kernel says, which that waits for.
-    fn is_full(self: &Arc<Self>) {
+    /// Makes some room for the guest, which waits for the answer. This thread hears what the kernel says, which
+    /// that waits for.
+    fn is_full(self: &Arc<Self>, number: u64, bytes: u64) {
         let of = Arc::clone(self);
         let begun = std::thread::Builder::new()
             .name("room".into())
-            .spawn(move || of.on_full.get().is_some_and(|make| make(SOME_ROOM)));
+            .spawn(move || {
+                // Another write is likely to follow.
+                let bytes = bytes.max(SOME_ROOM);
+                let made = of.on_full.get().is_some_and(|make| make(bytes));
+                of.say_room(number, made);
+            });
         if let Err(why) = begun {
             eprintln!("no room is made on a full disk: {why}");
+            self.say_room(number, false);
         }
     }
 
+    fn say_room(&self, number: u64, made: bool) {
+        self.say([&[ROOM][..], &bytes_of(&[number, made.into()])].concat());
+    }
+
     fn heard(self: &Arc<Self>, said: &[u8]) {
+        let mut both = numbers(said);
+        if let (16, Some(number), Some(bytes)) = (said.len(), both.next(), both.next()) {
+            if number & FULL != 0 {
+                return self.is_full(number & !FULL, bytes);
+            }
+        }
         let mut used = Vec::new();
         let mut wanted = Vec::new();
         for number in numbers(said) {
-            let piece = number & !(DOUBTED | LEFT | STAYS | USED | FULL);
+            let piece = number & !(DOUBTED | LEFT | STAYS | USED);
             match number & !piece {
                 LEFT => self.left(piece, true),
                 STAYS => self.left(piece, false),
                 USED if piece < self.pieces.count() => used.push(piece),
                 0 | DOUBTED => wanted.push(number),
-                FULL => self.is_full(),
                 _ => {}
             }
         }
