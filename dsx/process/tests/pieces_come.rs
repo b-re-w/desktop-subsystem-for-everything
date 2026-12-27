@@ -370,7 +370,9 @@ fn x_fr36_who_reads_what_is_on_its_way_waits_for_that_and_asks_no_more() {
         .all(|&piece| both.from.times(piece) == 1));
     let went = went.lock().unwrap();
     let first = went.iter().find(|one| one.pieces == 4).unwrap();
-    assert_eq!((first.waited, first.joined), (1, 1), "{first:?}");
+    // The one that waited for piece 9 joined it, and the next one too unless piece 10 was there already.
+    assert_eq!(first.waited, 1, "{first:?}");
+    assert!((1..=2).contains(&first.joined), "{first:?}");
 }
 
 #[test]
