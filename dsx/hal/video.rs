@@ -91,6 +91,11 @@ pub const MAX_DECODERS: usize = 8;
 /// host keep more.
 pub const MAX_PENDING: usize = 256;
 
+/// The most frames that the picture buffer of an H.264 or HEVC stream has (`MaxDpbFrames`, `MaxDpbSize`). A decoder may
+/// hold that many of a stream that does not say how much it reorders: only a picture that finds the buffer full is
+/// sure to push out the one that is shown first.
+pub const PICTURE_BUFFER: usize = 16;
+
 /// A coding format the host decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Codec {
@@ -118,6 +123,16 @@ impl Codec {
             Codec::Hevc => VideoCodec::Hevc,
             Codec::Vp9 => VideoCodec::Vp9,
             Codec::Av1 => VideoCodec::Av1,
+        }
+    }
+
+    /// The most packets a decoder may hold before the picture of the first comes out. The guest's codec lets as many in
+    /// (`dsx/hal/include/dsx_video_held.h`, which says why each is what it is).
+    pub const fn most_held(self) -> usize {
+        match self {
+            Codec::H264 => 2 * PICTURE_BUFFER,
+            Codec::Hevc => PICTURE_BUFFER,
+            Codec::Vp9 | Codec::Av1 => 8,
         }
     }
 
@@ -410,12 +425,20 @@ fn log_copy_reason(log: &dyn Fn(&str), why: Option<&str>) {
 struct Pending {
     next_id: u64,
     packets: HashMap<u64, (u64, i64)>,
+    /// The latest time of a picture that came out since the stream began, was flushed or ended.
+    shown: Option<i64>,
 }
 
 impl Pending {
-    fn add(&mut self, frame_index: u64, timestamp_us: i64) -> u64 {
+    /// The id of a packet that no picture is waited for of: codec configuration.
+    fn pass(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        id
+    }
+
+    fn add(&mut self, frame_index: u64, timestamp_us: i64) -> u64 {
+        let id = self.pass();
         if self.packets.len() >= MAX_PENDING {
             // The oldest has had its chance; a decoder never holds this many.
             if let Some(oldest) = self.packets.keys().min().copied() {
@@ -427,7 +450,27 @@ impl Pending {
     }
 
     fn take(&mut self, id: u64) -> Option<(u64, i64)> {
-        self.packets.remove(&id)
+        let taken = self.packets.remove(&id);
+        self.shown = self.shown.max(taken.map(|(_, time)| time));
+        taken
+    }
+
+    /// Takes the packets whose picture never comes: more wait than a decoder holds, and a picture that is shown after
+    /// theirs is out already. The second field of a frame is such a packet, and one whose picture the decoder dropped.
+    /// Where an app gives times that are not those the pictures are shown at, what a decoder may hold is waited for.
+    fn never_come(&mut self, most_held: usize) -> Vec<(u64, i64)> {
+        let too_many = self.packets.len().saturating_sub(most_held);
+        if too_many == 0 {
+            return Vec::new();
+        }
+        let is_past = |time: i64| self.shown.is_some_and(|shown| time < shown);
+        let past = self.packets.iter().filter(|(_, (_, time))| is_past(*time));
+        let mut past: Vec<u64> = past.map(|(id, _)| *id).collect();
+        past.sort_unstable();
+        past.truncate(too_many);
+        (past.iter())
+            .filter_map(|id| self.packets.remove(id))
+            .collect()
     }
 
     /// Whether the picture of packet `id` has yet to go to the guest.
@@ -439,6 +482,7 @@ impl Pending {
     /// packet is never taken for a new one.
     fn clear(&mut self) {
         self.packets.clear();
+        self.shown = None;
     }
 }
 
@@ -1543,7 +1587,10 @@ fn run_stream(
                     };
                     result = outgoing.send(connection, Body::VideoFrame(none)).map(drop);
                 } else if let (false, Some(active)) = (packet.data.is_empty(), decoder.as_mut()) {
-                    let id = pending.add(packet.frame_index, packet.timestamp_us);
+                    let id = match packet.codec_config {
+                        true => pending.pass(),
+                        false => pending.add(packet.frame_index, packet.timestamp_us),
+                    };
                     let given = Packet {
                         id,
                         data: packet.data,
@@ -1582,7 +1629,22 @@ fn run_stream(
                     }
                     result = match decoded {
                         Ok(pictures) => {
-                            send_pictures(connection, outgoing, pending, slots, pictures)
+                            send_pictures(connection, outgoing, pending, slots, pictures).and_then(
+                                |()| {
+                                    // Their work in the guest ends here, or each would take the place of a packet that
+                                    // the app may send, until it may send none.
+                                    let mut nothing =
+                                        pending.never_come(codec.most_held()).into_iter();
+                                    nothing.try_for_each(|(frame_index, timestamp_us)| {
+                                        let none = VideoFrame {
+                                            frame_index,
+                                            timestamp_us,
+                                            ..VideoFrame::default()
+                                        };
+                                        outgoing.send(connection, Body::VideoFrame(none)).map(drop)
+                                    })
+                                },
+                            )
                         }
                         Err(why) => {
                             // What the decoder failed on may be a picture the next ones refer
