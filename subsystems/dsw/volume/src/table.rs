@@ -433,6 +433,11 @@ impl Table {
         self.sectors
     }
 
+    /// What tells this volume from others.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
     /// How this volume is beside its files, for one that comes after it.
     pub fn form(&self) -> Form {
         Form {

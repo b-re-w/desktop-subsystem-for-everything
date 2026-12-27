@@ -111,6 +111,26 @@ impl Bytes for Coming {
     }
 }
 
+/// The whole disk, with the volume as its one partition.
+pub struct First {
+    disk: dsw_volume::disk::Disk<Coming>,
+    len: u64,
+}
+
+impl dsw_nt::disk::Disk for First {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn id(&self) -> [u8; 16] {
+        self.disk.id
+    }
+
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        self.disk.read(at, into)
+    }
+}
+
 fn open_table(path: &Path) -> io::Result<Option<Table>> {
     let file = match File::open(path) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -166,6 +186,32 @@ impl Disk {
             thread: Mutex::new(Some(thread)),
             volume: OnceLock::new(),
         }
+    }
+
+    /// The disk, whose volume gets ready beside what the caller goes on with. How large it is, is known at once but for
+    /// the very first time.
+    pub fn first(self, says: impl Fn(&str) + Send + Sync + 'static) -> Result<First, String> {
+        let known = |disk: &Disk| {
+            let table = disk.table(State::read(&disk.folder)?.table);
+            let table = open_table(&table).ok()??;
+            Some((table.sectors(), table.serial()))
+        };
+        let known = known(&self);
+        let coming = self.begin(says);
+        let (sectors, serial) = match known {
+            Some(known) => known,
+            None => {
+                let table = &coming.volume()?.table;
+                (table.sectors(), table.serial())
+            }
+        };
+        let id = |of: &[u8; 8]| -> [u8; 16] {
+            let [low, high] = [*of, serial.to_le_bytes()];
+            std::array::from_fn(|at| if at < 8 { low[at] } else { high[at - 8] })
+        };
+        let disk = dsw_volume::disk::Disk::new(coming, sectors, id(b"DSW disk"), id(b"DSW part"));
+        let len = disk.len();
+        Ok(First { disk, len })
     }
 
     /// The disk's volume, as this computer's system is now.

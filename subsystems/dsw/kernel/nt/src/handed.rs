@@ -3,6 +3,7 @@
 
 use crate::acpi::Tables;
 use crate::bytes::u32_at;
+use crate::disk::Disk;
 use crate::drivers::{Driver, List};
 use crate::firmware;
 use crate::linked::Linked;
@@ -30,6 +31,12 @@ const LARGE_STACK: u32 = 0x12000;
 /// looked at: it is never read out of a kernel or out of what one stops with. When a kernel asks for more, it
 /// is right that it stops, until somebody has looked at what changed.
 pub const LOADER_SECURITY_VERSION: u32 = 2;
+
+/// The word of the command line by which the system takes drivers that were signed for a test.
+pub const TESTSIGNING: &str = "TESTSIGNING";
+/// The disk and the partition the system is on, by the names they had before any driver.
+const DISK: &str = "multi(0)disk(0)rdisk(0)";
+const PARTITION: &str = "multi(0)disk(0)rdisk(0)partition(1)";
 
 /// The tables of letters: of the two old sets of them, and of small and large ones.
 #[derive(Debug, Clone, Default)]
@@ -64,6 +71,8 @@ pub struct Given<'a> {
     pub options: &'a str,
     /// How the first processor begins, with its tables.
     pub processor: &'a Start,
+    /// The disk that it starts from.
+    pub disk: Option<&'a dyn Disk>,
 }
 
 /// What the kernel begins with.
@@ -185,7 +194,12 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         let layout = symbols.layout("_LOADER_PARAMETER_CI_EXTENSION")?;
         let mut signatures = Filled::new(&layout);
         const ENABLED: u32 = 1;
-        signatures.number("CodeIntegrityOptions", ENABLED)?;
+        /// Drivers that somebody signed for a test are taken as well. Every loader says so when the computer's settings of
+        /// the start have that option, which then is among the words of the command line, where any program finds it.
+        const FOR_TESTS: u32 = 2;
+        let is_for_tests = given.options.split(' ').any(|word| word == TESTSIGNING);
+        let options = ENABLED | if is_for_tests { FOR_TESTS } else { 0 };
+        signatures.number("CodeIntegrityOptions", options)?;
         let at = space.give(&signatures.bytes, Holds::Heap)?;
         extension.word("CodeIntegrityData", at)?;
         extension.number("CodeIntegrityDataSize", layout.len as u32)?;
@@ -270,16 +284,13 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     block.word("RegistryBase", settings)?;
     // The disk and the folder the system is on, by the names it had before any driver.
     for (field, text) in [
-        ("ArcBootDeviceName", "multi(0)disk(0)rdisk(0)partition(1)"),
-        ("ArcHalDeviceName", "multi(0)disk(0)rdisk(0)partition(1)"),
+        ("ArcBootDeviceName", PARTITION),
+        ("ArcHalDeviceName", PARTITION),
         ("NtBootPathName", r"\Windows\"),
         ("NtHalPathName", r"\"),
         ("LoadOptions", given.options),
-        ("ArcOSDataDeviceName", "multi(0)disk(0)rdisk(0)partition(1)"),
-        (
-            "ArcWindowsSysPartName",
-            "multi(0)disk(0)rdisk(0)partition(1)",
-        ),
+        ("ArcOSDataDeviceName", PARTITION),
+        ("ArcWindowsSysPartName", PARTITION),
         ("OsBootstatPathName", r"\Windows\bootstat.dat"),
     ] {
         if !block.has(field) {
@@ -298,9 +309,10 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         filled.word(field, space.give(table, Holds::Letters)?)?;
     }
     block.word("NlsData", space.give(&filled.bytes, Holds::Heap)?)?;
-    // No disk is told of by the firmware: there is none. The list of them is there and empty.
+    // The disks that the firmware would tell of: the one that the system is on, or none.
     let disks = space.give(&[0; 16], Holds::Heap)?;
-    linked(space, disks, &[])?;
+    let told = given.disk.map(|disk| first_disk(space, disk)).transpose()?;
+    linked(space, disks, told.as_slice())?;
     block.word("ArcDiskInformation", disks)?;
     block.word("ConfigurationRoot", parts(space, symbols, given.tables)?)?;
     let mut resources = None;
@@ -368,6 +380,33 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         stack,
         processor,
     })
+}
+
+/// What the loader tells of the disk that the system is on. The kernel compares each disk that a driver finds with it, and
+/// so knows which one has the partition that it was named.
+///
+/// No symbols of the kernel tell what it is. It is public by the older headers, as `ARC_DISK_SIGNATURE`.
+fn first_disk(space: &mut Space<'_>, disk: &dyn Disk) -> Result<u64> {
+    const LEN: usize = 56;
+    const NAME: usize = 24;
+    const SUM: usize = 32;
+    const HAS_PARTITIONS: usize = 36;
+    const IS_GPT: usize = 38;
+    const ID: usize = 40;
+    let mut first = [0; 512];
+    let read = disk.read(0, &mut first);
+    read.map_err(|why| format!("reading the first sector of the disk: {why}"))?;
+    let sum = first.chunks_exact(4).fold(0u32, |sum, word| {
+        sum.wrapping_add(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+    });
+    let name = space.give(format!("{DISK}\0").as_bytes(), Holds::Heap)?;
+    let mut part = vec![0; LEN];
+    part[NAME..NAME + 8].copy_from_slice(&name.to_le_bytes());
+    // Both sums together are zero.
+    part[SUM..SUM + 4].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
+    (part[HAS_PARTITIONS], part[IS_GPT]) = (1, 1);
+    part[ID..ID + 16].copy_from_slice(&disk.id());
+    space.give(&part, Holds::Heap)
 }
 
 /// What one of the lists of drivers has of `driver`, whose entry among the libraries is at `library`.

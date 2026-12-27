@@ -1,14 +1,16 @@
 //! The start: the files of an installed system become a kernel that is ready to run, and it runs.
 
 use crate::acpi;
+use crate::disk::{self, Disk, Own};
 use crate::drivers::{self, Driver};
 #[cfg(target_arch = "x86_64")]
 use crate::firmware;
-use crate::handed::{hand, Faults, Given, Letters};
+use crate::handed::{hand, Faults, Given, Letters, TESTSIGNING};
 use crate::hive::Hive;
-use crate::linked::{link, link_with, Files, Linked, Place as Came};
+use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
 use crate::release;
+use crate::settings::{self, Settings};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
 use crate::Result;
@@ -88,12 +90,30 @@ fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
 
 /// Makes the kernel of the system in `files` ready in `memory`, which is new. `symbols` is the file of
 /// symbols that belongs to the kernel.
-pub fn prepare(memory: &Pool, files: &dyn Files, symbols: &[u8], options: &str) -> Result<Ready> {
+///
+/// With `own` it starts from that disk. Its driver is signed for a test, and the system is told to take such ones.
+pub fn prepare(
+    memory: &Pool,
+    files: &dyn Files,
+    symbols: &[u8],
+    options: &str,
+    own: Option<Own<'_>>,
+) -> Result<Ready> {
     let said = |name: &str, why: String| format!("{name}: {why}");
     let programs = needed(files, SOFTWARE)?;
     let programs = Hive::read(&programs).map_err(|why| said(SOFTWARE, why))?;
     release::of(&programs)?;
-    let settings = needed(files, SYSTEM)?;
+    let mut settings = needed(files, SYSTEM)?;
+    let mut options = options.to_owned();
+    if own.is_some() {
+        let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
+        let mut more = Settings::default();
+        disk::add_to_system(&mut more, &current(&hive)?);
+        settings = settings::with(&settings, &more).map_err(|why| said(SYSTEM, why))?;
+        if !options.split(' ').any(|word| word == TESTSIGNING) {
+            options = format!("{options} {TESTSIGNING}").trim().to_owned();
+        }
+    }
     let hive = Hive::read(&settings).map_err(|why| said(SYSTEM, why))?;
     let letters = letters(&hive, files)?;
     let found = Found {
@@ -101,8 +121,41 @@ pub fn prepare(memory: &Pool, files: &dyn Files, symbols: &[u8], options: &str) 
         letters: &letters,
         faults: &faults(&hive, files)?,
         drivers: &drivers::first(&hive, &current(&hive)?),
+        disk: own.map(|own| own.disk),
     };
-    make_ready(memory, files, symbols, found, options)
+    let driver = own.map(|own| own.driver);
+    make_ready(memory, &WithOwn { files, driver }, symbols, found, &options)
+}
+
+/// The files of the system and our own driver, which is no file of its.
+struct WithOwn<'a> {
+    files: &'a dyn Files,
+    driver: Option<&'a [u8]>,
+}
+
+impl Files for WithOwn<'_> {
+    fn file(&self, name: &str) -> Option<Vec<u8>> {
+        self.files.file(name)
+    }
+
+    fn folder(&self, name: &str) -> &'static str {
+        self.files.folder(name)
+    }
+
+    fn program(&self, name: &str) -> Result<Option<Program>> {
+        self.files.program(name)
+    }
+
+    fn driver(&self, path: &str) -> Result<Option<Program>> {
+        match self.driver.filter(|_| path == disk::PATH) {
+            // It is a part of this very program, so nobody has to say whose it is.
+            Some(driver) => Ok(Some(Program {
+                bytes: driver.to_vec(),
+                is_checked: true,
+            })),
+            None => self.files.driver(path),
+        }
+    }
 }
 
 /// What [`prepare`] finds in the settings and by them.
@@ -113,6 +166,7 @@ pub struct Found<'a> {
     pub faults: &'a Faults,
     /// Those that begin with the kernel, in their order.
     pub drivers: &'a [Driver],
+    pub disk: Option<&'a dyn Disk>,
 }
 
 /// As [`prepare`], with what that finds.
@@ -171,6 +225,7 @@ pub fn make_ready(
         tables,
         options,
         processor: &start,
+        disk: found.disk,
     };
     let handed = hand(&mut space, &symbols, &given)?;
     processor::enter(&mut start, handed.block, handed.stack);
@@ -245,6 +300,9 @@ pub struct Asked {
     pub written: Vec<u32>,
     /// The ports it used, of which no device is at any, and how often.
     pub ports: BTreeMap<u16, u64>,
+    /// What it asked the disk for, and what of that was wrong, the first few.
+    pub disk: disk::Counts,
+    pub wrong: Vec<String>,
 }
 
 /// Where a stretch of code ends, and who hears of what is touched in it, with the code's own address for it.
@@ -399,7 +457,20 @@ impl Place {
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
-pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result<Ran> {
+pub fn run(memory: &Pool, start: &Start, watch: Option<Watch<'_>>) -> Result<Ran> {
+    run_from(memory, start, watch, None)
+}
+
+/// As [`run`], with the disk that the kernel starts from.
+#[cfg(target_arch = "x86_64")]
+pub fn run_from(
+    memory: &Pool,
+    start: &Start,
+    mut watch: Option<Watch<'_>>,
+    disk: Option<&dyn Disk>,
+) -> Result<Ran> {
+    /// How many of the things that went wrong with the disk are kept.
+    const KEPT: usize = 8;
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
     let made = match &watch {
         Some(watch) => {
@@ -491,6 +562,22 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
             } => {
                 let [kind, ..] = bare.standing().map_err(failed)?.given;
                 break firmware::end(kind).to_owned();
+            }
+            Left::PortRead {
+                port: disk::PORT, ..
+            } if disk.is_some() => {
+                let standing = bare.standing().map_err(failed)?;
+                let (answer, why) = match disk {
+                    Some(disk) => {
+                        let counts = &mut asked.disk;
+                        disk::answer(disk, memory, standing.tables, standing.given, counts)
+                    }
+                    None => continue,
+                };
+                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
+                    asked.wrong.push(why);
+                }
+                bare.give(answer.into()).map_err(failed)?;
             }
             // No device is at any port, which reads as all ones.
             Left::PortRead { port, .. } => {
@@ -706,6 +793,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
 mod tests {
     use super::*;
     use crate::bytes::{u32_at, u64_at, wide};
+    use crate::disk::testing::Counted;
     use crate::drivers::List;
     use crate::testing::program::{Gives, Program, CODE, DATA};
     use crate::testing::symbols::{self, enumeration, fields, member, structure};
@@ -964,6 +1052,7 @@ mod tests {
             letters: &letters,
             faults: &faults,
             drivers: &drivers_of_ours(),
+            disk: Some(&Counted(1 << 20)),
         };
         make_ready(memory, &files, &structures(), found, "WORDS").unwrap()
     }
@@ -1036,7 +1125,14 @@ mod tests {
             assert_eq!(word(word(hives[0] + place)), 0);
         }
         assert_eq!(read(word(word(block + 128) + 16), 2), [3, 3]);
-        assert!(parts(word(block + 136)).is_empty());
+        // The disk, by the names it had before any driver, by the sum of its first sector and by its own number.
+        let disks = parts(word(block + 136));
+        assert_eq!(disks.len(), 1);
+        let name = b"multi(0)disk(0)rdisk(0)\0";
+        assert_eq!(read(word(disks[0] + 24), name.len()), name);
+        // All of that sector is zero.
+        assert_eq!((number(disks[0] + 32), number(disks[0] + 36)), (0, 0x10001));
+        assert_eq!(read(disks[0] + 40, 16), b"a disk of tests!");
         // The drivers, each in its list, with its name in the settings and its place among the libraries.
         let text = |at: u64| {
             let len = usize::from(number(at) as u16);
@@ -1168,6 +1264,7 @@ mod tests {
             letters: &letters_of_ours(),
             faults: &Faults::default(),
             drivers: &[],
+            disk: None,
         };
         let made = make_ready(&memory, &files, &structures(), found, "");
         assert!(made.err().unwrap().contains("own.pdb"));
@@ -1835,6 +1932,49 @@ mod tests {
                 (ended, asked),
                 (Ended::Returned(expected), Asked::default())
             );
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr8_the_disk_is_read_into_the_memory_that_its_driver_names() {
+            const LEN: u64 = 3 * PAGE;
+            let memory = Pool::create(64 << 20).unwrap();
+            // `in eax, port`, `ret`, as the driver has it.
+            let own = Program {
+                base: 0x1_8000_0000,
+                code: vec![0xE5, disk::PORT as u8, 0xC3],
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let disk = Counted(1 << 20);
+            let asks = |what: u64, at: u64, len: u64| {
+                let mut ready =
+                    function(&memory, &files, "hal.dll", "Own", &[what, at, len]).unwrap();
+                // The stack has room below what is used of it, which is not on the edge of a page.
+                let into = register(&ready.start, Reg::Rsp) - LEN - PAGE - 8;
+                ready.start.registers.push((Reg::R9, Value::Word(into)));
+                let ran = run_from(&memory, &ready.start, None, Some(&disk)).unwrap();
+                let tables = register(&ready.start, Reg::Cr3);
+                let read = |at: u64| crate::space::read(&memory, tables, into + at).unwrap();
+                (ran.ended, ran.asked, read(0), read(len.saturating_sub(8)))
+            };
+            let (ended, asked, first, last) = asks(1, 5 * 512, LEN);
+            let read = disk::Counts {
+                reads: 1,
+                bytes: LEN,
+            };
+            assert_eq!(
+                (ended, asked.disk, asked.wrong),
+                (Ended::Returned(0), read, Vec::new())
+            );
+            assert_eq!(first, 0x0505_0505_0505_0505);
+            assert_eq!(last, 0x1C1C_1C1C_1C1C_1C1C);
+            let (ended, _, len, _) = asks(0, 0, 24);
+            assert_eq!((ended, len), (Ended::Returned(0), 1 << 20));
+            // Behind its end there is nothing, and the driver hears it.
+            let (ended, asked, ..) = asks(1, 1 << 20, 512);
+            assert_eq!((ended, asked.wrong.len()), (Ended::Returned(1), 1));
         }
 
         #[test]
