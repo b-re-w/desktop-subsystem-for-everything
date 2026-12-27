@@ -121,6 +121,8 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
         all.push((path.to_owned(), file));
         all.extend(LOGS.map(|log| (format!("{path}{log}"), Vec::new())));
     }
+        // A kernel that finds something wrong stops, and says no more than a number.
+        dsw_nt::whole::check(&file).map_err(|why| format!("the settings for {path}: {why}"))?;
     Ok(all)
 }
 

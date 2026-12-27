@@ -98,6 +98,18 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
 type Text = Arc<[u8]>;
 
 /// Gives each key its rights: what its part says, and else what it has from the key above.
+    // From here on every key has rights, and no longer the words that a part has for them.
+    let mut given = Given::default();
+    for settings in [
+        &mut new.system,
+        &mut new.software,
+        &mut new.default,
+        &mut new.user,
+        &mut new.drivers,
+    ] {
+        given.to(settings);
+    }
+    new.left += given.left;
 #[derive(Default)]
 struct Given {
     /// What came out for what is above and what is said.
@@ -108,7 +120,10 @@ struct Given {
 
 impl Given {
     fn to(&mut self, settings: &mut Settings) {
-        self.below(settings, &rights().into());
+        // A part may say it of the first key as well, whose rights nothing above it gives.
+        let own = self.of(&rights().into(), settings.rights.take());
+        self.below(settings, &own);
+        settings.rights = Some(own);
     }
 
     fn below(&mut self, key: &mut Settings, above: &Arc<[u8]>) {
@@ -200,7 +215,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 9;
+        const FORM: u32 = 10;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -238,22 +253,6 @@ impl Made {
         let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
-        let mut given = Given::default();
-        for settings in [
-            &mut new.system,
-            &mut new.software,
-            &mut new.default,
-            &mut new.user,
-            &mut new.drivers,
-        ] {
-            given.to(settings);
-        }
-        if given.left > 0 {
-            says(&format!(
-                "the rights of {} kinds of keys are not understood",
-                given.left
-            ));
-        }
         // It is said last what they are of, so that a half of them is never taken for all.
         match fs::remove_file(&said) {
             Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(kept(why)),
@@ -353,6 +352,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     type Value = (u32, Vec<u8>);
+
+    #[test]
+    fn w_fr1_the_first_key_of_a_file_has_rights_too_and_not_the_words_for_them() {
+        let words: Arc<[u8]> = b"D:P(A;CI;GA;;;SY)"[..].into();
+        for (at, below) in [("", "A"), ("A", r"A\B")] {
+            let mut settings = Settings::default();
+            settings.key(at).rights = Some(words.clone());
+            settings.key(below).number("Number", 1);
+            let mut given = Given::default();
+            given.to(&mut settings);
+            // Where the words are not understood, what is above holds, and the file is whole all the same.
+            assert_eq!(given.left, usize::from(!cfg!(windows)));
+            dsw_nt::whole::check(&settings.file("TEST")).unwrap();
+        }
+    }
     /// Settings in a file, each key by its path in small letters.
     type Flat = BTreeMap<String, BTreeMap<String, Value>>;
 
@@ -570,6 +584,16 @@ mod tests {
     fn w_fr4_one_program_makes_them_and_another_waits_for_it() {
         let path = std::env::temp_dir().join(format!("dsw-alone-{}", std::process::id()));
         let first = alone(&path, &|line| panic!("{line}")).unwrap();
+        for (name, settings) in [
+            ("SYSTEM", &new.system),
+            ("SOFTWARE", &new.software),
+            ("DEFAULT", &new.default),
+            ("NTUSER.DAT", &new.user),
+            ("DRIVERS", &new.drivers),
+        ] {
+            let whole = dsw_nt::whole::check(&settings.file(name));
+            whole.unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
         let (waits, waiting) = std::sync::mpsc::channel();
         let second = {
             let path = path.clone();

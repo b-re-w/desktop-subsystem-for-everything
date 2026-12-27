@@ -31,7 +31,22 @@ fn large(letter: char) -> char {
     }
 }
 
+/// The number that a list of keys has for `name`.
+pub(crate) fn number_of(name: &Name) -> u32 {
+    name.units().fold(0, |sum, unit| {
+        sum.wrapping_mul(37).wrapping_add(unit.into())
+    })
+}
+
 impl Name {
+    /// One in a file, of letters of 8 bits when it is short.
+    pub(crate) fn read(bytes: &[u8], is_short: bool) -> Name {
+        Name(match is_short {
+            true => bytes.iter().copied().map(char::from).collect(),
+            false => crate::bytes::wide(bytes),
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -321,12 +336,7 @@ fn add_value(cells: &mut Cells, name: &Name, (kind, bytes): &(u32, Vec<u8>)) -> 
 /// Adds the list of the keys `below` another one, which are in their order. `None` for none.
 fn add_list(cells: &mut Cells, below: &[(&Name, u32)]) -> Option<u32> {
     let listed: Vec<[u32; 2]> = (below.iter())
-        .map(|(name, place)| {
-            let number = name.units().fold(0u32, |sum, unit| {
-                sum.wrapping_mul(37).wrapping_add(unit.into())
-            });
-            [*place, number]
-        })
+        .map(|(name, place)| [*place, number_of(name)])
         .collect();
     let lists = listed.chunks(LISTED).map(|some| {
         let mut list = b"lh".to_vec();
@@ -409,13 +419,16 @@ pub fn seal(file: &mut [u8]) {
     let sum = file[..508].chunks_exact(4).fold(0, |sum, word| {
         sum ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]])
     });
-    // These two stand for others.
-    let sum = match sum {
+    put(file, 508, as_sum(sum));
+}
+
+/// `sum` as it is written down. Two numbers stand for others.
+pub(crate) fn as_sum(sum: u32) -> u32 {
+    match sum {
         0 => 1,
         u32::MAX => u32::MAX - 1,
         sum => sum,
-    };
-    put(file, 508, sum);
+    }
 }
 
 /// What cannot be read of settings that are to have more.
@@ -461,10 +474,7 @@ fn name_at(cells: &Cells, cell: u32, len_at: usize, at: usize, is_short: bool) -
     let own = cell as usize + 4;
     let len = u16_at(&cells.bytes, own + len_at).ok_or_else(cut)?;
     let bytes = part(&cells.bytes, own + at, len.into()).ok_or_else(cut)?;
-    Ok(Name(match is_short {
-        true => bytes.iter().copied().map(char::from).collect(),
-        false => crate::bytes::wide(bytes),
-    }))
+    Ok(Name::read(bytes, is_short))
 }
 
 /// Gives the key at `cell` what `it` has beside its own, and those below it.
@@ -574,7 +584,9 @@ fn file(name: &str, first: &Settings) -> Vec<u8> {
         all: Vec::new(),
         known: HashMap::new(),
     };
-    let rights = shared.of(&mut cells, &rights().into());
+    // Rights that no key has are not to be there.
+    let own = first.rights.clone();
+    let rights = shared.of(&mut cells, &own.unwrap_or_else(|| rights().into()));
     let root = Name("ROOT".to_owned());
     let first = add_key(&mut cells, (&root, first), NOWHERE, rights, &mut shared);
     shared.close(&mut cells);
