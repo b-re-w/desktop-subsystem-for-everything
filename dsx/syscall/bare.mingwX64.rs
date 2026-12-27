@@ -8,7 +8,10 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use crate::bare::{described, Controller, Counts, Fault, Left, Standing, Start, Table};
+use crate::bare::{
+    described, is_on_way, then, Controller, Counts, Fault, Left, Standing, Start, Table, Then, Way,
+    DOUBLE_FAULT, PAGE_FAULT,
+};
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, PAGE, VIEW};
@@ -23,7 +26,8 @@ const EXITS: u64 = 0b11;
 const STATE_SEGMENT: u16 = 0x008B;
 /// A general protection fault with a code of 0, as [`WHvRegisterPendingInterruption`] has it: it waits, is
 /// an exception, brings a code, and is number 13.
-const REFUSED: u64 = 1 | 3 << 1 | 1 << 4 | 13 << 16;
+const REFUSED: u64 = 1 | 3 << 1 | 1 << 4 | (PROTECTION as u64) << 16;
+const PROTECTION: u8 = 13;
 
 fn check(call: &str, code: i32) -> Result<()> {
     match code {
@@ -56,6 +60,9 @@ pub fn ticks() -> Result<u64> {
     })?;
     Ok(ticks)
 }
+
+/// Why a processor stops for good.
+const NO_WAY: &str = "a fault as the code went to a fault";
 
 /// A partition, which goes with this value.
 struct Partition(WHV_PARTITION_HANDLE, Stopper);
@@ -95,15 +102,24 @@ pub struct Bare<'a> {
     has: Vec<bool>,
     asked: Asked,
     steps: bool,
+    /// The fault whose handler the processor was sent to last.
+    sent: Option<Sent>,
     /// The pages that are looked at, and those of them that the code has for one instruction.
     looked_at: Vec<u64>,
     open: Vec<u64>,
     counts: Counts,
 }
 
+/// A fault whose handler the processor was sent to, and where the code stood.
+#[derive(Clone, Copy)]
+struct Sent {
+    vector: u8,
+    at: u64,
+    stack: u64,
+}
+
 /// The exceptions that are faults: not those of a debugger, and not the interrupt that nothing keeps off.
 const FAULTS: u64 = 0xFFFF_FFFF & !(1 << 1 | 1 << 2 | 1 << 3);
-const PAGE_FAULT: u8 = 14;
 /// What comes after an instruction that began with [`EACH`] among its flags.
 const STEP: u8 = 1;
 const EACH: u64 = 1 << 8;
@@ -163,6 +179,7 @@ impl<'a> Bare<'a> {
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
             steps: watch == Some(true),
+            sent: None,
             looked_at: Vec::new(),
             open: Vec::new(),
             counts: Counts::default(),
@@ -470,13 +487,15 @@ impl<'a> Bare<'a> {
                         // The lowest bit says that it brings a code.
                         let has_code = told.ExceptionInfo.AsUINT32 & 1 != 0;
                         self.counts.faults += 1;
-                        self.go_on_to(&fault, has_code)?;
+                        if !self.go_on_to(&fault, has_code)? {
+                            return Ok(Left::Broken(NO_WAY.into()));
+                        }
                         return Ok(Left::Fault(fault));
                     }
                     WHvRunVpExitReasonX64Halt => return Ok(Left::Halted),
                     WHvRunVpExitReasonCanceled => return Ok(Left::Interrupted),
                     WHvRunVpExitReasonUnrecoverableException => {
-                        return Ok(Left::Broken("a fault as the code went to a fault".into()))
+                        return Ok(Left::Broken(NO_WAY.into()))
                     }
                     other => {
                         return Ok(Left::Broken(format!("the host's platform says {other:#x}")))
@@ -486,16 +505,120 @@ impl<'a> Bare<'a> {
         }
     }
 
-    /// Has the processor go to the code's own handler of `fault`, as if nothing had been told.
-    fn go_on_to(&mut self, fault: &Fault, has_code: bool) -> Result<()> {
+    /// Has the processor go to the code's own handler of `fault`, as if nothing had been told. `false` when a
+    /// processor stops for good instead. The platform would see to that itself, but not for a fault that
+    /// was told of: it is as new to it as the first.
+    fn go_on_to(&mut self, fault: &Fault, has_code: bool) -> Result<bool> {
         if fault.vector == PAGE_FAULT {
             self.set_word(WHvX64RegisterCr2, fault.address)?;
         }
-        let mut waits = 1 | 3 << 1 | u64::from(fault.vector) << 16;
-        if has_code {
-            waits |= 1 << 4 | u64::from(fault.code) << 32;
+        let stack = self.word(WHvX64RegisterRsp)?;
+        let first = match self.sent.take() {
+            Some(sent) if (sent.at, sent.stack) == (fault.at, stack) => {
+                let way = self.way(sent.vector, stack)?;
+                is_on_way(fault, &way).then_some(sent.vector)
+            }
+            _ => None,
+        };
+        let (vector, code) = match first.map_or(Then::Goes, |first| then(first, fault.vector)) {
+            Then::Goes => (fault.vector, has_code.then_some(fault.code)),
+            Then::Doubles => (DOUBLE_FAULT, Some(0)),
+            Then::Stops => return Ok(false),
+        };
+        self.sent = Some(Sent {
+            vector,
+            at: fault.at,
+            stack,
+        });
+        let mut waits = 1 | 3 << 1 | u64::from(vector) << 16;
+        if let Some(code) = code {
+            waits |= 1 << 4 | u64::from(code) << 32;
         }
-        self.set_word(WHvRegisterPendingInterruption, waits)
+        self.set_word(WHvRegisterPendingInterruption, waits)?;
+        Ok(true)
+    }
+
+    /// The way to the handler of `vector` for code whose stack is at `stack`.
+    fn way(&self, vector: u8, stack: u64) -> Result<Way> {
+        let mut held: [Aligned; 4] =
+            std::array::from_fn(|_| Aligned(WHV_REGISTER_VALUE::default()));
+        let names = [
+            WHvX64RegisterIdtr,
+            WHvX64RegisterGdtr,
+            WHvX64RegisterTr,
+            WHvX64RegisterCs,
+        ];
+        for (name, held) in names.iter().zip(&mut held) {
+            // SAFETY: one name and one value, as the call is told.
+            check("WHvGetVirtualProcessorRegisters", unsafe {
+                WHvGetVirtualProcessorRegisters(self.partition.0, 0, name, 1, &mut held.0)
+            })?;
+        }
+        // SAFETY: the first two are tables and the others segments, and any bits are a value of either.
+        let (gates, segments, task, code) = unsafe {
+            (
+                held[0].0.Table,
+                held[1].0.Table,
+                held[2].0.Segment,
+                held[3].0.Segment,
+            )
+        };
+        let gate = gates.Base.wrapping_add(u64::from(vector) * 16);
+        // The gate may name one of seven stacks that the state segment has. Without one it is the same
+        // stack, or the first of the state segment for a program's code.
+        const FIRST: u64 = 4;
+        const NAMED: u64 = 36;
+        let named = self.held_at(gate).map_or(0, |gate| gate >> 32 & 7);
+        let from = match named {
+            0 if code.Selector & 3 == 0 => None,
+            0 => Some(FIRST),
+            named => Some(NAMED + (named - 1) * 8),
+        };
+        let stack = match from {
+            Some(from) => self.held_at(task.Base.wrapping_add(from)).unwrap_or(0),
+            None => stack,
+        };
+        Ok(Way {
+            gate,
+            segments: Table {
+                base: segments.Base,
+                limit: segments.Limit,
+            },
+            task: Table {
+                base: task.Base,
+                limit: task.Limit.min(u16::MAX.into()) as u16,
+            },
+            stack,
+        })
+    }
+
+    /// The word at the code's address `at`. `None` where nothing is.
+    fn held_at(&self, at: u64) -> Option<u64> {
+        let mut word = [0; 8];
+        // It may go from one page to the next.
+        for (index, into) in word.iter_mut().enumerate() {
+            let mut result = WHV_TRANSLATE_GVA_RESULT::default();
+            let mut place = 0;
+            // SAFETY: room for both answers.
+            let code = unsafe {
+                WHvTranslateGva(
+                    self.partition.0,
+                    0,
+                    at.wrapping_add(index as u64),
+                    WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
+                    &mut result,
+                    &mut place,
+                )
+            };
+            if code < 0 || result.ResultCode != WHvTranslateGvaResultSuccess {
+                return None;
+            }
+            let mut byte = [0];
+            self.pool.commit(place, 1).ok()?;
+            self.pool.read(place, &mut byte).ok()?;
+            *into = byte[0];
+        }
+        Some(u64::from_le_bytes(word))
     }
 
     pub fn give(&mut self, value: u64) -> Result<()> {
@@ -522,6 +645,11 @@ impl<'a> Bare<'a> {
             Asked::WroteRegister { at } => self.set_word(WHvX64RegisterRip, at)?,
             _ => return Err(nothing_asked()),
         }
+        self.sent = Some(Sent {
+            vector: PROTECTION,
+            at: self.word(WHvX64RegisterRip)?,
+            stack: self.word(WHvX64RegisterRsp)?,
+        });
         self.set_word(WHvRegisterPendingInterruption, REFUSED)
     }
 
