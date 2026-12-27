@@ -44,6 +44,9 @@ jobs:
       - name: Check the tool that makes dyld's file
         run: uv run --no-project python subsystems/dsg/userland/tests/macho_test.py
 
+      - name: Check the tool that writes the licences
+        run: uv run --no-project python subsystems/dsg/userland/tests/licences_test.py
+
       # Without the kernel's sources: their repository has Apple's corecrypto, which is not to be
       # kept anywhere.
       - name: Restore the sources
@@ -92,6 +95,7 @@ jobs:
           path: |
             .scratch/dsg-userland/work/out/summary.txt
             .scratch/dsg-userland/work/out/logs/*.log
+            .scratch/dsg-userland/work/out/licences/*.txt
             .scratch/dsg-userland/work/out/lists/*.txt
             .scratch/dsg-userland/work/xnu/out/*.log
           include-hidden-files: true

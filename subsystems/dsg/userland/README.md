@@ -29,6 +29,8 @@ every file that did not compile and every name that is missing. The workflow
   each project's own Xcode project (`tools/pbxproj.py`), so a new version brings its own.
 - `tools/macho.py`: makes dyld's kind of file of a linked program, which lld cannot.
 - `tools/check.py`: checks the finished files without starting them.
+- `tools/licences.py`: writes the licences of every source, and the notices its files carry, into
+  `out/licences`. They go wherever the files go.
 - `include/`, `lib/`: this repository's own headers and small libraries, for what Apple does not
   publish.
 - `undefined.txt`: names a library is linked with although nothing defines them.
