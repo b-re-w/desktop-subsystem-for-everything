@@ -977,21 +977,29 @@ mod tests {
             let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
             let entry = ready.linked.libraries[0].export("Own").unwrap();
             let mut told = Vec::new();
+            use std::sync::mpsc::{channel, RecvTimeoutError};
+            let (done, waits) = channel::<()>();
+            let mut waits = Some(waits);
             let ran = std::thread::scope(|threads| {
                 let watch = Watch {
                     // One that stays where it is would do so for ever.
                     begins: &mut |stopper| {
-                        let stopper = stopper.unwrap();
+                        let (stopper, waits) = (stopper.unwrap(), waits.take().unwrap());
                         threads.spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_secs(5));
-                            stopper.stop().unwrap();
+                            // It hears at once when the run is over.
+                            let most = std::time::Duration::from_secs(5);
+                            if waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+                                stopper.stop().unwrap();
+                            }
                         });
                     },
                     stands: &mut |_| false,
                     steps: Some(&mut |at, _| told.push(at.wrapping_sub(entry))),
                     looks: None,
                 };
-                run(&memory, &ready.start, Some(watch)).unwrap()
+                let ran = run(&memory, &ready.start, Some(watch)).unwrap();
+                drop(done);
+                ran
             });
             assert_eq!(ran.ended, Ended::Returned(7));
             assert_eq!(told[..4], [1, 2, 3, 8]);
