@@ -69,6 +69,9 @@ pub mod capability_access;
 pub mod connection;
 pub mod display_refresh;
 pub mod dns_servers;
+#[cfg(target_os = "linux")]
+#[path = "file_watch.linux.rs"]
+mod file_watch;
 pub mod gamepads;
 pub mod geocode;
 pub mod graphics_link;
