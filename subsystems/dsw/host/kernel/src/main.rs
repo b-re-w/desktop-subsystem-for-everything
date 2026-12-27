@@ -21,7 +21,9 @@
 //!                          the kernel reads and writes, and where it first does. `--add` puts a part with
 //!                          nothing in it into an empty list, such as
 //!                          `*handed+0xf0:_LOADER_PARAMETER_EXTENSION.AttachedHives`, at `handed+0x800`. A
-//!                          structure that no symbols tell of is `#` and its length: `handed+0x800:#0x80`
+//!                          structure that no symbols tell of is `#` and its length: `handed+0x800:#0x80`.
+//!                          `--word` puts a word somewhere: `handed+0x810=text:NAME` the address of a text, and
+//!                          `handed+0x818=*handed+0x50` what is at another place
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -57,7 +59,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--add <place>:<structure>.<field>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -75,6 +77,7 @@ struct Asked {
     trace: Option<u64>,
     from: Option<(String, u32)>,
     add: Vec<String>,
+    word: Vec<String>,
     mark: Vec<String>,
     reads: Vec<String>,
 }
@@ -106,6 +109,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--reads" => asked.reads.push(words.next()?.clone()),
             "--add" => asked.add.push(words.next()?.clone()),
+            "--word" => asked.word.push(words.next()?.clone()),
             "--mark" => asked.mark.push(words.next()?.clone()),
             "--show" => asked.show.push(words.next()?.clone()),
             "--options" => asked.options = words.next()?.clone(),
@@ -256,6 +260,10 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8], asked: &Asked) -> Result<()
     for one in &asked.add {
         stopped::add(ready, symbols, memory, one);
     }
+    let mut texts = 0;
+    for one in &asked.word {
+        stopped::word(ready, symbols, memory, one, &mut texts);
+    }
     let mut marks = 0;
     for one in &asked.mark {
         stopped::mark(ready, symbols, memory, one, &mut marks);
@@ -346,6 +354,8 @@ mod tests {
         assert_eq!(asked.mark, ["handed:_B"]);
         let asked = read(&words("--symbols k.pdb --add handed:_B.List")).unwrap();
         assert_eq!(asked.add, ["handed:_B.List"]);
+        let asked = read(&words("--symbols k.pdb --word handed+8=text:A")).unwrap();
+        assert_eq!(asked.word, ["handed+8=text:A"]);
         let asked = read(&words("--symbols k.pdb --reads handed:_B")).unwrap();
         assert_eq!(asked.reads, ["handed:_B"]);
         for wrong in [

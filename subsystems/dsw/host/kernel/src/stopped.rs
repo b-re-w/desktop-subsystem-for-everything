@@ -225,6 +225,48 @@ pub fn add(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str) {
     }
 }
 
+/// Puts a word into memory before the kernel starts, for `asked` as `place=value`. The value is a number or what
+/// [`address`] takes, or with `text:` before it a text, which is put behind what the loader hands the kernel: the
+/// word is its address then. `texts` counts those.
+pub fn word(ready: &Ready, symbols: &[u8], memory: &Pool, asked: &str, texts: &mut u64) {
+    /// Where the texts are, and how much room each has.
+    const TEXTS: &str = "handed+0x900";
+    const ROOM: usize = 0x80;
+    /// How many there is room for in the page.
+    const MOST: u64 = 14;
+    let mut put = || {
+        let tables = tables(ready)?;
+        let read = |at: u64| space::read(memory, tables, at);
+        let (place, value) = asked.split_once('=')?;
+        let at = address(ready, symbols, &read, place)?;
+        let value = match value.strip_prefix("text:") {
+            Some(text) => {
+                let text = wide(text);
+                if text.len() > ROOM || *texts == MOST {
+                    return None;
+                }
+                let room = address(ready, symbols, &read, TEXTS)? + *texts * ROOM as u64;
+                *texts += 1;
+                space::write(memory, tables, room, &text)?;
+                room
+            }
+            None => address(ready, symbols, &read, value)?,
+        };
+        space::write(memory, tables, at, &value.to_le_bytes())?;
+        Some((at, value))
+    };
+    match put() {
+        Some((at, value)) => println!("{asked}: {value:#x} is at {at:#x}"),
+        None => println!("{asked}: there is no such place, or the text is too long"),
+    }
+}
+
+/// `text` as the kernel has texts, with a zero at its end.
+fn wide(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().chain([0]);
+    units.flat_map(u16::to_le_bytes).collect()
+}
+
 /// What a mark is: 32 bits that no address has, and the number of the mark.
 const MARK: u64 = 0xAAAA_0000;
 
