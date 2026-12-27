@@ -585,9 +585,13 @@ impl Coming {
     pub(super) fn spare(&self) -> u64 {
         let count = pieces::count(self.length);
         let half = count.div_ceil(8) as usize;
-        let mut note = vec![0; 2 * half];
+        let mut note = vec![0; 2 * half + 1];
         let read = self.note.as_ref().map(|file| read_all(file, 0, &mut note));
         if !matches!(read, Some(Ok(()))) || lock(&self.wants).is_none() {
+            return 0;
+        }
+        if note.pop() != Some(0) {
+            // All of them are kept.
             return 0;
         }
         let (here, kept) = note.split_at(half);
@@ -820,7 +824,11 @@ pub struct Bringing {
     on_used: OnceLock<Uses>,
     on_full: OnceLock<Room>,
     on_waits: OnceLock<Waiting>,
+    on_came: OnceLock<Came>,
 }
+
+/// Hears that some pieces came.
+type Came = Box<dyn Fn() + Send + Sync>;
 
 /// Hears of the programs that wait for a connection.
 type Waiting = Box<dyn Fn(Waits) + Send + Sync>;
@@ -828,6 +836,9 @@ type Waiting = Box<dyn Fn(Waits) + Send + Sync>;
 type Uses = Box<dyn Fn(&[u64]) + Send + Sync>;
 /// Makes so many bytes of room on the host's disk, and says whether it made any.
 type Room = Box<dyn Fn(u64) -> bool + Send + Sync>;
+
+/// How many of the pieces that nobody waits for come at a time, before it is told that they did.
+const TOGETHER: usize = 256;
 
 /// How much room is asked for where a write of the guest's found none.
 const SOME_ROOM: u64 = 64 << 20;
@@ -886,6 +897,7 @@ impl Bringing {
             on_used: OnceLock::new(),
             on_full: OnceLock::new(),
             on_waits: OnceLock::new(),
+            on_came: OnceLock::new(),
         })
     }
 
@@ -905,6 +917,7 @@ impl Bringing {
             on_used: OnceLock::new(),
             on_full: OnceLock::new(),
             on_waits: OnceLock::new(),
+            on_came: OnceLock::new(),
         })
     }
 
@@ -942,6 +955,17 @@ impl Bringing {
     /// Said once.
     pub fn on_waits(&self, tell: impl Fn(Waits) + Send + Sync + 'static) {
         let _ = self.on_waits.set(Box::new(tell));
+    }
+
+    /// Has `tell` called once some pieces came, and not for each. Said once.
+    pub fn on_came(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_came.set(Box::new(tell));
+    }
+
+    fn tell_came(&self) {
+        if let Some(tell) = self.on_came.get() {
+            tell();
+        }
     }
 
     /// Has the guest end a program that waits, by the number in [`Waiter`].
@@ -1276,6 +1300,7 @@ impl Bringing {
         // Whoever begins to get some now has what it needs made anew.
         if rests {
             self.from.rest();
+            self.tell_came();
         }
         // Without the lock: it waits for a call of the host's, which may want it.
         drop(over);
@@ -1509,7 +1534,10 @@ impl Bringing {
         loop {
             let these = {
                 let mut state = lock(&self.state);
-                let these = std::mem::take(&mut state.queue);
+                let mut these = std::mem::take(&mut state.queue);
+                if these.len() > TOGETHER {
+                    state.queue = these.split_off(TOGETHER);
+                }
                 if these.is_empty() {
                     state.is_queued = false;
                     state.more.clear();
@@ -1517,12 +1545,15 @@ impl Bringing {
                 }
                 these
             };
-            let (mut failed, mut away) = (None, Vec::new());
+            let (mut failed, mut is_full, mut away) = (None, false, Vec::new());
             self.pieces
                 .bring(&these, &*self.from, &mut |piece, came| match came {
                     Ok(()) => self.came(piece),
                     Err(why) if why.kind() == ErrorKind::NetworkUnreachable => away.push(piece),
-                    Err(why) => failed = Some(why.to_string()),
+                    Err(why) => {
+                        is_full |= errno_of(why) == errno::ENOSPC;
+                        failed = Some(why.to_string());
+                    }
                 });
             let follows = {
                 let mut state = lock(&self.state);
@@ -1534,10 +1565,26 @@ impl Bringing {
                 if let (Some(why), false) = (failed, state.is_over) {
                     eprintln!("some pieces that nobody waits for did not come: {why}");
                 }
+                if is_full {
+                    // The others would only come to find no room either.
+                    state.queue.clear();
+                    state.more.clear();
+                }
                 if away.is_empty() || state.is_over || self.reconnects.is_none() {
+                    let has_more = !state.queue.is_empty();
+                    drop(state);
+                    if has_more {
+                        self.tell_came();
+                    }
                     continue;
                 }
                 state.later.extend(away);
+                // The others would come no more than these did.
+                let rest = std::mem::take(&mut state.queue);
+                for piece in rest {
+                    state.more.remove(&piece);
+                    state.later.insert(piece);
+                }
                 state.follows.is_some()
             };
             if let (Some(reconnects), false) = (&self.reconnects, follows) {

@@ -118,6 +118,15 @@ private struct FeatureSections: View {
         let shown = found.prefix(most)
         Section {
             OptionRows(item: item, options: features.options)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(texts["Offline_Title"])
+                    Words(features.offline.text(texts, size: sizeText)).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Switch(texts["Offline_Title"], on: features.offline.on) { await model.useOffline($0, of: item) }
+                    .labelsHidden()
+            }
             LabeledContent(texts["Features_Always"], value: sizeText(features.always))
             LabeledContent(texts["Features_Shared"], value: sizeText(features.shared))
             if features.hasUnchosen {

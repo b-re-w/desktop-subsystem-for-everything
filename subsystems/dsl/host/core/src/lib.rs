@@ -1,5 +1,6 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
+//! - [`absent`]: an app that is opened without a connection while nothing of it is on this computer.
 //! - [`blank_disk`]: the file of an ext4, before the guest makes it.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`choosing`]: which distribution is meant when none is named.
@@ -56,6 +57,7 @@
 //! - [`waiting`]: the programs that wait for a part of their system without a connection.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
+pub mod absent;
 pub mod blank_disk;
 pub mod channels;
 pub mod choosing;

@@ -139,7 +139,11 @@ fn bring(offered: &Offered, brings: &All, state: &Path, name: &str, path: &Path)
     let mut all = brings.lock().unwrap_or_else(PoisonError::into_inner);
     all.insert(name.to_owned(), one);
     drop(all);
-    offered.bring(name, &format!("/{SYSTEM_FILE}"), by);
+    offered.bring(name, &format!("/{SYSTEM_FILE}"), Arc::clone(&by));
+    if by.pieces().keeps_all() {
+        // What did not come yet, as DSL ended before.
+        by.have(0..by.pieces().count());
+    }
     looks.look();
     Ok(())
 }

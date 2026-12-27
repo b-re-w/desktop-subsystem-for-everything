@@ -13,6 +13,8 @@ use super::comes::{Ahead, Disk, BLOCK};
 
 const STATUS: &[u8] = b"var/lib/dpkg/status";
 const LISTS: &str = "var/lib/dpkg/info/";
+/// Where the apps of the menu are, each in a file `<name>.desktop`.
+const APPS: &str = "usr/share/applications/";
 /// Folders at the top that are links into `usr`, by whose names dpkg may still list files.
 const MOVED: [&[u8]; 4] = [b"bin/", b"lib/", b"lib64/", b"sbin/"];
 
@@ -71,6 +73,19 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
         }
     }
 
+    let mut apps: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let of_apps = files.range(APPS.as_bytes().to_vec()..);
+    for (path, file) in of_apps.take_while(|(path, _)| path.starts_with(APPS.as_bytes())) {
+        let name = std::str::from_utf8(&path[APPS.len()..]).ok();
+        let name = name.and_then(|name| name.strip_suffix(".desktop"));
+        if let (Some(name), Some(&package)) = (name, owners.get(file)) {
+            // One in a folder there has the folder's name in its own.
+            apps.entry(package)
+                .or_default()
+                .push(name.replace('/', "-"));
+        }
+    }
+
     // What Python made of a package's file as that was installed is no package's.
     for (path, file) in &files {
         if let Some(source) = source_of(path).and_then(|source| files.get(&source)) {
@@ -112,6 +127,7 @@ pub fn features(image: Ahead) -> io::Result<(Vec<Feature>, Places)> {
             name: package.name,
             pieces: start / PIECE..end.div_ceil(PIECE),
             needs: needs.into_iter().collect(),
+            apps: apps.remove(&number).unwrap_or_default(),
         });
     }
     let end = next_place(end);
@@ -169,9 +185,16 @@ mod tests {
             ("usr/lib/c", b"of base"),
             ("usr/lib/d", b"of tool"),
             ("usr/lib/empty", b""),
+            (
+                "usr/share/applications/org.tool.desktop",
+                b"[Desktop Entry]\n",
+            ),
             (&base, b"/.\n/usr/lib/c\n/usr/lib/empty\n"),
             (&meta, b"/.\n"),
-            (&tool, b"/b\n/lib/d\n/not/there\n"),
+            (
+                &tool,
+                b"/b\n/lib/d\n/not/there\n/usr/share/applications/org.tool.desktop\n",
+            ),
             ("var/lib/dpkg/status", status),
         ]);
         let whole = Disk::of(Ahead::of(Arc::new(image.clone())).unwrap(), None).unwrap();
@@ -182,6 +205,8 @@ mod tests {
         assert_eq!(pieces, [1..2, 2..2, 2..4]);
         assert_eq!(features[1].needs, [2]);
         assert_eq!(features[2].needs, [0]);
+        assert_eq!(features[2].apps, ["org.tool"]);
+        assert!(features[0].apps.is_empty());
 
         // The files are the same, wherever they are.
         let disk = Disk::of(Ahead::of(Arc::new(image)).unwrap(), Some(&places)).unwrap();

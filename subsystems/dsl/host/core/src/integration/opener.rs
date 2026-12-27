@@ -16,7 +16,7 @@ use dsx_transport::{Connection, TransportError};
 
 use super::{BUILD, ENTRIES};
 use crate::starting::{self, Service};
-use crate::{channels, first_user, places};
+use crate::{absent, channels, first_user, places};
 
 /// What an entry asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,6 +92,12 @@ pub fn open(asked: &Asked) -> Result<(), String> {
     // As with WSL, an app waits while its user is being set up.
     first_user::wait(&state, &asked.distribution)?;
     let programs = asked.programs.as_deref();
+    let own = std::env::current_exe().ok();
+    let beside = programs.or_else(|| own.as_deref()?.parent());
+    let beside = beside.unwrap_or(Path::new(""));
+    if !absent::may_open(&state, beside, &asked.distribution, &asked.app)? {
+        return Ok(());
+    }
     let body = Body::OpenApp(OpenApp {
         request: 1,
         distribution: asked.distribution.clone(),

@@ -190,7 +190,43 @@ public sealed class FeatureList : Row<Features?>
     public bool HasNoMatch => _found == 0 && _search.Length > 0;
     public bool HasMore => _found > Rows.Count;
     public string Count => string.Format(CultureInfo.CurrentCulture, _text.Get("Features_Count"), Rows.Count, _found);
-    public bool CanRemoveUnchosen => !_busy && Value?.All.Any(one => one.Size > 0 && !one.Chosen) == true;
+    public bool IsOffline => Value?.Offline.On == true;
+
+    /// <summary>What turning it on brings, how far that is, or that it is done.</summary>
+    public string OfflineText
+    {
+        get
+        {
+            if (Value?.Offline is not { } offline)
+            {
+                return "";
+            }
+            var (here, whole) = (FeatureRow.SizeText(offline.Here), FeatureRow.SizeText(offline.Whole));
+            return offline switch
+            {
+                { On: false } => Format("Offline_Off", FeatureRow.SizeText(offline.Whole - offline.Here)),
+                _ when offline.Here < offline.Whole => Format("Offline_Coming", here, whole),
+                _ => Format("Offline_All", whole),
+            };
+        }
+    }
+
+    private string Format(string key, params object[] values) =>
+        string.Format(CultureInfo.CurrentCulture, _text.Get(key), values);
+
+    public bool CanSetOffline { get; private set; } = true;
+
+    public async Task SetOfflineAsync(bool on)
+    {
+        // Without a distribution that runs, what comes may take a while.
+        CanSetOffline = false;
+        Changed();
+        await _owner.DoAsync("option", "offline", on ? "on" : "off");
+        CanSetOffline = true;
+        Changed();
+    }
+
+    public bool CanRemoveUnchosen => !_busy && !IsOffline && Value?.All.Any(one => one.Size > 0 && !one.Chosen) == true;
 
     public string Search
     {

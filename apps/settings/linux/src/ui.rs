@@ -632,6 +632,8 @@ impl Page {
     /// Shows again what each row has, over what was typed or switched.
     fn reset(&self) {
         self.default.show(self.default.on.get());
+        let offline = &self.features.offline;
+        offline.show(offline.on.get());
         let features = self.features.options.borrow();
         for row in self.option_rows.borrow().values().chain(features.values()) {
             row.reset();
@@ -666,6 +668,7 @@ fn show_options(
 struct FeatureList {
     about: adw::PreferencesGroup,
     options: RefCell<BTreeMap<String, OptionRow>>,
+    offline: Rc<SwitchRow>,
     always: gtk::Label,
     shared: gtk::Label,
     unchosen: gtk::Button,
@@ -695,6 +698,11 @@ impl FeatureList {
             .margin_top(12)
             .build();
         about.add(&unchosen);
+        let title = texts.get("Offline_Title");
+        let offline = SwitchRow::new(app, key, &title, |instance, on| {
+            instance.turn("offline", on)
+        });
+        about.add(&offline.row);
         let of_part = |title: &str| {
             let size = gtk::Label::new(None);
             size.add_css_class("dim-label");
@@ -750,6 +758,7 @@ impl FeatureList {
         FeatureList {
             about,
             options: RefCell::default(),
+            offline,
             always,
             shared,
             unchosen,
@@ -775,6 +784,9 @@ impl FeatureList {
             &mut self.options.borrow_mut(),
             &features.options,
         );
+        self.offline.show(features.offline.on);
+        let text = features.offline.text(&app.texts, size_text);
+        self.offline.row.set_subtitle(&markup(&text));
         self.always.set_label(&glib::format_size(features.always));
         self.shared.set_label(&glib::format_size(features.shared));
         self.unchosen.set_visible(features.has_unchosen());
@@ -860,6 +872,10 @@ impl FeatureRow {
         self.remove
             .set_tooltip_text(Some(&tip("Feature_Frees", feature.frees)));
     }
+}
+
+fn size_text(bytes: u64) -> String {
+    glib::format_size(bytes).to_string()
 }
 
 /// Has a change made that may take a while: its button waits for it.

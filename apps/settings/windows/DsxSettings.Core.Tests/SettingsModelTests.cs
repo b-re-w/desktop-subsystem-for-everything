@@ -128,7 +128,9 @@ public class SettingsModelTests
         last_used = last,
     };
 
-    private static object InPieces(params object[] features) => new
+    private static object InPieces(params object[] features) => InPieces(false, features);
+
+    private static object InPieces(bool offline, object[] features) => new
     {
         id = "ubuntu",
         name = "UBUNTU",
@@ -150,6 +152,7 @@ public class SettingsModelTests
                 new { name = "days-once", @switch = false, value = "7" },
             },
             features,
+            offline = new { on = offline, here = 3L << 20, whole = 8L << 20 },
         },
     };
 
@@ -190,6 +193,24 @@ public class SettingsModelTests
             "features ubuntu add python3", "features ubuntu remove less",
             "features ubuntu remove --unchosen", "option ubuntu days-once 3",
         }, program.Asked);
+    }
+
+    [Fact]
+    public async Task x_fr37_how_much_is_to_come_is_shown_before_all_is_used_offline()
+    {
+        var (model, program) = Opened();
+        program.Say(false, InPieces(false, new[] { Feature("less", "as used", false, 1) }));
+        var features = model.Instances[0].Features;
+        Assert.StartsWith("Downloads another 5 MB.", features.OfflineText);
+        Assert.True(!features.IsOffline && features.CanRemoveUnchosen);
+        await features.SetOfflineAsync(true);
+        program.Say(false, InPieces(true, new[] { Feature("less", "always", false, 1) }));
+        Assert.StartsWith("3 MB of 8 MB are on this computer.", features.OfflineText);
+        Assert.True(features.IsOffline && features.CanSetOffline);
+        // Nothing goes before that ends.
+        Assert.False(features.CanRemoveUnchosen || features.Rows[0].OffersRemove);
+        await features.SetOfflineAsync(false);
+        Assert.Equal(new[] { "option ubuntu offline on", "option ubuntu offline off" }, program.Asked);
     }
 
     [Fact]

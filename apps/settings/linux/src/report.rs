@@ -48,6 +48,32 @@ pub struct Features {
     pub options: Vec<Setting>,
     #[serde(rename = "features")]
     pub all: Vec<Feature>,
+    pub offline: Offline,
+}
+
+/// Whether everything is to be on this computer, for use without the internet, and how many of its bytes are.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Offline {
+    pub on: bool,
+    pub here: u64,
+    pub whole: u64,
+}
+
+impl Offline {
+    /// What turning it on brings, how far that is, or that it is done. `size` writes a number of bytes.
+    pub fn text(&self, texts: &Texts, size: impl Fn(u64) -> String) -> String {
+        let whole = size(self.whole);
+        match self.on {
+            false => {
+                let left = size(self.whole.saturating_sub(self.here));
+                texts.fill("Offline_Off", &[&left])
+            }
+            true if self.here < self.whole => {
+                texts.fill("Offline_Coming", &[&size(self.here), &whole])
+            }
+            true => texts.fill("Offline_All", &[&whole]),
+        }
+    }
 }
 
 /// A feature of a system: a package it comes with. The sizes are in bytes.
@@ -197,7 +223,7 @@ impl Features {
 
     /// Whether any came by itself.
     pub fn has_unchosen(&self) -> bool {
-        self.all.iter().any(|one| one.size > 0 && !one.chosen)
+        !self.offline.on && self.all.iter().any(|one| one.size > 0 && !one.chosen)
     }
 }
 

@@ -130,6 +130,14 @@ public partial class InstanceView : UserControl
         }
     }
 
+    private async void OnOfflineSwitched(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<FeatureList>(sender) is { } features)
+        {
+            await features.SetOfflineAsync(((SettingSwitch)sender).IsChecked == true);
+        }
+    }
+
     private async void OnUnchosenRemoved(object sender, RoutedEventArgs e)
     {
         if (RowOf<FeatureList>(sender) is { } features)

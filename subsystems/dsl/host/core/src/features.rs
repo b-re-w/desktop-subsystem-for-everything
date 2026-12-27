@@ -94,8 +94,12 @@ impl Rule {
 /// After how many days what nobody uses goes, or `None` when nothing goes by itself.
 fn after(state: &Path, id: &str) -> Option<After> {
     let rule = Rule::of(state, id);
-    rule.is_on.then_some(rule.after)
+    let is_on = rule.is_on && !system_pieces::keeps_all(&layout::system(state, id));
+    is_on.then_some(rule.after)
 }
+
+/// The setting that has all of a distribution be there and stay, for use without a connection.
+const OFFLINE: &str = "offline";
 
 /// The settings of the features, by the names that `dsl option` and the settings app have for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +161,9 @@ pub fn options(state: &Path, id: &str) -> Vec<(&'static str, String, bool)> {
     }
     let rule = Rule::of(state, id);
     let one = |one: Choice| (one.name(), one.get(&rule), one == Choice::Unused);
-    Choice::ALL.map(one).into()
+    let all = system_pieces::keeps_all(&layout::system(state, id));
+    let all = (OFFLINE, if all { "on" } else { "off" }.to_owned(), true);
+    Choice::ALL.map(one).into_iter().chain([all]).collect()
 }
 
 /// Has the setting `name` be `value`, or what it is without a choice for `None`. `None` when it is none of the
@@ -168,6 +174,13 @@ pub fn set_option(
     name: &str,
     value: Option<&str>,
 ) -> Option<Result<(), String>> {
+    if name == OFFLINE {
+        return Some(match value {
+            Some("on") => keep_all(state, id),
+            Some("off") | None => keep_all_no_more(state, id),
+            _ => Err(format!("{OFFLINE} is on or off")),
+        });
+    }
     let choice = Choice::ALL.into_iter().find(|one| one.name() == name)?;
     let mut rule = Rule::of(state, id);
     let set = choice.set(&mut rule, value);
@@ -183,7 +196,49 @@ fn choose(state: &Path, id: &str, rule: &Rule) -> Result<(), String> {
         tidy: true,
         ..ChangeFeatures::default()
     };
-    change(state, id, asked)
+    change(state, id, asked).map(drop)
+}
+
+/// Has all of a distribution come and stay. The service brings it while it runs. Without one this program does, some
+/// of it at a time, so that DSL can start in between.
+fn keep_all(state: &Path, id: &str) -> Result<(), String> {
+    let mut before = None;
+    loop {
+        let asked = ChangeFeatures {
+            keep_all: true,
+            ..ChangeFeatures::default()
+        };
+        if change(state, id, asked)? {
+            println!("the rest comes while DSL runs");
+            return Ok(());
+        }
+        let (here, whole) = read_book(state, id)?.progress();
+        println!("{} of {} are on this computer", size(here), size(whole));
+        if here == whole {
+            return Ok(());
+        }
+        if before == Some(here) {
+            println!("the rest comes when there is a connection and DSL runs");
+            return Ok(());
+        }
+        before = Some(here);
+    }
+}
+
+fn keep_all_no_more(state: &Path, id: &str) -> Result<(), String> {
+    read_book(state, id)?;
+    let asked = ChangeFeatures {
+        keep_all_no_more: true,
+        ..ChangeFeatures::default()
+    };
+    change(state, id, asked).map(drop)
+}
+
+/// How much is to come before the app `app` of a distribution can begin, when nothing of it is on this computer.
+/// `None` for one that has some, and where all is not known to be so.
+pub fn absent(state: &Path, id: &str, app: &str) -> Option<u64> {
+    let book = system_pieces::book(&layout::system(state, id));
+    book.ok()??.absent(app)
 }
 
 /// Who writes the file of the uses holds it: several threads of the service may.
@@ -327,6 +382,21 @@ impl<'a> Store<'a> {
     fn change(&self, asked: &ChangeFeatures) -> Result<(), String> {
         let at = |why: io::Error| format!("{}: {why}", self.id);
         let book = self.book().map_err(at)?;
+        let removes = asked.remove_unchosen || !asked.remove.is_empty();
+        if removes && self.files.pieces().keeps_all() {
+            return Err(format!(
+                "all of {} is kept for use without the internet; `dsl option {} {OFFLINE} off` ends that",
+                self.id, self.id
+            ));
+        }
+        if asked.keep_all {
+            self.keep_all().map_err(at)?;
+        }
+        if asked.keep_all_no_more {
+            self.files.pieces().keep_all(false).map_err(at)?;
+            // The days begin now of what came by this alone.
+            self.tidy().map_err(at)?;
+        }
         // Before anything is changed: a name that is wrong changes nothing.
         let (add, remove) = (
             self.numbers(&book, &asked.add)?,
@@ -352,6 +422,26 @@ impl<'a> Store<'a> {
             self.tidy().map_err(at)?;
         }
         Ok(())
+    }
+
+    /// Has everything be kept, and what is not here come: later when somebody goes on bringing it, or some now.
+    fn keep_all(&self) -> io::Result<()> {
+        /// How many pieces come at a time: 64 MiB.
+        const SOME: usize = 1024;
+        self.files.pieces().keep_all(true)?;
+        let pieces = self.files.pieces();
+        if let Files::Brought(by) = &self.files {
+            by.have(0..pieces.count());
+            return Ok(());
+        }
+        let here = pieces.here();
+        let absent = (0..pieces.count()).filter(|&piece| !here.has(piece));
+        let absent: Vec<u64> = absent.take(SOME).collect();
+        match self.files.get(&absent) {
+            // It is set all the same, and what is left comes later.
+            Err(why) if why.kind() == io::ErrorKind::NetworkUnreachable => Ok(()),
+            done => done,
+        }
     }
 
     /// Has go what nobody used for long.
@@ -396,6 +486,9 @@ impl<'a> Store<'a> {
 
     /// Makes `bytes` of room with what nobody uses now, whenever that was used last. Whether it made any.
     fn make_room(&self, bytes: u64) -> io::Result<bool> {
+        if self.files.pieces().keeps_all() {
+            return Ok(false);
+        }
         let book = self.book()?;
         let before = self.files.pieces().room();
         let made = || before.saturating_sub(self.files.pieces().room());
@@ -553,8 +646,8 @@ pub fn change_here(
     done
 }
 
-/// Changes the features of a distribution, wherever DSL has them.
-fn change(state: &Path, id: &str, mut asked: ChangeFeatures) -> Result<(), String> {
+/// Changes the features of a distribution, wherever DSL has them. Whether DSL's service did it.
+fn change(state: &Path, id: &str, mut asked: ChangeFeatures) -> Result<bool, String> {
     if !installed_now(state)?.contains(id) {
         return Err(format!("{id} is not installed"));
     }
@@ -564,11 +657,11 @@ fn change(state: &Path, id: &str, mut asked: ChangeFeatures) -> Result<(), Strin
     let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
     let _nobody_starts_dsl = Lock::wait(&starting).map_err(|why| at(&starting, why))?;
     if opener::change_features(state, asked.clone())? {
-        return Ok(());
+        return Ok(true);
     }
     // The kernel of a service that ended may still have the files.
     let _nothing_runs = Running::wait(state).map_err(|why| at(state, why))?;
-    change_here(state, id, None, &asked)
+    change_here(state, id, None, &asked).map(|()| false)
 }
 
 /// Has go what nobody used for long, of every distribution: the host's maintenance runs this. It starts
@@ -743,11 +836,22 @@ pub fn shown(state: &Path, id: &str) -> serde_json::Value {
     let Some(book) = book else {
         return serde_json::Value::Null;
     };
-    let options = options(state, id)
-        .into_iter()
+    let options = options(state, id).into_iter();
+    // That one has a row of its own, with how much there is to come.
+    let options = options
+        .filter(|(name, ..)| *name != OFFLINE)
         .map(|(name, value, switch)| json!({ "name": name, "switch": switch, "value": value }));
     let mut shown = json(&book, true);
     shown["options"] = options.collect();
+    let (here, whole) = book.progress();
+    let is_on = system_pieces::keeps_all(&layout::system(state, id));
+    for one in shown["features"].as_array_mut().into_iter().flatten() {
+        // Nobody has it go before that ends.
+        if is_on && one["size"] != 0 {
+            one["state"] = word(State::Always).into();
+        }
+    }
+    shown["offline"] = json!({ "on": is_on, "here": here, "whole": whole });
     shown
 }
 

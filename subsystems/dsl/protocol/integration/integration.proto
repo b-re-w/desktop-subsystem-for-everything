@@ -87,6 +87,11 @@ message ChangeFeatures {
   bool remove_unchosen = 5;
   // Has go what nobody used for long.
   bool tidy = 6;
+  // Has everything come and stay, for use without a connection. What did not come when this is answered comes
+  // while DSL runs.
+  bool keep_all = 7;
+  // The end of that: what the user did not choose goes again as nobody uses it.
+  bool keep_all_no_more = 8;
 }
 
 message Package {

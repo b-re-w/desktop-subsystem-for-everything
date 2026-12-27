@@ -37,9 +37,10 @@ public struct Features: Decodable, Equatable, Sendable {
     public var shared: Int64
     public var options: [Setting]
     public var all: [Feature]
+    public var offline: Offline
 
     enum CodingKeys: String, CodingKey {
-        case always, shared, options
+        case always, shared, options, offline
         case all = "features"
     }
 
@@ -51,7 +52,21 @@ public struct Features: Decodable, Equatable, Sendable {
     }
 
     /// Whether any came by itself.
-    public var hasUnchosen: Bool { all.contains { $0.size > 0 && !$0.chosen } }
+    public var hasUnchosen: Bool { !offline.on && all.contains { $0.size > 0 && !$0.chosen } }
+}
+
+/// Whether everything is to be on this computer, for use without the internet, and how many of its bytes are.
+public struct Offline: Decodable, Equatable, Sendable {
+    public var on: Bool
+    public var here: Int64
+    public var whole: Int64
+
+    /// What turning it on brings, how far that is, or that it is done. `size` writes a number of bytes.
+    public func text(_ texts: Texts, size: (Int64) -> String) -> String {
+        if !on { return texts.fill("Offline_Off", size(whole - here)) }
+        if here < whole { return texts.fill("Offline_Coming", size(here), size(whole)) }
+        return texts.fill("Offline_All", size(whole))
+    }
 }
 
 /// A feature of a system: a package it comes with. The sizes are in bytes.
@@ -159,6 +174,9 @@ extension Instance {
     public func turn(_ setting: Setting, _ on: Bool) -> [String] {
         ["option", id, setting.name, on ? "on" : "off"]
     }
+
+    /// The words that have everything be on this computer, for use without the internet, or no more.
+    public func useOffline(_ on: Bool) -> [String] { ["option", id, "offline", on ? "on" : "off"] }
 
     /// The words that give a setting the text that was typed, or nil when it has that already. An
     /// empty one is what it is without a choice, except for a command, which there is then none of.

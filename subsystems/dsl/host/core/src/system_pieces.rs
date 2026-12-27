@@ -404,8 +404,6 @@ impl Bytes for Made {
 
     fn rest(&self) {
         *self.disk.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        // What came is there now.
-        tell_changed(&self.system);
     }
 }
 
@@ -526,6 +524,10 @@ fn bringing_from(
     let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
     let from = record.made(system, remote);
     let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
+    by.on_came({
+        let system = system.to_owned();
+        move || tell_changed(&system)
+    });
     Ok(Some(by))
 }
 
@@ -562,6 +564,13 @@ pub fn book(system: &Path) -> io::Result<Option<Book>> {
     };
     let both = Pieces::look(&path, length)?;
     Book::open(&list, both, first, &uses, length).map(Some)
+}
+
+/// Whether all of the distribution's system is to be there and stay, for use without a connection.
+pub fn keeps_all(system: &Path) -> bool {
+    let path = system.join(SYSTEM_FILE);
+    let length = std::fs::metadata(&path).map(|about| about.len());
+    length.is_ok_and(|length| Pieces::looks_all_kept(&path, length).unwrap_or(false))
 }
 
 /// When each feature was used.
@@ -650,7 +659,8 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
     by.leave(&gone, true).map(drop)
 }
 
-fn reconnects() -> io::Result<Reconnects> {
+/// How the host says whether this computer has a connection.
+pub(crate) fn reconnects() -> io::Result<Reconnects> {
     #[cfg(windows)]
     let user = dsx_base::user::current_user_sid()?;
     #[cfg(not(windows))]
@@ -862,6 +872,8 @@ mod tests {
         assert_eq!(of_option(0), ("unused-features".into(), "on".into()));
         assert_eq!(of_option(1), ("days-once".into(), "7".into()));
         assert_eq!(of_option(2), ("days-often".into(), "30".into()));
+        assert_eq!(features["offline"]["on"], false);
+        assert!(features["offline"]["here"].as_u64() <= features["offline"]["whole"].as_u64());
 
         let (tells, told) = std::sync::mpsc::channel();
         let watch = dsx_files::folder_watch::FolderWatch::new(vec![system.clone()], move || {

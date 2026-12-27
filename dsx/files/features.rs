@@ -9,9 +9,10 @@
 //!
 //! - the head: the mark, how many features there are, how many files, and where the disk's files end;
 //! - for each feature, in the order of the disk, its first piece, the one after its last, and where in the list
-//!   its name and its needs are;
+//!   its name, its needs and its apps are;
 //! - for each file, in the order that the image has them, the block it begins at;
-//! - the names, each after its length, and the needs, each list after its length.
+//! - the names, each after its length, the needs, each list after its length, and the apps, each list as text
+//!   with a line for each, after its length.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -20,9 +21,9 @@ use std::ops::Range;
 use crate::bytes::Bytes;
 use crate::pieces::PIECE;
 
-const MAGIC: &[u8; 8] = b"dsxfeat1";
+const MAGIC: &[u8; 8] = b"dsxfeat2";
 const HEAD: usize = 24;
-const RECORD: usize = 16;
+const RECORD: usize = 20;
 /// The longest name, and the most needs of one feature.
 const MOST: usize = 1 << 12;
 
@@ -34,6 +35,8 @@ pub struct Feature {
     pub pieces: Range<u64>,
     /// The features that it does not work without, by their numbers.
     pub needs: Vec<u32>,
+    /// The apps that it has for the guest's menu, by the names that the guest has for them.
+    pub apps: Vec<String>,
 }
 
 /// Where the disk has the data of each file of the image.
@@ -63,7 +66,8 @@ pub fn bytes(features: &[Feature], places: &Places) -> io::Result<Vec<u8>> {
     let texts = HEAD + features.len() * RECORD + places.blocks.len() * 4;
     let (mut records, mut more) = (Vec::new(), Vec::new());
     for one in features {
-        if one.name.len() > MOST || one.needs.len() > MOST {
+        let apps = one.apps.join("\n");
+        if one.name.len() > MOST || one.needs.len() > MOST || apps.len() > MOST {
             return Err(broken());
         }
         let name = small(texts + more.len())?;
@@ -72,8 +76,11 @@ pub fn bytes(features: &[Feature], places: &Places) -> io::Result<Vec<u8>> {
         let needs = small(texts + more.len())?;
         more.extend(small(one.needs.len())?.to_le_bytes());
         more.extend(one.needs.iter().flat_map(|need| need.to_le_bytes()));
+        let of_apps = small(texts + more.len())?;
+        more.extend(small(apps.len())?.to_le_bytes());
+        more.extend(apps.as_bytes());
         let (start, end) = (one.pieces.start as usize, one.pieces.end as usize);
-        for number in [small(start)?, small(end)?, name, needs] {
+        for number in [small(start)?, small(end)?, name, needs, of_apps] {
             records.extend(number.to_le_bytes());
         }
     }
@@ -124,13 +131,13 @@ impl<B: Bytes> Features<B> {
         })
     }
 
-    fn record(&self, feature: u32) -> io::Result<[u32; 4]> {
+    fn record(&self, feature: u32) -> io::Result<[u32; 5]> {
         if feature >= self.count {
             return Err(broken());
         }
         let at = HEAD as u64 + u64::from(feature) * RECORD as u64;
         let bytes = self.from.take(at, RECORD)?;
-        Ok([0, 4, 8, 12].map(|at| word(&bytes[at..])))
+        Ok([0, 4, 8, 12, 16].map(|at| word(&bytes[at..])))
     }
 
     /// What is at `at` after its length, whose parts are `size` bytes.
@@ -142,18 +149,19 @@ impl<B: Bytes> Features<B> {
         self.from.take(u64::from(at) + 4, length * size)
     }
 
-    fn needs(&self, record: [u32; 4]) -> io::Result<Vec<u32>> {
+    fn needs(&self, record: [u32; 5]) -> io::Result<Vec<u32>> {
         let needs = self.listed(record[3], 4)?;
         Ok(needs.chunks_exact(4).map(word).collect())
     }
 
     pub fn get(&self, feature: u32) -> io::Result<Feature> {
         let record = self.record(feature)?;
-        let name = String::from_utf8(self.listed(record[2], 1)?);
+        let text = |at: u32| String::from_utf8(self.listed(at, 1)?).map_err(|_| broken());
         Ok(Feature {
-            name: name.map_err(|_| broken())?,
+            name: text(record[2])?,
             pieces: record[0].into()..record[1].into(),
             needs: self.needs(record)?,
+            apps: text(record[4])?.lines().map(str::to_owned).collect(),
         })
     }
 
@@ -223,17 +231,19 @@ mod tests {
             name: name.into(),
             pieces,
             needs: needs.to_vec(),
+            apps: Vec::new(),
         }
     }
 
     /// `all` needs `python` and has no file, `python` needs `libc` and itself is needed by `lib`.
     fn sample() -> (Vec<Feature>, Places) {
-        let all = vec![
+        let mut all = vec![
             one("all", 2..2, &[3]),
             one("lib", 2..5, &[3, 2]),
             one("libc", 5..9, &[]),
             one("python", 9..10, &[2, 1]),
         ];
+        all[1].apps = vec!["org.a".into(), "org.b".into()];
         let places = Places {
             blocks: vec![1, 0, 40],
             end: 10 * PIECE,

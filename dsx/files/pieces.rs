@@ -11,7 +11,8 @@
 //! - `<name>.here`: a bit for each piece that was put into the file, and after those a bit for each that
 //!   is kept: what the user chose to have, and what the guest cannot start without. It goes only when
 //!   the user says so ([`Pieces::leave`]), and never because nobody used it or the host's disk is full
-//!   ([`Pieces::leave_unused`]). A piece may be kept before it is there.
+//!   ([`Pieces::leave_unused`]). A piece may be kept before it is there. One byte more says whether all
+//!   are kept ([`Pieces::keep_all`]).
 //!
 //! The first bits are a note and no promise: a computer that loses its power may have kept the bit and lost
 //! the piece. So no piece waits for the disk when it is written, and whoever reads the file compares a
@@ -246,11 +247,16 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// The byte after the bits of a note, which says that every piece is kept, whatever the bits say.
+const ALL: u8 = 1;
+
 struct Note {
     /// How many have the file lent now ([`Pieces::lend`]).
     lent: usize,
     here: Here,
     kept: Here,
+    /// Every piece is kept.
+    all: bool,
     file: Option<File>,
 }
 
@@ -266,8 +272,7 @@ impl Pieces {
         list.write_all(sums.bytes())?;
         let here = Here::none(sums.count());
         let mut note = new(&here_path(path))?;
-        note.write_all(here.bytes())?;
-        note.write_all(here.bytes())?;
+        note.write_all(&[here.bytes(), here.bytes(), &[0]].concat())?;
         Ok(Self {
             files: RwLock::new(Some(Files {
                 file,
@@ -279,6 +284,7 @@ impl Pieces {
                 lent: 0,
                 kept: here.clone(),
                 here,
+                all: false,
                 file: Some(note),
             }),
             busy: Mutex::default(),
@@ -316,6 +322,7 @@ impl Pieces {
                 lent: 0,
                 here,
                 kept,
+                all: keeps_all(&said, sums.count()),
                 file: Some(note),
             }),
             busy: Mutex::default(),
@@ -438,7 +445,37 @@ impl Pieces {
 
     /// Which pieces are kept.
     pub fn kept(&self) -> Here {
-        self.note().kept.clone()
+        let note = self.note();
+        match note.all {
+            true => Here::read(&[], self.count(), true),
+            false => note.kept.clone(),
+        }
+    }
+
+    /// Whether every piece is kept, as [`Pieces::keep_all`] says.
+    pub fn keeps_all(&self) -> bool {
+        self.note().all
+    }
+
+    /// Has every piece be kept from now on, also those that come later, or no more. Which ones the user chose stays
+    /// as it was. It is on the disk when this returns.
+    pub fn keep_all(&self, is_so: bool) -> io::Result<()> {
+        let mut note = self.note();
+        if note.all != is_so {
+            let at = 2 * note.here.0.len() as u64;
+            let file = note.open()?;
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&[if is_so { ALL } else { 0 }])?;
+            file.sync_all()?;
+            note.all = is_so;
+        }
+        Ok(())
+    }
+
+    /// Whether [`Pieces::keep_all`] holds for the file at `path` of `length` bytes, for who only looks.
+    pub fn looks_all_kept(path: &Path, length: u64) -> io::Result<bool> {
+        let said = std::fs::read(here_path(path))?;
+        Ok(keeps_all(&said, count(length)))
     }
 
     /// Has the pieces of `these` be kept from now on, or no more. It is on the disk when this returns: a
@@ -468,7 +505,7 @@ impl Pieces {
                 // Asked and said in one: what the user chooses meanwhile stays.
                 let mut note = self.note();
                 note.is_not_lent()?;
-                if !note.here.has(piece) || note.kept.has(piece) {
+                if !note.here.has(piece) || note.keeps(piece) {
                     continue;
                 }
                 note.say(piece, false)?;
@@ -497,7 +534,7 @@ impl Pieces {
         let _turn = self.turn(piece);
         {
             let mut note = self.note();
-            if !note.here.has(piece) || (note.kept.has(piece) && !also_kept) {
+            if !note.here.has(piece) || (note.keeps(piece) && !also_kept) {
                 return Ok(false);
             }
             note.say(piece, false)?;
@@ -575,7 +612,15 @@ impl Drop for Lent {
     }
 }
 
+fn keeps_all(note: &[u8], count: u64) -> bool {
+    note.get(2 * count.div_ceil(8) as usize) == Some(&ALL)
+}
+
 impl Note {
+    fn keeps(&self, piece: u64) -> bool {
+        self.all || self.kept.has(piece)
+    }
+
     fn open(&mut self) -> io::Result<&mut File> {
         self.file.as_mut().ok_or_else(closed)
     }

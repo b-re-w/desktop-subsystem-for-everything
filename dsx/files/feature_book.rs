@@ -197,6 +197,34 @@ impl Book {
         at.map(|at| at as u32)
     }
 
+    /// The feature that has an app of the guest's menu.
+    pub fn find_app(&self, app: &str) -> Option<u32> {
+        let has = |one: &Feature| one.apps.iter().any(|own| own == app);
+        let at = self.features.iter().position(has);
+        at.map(|at| at as u32)
+    }
+
+    /// How much comes when a feature does: what is not there of it and of what it needs.
+    pub fn comes(&self, number: u32) -> u64 {
+        let needs = self.with_needs(&[number]);
+        let absent = needs.iter().flat_map(|&one| self.own(one));
+        self.size(absent.filter(|&piece| !self.here.has(piece)))
+    }
+
+    /// How much is to come before an app can begin, of which nothing is there. `None` for one that has some of
+    /// it, or that is no feature's.
+    pub fn absent(&self, app: &str) -> Option<u64> {
+        let feature = self.find_app(app)?;
+        let has_none = !self.is_there(feature) && self.own(feature).next().is_some();
+        has_none.then(|| self.comes(feature))
+    }
+
+    /// How much of the file is there, and how long it is.
+    pub fn progress(&self) -> (u64, u64) {
+        let there = (0..crate::pieces::count(self.length)).filter(|&piece| self.here.has(piece));
+        (self.size(there), self.length)
+    }
+
     fn all(&self) -> Range<u32> {
         0..self.features.len() as u32
     }
@@ -379,9 +407,6 @@ impl Book {
                 _ => self.pieces(&self.going_with(&[number])),
             };
             let last = self.uses[number as usize].last;
-            let needs = self.with_needs(&[number]);
-            let absent = needs.iter().flat_map(|&one| self.own(one));
-            let absent = absent.filter(|&piece| !self.here.has(piece));
             Row {
                 feature: number,
                 name: feature.name.clone(),
@@ -389,7 +414,7 @@ impl Book {
                 chosen,
                 size: self.size(self.there(number)),
                 frees: self.size(going.into_iter()),
-                comes: self.size(absent),
+                comes: self.comes(number),
                 last: (last > 0 && there > 0).then_some(last),
             }
         };
@@ -462,6 +487,7 @@ mod tests {
                 name: (*name).into(),
                 pieces: 2 + at * 2..4 + at * 2,
                 needs: needs.to_vec(),
+                apps: vec![format!("org.{name}")],
             })
             .collect();
         let list = Features::open(bytes(&features, &Places::default()).unwrap()).unwrap();
@@ -557,6 +583,13 @@ mod tests {
         assert_eq!((rows[0].last, rows[4].last), (Some(100), None));
         // With the viewer come the tables. What else it needs is there.
         assert_eq!((rows[4].comes, rows[1].comes), (4 * PIECE, 0));
+        // So much is told before its app is opened, and nothing of an app that is here in part.
+        assert_eq!(book.absent("org.viewer"), Some(4 * PIECE));
+        assert_eq!(
+            (book.absent("org.editor"), book.absent("org.own")),
+            (None, None)
+        );
+        assert_eq!(book.progress(), (7 * PIECE + 100, 12 * PIECE + 100));
         assert_eq!(book.nobodys(), [1, 12]);
         let (first, nobodys) = book.rest();
         assert_eq!((first, nobodys), (2 * PIECE, PIECE + 100));

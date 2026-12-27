@@ -34,7 +34,15 @@ public sealed record Features(
     [property: JsonPropertyName("always")] long Always,
     [property: JsonPropertyName("shared")] long Shared,
     [property: JsonPropertyName("options")] IReadOnlyList<Option> Options,
-    [property: JsonPropertyName("features")] IReadOnlyList<Feature> All);
+    [property: JsonPropertyName("features")] IReadOnlyList<Feature> All,
+    [property: JsonPropertyName("offline")] Offline Offline);
+
+/// <summary>Whether everything is to be on this computer, for use without the internet, and how many of its
+/// bytes are.</summary>
+public sealed record Offline(
+    [property: JsonPropertyName("on")] bool On,
+    [property: JsonPropertyName("here")] long Here,
+    [property: JsonPropertyName("whole")] long Whole);
 
 /// <summary>A feature of a system: a package it comes with. Its state is "none", "as used", "all" or
 /// "always"; the sizes are in bytes.</summary>

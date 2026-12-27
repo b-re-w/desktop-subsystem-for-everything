@@ -16,7 +16,8 @@ const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
   "features":{"always":2097152,"shared":4096,"options":[{"name":"unused-features","switch":true,"value":"on"},{"name":"days-once","switch":false,"value":"7"}],
    "features":[{"name":"bash","state":"always","chosen":false,"size":0,"frees":0,"comes":0,"last_used":null},
    {"name":"less","state":"as used","chosen":false,"size":65536,"frees":65536,"comes":131072,"last_used":"2026-12-27"},
-   {"name":"python3","state":"none","chosen":true,"size":0,"frees":0,"comes":4194304,"last_used":null}]}},
+   {"name":"python3","state":"none","chosen":true,"size":0,"frees":0,"comes":4194304,"last_used":null}],
+   "offline":{"on":false,"here":3145728,"whole":8388608}}},
  {"id":"zorin-18-core","name":"Zorin OS 18 Core","sandbox":true,"default":false,"state":"stopped","problem":"","options":[],
   "shares":[],"folders":[],"ports":[]}]}"#;
 
@@ -74,6 +75,26 @@ fn x_fr38_features_are_shown_found_added_and_removed() {
     assert_eq!(days.title(&texts), "Days after one day of use");
     let set = ubuntu.set(days, "3").unwrap();
     assert_eq!(set, ["option", id, "days-once", "3"]);
+}
+
+#[test]
+fn x_fr37_how_much_is_to_come_is_shown_before_all_is_used_offline() {
+    let (ubuntu, _, texts) = two();
+    let mut features = ubuntu.features.clone().unwrap();
+    let text = |one: &dsx_settings::report::Offline| {
+        one.text(&texts, |bytes| format!("{} MB", bytes >> 20))
+    };
+    assert!(text(&features.offline).starts_with("Downloads another 5 MB."));
+    features.offline.on = true;
+    assert!(text(&features.offline).starts_with("3 MB of 8 MB are on this computer."));
+    assert!(!features.has_unchosen(), "nothing goes before that ends");
+    features.offline.here = features.offline.whole;
+    assert!(text(&features.offline).contains("(8 MB)"));
+    let id = "ubuntu-24.04";
+    assert_eq!(
+        ubuntu.turn("offline", true),
+        ["option", id, "offline", "on"]
+    );
 }
 
 #[test]
