@@ -1369,6 +1369,10 @@ impl VideoDecoders for MediaFoundationDecoders {
 }
 
 #[cfg(test)]
+#[path = "video_held.mingw.rs"]
+mod held;
+
+#[cfg(test)]
 mod settings_tests {
     use super::*;
 
