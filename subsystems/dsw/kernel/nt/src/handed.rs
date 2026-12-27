@@ -38,12 +38,22 @@ pub struct Letters {
     pub cases: Vec<u8>,
 }
 
+/// What the system's maker knows of faults of others, each a file as it is.
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// Of computers and their firmware. The kernel does not start without it.
+    pub computers: Vec<u8>,
+    /// Of drivers: which of them are not to be loaded.
+    pub drivers: Vec<u8>,
+}
+
 /// What the kernel is handed beside itself.
 pub struct Given<'a> {
     pub linked: &'a Linked,
     /// The hive `SYSTEM`, whole.
     pub settings: &'a [u8],
     pub letters: &'a Letters,
+    pub faults: &'a Faults,
     pub tables: Tables,
     /// The words of its command line.
     pub options: &'a str,
@@ -183,6 +193,15 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     }
     if extension.has("KernelScpReserveSize") {
         extension.number("KernelScpReserveSize", given.linked.behind)?;
+    }
+    for (at, len, file) in [
+        ("EmInfFileImage", "EmInfFileSize", &given.faults.computers),
+        ("DrvDBImage", "DrvDBSize", &given.faults.drivers),
+    ] {
+        if extension.has(at) {
+            extension.word(at, space.give(file, Holds::Settings)?)?;
+            extension.number(len, file.len() as u32)?;
+        }
     }
     if let Ok(layout) = symbols.layout("_RTL_FUNCTION_OVERRIDE_CAPABILITIES") {
         // Images have some functions twice, the second time for processors that can do more, and the kernel
