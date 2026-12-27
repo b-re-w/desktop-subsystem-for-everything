@@ -190,6 +190,23 @@ impl Peer {
         Ok(())
     }
 
+    pub(crate) fn first_there(&self, at: u64, len: u64) -> Option<u64> {
+        const MOST: usize = 512;
+        const THERE: u64 = 0b11 << 62;
+        let pid = self.pid.load(Ordering::Acquire);
+        let pages = File::open(format!("/proc/{pid}/pagemap")).ok()?;
+        let mut entries = [0; MOST * 8];
+        let count = ((len / crate::PAGE) as usize).min(MOST);
+        let entries = &mut entries[..count * 8];
+        pages.read_exact_at(entries, at / crate::PAGE * 8).ok()?;
+        let there = |entry: &[u8]| {
+            let entry = entry.try_into().map_or(0, u64::from_ne_bytes);
+            entry & THERE != 0
+        };
+        let page = entries.chunks_exact(8).position(there)? as u64;
+        Some(at + page * crate::PAGE)
+    }
+
     pub(crate) fn said_of(&self, at: u64, len: u64) -> String {
         let pid = self.pid.load(Ordering::Acquire);
         let fresh = File::open(format!("/proc/{pid}/mem"));

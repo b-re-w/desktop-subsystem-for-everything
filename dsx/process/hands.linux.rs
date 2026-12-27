@@ -520,6 +520,11 @@ impl Calls for Maps {
     }
 
     #[cfg(feature = "settle-dump")]
+    fn came(&self, at: u64, len: u64) -> Option<u64> {
+        self.1.first_there(at, len)
+    }
+
+    #[cfg(feature = "settle-dump")]
     fn said_of(&self, at: u64) -> String {
         let mut bytes = [0; PAGE as usize];
         let held = match self.1.read(at, &mut bytes) {

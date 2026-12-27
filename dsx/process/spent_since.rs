@@ -36,6 +36,64 @@ pub fn emptied(held: &[u8]) {
     THERE.fetch_add(there as u64, Relaxed);
 }
 
+/// What was done lately to pages of the kernel's memory, for a report of one that has not what a program
+/// wrote.
+#[derive(Default)]
+pub struct PagesDone(Mutex<PagesNoted>);
+
+#[derive(Default)]
+struct PagesNoted {
+    count: u64,
+    /// What was done, to the pages from where and how many, and for which space.
+    done: std::collections::VecDeque<(&'static str, u64, u64, u64)>,
+}
+
+impl PagesDone {
+    const MOST: usize = 4096;
+
+    pub fn note(&self, what: &'static str, at: u64, pages: u64, space: u64) {
+        let mut noted = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        if noted.done.len() == Self::MOST {
+            noted.done.pop_front();
+        }
+        noted.done.push_back((what, at, pages, space));
+        noted.count += 1;
+    }
+
+    /// All that is known to have been done to the page at `at`, the last at the end, each by how many things
+    /// were done to any page after it.
+    pub fn of(&self, at: u64) -> String {
+        let noted = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        let count = noted.done.len();
+        let mut said = String::new();
+        for (index, (what, from, pages, space)) in noted.done.iter().enumerate() {
+            if at.wrapping_sub(*from) < pages * dsx_memory::PAGE {
+                let _ = write!(
+                    said,
+                    " [{} before the last: {what}, {space}]",
+                    count - 1 - index
+                );
+            }
+        }
+        said
+    }
+}
+
+/// The page at `at` and those that `said` names as places in the kernel's memory, once each.
+pub fn pages_named(said: &str, at: u64) -> Vec<u64> {
+    let after = |name: &'static str| {
+        (said.split(name).skip(1)).filter_map(|rest| {
+            let digits = rest.split(|letter: char| !letter.is_ascii_digit()).next()?;
+            digits.parse::<u64>().ok()
+        })
+    };
+    let mut pages: Vec<u64> = after(" at: ").chain(after(" from: ")).collect();
+    pages.push(at);
+    pages.sort_unstable();
+    pages.dedup();
+    pages
+}
+
 /// A thread: its process and itself as the host numbers them, and when it began, since the host
 /// gives a number again.
 type Key = (u32, u64, u64);
@@ -1094,5 +1152,22 @@ mod tests {
         assert!(said.contains("spent: 3000 more processes, each busy less than "));
         // One line for all that ended, and one for all that did little.
         assert_eq!(said.lines().count(), alone.lines().count() + 2, "{said}");
+    }
+
+    /// What a process says of a page names those that were there before it, and each has what was done to it.
+    #[test]
+    fn nfr5_what_was_done_to_a_page_is_told_in_its_order() {
+        const PAGE: u64 = dsx_memory::PAGE;
+        let done = PagesDone::default();
+        done.note("free", 4 * PAGE, 1, 0);
+        done.note("is to be a copy", 6 * PAGE, 1, 2);
+        done.note("the host has the kernel's copy", 5 * PAGE, 3, 0);
+        assert_eq!(
+            done.of(6 * PAGE),
+            " [1 before the last: is to be a copy, 2] [0 before the last: the host has the kernel's copy, 0]"
+        );
+        assert_eq!(done.of(4 * PAGE), " [2 before the last: free, 0]");
+        let said = "[2: Copy { at: 24576, from: 16384 }] [3: Unmap { guest: 8192, pages: 1 }]";
+        assert_eq!(pages_named(said, 0), [0, 16384, 24576]);
     }
 }

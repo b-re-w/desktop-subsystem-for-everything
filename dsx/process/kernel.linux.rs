@@ -1451,6 +1451,11 @@ impl crate::guests::Process for Guest {
         says
     }
 
+    #[cfg(feature = "settle-dump")]
+    fn page_said(&self, guest: u64, at: u64) -> String {
+        self.memory.hold(Wait::Changes).space.said_of(guest, at)
+    }
+
     fn over(&self) {
         // The kernel ends it: nothing is said of it as of one that ended by itself.
         self.let_go.store(true, Ordering::Release);
