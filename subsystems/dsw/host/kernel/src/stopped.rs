@@ -449,6 +449,12 @@ pub fn told(
     gave_up(ready, symbols, &read);
     let asked = &ran.asked;
     println!("left the compartment so far: {:?}", ran.counts);
+    if ran.interrupted > 0 {
+        println!(
+            "the stretch that is looked at was interrupted {} times",
+            ran.interrupted
+        );
+    }
     println!(
         "asked for what is not there: ports {:x?}, registers read {:x?}, written {:x?}",
         asked.ports, asked.read, asked.written

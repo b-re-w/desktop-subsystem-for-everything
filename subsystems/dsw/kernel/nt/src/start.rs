@@ -266,6 +266,9 @@ pub struct Ran {
     pub faults: Vec<Met>,
     pub counts: Counts,
     pub controller: Option<Controller>,
+    /// How often something else ran in the stretch that everything is told of ([`Watch::within`]), before an
+    /// instruction of it was done.
+    pub interrupted: u32,
 }
 
 /// Where the code is for the stretch that everything is told of ([`Watch::within`]).
@@ -326,12 +329,14 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
     }
     let mut asked = Asked::default();
     let mut faults: Vec<Met> = Vec::new();
+    let interrupted = std::cell::Cell::new(0);
     let ran = |bare: &Bare<'_>, ended, asked: &Asked, faults: &[Met]| Ran {
         ended,
         asked: asked.clone(),
         faults: faults.to_vec(),
         counts: bare.counts(),
         controller: bare.controller(),
+        interrupted: interrupted.get(),
     };
     let is_watched = watch.is_some();
     let mut place = Place::Outside;
@@ -469,6 +474,7 @@ pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result
                     // Nothing said that the instruction is done, so this is whoever handles an interrupt or a fault
                     // that came before that. What it did so far is done again when that one is ready.
                     let stands = *stands;
+                    interrupted.set(interrupted.get() + 1);
                     bare.look_at_all(false).map_err(failed)?;
                     place = Place::Outside;
                     if let Some(at) = leads(stands) {
@@ -1318,28 +1324,34 @@ mod tests {
             assert_eq!(told[2..], [(8, stack, false, 0x1234)]);
         }
 
+        /// The interrupt of the next test's code.
         #[cfg(windows)]
-        #[test]
-        #[ignore = "needs a hypervisor of the host's"]
-        fn w_fr1_an_interrupt_does_not_end_a_stretch_of_code_and_is_not_told() {
-            const HANDLER: usize = 48;
-            const VECTOR: u8 = 0x40;
-            const BEGIN: usize = 24;
+        const VECTOR: u8 = 0x40;
+
+        /// Runs a stretch of three instructions whose code is interrupted by what `arms` has the processor's
+        /// interrupt controller do, whose page is at rcx. What it ended with, which is how often the handler ran, how
+        /// often the stretch was interrupted, and whether all that it touches was told, once each.
+        #[cfg(windows)]
+        fn interrupted(arms: &[[u8; 10]]) -> (Ended, u32, bool) {
+            use std::sync::mpsc::{channel, RecvTimeoutError};
+            const HANDLER: usize = 112;
             let memory = Pool::create(64 << 20).unwrap();
-            // The page of the processor's interrupt controller is at rcx. It is turned on and has the processor
-            // interrupt itself, which waits until `sti`: `xor r8d, r8d`, `mov dword ptr [rcx + 0xF0], 0x1FF`,
-            // `mov dword ptr [rcx + 0x300], ...`, `sti`.
-            let mut code = vec![0x45, 0x31, 0xC0];
+            // `xor r8d, r8d`, `mov r9, rcx`. The controller is turned on: `mov dword ptr [rcx + 0xF0], 0x1FF`.
+            let mut code = vec![0x45, 0x31, 0xC0, 0x49, 0x89, 0xC9];
             code.extend([0xC7, 0x81, 0xF0, 0, 0, 0, 0xFF, 1, 0, 0]);
-            code.extend([0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0, 0xFB]);
-            assert_eq!(code.len(), BEGIN);
+            code.extend(arms.concat());
+            // `sti`.
+            code.push(0xFB);
+            let begin = code.len();
             // The stretch: `mov rcx, [the data]`, `push rcx`, `pop rdx`. Then `cli`, `mov eax, r8d`, `ret`.
             code.extend([0x48, 0x8B, 0x0D]);
-            code.extend((DATA - CODE - BEGIN as u32 - 7).to_le_bytes());
+            code.extend((DATA - CODE - begin as u32 - 7).to_le_bytes());
             code.extend([0x51, 0x5A, 0xFA, 0x44, 0x89, 0xC0, 0xC3]);
-            // The handler: `inc r8d`, `iretq`.
+            // The handler: `inc r8d`, `mov dword ptr [r9 + 0xB0], 0`, `iretq`.
+            assert!(code.len() < HANDLER);
             code.resize(HANDLER, 0xCC);
-            code.extend([0x41, 0xFF, 0xC0, 0x48, 0xCF]);
+            code.extend([0x41, 0xFF, 0xC0, 0x41, 0xC7, 0x81, 0xB0, 0, 0, 0]);
+            code.extend([0, 0, 0, 0, 0x48, 0xCF]);
             let own = Program {
                 base: 0x1_8000_0000,
                 code,
@@ -1350,13 +1362,12 @@ mod tests {
             let files = Files([("hal.dll", own.file())].into());
             let mut ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
             let library = &ready.linked.libraries[0];
-            let (entry, data) = (
-                library.export("Own").unwrap(),
-                library.base + u64::from(DATA),
-            );
+            let data = library.base + u64::from(DATA);
+            let entry = library.export("Own").unwrap();
             let tables = register(&ready.start, Reg::Cr3);
-            let write =
-                |at: u64, bytes: &[u8]| crate::space::write(&memory, tables, at, bytes).unwrap();
+            let write = |at: u64, bytes: &[u8]| {
+                crate::space::write(&memory, tables, at, bytes).unwrap();
+            };
             let handler = entry + HANDLER as u64;
             let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
             let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
@@ -1364,29 +1375,68 @@ mod tests {
             // A page of the stack that nothing uses leads to the controller: the last table, by the way on which
             // the tables lead to themselves.
             let page = (register(&ready.start, Reg::Rsp) & !(PAGE - 1)) - 2 * PAGE;
-            let entry_at = 0xFFFF << 48 | 0x1ED << 39 | (page & 0xFFFF_FFFF_F000) >> 9;
-            write(entry_at, &(0xFEE0_0000u64 | 0x13).to_le_bytes());
+            let place = 0xFFFF << 48 | 0x1ED << 39 | (page & 0xFFFF_FFFF_F000) >> 9;
+            write(place, &(0xFEE0_0000u64 | 0x13).to_le_bytes());
             ready.start.registers.push((Reg::Rcx, Value::Word(page)));
 
+            let begins_at = entry + begin as u64;
             let mut told = Vec::new();
             let mut touched = |touch: &Touch, address: u64| {
-                told.push(((touch.from - entry) as usize - BEGIN, address, touch.write));
+                told.push((touch.from - begins_at, address, touch.write));
             };
-            let watch = Watch {
-                begins: &mut |_| {},
-                stands: &mut |_| true,
-                steps: None,
-                from: Some(entry + BEGIN as u64),
-                before: 0,
-                within: Some((entry + BEGIN as u64 + 9, &mut touched)),
-                looks: None,
-            };
-            let ended = run(&memory, &ready.start, Some(watch)).unwrap().ended;
-            // The handler ran once.
-            assert_eq!(ended, Ended::Returned(1));
-            let stack = told[1].1;
-            let expected = [(0, data, false), (7, stack, true), (8, stack, false)];
-            assert_eq!(told, expected);
+            let (done, waits) = channel::<()>();
+            let mut waits = Some(waits);
+            let ran = std::thread::scope(|threads| {
+                let watch = Watch {
+                    // One that is interrupted again and again would go on for ever.
+                    begins: &mut |stopper| {
+                        let (stopper, waits) = (stopper.unwrap(), waits.take().unwrap());
+                        threads.spawn(move || {
+                            // It hears at once when the run is over.
+                            let most = std::time::Duration::from_secs(5);
+                            if waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+                                stopper.stop().unwrap();
+                            }
+                        });
+                    },
+                    stands: &mut |_| false,
+                    steps: None,
+                    from: Some(begins_at),
+                    before: 0,
+                    within: Some((begins_at + 9, &mut touched)),
+                    looks: None,
+                };
+                let ran = run(&memory, &ready.start, Some(watch)).unwrap();
+                drop(done);
+                ran
+            });
+            let stack = told.get(1).map_or(0, |(_, address, _)| *address);
+            let all = [(0, data, false), (7, stack, true), (8, stack, false)];
+            (ran.ended, ran.interrupted, told == all)
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_an_interrupt_does_not_end_a_stretch_of_code_and_is_not_told() {
+            // The processor interrupts itself: `mov dword ptr [rcx + 0x300], ...`.
+            let itself = [0xC7, 0x81, 0, 3, 0, 0, VECTOR, 0x40, 4, 0];
+            assert_eq!(interrupted(&[itself]), (Ended::Returned(1), 1, true));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr1_a_timer_that_goes_on_does_not_keep_a_stretch_of_code_from_its_end() {
+            // Its timer counts down from here at each turn of its clock, and begins anew each time.
+            let [a, b, c, d] = 100_000u32.to_le_bytes();
+            let (ended, _, is_told) = interrupted(&[
+                [0xC7, 0x81, 0xE0, 3, 0, 0, 0xB, 0, 0, 0],
+                [0xC7, 0x81, 0x20, 3, 0, 0, VECTOR, 0, 2, 0],
+                [0xC7, 0x81, 0x80, 3, 0, 0, a, b, c, d],
+            ]);
+            assert!(matches!(ended, Ended::Returned(_)), "{ended:?}");
+            assert!(is_told);
         }
 
         #[cfg(windows)]
