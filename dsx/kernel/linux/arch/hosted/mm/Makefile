@@ -25,6 +25,7 @@ endif
 ifdef CONFIG_HOSTED_TEST_SPENT
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o gather_test.o
 endif
+obj-$(CONFIG_HOSTED_TEST_PAGE) += page_said_test.o
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o

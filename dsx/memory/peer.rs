@@ -194,6 +194,13 @@ impl Peer {
         self.0.fill(at, len)
     }
 
+    /// The first of the `len` bytes from `at` where the peer has a page, among the first 512 pages. Nothing comes
+    /// there by the question. `None` also where the host does not say.
+    #[cfg(target_os = "linux")]
+    pub fn first_there(&self, at: u64, len: u64) -> Option<u64> {
+        self.0.first_there(at, len)
+    }
+
     /// What each way to read the peer's memory finds in each page of the `len` bytes from `at`, for a message
     /// about a read that failed.
     #[cfg(target_os = "linux")]

@@ -334,7 +334,16 @@ pub struct AddressSpace {
     closing: Option<Closing>,
     freed: Option<(u64, u64)>,
     moving: Option<Moving>,
+    // The last changes, the newest at the end, each with the pass that it came in.
+    #[cfg(feature = "history")]
+    changed: std::collections::VecDeque<(u64, Change)>,
+    #[cfg(feature = "history")]
+    passes: u64,
 }
+
+/// How many changes are kept to be told of ([`AddressSpace::said_of`]).
+#[cfg(feature = "history")]
+const CHANGES_KEPT: usize = 1024;
 
 /// Addresses that a change took away, from `guest` to `end`. The process's own pages there may be free with
 /// the next changes, which say so page after page, and those before `next` are: they go then, and only the
@@ -377,6 +386,10 @@ impl AddressSpace {
             closing: None,
             freed: None,
             moving: None,
+            #[cfg(feature = "history")]
+            changed: Default::default(),
+            #[cfg(feature = "history")]
+            passes: 0,
         };
         // The scratch area takes no memory until it is filled.
         space.unmap(room.scratch(), SCRATCH)?;
@@ -529,6 +542,94 @@ impl AddressSpace {
         (from == page).then(|| (address + at % PAGE, (from + count * PAGE).min(end)))
     }
 
+    /// What is known of the page at `guest`, which the kernel has at byte `at` of the pool: where it is, what
+    /// the kernel lately had changed of it and of the pages that were there before it, and what was done for
+    /// that. For a message about a page that has not what a program wrote.
+    #[cfg(feature = "history")]
+    pub fn said_of(&self, guest: u64, at: u64) -> String {
+        let has = |from: u64, pages: u64, one: u64| one.wrapping_sub(from) < pages * PAGE;
+        // The pages that were mapped there, and those that one of them is a copy of or was copied to.
+        let mut pages = vec![at];
+        for (_, change) in self.changed.iter().rev() {
+            match *change {
+                Change::Map {
+                    guest: to,
+                    pages: count,
+                    at,
+                    ..
+                }
+                | Change::MapOwn {
+                    guest: to,
+                    pages: count,
+                    at,
+                    ..
+                } if has(to, count, guest) => pages.push(at + (guest - to)),
+                Change::Copy { at, from } if pages.contains(&at) => pages.push(from),
+                _ => {}
+            }
+        }
+        pages.sort_unstable();
+        pages.dedup();
+        let of_them = |from, count| pages.iter().any(|&one| has(from, count, one));
+        let its = |change: &Change| match *change {
+            Change::Map {
+                guest: to,
+                pages,
+                at,
+                ..
+            }
+            | Change::MapOwn {
+                guest: to,
+                pages,
+                at,
+                ..
+            }
+            | Change::Bring {
+                guest: to,
+                pages,
+                at,
+                ..
+            }
+            | Change::Home {
+                guest: to,
+                pages,
+                at,
+                ..
+            } => has(to, pages, guest) || of_them(at, pages),
+            Change::MapFile {
+                guest: to, pages, ..
+            }
+            | Change::Unmap { guest: to, pages }
+            | Change::ReadOnly { guest: to, pages } => has(to, pages, guest),
+            Change::Drop { pages, at, .. } => of_them(at, pages),
+            Change::Copy { at, from } => of_them(at, 1) || of_them(from, 1),
+            _ => false,
+        };
+        let mapped = self.runs.holding(guest);
+        let place = self.owned.within_from(at, 1, at).map(|it| it.2);
+        let parked = self.parked.within_from(guest, 1, guest).map(|it| it.2);
+        // The most telling at the end, as whoever keeps this may cut its beginning.
+        let mut said = String::new();
+        for one in &pages {
+            let place = self.room.shelf(*one);
+            said += &format!(
+                "the place of {one:#x}: {}; ",
+                self.calls.done_to(place, PAGE)
+            );
+        }
+        said += &format!(
+            "pass {}; mapped: {mapped:?}; its own: {place:?}; parked: {parked:?}; {}; {}",
+            self.passes,
+            self.calls.said_of(guest),
+            self.calls.done_to(guest, PAGE),
+        );
+        said += "; changes:";
+        for (pass, change) in self.changed.iter().filter(|(_, change)| its(change)) {
+            said += &format!(" [{pass}: {change:?}]");
+        }
+        said
+    }
+
     /// How many pages are mapped as the kernel said.
     pub fn pages(&self) -> u64 {
         self.runs.pages()
@@ -590,6 +691,10 @@ impl AddressSpace {
         still: impl Fn() -> bool,
     ) -> Result<()> {
         self.still = still();
+        #[cfg(feature = "history")]
+        {
+            self.passes += 1;
+        }
         let done = self.each_of(changes, still);
         self.still = false;
         if done.is_err() {
@@ -612,6 +717,13 @@ impl AddressSpace {
                 return Err(Error::new(ErrorKind::InvalidData, format!("{change:?}")));
             }
             self.check_kept(&change)?;
+            #[cfg(feature = "history")]
+            {
+                if self.changed.len() == CHANGES_KEPT {
+                    self.changed.pop_front();
+                }
+                self.changed.push_back((self.passes, change));
+            }
             self.catch_up(&change)?;
             let maps = |change: &Change| match *change {
                 Change::MapOwn {

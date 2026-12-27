@@ -883,3 +883,39 @@ fn fr49_no_thread_finds_an_empty_page_where_a_copy_takes_the_place_of_a_shared_o
     assert_eq!(seen, right.map(|(what, how)| (what, how.to_string())));
     assert_eq!(read(at), page(5));
 }
+
+/// A page without what a program wrote is told of with all that was done to it and to the pages that were there
+/// before it, and with nothing of others.
+#[cfg(feature = "history")]
+#[test]
+fn nfr5_a_page_is_told_of_with_what_was_done_to_it_and_to_those_before_it() {
+    let mut it = guest();
+    let (first, second, other) = (3 * PAGE, 5 * PAGE, 9 * PAGE);
+    (it.space)
+        .apply([own(it.at, 1, first), own(it.at + PAGE, 1, other)])
+        .unwrap();
+    fill_new(it.at, 7);
+    (it.space)
+        .apply([
+            Change::Copy {
+                at: second,
+                from: first,
+            },
+            Change::Unmap {
+                guest: it.at,
+                pages: 1,
+            },
+            own(it.at, 1, second),
+        ])
+        .unwrap();
+    assert_eq!(read(it.at), page(7));
+    let said = it.space.said_of(it.at, second);
+    for of_it in [
+        format!("[1: {:?}]", own(it.at, 1, first)),
+        format!("[2: Copy {{ at: {second}, from: {first} }}]"),
+        format!("[2: {:?}]", own(it.at, 1, second)),
+    ] {
+        assert!(said.contains(&of_it), "{of_it} is not in {said}");
+    }
+    assert!(!said.contains(&format!("at: {other},")), "{said}");
+}

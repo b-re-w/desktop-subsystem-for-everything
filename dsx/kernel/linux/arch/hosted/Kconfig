@@ -352,6 +352,14 @@ config HOSTED_TEST_APART
 	  what the kernel wrote there is unchanged, for a program that checks that its own code reaches
 	  none of them. For a kernel that is made to be tested.
 
+config HOSTED_TEST_PAGE
+	bool "Say what is known of a page"
+	depends on PROC_FS && MMU && !HOSTED_WASM
+	help
+	  A program that writes an address to /proc/hosted_page has the kernel say in its log what its
+	  tables have there and what the host knows of the page: where it is, and what was done to it
+	  last. For a test that finds a page without what it wrote, in a kernel that is made to be tested.
+
 config HOSTED_TEST_BYTES
 	bool "Test how the kernel copies and clears bytes"
 	help
