@@ -721,6 +721,11 @@ mod tests {
         }
         // All of memory once, and each part as what it is.
         let mut at = 0;
+        // The page below each stack is no other's: the kernel takes it away.
+        let mut below = vec![word(block + 64), idle];
+        for end in &mut below {
+            *end = (*end - KERNEL) / PAGE - 7;
+        }
         for entry in parts(block + 32) {
             assert_eq!(word(entry + 24), at);
             let kind = number(entry + 16) as usize - 1;
@@ -730,9 +735,14 @@ mod tests {
                     (at..at + word(entry + 32)).contains(&first)
                 }));
             }
-            at += word(entry + 32);
+            let end = at + word(entry + 32);
+            if Holds::ALL[kind] == Holds::Stack {
+                below.retain(|page| !(at..end).contains(page));
+            }
+            at = end;
         }
         assert_eq!(at, memory.len() / PAGE);
+        assert_eq!(below, []);
     }
 
     #[test]

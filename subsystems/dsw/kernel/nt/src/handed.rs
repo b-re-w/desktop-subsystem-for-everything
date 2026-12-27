@@ -146,10 +146,7 @@ fn linked(space: &mut Space<'_>, head: u64, parts: &[u64]) -> Result<()> {
 pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Result<Handed> {
     let layout = symbols.layout("_LOADER_PARAMETER_BLOCK")?;
     let more = symbols.layout("_LOADER_PARAMETER_EXTENSION")?;
-    let whole = STACK + MORE_STACKS;
-    let stack = space.take(whole, PAGE, Holds::Stack)?;
-    space.map(KERNEL + stack, stack, whole, dsx_memory::Access::READ_WRITE)?;
-    let stack = KERNEL + stack + STACK;
+    let stack = KERNEL + space.take_stack(STACK + MORE_STACKS)? + STACK;
 
     // First a place for each, so that they can name each other.
     let block_at = space.give(&vec![0; layout.len], Holds::Heap)?;
@@ -235,9 +232,7 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     }
     // The first thread, which runs on when there is nothing to do, has a stack of its own: the kernel keeps
     // the one that it begins on for other things.
-    let idle = space.take(STACK, PAGE, Holds::Stack)?;
-    space.map(KERNEL + idle, idle, STACK, dsx_memory::Access::READ_WRITE)?;
-    let idle = KERNEL + idle + STACK;
+    let idle = KERNEL + space.take_stack(STACK)? + STACK;
     let (processor, inner) = first_processor(space, symbols, given.processor, idle)?;
     block.word("Prcb", inner)?;
     block.number("RegistryLength", given.settings.len() as u32)?;
