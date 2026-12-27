@@ -1,0 +1,412 @@
+//! A file that comes in pieces: it has its whole length from the start, and what it holds is put on the
+//! host's disk a piece at a time, once somebody asks for that piece.
+//!
+//! A guest's system is such a file. Its publisher has all of it, most of it is never read, and a piece
+//! that nobody uses any more can go again, since it can be had again.
+//!
+//! Beside the file `<name>` there are two more:
+//!
+//! - `<name>.sums`: the SHA-256 of every piece ([`Sums`]). Whoever made the file knows the SHA-256 of
+//!   this list, and no other list is taken.
+//! - `<name>.here`: a bit for each piece that was put into the file, and after those a bit for each that
+//!   is kept: what the user chose to have, and what the guest cannot start without. It goes only when
+//!   the user says so ([`Pieces::leave`]), and never because nobody used it or the host's disk is full
+//!   ([`Pieces::leave_unused`]). A piece may be kept before it is there.
+//!
+//! The first bits are a note and no promise: a computer that loses its power may have kept the bit and lost
+//! the piece. So no piece waits for the disk when it is written, and whoever reads the file compares a
+//! piece with its sum before the first use ([`Sums::is`]), and says which one is wrong
+//! ([`Pieces::doubt`]).
+//!
+//! The one who has a [`Pieces`] is the only one who writes the file.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use sha2::{Digest, Sha256};
+
+use crate::bytes::Bytes;
+use crate::folder::Sparse;
+
+/// How long a piece is: the host shows the kernel this much of a file at a time, and NTFS gives the room
+/// of a file back in pieces of it. The last piece of a file may be shorter.
+pub const PIECE: u64 = 64 << 10;
+
+const MAGIC: &[u8; 8] = b"dsxsums1";
+/// The mark, and the length of the file.
+const HEAD: usize = 16;
+
+pub type Sum = [u8; 32];
+
+fn wrong(why: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why.into())
+}
+
+/// How many pieces a file of `length` bytes has.
+pub fn count(length: u64) -> u64 {
+    length.div_ceil(PIECE)
+}
+
+/// Where a piece is in a file of `length` bytes.
+pub fn place(piece: u64, length: u64) -> Range<u64> {
+    let start = (piece.saturating_mul(PIECE)).min(length);
+    start..start.saturating_add(PIECE).min(length)
+}
+
+/// The list of what every piece of a file is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sums(Vec<u8>);
+
+impl Sums {
+    /// The list for the bytes of `file`, from here to its end.
+    pub fn of(file: &mut dyn Read) -> io::Result<Self> {
+        let mut list = vec![0; HEAD];
+        let (mut length, mut piece) = (0u64, Vec::with_capacity(PIECE as usize));
+        loop {
+            piece.clear();
+            let read = (&mut *file).take(PIECE).read_to_end(&mut piece)? as u64;
+            if read == 0 {
+                break;
+            }
+            length += read;
+            list.extend_from_slice(&Sha256::digest(&piece));
+        }
+        list[..8].copy_from_slice(MAGIC);
+        list[8..HEAD].copy_from_slice(&length.to_le_bytes());
+        Ok(Self(list))
+    }
+
+    /// The list in `bytes`, which is the one that `known` is the SHA-256 of, or none.
+    pub fn read(bytes: Vec<u8>, known: &Sum) -> io::Result<Self> {
+        if Sha256::digest(&bytes)[..] != known[..] {
+            return Err(wrong(
+                "the list of its pieces is not the one that was made for it",
+            ));
+        }
+        let list = Self(bytes);
+        let whole = list.0.starts_with(MAGIC)
+            && list.0.len() >= HEAD
+            && (list.0.len() - HEAD) as u64 == count(list.length()).saturating_mul(32);
+        whole
+            .then_some(list)
+            .ok_or_else(|| wrong("the list of its pieces is of a form that is not known here"))
+    }
+
+    /// What this list is known by.
+    pub fn sum(&self) -> Sum {
+        Sha256::digest(&self.0).into()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// How long the file is.
+    pub fn length(&self) -> u64 {
+        let length = self.0.get(8..HEAD).and_then(|bytes| bytes.try_into().ok());
+        length.map_or(0, u64::from_le_bytes)
+    }
+
+    pub fn count(&self) -> u64 {
+        count(self.length())
+    }
+
+    /// Whether `bytes` are the piece `piece`.
+    pub fn is(&self, piece: u64, bytes: &[u8]) -> bool {
+        let at = usize::try_from(piece)
+            .ok()
+            .and_then(|piece| piece.checked_mul(32));
+        let sum = at.and_then(|at| self.0.get(HEAD + at..HEAD + at + 32));
+        let place = place(piece, self.length());
+        bytes.len() as u64 == place.end - place.start
+            && sum.is_some_and(|sum| Sha256::digest(bytes)[..] == *sum)
+    }
+}
+
+/// A bit for each piece of a file, such as which of them are there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Here(Vec<u8>);
+
+impl Here {
+    pub fn none(count: u64) -> Self {
+        Self(vec![0; count.div_ceil(8) as usize])
+    }
+
+    /// What `said` has for `count` pieces, and `otherwise` for those it says nothing of.
+    fn read(said: &[u8], count: u64, otherwise: bool) -> Self {
+        let mut read = Self::none(count);
+        for piece in 0..count {
+            let byte = said.get((piece / 8) as usize);
+            read.set(
+                piece,
+                byte.map_or(otherwise, |byte| byte >> (piece % 8) & 1 != 0),
+            );
+        }
+        read
+    }
+
+    pub fn has(&self, piece: u64) -> bool {
+        let byte = self.0.get((piece / 8) as usize);
+        byte.is_some_and(|byte| byte >> (piece % 8) & 1 != 0)
+    }
+
+    /// Sets what is said of a piece. False when that was said already, or there is no such piece.
+    pub fn set(&mut self, piece: u64, is_there: bool) -> bool {
+        if self.has(piece) == is_there {
+            return false;
+        }
+        let byte = self.0.get_mut((piece / 8) as usize);
+        byte.map(|byte| *byte ^= 1 << (piece % 8)).is_some()
+    }
+
+    /// How many are there.
+    pub fn count(&self) -> u64 {
+        self.0.iter().map(|byte| u64::from(byte.count_ones())).sum()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The path of the file, and of the two beside it.
+fn beside(path: &Path, what: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(what);
+    name.into()
+}
+
+/// Where the list of the pieces of the file at `path` is.
+pub fn sums_path(path: &Path) -> PathBuf {
+    beside(path, ".sums")
+}
+
+fn here_path(path: &Path) -> PathBuf {
+    beside(path, ".here")
+}
+
+/// What a file's owner has open of it.
+pub struct Pieces {
+    file: Sparse,
+    sums: Sums,
+    note: Mutex<Note>,
+}
+
+struct Note {
+    here: Here,
+    kept: Here,
+    file: File,
+}
+
+impl Pieces {
+    /// Makes the file at `path`, of which nothing is there yet. Nothing may be at the three paths.
+    pub fn make(path: &Path, sums: Sums) -> io::Result<Self> {
+        let new = |path: &Path| {
+            let mut how = OpenOptions::new();
+            how.read(true).write(true).create_new(true).open(path)
+        };
+        let file = Sparse::of(new(path)?, sums.length())?;
+        new(&sums_path(path))?.write_all(sums.bytes())?;
+        let here = Here::none(sums.count());
+        let mut note = new(&here_path(path))?;
+        note.write_all(here.bytes())?;
+        note.write_all(here.bytes())?;
+        Ok(Self {
+            file,
+            sums,
+            note: Mutex::new(Note {
+                kept: here.clone(),
+                here,
+                file: note,
+            }),
+        })
+    }
+
+    /// The file at `path`, whose list `known` is the SHA-256 of.
+    pub fn open(path: &Path, known: &Sum) -> io::Result<Self> {
+        let sums = Sums::read(std::fs::read(sums_path(path))?, known)?;
+        let how = |path: &Path| OpenOptions::new().read(true).write(true).open(path);
+        let file = how(path)?;
+        if file.metadata()?.len() != sums.length() {
+            return Err(wrong("it is not as long as the list of its pieces says"));
+        }
+        let mut note = how(&here_path(path))?;
+        // A note that is too short says nothing of the rest: those pieces come once more, and what the
+        // user may have chosen stays.
+        let mut said = Vec::new();
+        note.read_to_end(&mut said)?;
+        let half = said.len().min(sums.count().div_ceil(8) as usize);
+        let here = Here::read(&said[..half], sums.count(), false);
+        let kept = Here::read(&said[half..], sums.count(), true);
+        Ok(Self {
+            file: Sparse::of(file, sums.length())?,
+            sums,
+            note: Mutex::new(Note {
+                here,
+                kept,
+                file: note,
+            }),
+        })
+    }
+
+    pub fn sums(&self) -> &Sums {
+        &self.sums
+    }
+
+    fn note(&self) -> MutexGuard<'_, Note> {
+        self.note.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Which pieces are there now.
+    pub fn here(&self) -> Here {
+        self.note().here.clone()
+    }
+
+    pub fn has(&self, piece: u64) -> bool {
+        self.note().here.has(piece)
+    }
+
+    /// Puts a piece into the file, if it is the right one.
+    pub fn put(&self, piece: u64, bytes: &[u8]) -> io::Result<()> {
+        if !self.sums.is(piece, bytes) {
+            return Err(wrong(format!(
+                "piece {piece} is not what the list of pieces says it is"
+            )));
+        }
+        self.file.write(piece * PIECE, bytes)?;
+        self.note().say(piece, true)
+    }
+
+    /// Reads a piece as it is in the file, and says whether it is the right one.
+    pub fn check(&self, piece: u64) -> io::Result<bool> {
+        let place = place(piece, self.sums.length());
+        let mut bytes = vec![0; (place.end - place.start) as usize];
+        self.file.read(place.start, &mut bytes)?;
+        Ok(self.sums.is(piece, &bytes))
+    }
+
+    /// Somebody found a piece wrong: it is there no more, and may be put in again.
+    pub fn doubt(&self, piece: u64) -> io::Result<()> {
+        self.note().say(piece, false)
+    }
+
+    /// Which pieces are kept.
+    pub fn kept(&self) -> Here {
+        self.note().kept.clone()
+    }
+
+    /// Has the pieces of `these` be kept from now on, or no more. It is on the disk when this returns: a
+    /// computer that loses its power forgets nothing the user chose.
+    pub fn keep(&self, these: &[u64], is_kept: bool) -> io::Result<()> {
+        let mut note = self.note();
+        let mut kept = note.kept.clone();
+        let known = these.iter().filter(|&&piece| piece < self.sums.count());
+        if known.fold(false, |changed, &piece| kept.set(piece, is_kept) | changed) {
+            let from = note.here.0.len() as u64;
+            note.file.seek(SeekFrom::Start(from))?;
+            note.file.write_all(kept.bytes())?;
+            note.file.sync_all()?;
+            note.kept = kept;
+        }
+        Ok(())
+    }
+
+    /// [`Pieces::leave`] for each of `these` that is there and not kept: nobody uses it, or the host's disk
+    /// is full. How many went.
+    pub fn leave_unused(&self, these: &[u64]) -> io::Result<u64> {
+        let mut gone = 0;
+        for &piece in these {
+            let may_go = {
+                let note = self.note();
+                note.here.has(piece) && !note.kept.has(piece)
+            };
+            if may_go {
+                self.leave(piece)?;
+                gone += 1;
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Lets go of a piece, also of a kept one: the user said so. The host's disk has its room back. Nobody may have it in memory from the file,
+    /// since that would be zeros at once, and nobody may ask for it before this returns.
+    pub fn leave(&self, piece: u64) -> io::Result<()> {
+        self.note().say(piece, false)?;
+        let place = place(piece, self.sums.length());
+        self.file.clear(place.start, place.end - place.start)
+    }
+
+    /// Gets the pieces of `wanted` that are not there from where the file comes from, all asked for at
+    /// once. `told` hears of each piece of `wanted` when it is there, or why it did not come. One that came
+    /// wrong is asked for once more.
+    pub fn bring(
+        &self,
+        wanted: &[u64],
+        from: &dyn Bytes,
+        told: &mut dyn FnMut(u64, Result<(), &io::Error>),
+    ) {
+        let mut missing = Vec::new();
+        for &piece in wanted {
+            match piece < self.sums.count() {
+                true if self.has(piece) => told(piece, Ok(())),
+                true => missing.push(piece),
+                false => told(piece, Err(&io::ErrorKind::InvalidInput.into())),
+            }
+        }
+        for is_last in [false, true] {
+            let mut again = Vec::new();
+            let mut came = 0;
+            let places: Vec<_> = (missing.iter())
+                .map(|&piece| place(piece, self.sums.length()))
+                .collect();
+            let read = from.read_each(&places, &mut |index, bytes| {
+                let piece = missing[index];
+                came = index + 1;
+                match self.put(piece, &bytes) {
+                    Ok(()) => told(piece, Ok(())),
+                    Err(why) if why.kind() == io::ErrorKind::InvalidData && !is_last => {
+                        again.push(piece);
+                    }
+                    Err(why) => told(piece, Err(&why)),
+                }
+                Ok(())
+            });
+            let cut = io::Error::from(io::ErrorKind::UnexpectedEof);
+            let why = read.err().unwrap_or(cut);
+            missing[came..]
+                .iter()
+                .for_each(|&piece| told(piece, Err(&why)));
+            missing = again;
+            if missing.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// How much room the file has on the host's disk, as far as its pieces say.
+    pub fn room(&self) -> u64 {
+        let here = self.here();
+        let there = (0..self.sums.count()).filter(|&piece| here.has(piece));
+        let places = there.map(|piece| place(piece, self.sums.length()));
+        places.map(|place| place.end - place.start).sum()
+    }
+}
+
+impl Note {
+    fn say(&mut self, piece: u64, is_there: bool) -> io::Result<()> {
+        if !self.here.set(piece, is_there) {
+            return Ok(());
+        }
+        let byte = piece / 8;
+        let written = (self.file.seek(SeekFrom::Start(byte)))
+            .and_then(|_| self.file.write_all(&[self.here.0[byte as usize]]));
+        if written.is_err() {
+            // What is not noted is not said either.
+            self.here.set(piece, !is_there);
+        }
+        written
+    }
+}

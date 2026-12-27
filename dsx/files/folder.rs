@@ -1038,6 +1038,69 @@ pub fn set_length(file: &File, size: u64) -> io::Result<()> {
     host::keep_holes(file, before)
 }
 
+/// A file of the host's programs that takes room only where it is written, on a volume whose files may
+/// have holes.
+pub struct Sparse {
+    file: File,
+    holes: host::Holes,
+}
+
+impl Sparse {
+    /// `file`, open to be read and written, which is `size` bytes long from now on. What it grew by is
+    /// holes.
+    pub fn of(file: File, size: u64) -> io::Result<Self> {
+        let holes = host::Holes::of(false, false);
+        let before = file.metadata()?.len();
+        if before < size {
+            host::skip(&file, &holes, before, size, 0)?;
+        }
+        if file.metadata()?.len() != size {
+            set_length(&file, size)?;
+        }
+        Ok(Self { file, holes })
+    }
+
+    /// Fills `into` with what is at `at`. An error where the file ends before that.
+    pub fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        let mut done = 0;
+        while done < into.len() {
+            match host::read_at(&self.file, at + done as u64, &mut into[done..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => done += read,
+                Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+                Err(why) => return Err(why),
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes all of `bytes` at `at`.
+    pub fn write(&self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        let mut done = 0;
+        while done < bytes.len() {
+            match host::write_at(&self.file, &self.holes, at + done as u64, &bytes[done..]) {
+                Ok(0) => return Err(io::ErrorKind::StorageFull.into()),
+                Ok(written) => done += written,
+                Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+                Err(why) => return Err(why),
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the `length` bytes from `at` on zeros, whose room the host has back. No program may have
+    /// them as its memory.
+    pub fn clear(&self, at: u64, length: u64) -> io::Result<()> {
+        host::clear(&self.file, &self.holes, at, length)
+    }
+
+    /// The first part of `range`, which is within the file, that has no room on the disk. `None` when
+    /// there is none, or the volume's files have no holes.
+    pub fn hole(&self, range: Range<u64>) -> io::Result<Option<Range<u64>>> {
+        host::hole(&self.file, range)
+    }
+}
+
 /// Has `write` write what it holds already to what of `range`, which is within the file, is a hole. That
 /// is zeros, but a host may call a hole what it has in its cache alone so far.
 #[cfg(not(target_os = "linux"))]
