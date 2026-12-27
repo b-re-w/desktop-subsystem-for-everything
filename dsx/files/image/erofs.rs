@@ -101,7 +101,8 @@ pub struct Writer<W> {
     /// How far `out` is written, in whole blocks.
     blocks: u64,
     inodes: Vec<Inode>,
-    later: Vec<Later>,
+    /// Those of the files whose data comes later, and which inode each is.
+    later: Vec<(Later, usize)>,
 }
 
 /// Where the data of a [`Kind::Later`] belongs.
@@ -410,11 +411,13 @@ impl<W: Write + Seek> Writer<W> {
         }
         self.pass(blocks * BLOCK as u64)?;
         self.blocks += blocks;
-        self.later.push(Later {
+        let later = Later {
             at: u64::from(first) * BLOCK as u64,
             size,
             file,
-        });
+        };
+        // The inode is the next that is made.
+        self.later.push((later, self.inodes.len()));
         Ok(first)
     }
 
@@ -441,12 +444,35 @@ impl<W: Write + Seek> Writer<W> {
 
     /// Writes the inodes, the folders and the superblock. Gives the disk's length.
     pub fn finish(self) -> io::Result<u64> {
-        self.lay().map(|(length, _)| length)
+        self.lay(&mut |_| Ok(None)).map(|(length, _)| length)
     }
 
     /// As [`Writer::finish`], and gives where the data of each [`Kind::Later`] belongs, in the order of the
     /// disk. One whose file another one replaced has room there that nothing names.
-    pub fn lay(mut self) -> io::Result<(u64, Vec<Later>)> {
+    ///
+    /// `place` may put each elsewhere on a disk that has no other data, and gives where all of it ends then.
+    pub fn lay(
+        mut self,
+        place: &mut dyn FnMut(&mut [Later]) -> io::Result<Option<u64>>,
+    ) -> io::Result<(u64, Vec<Later>)> {
+        let mut later: Vec<Later> = self.later.iter().map(|(later, _)| *later).collect();
+        if let Some(end) = place(&mut later)? {
+            let block = BLOCK as u64;
+            let is_there = |one: &Later| {
+                let ends = one.at.checked_add(one.size);
+                one.at >= block && one.at % block == 0 && ends.is_some_and(|it| it <= end)
+            };
+            if end < block || end % block != 0 || !later.iter().all(is_there) {
+                return Err(wrong("a file has no place on the disk"));
+            }
+            for (one, (_, inode)) in later.iter().zip(&self.later) {
+                self.inodes[*inode].place =
+                    u32::try_from(one.at / block).map_err(|_| too_large())?;
+            }
+            self.blocks = end / block;
+            self.out.seek(SeekFrom::Start(end))?;
+            later.sort_by_key(|one| one.at);
+        }
         // What replaced files leave behind has no name, and is not written.
         let named: Vec<usize> = (0..self.inodes.len())
             .filter(|&at| at == 0 || self.inodes[at].names > 0)
@@ -540,7 +566,7 @@ impl<W: Write + Seek> Writer<W> {
         self.out.seek(SeekFrom::Start(SUPERBLOCK))?;
         self.out.write_all(&superblock)?;
         self.out.flush()?;
-        Ok((u64::from(blocks) * BLOCK as u64, self.later))
+        Ok((u64::from(blocks) * BLOCK as u64, later))
     }
 
     /// What is in a folder, as the disk has it: in each block first the entries, then their

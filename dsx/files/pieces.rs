@@ -404,6 +404,10 @@ impl Pieces {
             )));
         }
         let _turn = self.turn(piece);
+        if self.has(piece) {
+            // It came another way meanwhile, and programs may read it already.
+            return Ok(());
+        }
         self.with(|files| files.file.write(piece * PIECE, bytes))?;
         self.note().say(piece, true)
     }

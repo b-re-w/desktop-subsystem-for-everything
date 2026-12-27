@@ -93,6 +93,17 @@ impl Bytes for From {
         let is_of = part.start < self.together.end && self.together.start < part.end;
         Ok(if is_of { self.together.clone() } else { part })
     }
+
+    /// With piece 5 belong three others.
+    fn more(
+        &self,
+        part: Range<u64>,
+        is_there: &dyn Fn(&Range<u64>) -> bool,
+    ) -> io::Result<Vec<Range<u64>>> {
+        let more = 8 * PIECE..11 * PIECE;
+        let is_of = part.start == 5 * PIECE && !is_there(&more);
+        Ok(is_of.then_some(more).into_iter().collect())
+    }
 }
 
 /// The two programs, and the file open in the kernel's.
@@ -257,6 +268,24 @@ fn x_fr36_with_a_piece_comes_what_belongs_to_it_and_nobody_waits_for_that() {
         assert_eq!(both.from.times(piece), 1, "piece {piece} is asked for once");
     }
     assert_eq!((both.from.times(13), both.from.times(17)), (0, 0));
+}
+
+#[test]
+fn x_fr38_what_belongs_with_a_piece_comes_by_itself_and_holds_up_nobody() {
+    let both = both("more");
+    both.from.hold(8, false);
+    // The one that is read comes, and its reader waits for no other.
+    assert_eq!(both.wait(5, &mut 0), Ok(1));
+    // Those others come one after the other, and the first is held. Who reads the last has it all the same.
+    assert_eq!(both.wait(10, &mut 0), Ok(1));
+    assert!(!both.by.pieces().has(8));
+    both.from.let_go(8);
+    let news = both.news.lock().unwrap();
+    while !(8..11).all(|piece| both.by.pieces().has(piece)) {
+        news.recv().unwrap();
+    }
+    assert!(!both.by.pieces().has(7) && !both.by.pieces().has(11));
+    assert_eq!(both.by.pieces().kept().count(), 0, "nobody chose them");
 }
 
 #[test]

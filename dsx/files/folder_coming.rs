@@ -14,6 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, ErrorKind};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -468,6 +469,11 @@ struct Brings {
     getting: usize,
     /// Those that wait for a connection, which are asked for as well.
     away: BTreeSet<u64>,
+    /// The pieces that come though nobody waits for them, until they came or did not, and those of them
+    /// that were not asked for yet. One thread gets them, over one connection.
+    more: BTreeSet<u64>,
+    queue: Vec<u64>,
+    is_queued: bool,
     /// The host's word on the connection, while some wait for it.
     follows: Option<Box<dyn Send>>,
     /// The file is another's by now.
@@ -508,11 +514,17 @@ impl Bringing {
             state.is_over = true;
             state.readers.clear();
             state.waiting.clear();
+            state.queue.clear();
             state.away.clear();
             state.follows.take()
         };
         drop(follows);
         self.pieces.close();
+    }
+
+    /// The file that comes.
+    pub fn pieces(&self) -> &Pieces {
+        &self.pieces
     }
 
     /// How many pieces wait for a connection now.
@@ -573,10 +585,11 @@ impl Bringing {
     fn rest(&self) {
         let over = {
             let mut state = lock(&self.state);
-            if state.getting == 0 {
+            let rests = state.getting == 0 && !state.is_queued;
+            if rests {
                 self.from.rest();
             }
-            match state.away.is_empty() && state.getting == 0 {
+            match state.away.is_empty() && rests {
                 true => state.follows.take(),
                 false => None,
             }
@@ -714,14 +727,85 @@ impl Bringing {
         more
     }
 
+    /// Has what else belongs with `these` come, without anybody waiting for it.
+    fn have_more(self: &Arc<Self>, these: &[u64]) {
+        let here = self.pieces.here();
+        let numbers =
+            |part: &Range<u64>| part.start / pieces::PIECE..part.end.div_ceil(pieces::PIECE);
+        let is_there = |part: &Range<u64>| numbers(part).any(|piece| here.has(piece));
+        for &piece in these {
+            let part = pieces::place(piece, self.pieces.length());
+            match self.from.more(part, &is_there) {
+                Ok(more) => self.have(more.iter().flat_map(numbers)),
+                Err(why) => eprintln!("what belongs with piece {piece} is not known: {why}"),
+            }
+        }
+    }
+
+    /// Has `these` come after what somebody waits for. One that does not is asked for again once somebody
+    /// reads it.
+    pub fn have(self: &Arc<Self>, these: impl Iterator<Item = u64>) {
+        let count = self.pieces.count();
+        {
+            let mut state = lock(&self.state);
+            for piece in these.filter(|&piece| piece < count && !self.pieces.has(piece)) {
+                if !state.asked.contains(&piece) && state.more.insert(piece) {
+                    state.queue.push(piece);
+                }
+            }
+            if state.is_over || state.is_queued || state.queue.is_empty() {
+                return;
+            }
+            state.is_queued = true;
+        }
+        let of = Arc::clone(self);
+        let begun = std::thread::Builder::new()
+            .name("more pieces".into())
+            .spawn(move || of.get_queued());
+        if begun.is_err() {
+            let mut state = lock(&self.state);
+            state.is_queued = false;
+            state.queue.clear();
+            state.more.clear();
+        }
+    }
+
+    fn get_queued(&self) {
+        loop {
+            let these = {
+                let mut state = lock(&self.state);
+                let these = std::mem::take(&mut state.queue);
+                if these.is_empty() {
+                    state.is_queued = false;
+                    state.more.clear();
+                    break;
+                }
+                these
+            };
+            let mut failed = None;
+            self.pieces
+                .bring(&these, &*self.from, &mut |piece, came| match came {
+                    Ok(()) => self.came(piece),
+                    Err(why) => failed = Some(why.to_string()),
+                });
+            let mut state = lock(&self.state);
+            these.iter().for_each(|piece| {
+                state.more.remove(piece);
+            });
+            if let (Some(why), false) = (failed, state.is_over) {
+                eprintln!("some pieces that nobody waits for did not come: {why}");
+            }
+        }
+        self.rest();
+    }
+
     /// Gets `these`, and then what waits meanwhile, all of it at once, until nothing does.
     fn get(self: &Arc<Self>, mut these: Vec<u64>) {
-        // Pieces that nobody waits for yet, and whether `these` are such. With those no others come.
-        let (mut along, mut are_along) = (Vec::new(), false);
         while !these.is_empty() {
-            if !are_along {
-                along.extend(self.along(&these));
-            }
+            let along = self.along(&these);
+            self.have_more(&these);
+            // What somebody waits for is first, and the rest of its file is in the same answer.
+            these.extend(along);
             let (mut away, mut any_came) = (Vec::new(), false);
             self.pieces
                 .bring(&these, &*self.from, &mut |piece, came| match came {
@@ -746,10 +830,6 @@ impl Bringing {
             }
             let mut state = lock(&self.state);
             these = std::mem::take(&mut state.waiting);
-            are_along = these.is_empty() && !state.is_over;
-            if are_along {
-                these = std::mem::take(&mut along);
-            }
             if any_came && away.is_empty() {
                 // The connection is there: whatever waits for one is asked for too.
                 these.extend(std::mem::take(&mut state.away));
