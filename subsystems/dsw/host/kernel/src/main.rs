@@ -2,8 +2,10 @@
 //! into it, and runs that kernel's own threads in a compartment of its own.
 //!
 //! ```text
-//! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>]
-//!                          starts the guest's system
+//! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
+//!                          starts the guest's system. A line on its input, such as an empty one, has it
+//!                          say how it stands and go on. With `--for` it says ten times where it stands
+//!                          in that time, then how, and ends
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -31,7 +33,7 @@ use dsx_memory::Pool;
 const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder>] --symbols <file> [--memory <MiB>] \
-    [--options <words>] | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--options <words>] [--for <seconds>] | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -43,6 +45,7 @@ struct Asked {
     options: String,
     call: Option<(String, String, Vec<u64>)>,
     about: bool,
+    seconds: Option<u64>,
 }
 
 /// A number as it is typed, `0x` before one of base 16.
@@ -62,6 +65,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--about" => asked.about = true,
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
+            "--for" => asked.seconds = Some(number(words.next()?)?),
             "--options" => asked.options = words.next()?.clone(),
             "--call" => {
                 let (library, name) = (words.next()?.clone(), words.next()?.clone());
@@ -132,27 +136,92 @@ fn start(asked: &Asked) -> Result<(), String> {
         Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
         None => Vec::new(),
     };
-    run(&memory, &ready, &symbols)
+    run(&memory, &ready, &symbols, asked.seconds)
+}
+
+/// How often a run with an end says where it stands.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+const LOOKS: u64 = 10;
+
+/// Why a run was stopped from outside.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+enum Why {
+    /// Somebody asked how it stands.
+    Asked,
+    /// One of the looks of a run with an end, and its last.
+    Look,
+    Over,
+}
+
+/// Has `stopper` stop the run whenever somebody asks and, for one of `seconds`, at each look.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn stop_when_asked(
+    stopper: dsx_syscall::bare::Stopper,
+    seconds: Option<u64>,
+    says: std::sync::mpsc::Sender<Why>,
+) {
+    let stop = move |why| says.send(why).is_ok() && stopper.stop().is_ok();
+    let asked = stop.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            if line.is_err() || !asked(Why::Asked) {
+                break;
+            }
+        }
+    });
+    if let Some(seconds) = seconds {
+        let each = std::time::Duration::from_secs(seconds) / LOOKS as u32;
+        std::thread::spawn(move || {
+            for look in 1..=LOOKS {
+                std::thread::sleep(each);
+                if !stop(if look == LOOKS { Why::Over } else { Why::Look }) {
+                    break;
+                }
+            }
+        });
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn run(memory: &Pool, ready: &Ready, symbols: &[u8]) -> Result<(), String> {
-    use dsw_nt::start::{run, Ended};
+fn run(memory: &Pool, ready: &Ready, symbols: &[u8], seconds: Option<u64>) -> Result<(), String> {
+    use dsw_nt::start::{run, Ended, Ran, Watch};
 
-    // Only whoever has the symbols looks into a fault.
-    let ran = run(memory, &ready.start, !symbols.is_empty())?;
-    let (ended, asked) = (ran.ended, ran.asked);
-    if !asked.read.is_empty() || !asked.written.is_empty() {
-        let (read, written) = (&asked.read, &asked.written);
-        println!("registers that no processor here has: read {read:x?}, written {written:x?}");
-    }
-    match ended {
+    let (says, hears) = std::sync::mpsc::channel();
+    let mut stands = |ran: &Ran| {
+        let Ended::Stopped(_, standing) = &ran.ended else {
+            return true;
+        };
+        let mut goes_on = true;
+        // Two that came together stop it once.
+        for why in hears.try_iter() {
+            match why {
+                Why::Look => println!("at {}", stopped::stands(ready, symbols, standing)),
+                Why::Asked => {
+                    let place = stopped::told(ready, symbols, memory, ran, standing);
+                    println!("it goes on at {place}");
+                }
+                Why::Over => goes_on = false,
+            }
+        }
+        goes_on
+    };
+    let mut begins = |stopper: Option<_>| match stopper {
+        Some(stopper) => stop_when_asked(stopper, seconds, says.clone()),
+        None => println!("on this host the run cannot be stopped from outside"),
+    };
+    // Only whoever has the symbols looks into a run.
+    let watch = (!symbols.is_empty()).then_some(Watch {
+        begins: &mut begins,
+        stands: &mut stands,
+    });
+    let ran = run(memory, &ready.start, watch)?;
+    match &ran.ended {
         Ended::Returned(result) => {
             println!("returned {result:#x}");
             Ok(())
         }
         Ended::Stopped(why, standing) => {
-            let place = stopped::told(ready, symbols, memory, &standing, &ran.faults);
+            let place = stopped::told(ready, symbols, memory, &ran, standing);
             let fault = standing.fault;
             Err(format!(
                 "the kernel stopped at {place}: {why} (last fault at {fault:#x})"
@@ -162,7 +231,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready, _: &[u8]) -> Result<(), String> {
+fn run(_: &Pool, _: &Ready, _: &[u8], _: Option<u64>) -> Result<(), String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 
@@ -182,6 +251,8 @@ mod tests {
         let asked = read(&words("--symbols k.pdb")).unwrap();
         assert_eq!((asked.system, asked.about), (None, false));
         assert!(read(&words("--about")).unwrap().about);
+        let asked = read(&words("--symbols k.pdb --for 20")).unwrap();
+        assert_eq!(asked.seconds, Some(20));
         for wrong in [
             "--system s",
             "--about --symbols k.pdb",

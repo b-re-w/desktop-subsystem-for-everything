@@ -12,8 +12,9 @@ use crate::Result;
 use dsx_memory::{Access, Pool, PAGE};
 use dsx_syscall::bare::Start;
 #[cfg(target_arch = "x86_64")]
-use dsx_syscall::bare::{Bare, Fault, Left, Standing};
+use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
+use std::collections::BTreeMap;
 
 /// The kernel's file.
 pub const KERNEL_FILE: &str = "ntoskrnl.exe";
@@ -175,6 +176,17 @@ pub enum Ended {
 pub struct Asked {
     pub read: Vec<u32>,
     pub written: Vec<u32>,
+    /// The ports it used, of which no device is at any, and how often.
+    pub ports: BTreeMap<u16, u64>,
+}
+
+/// Whoever looks into a run of the kernel's code.
+#[cfg(target_arch = "x86_64")]
+pub struct Watch<'a> {
+    /// Gets what stops the run, before it begins. `None` on a host that has no way for it.
+    pub begins: &'a mut dyn FnMut(Option<Stopper>),
+    /// Hears how the run stands whenever it was stopped so, and says whether it goes on.
+    pub stands: &'a mut dyn FnMut(&Ran) -> bool,
 }
 
 /// A run of the kernel's code.
@@ -185,14 +197,16 @@ pub struct Ran {
     pub asked: Asked,
     /// The last faults it made, where they were watched for.
     pub faults: Vec<Fault>,
+    pub counts: Counts,
+    pub controller: Option<Controller>,
 }
 
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
-pub fn run(memory: &Pool, start: &Start, watch: bool) -> Result<Ran> {
+pub fn run(memory: &Pool, start: &Start, mut watch: Option<Watch<'_>>) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
-    let made = match watch {
+    let made = match watch.is_some() {
         true => match Bare::watching(memory, NAME) {
             Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory, NAME),
             made => made,
@@ -201,7 +215,17 @@ pub fn run(memory: &Pool, start: &Start, watch: bool) -> Result<Ran> {
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
+    if let Some(watch) = &mut watch {
+        (watch.begins)(bare.stopper().ok());
+    }
     let mut asked = Asked::default();
+    let ran = |bare: &Bare<'_>, ended, asked: &Asked| Ran {
+        ended,
+        asked: asked.clone(),
+        faults: bare.faults(),
+        counts: bare.counts(),
+        controller: bare.controller(),
+    };
     let note = |list: &mut Vec<u32>, number: u32| {
         if !list.contains(&number) {
             list.push(number);
@@ -210,16 +234,26 @@ pub fn run(memory: &Pool, start: &Start, watch: bool) -> Result<Ran> {
     let why = loop {
         match bare.run().map_err(failed)? {
             // No device is at any port, which reads as all ones.
-            Left::PortRead { .. } => bare.give(u64::MAX).map_err(failed)?,
+            Left::PortRead { port, .. } => {
+                *asked.ports.entry(port).or_default() += 1;
+                bare.give(u64::MAX).map_err(failed)?;
+            }
             Left::PortWrite { port: RETURNED, .. } => {
                 let result = bare.standing().map_err(failed)?.result;
-                return Ok(Ran {
-                    ended: Ended::Returned(result),
-                    asked,
-                    faults: bare.faults(),
-                });
+                return Ok(ran(&bare, Ended::Returned(result), &asked));
             }
-            Left::PortWrite { .. } | Left::Interrupted => {}
+            Left::PortWrite { port, .. } => *asked.ports.entry(port).or_default() += 1,
+            Left::Interrupted => {
+                let Some(watch) = &mut watch else {
+                    continue;
+                };
+                let standing = bare.standing().map_err(failed)?;
+                let why = "it was asked to".to_owned();
+                let so_far = ran(&bare, Ended::Stopped(why, standing), &asked);
+                if !(watch.stands)(&so_far) {
+                    return Ok(so_far);
+                }
+            }
             Left::RegisterRead { number } => match processor::register(number) {
                 Some(value) => bare.give(value).map_err(failed)?,
                 None => {
@@ -242,11 +276,7 @@ pub fn run(memory: &Pool, start: &Start, watch: bool) -> Result<Ran> {
         }
     };
     let standing = bare.standing().map_err(failed)?;
-    Ok(Ran {
-        ended: Ended::Stopped(why, standing),
-        asked,
-        faults: bare.faults(),
-    })
+    Ok(ran(&bare, Ended::Stopped(why, standing), &asked))
 }
 
 #[cfg(test)]
@@ -277,6 +307,50 @@ mod tests {
             ..Program::default()
         };
         Files([(KERNEL_FILE, own.file()), ("hal.dll", hal.file())].into())
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn w_fr1_a_kernel_that_goes_on_is_stopped_from_outside_and_says_where_it_stands() {
+        let memory = Pool::create(16 << 20).unwrap();
+        // `jmp` to itself, for ever.
+        let on = Program {
+            base: 0x1_8000_0000,
+            code: vec![0xEB, 0xFE],
+            exports: vec![("On", Gives::At(CODE))],
+            ..Program::default()
+        };
+        let files = Files([("hal.dll", on.file())].into());
+        let ready = function(&memory, &files, "hal.dll", "On", &[]).unwrap();
+        let entry = ready.linked.libraries[0].export("On").unwrap();
+        let stops = std::cell::RefCell::new(None);
+        let mut heard = 0;
+        std::thread::scope(|threads| {
+            let ran = run(
+                &memory,
+                &ready.start,
+                Some(Watch {
+                    begins: &mut |stopper| {
+                        let stopper = stopper.unwrap();
+                        stops.replace(Some(stopper.clone()));
+                        threads.spawn(move || stopper.stop().unwrap());
+                    },
+                    stands: &mut |_| {
+                        heard += 1;
+                        if heard == 1 {
+                            let stopper: Stopper = stops.take().unwrap();
+                            stopper.stop().unwrap();
+                        }
+                        heard == 1
+                    },
+                }),
+            );
+            let Ended::Stopped(_, standing) = ran.unwrap().ended else {
+                panic!("it returned");
+            };
+            assert_eq!(standing.at, entry);
+        });
+        assert_eq!(heard, 2);
     }
 
     /// Structures of our own, with the names of the fields that are filled in.
@@ -648,7 +722,7 @@ mod tests {
             // SAFETY: the labels of one piece of code.
             let code = unsafe { between(&raw const dsw_nt_starts, &raw const dsw_nt_starts_end) };
             let ready = ready(&memory, code);
-            let Ran { ended, asked, .. } = run(&memory, &ready.start, false).unwrap();
+            let Ran { ended, asked, .. } = run(&memory, &ready.start, None).unwrap();
             assert_eq!(ended, Ended::Returned(100));
             assert_eq!(asked, Asked::default());
         }
@@ -659,7 +733,7 @@ mod tests {
             let memory = Pool::create(64 << 20).unwrap();
             let files = kernel(vec![0xF4]);
             let ready = function(&memory, &files, "hal.dll", "Twice", &[21]).unwrap();
-            let ended = run(&memory, &ready.start, false).unwrap().ended;
+            let ended = run(&memory, &ready.start, None).unwrap().ended;
             assert_eq!(ended, Ended::Returned(42));
         }
 
@@ -690,7 +764,7 @@ mod tests {
             start
                 .registers
                 .push((Reg::Rdx, Value::Word(PROGRAM + 2 * PAGE)));
-            let Ran { ended, asked, .. } = run(&memory, &start, false).unwrap();
+            let Ran { ended, asked, .. } = run(&memory, &start, None).unwrap();
             // The calls' sum; a read of a page that is there, by a program; and from ring 3. No call left
             // the compartment on the way, or its end would be here.
             let expected = 3 << 32 | 5 << 16 | (5 + 6 + 7);
@@ -706,7 +780,15 @@ mod tests {
             let memory = Pool::create(64 << 20).unwrap();
             // `ud2`, before the kernel has any gate.
             let ready = ready(&memory, vec![0x0F, 0x0B]);
-            let ran = run(&memory, &ready.start, true).unwrap();
+            let ran = run(
+                &memory,
+                &ready.start,
+                Some(Watch {
+                    begins: &mut |_| {},
+                    stands: &mut |_| true,
+                }),
+            )
+            .unwrap();
             assert!(matches!(ran.ended, Ended::Stopped(..)), "{ran:?}");
             // The first of its faults is the one that the others came of.
             if cfg!(windows) {

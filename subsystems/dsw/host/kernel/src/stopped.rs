@@ -2,8 +2,8 @@
 
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
-use dsw_nt::start::Ready;
-use dsw_nt::symbols::{name_of, Symbols};
+use dsw_nt::start::{Ran, Ready};
+use dsw_nt::symbols::{name_of, place_of, Symbols};
 use dsx_memory::Pool;
 use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
@@ -69,18 +69,57 @@ fn fault(ready: &Ready, symbols: &[u8], fault: &Fault) -> String {
     said
 }
 
-/// Says what is known of a processor that stands and of its last `faults`, and gives where it does.
+/// Where the code stands, in one line.
+pub fn stands(ready: &Ready, symbols: &[u8], standing: &Standing) -> String {
+    let at = standing.at;
+    place(ready, symbols, at).unwrap_or_else(|| format!("{at:#x}"))
+}
+
+/// Says why the kernel gave up, if it did: it keeps the number of the reason and four more there.
+fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
+    let Some(kernel) = ready.linked.libraries.first() else {
+        return;
+    };
+    let Some(place) = place_of(symbols, &kernel.sections, "KiBugCheckData") else {
+        return println!("the symbols do not say where the kernel keeps why it gave up");
+    };
+    let words = (0..5).map(|index| read(kernel.base + u64::from(place) + index * 8));
+    match words.collect::<Option<Vec<_>>>().as_deref() {
+        Some([0, ..]) => println!("the kernel did not give up"),
+        Some([why, with @ ..]) => println!("the kernel gave up: {why:#x}, with {with:#x?}"),
+        _ => println!("why the kernel gave up cannot be read"),
+    }
+}
+
+/// Says what is known of how a run stands, and gives where it does.
 pub fn told(
     ready: &Ready,
     symbols: &[u8],
     memory: &Pool,
+    ran: &Ran,
     standing: &Standing,
-    faults: &[Fault],
 ) -> String {
-    for one in faults {
+    for one in &ran.faults {
         println!("{}", fault(ready, symbols, one));
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
+    gave_up(ready, symbols, &read);
+    let asked = &ran.asked;
+    println!("left the compartment so far: {:?}", ran.counts);
+    println!(
+        "asked for what is not there: ports {:x?}, registers read {:x?}, written {:x?}",
+        asked.ports, asked.read, asked.written
+    );
+    match ran.controller {
+        Some(own) => println!(
+            "its interrupt controller: on {}, timer {:#x}, begun {:#x}, left {:#x}",
+            own.on >> 8 & 1,
+            own.timer,
+            own.begun,
+            own.left
+        ),
+        None => println!("this host does not tell of its interrupt controller"),
+    }
     println!(
         "stands at {:#x}, stack {:#x}, flags {:#x}, rax {:#x}, tables {:#x}, last fault at {:#x}",
         standing.at,
@@ -106,5 +145,5 @@ pub fn told(
         let names = empty(&known, &read, block.unwrap_or(0));
         println!("empty in what was handed: {}", names.join(", "));
     }
-    place(ready, symbols, standing.at).unwrap_or_else(|| format!("{:#x}", standing.at))
+    stands(ready, symbols, standing)
 }

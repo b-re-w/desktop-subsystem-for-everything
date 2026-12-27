@@ -199,12 +199,36 @@ impl Symbols {
 /// A place in the kernel by the name before it: the name, and how far behind it is. `sections` are where
 /// the image's sections begin, in their order.
 pub fn name_of(file: &[u8], sections: &[u32], at: u32) -> Option<(String, u32)> {
+    let mut best: Option<(u32, String)> = None;
+    each_name(file, sections, |place, name| {
+        let is_nearer = best.as_ref().is_none_or(|(before, _)| *before <= place);
+        if place <= at && is_nearer {
+            best = Some((place, name.to_owned()));
+        }
+    })?;
+    let (place, name) = best?;
+    Some((name, at - place))
+}
+
+/// The place that is called `wanted`, as [`name_of`] has places.
+pub fn place_of(file: &[u8], sections: &[u32], wanted: &str) -> Option<u32> {
+    let mut found = None;
+    each_name(file, sections, |place, name| {
+        if name == wanted {
+            found = Some(place);
+        }
+    })?;
+    found
+}
+
+/// Tells `each` of every place with a public name. `None` for a file that is not whole.
+fn each_name(file: &[u8], sections: &[u32], mut each: impl FnMut(u32, &str)) -> Option<()> {
     const PLACES: usize = 3;
     const NAMED: u16 = 0x110E;
     let grain = place(file, 32)?;
     let stream = |wanted| stream(file, grain, wanted)?.bytes(file, grain);
     let names = stream(u16_at(&stream(PLACES)?, 20)?.into())?;
-    let (mut from, mut best) = (0, None);
+    let mut from = 0;
     while let Some(len) = u16_at(&names, from).filter(|len| *len >= 2) {
         let one = part(&names, from + 2, len.into())?;
         from += 2 + usize::from(len);
@@ -215,17 +239,9 @@ pub fn name_of(file: &[u8], sections: &[u32], at: u32) -> Option<(String, u32)> 
         let Some(section) = section.and_then(|section| sections.get(section)) else {
             continue;
         };
-        let place = section.checked_add(u32_at(one, 6)?)?;
-        if place <= at
-            && best
-                .as_ref()
-                .is_none_or(|(before, _): &(u32, String)| *before <= place)
-        {
-            best = Some((place, text(one, 12)?.to_owned()));
-        }
+        each(section.checked_add(u32_at(one, 6)?)?, text(one, 12)?);
     }
-    let (place, name) = best?;
-    Some((name, at - place))
+    Some(())
 }
 
 impl Stream {
