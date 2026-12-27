@@ -55,6 +55,10 @@ impl<V: Bytes> Disk<V> {
         false
     }
 
+    pub fn volume(&self) -> &V {
+        &self.volume
+    }
+
     fn entries(&self) -> Vec<u8> {
         let mut entries = Vec::with_capacity(ENTRY * ENTRIES as usize);
         entries.extend(WITH_FILES);

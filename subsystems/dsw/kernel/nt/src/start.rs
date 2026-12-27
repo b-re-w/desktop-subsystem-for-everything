@@ -20,6 +20,7 @@ use dsx_syscall::bare::Start;
 use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 #[cfg(target_arch = "x86_64")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,6 +46,8 @@ pub struct Ready {
     pub missing: Vec<String>,
     /// The files of those that are there and are not started, and why.
     pub refused: Vec<(String, String)>,
+    /// What it took, by what was done.
+    pub spent: Vec<(&'static str, Duration)>,
 }
 
 fn needed(files: &dyn Files, name: &str) -> Result<Vec<u8>> {
@@ -99,6 +102,7 @@ pub fn prepare(
     options: &str,
     own: Option<Own<'_>>,
 ) -> Result<Ready> {
+    let begun = Instant::now();
     let said = |name: &str, why: String| format!("{name}: {why}");
     let programs = needed(files, SOFTWARE)?;
     let programs = Hive::read(&programs).map_err(|why| said(SOFTWARE, why))?;
@@ -120,11 +124,14 @@ pub fn prepare(
         settings: &settings,
         letters: &letters,
         faults: &faults(&hive, files)?,
-        drivers: &drivers::first(&hive, &current(&hive)?),
+        drivers: &drivers::first(&hive, &current(&hive)?, own.map(|_| disk::FILE_SYSTEM)),
         disk: own.map(|own| own.disk),
     };
     let driver = own.map(|own| own.driver);
-    make_ready(memory, &WithOwn { files, driver }, symbols, found, &options)
+    let read = begun.elapsed();
+    let mut ready = make_ready(memory, &WithOwn { files, driver }, symbols, found, &options)?;
+    ready.spent.insert(0, ("reading the settings", read));
+    Ok(ready)
 }
 
 /// The files of the system and our own driver, which is no file of its.
@@ -177,9 +184,11 @@ pub fn make_ready(
     found: Found<'_>,
     options: &str,
 ) -> Result<Ready> {
+    let begun = Instant::now();
     let mut space = Space::new(memory)?;
     let paths: Vec<&str> = found.drivers.iter().map(|one| &*one.path).collect();
     let linked = link_with(&mut space, KERNEL_FILE, &paths, files)?;
+    let put = begun.elapsed();
     let mut missing = Vec::new();
     let mut refused = Vec::new();
     let mut there = Vec::new();
@@ -237,6 +246,13 @@ pub fn make_ready(
         taken,
         missing,
         refused,
+        spent: vec![
+            (
+                "reading, checking and putting its programs into memory",
+                put,
+            ),
+            ("the rest", begun.elapsed() - put),
+        ],
     })
 }
 
@@ -280,6 +296,7 @@ pub fn function(
         taken,
         missing: Vec::new(),
         refused: Vec::new(),
+        spent: Vec::new(),
     })
 }
 
@@ -1971,6 +1988,7 @@ mod tests {
             let read = disk::Counts {
                 reads: 1,
                 bytes: LEN,
+                last: [(5 * 512, LEN)].into(),
             };
             assert_eq!(
                 (ended, asked.disk, asked.wrong),

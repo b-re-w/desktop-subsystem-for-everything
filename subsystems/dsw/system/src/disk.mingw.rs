@@ -11,12 +11,13 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use dsw_volume::disk::{sectors_of_volume, BEFORE};
 use dsw_volume::letters;
 use dsw_volume::table::{Form, Table};
 use dsw_volume::volume::Volume;
+use dsw_volume::SECTOR;
 use dsx_files::bytes::Bytes;
 use dsx_memory::ShownFile;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -129,6 +130,14 @@ impl dsw_nt::disk::Disk for First {
     fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
         self.disk.read(at, into)
     }
+
+    fn tells(&self, at: u64) -> String {
+        let first = BEFORE * SECTOR;
+        match (at.checked_sub(first), self.disk.volume().volume()) {
+            (Some(at), Ok(volume)) if at < volume.len() => volume.tells(at),
+            _ => "the list of partitions".to_owned(),
+        }
+    }
 }
 
 fn open_table(path: &Path) -> io::Result<Option<Table>> {
@@ -181,7 +190,12 @@ impl Disk {
 
     /// Gets the disk ready beside what the caller goes on with. `says` is told what goes on, by another thread.
     pub fn begin(self, says: impl Fn(&str) + Send + Sync + 'static) -> Coming {
-        let thread = std::thread::spawn(move || self.open(&says));
+        let thread = std::thread::spawn(move || {
+            let begun = Instant::now();
+            let volume = self.open(&says);
+            says(&format!("ready after {:?}", begun.elapsed()));
+            volume
+        });
         Coming {
             thread: Mutex::new(Some(thread)),
             volume: OnceLock::new(),

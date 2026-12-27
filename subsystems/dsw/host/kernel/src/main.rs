@@ -4,7 +4,7 @@
 //! ```text
 //! dsw-kernel --symbols <file> [--memory <MiB>] [--options <words>] [--for <seconds>]
 //!            [--show <place>[:<structure>]]... [--trace <depth>] [--mark <place>:<structure>[-<field>,...]]...
-//!            [--reads <place>:<structure>]... [--no-disk]
+//!            [--reads <place>:<structure>]... [--no-disk] [--threads]
 //!                          starts the guest's system. A line on its input, such as an empty one, has it
 //!                          say how it stands and go on. With `--for` it says ten times where it stands
 //!                          in that time, then how, and ends. `--show` has it say what is
@@ -29,7 +29,8 @@
 //!                          `--touches Function+0x10~0x40` has it say every address that the kernel reads or
 //!                          writes in that stretch of the function and what was there, but for what handles an interrupt meanwhile and what the
 //!                          stretch calls, until it leaves the stretch. Both are places of instructions
-//!                          `--no-disk` starts it without its system disk
+//!                          `--no-disk` starts it without its system disk. `--threads` has it say at the end where
+//!                          every thread of the kernel is and what it waits for
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
@@ -50,6 +51,8 @@ mod reasons;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod threads;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod trace;
 
 use std::path::PathBuf;
@@ -66,7 +69,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] --symbols <file> [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--threads] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -85,6 +88,7 @@ struct Asked {
     from: Option<(String, u32)>,
     touches: Option<(String, u64, u64)>,
     no_disk: bool,
+    threads: bool,
     add: Vec<String>,
     word: Vec<String>,
     mark: Vec<String>,
@@ -117,6 +121,7 @@ fn read(words: &[String]) -> Option<Asked> {
             }
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--no-disk" => asked.no_disk = true,
+            "--threads" => asked.threads = true,
             "--touches" => {
                 let said = words.next()?;
                 let (said, time) = said.rsplit_once('#').unwrap_or((said, "1"));
@@ -239,6 +244,9 @@ fn start(asked: &Asked) -> Result<(), String> {
         (None, None) => return Err(USAGE.to_owned()),
     };
     println!("it was ready after {:?}", begun.elapsed());
+    for (what, long) in &ready.spent {
+        println!("  {what}: {long:?}");
+    }
     for library in &ready.linked.libraries {
         println!("{:#x} {:#x} {}", library.base, library.len, library.name);
     }
@@ -392,12 +400,17 @@ fn run(
     });
     let ran = run_from(memory, &ready.start, watch, disk)?;
     if disk.is_some() {
-        let counts = ran.asked.disk;
+        let counts = &ran.asked.disk;
         println!(
             "the disk was read {} times, {} KiB in all",
             counts.reads,
             counts.bytes / 1024
         );
+        println!("the last of them, the latest first:");
+        for (at, len) in &counts.last {
+            let what = disk.map(|disk| disk.tells(*at)).unwrap_or_default();
+            println!("  {at:#x}, {len:#x} bytes: {what}");
+        }
         for wrong in &ran.asked.wrong {
             println!("the disk: {wrong}");
         }
@@ -412,6 +425,9 @@ fn run(
         }
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
+            if asked.threads {
+                threads::tell(ready, symbols, memory, standing);
+            }
             for one in &asked.show {
                 stopped::show(ready, symbols, memory, standing, one);
             }

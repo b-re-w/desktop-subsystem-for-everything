@@ -7,6 +7,7 @@
 
 use crate::settings::{Settings, BYTES, TEXTS};
 use dsx_memory::Pool;
+use std::collections::VecDeque;
 
 /// The port that the driver asks by, which no device ever had.
 pub const PORT: u16 = 0xE6;
@@ -20,6 +21,8 @@ const WRONG: u32 = 1;
 const PART: u64 = 64 << 10;
 
 const SERVICE: &str = "dswdisk";
+/// The service of the file system that is on the disk.
+pub const FILE_SYSTEM: &str = "Ntfs";
 /// Its file below the folder of the system.
 pub const PATH: &str = r"System32\drivers\dswdisk.sys";
 
@@ -36,6 +39,12 @@ pub trait Disk {
     fn id(&self) -> [u8; 16];
 
     fn read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()>;
+
+    /// What is at `at`, in words for whoever looks into a start.
+    fn tells(&self, at: u64) -> String {
+        let _ = at;
+        String::new()
+    }
 }
 
 /// The disk of a start, and the driver for it, which is this project's own.
@@ -46,11 +55,16 @@ pub struct Own<'a> {
 }
 
 /// How often the disk was asked, and for how much.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub reads: u64,
     pub bytes: u64,
+    /// Where the last reads were, and how long.
+    pub last: VecDeque<(u64, u64)>,
 }
+
+/// How many of the last reads are kept.
+const LAST: usize = 64;
 
 /// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered, and 0 when it
 /// was done. An error is for whoever runs the kernel to tell.
@@ -77,6 +91,8 @@ pub fn answer(
         READ => {
             counts.reads += 1;
             counts.bytes += len;
+            counts.last.truncate(LAST - 1);
+            counts.last.push_front((at, len));
             let mut part = vec![0; len.min(PART) as usize];
             (0..len.div_ceil(PART)).try_for_each(|index| {
                 let from = index * PART;
@@ -213,7 +229,7 @@ mod tests {
         add_to_system(&mut more, "ControlSet001");
         let system = settings::with(&made::system(), &more).unwrap();
         let hive = Hive::read(&system).unwrap();
-        let drivers = first(&hive, "ControlSet001");
+        let drivers = first(&hive, "ControlSet001", None);
         assert_eq!(drivers.len(), 1);
         assert_eq!((&*drivers[0].path, drivers[0].list), (PATH, List::Boot));
         assert!(drivers[0].is_critical);
