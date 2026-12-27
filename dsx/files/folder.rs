@@ -37,12 +37,15 @@ mod host;
 #[path = "folder.macos.rs"]
 mod host;
 
+#[path = "folder_coming.rs"]
+mod coming;
 #[path = "folder_held.rs"]
 mod held;
 #[path = "folder_offered.rs"]
 mod offered;
 
 pub use crate::passing::Passing;
+pub use coming::{Bringing, Reconnects};
 pub use held::held;
 pub use offered::{Connect, Offered};
 
@@ -469,6 +472,8 @@ struct Open {
     timed: AtomicBool,
     /// What is known of the room the file has.
     holes: host::Holes,
+    /// The file's content comes a piece at a time ([`Folders::comes`]).
+    coming: OnceLock<Arc<coming::Coming>>,
     /// A folder's names as they were when the reading of them began.
     entries: Mutex<Vec<Entry>>,
 }
@@ -485,6 +490,9 @@ struct Shelf {
     /// so its number never means another folder.
     shared: RwLock<Vec<Option<Shared>>>,
     open: Mutex<HashMap<u64, Arc<Open>>>,
+    /// How the program is reached that offers folders, which also has the content of files brought.
+    connect: OnceLock<Connect>,
+    news: coming::News,
 }
 
 impl Shelf {
@@ -679,6 +687,7 @@ impl Folders {
             written: changes,
             timed: AtomicBool::new(false),
             holes: host::Holes::of(how & OWN != 0, changes && how & DIRECT != 0),
+            coming: OnceLock::new(),
             entries: Mutex::new(Vec::new()),
         });
         let mut files = self.shelf.files();
@@ -763,6 +772,49 @@ impl Folders {
             }
         }
         Ok(done)
+    }
+
+    /// Whether the content of an open file comes a piece at a time ([`crate::pieces`]). Of one that does,
+    /// nothing is read before [`Folders::ready`] says that it is there. To be asked once, after the file
+    /// was opened to be read.
+    pub fn comes(&self, open: u64) -> Result<bool, Errno> {
+        let open = self.known(open)?;
+        let length = open.file()?.metadata().map_err(number_of)?.len();
+        let folder = {
+            let all = self.shelf.shared.read();
+            let all = all.unwrap_or_else(PoisonError::into_inner);
+            let shared = all.get(open.folder).and_then(Option::as_ref);
+            shared.map(|shared| shared.name.clone()).ok_or(errno::EIO)?
+        };
+        let connect = self.shelf.connect.get().cloned();
+        let news = Arc::clone(&self.shelf.news);
+        let opener = &*open.opener;
+        let coming = coming::Coming::of(opener, connect, &folder, &open.path, length, news)?;
+        Ok(match coming {
+            Some(coming) => open.coming.set(coming).is_ok(),
+            None => false,
+        })
+    }
+
+    /// Whether the `length` bytes from `at` of a file whose content comes are there: `Some` with how many
+    /// pieces were compared with their list for it, which is done once for each, or `None` when some are
+    /// asked for now, and [`Folders::on_pieces`] is told when it is worth to ask again. `asked` is 0 the
+    /// first time, and is given back as it was left. What did not come since then is an error.
+    pub fn ready(
+        &self,
+        open: u64,
+        at: u64,
+        length: u64,
+        asked: &mut u64,
+    ) -> Result<Option<u64>, Errno> {
+        let open = self.known(open)?;
+        let coming = open.coming.get().ok_or(errno::EINVAL)?;
+        coming.ready(open.file()?, at, length, asked)
+    }
+
+    /// Has `tell` called whenever a piece came that was asked for, or did not come. Said once.
+    pub fn on_pieces(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.shelf.news.set(Box::new(tell));
     }
 
     /// The host's own open file behind `open`, for what is done with it as memory.

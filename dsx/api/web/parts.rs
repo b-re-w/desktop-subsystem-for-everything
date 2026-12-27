@@ -3,7 +3,8 @@
 //! A server far away takes as long to answer as a message takes to it and back, whatever is asked for.
 //! So the parts are named to one curl, which asks for them one after the other over the connection it
 //! has, and each is given on as it comes. When the connection ends in between, the rest is asked for
-//! again, from the first part that did not come whole.
+//! again, from the first part that did not come whole. When nobody can be reached at all the error is
+//! [`io::ErrorKind::NetworkUnreachable`], and not that a server refused.
 
 use std::io::{self, Read};
 use std::ops::Range;
@@ -45,7 +46,10 @@ impl Remote {
         let mut answer = (self
             .web
             .ask(&self.url, &self.web.agent, &self.web.policy, &what))
-        .map_err(Stopped::Refused)?;
+        .map_err(|refusal| match refusal.is_away() {
+            true => Stopped::Cut(refusal.why, true),
+            false => Stopped::Refused(refusal.why),
+        })?;
         for (index, run) in runs.iter().enumerate() {
             if index > 0 {
                 answer.head = next_head(&mut answer)?;
@@ -74,8 +78,8 @@ impl Remote {
 
 /// Why not all parts came.
 enum Stopped {
-    /// The connection ended.
-    Cut(String),
+    /// The connection ended, and whether as one does that is not there any more.
+    Cut(String, bool),
     /// The server does not give them.
     Refused(String),
     /// Who takes them wants no more.
@@ -83,26 +87,29 @@ enum Stopped {
 }
 
 fn cut_off(answer: &mut Answer, why: &io::Error) -> Stopped {
-    Stopped::Cut(match answer.end() {
-        Err(refusal) => refusal.why,
-        Ok(()) => format!("{}: {why}", answer.url),
-    })
+    match answer.end() {
+        Err(refusal) => {
+            let is_away = refusal.is_away();
+            Stopped::Cut(refusal.why, is_away)
+        }
+        Ok(()) => Stopped::Cut(format!("{}: {why}", answer.url), false),
+    }
 }
 
 fn next_head(answer: &mut Answer) -> Result<Head, Stopped> {
     match Head::read(&mut answer.body) {
         Ok(Some(head)) if head.status == 206 => Ok(head),
         // What a server that is busy says may be another thing the next time.
-        Ok(Some(head)) if Refusal::passes(head.status) => Err(Stopped::Cut(format!(
-            "{}: the server answered HTTP {}",
-            answer.url, head.status
-        ))),
+        Ok(Some(head)) if Refusal::passes(head.status) => {
+            let why = format!("{}: the server answered HTTP {}", answer.url, head.status);
+            Err(Stopped::Cut(why, false))
+        }
         Ok(Some(head)) => Err(Stopped::Refused(format!(
             "{}: the server answered HTTP {} to one of several parts",
             answer.url, head.status
         ))),
         Ok(None) => Err(cut_off(answer, &io::ErrorKind::UnexpectedEof.into())),
-        Err(why) => Err(Stopped::Cut(format!("{}: {why}", answer.url))),
+        Err(why) => Err(Stopped::Cut(format!("{}: {why}", answer.url), false)),
     }
 }
 
@@ -169,11 +176,14 @@ impl Bytes for Remote {
                 Err(Stopped::Own(why)) => return Err(why),
                 Err(Stopped::Refused(why)) => return Err(io::Error::other(why)),
                 // One that came nowhere is not asked for ever.
-                Err(Stopped::Cut(why)) if came > 0 && left > 0 => {
+                Err(Stopped::Cut(why, _)) if came > 0 && left > 0 => {
                     left -= 1;
                     eprintln!("{why}; going on after {done} of {} parts", wanted.len());
                 }
-                Err(Stopped::Cut(why)) => return Err(io::Error::other(why)),
+                Err(Stopped::Cut(why, true)) => {
+                    return Err(io::Error::new(io::ErrorKind::NetworkUnreachable, why))
+                }
+                Err(Stopped::Cut(why, false)) => return Err(io::Error::other(why)),
             }
         }
         Ok(())

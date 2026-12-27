@@ -25,7 +25,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -37,8 +37,11 @@ use crate::folder::Sparse;
 pub const PIECE: u64 = 64 << 10;
 
 const MAGIC: &[u8; 8] = b"dsxsums1";
-/// The mark, and the length of the file.
-const HEAD: usize = 16;
+/// The mark, and the length of the file: what a list begins with.
+pub(crate) const HEAD: usize = 16;
+/// What the names of the two files beside it end with.
+pub(crate) const SUMS: &str = ".sums";
+const HERE: &str = ".here";
 
 pub type Sum = [u8; 32];
 
@@ -49,6 +52,12 @@ fn wrong(why: impl Into<String>) -> io::Error {
 /// How many pieces a file of `length` bytes has.
 pub fn count(length: u64) -> u64 {
     length.div_ceil(PIECE)
+}
+
+/// How long the file is, as a list that begins with `head` says.
+pub(crate) fn length_said(head: &[u8]) -> Option<u64> {
+    let length = head.strip_prefix(MAGIC)?.first_chunk()?;
+    Some(u64::from_le_bytes(*length))
 }
 
 /// Where a piece is in a file of `length` bytes.
@@ -107,8 +116,7 @@ impl Sums {
 
     /// How long the file is.
     pub fn length(&self) -> u64 {
-        let length = self.0.get(8..HEAD).and_then(|bytes| bytes.try_into().ok());
-        length.map_or(0, u64::from_le_bytes)
+        length_said(&self.0).unwrap_or(0)
     }
 
     pub fn count(&self) -> u64 {
@@ -130,6 +138,13 @@ impl Sums {
 /// A bit for each piece of a file, such as which of them are there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Here(Vec<u8>);
+
+impl From<Vec<u8>> for Here {
+    /// As [`Here::bytes`] gave them.
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
 
 impl Here {
     pub fn none(count: u64) -> Self {
@@ -182,11 +197,11 @@ fn beside(path: &Path, what: &str) -> PathBuf {
 
 /// Where the list of the pieces of the file at `path` is.
 pub fn sums_path(path: &Path) -> PathBuf {
-    beside(path, ".sums")
+    beside(path, SUMS)
 }
 
 fn here_path(path: &Path) -> PathBuf {
-    beside(path, ".here")
+    beside(path, HERE)
 }
 
 /// What a file's owner has open of it.
@@ -215,6 +230,8 @@ impl Drop for Turn<'_> {
 }
 
 struct Note {
+    /// How many have the file lent now ([`Pieces::lend`]).
+    lent: usize,
     here: Here,
     kept: Here,
     file: File,
@@ -237,6 +254,7 @@ impl Pieces {
             file,
             sums,
             note: Mutex::new(Note {
+                lent: 0,
                 kept: here.clone(),
                 here,
                 file: note,
@@ -266,6 +284,7 @@ impl Pieces {
             file: Sparse::of(file, sums.length())?,
             sums,
             note: Mutex::new(Note {
+                lent: 0,
                 here,
                 kept,
                 file: note,
@@ -292,6 +311,13 @@ impl Pieces {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         Turn { of: self, piece }
+    }
+
+    /// The file is lent to a guest's kernel from now on until this is dropped. No piece goes meanwhile: the
+    /// kernel's programs may have it as their memory, and would find zeros there.
+    pub fn lend(self: &Arc<Self>) -> Lent {
+        self.note().lent += 1;
+        Lent(Arc::clone(self))
     }
 
     /// Which pieces are there now.
@@ -351,7 +377,7 @@ impl Pieces {
     }
 
     /// [`Pieces::leave`] for each of `these` that is there and not kept: nobody uses it, or the host's disk
-    /// is full. How many went.
+    /// is full. How many went. [`io::ErrorKind::ResourceBusy`] while the file is lent.
     pub fn leave_unused(&self, these: &[u64]) -> io::Result<u64> {
         let mut gone = 0;
         for &piece in these {
@@ -359,6 +385,7 @@ impl Pieces {
             {
                 // Asked and said in one: what the user chooses meanwhile stays.
                 let mut note = self.note();
+                note.is_not_lent()?;
                 if !note.here.has(piece) || note.kept.has(piece) {
                     continue;
                 }
@@ -374,7 +401,11 @@ impl Pieces {
     /// since that would be zeros at once, and nobody may ask for it before this returns.
     pub fn leave(&self, piece: u64) -> io::Result<()> {
         let _turn = self.turn(piece);
-        self.note().say(piece, false)?;
+        {
+            let mut note = self.note();
+            note.is_not_lent()?;
+            note.say(piece, false)?;
+        }
         self.empty(piece)
     }
 
@@ -439,7 +470,23 @@ impl Pieces {
     }
 }
 
+/// A file that is lent ([`Pieces::lend`]).
+pub struct Lent(Arc<Pieces>);
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.0.note().lent -= 1;
+    }
+}
+
 impl Note {
+    fn is_not_lent(&self) -> io::Result<()> {
+        match self.lent {
+            0 => Ok(()),
+            _ => Err(io::ErrorKind::ResourceBusy.into()),
+        }
+    }
+
     fn say(&mut self, piece: u64, is_there: bool) -> io::Result<()> {
         if !self.here.set(piece, is_there) {
             return Ok(());

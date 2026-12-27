@@ -14,6 +14,7 @@
  *   hosted_spent: queued in the compartments: new pages 40000, ...; and not, as the queue was closed 9, ...
  *   hosted_inside: call 257: 60000 times to its end in 90000 us, 8000 times left after 40000 us
  *   hosted_spent: ciphers: files read 9000 pages in 9000 us, files written 4000 pages in 4100 us, ...
+ *   hosted_spent: pieces of files compared with their lists: 12000 in 530000 us
  *   hosted_spent: the processor's vectors: 20000 times, interrupts off for 2100 ns at most, 12 calls left their compartment for them
  *   hosted_spent: memcpy: 5000000 times up to 64 bytes, 200000 less than a page, 90000 pages, 600 MiB
  */
@@ -89,6 +90,7 @@ static DEFINE_PER_CPU(u64, touched[HOSTED_SPENT_TOUCHES]);
 static DEFINE_PER_CPU(u64, further_times);
 static DEFINE_PER_CPU(u64, further_kib);
 static DEFINE_PER_CPU(struct did, ciphered[HOSTED_SPENT_CIPHERS]);
+static DEFINE_PER_CPU(struct did, compared);
 
 static const char *const cipher_names[HOSTED_SPENT_CIPHERS] = {
 	[HOSTED_SPENT_FILE_READ]	= "files read",
@@ -824,6 +826,29 @@ void hosted_spent_ciphered(enum hosted_spent_cipher what, u64 since)
 	put_cpu_ptr(ciphered);
 }
 
+void hosted_spent_compared(unsigned long pieces, u64 since)
+{
+	struct did *did = get_cpu_ptr(&compared);
+
+	did->times += pieces;
+	did->took += hosted_spent_now() - since;
+	put_cpu_ptr(&compared);
+}
+
+static void say_compared(void)
+{
+	struct did all = {};
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		all.times += READ_ONCE(per_cpu(compared, cpu).times);
+		all.took += READ_ONCE(per_cpu(compared, cpu).took);
+	}
+	if (all.times)
+		pr_info("hosted_spent: pieces of files compared with their lists: %llu in %llu us\n", all.times,
+			div_u64(all.took, NSEC_PER_USEC));
+}
+
 static void say_ciphers(void)
 {
 	struct did all[HOSTED_SPENT_CIPHERS] = {};
@@ -888,6 +913,7 @@ void hosted_spent_say(void)
 			why_names[why], all.times, all.runs, all.pages, all.known);
 	}
 	say_ciphers();
+	say_compared();
 	say_bytes();
 	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
 		data_test_say();
