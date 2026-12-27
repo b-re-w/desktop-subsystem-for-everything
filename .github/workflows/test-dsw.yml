@@ -83,11 +83,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo build --locked --workspace --target ${{ matrix.target }} --manifest-path $env:MANIFEST
 
+      # One test compares with the image of the system's maker, which no runner has: it is named and left out.
       - name: Run the tests
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
-          cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- --include-ignored --nocapture --test-threads=1 *>&1 |
+          cargo test --locked --workspace --no-fail-fast --target ${{ matrix.target }} --manifest-path $env:MANIFEST -- --include-ignored --skip w_fr4_made_settings_are_those_of_the_makers_image --nocapture --test-threads=1 *>&1 |
             Tee-Object .scratch/logs/tests.txt
           exit $LASTEXITCODE
 
