@@ -12,6 +12,9 @@ use dsx_syscall::bare::Start;
 
 /// How long the first stack is.
 const STACK: u64 = 6 * PAGE;
+/// How much room is behind it. The kernel goes on to more stacks of that length there, such as the one it is
+/// on while it looks after a fault, without a word in what it is handed: it was seen to use three.
+const MORE_STACKS: u64 = 4 * STACK;
 
 /// The tables of letters: of the two old sets of them, and of small and large ones.
 #[derive(Debug, Clone, Default)]
@@ -130,8 +133,9 @@ fn linked(space: &mut Space<'_>, head: u64, parts: &[u64]) -> Result<()> {
 pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Result<Handed> {
     let layout = symbols.layout("_LOADER_PARAMETER_BLOCK")?;
     let more = symbols.layout("_LOADER_PARAMETER_EXTENSION")?;
-    let stack = space.take(STACK, PAGE, Holds::Stack)?;
-    space.map(KERNEL + stack, stack, STACK, dsx_memory::Access::READ_WRITE)?;
+    let whole = STACK + MORE_STACKS;
+    let stack = space.take(whole, PAGE, Holds::Stack)?;
+    space.map(KERNEL + stack, stack, whole, dsx_memory::Access::READ_WRITE)?;
     let stack = KERNEL + stack + STACK;
 
     // First a place for each, so that they can name each other.

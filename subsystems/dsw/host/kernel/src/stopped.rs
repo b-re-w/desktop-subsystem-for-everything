@@ -1,5 +1,7 @@
 //! Where the kernel stopped, by the names its maker gives its places, for whoever looks into it.
 
+use std::collections::BTreeMap;
+
 use dsw_nt::handed::empty;
 use dsw_nt::space::{self, KERNEL};
 use dsw_nt::start::{stack, Met, Ran, Ready};
@@ -75,6 +77,14 @@ pub fn stands(ready: &Ready, symbols: &[u8], standing: &Standing) -> String {
     place(ready, symbols, at).unwrap_or_else(|| format!("{at:#x}"))
 }
 
+/// A word, and what is there when it is an address of the kernel's.
+fn word_told(ready: &Ready, symbols: &[u8], word: u64) -> String {
+    if word < KERNEL {
+        return format!("{word:#x}");
+    }
+    format!("{word:#x}, {}", region(ready, symbols, word))
+}
+
 /// Says which places of the libraries are on a stack. Not every one is a caller: a word there may have been
 /// left by code that returned.
 fn callers(ready: &Ready, symbols: &[u8], stack: &[u64]) {
@@ -101,55 +111,87 @@ fn gave_up(ready: &Ready, symbols: &[u8], read: &dyn Fn(u64) -> Option<u64>) {
     }
 }
 
-/// Says what is in a structure of the kernel's now, for `asked` as `place:_STRUCTURE`: every field that is not
-/// zero, by its first word. The place is a name of the symbols', a number, or `gates` for where the
-/// processor's gates are; with `*` before it, it is where that place leads.
+/// The address that `place` is: a name of the symbols', a number, `gates` for where the processor's gates are
+/// or `processor` for what the kernel keeps of it, with `+` and a number behind it for what is further on.
+/// With `*` before it, it is where that place leads.
+fn address(
+    ready: &Ready,
+    symbols: &[u8],
+    read: &dyn Fn(u64) -> Option<u64>,
+    place: &str,
+) -> Option<u64> {
+    if let Some(place) = place.strip_prefix('*') {
+        return read(address(ready, symbols, read, place)?);
+    }
+    let number = |text: &str| match text.strip_prefix("0x") {
+        Some(digits) => u64::from_str_radix(digits, 16).ok(),
+        None => text.parse().ok(),
+    };
+    if let Some((place, more)) = place.split_once('+') {
+        return address(ready, symbols, read, place)?.checked_add(number(more)?);
+    }
+    let register = |wanted| {
+        let mut all = ready.start.registers.iter().rev();
+        all.find_map(|(reg, value)| match value {
+            Value::Word(word) if *reg == wanted => Some(*word),
+            _ => None,
+        })
+    };
+    match place {
+        "gates" => Some(ready.start.gates.base),
+        "processor" => register(Reg::GsBase),
+        _ => number(place).or_else(|| {
+            let kernel = ready.linked.libraries.first()?;
+            let inside = place_of(symbols, &kernel.sections, place)?;
+            Some(kernel.base + u64::from(inside))
+        }),
+    }
+}
+
+/// Says what is in the kernel's memory now, for `asked` as `place:_STRUCTURE`: every field that is not zero, by
+/// its first word. Without a structure it is the word at the place. The place is what [`address`] takes.
 pub fn show(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing, asked: &str) {
     let read = |at: u64| space::read(memory, standing.tables, at);
-    let found = || {
-        let (place, name) = asked.split_once(':')?;
-        let (leads, place) = match place.strip_prefix('*') {
-            Some(place) => (true, place),
-            None => (false, place),
-        };
-        let at = match place {
-            "gates" => ready.start.gates.base,
-            _ => match place.strip_prefix("0x") {
-                Some(digits) => u64::from_str_radix(digits, 16).ok()?,
-                None => {
-                    let kernel = ready.linked.libraries.first()?;
-                    let inside = place_of(symbols, &kernel.sections, place)?;
-                    kernel.base + u64::from(inside)
-                }
-            },
-        };
-        let at = if leads { read(at)? } else { at };
-        Some((at, Symbols::read(symbols).ok()?.layout(name).ok()?))
+    let (place, name) = match asked.split_once(':') {
+        Some((place, name)) => (place, Some(name)),
+        None => (asked, None),
     };
-    let Some((at, layout)) = found() else {
-        return println!("{asked}: there is no such place or structure");
+    let Some(at) = address(ready, symbols, &read, place) else {
+        return println!("{asked}: there is no such place");
+    };
+    let Some(name) = name else {
+        let word = read(at).map(|word| word_told(ready, symbols, word));
+        let word = word.unwrap_or_else(|| "no page is there".to_owned());
+        return println!("{asked} at {at:#x}: {word}");
+    };
+    let layout = Symbols::read(symbols).and_then(|known| known.layout(name));
+    let layout = match layout {
+        Ok(layout) => layout,
+        Err(why) => return println!("{asked}: {why}"),
     };
     println!("{asked} at {at:#x}:");
-    let mut fields: Vec<_> = layout.fields.iter().collect();
-    fields.sort_by_key(|(_, place)| **place);
-    for (name, place) in fields.iter().copied() {
-        let ends = layout.fields.values().copied().filter(|next| next > place);
-        let len = ends.min().unwrap_or(layout.len) - place;
+    // Several fields are at one place where parts of it have names of their own.
+    let mut places: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+    for (name, place) in &layout.fields {
+        places.entry(*place).or_default().push(name);
+    }
+    let ends = places.keys().copied().skip(1).chain([layout.len]);
+    for ((place, names), end) in places.iter().zip(ends) {
         let Some(word) = read(at + *place as u64) else {
-            println!("  +{place:#x} {name}: no page is there");
+            println!("  +{place:#x} {}: no page is there", names[0]);
             continue;
         };
-        let word = if len < 8 {
-            word & ((1 << (len * 8)) - 1)
-        } else {
-            word
+        let word = match end - place {
+            len @ 0..8 => word & ((1 << (len * 8)) - 1),
+            _ => word,
         };
         if word != 0 {
-            let what = match region(ready, symbols, word) {
-                what if word >= KERNEL => format!(", {what}"),
-                _ => String::new(),
+            let more = match names.len() {
+                1 => String::new(),
+                all => format!(" and {} more", all - 1),
             };
-            println!("  +{place:#x} {name}: {word:#x}{what}");
+            let told = word_told(ready, symbols, word);
+            println!("  +{place:#x} {}{more}: {told}", names[0]);
         }
     }
 }
@@ -174,8 +216,26 @@ pub fn told(
         println!("{}", fault(ready, symbols, one));
         if index == 0 || (index < WHOLE && one.vector != PAGE_FAULT) {
             let [rcx, rdx, r8, r9] = standing.given;
-            println!("  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}");
-            callers(ready, symbols, stack);
+            println!(
+                "  rcx {rcx:#x}, rdx {rdx:#x}, r8 {r8:#x}, r9 {r9:#x}, rax {:#x}",
+                standing.result
+            );
+            let names = ["rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15"];
+            for (name, word) in names.iter().zip(standing.kept) {
+                println!("  {name} {}", word_told(ready, symbols, word));
+            }
+            // All of it: what the callers kept there says what they were given.
+            println!(
+                "  its stack is at {}",
+                word_told(ready, symbols, standing.stack)
+            );
+            for (index, word) in stack.iter().enumerate() {
+                println!(
+                    "  stack+{:#x}: {}",
+                    index * 8,
+                    word_told(ready, symbols, *word)
+                );
+            }
         }
     }
     let read = |at: u64| space::read(memory, standing.tables, at);
