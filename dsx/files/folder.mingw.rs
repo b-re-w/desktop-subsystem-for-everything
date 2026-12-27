@@ -25,16 +25,17 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileAllocationInfo, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
-    FileStandardInfo, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLogicalDrives,
-    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-    FILE_FLAG_OVERLAPPED, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
+    FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, FileStandardInfo, FindClose,
+    FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetLogicalDrives, SetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO,
+    FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE,
+    VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
@@ -546,11 +547,58 @@ pub(super) struct Found {
     pub(super) is: Option<(u64, u32)>,
 }
 
+/// The names in `folder`. The host is not asked for the short names of old programs with them: NTFS looks
+/// each of them up on its own, which takes minutes in a folder of tens of thousands of files. A file system
+/// that does not list without them is asked for that, and so is one whose ids are longer than the 64 bits that
+/// a file says of itself (ReFS), as such an id is not a part of the longer one.
 pub(super) fn names(folder: &File) -> Result<Vec<Found>> {
+    let long = (FileIdExtdDirectoryRestartInfo, FileIdExtdDirectoryInfo);
+    let listed = names_as(folder, long, |info: &FILE_ID_EXTD_DIR_INFO| {
+        let id = u128::from_le_bytes(info.FileId.Identifier);
+        Some(Entry {
+            next: info.NextEntryOffset,
+            attributes: info.FileAttributes,
+            id: u64::try_from(id).ok()?,
+            length: info.FileNameLength,
+            name_at: std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName),
+        })
+    });
+    match listed {
+        Err(why) if not_known(&why) => {}
+        listed => return listed,
+    }
+    let both = (FileIdBothDirectoryRestartInfo, FileIdBothDirectoryInfo);
+    names_as(folder, both, |info: &FILE_ID_BOTH_DIR_INFO| {
+        Some(Entry {
+            next: info.NextEntryOffset,
+            attributes: info.FileAttributes,
+            id: info.FileId as u64,
+            length: info.FileNameLength,
+            name_at: std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName),
+        })
+    })
+}
+
+/// What is read of one name in a list of the host: how far the next one is, and where this one's letters are.
+struct Entry {
+    next: u32,
+    attributes: u32,
+    id: u64,
+    length: u32,
+    name_at: usize,
+}
+
+/// The names in `folder` in the list that the host gives for the first class and then the second, whose
+/// entries are of `T`. When `read` has nothing of an entry, the list is not known.
+fn names_as<T>(
+    folder: &File,
+    (first, then): (i32, i32),
+    read: impl Fn(&T) -> Option<Entry>,
+) -> Result<Vec<Found>> {
     let mut found = Vec::new();
     // Of 8 byte words, since the structures the host writes begin at multiples of 8.
     let mut buffer = vec![0u64; 8 << 10];
-    let mut class = FileIdBothDirectoryRestartInfo;
+    let mut class = first;
     loop {
         // SAFETY: an open handle, and a buffer of the length given.
         let more = unsafe {
@@ -568,37 +616,33 @@ pub(super) fn names(folder: &File) -> Result<Vec<Found>> {
                 _ => Err(why),
             };
         }
-        class = FileIdBothDirectoryInfo;
+        class = then;
         let mut at = buffer.as_ptr().cast::<u8>();
         loop {
-            let info = at.cast::<FILE_ID_BOTH_DIR_INFO>();
-            // SAFETY: the host wrote such a structure here, with the name after it, and says
-            // in it how far the next one is.
-            let (next, attributes, id, name) = unsafe {
-                (
-                    (*info).NextEntryOffset,
-                    (*info).FileAttributes,
-                    (*info).FileId as u64,
-                    std::slice::from_raw_parts(
-                        std::ptr::addr_of!((*info).FileName).cast::<u16>(),
-                        (*info).FileNameLength as usize / 2,
-                    ),
-                )
+            // SAFETY: the host wrote such a structure here.
+            let Some(entry) = read(unsafe { &*at.cast::<T>() }) else {
+                return Err(Error::from_raw_os_error(ERROR_NOT_SUPPORTED as i32));
             };
-            let kind = if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            // SAFETY: the name follows the structure, whose length and place the host said in it.
+            let name = unsafe {
+                let name = at.add(entry.name_at).cast::<u16>();
+                std::slice::from_raw_parts(name, entry.length as usize / 2)
+            };
+            let kind = if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
                 FOLDER
             } else {
                 FILE
             };
             found.push(Found {
                 name: OsString::from_wide(name),
-                is: (attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some((id, kind)),
+                is: (entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+                    .then_some((entry.id, kind)),
             });
-            if next == 0 {
+            if entry.next == 0 {
                 break;
             }
             // SAFETY: as above.
-            at = unsafe { at.add(next as usize) };
+            at = unsafe { at.add(entry.next as usize) };
         }
     }
 }
