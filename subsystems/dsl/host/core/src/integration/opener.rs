@@ -398,6 +398,7 @@ mod tests {
     #[test]
     fn l_fr15_a_service_that_ends_as_a_program_connects_does_not_run() {
         let state = std::env::temp_dir().join(format!("dsl-ends-{}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
         channels::make_folders(&state).unwrap();
         let place = channels::place(&state, ENTRIES);
         let asks: [fn(&Path) -> bool; 6] = [
