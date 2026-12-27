@@ -18,6 +18,9 @@ pub const LONG_NUMBER: u32 = 11;
 pub struct Name(String);
 
 fn large(letter: char) -> char {
+    if letter.is_ascii() {
+        return letter.to_ascii_uppercase();
+    }
     let mut all = letter.to_uppercase();
     match (all.next(), all.next()) {
         (Some(one), None) => one,

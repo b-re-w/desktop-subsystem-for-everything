@@ -5,7 +5,7 @@
 //! which events are written down.
 
 use dsw_nt::settings::{wide, Settings, BYTES, EXPANDING_TEXT, LONG_NUMBER, NUMBER, TEXT, TEXTS};
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use super::chosen::below;
 
@@ -26,29 +26,28 @@ enum Goes {
 
 type Value = (u32, Vec<u8>);
 
-/// One thing that a part sets: a value of a key, or that there is the key.
+/// What a part sets of one key. It is there also with no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Says {
     pub file: File,
     key: String,
-    value: Option<(String, Value, Goes)>,
+    values: Vec<(String, Value, Goes)>,
 }
 
 impl Says {
     pub fn put(self, settings: &mut Settings) {
         let key = settings.key(&self.key);
-        let Some((name, (kind, bytes), goes)) = self.value else {
-            return;
-        };
-        let old = key
-            .value(&name)
-            .filter(|(old, _)| (*old, kind) == (TEXTS, TEXTS));
-        let bytes = match (old, goes) {
-            (None, _) | (_, Goes::Instead) => bytes,
-            (Some((_, old)), Goes::Before) => joined(&bytes, old),
-            (Some((_, old)), Goes::Behind) => joined(old, &bytes),
-        };
-        key.set(&name, kind, bytes);
+        for (name, (kind, bytes), goes) in self.values {
+            let old = key
+                .value(&name)
+                .filter(|(old, _)| (*old, kind) == (TEXTS, TEXTS));
+            let bytes = match (old, goes) {
+                (None, _) | (_, Goes::Instead) => bytes,
+                (Some((_, old)), Goes::Before) => joined(&bytes, old),
+                (Some((_, old)), Goes::Behind) => joined(old, &bytes),
+            };
+            key.set(&name, kind, bytes);
+        }
     }
 }
 
@@ -221,22 +220,19 @@ struct All {
 }
 
 impl All {
-    fn put(&mut self, (file, key): &(File, String), name: &str, value: Option<Value>, goes: Goes) {
-        match value {
-            Some(value) => self.says.push(Says {
-                file: *file,
-                key: key.clone(),
-                value: Some((name.to_owned(), value, goes)),
-            }),
-            None => self.left += 1,
+    /// Adds a value to the key that was named last.
+    fn put(&mut self, name: &str, value: Option<Value>, goes: Goes) {
+        match (value, self.says.last_mut()) {
+            (Some(value), Some(says)) => says.values.push((name.to_owned(), value, goes)),
+            _ => self.left += 1,
         }
     }
 
-    fn there_is(&mut self, (file, key): &(File, String)) {
+    fn key(&mut self, (file, key): (File, String)) {
         self.says.push(Says {
-            file: *file,
-            key: key.clone(),
-            value: None,
+            file,
+            key,
+            values: Vec::new(),
         });
     }
 
@@ -246,7 +242,7 @@ impl All {
             let Some(place) = key(path, is_short) else {
                 continue;
             };
-            self.there_is(&place);
+            self.key(place);
             for has in below(one, "registryValue") {
                 let read = |name: &str| has.attribute(name).unwrap_or_default();
                 let goes = match read("operationHint") {
@@ -255,7 +251,7 @@ impl All {
                     _ => Goes::Instead,
                 };
                 let value = value(read("valueType"), read("value"), is_short);
-                self.put(&place, read("name"), value, goes);
+                self.put(read("name"), value, goes);
             }
         }
     }
@@ -279,7 +275,7 @@ impl All {
             let Some(place) = key(path, is_short) else {
                 continue;
             };
-            self.there_is(&place);
+            self.key(place);
             let Some(said) = read("default") else {
                 continue;
             };
@@ -303,7 +299,7 @@ impl All {
                 }
                 (kind, said) => value(kind, said, is_short),
             };
-            self.put(&place, name.unwrap_or_default(), value, Goes::Instead);
+            self.put(name.unwrap_or_default(), value, Goes::Instead);
         }
     }
 
@@ -314,11 +310,9 @@ impl All {
             return;
         };
         let small = |name: &str| read(name).unwrap_or_default().to_ascii_lowercase();
-        let place = (File::System, format!(r"ControlSet001\Services\{name}"));
-        self.there_is(&place);
-        let mut put = |name: &str, value: Option<Value>| {
-            self.put(&place, name, value, Goes::Instead);
-        };
+        let key = format!(r"ControlSet001\Services\{name}");
+        self.key((File::System, key.clone()));
+        let mut put = |name: &str, value: Option<Value>| self.put(name, value, Goes::Instead);
         let start = small("start");
         let numbers = [
             ("Type", service_kind(&small("type"))),
@@ -383,11 +377,11 @@ impl All {
             }
         }
         for (index, trigger) in below(node, "serviceTrigger").enumerate() {
-            let place = (place.0, format!(r"{}\TriggerInfo\{index}", place.1));
+            self.key((File::System, format!(r"{key}\TriggerInfo\{index}")));
             match trigger_values(trigger) {
                 Some(values) => {
                     for (name, value) in values {
-                        self.put(&place, &name, Some(value), Goes::Instead);
+                        self.put(&name, Some(value), Goes::Instead);
                     }
                 }
                 None => self.left += 1,
@@ -539,11 +533,9 @@ fn trigger_values(node: Node) -> Option<Vec<(String, Value)>> {
     Some(values)
 }
 
-/// What the part sets that `told` tells of, and how many of its values are not understood. It is one for programs of
-/// 32 bits when `is_short`.
-pub fn says(told: &str, is_short: bool) -> Result<(Vec<Says>, usize), String> {
-    let document = Document::parse(told).map_err(|why| why.to_string())?;
-    let root = document.root_element();
+/// What a part sets, by the first element of the file that tells of it, and how many of its values are not
+/// understood. It is one for programs of 32 bits when `is_short`.
+pub fn says(root: Node, is_short: bool) -> (Vec<Says>, usize) {
     let mut all = All::default();
     // What is set outright comes last: it is what holds.
     for node in below(root, "configuration") {
@@ -558,15 +550,20 @@ pub fn says(told: &str, is_short: bool) -> Result<(Vec<Says>, usize), String> {
     for node in below(root, "registryKeys") {
         all.keys(node, is_short);
     }
-    Ok((all.says, all.left))
+    (all.says, all.left)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roxmltree::Document;
+
+    fn says(told: &str, is_short: bool) -> (Vec<Says>, usize) {
+        super::says(Document::parse(told).unwrap().root_element(), is_short)
+    }
 
     fn settings(told: &str, is_short: bool, file: File) -> Settings {
-        let (says, left) = says(told, is_short).unwrap();
+        let (says, left) = says(told, is_short);
         assert_eq!(left, 0);
         let mut settings = Settings::default();
         for one in says.into_iter().filter(|one| one.file == file) {
@@ -584,7 +581,7 @@ mod tests {
                 <registryValue name="Number" valueType="REG_DWORD" value="0xFFFFFFFE"/>
                 <registryValue name="Long" valueType="REG_QWORD" value="0100000000000000"/>
                 <registryValue name="Odd" valueType="FFFF0012" value="4100"/>
-                <registryValue name="List" valueType="REG_MULTI_SZ" value="&quot;a&quot;,&quot;b""c&quot;"/>
+                <registryValue name="List" valueType="REG_MULTI_SZ" value="&quot;a&quot;,&quot;b&quot;&quot;c&quot;"/>
                 <registryValue name="List" valueType="REG_MULTI_SZ" operationHint="append" value="&quot;d&quot;"/>
             </registryKey>
             <registryKey keyName="HKEY_LOCAL_MACHINE\SYSTEM\DriverDatabase\X"/>
@@ -684,8 +681,7 @@ mod tests {
             <registryValue name="b" valueType="REG_BINARY" value="123"/>
             <registryValue name="c" valueType="REG_OTHER" value=""/>
         </registryKey></registryKeys></assembly>"#;
-        let (says, left) = says(told, false).unwrap();
-        assert_eq!((says.len(), left), (1, 3));
-        assert!(super::says("<a", false).is_err());
+        let (says, left) = says(told, false);
+        assert_eq!((says.len(), says[0].values.len(), left), (1, 0, 3));
     }
 }

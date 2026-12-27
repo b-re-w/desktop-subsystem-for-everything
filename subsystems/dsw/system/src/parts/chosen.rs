@@ -8,12 +8,16 @@
 //! 3. A package that names one of these as the one it belongs to counts as well: languages, and what is
 //!    delivered apart.
 //! 4. A part brings those that it depends on.
+//!
+//! A part's file is named by what the part is, so only the files of the parts that are chosen are opened, and each
+//! once: what it needs and what it sets are read together.
 
 use std::collections::{HashMap, HashSet};
 
 use roxmltree::{Document, Node};
 
 use super::packed::text;
+use super::says::{says, Says};
 use super::{each, version, Store, Told, Version};
 
 /// What a part or a package is, whichever its version. All in small letters.
@@ -55,21 +59,81 @@ impl Id {
     }
 }
 
-/// A part that a new system has.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// A part that a new system has, and what it sets.
+#[derive(Debug)]
 pub struct Part {
     pub id: Id,
     /// The file that tells of it.
     pub file: String,
+    pub says: Vec<Says>,
+    /// How many of its values are not understood.
+    pub left: usize,
+    needs: Vec<Id>,
 }
 
-struct Known {
-    id: Id,
-    /// What else tells two parts of one name apart.
-    kind: [String; 2],
-    version: Version,
-    file: String,
-    needs: Vec<Id>,
+impl Part {
+    /// Whether it is for programs of 32 bits.
+    pub fn is_short(&self) -> bool {
+        matches!(&*self.id.processor, "x86" | "wow64")
+    }
+}
+
+/// Files, each with the version that it tells of.
+type Versions = Vec<(Version, String)>;
+
+/// The files that tell of one part in its versions, which are there one instead of another: the newest first. Parts
+/// whose long names are shortened to the same are together.
+struct Alike {
+    /// As the names of the files have it, where `none` is no language.
+    language: String,
+    versions: Versions,
+}
+
+/// `text` as the names of files have it: of a longer one its beginning and its end.
+fn shortened(text: &str, most: usize) -> String {
+    let kept = |letter: &char| letter.is_alphanumeric() || matches!(letter, '-' | '.' | '_');
+    let letters: Vec<char> = text.chars().filter(kept).collect();
+    if letters.len() <= most {
+        return letters.into_iter().collect();
+    }
+    let first = (most - 2) / 2;
+    let last = letters.len() - (most - 2 - first);
+    let (first, last) = (&letters[..first], &letters[last..]);
+    first.iter().chain(&['.', '.']).chain(last).collect()
+}
+
+const MOST_OF_A_NAME: usize = 40;
+const MOST_OF_A_LANGUAGE: usize = 8;
+
+/// The files by the name, the key and the processor that their names say.
+fn by_names(files: Vec<String>) -> HashMap<[String; 3], Vec<Alike>> {
+    let mut all: HashMap<[String; 3], HashMap<_, Versions>> = HashMap::new();
+    for file in files {
+        // `amd64_a-name_31bf3856ad364e35_10.0.26100.1_none_7b547ea3515807e4.manifest`
+        let mut parts = file.trim_end_matches(".manifest").rsplitn(5, '_').skip(1);
+        let said = || {
+            let (language, number) = (parts.next()?, version(parts.next()?)?);
+            let (key, rest) = (parts.next()?, parts.next()?);
+            let (processor, name) = rest.split_once('_')?;
+            let part = [name, key, processor].map(str::to_lowercase);
+            Some((part, language.to_lowercase(), number))
+        };
+        let Some((part, language, number)) = { said }() else {
+            continue;
+        };
+        // Two that differ in the first two numbers of their version are there side by side.
+        let beside = (language, [number[0], number[1]]);
+        let versions = all.entry(part).or_default().entry(beside).or_default();
+        versions.push((number, file));
+    }
+    let all = all.into_iter().map(|(part, all)| {
+        let all = all.into_iter().map(|((language, _), mut versions)| {
+            versions.sort_unstable_by(|a, b| b.cmp(a));
+            Alike { language, versions }
+        });
+        (part, all.collect())
+    });
+    all.collect()
 }
 
 /// One of the things that a package has.
@@ -149,19 +213,24 @@ fn package(told: &str) -> Result<Package, String> {
     })
 }
 
-fn known(told: &str, file: &str) -> Result<Known, String> {
+/// What `told` says when it tells of `wanted`, and `None` when it is of another part.
+fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
     let document = Document::parse(told).map_err(|why| why.to_string())?;
     let root = document.root_element();
-    let named = below(root, NAMED).next().ok_or("it has no name")?;
-    let said = |name: &str| named.attribute(name).unwrap_or_default().to_lowercase();
+    let id = ids(root).into_iter().next().ok_or("it has no name")?;
+    if id.without_language() != wanted.without_language() || !wanted.means(&id) {
+        return Ok(None);
+    }
     let needs = below(root, "dependency").flat_map(|one| one.children());
-    Ok(Known {
-        id: Id::of(named).ok_or("it has no name")?,
-        kind: ["versionScope", "type"].map(said),
-        version: version(&said("version")).ok_or("it has no version")?,
+    let mut part = Part {
+        id,
         file: file.to_owned(),
         needs: needs.flat_map(ids).collect(),
-    })
+        says: Vec::new(),
+        left: 0,
+    };
+    (part.says, part.left) = says(root, part.is_short());
+    Ok(Some(part))
 }
 
 /// Of the packages `files`, whose names say what they are, the newest version of each.
@@ -235,41 +304,54 @@ fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
     }
 }
 
-/// Of `all`, the newest version of each that is in `named` or that one of those needs, in the order of their
-/// names.
-fn with_what_they_need(all: Vec<Known>, named: &[Id]) -> Vec<Part> {
-    // Two that differ in the first two numbers of their version are there side by side.
-    let mut newest: HashMap<_, Known> = HashMap::new();
-    for one in all {
-        let [first, second, ..] = one.version;
-        let key = (one.id.clone(), one.kind.clone(), [first, second]);
-        if (newest.get(&key)).is_none_or(|known| known.version < one.version) {
-            newest.insert(key, one);
-        }
-    }
-    let mut alike: HashMap<[String; 3], Vec<&Known>> = HashMap::new();
-    for one in newest.values() {
-        let like = alike.entry(one.id.without_language()).or_default();
-        like.push(one);
-    }
-    let mut chosen: HashSet<&str> = HashSet::new();
-    let mut parts = Vec::new();
-    let mut asked: HashSet<&Id> = named.iter().collect();
-    let mut waiting: Vec<&Id> = asked.iter().copied().collect();
-    while let Some(id) = waiting.pop() {
-        for one in alike.get(&id.without_language()).into_iter().flatten() {
-            if !id.means(&one.id) || !chosen.insert(&one.file) {
+/// The newest version of each part that is in `named` or that one of those needs, in the order of their names.
+/// `read` gives the text of a file.
+fn with_what_they_need(
+    files: Vec<String>,
+    named: Vec<Id>,
+    read: &(dyn Fn(&str) -> Result<String, String> + Sync),
+) -> Result<Vec<Part>, String> {
+    let files = by_names(files);
+    let mut asked: HashSet<Id> = HashSet::new();
+    let mut looked_for: HashSet<(*const Alike, String)> = HashSet::new();
+    let mut parts: Vec<Part> = Vec::new();
+    let mut waiting = named;
+    while !waiting.is_empty() {
+        let mut wanted = Vec::new();
+        for id in waiting {
+            if !asked.insert(id.clone()) {
                 continue;
             }
-            parts.push(Part {
-                id: one.id.clone(),
-                file: one.file.clone(),
-            });
-            waiting.extend(one.needs.iter().filter(|needed| asked.insert(needed)));
+            let key = if id.key.is_empty() { "none" } else { &id.key };
+            let name = shortened(&id.name, MOST_OF_A_NAME);
+            let alike = files.get(&[name, key.to_owned(), id.processor.clone()]);
+            for one in alike.into_iter().flatten() {
+                let is_of = id.language == NEUTRAL
+                    || shortened(&id.language, MOST_OF_A_LANGUAGE) == one.language;
+                if is_of && looked_for.insert((one, id.name.clone())) {
+                    wanted.push((id.clone(), one));
+                }
+            }
         }
+        let found = each(&wanted, |(id, alike)| {
+            for (_, file) in &alike.versions {
+                let found = read(file).and_then(|told| part(&told, file, id));
+                let found = found.map_err(|why| format!("{file}: {why}"))?;
+                // Another one whose long name is shortened to the same may have a newer version.
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+            Ok(None)
+        })?;
+        let begun = parts.len();
+        parts.extend(found.into_iter().flatten());
+        waiting = (parts[begun..].iter())
+            .flat_map(|part| part.needs.iter().cloned())
+            .collect();
     }
-    parts.sort_unstable();
-    parts
+    parts.sort_unstable_by(|a, b| (&a.id, &a.file).cmp(&(&b.id, &b.file)));
+    Ok(parts)
 }
 
 /// The parts of a new system of `edition`, which `store` tells of. `common` is what its files are like.
@@ -290,11 +372,7 @@ pub fn choose(store: &dyn Store, common: &[u8], edition: &str) -> Result<Vec<Par
     let named = named_parts(&packages, edition)?;
     let mut files = names(Told::Parts)?;
     files.retain(|file| file.ends_with(".manifest"));
-    let all = each(&files, |file| {
-        let read = read(Told::Parts, file).and_then(|told| known(&told, file));
-        read.map_err(|why| format!("{file}: {why}"))
-    })?;
-    Ok(with_what_they_need(all, &named))
+    with_what_they_need(files, named, &|file| read(Told::Parts, file))
 }
 
 #[cfg(test)]
@@ -337,7 +415,7 @@ mod tests {
         add(EDITION, "1.0.0.3", "", &update("u", part("Old")));
         let inside = [
             update("Base", format!("<package>{}</package>", any("Base"))),
-            update("On", can_be(true) + &part("On")),
+            update("On", can_be(true) + &part("On") + &part(LONG[0])),
             update("Off", can_be(false) + &part("Off")),
             update("With", only("on") + &part("With")),
             update("Without", only("off") + &part("Without")),
@@ -386,6 +464,23 @@ mod tests {
         add("Words", "1.0.0.10", "ko-KR", "Base");
         // Side by side with the other.
         add("Base", "2.0.0.1", "neutral", "");
+        // Two whose names are shortened to the same: the wanted one is the older.
+        add(LONG[0], "1.0.0.1", "neutral", "");
+        add(LONG[1], "1.0.0.2", "neutral", "");
+    }
+
+    const LONG: [&str; 2] = [
+        "A-Name-That-Is-Longer-One-Than-The-Names-Of-Files-Have-Room-For",
+        "A-Name-That-Is-Longer-Two-Than-The-Names-Of-Files-Have-Room-For",
+    ];
+
+    #[test]
+    fn w_fr4_a_long_name_is_shortened_as_the_names_of_the_files_are() {
+        let name = shortened("microsoft-windows-directx-directplay8-payload", 40);
+        assert_eq!(name, "microsoft-windows-d..directplay8-payload");
+        assert_eq!(shortened("en-us", 8), "en-us");
+        let [a, b] = LONG.map(|name| shortened(name, 40));
+        assert_eq!(a, b);
     }
 
     #[test]
@@ -396,20 +491,29 @@ mod tests {
         let parts = choose(&store, b"", "Professional").unwrap();
         let mut files: Vec<_> = parts.iter().map(|one| &*one.file).collect();
         files.sort_unstable();
+        let long = format!(
+            "amd64_{}_31bf_1.0.0.1_none_1a.manifest",
+            shortened(&LONG[0].to_lowercase(), 40)
+        );
         let expected = [
-            "Base_1.0.0.10_neutral.manifest",
-            "Base_2.0.0.1_neutral.manifest",
-            "Language_1.0.0.1_neutral.manifest",
-            "On_1.0.0.1_neutral.manifest",
-            "With_1.0.0.1_neutral.manifest",
-            "Words_1.0.0.10_en-US.manifest",
-            "Words_1.0.0.10_ko-KR.manifest",
+            &*long,
+            "amd64_base_31bf_1.0.0.10_none_1a.manifest",
+            "amd64_base_31bf_2.0.0.1_none_1a.manifest",
+            "amd64_language_31bf_1.0.0.1_none_1a.manifest",
+            "amd64_on_31bf_1.0.0.1_none_1a.manifest",
+            "amd64_with_31bf_1.0.0.1_none_1a.manifest",
+            "amd64_words_31bf_1.0.0.10_en-US_1a.manifest",
+            "amd64_words_31bf_1.0.0.10_ko-KR_1a.manifest",
         ];
         assert_eq!(files, expected);
         let why = choose(&store, b"", "Home").unwrap_err();
         assert!(why.contains("Home"), "{why}");
-        store.parts.insert("x.manifest".to_owned(), b"<a".to_vec());
-        let why = choose(&store, b"", "Professional").unwrap_err();
-        assert!(why.starts_with("x.manifest"), "{why}");
+        // One that nobody asks for is not opened, and one that is asked for is to be whole.
+        for (name, is_asked) in [("off", false), ("on", true)] {
+            let file = format!("amd64_{name}_31bf_1.0.0.1_none_1a.manifest");
+            store.parts.insert(file.clone(), b"<a".to_vec());
+            let said = choose(&store, b"", "Professional").err();
+            assert_eq!(said.is_some_and(|why| why.starts_with(&file)), is_asked);
+        }
     }
 }

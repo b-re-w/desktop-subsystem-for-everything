@@ -15,10 +15,10 @@ use dsw_nt::made::{add_to_software, add_to_system};
 use dsw_nt::release::Release;
 use dsw_nt::settings::Settings;
 
-use super::chosen::choose;
-use super::packed::{common, text};
-use super::says::{says, File};
-use super::{each, Installed, Store, Told};
+use super::chosen::{choose, Part};
+use super::packed::common;
+use super::says::File;
+use super::{Installed, Store, Told};
 
 /// The settings that the parts of a system say.
 #[derive(Default)]
@@ -33,36 +33,22 @@ pub struct New {
 
 /// The settings of a new system of `edition` that has the parts that `store` tells of.
 pub fn settings(store: &dyn Store, edition: &str) -> Result<New, String> {
-    /// How many parts are read before what they say is put together: all at once would be much memory.
-    const AT_ONCE: usize = 512;
     let unpacker = store.unpacker();
     let unpacker = unpacker.map_err(|why| format!("the library that unpacks its files: {why}"))?;
     let common = common(&unpacker)?;
     let parts = choose(store, &common, edition)?;
-    let is_short = |processor: &str| matches!(processor, "x86" | "wow64");
-    // Where two say something else of the same, the one for programs of 64 bits holds.
-    let (mut order, others): (Vec<_>, Vec<_>) =
-        (parts.iter()).partition(|part| is_short(&part.id.processor));
-    order.extend(others);
     let mut new = New {
-        parts: order.len(),
+        parts: parts.len(),
         ..New::default()
     };
-    for some in order.chunks(AT_ONCE) {
-        let all = each(some, |part| {
-            let told = store.read(Told::Parts, &part.file);
-            let told = told.map_err(|why| why.to_string());
-            let read =
-                told.and_then(|told| says(&text(&common, told)?, is_short(&part.id.processor)));
-            read.map_err(|why| format!("{}: {why}", part.file))
-        })?;
-        for (says, left) in all {
-            new.left += left;
-            for one in says {
-                match one.file {
-                    File::System => one.put(&mut new.system),
-                    File::Software => one.put(&mut new.software),
-                }
+    // Where two say something else of the same, the one for programs of 64 bits holds.
+    let (order, others): (Vec<_>, Vec<_>) = parts.into_iter().partition(Part::is_short);
+    for part in order.into_iter().chain(others) {
+        new.left += part.left;
+        for one in part.says {
+            match one.file {
+                File::System => one.put(&mut new.system),
+                File::Software => one.put(&mut new.software),
             }
         }
     }
@@ -332,6 +318,26 @@ mod tests {
         for (name, what) in &made {
             assert!(real.get(name).is_none_or(|real| real == what), "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "reads all parts of this computer's system"]
+    fn w_fr4_the_settings_of_this_computers_system_are_made_in_ten_seconds() {
+        let windows = crate::facts().windows.unwrap();
+        let begun = std::time::Instant::now();
+        let new = settings(&Installed(windows.folder), &windows.edition).unwrap();
+        let made = begun.elapsed();
+        let len = new.system.file("SYSTEM").len() + new.software.file("SOFTWARE").len();
+        let all = begun.elapsed();
+        println!(
+            "{} parts, {} values not understood, {len} bytes: read in {made:?}, all in {all:?}",
+            new.parts, new.left
+        );
+        assert!(!started_first(&flat(&new.system.file("SYSTEM"))).is_empty());
+        // As the first start of a guest is felt. The first run after the files changed may take longer: the
+        // host's own guard looks at each then.
+        assert!(all.as_secs() < 10, "{all:?}");
     }
 
     #[test]
