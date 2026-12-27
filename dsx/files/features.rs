@@ -14,7 +14,6 @@
 //! - the names, each after its length, the needs, each list after its length, and the apps, each list as text
 //!   with a line for each, after its length.
 
-use std::collections::BTreeSet;
 use std::io;
 use std::ops::Range;
 
@@ -182,43 +181,6 @@ impl<B: Bytes> Features<B> {
         let end = self.record(last)?[1];
         Ok((piece < end.into()).then_some(last))
     }
-
-    /// The pieces that belong with `piece`: those of its feature, and those of what this needs and nobody used
-    /// yet, as `is_there` says when it knows no piece of it. What has some pieces is used already, and what
-    /// it needs came with it. So nothing belongs with a piece of a feature that is used already: the guest starts
-    /// with a little of many, most of which nobody opens after that.
-    pub fn with(
-        &self,
-        piece: u64,
-        is_there: &dyn Fn(&Range<u64>) -> bool,
-    ) -> io::Result<Vec<Range<u64>>> {
-        let Some(own) = self.find(piece)? else {
-            return Ok(Vec::new());
-        };
-        let mut seen = BTreeSet::from([own]);
-        let record = self.record(own)?;
-        let mut with = Vec::new();
-        with.push(record[0].into()..record[1].into());
-        if is_there(&with[0]) {
-            return Ok(Vec::new());
-        }
-        let mut left = self.needs(record)?;
-        while let Some(next) = left.pop() {
-            if !seen.insert(next) {
-                continue;
-            }
-            let record = self.record(next)?;
-            let pieces = record[0].into()..record[1].into();
-            if !pieces.is_empty() {
-                if is_there(&pieces) {
-                    continue;
-                }
-                with.push(pieces);
-            }
-            left.extend(self.needs(record)?);
-        }
-        Ok(with)
-    }
 }
 
 /// The feature that ends at the next whole piece after `end` bytes begins at this byte.
@@ -274,21 +236,5 @@ mod tests {
         assert!(Features::open(b"dsxfeat0................".to_vec()).is_err());
         let none = bytes(&[], &Places::default()).unwrap();
         assert_eq!(Features::open(none).unwrap().find(0).unwrap(), None);
-    }
-
-    #[test]
-    fn x_fr38_with_a_piece_comes_its_feature_and_what_it_needs_and_nobody_used() {
-        let (all, places) = sample();
-        let list = Features::open(bytes(&all, &places).unwrap()).unwrap();
-        assert_eq!(list.with(0, &|_| false).unwrap(), []);
-        let mut with = list.with(9, &|_| false).unwrap();
-        with.sort_by_key(|pieces| pieces.start);
-        assert_eq!(with, [2..5, 5..9, 9..10]);
-        // Of what is used already only the pieces come that somebody reads.
-        let with = list.with(9, &|pieces| *pieces == (5..9)).unwrap();
-        assert_eq!(with, [9..10, 2..5]);
-        // One of which some is there was opened before, or is of what the guest starts with.
-        let with = list.with(3, &|pieces| *pieces == (2..5)).unwrap();
-        assert_eq!(with, []);
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -50,8 +50,11 @@ struct From {
     held: Mutex<BTreeMap<u64, bool>>,
     /// The computer has no connection.
     away: AtomicBool,
-    /// The pieces that belong together.
+    /// The pieces that belong together, and those of a long file, when there is one.
     together: Range<u64>,
+    long: Mutex<Option<Range<u64>>>,
+    /// How often nobody was to read any more for a while.
+    rested: AtomicUsize,
     changed: Condvar,
     /// How often each piece was read here.
     read: Mutex<BTreeMap<u64, usize>>,
@@ -91,20 +94,24 @@ impl Bytes for From {
         self.file.read(at, into)
     }
 
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
-        let is_of = part.start < self.together.end && self.together.start < part.end;
-        Ok(if is_of { self.together.clone() } else { part })
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        let is_of = |file: &Range<u64>| part.start < file.end && file.start < part.end;
+        let files = [
+            Some(self.together.clone()),
+            self.long.lock().unwrap().clone(),
+        ];
+        let files: Vec<_> = files.into_iter().flatten().filter(is_of).collect();
+        Ok(if files.is_empty() { vec![part] } else { files })
     }
 
-    /// With piece 5 belong three others.
-    fn more(
-        &self,
-        part: Range<u64>,
-        is_there: &dyn Fn(&Range<u64>) -> bool,
-    ) -> io::Result<Vec<Range<u64>>> {
-        let more = 8 * PIECE..11 * PIECE;
-        let is_of = part.start == 5 * PIECE && !is_there(&more);
-        Ok(is_of.then_some(more).into_iter().collect())
+    /// After piece 5 three others are read.
+    fn more(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        let is_of = part.start == 5 * PIECE;
+        Ok(is_of.then_some(8 * PIECE..11 * PIECE).into_iter().collect())
+    }
+
+    fn rest(&self) {
+        self.rested.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -140,6 +147,8 @@ fn both(name: &str) -> Both {
         held: Mutex::default(),
         away: AtomicBool::new(false),
         together: 14 * PIECE + 5..17 * PIECE - 5,
+        long: Mutex::default(),
+        rested: AtomicUsize::new(0),
         changed: Condvar::new(),
         read: Mutex::default(),
     });
@@ -283,6 +292,38 @@ fn x_fr36_with_a_piece_comes_what_belongs_to_it_and_nobody_waits_for_that() {
         assert_eq!(both.from.times(piece), 1, "piece {piece} is asked for once");
     }
     assert_eq!((both.from.times(13), both.from.times(17)), (0, 0));
+}
+
+#[test]
+fn x_fr36_of_a_long_file_comes_as_much_more_as_was_read_of_it() {
+    let both = both("long");
+    *both.from.long.lock().unwrap() = Some(0..12 * PIECE);
+    let news = both.news.lock().unwrap();
+    let come = |pieces: &[u64]| {
+        while !pieces.iter().all(|&piece| both.by.pieces().has(piece)) {
+            news.recv().unwrap();
+        }
+    };
+    both.folders.ready(both.open, 2 * PIECE, 1, &mut 0).unwrap();
+    come(&[2, 3, 4, 5]);
+    // The others are not wanted for it. Of four that were read, four more come: those behind it first.
+    let is_there = |piece: u64| both.by.pieces().has(piece);
+    assert!(![0, 1, 6, 7, 8, 9, 10, 11].into_iter().any(is_there));
+    both.folders.ready(both.open, 9 * PIECE, 1, &mut 0).unwrap();
+    come(&[9, 10, 11, 8, 7]);
+    assert!(![0, 1, 6].into_iter().any(is_there));
+}
+
+#[test]
+fn x_fr36_what_the_pieces_are_made_of_stays_until_a_program_ended() {
+    let both = both("made-of");
+    assert_eq!(both.wait(3, &mut 0), Ok(1));
+    assert_eq!(both.wait(4, &mut 0), Ok(1));
+    assert_eq!(both.from.rested.load(Ordering::SeqCst), 0);
+    both.folders.used(both.open, 4, true).unwrap();
+    while both.from.rested.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
 }
 
 #[test]

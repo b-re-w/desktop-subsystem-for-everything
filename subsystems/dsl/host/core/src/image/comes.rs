@@ -20,17 +20,20 @@ use super::wrong;
 
 /// What a file's data begins at a multiple of.
 pub(super) const BLOCK: u64 = 4096;
-/// How much of a long file comes at once. A server far away takes a third of a second to answer, in which
-/// it could have sent about so much.
-const AHEAD: u64 = 4 << 20;
 /// The most bytes of the disk that are made at once, as they are in memory meanwhile.
 const AT_ONCE: u64 = 64 << 20;
 
 /// How long this program took so far to unpack blocks, in nanoseconds.
 static UNPACKED: AtomicU64 = AtomicU64::new(0);
+/// The same, to lay disks out.
+static LAID: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn unpack_took() -> Duration {
     Duration::from_nanos(UNPACKED.load(Ordering::Relaxed))
+}
+
+pub(crate) fn lay_took() -> Duration {
+    Duration::from_nanos(LAID.load(Ordering::Relaxed))
 }
 
 /// An image, some parts of which are here already.
@@ -151,6 +154,7 @@ impl Disk {
         places: Option<&Places>,
         named: squashfs::Named<'_>,
     ) -> io::Result<Self> {
+        let began = Instant::now();
         let mut written = Written::default();
         let mut writer = Writer::new(&mut written)?;
         let contents = squashfs::lay(&image, &mut writer, named)?;
@@ -165,6 +169,7 @@ impl Disk {
             }
             Ok(Some(places.end))
         })?;
+        LAID.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         Ok(Self {
             image,
             contents,
@@ -368,23 +373,13 @@ impl Bytes for Disk {
         Ok(())
     }
 
-    /// The rest of the files that `part` has some of. Of a long one, what is behind it.
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
-        let mut along = part.clone();
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         let next = self
             .files
             .partition_point(|file| file.at + file.size <= part.start);
         let files = self.files[next..].iter();
-        for file in files.take_while(|file| file.at < part.end) {
-            let end = file.at + file.size;
-            if file.size <= AHEAD {
-                along.start = along.start.min(file.at);
-                along.end = along.end.max(end);
-            } else {
-                along.end = along.end.max(end.min(part.start + AHEAD));
-            }
-        }
-        Ok(along)
+        let files = files.take_while(|file| file.at < part.end);
+        Ok(files.map(|file| file.at..file.at + file.size).collect())
     }
 }
 
@@ -496,8 +491,9 @@ mod tests {
         let disk = Disk::of(ahead, None).unwrap();
         disk.take(disk.length() - 4096, 4096).unwrap();
         assert!(from.1.lock().unwrap().is_empty());
-        // With a part of it comes all of it: a block and the end.
-        assert_eq!(disk.along(5000..5001).unwrap(), 4096..4096 + 4103);
+        // The file of a part of it is all of it: a block and the end.
+        let along = disk.along(5000..5001).unwrap();
+        assert_eq!(along.as_slice(), std::slice::from_ref(&(4096..4096 + 4103)));
         // The first bytes of the only file are in its first block, and its end is not read.
         disk.take(4096, 10).unwrap();
         assert_eq!(

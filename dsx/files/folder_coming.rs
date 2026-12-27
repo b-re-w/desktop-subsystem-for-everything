@@ -848,6 +848,9 @@ type Room = Box<dyn Fn(u64) -> bool + Send + Sync>;
 /// to answer another question, in which it could have sent about so much.
 const SOON: usize = 64;
 
+/// A file of at most so many pieces comes whole: 256 KiB, as text and what Python and Perl make of it mostly have.
+const SMALL: u64 = 4;
+
 /// How many of the pieces that nobody waits for come at a time, before it is told that they did.
 const TOGETHER: usize = 256;
 
@@ -885,6 +888,8 @@ struct Brings {
     /// What comes now: one for each question to the server, which has an answer that may be long.
     streams: Vec<Stream>,
     last_stream: u64,
+    /// Somebody waited for a piece, and no program ended since: more is likely to be read soon.
+    is_read: bool,
     /// None is to come yet ([`Bringing::hold_more`]).
     holds: bool,
     /// Since then nobody could be reached, and does not wait for it; and whether somebody did without a piece.
@@ -933,7 +938,8 @@ struct NotCome {
 /// How a [`Stream`] went, for who looks for what a user waits for ([`Bringing::on_stream`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Went {
-    /// How many pieces somebody waited for as it began, and how many were to come in all.
+    /// The first piece that somebody waited for as it began, how many those were, and how many were to come in all.
+    pub first_waited: Option<u64>,
     pub waited: usize,
     pub pieces: usize,
     /// How many of them came, and how many that somebody began to wait for on the way.
@@ -1405,13 +1411,24 @@ impl Bringing {
             };
             (rests, over)
         };
-        // Whoever begins to get some now has what it needs made anew.
         if rests {
-            self.from.rest();
+            self.let_source_rest();
             self.tell_came();
         }
         // Without the lock: it waits for a call of the host's, which may want it.
         drop(over);
+    }
+
+    /// What the pieces are made of rests once nobody gets any, and the program that did ended. Until then it asks for
+    /// one after the other, and each time all of that would be made anew first.
+    fn let_source_rest(&self) {
+        let rests = {
+            let state = lock(&self.state);
+            state.getting == 0 && !state.is_queued && !state.holds && !state.is_read
+        };
+        if rests {
+            self.from.rest();
+        }
     }
 
     /// Tells a reader what is there and what comes, on the caller's thread, until the reader's other
@@ -1498,7 +1515,13 @@ impl Bringing {
         }
         // First what somebody waits for.
         self.want(wanted.into_iter());
-        if let (Some(tell), false) = (self.on_used.get(), used.is_empty()) {
+        if used.is_empty() {
+            return;
+        }
+        // It is told as a program ends.
+        lock(&self.state).is_read = false;
+        self.let_source_rest();
+        if let Some(tell) = self.on_used.get() {
             tell(&used);
         }
     }
@@ -1553,10 +1576,14 @@ impl Bringing {
                 }
             }
         }
-        // What comes behind is of the same package when it has this one, and likely to be read next. It goes on
-        // beside it then. Else it is in the way.
-        if !these.is_empty() && !is_beside {
-            (lock(&self.state).streams.iter_mut()).for_each(|stream| stream.yields = true);
+        // What comes behind is likely to be read next when it has this one. It goes on beside it then. Else it is in
+        // the way.
+        if !these.is_empty() {
+            let mut state = lock(&self.state);
+            state.is_read = true;
+            if !is_beside {
+                (state.streams.iter_mut()).for_each(|stream| stream.yields = true);
+            }
         }
         self.start(these);
     }
@@ -1605,28 +1632,47 @@ impl Bringing {
         }
     }
 
-    /// What is best had with `these`, which somebody waits for: the rest of their files, and once the guest
-    /// started what else belongs with them, when it is the first that is read of that. It is one question with
-    /// them, since a server far away answers one about as fast as it answers more. Nobody waits for it.
+    /// What is best had with `these`, which somebody waits for: more of their files, and once the guest started what
+    /// is known to be read after them. It is one question with them, since a server far away answers one about as
+    /// fast as it answers more. Nobody waits for it.
+    ///
+    /// A small file is read whole by whoever reads it. Of a long one, a program or a library, much is never read: as
+    /// many more pieces come as are there of it already, so one of which most is read is there after a few questions,
+    /// and one of which only the head is read stays a head.
     fn along(&self, these: &[u64]) -> Vec<u64> {
         let length = self.pieces.length();
         let here = self.pieces.here();
         let numbers =
             |part: &Range<u64>| part.start / pieces::PIECE..part.end.div_ceil(pieces::PIECE);
-        let is_there = |part: &Range<u64>| numbers(part).any(|piece| here.has(piece));
         let starts = lock(&self.state).holds;
         let (mut along, mut more) = (Vec::new(), Vec::new());
         for &piece in these {
             let part = pieces::place(piece, length);
             // Without the answer only the piece itself comes, and says why it does not.
-            let Ok(file) = self.from.along(part.clone()) else {
+            let Ok(files) = self.from.along(part.clone()) else {
                 break;
             };
-            along.extend(numbers(&(file.start..file.end.min(length))));
-            match self.from.more(part, &is_there) {
+            for file in files {
+                let all = numbers(&(file.start..file.end.min(length)));
+                let was_read = all.clone().filter(|&one| here.has(one)).count();
+                let most = match all.end - all.start <= SMALL {
+                    true => SMALL as usize,
+                    false => was_read.clamp(SMALL as usize - 1, SOON),
+                };
+                // Those behind it first.
+                let behind = piece.max(all.start)..all.end;
+                let before = (all.start..behind.start).rev();
+                let missing = behind.chain(before);
+                along.extend(
+                    missing
+                        .filter(|&one| one != piece && !here.has(one))
+                        .take(most),
+                );
+            }
+            match self.from.more(part) {
                 Ok(_) if starts => {}
                 Ok(parts) => more.extend(parts.iter().flat_map(numbers)),
-                Err(why) => eprintln!("what belongs with piece {piece} is not known: {why}"),
+                Err(why) => eprintln!("what is read after piece {piece} is not known: {why}"),
             }
         }
         // What is read next is likely to be behind this one in its file.
@@ -1741,19 +1787,6 @@ impl Bringing {
         }
     }
 
-    /// All pieces of the files that have some of `these`.
-    pub fn files_of(&self, these: &BTreeSet<u64>) -> BTreeSet<u64> {
-        let length = self.pieces.length();
-        let mut found = these.clone();
-        for &piece in these {
-            if let Ok(along) = self.from.along(pieces::place(piece, length)) {
-                let end = along.end.min(length).div_ceil(pieces::PIECE);
-                found.extend(along.start / pieces::PIECE..end);
-            }
-        }
-        found
-    }
-
     /// Has those come that nobody waits for, unless somebody waits for another now: whoever is the last of those
     /// calls this again.
     fn go_on(self: &Arc<Self>) {
@@ -1820,6 +1853,7 @@ impl Bringing {
         };
         let began = Instant::now();
         let mut went = Went {
+            first_waited: waited.first().copied(),
             waited: waited.len(),
             pieces: these.len(),
             came: 0,

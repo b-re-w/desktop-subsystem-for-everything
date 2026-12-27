@@ -11,9 +11,9 @@
 //! - `system.erofs.uses`: when each of those was used last, and whether on several days;
 //! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
 //!
-//! With the first piece of a package that a program reads all of the package comes, and what it needs and nobody
-//! used yet, so the next file of it is no wait of its own. They came by themselves. What the user installs in
-//! the distribution is told by its dpkg, and what of the system that is for is kept ([`user_installed`]).
+//! What nobody reads does not come: with a piece comes some more of its file, and what the programs read that a
+//! release knows ([`Use`]). They came by themselves. What the user installs in the distribution is told by its dpkg,
+//! and what of the system that is for is kept whole ([`user_installed`]).
 //!
 //! What vouches for a piece: the publisher signs the sum of its image; the list of the pieces is made of
 //! that image as a DSL release is built, once that signature is checked, and is part of the release; and
@@ -59,9 +59,9 @@ const IS_ON: bool = false;
 /// does not say yet what a first start reads, which such a run is there to find out.
 const FOR_A_TEST: &str = "DSL_SYSTEM_IN_PIECES";
 
-/// Has the service say in its log how each question to the server went, for a test that looks for what a user waits
-/// for.
-const SAYS: &str = "DSL_SAYS_PIECES";
+/// A file beside the disk that has the service say in its log how each question to the server went, for a test that
+/// looks for what a user waits for. A setting of the test's own would not reach the service, which the host starts.
+pub const SAYS: &str = ".says";
 
 const MARK: &str = "dsl-pieces 1\n";
 /// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes.
@@ -100,9 +100,60 @@ pub struct List {
     pub tables: Tables,
     /// The pieces that a first start reads. Empty while nobody recorded one.
     pub first: Vec<u64>,
+    /// What some programs read as they begin that need much of the image then.
+    pub uses: Vec<Use>,
     /// Which package each piece is of, and where the disk has the files.
     pub features: Vec<u8>,
     pub sums: Sums,
+}
+
+/// What a program read as it ran for the first time in a distribution that had started. One like Python opens many
+/// small files one after the other, each of which would be a wait of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    /// The pieces that lead to the others: those of the package that has the program. Another program may read
+    /// some of the others as well, and nothing comes for that.
+    pub by: Range<u64>,
+    pub pieces: Vec<u64>,
+}
+
+impl Use {
+    /// What came as a program ran, by the features of the list. `None` when that is nothing.
+    pub fn of(pieces: Vec<u64>, features: &Features<Vec<u8>>) -> io::Result<Option<Self>> {
+        let mut most = BTreeMap::<u32, usize>::new();
+        for &piece in &pieces {
+            if let Some(feature) = features.find(piece)? {
+                *most.entry(feature).or_default() += 1;
+            }
+        }
+        let Some((&feature, _)) = most.iter().max_by_key(|(_, count)| **count) else {
+            return Ok(None);
+        };
+        let by = features.get(feature)?.pieces;
+        Ok(Some(Self { by, pieces }))
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "use {}-{} {}\n",
+            self.by.start,
+            self.by.end,
+            runs(&self.pieces)
+        )
+    }
+
+    /// All that `text` has, of a file with `count` pieces.
+    fn read_all(text: &str, count: u64) -> Option<Vec<Self>> {
+        let lines = text.lines().filter_map(|line| line.strip_prefix("use "));
+        let one = |line: &str| {
+            let (by, pieces) = line.split_once(' ')?;
+            let (start, end) = by.split_once('-')?;
+            let by = start.parse().ok()?..end.parse().ok()?;
+            let pieces = read_runs(pieces, count)?;
+            Some(Self { by, pieces })
+        };
+        lines.map(one).collect()
+    }
 }
 
 /// Where the tables of an image begin, and the SHA-256 of its beginning and them together.
@@ -199,6 +250,7 @@ impl List {
             image,
             tables,
             first: Vec::new(),
+            uses: Vec::new(),
             features: features::bytes(&all, &places)?,
             sums,
         })
@@ -229,6 +281,7 @@ impl List {
             image: said(head, "image").ok_or_else(broken)?.to_owned(),
             tables: Tables::read(head).ok_or_else(broken)?,
             first,
+            uses: Use::read_all(head, sums.count()).ok_or_else(broken)?,
             features: features.to_vec(),
             sums,
         })
@@ -236,13 +289,14 @@ impl List {
 
     pub fn bytes(&self) -> Vec<u8> {
         let head = format!(
-            "{MARK}image {}\n{}features {} {}\nlist {}\nfirst {}\n\n",
+            "{MARK}image {}\n{}features {} {}\nlist {}\nfirst {}\n{}\n",
             self.image,
             self.tables.line(),
             self.features.len(),
             hex(&Sha256::digest(&self.features)),
             hex(&self.sums.sum()),
-            runs(&self.first)
+            runs(&self.first),
+            self.uses.iter().map(Use::line).collect::<String>()
         );
         [head.as_bytes(), &self.features, self.sums.bytes()].concat()
     }
@@ -312,6 +366,7 @@ struct Made {
     tables: Tables,
     /// The SHA-256 of the list of the features.
     features: Sum,
+    uses: Vec<Use>,
     alone: bool,
     /// The folder of the disk and what is beside it.
     system: PathBuf,
@@ -324,12 +379,14 @@ impl Made {
         from: Arc<dyn Bytes>,
         tables: Tables,
         features: Sum,
+        uses: Vec<Use>,
         alone: bool,
     ) -> Self {
         Self {
             from,
             tables,
             features,
+            uses,
             alone,
             system: system.to_owned(),
             disk: Mutex::default(),
@@ -386,26 +443,21 @@ impl Bytes for Made {
         self.disk()?.read_each(wanted, got)
     }
 
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         match self.alone {
-            true => Ok(part),
+            true => Ok(vec![part]),
             false => self.disk()?.along(part),
         }
     }
 
-    fn more(
-        &self,
-        part: Range<u64>,
-        is_there: &dyn Fn(&Range<u64>) -> bool,
-    ) -> io::Result<Vec<Range<u64>>> {
-        if self.alone {
-            return Ok(Vec::new());
-        }
-        let bytes = |pieces: &Range<u64>| pieces.start * PIECE..pieces.end * PIECE;
-        let is_there = |pieces: &Range<u64>| is_there(&bytes(pieces));
-        // Opened for this alone: it is asked for a piece that has to come from far away.
-        let with = features_of(&self.system)?.with(part.start / PIECE, &is_there)?;
-        Ok(with.iter().map(bytes).collect())
+    fn more(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        let piece = part.start / PIECE;
+        let uses = self.uses.iter().filter(|one| one.by.contains(&piece));
+        let pieces = uses.filter(|one| one.pieces.binary_search(&piece).is_ok());
+        let pieces = pieces.flat_map(|one| &one.pieces);
+        Ok(pieces
+            .map(|piece| piece * PIECE..(piece + 1) * PIECE)
+            .collect())
     }
 
     fn rest(&self) {
@@ -436,7 +488,14 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
     replace_on_disk(&features_path(system), &way.list.features, "new")?;
     let sum = Sha256::digest(&way.list.features).into();
     let from = Arc::clone(&way.from);
-    let made = Made::new(system, from, way.list.tables, sum, way.alone);
+    let made = Made::new(
+        system,
+        from,
+        way.list.tables,
+        sum,
+        way.list.uses.clone(),
+        way.alone,
+    );
     let first = &way.list.first;
     let (mut came, mut failed) = (0, None);
     pieces.bring(first, &made, &mut |_, is_there| match is_there {
@@ -458,13 +517,14 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
     pieces.keep(first, true)?;
     pieces.sync()?;
     let from = format!(
-        "url {}\nsize {}\n{}features {}\nlist {}\nfirst {}\n{}",
+        "url {}\nsize {}\n{}features {}\nlist {}\nfirst {}\n{}{}",
         way.image.url,
         way.image.size,
         way.list.tables.line(),
         hex(&sum),
         hex(&known),
         runs(first),
+        (way.list.uses.iter()).map(Use::line).collect::<String>(),
         if way.alone { "alone yes\n" } else { "" }
     );
     replace_on_disk(&from_path(system), from.as_bytes(), "new")
@@ -479,6 +539,7 @@ struct Record {
     list: Sum,
     /// What a first start reads.
     first: String,
+    uses: Vec<Use>,
     alone: bool,
 }
 
@@ -497,6 +558,8 @@ impl Record {
                 features: said(&text, "features").and_then(sum_of_hex)?,
                 list: said(&text, "list").and_then(sum_of_hex)?,
                 first: said(&text, "first")?.to_owned(),
+                // The list, which vouches for each piece, says how many there are.
+                uses: Use::read_all(&text, u64::MAX)?,
                 alone: said(&text, "alone").is_some(),
             })
         };
@@ -506,7 +569,14 @@ impl Record {
 
     fn made(&self, system: &Path, remote: Remotes<'_>) -> Made {
         let from = remote(&self.url, self.size);
-        Made::new(system, from, self.tables, self.features, self.alone)
+        Made::new(
+            system,
+            from,
+            self.tables,
+            self.features,
+            self.uses.clone(),
+            self.alone,
+        )
     }
 }
 
@@ -530,13 +600,17 @@ fn bringing_from(
     let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list)?;
     let from = record.made(system, remote);
     let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
-    if std::env::var_os(SAYS).is_some() {
-        by.on_stream(|went| {
+    if beside(system, SAYS).exists() {
+        let features = features_of(system)?;
+        by.on_stream(move |went| {
             let ms = |time: std::time::Duration| time.as_millis();
             eprintln!(
-                "dsl: pieces: {} waited for, {} joined, {} of {} came, {} streams beside; first after {} ms, \
-                 answered {} ms, all {} ms, of it compared and written {} ms; unpacked so far {} ms",
+                "dsl: pieces: {} waited for, the first {} of {}, {} joined, {} of {} came, {} streams beside; first \
+                 after {} ms, answered {} ms, all {} ms, of it compared and written {} ms; unpacked so far {} ms, \
+                 laid out so far {} ms",
                 went.waited,
+                went.first_waited.map(|piece| piece.to_string()).unwrap_or_default(),
+                feature_of(&features, went.first_waited).unwrap_or_default(),
                 went.joined,
                 went.came,
                 went.pieces,
@@ -545,7 +619,8 @@ fn bringing_from(
                 ms(went.answered),
                 ms(went.whole),
                 ms(went.put),
-                ms(comes::unpack_took())
+                ms(comes::unpack_took()),
+                ms(comes::lay_took())
             );
         });
     }
@@ -554,6 +629,11 @@ fn bringing_from(
         move || tell_changed(&system)
     });
     Ok(Some(by))
+}
+
+fn feature_of(features: &Features<Mutex<File>>, piece: Option<u64>) -> Option<String> {
+    let feature = features.find(piece?).ok()??;
+    Some(features.get(feature).ok()?.name)
 }
 
 /// The pieces, and where they come from, for who has the files while nobody else does.
@@ -729,8 +809,7 @@ pub(crate) fn not_here_to_start(system: &Path, by: &Bringing) -> io::Result<Vec<
     Ok(first)
 }
 
-/// Keeps what of the system is in `files`, which a start may run, and all of the files that have some of `used`, which
-/// one read. They are of what the distribution starts with from now on, and never go. Returns once all of it is there,
+/// Keeps what of the system is in `files`, which a start may run, and `used`, which one read. They are of what the distribution starts with from now on, and never go. Returns once all of it is there,
 /// however long the computer has no connection.
 pub(crate) fn may_start(
     system: &Path,
@@ -755,7 +834,7 @@ pub(crate) fn may_start(
             // It is there to find out what a first start itself reads.
             return Ok(());
         }
-        let mut pieces = by.files_of(&used);
+        let mut pieces = used;
         if !new.is_empty() {
             let made = record.made(system, &fetch::remote);
             let parts = Disk::parts_of(made.ahead()?, &made.places()?, &new)?;
@@ -889,6 +968,10 @@ mod tests {
         let mut list = way_of(&server(0)).list;
         assert_eq!(List::read(&list.bytes()).unwrap(), list);
         list.first.clear();
+        list.uses = vec![Use {
+            by: 0..1,
+            pieces: vec![0],
+        }];
         let bytes = list.bytes();
         assert_eq!(List::read(&bytes).unwrap(), list);
         let last = bytes.len() - 1;
@@ -900,6 +983,34 @@ mod tests {
         // A piece that the disk does not have.
         list.first = vec![list.sums.count()];
         assert!(List::read(&list.bytes()).is_err());
+    }
+
+    #[test]
+    fn x_fr36_what_a_known_program_reads_comes_with_its_first_piece_and_with_nothing_else() {
+        let system = scratch("uses").join("system");
+        let mut way = way_of(&server(usize::MAX));
+        let features = Features::open(way.list.features.clone()).unwrap();
+        assert_eq!(Use::of(Vec::new(), &features).unwrap(), None);
+        way.list.uses = vec![Use {
+            by: 3..9,
+            pieces: vec![1, 4, 5, 12],
+        }];
+        make(&way, &system, &mut |_, _| ()).unwrap();
+        let made = |piece: u64| {
+            let record = Record::read(&system).unwrap().unwrap();
+            let remote = |_: &str, _| -> Arc<dyn Bytes> { server(0) as _ };
+            let more = record
+                .made(&system, &remote)
+                .more(pieces::place(piece, u64::MAX));
+            let more = more.unwrap().into_iter();
+            more.map(|part| part.start / PIECE).collect::<Vec<_>>()
+        };
+        assert_eq!(made(4), [1, 4, 5, 12]);
+        // One that others read too, one of the same package that it does not read, and one of neither.
+        for other in [1, 12, 3, 20] {
+            assert_eq!(made(other), Vec::<u64>::new(), "{other}");
+        }
+        std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
     }
 
     #[test]

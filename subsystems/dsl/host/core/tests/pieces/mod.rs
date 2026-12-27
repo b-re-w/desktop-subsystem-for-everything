@@ -3,7 +3,7 @@
 use super::*;
 use dsl_host_core::disk_use;
 use dsl_host_core::kernel::SYSTEM_FILE;
-use dsl_host_core::system_pieces::{list_name, List};
+use dsl_host_core::system_pieces::{list_name, List, Use, SAYS};
 use dsx_files::features::Features;
 use dsx_files::pieces::{Here, Pieces, PIECE};
 
@@ -26,10 +26,30 @@ fn fetched(name: &str, how: Option<&str>) -> Shell {
         .status()
         .unwrap();
     assert!(installed.success());
-    Shell {
+    let shell = Shell {
         programs,
         state,
         id,
+    };
+    if how.is_some() {
+        // The service says in its log what each question to the server was for, and how long it took.
+        std::fs::write(system(&shell).join(format!("{SYSTEM_FILE}{SAYS}")), "").unwrap();
+    }
+    shell
+}
+
+/// Which pieces are there now, while the distribution runs.
+fn here_now(shell: &Shell, count: u64) -> Here {
+    let path = system(shell).join(SYSTEM_FILE);
+    Pieces::look(&path, count * PIECE).unwrap().0
+}
+
+/// Prints how the questions to the server went that the log has from `from` on.
+fn print_questions(shell: &Shell, from: usize) {
+    let log = shell.log();
+    let lines = log.get(from..).unwrap_or_default().lines();
+    for line in lines.filter(|line| line.contains("dsl: pieces: ")) {
+        println!("{line}");
     }
 }
 
@@ -98,8 +118,6 @@ fn taken(shell: &Shell) -> u64 {
 #[test]
 #[ignore = "needs DSL's kernel and the list of a distribution's pieces"]
 fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
-    // The service that a command starts has it from here.
-    std::env::set_var("DSL_SAYS_PIECES", "1");
     let shell = fetched("pieces-0", Some("record"));
     shell.must(&["true"]);
     shell.power_off();
@@ -116,9 +134,30 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         mib(list.sums.count())
     );
     // Each piece came by itself here, so what is there now is what was read.
+    shell.must(&["true"]);
+    let all = list.sums.count();
+    let features = Features::open(list.features.clone()).unwrap();
+    // What a program reads that needs much of the image as it begins, in whichever distribution it runs first.
+    let mut learn = |program: &[&str]| {
+        let before = here_now(&shell, all);
+        shell.must(program);
+        let after = here_now(&shell, all);
+        let read = (0..all).filter(|&piece| after.has(piece) && !before.has(piece));
+        let one = Use::of(read.collect(), &features).unwrap();
+        println!(
+            "{program:?} reads {} pieces more",
+            one.as_ref().map_or(0, |one| one.pieces.len())
+        );
+        list.uses.extend(one);
+    };
+    learn(&["python3", "-c", ""]);
     look_and_run(&shell);
+    let read = here_now(&shell, all);
+    // These two are not run below, so what they read is not counted there.
+    learn(&["perl", "-e", ""]);
+    learn(&["apt-cache", "policy"]);
+    std::fs::write(shell.programs.join(list_name(&shell.id)), list.bytes()).unwrap();
     shell.power_off();
-    let read = pieces_of(&shell).1.here();
     let state = shell.state.clone();
     drop(shell);
     std::fs::remove_dir_all(state).unwrap();
@@ -142,6 +181,7 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         "in pieces: {took:?}, of it the install {installed:?}; {} MiB",
         taken(&shell)
     );
+    print_questions(&shell, 0);
     assert_eq!(shell.must(&["cat", "/etc/os-release"]), release);
     assert_eq!(shell.must(&["dpkg-query", "--show"]), packages);
     // A program that no start reads comes now, and is there the next time, also after a new start.
@@ -152,11 +192,7 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     );
     let said = shell.log().len();
     let first = python(&shell);
-    let log = shell.log();
-    let of_it = log.get(said..).unwrap_or_default().lines();
-    for line in of_it.filter(|line| line.contains("dsl: pieces: ")) {
-        println!("{line}");
-    }
+    print_questions(&shell, said);
     println!(
         "python3 took {first:?} the first time, and {python_whole:?} where all is there: {:?} longer",
         first.saturating_sub(python_whole)
@@ -166,10 +202,17 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     shell.power_off();
     let (list, pieces) = pieces_of(&shell);
     let came = pieces.here();
+    let kept = pieces.kept();
+    // What the next start may run is kept for use without a connection, whether it is read now or not.
+    let to_start = |piece: u64| kept.has(piece) && !read.has(piece);
+    let for_use = (0..list.sums.count()).filter(|&piece| came.has(piece) && !to_start(piece));
+    let for_use = for_use.count() as u64;
     println!(
-        "a shell and python3 read {} MiB, and {} MiB came; the distribution takes {} MiB",
+        "a shell and python3 read {} MiB, and {} MiB came for that; {} MiB more came for starts without a connection; \
+         the distribution takes {} MiB",
         mib(read.count()),
-        mib(came.count()),
+        mib(for_use),
+        mib(came.count() - for_use),
         taken(&shell)
     );
     let all = Features::open(list.features.clone()).unwrap();
@@ -184,22 +227,12 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     for (came, read, name) in came_by_feature.iter().rev().take(20) {
         println!("  {name}: {came} pieces came, {read} were read");
     }
-    // They came by themselves: only what a start needs is kept.
-    let kept = pieces.kept();
-    // With the first piece of the program that was opened all of its package came, and what that needs.
-    for package in ["python3.12-minimal", "libpython3.12-minimal"] {
-        let all = Features::open(list.features.clone()).unwrap();
-        let mut all = (0..all.count()).map(|number| all.get(number).unwrap());
-        let own = all.find(|one| one.name == package).unwrap().pieces;
-        let count = |here: &Here| own.clone().filter(|&piece| here.has(piece)).count() as u64;
-        let (came, was_read) = (count(&came), count(&read));
-        assert!(
-            was_read > 0 && came == own.end - own.start,
-            "{package}: {came} of {own:?} came, {was_read} were read"
-        );
-    }
-    let first: Vec<u64> = (0..list.sums.count()).filter(|&it| kept.has(it)).collect();
-    assert_eq!(first, list.first);
+    assert!(
+        for_use * 5 <= read.count() * 6,
+        "{for_use} pieces came and {} were read",
+        read.count()
+    );
+    assert!(list.first.iter().all(|&piece| kept.has(piece)));
     drop(pieces);
     println!(
         "python3 took {again:?} the second time, {:?} after a start",

@@ -32,19 +32,14 @@ pub trait Bytes: Send + Sync {
         Ok(())
     }
 
-    /// What is best had together with `part`, which is in it: who reads a part of a file soon reads the rest,
-    /// and has to wait only once then.
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
-        Ok(part)
+    /// The files that `part` has some of, each where all of it is.
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        Ok(vec![part])
     }
 
-    /// What else belongs with `part` and may come after it, as nobody waits for it yet. `is_there` says whether
-    /// anything of a stretch is there already.
-    fn more(
-        &self,
-        _part: Range<u64>,
-        _is_there: &dyn Fn(&Range<u64>) -> bool,
-    ) -> io::Result<Vec<Range<u64>>> {
+    /// What is known to be read after `part`, as nobody waits for it yet: what the program reads that begins with
+    /// it.
+    fn more(&self, _part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         Ok(Vec::new())
     }
 
@@ -87,16 +82,12 @@ impl<B: Bytes + ?Sized> Bytes for std::sync::Arc<B> {
         (**self).read_each(wanted, got)
     }
 
-    fn along(&self, part: Range<u64>) -> io::Result<Range<u64>> {
+    fn along(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
         (**self).along(part)
     }
 
-    fn more(
-        &self,
-        part: Range<u64>,
-        is_there: &dyn Fn(&Range<u64>) -> bool,
-    ) -> io::Result<Vec<Range<u64>>> {
-        (**self).more(part, is_there)
+    fn more(&self, part: Range<u64>) -> io::Result<Vec<Range<u64>>> {
+        (**self).more(part)
     }
 
     fn rest(&self) {
