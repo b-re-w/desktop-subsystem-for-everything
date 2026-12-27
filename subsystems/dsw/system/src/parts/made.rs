@@ -5,7 +5,7 @@
 //! did. What was made says of which state of the computer's system it is. Every part or package that comes or goes
 //! changes that state, and then they are made anew: what was made before is not used any more.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 use dsw_nt::linked::Files;
 use dsw_nt::made::{add_to_software, add_to_system};
 use dsw_nt::release::Release;
-use dsw_nt::settings::{rights, Settings};
+use dsw_nt::settings::{rights, wide, Settings, TEXTS};
 
 use super::chosen::{choose, Part};
 use super::packed::{common, text};
@@ -68,6 +68,7 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
     // Where two say something else of the same, the one for programs of 64 bits holds.
     let mut last = Vec::new();
     let (mut publishers, mut sockets) = (Vec::new(), Sockets::default());
+    let mut managed = BTreeSet::new();
     let (order, others): (Vec<_>, Vec<_>) = parts.into_iter().partition(Part::is_short);
     for part in order.into_iter().chain(others) {
         new.left += part.left;
@@ -85,19 +86,18 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
         new.places.extend(part.places);
         publishers.extend(part.publishers);
         sockets.add(part.sockets);
+        managed.extend(part.managed);
     }
     last.into_iter().for_each(|one| new.put(one));
     // These are one list each of what all parts have.
     events::put(publishers, &mut new.system, &mut new.software);
     sockets.put(&mut new.system);
+    if !managed.is_empty() {
+        let list = managed.iter().flat_map(|one| wide(one)).chain([0; 2]);
+        let key = new.software.key(r"Microsoft\WBEM\CIMOM");
+        key.set("Autorecover MOFs", TEXTS, list.collect());
+    }
     new.drivers = drivers::apart(&mut new.system);
-    Ok(new)
-}
-
-/// Rights, or how a part says them.
-type Text = Arc<[u8]>;
-
-/// Gives each key its rights: what its part says, and else what it has from the key above.
     // From here on every key has rights, and no longer the words that a part has for them.
     let mut given = Given::default();
     for settings in [
@@ -110,6 +110,13 @@ type Text = Arc<[u8]>;
         given.to(settings);
     }
     new.left += given.left;
+    Ok(new)
+}
+
+/// Rights, or how a part says them.
+type Text = Arc<[u8]>;
+
+/// Gives each key its rights: what its part says, and else what it has from the key above.
 #[derive(Default)]
 struct Given {
     /// What came out for what is above and what is said.
@@ -345,13 +352,6 @@ impl Files for Made {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::Image;
-    use crate::parts::testing;
-    use dsw_nt::hive::{Hive, Key};
-    use dsw_nt::release;
-    use std::collections::BTreeMap;
-
-    type Value = (u32, Vec<u8>);
 
     #[test]
     fn w_fr1_the_first_key_of_a_file_has_rights_too_and_not_the_words_for_them() {
@@ -367,6 +367,13 @@ mod tests {
             dsw_nt::whole::check(&settings.file("TEST")).unwrap();
         }
     }
+    use crate::image::Image;
+    use crate::parts::testing;
+    use dsw_nt::hive::{Hive, Key};
+    use dsw_nt::release;
+    use std::collections::BTreeMap;
+
+    type Value = (u32, Vec<u8>);
     /// Settings in a file, each key by its path in small letters.
     type Flat = BTreeMap<String, BTreeMap<String, Value>>;
 
@@ -577,13 +584,6 @@ mod tests {
             new.parts, new.left
         );
         assert!(!started_first(&flat(&new.system.file("SYSTEM"))).is_empty());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn w_fr4_one_program_makes_them_and_another_waits_for_it() {
-        let path = std::env::temp_dir().join(format!("dsw-alone-{}", std::process::id()));
-        let first = alone(&path, &|line| panic!("{line}")).unwrap();
         for (name, settings) in [
             ("SYSTEM", &new.system),
             ("SOFTWARE", &new.software),
@@ -594,6 +594,13 @@ mod tests {
             let whole = dsw_nt::whole::check(&settings.file(name));
             whole.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn w_fr4_one_program_makes_them_and_another_waits_for_it() {
+        let path = std::env::temp_dir().join(format!("dsw-alone-{}", std::process::id()));
+        let first = alone(&path, &|line| panic!("{line}")).unwrap();
         let (waits, waiting) = std::sync::mpsc::channel();
         let second = {
             let path = path.clone();

@@ -30,7 +30,7 @@ use super::events::{publishers, Publisher};
 use super::network::{components, Component};
 use super::packed::text;
 use super::places::{places, Place};
-use super::says::{says, Says};
+use super::says::{managed, says, Says};
 use super::sockets::{sockets, Sockets};
 use super::{each, version, Hears, Store, Told, Version};
 
@@ -87,6 +87,8 @@ pub struct Part {
     /// Who writes events down, and what it has for sockets.
     pub publishers: Vec<Publisher>,
     pub sockets: Sockets,
+    /// What it tells whoever manages the system of itself.
+    pub managed: Vec<String>,
     /// How many of its values are not understood.
     pub left: usize,
     needs: Vec<Id>,
@@ -263,6 +265,7 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         network: Vec::new(),
         publishers: Vec::new(),
         sockets: Sockets::default(),
+        managed: Vec::new(),
         left: 0,
     };
     (part.says, part.left) = says(root, part.is_short());
@@ -275,6 +278,7 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         part.says.extend(doors);
         part.left += left;
         part.publishers = publishers(root);
+        part.managed = managed(root);
         let (sockets, left) = sockets(root);
         part.sockets = sockets;
         part.left += left;

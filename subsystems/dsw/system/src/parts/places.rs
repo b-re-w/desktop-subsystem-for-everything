@@ -70,6 +70,18 @@ pub fn places(root: Node, file: &str, is_short: bool) -> Vec<Place> {
     let mut all = Vec::new();
     for one in below(root, "file") {
         let said = |name: &str| one.attribute(name);
+        // Other names of the same file: the .NET libraries are in the list of all programs' by these alone.
+        for link in below(one, "link") {
+            let path = link.attribute("destination");
+            let path = path.and_then(|path| below_top(path, is_short));
+            if let Some((path, name)) = path.filter(|path| !is_taken(path)).zip(said("name")) {
+                let part = format!(r"{part}\{name}");
+                all.push(Place {
+                    path,
+                    is: Is::File { part },
+                });
+            }
+        }
         let Some((folder, name)) = said("destinationPath").zip(said("name")) else {
             continue;
         };
@@ -164,7 +176,9 @@ mod tests {
         let told = r#"<assembly>
             <file name="explorer.exe" destinationPath="$(runtime.windows)\"/>
             <file name="a\b.dll" destinationPath="$(runtime.programFiles)\Common Files"/>
-            <file name="c.dll" destinationPath="$(runtime.system32)\"/>
+            <file name="c.dll" destinationPath="$(runtime.system32)\"><link
+                destination="$(runtime.windows)\Microsoft.NET\assembly\c\c.dll"/><link
+                destination="$(runtime.system32)\d\c.dll"/></file>
             <file name="d.dll"/>
             <file name="hosts" destinationPath="$(runtime.drivers)\etc\" writeableType="systemData"/>
             <file name="e.dll" destinationPath="$(build.other)\x"/>
@@ -200,6 +214,7 @@ mod tests {
             [
                 file(r"Windows\explorer.exe", "explorer.exe"),
                 file(r"Program Files\Common Files\a\b.dll", r"a\b.dll"),
+                file(r"Windows\Microsoft.NET\assembly\c\c.dll", "c.dll"),
                 file(r"Windows\System32\drivers\etc\hosts", "hosts"),
                 folder("$Recycle.Bin", 6, Some("D:P(A;;GA;;;SY)")),
                 folder(r"Windows\System32\config", 0, None),

@@ -730,6 +730,23 @@ fn trigger_values(node: Node) -> Option<Vec<(String, Value)>> {
     Some(values)
 }
 
+/// The files by which a part tells the system's own tools for whoever manages it (WMI) what it has, as the settings name
+/// them. Those tools make their store of these when there is none.
+pub fn managed(root: Node) -> Vec<String> {
+    const FOLDERS: [(&str, &str); 4] = [
+        ("$(runtime.wbem)", r"%windir%\system32\wbem"),
+        ("$(runtime.system32)", r"%windir%\system32"),
+        ("$(runtime.windows)", "%windir%"),
+        ("$(runtime.programfiles)", "%programfiles%"),
+    ];
+    let all = below(root, "mof").filter_map(|one| {
+        let name = one.attribute("name")?.to_lowercase();
+        let mut folders = FOLDERS.iter();
+        folders.find_map(|(from, to)| Some(format!("{to}{}", name.strip_prefix(from)?)))
+    });
+    all.collect()
+}
+
 /// What a part sets, by the first element of the file that tells of it, and how many of its values are not
 /// understood. It is one for programs of 32 bits when `is_short`.
 pub fn says(root: Node, is_short: bool) -> (Vec<Says>, usize) {
@@ -828,6 +845,18 @@ mod tests {
         }
         let short = with_folders("$(runtime.system32)", true);
         assert_eq!(short, r"C:\Windows\SysWOW64");
+    }
+
+    #[test]
+    fn w_fr1_what_a_part_tells_of_itself_to_who_manages_the_system_is_named() {
+        let told = r#"<assembly><mof name="$(runtime.wbem)\En-US\A.mfl"/><mof name="$(runtime.programFiles)\b.mof"/>
+            <mof name="$(other)\c.mof"/></assembly>"#;
+        let document = Document::parse(told).unwrap();
+        let expected = [
+            r"%windir%\system32\wbem\en-us\a.mfl",
+            r"%programfiles%\b.mof",
+        ];
+        assert_eq!(managed(document.root_element()), expected);
     }
 
     #[test]

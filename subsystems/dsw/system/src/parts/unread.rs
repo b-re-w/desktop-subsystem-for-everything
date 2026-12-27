@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use roxmltree::{Document, Node};
 
 /// The elements that are read, by their way from the top of a part's file. What is below one with `*` is read as well.
-const READ: [&str; 42] = [
+const READ: [&str; 44] = [
     "assemblyIdentity",
     "dependency/*",
     "configuration/configurationSchema/*",
@@ -24,7 +24,8 @@ const READ: [&str; 42] = [
     "memberships/categoryMembership/categoryInstance/serviceData/serviceTrigger/triggerData",
     "networkComponents/*",
     "directories/directory/securityDescriptor",
-    "file",
+    "file/link",
+    "mof",
     "firewallRule",
     "HTTPAI/AddUrl",
     "WinsockNameSpaceOnlineInstall",
@@ -44,6 +45,7 @@ const READ: [&str; 42] = [
     "instrumentation/events/provider/channels/channel/publishing/minBuffers",
     "instrumentation/events/provider/channels/importChannel",
     // Those above that are whole by themselves.
+    "file",
     "configuration",
     "memberships/categoryMembership/categoryInstance/serviceData/failureActions",
     "memberships/categoryMembership/categoryInstance/serviceData/serviceTrigger",
@@ -54,8 +56,25 @@ const READ: [&str; 42] = [
 
 /// What says nothing of a new system: what a file is known by, which a volume has with the file; the words of a language,
 /// which the programs have too; how an older system is brought here; how a part is taken away; and what a program says
-/// of its events, which it has in itself.
-const NOTHING: [&str; 26] = [
+/// of its events, which it has in itself. The rest are, one by one: what whoever puts updates in is to leave alone, or may
+/// change; what is done to the disk that a computer starts from, and to the keys that lock it, where a guest has neither;
+/// what happens before a system is copied to other computers, or set back; pictures of a menu that the host has its own of;
+/// and answers of a file that somebody writes for an installer.
+const NOTHING: [&str; 46] = [
+    "registryKeys/registryKey/overridable",
+    "registryKeys/registryKey/systemProtection",
+    "registryKeys/registryKey/registryValue/systemProtection",
+    "directories/directory/systemProtection",
+    "file/systemProtection",
+    "bfsvc",
+    "fveUpdateAI",
+    "SecureBoot",
+    "imaging/*",
+    "pbr/*",
+    "cleanupCache",
+    "Transforms/*",
+    "memberships/categoryMembership/categoryInstance/shortCut/*",
+    "unattendActions/*",
     "file/hash/*",
     "file/securityDescriptor",
     "file/signatureInfo/*",
@@ -80,6 +99,12 @@ const NOTHING: [&str; 26] = [
     "satelliteCategory/*",
     "languageCategory/*",
     "instrumentation/events/cmi",
+    "instrumentation/events/provider/events/*",
+    "instrumentation/events/provider/keywords/*",
+    "instrumentation/events/provider/maps/*",
+    "instrumentation/events/provider/tasks/*",
+    "instrumentation/events/provider/templates/*",
+    "instrumentation/templates/*",
     "instrumentation/events/messageTable/*",
     "trustInfo/security/requestedPrivileges/*",
 ];
@@ -153,15 +178,16 @@ mod tests {
     #[test]
     fn w_fr4_what_nobody_reads_of_a_part_is_counted_by_its_name() {
         let told = r#"<assembly><assemblyIdentity name="a"/>
-            <file name="b"><hash><x/></hash><link destination="c"/><link destination="d"/></file>
+            <file name="b"><hash><x/></hash><gac/><gac/></file>
             <registryKeys><registryKey keyName="e"><registryValue/><overridable/></registryKey></registryKeys>
+            <instrumentation><counters><provider/></counters></instrumentation>
             <taskScheduler><Task><Actions/></Task></taskScheduler></assembly>"#;
         let mut all = Unread::new();
         count(told, &mut all).unwrap();
         count(told, &mut all).unwrap();
         let expected = [
-            ("file/link", (2, 4)),
-            ("registryKeys/registryKey/overridable", (2, 2)),
+            ("file/gac", (2, 4)),
+            ("instrumentation/counters", (2, 2)),
             ("taskScheduler", (2, 2)),
         ];
         let expected = expected.map(|(way, count)| (way.to_owned(), count));
