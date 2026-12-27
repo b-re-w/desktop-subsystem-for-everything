@@ -195,6 +195,10 @@ fn sum_of_hex(text: &str) -> Option<Sum> {
     Some(sum)
 }
 
+/// The package that has the rules of all time zones, some 1.4 MB. The host may be in another one the next time, and have
+/// no connection there.
+const TIME_ZONES: &str = "tzdata";
+
 /// What the line that begins with `word` says after it.
 fn said<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     let mut lines = text.lines();
@@ -317,6 +321,24 @@ pub struct Way {
     pub from: Arc<dyn Bytes>,
     /// Each piece comes by itself, so that those that are there are those that were read.
     pub alone: bool,
+}
+
+impl Way {
+    /// What an install gets: what a first start reads, and the rules of all time zones.
+    fn first(&self) -> io::Result<Vec<u64>> {
+        let mut first: BTreeSet<u64> = self.list.first.iter().copied().collect();
+        // Those are not among what a start reads, which `alone` is there to find out.
+        if !self.alone {
+            let features = Features::open(self.list.features.as_slice().to_vec())?;
+            for feature in 0..features.count() {
+                let feature = features.get(feature)?;
+                if feature.name == TIME_ZONES {
+                    first.extend(feature.pieces);
+                }
+            }
+        }
+        Ok(first.into_iter().collect())
+    }
 }
 
 /// How the distribution of `pin` comes in pieces to this computer, or `None` when it comes whole. This is
@@ -616,7 +638,10 @@ impl Bytes for Made {
 
 /// How much of the host's disk an install needs that comes this way.
 pub fn room(way: &Way) -> u64 {
-    way.list.first.len() as u64 * PIECE + BESIDE
+    let first = way
+        .first()
+        .map_or(way.list.first.len(), |first| first.len());
+    first as u64 * PIECE + BESIDE
 }
 
 /// Makes the folder `system`, or goes on with one that an install which was cut off left, and gets what a
@@ -652,9 +677,9 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
         pieces.put(piece, &names.take(&pieces::place(piece, pieces.length()))?)?;
     }
     drop(names);
-    let first = &way.list.first;
+    let first = way.first()?;
     let (mut came, mut failed) = (0, None);
-    pieces.bring(first, &made, &mut |_, is_there| match is_there {
+    pieces.bring(&first, &made, &mut |_, is_there| match is_there {
         Ok(()) => {
             came += 1;
             told(came, first.len() as u64);
@@ -1306,6 +1331,41 @@ mod tests {
         assert!(by.is_some());
         assert_eq!(away.1.load(Ordering::SeqCst), 0);
         drop(by);
+        std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn x_fr37_the_rules_of_all_time_zones_are_there_from_the_install_on() {
+        let status = b"Package: tzdata\nStatus: install ok installed\n\n\
+                       Package: other\nStatus: install ok installed\n";
+        let image = of_files(&[
+            ("other", b"o"),
+            ("zone", b"z"),
+            ("var/lib/dpkg/info/other.list", b"/other\n"),
+            ("var/lib/dpkg/info/tzdata.list", b"/zone\n"),
+            ("var/lib/dpkg/status", status),
+        ]);
+        let mut way = way_of(&Arc::new(Server(image, AtomicUsize::new(0), usize::MAX)));
+        way.list.first.clear();
+        let features = Features::open(way.list.features.clone()).unwrap();
+        let all = (0..features.count()).map(|one| features.get(one).unwrap());
+        let zones: Vec<_> = all.filter(|one| one.name == TIME_ZONES).collect();
+        assert_eq!(zones.len(), 1);
+        let wanted: Vec<u64> = zones[0].pieces.clone().collect();
+        assert!(!wanted.is_empty());
+        assert_eq!(way.first().unwrap(), wanted);
+        assert_eq!(room(&way), wanted.len() as u64 * PIECE + BESIDE);
+        let system = scratch("zones").join("system");
+        make(&way, &system, &mut |_, _| ()).unwrap();
+        let record = Record::read(&system).unwrap().unwrap();
+        let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list).unwrap();
+        for piece in wanted {
+            assert!(pieces.has(piece) && pieces.kept().has(piece));
+        }
+        drop(pieces);
+        // A run that finds out what a start reads has nothing else.
+        way.alone = true;
+        assert_eq!(way.first().unwrap(), Vec::<u64>::new());
         std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
     }
 
