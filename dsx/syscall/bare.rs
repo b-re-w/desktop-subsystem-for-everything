@@ -238,6 +238,10 @@ fn described(leaf: u32, subleaf: u32, values: [u32; 4], name: &[u8; 12], on: u64
             edx,
         ],
         (7, 0) => [eax, ebx, follows(ecx, 4, 22), edx],
+        // The timer of its interrupt controller goes on whatever the processor does: the hypervisor keeps it by
+        // the host's clock, and a processor that waits is woken by it. Without this bit a kernel looks for
+        // another clock, and there is none.
+        (6, _) => [eax | 1 << 2, ebx, ecx, edx],
         // The caches are shared with no other processor.
         (4, _) => [eax & 0x3FFF, ebx, ecx, edx],
         // A core of one thread, and a package of one core.
@@ -314,6 +318,8 @@ mod tests {
         assert_eq!(last, HYPERVISOR);
         assert_eq!([a, b, c].map(u32::to_le_bytes).concat(), name);
         assert_eq!(described(HYPERVISOR + 1, 0, all, name, 0), [0; 4]);
+        // Its timer never stops, also where a hypervisor does not say so.
+        assert_eq!(described(6, 0, [1, 2, 3, 4], name, 0), [5, 2, 3, 4]);
         // A processor alone in its core, which is alone in its package.
         assert_eq!(described(0xB, 0, all, name, 0)[1], 1);
         assert_eq!(described(0xB, 1, all, name, 0)[2] >> 8, 2);
