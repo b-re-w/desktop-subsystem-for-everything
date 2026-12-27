@@ -263,6 +263,25 @@ impl Tree {
         Some(None)
     }
 
+    /// The names of what is in the folder at `path`, and what each file is known by.
+    #[cfg(test)]
+    pub fn list(&self, path: &[&str]) -> io::Result<Vec<(String, Option<Sum>)>> {
+        let list = || {
+            let root = place(&self.0, 0)?.max(8).next_multiple_of(8);
+            let mut at = self.entry(root)??.below;
+            for name in path {
+                at = self.named(at, name)??.below;
+            }
+            let mut all = Vec::new();
+            while let Some(entry) = self.entry(at)? {
+                all.push((wide(entry.name), (!entry.is_folder).then_some(entry.sum)));
+                at = entry.next;
+            }
+            Some(all)
+        };
+        list().ok_or_else(cut)
+    }
+
     /// What the file at `path` is known by. `None` when there is none.
     pub fn find(&self, path: &[&str]) -> io::Result<Option<Sum>> {
         self.walk(path).ok_or_else(cut)

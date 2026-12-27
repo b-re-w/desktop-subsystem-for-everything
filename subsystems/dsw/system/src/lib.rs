@@ -11,6 +11,7 @@
 //! - [`image`]: files of a system in the image that its maker gives.
 //! - [`sums`]: whether an image is the maker's.
 //! - [`kept`]: which image the user gave.
+//! - [`parts`]: what a new system begins with, by what the parts of an installed one say.
 
 pub mod folder;
 #[cfg(windows)]
@@ -19,6 +20,7 @@ pub mod here;
 pub mod image;
 pub mod kept;
 pub mod own;
+pub mod parts;
 pub mod source;
 pub mod sums;
 
@@ -44,13 +46,17 @@ pub fn facts() -> source::Facts {
 /// The files of the guest's system on this computer, and what they are in words.
 pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
     match source::choose(&facts())? {
-        source::Source::Host { folder, release } => {
-            let own = own(folder, release);
-            // An image that the user gave has what a new system begins with.
-            let (own, said) = match kept::Kept::read(&kept::folder()?)? {
-                Some(kept) => with_settings(own, &kept.image, &kept.edition)?,
-                None => own,
-            };
+        source::Source::Host {
+            folder,
+            release,
+            edition,
+        } => {
+            // They are made of its own parts, so nothing is to be got. They are the guest's, and not this
+            // computer's settings.
+            let made = kept::folder()?.join("made");
+            let made = parts::made::Made::new(folder.clone(), release, edition, made);
+            let (mut own, said) = own(folder, release);
+            own.settings = Some(Box::new(made));
             Ok((Box::new(own), said))
         }
         source::Source::Image { why } => {
@@ -94,7 +100,9 @@ fn with_settings(own: Said, image: &Path, edition: &str) -> Result<Said, String>
 /// that without giving the image to DSW.
 pub fn files_with(image: &Path) -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
     match source::choose(&facts())? {
-        source::Source::Host { folder, release } => {
+        source::Source::Host {
+            folder, release, ..
+        } => {
             let (own, said) = with_settings(own(folder, release), image, kept::EDITION)?;
             Ok((Box::new(own), said))
         }

@@ -3,8 +3,9 @@
 //! The guest gets the system's programs and libraries where they are, to read. It gets nothing that
 //! belongs to this computer's users or says anything of them: the settings of this system hold its
 //! accounts, its secrets and what every user installed, so no file of them is ever opened. The guest has those
-//! that the system's maker gives with a new one, out of an image of the same release, or as long as there is
-//! none the few of our own that a kernel's first steps ask for ([`dsw_nt::made`]).
+//! of a new system: made of what the parts of this one say ([`crate::parts`]), or out of an image of the same
+//! release. Where neither is given there are the few of our own that a kernel's first steps ask for
+//! ([`dsw_nt::made`]).
 
 use std::path::PathBuf;
 

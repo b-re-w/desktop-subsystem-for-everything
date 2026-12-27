@@ -139,6 +139,30 @@ impl<B: Bytes> System<B> {
     }
 }
 
+#[cfg(test)]
+impl<B: Bytes> System<B> {
+    /// The names of what is in the folder at `path`.
+    pub fn names(&self, path: &[&str]) -> io::Result<Vec<String>> {
+        let all = self.tree.list(path)?;
+        Ok(all.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// Every file in the folder at `path`, by its name.
+    pub fn all_in(&self, path: &[&str]) -> io::Result<Vec<(String, Vec<u8>)>> {
+        let files = self.tree.list(path)?.into_iter();
+        let files = files.filter_map(|(name, sum)| Some((name, sum?)));
+        files
+            .map(|(name, sum)| Ok((name, self.image.0.file(&sum)?)))
+            .collect()
+    }
+
+    /// The file at `path`. `None` when there is none.
+    pub fn at(&self, path: &[&str]) -> io::Result<Option<Vec<u8>>> {
+        let found = self.tree.find(path)?;
+        found.map(|sum| self.image.0.file(&sum)).transpose()
+    }
+}
+
 impl<B: Bytes> System<B> {
     /// Which release it is, by its own settings, or why DSW does not start it.
     pub fn release(&self) -> Result<Release, String> {
