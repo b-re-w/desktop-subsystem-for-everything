@@ -741,6 +741,38 @@ fn w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes() {
     looked.unwrap_or_else(|| panic!("{said}{why}")).unwrap();
 }
 
+#[test]
+fn w_fr8_a_file_is_read_by_its_record_alone() {
+    use dsw_volume::file::Place;
+
+    let volume = volume(1 << 30);
+    let table = &volume.table;
+    let mut lens = Vec::new();
+    for which in (0..table.count()).filter(|which| !table.node(*which).is_folder) {
+        let node = table.node(which);
+        let (at, sequence) = table.record_of(which);
+        // One with so many names that its record only says where the others are is not read so.
+        let Ok(place) = Place::read(&volume, at, sequence) else {
+            assert!(table.names_of(which).len() > 10);
+            continue;
+        };
+        let place = place.unwrap();
+        let bytes = place.bytes(&volume).unwrap();
+        assert_eq!(bytes.len() as u64, node.len);
+        assert!((0..).zip(&bytes).all(|(at, it)| *it == byte(node.id, at)));
+        assert_eq!(place.has_room(node.len), node.len > 0);
+        assert!(!place.has_room(node.len + 1));
+        // It was another file's before, or will be.
+        assert_eq!(Place::read(&volume, at, sequence + 1).unwrap(), None);
+        lens.push(node.len);
+    }
+    assert!(lens.len() > 5000 && lens.contains(&0) && lens.contains(&(3 << 20)));
+    let name = &table.names_of(table.count() - 1)[0].1;
+    let found = table.find(&format!(r"FEW\{name}"));
+    assert_eq!(found, Some(table.count() - 1));
+    assert_eq!(table.find(r"few\none"), None);
+}
+
 /// Windows itself looks after such a volume, and reads its files. A disk is attached to this computer for it.
 #[cfg(windows)]
 #[test]

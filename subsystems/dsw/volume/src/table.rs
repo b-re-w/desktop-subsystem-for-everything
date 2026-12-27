@@ -542,6 +542,25 @@ impl Table {
         names.join("\\")
     }
 
+    /// Where the record of the file `which` is on the volume, and which of those that had it the file is.
+    pub fn record_of(&self, which: Which) -> (u64, u16) {
+        let place = self.place(Self::index_of(which));
+        let records = self.place(own::RECORDS).at * CLUSTER;
+        (
+            records + u64::from(place.record) * RECORD as u64,
+            place.sequence,
+        )
+    }
+
+    /// The file at `path` below the top folder, in whichever letters.
+    pub fn find(&self, path: &str) -> Option<Which> {
+        path.split('\\').try_fold(TOP, |folder, name| {
+            let mut all = self.in_folder(folder);
+            let found = all.find(|(one, _)| one.to_lowercase() == name.to_lowercase());
+            found.map(|(_, which)| which)
+        })
+    }
+
     pub(crate) fn place(&self, index: usize) -> Place {
         self.places.get(index)
     }
