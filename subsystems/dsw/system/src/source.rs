@@ -12,6 +12,8 @@ pub struct Windows {
     pub name: String,
     /// `Client` for one of a desktop computer.
     pub kind: String,
+    /// The edition, as it calls itself: `Professional`.
+    pub edition: String,
     /// The folder it is in.
     pub folder: PathBuf,
 }
@@ -29,7 +31,11 @@ pub struct Facts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     /// This computer's own files, in this folder. They are only read.
-    Host { folder: PathBuf, release: Release },
+    Host {
+        folder: PathBuf,
+        release: Release,
+        edition: String,
+    },
     /// An image that the user gets from the system's maker, and why.
     Image { why: String },
 }
@@ -63,6 +69,7 @@ pub fn choose(facts: &Facts) -> Result<Source, String> {
         Ok(release) => Source::Host {
             folder: windows.folder.clone(),
             release,
+            edition: windows.edition.clone(),
         },
         Err(why) => Source::Image { why },
     })
@@ -78,6 +85,7 @@ mod tests {
                 build: build.into(),
                 name: name.into(),
                 kind: kind.into(),
+                edition: "Core".into(),
                 folder: r"C:\Windows".into(),
             }),
             processor: processor.into(),
@@ -92,6 +100,7 @@ mod tests {
         let expected = Source::Host {
             folder: r"C:\Windows".into(),
             release: *supported,
+            edition: "Core".into(),
         };
         assert_eq!(source, expected);
     }

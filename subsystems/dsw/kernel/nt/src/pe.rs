@@ -317,6 +317,30 @@ impl<'a> Image<'a> {
         Ok(changed)
     }
 
+    /// The first thing of the kind `kind` that the image keeps beside its code.
+    pub fn resource<'b>(&self, bytes: &'b [u8], kind: u32) -> Option<&'b [u8]> {
+        const KEPT: usize = 2;
+        const BELOW: u32 = 1 << 31;
+        let (top, _) = self.directory(KEPT)?;
+        // Lists of lists: by kind, by number and by language.
+        let first = |at: usize, wanted: Option<u32>| -> Option<u32> {
+            let named = usize::from(u16_at(bytes, at + 12)?);
+            let count = named + usize::from(u16_at(bytes, at + 14)?);
+            let mut entries = (0..count).map(|index| at + 16 + index * 8);
+            let found = entries.find(|entry| wanted.is_none() || u32_at(bytes, *entry) == wanted);
+            u32_at(bytes, found? + 4)
+        };
+        let (mut wanted, mut at) = (Some(kind), top);
+        for _ in 0..3 {
+            let found = first(at, wanted.take())?;
+            at = top.checked_add((found & !BELOW) as usize)?;
+            if found & BELOW == 0 {
+                break;
+            }
+        }
+        part(bytes, place(bytes, at)?, place(bytes, at + 4)?)
+    }
+
     /// Puts `random` where the image `bytes`, which stands at `base`, keeps its cookie. Its loader does so for
     /// every image, or everybody knows the number that is to be a secret. Nothing is changed in one that
     /// has none, or that brought a number of its own.

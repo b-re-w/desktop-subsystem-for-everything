@@ -64,6 +64,7 @@ pub fn facts() -> Facts {
             build,
             name: said("DisplayVersion").unwrap_or_else(|| "a release without a name".to_owned()),
             kind: said("InstallationType").unwrap_or_default(),
+            edition: said("EditionID").unwrap_or_default(),
             folder,
         }),
         processor: processor(),
@@ -79,6 +80,7 @@ mod tests {
         let facts = facts();
         let windows = facts.windows.unwrap();
         assert!(windows.build.parse::<u32>().is_ok() && !windows.kind.is_empty());
+        assert!(!windows.edition.is_empty());
         assert!(windows.folder.join("System32").is_dir());
         assert!(["x86_64", "aarch64"].contains(&&*facts.processor));
     }

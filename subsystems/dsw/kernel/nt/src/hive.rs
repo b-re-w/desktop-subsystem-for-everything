@@ -116,32 +116,57 @@ impl<'a> Key<'a> {
 
     /// The value `wanted` of this key.
     pub fn value(&self, wanted: &str) -> Option<Value> {
+        let mut all = self.values()?.into_iter();
+        let (_, kind, bytes) = all.find(|(name, ..)| same(name, wanted))?;
+        Some(match kind {
+            TEXT | EXPANDING_TEXT => Value::Text(wide(&bytes)),
+            NUMBER => Value::Number(u32_at(&bytes, 0)?),
+            _ => Value::Other,
+        })
+    }
+
+    /// All values of this key: their names, kinds and bytes. One that cannot be read does not hide the others.
+    pub fn values(&self) -> Option<Vec<(String, u32, Vec<u8>)>> {
         let count = place(self.cell, 0x24)?;
         if count == 0 {
-            return None;
+            return Some(Vec::new());
         }
         let list = cell(self.file, place(self.cell, 0x28)?)?;
-        for index in 0..count {
-            let value = cell(self.file, place(list, index * 4)?)?;
-            let len = usize::from(u16_at(value, 2)?);
-            let short = u16_at(value, 16)? & 1 != 0;
-            if array(value, 0)? != *b"vk" || !same(&name(part(value, 20, len)?, short), wanted) {
-                continue;
-            }
-            let len = u32_at(value, 4)?;
-            // Four bytes or fewer are in the place of where they would be.
-            let bytes = if len >> 31 != 0 {
-                part(value, 8, (len & 0x7FFF_FFFF).min(4) as usize)?
-            } else {
-                part(cell(self.file, place(value, 8)?)?, 0, len as usize)?
-            };
-            return Some(match u32_at(value, 12)? {
-                TEXT | EXPANDING_TEXT => Value::Text(wide(bytes)),
-                NUMBER => Value::Number(u32_at(bytes, 0)?),
-                _ => Value::Other,
-            });
+        let count = count.min(list.len() / 4);
+        let read = |index: usize| self.value_at(place(list, index * 4)?);
+        Some((0..count).filter_map(read).collect())
+    }
+
+    fn value_at(&self, at: usize) -> Option<(String, u32, Vec<u8>)> {
+        /// The longest one that is in one cell, and how long the parts of others are.
+        const PART: usize = 16344;
+        let value = cell(self.file, at)?;
+        if array(value, 0)? != *b"vk" {
+            return None;
         }
-        None
+        let len = usize::from(u16_at(value, 2)?);
+        let short = u16_at(value, 16)? & 1 != 0;
+        let name = name(part(value, 20, len)?, short);
+        let kind = u32_at(value, 12)?;
+        let len = u32_at(value, 4)?;
+        // Four bytes or fewer are in the place of where they would be.
+        if len >> 31 != 0 {
+            let len = (len & 0x7FFF_FFFF).min(4) as usize;
+            return Some((name, kind, part(value, 8, len)?.to_vec()));
+        }
+        let len = len as usize;
+        let bytes = cell(self.file, place(value, 8)?)?;
+        if len <= PART || array(bytes, 0) != Some(*b"db") {
+            return Some((name, kind, part(bytes, 0, len)?.to_vec()));
+        }
+        let parts = cell(self.file, place(bytes, 4)?)?;
+        let mut whole = Vec::new();
+        for index in 0..usize::from(u16_at(bytes, 2)?) {
+            let some = cell(self.file, place(parts, index * 4)?)?;
+            let left = len.checked_sub(whole.len())?.min(PART);
+            whole.extend(part(some, 0, left)?);
+        }
+        (whole.len() == len).then_some((name, kind, whole))
     }
 
     pub fn text(&self, name: &str) -> Option<String> {
