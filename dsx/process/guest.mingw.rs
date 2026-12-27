@@ -1202,7 +1202,11 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 request = Request::Frame(registers::frame(thread)?);
                 continue;
             }
-            Reply::SetFrame(frame) => registers::set_frame(thread, &frame)?,
+            Reply::SetFrame(frame) => {
+                if !inside.goes_back(process, thread, &frame) {
+                    registers::set_frame(thread, &frame)?;
+                }
+            }
             Reply::WantState => {
                 let area = thread.extended()?;
                 // One longer than the channel has room for is not told: the kernel hears 0.
