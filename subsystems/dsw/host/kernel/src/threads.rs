@@ -77,7 +77,7 @@ fn fields(symbols: &Symbols) -> dsw_nt::Result<Fields> {
 }
 
 /// The parts of the list at `head`, each by where it is itself.
-fn listed(read: &dyn Fn(u64) -> Option<u64>, head: u64) -> Vec<u64> {
+pub fn listed(read: &dyn Fn(u64) -> Option<u64>, head: u64) -> Vec<u64> {
     let next = std::iter::successors(read(head), |at| read(*at));
     next.take_while(|at| *at != head).take(MOST).collect()
 }

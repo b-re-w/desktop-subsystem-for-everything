@@ -549,7 +549,11 @@ pub fn run_from(
     let gates = start.gates.base..=start.gates.base + u64::from(start.gates.limit);
     let meet = |bare: &Bare<'_>, faults: &mut Vec<Met>, fault: Fault| -> Result<()> {
         if faults.len() == FIRST + LAST {
-            faults.remove(FIRST);
+            // Page faults are ordinary and many, so one of them goes before any other.
+            const PAGE_FAULT: u8 = 14;
+            let mut later = faults[FIRST..].iter();
+            let ordinary = later.position(|met| met.fault.vector == PAGE_FAULT);
+            faults.remove(FIRST + ordinary.unwrap_or(0));
         }
         let standing = bare.standing().map_err(failed)?;
         let stack = stack(memory, &standing);
