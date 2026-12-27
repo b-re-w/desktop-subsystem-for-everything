@@ -110,6 +110,7 @@ pub struct Image<'a> {
     pub sections: Vec<Section>,
     /// Its maker built it so that it is not to run unless its signature was looked at.
     pub asks_for_check: bool,
+    machine: u16,
     headers: u32,
     directories: Vec<(u32, u32)>,
     /// Where the header has the address the image stands at.
@@ -193,6 +194,16 @@ fn cut<T>(found: Option<T>, what: &str) -> Result<T> {
 
 impl<'a> Image<'a> {
     pub fn read(file: &'a [u8]) -> Result<Image<'a>> {
+        let image = Self::of_any(file)?;
+        if image.machine != X86_64 {
+            let machine = image.machine;
+            return Err(format!("it is for another processor ({machine:#x})"));
+        }
+        Ok(image)
+    }
+
+    /// As [`Image::read`], also one for another processor, whose code nobody runs here.
+    pub fn of_any(file: &'a [u8]) -> Result<Image<'a>> {
         let read = |found: Option<u32>| cut(found, "the header");
         if file.get(..2) != Some(b"MZ") {
             return Err("it is no program file".to_owned());
@@ -203,9 +214,6 @@ impl<'a> Image<'a> {
         }
         let short = |at: usize| cut(u16_at(file, at), "the header");
         let machine = short(head + 4)?;
-        if machine != X86_64 {
-            return Err(format!("it is for another processor ({machine:#x})"));
-        }
         let (count, options_len) = (short(head + 6)?, short(head + 20)?);
         let fixed = short(head + 22)? & LIST_TAKEN_OUT != 0;
         let options = head + 24;
@@ -247,6 +255,7 @@ impl<'a> Image<'a> {
             entry,
             sections,
             asks_for_check,
+            machine,
             headers,
             directories,
             base_at,

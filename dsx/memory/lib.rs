@@ -27,6 +27,7 @@
 //! - `attach`: what a compartment must be able to do to take an address space's changes, on
 //!   every host.
 //! - [`refusal`]: whether the host has more memory to give.
+//! - [`shown_file`]: a file of the host that this process reads as memory.
 //! - [`table`]: a table of the kernel's process that holds memory only where it is in use.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
 //!   must be able to do to take them.
@@ -78,6 +79,8 @@ pub mod peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod pool;
 pub mod refusal;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod shown_file;
 pub mod slots;
 #[cfg(target_os = "linux")]
 #[path = "small.linux.rs"]
@@ -116,6 +119,8 @@ pub use peer::Peer;
 pub use pool::Pool;
 #[cfg(target_os = "linux")]
 pub use pool::PoolFile;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use shown_file::ShownFile;
 #[cfg(target_os = "macos")]
 pub use space::OwnPages;
 #[cfg(target_os = "linux")]

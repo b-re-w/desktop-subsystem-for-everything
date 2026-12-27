@@ -8,6 +8,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What the guest's disk is made of.
+dsw-volume = { path = "../volume" }
 # Which release may be started, and what the start asks files for.
 dsw-nt = { path = "../kernel/nt" }
 # Whether an image is the maker's, and whether a file in it is what it was.
@@ -18,8 +20,13 @@ roxmltree = "0.20"
 
 [target.'cfg(windows)'.dependencies]
 dsx-base = { path = "../../../dsx/base" }
+# The table of the disk, as memory that the host may take back.
+dsx-memory = { path = "../../../dsx/memory" }
+# Whoever reads the disk reads it as any other bytes.
+dsx-files = { path = "../../../dsx/files" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
@@ -27,6 +34,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
