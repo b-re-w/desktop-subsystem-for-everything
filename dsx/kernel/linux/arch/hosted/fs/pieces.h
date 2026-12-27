@@ -24,6 +24,8 @@ struct pieces {
 	/* Its number among those that come, and the day of the marks of what was used (file_used). */
 	u32 id;
 	u32 day;
+	/* The host was told of a use, and not that a program ended since. */
+	bool untold;
 };
 
 void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages,

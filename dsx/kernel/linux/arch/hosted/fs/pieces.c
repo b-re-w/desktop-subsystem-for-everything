@@ -264,9 +264,11 @@ static void piece_note(struct pieces *pieces, unsigned long number, bool ends)
 		}
 		mutex_unlock(&pieces->showing);
 	}
-	if (xa_get_mark(&pieces->shown, number, USED))
+	/* What was shown since a program ended last the host tells of now, with a piece that it may know already. */
+	if (xa_get_mark(&pieces->shown, number, USED) && !(ends && READ_ONCE(pieces->untold)))
 		return;
 	xa_set_mark(&pieces->shown, number, USED);
+	WRITE_ONCE(pieces->untold, !ends);
 	hosted_host->file_used(pieces->open, number, ends);
 }
 
@@ -278,6 +280,7 @@ void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages
 	pieces->name = name;
 	pieces->come = false;
 	pieces->day = 0;
+	pieces->untold = false;
 	xa_init(&pieces->shown);
 	mutex_init(&pieces->showing);
 }
