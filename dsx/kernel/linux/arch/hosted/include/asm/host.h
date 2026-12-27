@@ -345,13 +345,12 @@ struct hosted_network {
 #define HOSTED_IRQ_GONE		1048576UL
 
 /*
- * What a process is to the user (space_state): one they notice, one that works out of sight, one
- * that does nothing and is only kept, and one that works for every other and shows nothing itself.
+ * What a process is to the user (space_state): one they notice, one that works out of sight, and
+ * one that does nothing and is only kept.
  */
 #define HOSTED_STATE_FRONT	0UL
 #define HOSTED_STATE_BACKGROUND	1UL
 #define HOSTED_STATE_CACHED	2UL
-#define HOSTED_STATE_UNSEEN	3UL
 
 /* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)

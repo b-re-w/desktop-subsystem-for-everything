@@ -845,9 +845,6 @@ pub enum State {
     Background,
     /// It does nothing, and is kept to start fast.
     Cached,
-    /// It is a part of the guest that works for every program, and shows and plays nothing itself.
-    /// It goes as fast as one in front, whose calls it answers.
-    Unseen,
 }
 
 impl State {
@@ -856,7 +853,6 @@ impl State {
         match number {
             0 => State::Front,
             1 => State::Background,
-            3 => State::Unseen,
             _ => State::Cached,
         }
     }
