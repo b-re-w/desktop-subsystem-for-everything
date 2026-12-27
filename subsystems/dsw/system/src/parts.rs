@@ -77,7 +77,11 @@ pub const UNPACKER: &str = "wcp.dll";
 /// The folder of the newest version of the part that has the unpacker, among `folders`.
 pub fn newest_unpacker(folders: Vec<String>) -> Option<String> {
     let ours = folders.into_iter().filter_map(|folder| {
-        let rest = folder.strip_prefix("amd64_microsoft-windows-servicingstack_")?;
+        // What is before the name is the processor's. A system has one for its own.
+        let (processor, rest) = folder.split_once("_microsoft-windows-servicingstack_")?;
+        if !matches!(processor, "amd64" | "arm64") {
+            return None;
+        }
         let version = version(rest.split('_').nth(1)?)?;
         Some((version, folder))
     });
@@ -174,6 +178,9 @@ mod tests {
         folders.sort();
         let newest = newest_unpacker([folders.to_vec(), vec!["other".to_owned()]].concat());
         assert_eq!(newest, Some(folder("10.0.26100.10248")));
+        let on_arm = folder("10.0.26100.1").replace("amd64", "arm64");
+        let of_old = folder("10.0.26100.2").replace("amd64", "x86");
+        assert_eq!(newest_unpacker(vec![of_old, on_arm.clone()]), Some(on_arm));
         assert_eq!((version("1.2.3"), version("1.2.3.4.5")), (None, None));
     }
 
