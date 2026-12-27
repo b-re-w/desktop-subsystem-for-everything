@@ -830,15 +830,8 @@ unsafe impl partition::Hypervisor for Vm {
     }
 
     /// Forgetting is instructions of the compartment's own.
-    fn passes(&self, index: u32) -> Result<(), Error> {
-        match partition::Hypervisor::forget(self, index)? {
-            None => Ok(()),
-            // Those pages are the partition's since code first ran.
-            Some(_) => Err(Error {
-                call: "running the compartment's own instructions",
-                code: 0,
-            }),
-        }
+    fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
+        partition::Hypervisor::forget(self, index)
     }
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {

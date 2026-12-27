@@ -263,7 +263,14 @@ impl Partition {
         // SAFETY: the line outlives its place in the partition, which ends below. What both
         // sides write in it is atomic.
         unsafe { partition::Hypervisor::map(self, 0, at, len, true) }?;
-        let found = asks(&line, &mut || self.halts(index, 0));
+        let found = asks(&line, &mut || match self.halts(index, 0)? {
+            None => Ok(()),
+            // The line is at the address that it runs at.
+            Some(_) => Err(Error {
+                call: "reading the counter in the compartment",
+                code: 0,
+            }),
+        });
         partition::Hypervisor::unmap(self, 0, len)?;
         self.set_values(index, &kept)?;
         Ok(found)
@@ -331,8 +338,9 @@ impl Partition {
         )
     }
 
-    /// Runs the code at `at` of the compartment, in its first 64 KiB, in real mode until it halts.
-    fn halts(&self, index: u32, at: u64) -> Result<(), Error> {
+    /// Runs the code at `at` of the compartment, in its first 64 KiB, in real mode until it halts. Or says
+    /// where in the compartment it needs memory that is not attached.
+    fn halts(&self, index: u32, at: u64) -> Result<Option<u64>, Error> {
         let segment = |attributes| {
             let mut held = WHV_X64_SEGMENT_REGISTER {
                 Limit: 0xFFFF,
@@ -370,7 +378,8 @@ impl Partition {
         })?;
         loop {
             match partition::Hypervisor::run(self, index)? {
-                Ran::Left(Left::Halted { .. }) => return Ok(()),
+                Ran::Left(Left::Halted { .. }) => return Ok(None),
+                Ran::Memory { at, .. } => return Ok(Some(at)),
                 // Whoever stops the thread left a mark, which is looked at before its code runs.
                 Ran::Canceled { .. } | Ran::Again => {}
                 _ => {
@@ -785,14 +794,15 @@ unsafe impl partition::Hypervisor for Partition {
         Ok(None)
     }
 
-    /// The entry page begins with a `hlt` and is there for as long as the partition.
-    fn passes(&self, index: u32) -> Result<(), Error> {
+    /// The entry page begins with a `hlt`.
+    fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
         let kept = self.values(index)?;
         // They are the thread's, and not for this.
         self.set_word(index, WHvRegisterPendingInterruption, 0)?;
         self.set_word(index, WHvRegisterPendingEvent, 0)?;
-        self.halts(index, crate::x86_64::ENTRY_PAGE)?;
-        self.set_values(index, &kept)
+        let missing = self.halts(index, crate::x86_64::ENTRY_PAGE)?;
+        self.set_values(index, &kept)?;
+        Ok(missing)
     }
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {
@@ -1383,6 +1393,26 @@ mod tests {
             first.set(&[(Reg::Rip, Value::Word(CODE))]).unwrap();
             assert_eq!(first.run().unwrap(), Exit::Syscall);
             assert_eq!(first.get(&[Reg::Rax]).unwrap()[0] as u8, WROTE);
+            two += usize::from(compartment.processors() == 2);
+        }
+        assert_ne!(two, 0, "the threads always shared a processor");
+    }
+
+    #[test]
+    fn x_fr2_a_later_thread_reaches_no_page_that_went_after_the_compartment_rested() {
+        let Some(_turn) = hypervisor() else { return };
+        let mut two = 0;
+        for _ in 0..20 {
+            let (compartment, _text, data) = with_a_page_that_goes();
+            let mut first = swaps(&compartment, 0, OLD);
+            assert_eq!(first.run().unwrap(), Exit::Syscall);
+            // Only what the code uses is attached again from here on, and it uses none of the compartment's
+            // own pages.
+            assert!(compartment.rest(std::time::Duration::ZERO).unwrap());
+            first.set(&[(Reg::Rip, Value::Word(CODE))]).unwrap();
+            assert_eq!(first.run().unwrap(), Exit::Syscall);
+            goes(&data);
+            a_later_thread_has_the_new_page(&compartment, &data);
             two += usize::from(compartment.processors() == 2);
         }
         assert_ne!(two, 0, "the threads always shared a processor");

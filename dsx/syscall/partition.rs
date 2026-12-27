@@ -178,9 +178,10 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     fn forget(&self, index: u32) -> Result<Option<u64>, Error>;
 
     /// Has processor `index` run an instruction of the compartment's own, and leaves its registers as they
-    /// were. A cancel that comes meanwhile is lost.
-    fn passes(&self, _index: u32) -> Result<(), Error> {
-        Ok(())
+    /// were. A cancel that comes meanwhile is lost. Or says where in the compartment it needs memory that is
+    /// not attached: it ran nothing then.
+    fn passes(&self, _index: u32) -> Result<Option<u64>, Error> {
+        Ok(None)
     }
 
     /// Why the thread on processor `index` left, when a stop takes it out before its code runs.
@@ -1214,6 +1215,24 @@ impl<H: Hypervisor> Thread<'_, H> {
             processors,
             ..
         } = held.partition();
+        // A compartment that rested has its own pages attached again as they are used.
+        let pass = |index| {
+            let mut tried = None;
+            while let Some(at) = hypervisor.passes(index)? {
+                match self.compartment.attach_late(held.partition(), at)? {
+                    Some(true) => {}
+                    // Another thread attached it since.
+                    Some(false) if tried.replace(at) != Some(at) => {}
+                    _ => {
+                        return Err(Error {
+                            call: "running the compartment's own instructions",
+                            code: 0,
+                        })
+                    }
+                }
+            }
+            Ok(())
+        };
         // The thread is in none of its code for as long as another instruction runs or is waited for, so
         // nobody has to wait for it either.
         let aside = |does: &dyn Fn() -> Result<(), Error>| {
@@ -1225,7 +1244,6 @@ impl<H: Hypervisor> Thread<'_, H> {
         };
         if let Some(wanted) = processor.waits_for() {
             let seats = &self.compartment.seats;
-            let pass = |index| hypervisor.passes(index);
             aside(&|| processors.old_ones_pass(hypervisor, seats, &self.seat, wanted, pass))?;
             processor.waited();
         }
@@ -1234,7 +1252,7 @@ impl<H: Hypervisor> Thread<'_, H> {
             self.follow(held)?;
             if processors.is_to_pass() {
                 let wanted = processors.wanted();
-                aside(&|| hypervisor.passes(held.index))?;
+                aside(&|| pass(held.index))?;
                 processors.passed(wanted);
             } else if processor.forgot.load(Ordering::Relaxed)
                 == self.compartment.forgets.load(Ordering::SeqCst)
@@ -1429,9 +1447,9 @@ mod tests {
         fn forget(&self, _: u32) -> Result<Option<u64>, Error> {
             Ok(None)
         }
-        fn passes(&self, index: u32) -> Result<(), Error> {
+        fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
             PASSES.with_borrow_mut(|passes| passes.push(index));
-            Ok(())
+            Ok(None)
         }
         fn stopped(&self, _: u32) -> Result<(), Error> {
             Ok(())
