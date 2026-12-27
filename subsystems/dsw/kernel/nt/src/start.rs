@@ -846,7 +846,8 @@ mod tests {
         assert_eq!(wide(&read(word(hives[0] + 0x38), 16)), "MACHINE\\");
         assert_eq!(wide(&read(word(hives[0] + 0x30), 12)), "SYSTEM");
         assert_eq!(word(hives[0] + 0x20), word(block + 80));
-        assert_eq!(word(hives[0] + 0x18), 0);
+        // It is the system's own.
+        assert_eq!(word(hives[0] + 0x18), 1);
         for (place, count) in [(0x68, 0x70), (0x78, 0x80)] {
             // One for each 512 bytes of what the file says is its length.
             assert_eq!(word(hives[0] + count), 24);

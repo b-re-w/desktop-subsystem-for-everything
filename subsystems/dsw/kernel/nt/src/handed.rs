@@ -338,10 +338,13 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
     /// is mounted. It asks for nothing where one is zero.
     const PLACE: [(usize, &str); 2] = [(0x38, "MACHINE\\\0"), (0x30, "SYSTEM\0")];
     /// Where the hive is, with its first page. The kernel sums that page up and copies from behind it.
-    ///
-    /// The word before it, at 0x18, is zero here and not known yet. It is no address: the kernel took one that leads
-    /// nowhere just as well, and it reads it in six places without going there.
     const HIVE: usize = 0x20;
+    /// What the hive is: bits, of which the lowest says that it is `SYSTEM` itself. With it the kernel's
+    /// `CmpInitializeSystemHive` reads the hive, and `CmpMachineHiveList` has it as that one. Without it the hive is
+    /// mounted as any other, and the kernel ends with `CONFIG_INITIALIZATION_FAILED` for want of `SYSTEM`. Each of the
+    /// other 31 was tried alone and does not change that. What they say is not known.
+    const KIND: usize = 0x18;
+    const IS_SYSTEM: u64 = 1;
     /// Where bits are, twice, each with a word behind it. The kernel copied a bit for each 512 bytes of the hive from
     /// what the first said, whatever was in the word behind it. That one is taken to be how many bits there are, and
     /// the bits to say which parts the loader changed and the file does not have yet, as `DirtyVector` and
@@ -357,6 +360,7 @@ fn attached(space: &mut Space<'_>, file: &[u8], at: u64) -> Result<u64> {
         put(place, space.give(&text, Holds::Heap)?);
     }
     put(HIVE, at);
+    put(KIND, IS_SYSTEM);
     for (place, count) in BITS {
         // None is set: a hive that was not written to its end is refused before, and nobody changed this one.
         let none = vec![0; bits.div_ceil(64) as usize * 8];
