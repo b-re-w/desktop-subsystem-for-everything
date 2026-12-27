@@ -37,8 +37,11 @@ use crate::folder::Sparse;
 pub const PIECE: u64 = 64 << 10;
 
 const MAGIC: &[u8; 8] = b"dsxsums1";
-/// The mark, and the length of the file.
-const HEAD: usize = 16;
+/// The mark, and the length of the file: what a list begins with.
+pub(crate) const HEAD: usize = 16;
+/// What the names of the two files beside it end with.
+pub(crate) const SUMS: &str = ".sums";
+const HERE: &str = ".here";
 
 pub type Sum = [u8; 32];
 
@@ -49,6 +52,12 @@ fn wrong(why: impl Into<String>) -> io::Error {
 /// How many pieces a file of `length` bytes has.
 pub fn count(length: u64) -> u64 {
     length.div_ceil(PIECE)
+}
+
+/// How long the file is, as a list that begins with `head` says.
+pub(crate) fn length_said(head: &[u8]) -> Option<u64> {
+    let length = head.strip_prefix(MAGIC)?.first_chunk()?;
+    Some(u64::from_le_bytes(*length))
 }
 
 /// Where a piece is in a file of `length` bytes.
@@ -107,8 +116,7 @@ impl Sums {
 
     /// How long the file is.
     pub fn length(&self) -> u64 {
-        let length = self.0.get(8..HEAD).and_then(|bytes| bytes.try_into().ok());
-        length.map_or(0, u64::from_le_bytes)
+        length_said(&self.0).unwrap_or(0)
     }
 
     pub fn count(&self) -> u64 {
@@ -130,6 +138,13 @@ impl Sums {
 /// A bit for each piece of a file, such as which of them are there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Here(Vec<u8>);
+
+impl From<Vec<u8>> for Here {
+    /// As [`Here::bytes`] gave them.
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
 
 impl Here {
     pub fn none(count: u64) -> Self {
@@ -182,11 +197,11 @@ fn beside(path: &Path, what: &str) -> PathBuf {
 
 /// Where the list of the pieces of the file at `path` is.
 pub fn sums_path(path: &Path) -> PathBuf {
-    beside(path, ".sums")
+    beside(path, SUMS)
 }
 
 fn here_path(path: &Path) -> PathBuf {
-    beside(path, ".here")
+    beside(path, HERE)
 }
 
 /// What a file's owner has open of it.
