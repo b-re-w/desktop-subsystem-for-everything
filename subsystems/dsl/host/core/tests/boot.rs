@@ -6,6 +6,8 @@
 //!   `dsl-process`, `vmlinux` and `dsl-first-files.cpio`, and on Linux
 //!   `dsx-process-guard` with the privileges an installation gives it, on Windows `dsl-open`,
 //!   `dsl-wm` and `dsl-app-window`;
+//! - in that folder also `<id>.pieces`, the list of the distribution's pieces
+//!   (`examples/pieces.rs`), for the test of one that comes in pieces;
 //! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
 //! - `DSL_TEST_DISTRIBUTION`: its id;
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
@@ -20,6 +22,7 @@ use dsl_host_core::{layout, starting};
 
 mod docker;
 mod name_times;
+mod pieces;
 mod stuck;
 mod tarballs;
 mod terminal;

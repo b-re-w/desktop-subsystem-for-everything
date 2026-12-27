@@ -1,0 +1,528 @@
+//! A distribution whose system comes to the user's computer a piece at a time, as its programs read it.
+//!
+//! An install gets what a first start reads, and the disk is there with its whole length. Every other piece
+//! comes from the publisher's server when a program reads it the first time ([`dsx_files::pieces`]). Beside
+//! the disk in the distribution's folder are:
+//!
+//! - `system.erofs.from`: where its image is, and what its tables and the list of its pieces are known by;
+//! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
+//!
+//! What vouches for a piece: the publisher signs the sum of its image; the list of the pieces is made of
+//! that image as a DSL release is built, once that signature is checked, and is part of the release; and
+//! each piece is compared with the list before anything of it is used. So whoever has the server in their
+//! hands can keep a piece from coming, and cannot change one.
+//!
+//! A distribution that was installed whole has none of these files and stays as it is. One of those could
+//! come in pieces as well: what its user changed is on another disk, so only the folder of its system would
+//! be made anew, of an image with the same files. Nothing does that.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use dsx_base::own_folder;
+use dsx_files::bytes::{Bytes, Taker};
+use dsx_files::file_write::replace_on_disk;
+use dsx_files::folder::{Bringing, Reconnects};
+use dsx_files::pieces::{Pieces, Sum, Sums, PIECE};
+use sha2::{Digest, Sha256};
+
+use crate::distros::Pin;
+use crate::fetch;
+use crate::image::comes::{Ahead, Disk};
+use crate::kernel::SYSTEM_FILE;
+
+/// The publishers' images that a system can come from, one per line: `<id> <processor> <sha256> <bytes>
+/// <url>`.
+const IMAGES: &str = include_str!("../../../distros/squashfs");
+
+/// Whether a new distribution comes in pieces, where it can. Off until a first install and start were
+/// measured to take no longer than with the whole image.
+const IS_ON: bool = false;
+
+/// What says so for one run of `dsl`, for a test: `1` as [`IS_ON`] would, and `record` also with a list that
+/// does not say yet what a first start reads, which such a run is there to find out.
+const FOR_A_TEST: &str = "DSL_SYSTEM_IN_PIECES";
+
+const MARK: &str = "dsl-pieces 1\n";
+/// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes.
+const BESIDE: u64 = 16 << 20;
+
+/// An image in a squashfs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub sha256: String,
+    pub size: u64,
+    pub url: String,
+}
+
+/// The image of the distribution of `pin` as a squashfs, when its publisher has one.
+pub fn image(pin: &Pin) -> Option<Image> {
+    let lines = IMAGES.lines().filter(|line| !line.starts_with('#'));
+    lines
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find_map(|words| match words[..] {
+            [id, processor, sha256, size, url] if id == pin.id && processor == pin.processor => {
+                Some(Image {
+                    sha256: sha256.to_owned(),
+                    size: size.parse().ok()?,
+                    url: url.to_owned(),
+                })
+            }
+            _ => None,
+        })
+}
+
+/// What a release has of a distribution's pieces, in the file [`list_name`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    /// The SHA-256 of the image it was made of.
+    pub image: String,
+    pub tables: Tables,
+    /// The pieces that a first start reads. Empty while nobody recorded one.
+    pub first: Vec<u64>,
+    pub sums: Sums,
+}
+
+/// Where the tables of an image begin, and the SHA-256 of its beginning and them together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tables {
+    pub at: u64,
+    pub sum: Sum,
+}
+
+/// The name of the list for the distribution `id` among DSL's programs.
+pub fn list_name(id: &str) -> String {
+    format!("{id}.pieces")
+}
+
+fn broken(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{what} is broken"))
+}
+
+fn hex(sum: &[u8]) -> String {
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sum_of_hex(text: &str) -> Option<Sum> {
+    let mut sum = [0; 32];
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    for (at, byte) in sum.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()?;
+    }
+    Some(sum)
+}
+
+/// What the line that begins with `word` says after it.
+fn said<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut lines = text.lines();
+    lines.find_map(|line| line.strip_prefix(word)?.strip_prefix(' '))
+}
+
+impl Tables {
+    fn of(ahead: &Ahead) -> Self {
+        let mut sum = Sha256::new();
+        let mut at = 0;
+        for (begin, part) in ahead.parts() {
+            at = begin;
+            sum.update(part);
+        }
+        let sum = sum.finalize().into();
+        Self { at, sum }
+    }
+
+    fn line(&self) -> String {
+        format!("tables {} {}\n", self.at, hex(&self.sum))
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let (at, sum) = said(text, "tables")?.split_once(' ')?;
+        Some(Self {
+            at: at.parse().ok()?,
+            sum: sum_of_hex(sum)?,
+        })
+    }
+}
+
+impl List {
+    /// The list for the image `from`, whose SHA-256 the caller took.
+    pub fn of(image: String, from: Arc<dyn Bytes>) -> io::Result<Self> {
+        let ahead = Ahead::of(from)?;
+        let tables = Tables::of(&ahead);
+        let sums = Sums::of(&mut Disk::of(ahead)?.whole())?;
+        Ok(Self {
+            image,
+            tables,
+            first: Vec::new(),
+            sums,
+        })
+    }
+
+    pub fn read(bytes: &[u8]) -> io::Result<Self> {
+        let broken = || broken("the list of a distribution's pieces");
+        let end = bytes.windows(2).position(|two| two == b"\n\n");
+        let (head, sums) = bytes.split_at(end.ok_or_else(broken)? + 2);
+        let head = std::str::from_utf8(head).map_err(|_| broken())?;
+        // The release vouches for the file. Its own sum only says that the list is whole.
+        let known = said(head, "list").and_then(sum_of_hex);
+        let sums = Sums::read(sums.to_vec(), &known.ok_or_else(broken)?)?;
+        let first = said(head, "first").ok_or_else(broken)?;
+        let first = first.split_whitespace().map(|run| {
+            let (from, to) = run.split_once('-').unwrap_or((run, run));
+            Some(from.parse::<u64>().ok()?..=to.parse().ok()?)
+        });
+        let first: Option<Vec<_>> = first.collect();
+        let first = first.ok_or_else(broken)?;
+        if !head.starts_with(MARK) || first.iter().any(|run| *run.end() >= sums.count()) {
+            return Err(broken());
+        }
+        Ok(Self {
+            image: said(head, "image").ok_or_else(broken)?.to_owned(),
+            tables: Tables::read(head).ok_or_else(broken)?,
+            first: first.into_iter().flatten().collect(),
+            sums,
+        })
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut first = String::new();
+        for run in self.first.chunk_by(|one, next| one + 1 == *next) {
+            first += &format!(" {}-{}", run[0], run[run.len() - 1]);
+        }
+        let head = format!(
+            "{MARK}image {}\n{}list {}\nfirst {first}\n\n",
+            self.image,
+            self.tables.line(),
+            hex(&self.sums.sum())
+        );
+        [head.as_bytes(), self.sums.bytes()].concat()
+    }
+}
+
+/// How a distribution is installed in pieces.
+pub struct Way {
+    pub image: Image,
+    pub list: List,
+    pub from: Arc<dyn Bytes>,
+}
+
+/// How the distribution of `pin` comes in pieces to this computer, or `None` when it comes whole. This is
+/// the one place that decides it: it is on, the publisher has the image in a squashfs, and the release has
+/// the list of that very image with what a first start reads, without which that start would wait for each
+/// piece by itself.
+pub fn way(pin: &Pin, programs: &Path) -> Option<Way> {
+    let asked = std::env::var(FOR_A_TEST).unwrap_or_default();
+    let records = asked == "record";
+    if !IS_ON && !records && asked != "1" {
+        return None;
+    }
+    let image = image(pin)?;
+    let path = programs.join(list_name(&pin.id));
+    let list = std::fs::read(&path).and_then(|bytes| List::read(&bytes));
+    let list = list
+        .inspect_err(|why| {
+            if why.kind() != io::ErrorKind::NotFound {
+                eprintln!("dsl: {}: {why}", path.display());
+            }
+        })
+        .ok()?;
+    if list.image != image.sha256 || (list.first.is_empty() && !records) {
+        return None;
+    }
+    let from = fetch::remote(&image.url, image.size);
+    Some(Way { image, list, from })
+}
+
+fn beside(system: &Path, end: &str) -> PathBuf {
+    system.join(format!("{SYSTEM_FILE}{end}"))
+}
+
+fn from_path(system: &Path) -> PathBuf {
+    beside(system, ".from")
+}
+
+/// The disk of the image `from`, made of it as it is read. What that takes in memory is there only while
+/// somebody reads.
+struct Made {
+    from: Arc<dyn Bytes>,
+    tables: Tables,
+    /// Where the tables are kept.
+    kept: PathBuf,
+    disk: Mutex<Option<Arc<Disk>>>,
+}
+
+impl Made {
+    fn new(system: &Path, from: Arc<dyn Bytes>, tables: Tables) -> Self {
+        Self {
+            from,
+            tables,
+            kept: beside(system, ".tables"),
+            disk: Mutex::default(),
+        }
+    }
+
+    fn disk(&self) -> io::Result<Arc<Disk>> {
+        // Whoever comes meanwhile needs the same one, and waits for it.
+        let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(disk) = &*disk {
+            return Ok(Arc::clone(disk));
+        }
+        let made = Arc::new(Disk::of(self.ahead()?)?);
+        *disk = Some(Arc::clone(&made));
+        Ok(made)
+    }
+
+    fn ahead(&self) -> io::Result<Ahead> {
+        let kept = std::fs::read(&self.kept).ok();
+        let kept = kept.filter(|kept| Sha256::digest(kept)[..] == self.tables.sum[..]);
+        if let Some(mut beginning) = kept.filter(|kept| kept.len() > Ahead::BEGINNING) {
+            let tables = beginning.split_off(Ahead::BEGINNING);
+            let from = Arc::clone(&self.from);
+            return Ok(Ahead::with(from, beginning, self.tables.at, tables));
+        }
+        let ahead = Ahead::of(Arc::clone(&self.from))?;
+        if Tables::of(&ahead) != self.tables {
+            return Err(broken("what the server gave of the distribution's image"));
+        }
+        let parts: Vec<_> = ahead.parts().map(|(_, part)| part).collect();
+        if let Err(why) = replace_on_disk(&self.kept, &parts.concat(), "new") {
+            // They are asked for again the next time.
+            eprintln!("dsl: {}: {why}", self.kept.display());
+        }
+        Ok(ahead)
+    }
+}
+
+impl Bytes for Made {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        self.disk()?.read(at, into)
+    }
+
+    fn read_each(&self, wanted: &[std::ops::Range<u64>], got: Taker<'_>) -> io::Result<()> {
+        self.disk()?.read_each(wanted, got)
+    }
+
+    fn along(&self, part: std::ops::Range<u64>) -> io::Result<std::ops::Range<u64>> {
+        self.disk()?.along(part)
+    }
+
+    fn rest(&self) {
+        *self.disk.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// How much of the host's disk an install needs that comes this way.
+pub fn room(way: &Way) -> u64 {
+    way.list.first.len() as u64 * PIECE + BESIDE
+}
+
+/// Makes the folder `system`, or goes on with one that an install which was cut off left, and gets what a
+/// first start reads. `told` hears how many of how many pieces are there.
+pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Result<()> {
+    let path = system.join(SYSTEM_FILE);
+    let known = way.list.sums.sum();
+    let pieces = match Pieces::open(&path, &known) {
+        Ok(pieces) => pieces,
+        Err(_) => {
+            match std::fs::remove_dir_all(system) {
+                Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
+                _ => own_folder::make(system)?,
+            }
+            Pieces::make(&path, way.list.sums.clone())?
+        }
+    };
+    let made = Made::new(system, Arc::clone(&way.from), way.list.tables);
+    let first = &way.list.first;
+    let (mut came, mut failed) = (0, None);
+    pieces.bring(first, &made, &mut |_, is_there| match is_there {
+        Ok(()) => {
+            came += 1;
+            told(came, first.len() as u64);
+        }
+        Err(why) if failed.is_none() => {
+            failed = Some(io::Error::new(why.kind(), why.to_string()));
+        }
+        Err(_) => {}
+    });
+    if let Some(why) = failed {
+        return Err(why);
+    }
+    // Also when the first start read none of it yet, so that DSL starts without a connection.
+    made.disk()?;
+    // The guest cannot start without them, so they do not go because nobody read them for long.
+    pieces.keep(first, true)?;
+    pieces.sync()?;
+    let from = format!(
+        "url {}\nsize {}\n{}list {}\n",
+        way.image.url,
+        way.image.size,
+        way.list.tables.line(),
+        hex(&known)
+    );
+    replace_on_disk(&from_path(system), from.as_bytes(), "new")
+}
+
+/// What brings the pieces of the distribution whose folder of the system is `system`, or `None` for one
+/// that is there whole.
+pub fn bringing(system: &Path) -> io::Result<Option<Arc<Bringing>>> {
+    let from = |url: &str, size| fetch::remote(url, size);
+    bringing_from(system, &from, reconnects)
+}
+
+fn bringing_from(
+    system: &Path,
+    remote: &dyn Fn(&str, u64) -> Arc<dyn Bytes>,
+    reconnects: impl FnOnce() -> io::Result<Reconnects>,
+) -> io::Result<Option<Arc<Bringing>>> {
+    let text = match std::fs::read_to_string(from_path(system)) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+        text => text?,
+    };
+    let broken = || broken("what says where the distribution comes from");
+    let url = said(&text, "url").ok_or_else(broken)?;
+    let size = said(&text, "size").and_then(|size| size.parse().ok());
+    let tables = Tables::read(&text).ok_or_else(broken)?;
+    let list = said(&text, "list").and_then(sum_of_hex);
+    let pieces = Pieces::open(&system.join(SYSTEM_FILE), &list.ok_or_else(broken)?)?;
+    let from = Made::new(system, remote(url, size.ok_or_else(broken)?), tables);
+    let by = Bringing::with_connection(Arc::new(pieces), Arc::new(from), reconnects()?);
+    Ok(Some(by))
+}
+
+fn reconnects() -> io::Result<Reconnects> {
+    #[cfg(windows)]
+    let user = dsx_base::user::current_user_sid()?;
+    #[cfg(not(windows))]
+    let user = String::new();
+    Ok(dsx_api::web::reconnects(&user))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::distros::{pins, OFFERED};
+    use crate::image::squashfs::tests::sample_of;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A server that counts what it is asked, and fails from a number on.
+    struct Server(Vec<u8>, AtomicUsize, usize);
+
+    impl Bytes for Server {
+        fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+            if self.1.fetch_add(1, Ordering::SeqCst) >= self.2 {
+                return Err(io::ErrorKind::NetworkUnreachable.into());
+            }
+            self.0.read(at, into)
+        }
+    }
+
+    fn server(fails: usize) -> Arc<Server> {
+        Arc::new(Server(sample_of(true).0, AtomicUsize::new(0), fails))
+    }
+
+    fn way_of(server: &Arc<Server>) -> Way {
+        let image = Image {
+            sha256: "ab".repeat(32),
+            size: server.0.len() as u64,
+            url: "https://dsl.invalid/image".into(),
+        };
+        let whole = Arc::new(server.0.clone());
+        let mut list = List::of(image.sha256.clone(), whole).unwrap();
+        list.first = vec![0];
+        Way {
+            image,
+            list,
+            from: Arc::clone(server) as _,
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("dsl-pieces-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn x_fr36_the_images_are_of_distributions_that_dsl_offers() {
+        let lines: Vec<_> = IMAGES.lines().filter(|it| !it.starts_with('#')).collect();
+        let found: Vec<_> = pins().iter().filter_map(image).collect();
+        assert_eq!(lines.len(), found.len(), "each line is read, and of a pin");
+        for image in found {
+            assert!(sum_of_hex(&image.sha256).is_some() && image.size > 100_000_000);
+            assert!(image.url.starts_with("https://") && image.url.ends_with(".squashfs"));
+        }
+        assert!(OFFERED.iter().any(|one| one.default));
+    }
+
+    #[test]
+    fn x_fr36_nothing_comes_in_pieces_until_it_is_turned_on() {
+        let pin = &pins()[0];
+        assert!(way(pin, Path::new("nowhere")).is_none());
+    }
+
+    #[test]
+    fn x_fr36_a_list_is_read_as_it_was_written_and_a_broken_one_is_none() {
+        let mut list = way_of(&server(0)).list;
+        assert_eq!(List::read(&list.bytes()).unwrap(), list);
+        list.first.clear();
+        let bytes = list.bytes();
+        assert_eq!(List::read(&bytes).unwrap(), list);
+        let last = bytes.len() - 1;
+        for at in [0, last] {
+            let mut broken = bytes.clone();
+            broken[at] ^= 1;
+            assert!(List::read(&broken).is_err(), "{at}");
+        }
+        // A piece that the disk does not have.
+        list.first = vec![list.sums.count()];
+        assert!(List::read(&list.bytes()).is_err());
+    }
+
+    #[test]
+    fn x_fr36_an_install_that_was_cut_off_goes_on_and_a_start_needs_no_connection() {
+        let system = scratch("made").join("system");
+        // The tables come, and the first block does not.
+        let cut = server(2);
+        let why = make(&way_of(&cut), &system, &mut |_, _| ()).unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::NetworkUnreachable);
+        assert!(!from_path(&system).exists());
+
+        let whole = server(usize::MAX);
+        let mut told = Vec::new();
+        make(&way_of(&whole), &system, &mut |came, all| {
+            told.push((came, all))
+        })
+        .unwrap();
+        assert_eq!(told, [(1, 1)]);
+        let asked = whole.1.load(Ordering::SeqCst);
+        // Once more has all of it.
+        make(&way_of(&whole), &system, &mut |_, _| ()).unwrap();
+        assert_eq!(whole.1.load(Ordering::SeqCst), asked);
+
+        let away = server(0);
+        let remote = |url: &str, size: u64| -> Arc<dyn Bytes> {
+            assert_eq!(
+                (url, size),
+                ("https://dsl.invalid/image", away.0.len() as u64)
+            );
+            Arc::clone(&away) as _
+        };
+        let nobody: Reconnects = Box::new(|_| Ok(Box::new(())));
+        let by = bringing_from(&system, &remote, || Ok(nobody)).unwrap();
+        assert!(by.is_some());
+        assert_eq!(away.1.load(Ordering::SeqCst), 0);
+        drop(by);
+        std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn x_fr36_a_distribution_that_is_there_whole_has_nobody_bring_it() {
+        let system = scratch("whole");
+        std::fs::write(system.join(SYSTEM_FILE), b"all of it").unwrap();
+        assert!(bringing(&system).unwrap().is_none());
+        std::fs::remove_dir_all(system).unwrap();
+    }
+}

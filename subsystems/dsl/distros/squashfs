@@ -1,0 +1,12 @@
+# The same user spaces as in `pins`, as their publisher packs them in a squashfs, whose files can be
+# had one by one. A distribution whose system comes to this computer a piece at a time as it is used
+# is made from these. One line per image: <id> <processor> <sha256> <bytes> <url>.
+#
+# From cloud-images.ubuntu.com, the release folder named in the URL. The list of the pieces that a
+# DSL release has of an image is made of an image with this sum, once the signature of that folder's
+# SHA256SUMS is checked with the key in Ubuntu's own ubuntu-keyring package
+# (.github/scripts/dsl/system-pieces.sh).
+ubuntu-24.04 x86_64 6f33fe7aa33633f47161453cafe9d77bc1041f595773b1bde7c5d566fd0f49c4 265326592 https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.squashfs
+ubuntu-24.04 arm64 0be9891fb5f7bd44b6d4b54e55ab1501e0264b54399ba11a68f8d3edef11d245 256811008 https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-arm64.squashfs
+ubuntu-26.04 x86_64 79b8a3ba2edbf72379063ac1a19436585af3012f755ef87e01e508360069d8c0 302702592 https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.squashfs
+ubuntu-26.04 arm64 750d91bd45cd6ed42193b1855063c05d48075354951a78a18008236af73d35ce 290271232 https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-arm64.squashfs

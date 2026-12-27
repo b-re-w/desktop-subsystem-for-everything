@@ -4,6 +4,7 @@
 #   build-packages.sh --version <x.y.z[-dev.n]> --arch amd64|arm64 --out <folder>
 #                     --programs <folder> --kernel <vmlinux> --first-files <cpio>
 #                     --licenses <folder of notices.py> [--settings <dsx-settings>]
+#                     [--pieces <folder of the lists of system-pieces.sh>]
 #
 # Both install the same:
 #
@@ -19,7 +20,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 package=desktop-subsystem-for-linux
-version= arch= out= programs= kernel= first_files= licenses= settings=
+version= arch= out= programs= kernel= first_files= licenses= settings= pieces=
 
 die() { echo "build-packages.sh: $*" >&2; exit 1; }
 
@@ -34,6 +35,7 @@ while [[ $# -gt 0 ]]; do
         --first-files) first_files="$2" ;;
         --licenses) licenses="$2" ;;
         --settings) settings="$2" ;;
+        --pieces) pieces="$2" ;;
         *) die "unknown option $1" ;;
     esac
     shift 2
@@ -64,6 +66,8 @@ done
 [[ "$(od -An -tu2 -j18 -N2 "$kernel" | tr -d ' ')" = "$machine" ]] || die "$kernel is not a kernel for $arch"
 install -m 0644 "$kernel" "$stage/usr/lib/dsl/bin/vmlinux"
 install -m 0644 "$first_files" "$stage/usr/lib/dsl/bin/dsl-first-files.cpio"
+# The lists of the distributions that come in pieces.
+[[ -z "$pieces" ]] || install -m 0644 "$pieces"/*.pieces "$stage/usr/lib/dsl/bin/"
 ln -s ../lib/dsl/bin/dsl "$stage/usr/bin/dsl"
 install -m 0755 "$here/give-privileges.sh" "$here/../unix/every-user.sh" \
     "$here/../unix/install-update.sh" "$stage/usr/lib/dsl/packaging/"

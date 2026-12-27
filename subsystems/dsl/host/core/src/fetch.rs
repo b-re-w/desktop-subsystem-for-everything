@@ -3,8 +3,10 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
+use std::sync::Arc;
 
-use dsx_api::web::{Policy, Web};
+use dsx_api::web::{Policy, Remote, Web};
+use dsx_files::bytes::Bytes;
 
 use crate::distros::Pin;
 
@@ -16,24 +18,57 @@ pub fn web() -> Web {
     })
 }
 
+/// What `url` holds, `size` bytes, to be read in parts.
+pub fn remote(url: &str, size: u64) -> Arc<dyn Bytes> {
+    Arc::new(Remote::new(web(), url, size))
+}
+
+/// Tells the person at the terminal how far something is.
+pub struct Progress {
+    /// Only a person reads it.
+    is_read: bool,
+    told: Option<u64>,
+}
+
+impl Progress {
+    pub fn new() -> Self {
+        let is_read = std::io::stderr().is_terminal();
+        Self {
+            is_read,
+            told: None,
+        }
+    }
+
+    pub fn at(&mut self, have: u64, all: u64) {
+        let percent = have.saturating_mul(100) / all.max(1);
+        if self.is_read && self.told != Some(percent) {
+            self.told = Some(percent);
+            let _ = write!(std::io::stderr(), "\rdsl: {percent}%");
+        }
+    }
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.told.is_some() {
+            eprintln!();
+        }
+    }
+}
+
 /// Downloads the image of `pin` to `to`, going on with what is there already. Whoever calls this
 /// checks the image's sum.
 pub fn fetch(pin: &Pin, to: &Path) -> Result<(), String> {
-    let mut screen = std::io::stderr();
-    // Only a person reads how far it is.
-    let is_read = screen.is_terminal();
-    let mut told = None;
-    let result = web().resume(&pin.url, to, pin.download, &mut |have| {
-        let percent = have.saturating_mul(100) / pin.download.max(1);
-        if is_read && told != Some(percent) {
-            told = Some(percent);
-            let _ = write!(screen, "\rdsl: {percent}%");
-        }
-    });
-    if told.is_some() {
-        eprintln!();
-    }
-    result
+    let mut progress = Progress::new();
+    web().resume(&pin.url, to, pin.download, &mut |have| {
+        progress.at(have, pin.download);
+    })
 }
 
 #[cfg(test)]

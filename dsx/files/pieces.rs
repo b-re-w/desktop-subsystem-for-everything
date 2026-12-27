@@ -25,7 +25,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 
 use sha2::{Digest, Sha256};
 
@@ -44,6 +44,10 @@ pub(crate) const SUMS: &str = ".sums";
 const HERE: &str = ".here";
 
 pub type Sum = [u8; 32];
+
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the file was let go of")
+}
 
 fn wrong(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())
@@ -129,10 +133,14 @@ impl Sums {
             .ok()
             .and_then(|piece| piece.checked_mul(32));
         let sum = at.and_then(|at| self.0.get(HEAD + at..HEAD + at + 32));
-        let place = place(piece, self.length());
-        bytes.len() as u64 == place.end - place.start
-            && sum.is_some_and(|sum| Sha256::digest(bytes)[..] == *sum)
+        sum.is_some_and(|sum| is(piece, self.length(), bytes, sum))
     }
+}
+
+/// Whether `bytes` are the piece `piece` of a file of `length` bytes, whose list says `sum` of it.
+fn is(piece: u64, length: u64, bytes: &[u8], sum: &[u8]) -> bool {
+    let place = place(piece, length);
+    bytes.len() as u64 == place.end - place.start && Sha256::digest(bytes)[..] == *sum
 }
 
 /// A bit for each piece of a file, such as which of them are there.
@@ -206,12 +214,21 @@ fn here_path(path: &Path) -> PathBuf {
 
 /// What a file's owner has open of it.
 pub struct Pieces {
-    file: Sparse,
-    sums: Sums,
+    /// `None` once it was closed ([`Pieces::close`]).
+    files: RwLock<Option<Files>>,
+    /// The file's length, and what the list of its pieces is known by.
+    length: u64,
+    sum: Sum,
     note: Mutex<Note>,
     /// The pieces that somebody puts in or lets go of now, one at a time each.
     busy: Mutex<BTreeSet<u64>>,
     rests: Condvar,
+}
+
+struct Files {
+    file: Sparse,
+    /// The list of the pieces, which stays on the disk: it is long, and each part of it is read once.
+    list: Mutex<File>,
 }
 
 /// A piece is this one's alone until it is dropped, for a change of the file and of the note that belong
@@ -234,7 +251,7 @@ struct Note {
     lent: usize,
     here: Here,
     kept: Here,
-    file: File,
+    file: Option<File>,
 }
 
 impl Pieces {
@@ -245,19 +262,24 @@ impl Pieces {
             how.read(true).write(true).create_new(true).open(path)
         };
         let file = Sparse::of(new(path)?, sums.length())?;
-        new(&sums_path(path))?.write_all(sums.bytes())?;
+        let mut list = new(&sums_path(path))?;
+        list.write_all(sums.bytes())?;
         let here = Here::none(sums.count());
         let mut note = new(&here_path(path))?;
         note.write_all(here.bytes())?;
         note.write_all(here.bytes())?;
         Ok(Self {
-            file,
-            sums,
+            files: RwLock::new(Some(Files {
+                file,
+                list: Mutex::new(list),
+            })),
+            length: sums.length(),
+            sum: sums.sum(),
             note: Mutex::new(Note {
                 lent: 0,
                 kept: here.clone(),
                 here,
-                file: note,
+                file: Some(note),
             }),
             busy: Mutex::default(),
             rests: Condvar::new(),
@@ -266,7 +288,10 @@ impl Pieces {
 
     /// The file at `path`, whose list `known` is the SHA-256 of.
     pub fn open(path: &Path, known: &Sum) -> io::Result<Self> {
-        let sums = Sums::read(std::fs::read(sums_path(path))?, known)?;
+        let mut list = File::open(sums_path(path))?;
+        let mut bytes = Vec::new();
+        list.read_to_end(&mut bytes)?;
+        let sums = Sums::read(bytes, known)?;
         let how = |path: &Path| OpenOptions::new().read(true).write(true).open(path);
         let file = how(path)?;
         if file.metadata()?.len() != sums.length() {
@@ -281,21 +306,63 @@ impl Pieces {
         let here = Here::read(&said[..half], sums.count(), false);
         let kept = Here::read(&said[half..], sums.count(), true);
         Ok(Self {
-            file: Sparse::of(file, sums.length())?,
-            sums,
+            files: RwLock::new(Some(Files {
+                file: Sparse::of(file, sums.length())?,
+                list: Mutex::new(list),
+            })),
+            length: sums.length(),
+            sum: *known,
             note: Mutex::new(Note {
                 lent: 0,
                 here,
                 kept,
-                file: note,
+                file: Some(note),
             }),
             busy: Mutex::default(),
             rests: Condvar::new(),
         })
     }
 
-    pub fn sums(&self) -> &Sums {
-        &self.sums
+    /// How long the file is.
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+
+    /// How many pieces the file has.
+    pub fn count(&self) -> u64 {
+        count(self.length)
+    }
+
+    /// What the list of its pieces is known by.
+    pub fn sum(&self) -> Sum {
+        self.sum
+    }
+
+    /// Lets go of the host's files, for who moves or removes them: this returns when nothing here has one
+    /// open. Whoever still brings a piece hears that it cannot be put in.
+    pub fn close(&self) {
+        *self.files.write().unwrap_or_else(PoisonError::into_inner) = None;
+        self.note().file = None;
+    }
+
+    /// Has all that was put in on the host's disk.
+    pub fn sync(&self) -> io::Result<()> {
+        self.with(|files| files.file.sync())?;
+        self.note().open()?.sync_all()
+    }
+
+    fn with<T>(&self, done: impl FnOnce(&Files) -> io::Result<T>) -> io::Result<T> {
+        let files = self.files.read().unwrap_or_else(PoisonError::into_inner);
+        done(files.as_ref().ok_or_else(closed)?)
+    }
+
+    /// Whether `bytes` are the piece `piece`.
+    fn is(&self, piece: u64, bytes: &[u8]) -> io::Result<bool> {
+        if piece >= self.count() {
+            return Ok(false);
+        }
+        let sum = self.with(|files| files.list.take(HEAD as u64 + piece * 32, 32))?;
+        Ok(is(piece, self.length, bytes, &sum))
     }
 
     fn note(&self) -> MutexGuard<'_, Note> {
@@ -331,22 +398,22 @@ impl Pieces {
 
     /// Puts a piece into the file, if it is the right one.
     pub fn put(&self, piece: u64, bytes: &[u8]) -> io::Result<()> {
-        if !self.sums.is(piece, bytes) {
+        if !self.is(piece, bytes)? {
             return Err(wrong(format!(
                 "piece {piece} is not what the list of pieces says it is"
             )));
         }
         let _turn = self.turn(piece);
-        self.file.write(piece * PIECE, bytes)?;
+        self.with(|files| files.file.write(piece * PIECE, bytes))?;
         self.note().say(piece, true)
     }
 
     /// Reads a piece as it is in the file, and says whether it is the right one.
     pub fn check(&self, piece: u64) -> io::Result<bool> {
-        let place = place(piece, self.sums.length());
+        let place = place(piece, self.length);
         let mut bytes = vec![0; (place.end - place.start) as usize];
-        self.file.read(place.start, &mut bytes)?;
-        Ok(self.sums.is(piece, &bytes))
+        self.with(|files| files.file.read(place.start, &mut bytes))?;
+        self.is(piece, &bytes)
     }
 
     /// Somebody found a piece wrong: it is there no more, and may be put in again.
@@ -365,12 +432,13 @@ impl Pieces {
     pub fn keep(&self, these: &[u64], is_kept: bool) -> io::Result<()> {
         let mut note = self.note();
         let mut kept = note.kept.clone();
-        let known = these.iter().filter(|&&piece| piece < self.sums.count());
+        let known = these.iter().filter(|&&piece| piece < self.count());
         if known.fold(false, |changed, &piece| kept.set(piece, is_kept) | changed) {
             let from = note.here.0.len() as u64;
-            note.file.seek(SeekFrom::Start(from))?;
-            note.file.write_all(kept.bytes())?;
-            note.file.sync_all()?;
+            let file = note.open()?;
+            file.seek(SeekFrom::Start(from))?;
+            file.write_all(kept.bytes())?;
+            file.sync_all()?;
             note.kept = kept;
         }
         Ok(())
@@ -397,8 +465,8 @@ impl Pieces {
         Ok(gone)
     }
 
-    /// Lets go of a piece, also of a kept one: the user said so. The host's disk has its room back. Nobody may have it in memory from the file,
-    /// since that would be zeros at once, and nobody may ask for it before this returns.
+    /// Lets go of a piece, also of a kept one: the user said so. The host's disk has its room back.
+    /// [`io::ErrorKind::ResourceBusy`] while the file is lent.
     pub fn leave(&self, piece: u64) -> io::Result<()> {
         let _turn = self.turn(piece);
         {
@@ -410,8 +478,8 @@ impl Pieces {
     }
 
     fn empty(&self, piece: u64) -> io::Result<()> {
-        let place = place(piece, self.sums.length());
-        self.file.clear(place.start, place.end - place.start)
+        let place = place(piece, self.length);
+        self.with(|files| files.file.clear(place.start, place.end - place.start))
     }
 
     /// Gets the pieces of `wanted` that are not there from where the file comes from, all asked for at
@@ -425,7 +493,7 @@ impl Pieces {
     ) {
         let mut missing = Vec::new();
         for &piece in wanted {
-            match piece < self.sums.count() {
+            match piece < self.count() {
                 true if self.has(piece) => told(piece, Ok(())),
                 true => missing.push(piece),
                 false => told(piece, Err(&io::ErrorKind::InvalidInput.into())),
@@ -435,7 +503,7 @@ impl Pieces {
             let mut again = Vec::new();
             let mut came = 0;
             let places: Vec<_> = (missing.iter())
-                .map(|&piece| place(piece, self.sums.length()))
+                .map(|&piece| place(piece, self.length))
                 .collect();
             let read = from.read_each(&places, &mut |index, bytes| {
                 let piece = missing[index];
@@ -464,8 +532,8 @@ impl Pieces {
     /// How much room the file has on the host's disk, as far as its pieces say.
     pub fn room(&self) -> u64 {
         let here = self.here();
-        let there = (0..self.sums.count()).filter(|&piece| here.has(piece));
-        let places = there.map(|piece| place(piece, self.sums.length()));
+        let there = (0..self.count()).filter(|&piece| here.has(piece));
+        let places = there.map(|piece| place(piece, self.length));
         places.map(|place| place.end - place.start).sum()
     }
 }
@@ -480,6 +548,10 @@ impl Drop for Lent {
 }
 
 impl Note {
+    fn open(&mut self) -> io::Result<&mut File> {
+        self.file.as_mut().ok_or_else(closed)
+    }
+
     fn is_not_lent(&self) -> io::Result<()> {
         match self.lent {
             0 => Ok(()),
@@ -492,8 +564,11 @@ impl Note {
             return Ok(());
         }
         let byte = piece / 8;
-        let written = (self.file.seek(SeekFrom::Start(byte)))
-            .and_then(|_| self.file.write_all(&[self.here.0[byte as usize]]));
+        let now = self.here.0[byte as usize];
+        let written = self.open().and_then(|file| {
+            file.seek(SeekFrom::Start(byte))?;
+            file.write_all(&[now])
+        });
         if written.is_err() {
             // What is not noted is not said either.
             self.here.set(piece, !is_there);
