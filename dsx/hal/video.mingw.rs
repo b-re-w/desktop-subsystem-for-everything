@@ -728,7 +728,9 @@ impl MediaFoundationDecoder {
         picture_from_surface_area(id, bytes, format, pitch, chroma, area)
     }
 
-    fn input_sample(&self, packet: &Packet, time: i64) -> Result<IMFSample, String> {
+    /// `time` is none for codec configuration: the decoder puts the time of the first packet it had for a picture on
+    /// that picture, and parameter sets come before one.
+    fn input_sample(&self, packet: &Packet, time: Option<i64>) -> Result<IMFSample, String> {
         // SAFETY: a new sample and buffer, written within their length.
         unsafe {
             let sample = MFCreateSample().map_err(|e| e.to_string())?;
@@ -744,7 +746,9 @@ impl MediaFoundationDecoder {
                 .SetCurrentLength(packet.data.len() as u32)
                 .map_err(|e| e.to_string())?;
             sample.AddBuffer(&buffer).map_err(|e| e.to_string())?;
-            sample.SetSampleTime(time).map_err(|e| e.to_string())?;
+            if let Some(time) = time {
+                sample.SetSampleTime(time).map_err(|e| e.to_string())?;
+            }
             Ok(sample)
         }
     }
@@ -1050,7 +1054,7 @@ impl VideoDecoder for MediaFoundationDecoder {
             return Ok(Vec::new());
         }
         let decoder = self.mft()?;
-        let time = self.times.add(packet.id, packet.timestamp_us);
+        let time = (!packet.codec_config).then(|| self.times.add(packet.id, packet.timestamp_us));
         let sample = self.input_sample(&packet, time)?;
         let mut out = Vec::new();
         loop {
