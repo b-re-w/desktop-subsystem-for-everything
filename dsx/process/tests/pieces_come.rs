@@ -136,7 +136,7 @@ const PATH: &str = "/system.erofs";
 
 fn both(name: &str) -> Both {
     let scratch = Scratch::new(name);
-    let whole: Vec<u8> = (0..20 * PIECE + 100)
+    let whole: Vec<u8> = (0..100 * PIECE + 100)
         .map(|at| (at / 13 % 251) as u8)
         .collect();
     let folder = scratch.0.join("system");
@@ -421,8 +421,8 @@ fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
     let both = both("makes-way");
     both.from.hold(8, false);
     both.from.hold(3, false);
-    // Nobody waits for these three, and the first does not come yet.
-    both.by.have([8, 9, 10].into_iter());
+    // Nobody waits for these, and the first does not come yet. They are so many that they would be in the way for long.
+    both.by.have(8..90);
     while both.from.times(8) == 0 {
         std::thread::yield_now();
     }
@@ -442,7 +442,7 @@ fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
     both.from.let_go(3);
     assert_eq!(both.wait(3, &mut asked), Ok(1));
     let news = both.news.lock().unwrap();
-    while ![9, 10].iter().all(|&piece| both.by.pieces().has(piece)) {
+    while !(9..90).all(|piece| both.by.pieces().has(piece)) {
         news.recv().unwrap();
     }
     assert_eq!(both.from.times(8), 1);
