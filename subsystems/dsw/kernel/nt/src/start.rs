@@ -786,7 +786,8 @@ mod tests {
                 (64, "SizeOfImage"),
                 (72, "FullDllName"),
                 (88, "BaseDllName"),
-                (104, "LoadCount"),
+                (104, "Flags"),
+                (108, "LoadCount"),
             ]),
             structure(0, 0x1006, 160, "_KLDR_DATA_TABLE_ENTRY"),
             list(&[
@@ -955,7 +956,7 @@ mod tests {
             let len = usize::from(number(at) as u16);
             wide(&read(word(at + 8), len))
         };
-        for (head, service, file) in [(176, "Known", "hal.dll"), (48, "Own", "own.sys")] {
+        for (head, service, file) in [(176, "Known", "hal.dll"), (48, "Own", "Own.sys")] {
             let found = parts(block + head);
             assert_eq!(found.len(), 1);
             let settings = r"\Registry\Machine\System\CurrentControlSet\Services\";
@@ -1003,7 +1004,9 @@ mod tests {
             assert_eq!(word(entry + 48), library.base);
             assert_eq!(word(entry + 56), library.entry);
             let len = u32_at(&read(entry + 88, 4), 0).unwrap() & 0xFFFF;
-            assert_eq!(wide(&read(word(entry + 96), len as usize)), library.name);
+            let name = wide(&read(word(entry + 96), len as usize));
+            assert!(library.path.ends_with(&format!(r"\{name}")), "{name}");
+            assert_eq!(number(entry + 104) == 0x0400_0000, library.is_asked_for);
         }
         // All of memory once, and each part as what it is.
         let mut at = 0;

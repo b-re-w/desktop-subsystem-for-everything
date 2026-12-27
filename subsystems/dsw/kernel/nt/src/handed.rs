@@ -605,6 +605,11 @@ pub fn empty(symbols: &Symbols, read: &dyn Fn(u64) -> Option<u64>, block: u64) -
     found
 }
 
+/// Says of an entry that the image is there for another one that asked for it. The kernel calls the function
+/// `DllInitialize` of every such one before it begins the first driver, and without that call a library of drivers
+/// has nothing set up when the first of them calls it. The older headers call it `LDRP_DRIVER_DEPENDENT_DLL`.
+const ASKED_FOR: u32 = 0x0400_0000;
+
 /// The entries of the libraries, each at the place its part of the list is.
 fn libraries(space: &mut Space<'_>, symbols: &Symbols, linked: &Linked) -> Result<Vec<u64>> {
     let layout = symbols.layout("_KLDR_DATA_TABLE_ENTRY")?;
@@ -623,10 +628,14 @@ fn libraries(space: &mut Space<'_>, symbols: &Symbols, linked: &Linked) -> Resul
         entry.number("SizeOfImage", library.len)?;
         // Without the zero at its end.
         entry.text("FullDllName", (path.len() - 2, at))?;
-        let name = library.name.encode_utf16().count() * 2;
+        let name = library.path.rsplit('\\').next().unwrap_or_default();
+        let name = name.encode_utf16().count() * 2;
         let name = (name, at + (path.len() - 2 - name) as u64);
         entry.text("BaseDllName", name)?;
         entry.put("LoadCount", &1u16.to_le_bytes())?;
+        if library.is_asked_for {
+            entry.number("Flags", ASKED_FOR)?;
+        }
         parts.push(space.give(&entry.bytes, Holds::Heap)? + link);
     }
     Ok(parts)
