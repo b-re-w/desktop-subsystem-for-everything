@@ -133,9 +133,53 @@ pub fn add_to_software(all: &mut Settings, release: &Release) {
     // The first program looks here for where it is.
     about.text("SystemRoot", r"C:\Windows");
     about.text("PathName", r"C:\Windows");
+    add_fonts(about);
     // A part says that an installer is at work, and there is none.
     let state = all.key(r"Microsoft\Windows\CurrentVersion\Setup\State");
     state.text("ImageState", "IMAGE_STATE_COMPLETE");
+}
+
+/// Adds the fonts of a system in English that no part tells of: those that the graphics part of the kernel begins with, and
+/// the ones of old programs, by the letters and the size of the screen. An installer writes these down.
+fn add_fonts(about: &mut Settings) {
+    about.key("FontDPI").number("LogPixels", 96);
+    let first = about.key("GRE_Initialize");
+    for (size, begins) in [("SmallFont", "vga"), ("LargeFont", "8514")] {
+        let size = first.key(size);
+        for (name, ends) in [
+            ("FIXEDFON.FON", "fix"),
+            ("FONTS.FON", "sys"),
+            ("OEMFONT.FON", "oem"),
+        ] {
+            size.text(name, &format!("{begins}{ends}.fon"));
+        }
+    }
+    let fonts = about.key("Fonts");
+    for (name, file) in [
+        ("Courier 10,12,15", "COURE.FON"),
+        ("Courier 10,12,15 (120)", "COURF.FON"),
+        ("MS Sans Serif 8,10,12,14,18,24", "SSERIFE.FON"),
+        ("MS Sans Serif 8,10,12,14,18,24 (120)", "SSERIFF.FON"),
+        ("MS Serif 8,10,12,14,18,24", "SERIFE.FON"),
+        ("MS Serif 8,10,12,14,18,24 (120)", "SERIFF.FON"),
+        ("Small Fonts", "SMALLE.FON"),
+        ("Small Fonts (120)", "SMALLF.FON"),
+    ] {
+        fonts.text(name, file);
+    }
+    let of_consoles = about.key(r"Console\RasterFonts");
+    of_consoles.text("WOAFont", "dosapp.fon");
+    for name in [
+        "CGA40WOA.FON",
+        "CGA80WOA.FON",
+        "EGA40WOA.FON",
+        "EGA80WOA.FON",
+    ] {
+        of_consoles.text(name, name);
+    }
+    let instead = about.key("FontSubstitutes");
+    instead.text("MS Shell Dlg", "Microsoft Sans Serif");
+    about.key("FontMapper").number("DEFAULT", 0);
 }
 
 #[cfg(test)]
@@ -173,7 +217,11 @@ mod tests {
             .is_empty());
         for one in release::SUPPORTED {
             let software = software(one);
-            assert_eq!(release::of(&Hive::read(&software).unwrap()), Ok(*one));
+            let hive = Hive::read(&software).unwrap();
+            assert_eq!(release::of(&hive), Ok(*one));
+            let first = r"Microsoft\Windows NT\CurrentVersion\GRE_Initialize\SmallFont";
+            let first = hive.key(first).unwrap();
+            assert_eq!(first.text("FONTS.FON").as_deref(), Some("vgasys.fon"));
         }
     }
 }
