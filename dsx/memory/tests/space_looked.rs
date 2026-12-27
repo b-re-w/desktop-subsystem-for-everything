@@ -551,12 +551,12 @@ fn nfr5_a_pass_that_failed_leaves_nothing_to_the_next() {
         let Change::MapOwn { at, .. } = pages[0] else {
             panic!("it maps a page");
         };
-        let before: &[Change] = match left {
+        let before = match left {
             // Addresses that go, pages that are free there, and one that is to move.
-            0 => &[gone],
-            1 => &[gone, frees(&pages[3]), frees(&pages[4])],
-            2 => &[gone, own(g.page(40), 1, at, BOTH)],
-            _ => &[Change::Copy {
+            0 => vec![gone],
+            1 => vec![gone, frees(&pages[3]), frees(&pages[4])],
+            2 => vec![gone, own(g.page(40), 1, at, BOTH)],
+            _ => vec![Change::Copy {
                 at: 45 * PAGE,
                 from: at,
             }],
