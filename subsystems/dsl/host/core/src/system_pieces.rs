@@ -72,8 +72,12 @@ pub const SAYS: &str = ".says";
 const LAYOUT: &str = ".layout";
 
 const MARK: &str = "dsl-pieces 1\n";
-/// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes.
-const BESIDE: u64 = 16 << 20;
+/// The most of the host's disk that an install needs beside the pieces: the list, the tables and the notes, and the
+/// rest of the files that a start reads a part of ([`Made::whole_files`]).
+const BESIDE: u64 = 48 << 20;
+/// The largest file of which a start has all, as it reads a part of it. A start runs none that is larger without its
+/// unit saying so ([`may_start`]), and a library with all languages of the world is not read far.
+const LARGEST_READ: u64 = 4 << 20;
 
 /// An image in a squashfs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,6 +543,26 @@ impl Made {
         Ok(())
     }
 
+    /// Adds to `pieces`, which a start read, the rest of the files they are of. Which parts of a file a start reads is
+    /// not the same each time: a program that has the letters of its language shown to it reads the pages of those that
+    /// it prints. Where a piece has several files, the ones are meant that have most of it.
+    fn whole_files(&self, pieces: &mut BTreeSet<u64>) -> io::Result<()> {
+        for piece in std::mem::take(pieces) {
+            pieces.insert(piece);
+            let place = pieces::place(piece, u64::MAX);
+            let files = self.layout(|layout| Ok(layout.along(place.clone())))?;
+            let of_it = |file: &Range<u64>| {
+                (file.end.min(place.end)).saturating_sub(file.start.max(place.start))
+            };
+            let most = files.iter().map(of_it).max().unwrap_or(0).min(PIECE / 2);
+            let read = files.iter().filter(|file| of_it(file) >= most);
+            for file in read.filter(|file| file.end - file.start <= LARGEST_READ) {
+                pieces.extend(file.start / PIECE..file.end.div_ceil(PIECE));
+            }
+        }
+        Ok(())
+    }
+
     fn places(&self) -> io::Result<Places> {
         let list = std::fs::read(features_path(&self.system))?;
         if Sha256::digest(&list)[..] != self.features[..] {
@@ -677,7 +701,11 @@ pub fn make(way: &Way, system: &Path, told: &mut dyn FnMut(u64, u64)) -> io::Res
         pieces.put(piece, &names.take(&pieces::place(piece, pieces.length()))?)?;
     }
     drop(names);
-    let first = way.first()?;
+    let mut first = way.first()?.into_iter().collect();
+    if !way.alone {
+        made.whole_files(&mut first)?;
+    }
+    let first: Vec<u64> = first.into_iter().collect();
     let (mut came, mut failed) = (0, None);
     pieces.bring(&first, &made, &mut |_, is_there| match is_there {
         Ok(()) => {
@@ -1023,9 +1051,10 @@ pub(crate) fn may_start(
             return Ok(());
         }
         let mut pieces = used;
+        let made = record.made(system, &fetch::remote);
+        made.whole_files(&mut pieces)?;
         if !new.is_empty() {
             // The disk itself says where they are, once all of its names are there.
-            let made = record.made(system, &fetch::remote);
             let names = made.layout(|layout| Ok(layout.names().start))? / PIECE;
             let names = (names..by.pieces().count()).chain([0]);
             let lost: Vec<u64> = names.filter(|&piece| !by.pieces().has(piece)).collect();
@@ -1332,6 +1361,42 @@ mod tests {
         assert_eq!(away.1.load(Ordering::SeqCst), 0);
         drop(by);
         std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn x_fr37_a_start_has_all_of_a_file_that_it_read_a_part_of() {
+        let some = |pieces: u64| vec![7; (pieces * PIECE) as usize];
+        // Its last piece has a little of it, and the beginning of the next one.
+        let locale = vec![7; 2 * PIECE as usize + 9000];
+        let huge = some(LARGEST_READ / PIECE + 1);
+        let image = of_files(&[
+            ("a", &locale),
+            ("b", &some(3)),
+            ("c", &some(2)),
+            ("d", &huge),
+        ]);
+        let mut way = way_of(&Arc::new(Server(image, AtomicUsize::new(0), usize::MAX)));
+        // The first block of the disk is before all files, so each begins a little after a piece does.
+        let mut read = |first: Vec<u64>| {
+            way.list.first = first;
+            let system = scratch("part").join("system");
+            make(&way, &system, &mut |_, _| ()).unwrap();
+            let record = Record::read(&system).unwrap().unwrap();
+            let pieces = Pieces::open(&system.join(SYSTEM_FILE), &record.list).unwrap();
+            let files = Features::open(way.list.features.clone()).unwrap();
+            let end = files.places().unwrap().end / PIECE;
+            let kept: Vec<u64> = (0..end).filter(|&piece| pieces.kept().has(piece)).collect();
+            assert!(kept.iter().all(|&piece| pieces.has(piece)));
+            drop(pieces);
+            std::fs::remove_dir_all(system.parent().unwrap()).unwrap();
+            kept
+        };
+        assert_eq!(read(vec![0]), [0, 1, 2]);
+        assert_eq!(read(vec![1]), [0, 1, 2]);
+        // Most of the piece where the first ends is the second's.
+        assert_eq!(read(vec![2]), [2, 3, 4, 5]);
+        // Of one that is too large only what was read.
+        assert_eq!(read(vec![20]), [20]);
     }
 
     #[test]
