@@ -241,7 +241,7 @@ impl Held {
             return Ok(());
         };
         let system = layout::system(&self.state, id);
-        system_pieces::may_start(&system, &by, &starts.files, looks.take_started())
+        system_pieces::may_start(&system, &by, starts, looks.take_started())
             .map_err(|why| format!("{id}: {why}"))
     }
 

@@ -28,21 +28,19 @@ const UNITS: [&str; 8] = [
     "lib/systemd/system",
 ];
 /// What a start, a shell and an end begin with. DSL starts the first instead of the distribution's own target.
-const FIRST: [&str; 14] = [
+///
+/// Not the targets that a computer reaches as it starts: DSL starts none of them, and what the user turned on for one is
+/// named by a unit of DSL's own.
+const FIRST: [&str; 9] = [
     "dsl-apps.target",
-    "default.target",
     "dbus.service",
     "systemd-logind.service",
     "user-runtime-dir@.service",
     "user@.service",
-    "sysinit.target",
-    "basic.target",
-    "emergency.service",
     "shutdown.target",
     "umount.target",
     "final.target",
     "poweroff.target",
-    "reboot.target",
 ];
 const GENERATORS: [&str; 4] = [
     "etc/systemd",
@@ -61,15 +59,8 @@ const PROGRAMS: [&str; 6] = [
     "bin",
 ];
 /// The words of a unit that name others which come with it.
-const LEADS: [&str; 8] = [
-    "Wants",
-    "Requires",
-    "BindsTo",
-    "Upholds",
-    "Sockets",
-    "Unit",
-    "Service",
-    "OnFailure",
+const LEADS: [&str; 7] = [
+    "Wants", "Requires", "BindsTo", "Upholds", "Sockets", "Unit", "Service",
 ];
 /// More links than any path has.
 const LINKS: usize = 40;
@@ -83,18 +74,27 @@ pub fn main() -> Result<(), String> {
     let root = Path::new("/");
     let (mut told, mut next) = (BTreeSet::new(), roots(root));
     while !next.is_empty() {
-        let files = next.iter().map(|file| file.display().to_string());
-        let body = Body::Starts(Starts {
-            distribution: distribution.trim().to_owned(),
-            files: files.collect(),
-        });
-        host.send(&encode(body)).map_err(|why| why.to_string())?;
-        // It answers once they are there, however long the computer has no connection.
-        let answer = host.recv(None).map_err(|why| why.to_string())?;
-        match decode(&answer)? {
-            Some(Body::Opened(opened)) if opened.error.is_empty() => {}
-            Some(Body::Opened(opened)) => return Err(opened.error),
-            _ => return Err("the host answered something else".into()),
+        // First what the loader reads of each, which says whether there is a program in it.
+        for of_all in [false, true] {
+            let some = next.iter().filter(|file| !of_all || !is_data(root, file));
+            let some = some.map(|file| file.display().to_string()).collect();
+            let (heads, files) = match of_all {
+                true => (Vec::new(), some),
+                false => (some, Vec::new()),
+            };
+            let body = Body::Starts(Starts {
+                distribution: distribution.trim().to_owned(),
+                files,
+                heads,
+            });
+            host.send(&encode(body)).map_err(|why| why.to_string())?;
+            // It answers once they are there, however long the computer has no connection.
+            let answer = host.recv(None).map_err(|why| why.to_string())?;
+            match decode(&answer)? {
+                Some(Body::Opened(opened)) if opened.error.is_empty() => {}
+                Some(Body::Opened(opened)) => return Err(opened.error),
+                _ => return Err("the host answered something else".into()),
+            }
         }
         let needs: BTreeSet<PathBuf> = next.iter().flat_map(|file| needs(root, file)).collect();
         told.append(&mut next);
@@ -286,6 +286,18 @@ fn libraries(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Whether `file` is a library with data alone, as ICU has all languages of the world in one of 30 MiB. Who has it
+/// loaded reads a little of that, if any.
+fn is_data(root: &Path, file: &Path) -> bool {
+    let read = || {
+        let open = File::open(below(root, file)).ok()?;
+        let mut head = Vec::new();
+        (&open).take(4096).read_to_end(&mut head).ok()?;
+        Needs::read(&open, &head)
+    };
+    read().is_some_and(|needs| !needs.has_code)
+}
+
 /// What the program or library `file` does not run without.
 fn needs(root: &Path, file: &Path) -> BTreeSet<PathBuf> {
     let Ok(open) = File::open(below(root, file)) else {
@@ -337,6 +349,8 @@ struct Needs {
     loader: Option<String>,
     libraries: Vec<String>,
     places: Vec<String>,
+    /// More than the few instructions that the linker puts in each.
+    has_code: bool,
 }
 
 impl Needs {
@@ -371,7 +385,11 @@ impl Needs {
             let (from, address) = (number(one, 8, 8)?, number(one, 16, 8)?);
             let length = number(one, 32, 8)?;
             match number(one, 0, 4)? {
-                LOAD => loads.push((address, from, length)),
+                LOAD => {
+                    // PF_X
+                    found.has_code |= number(one, 4, 4)? & 1 != 0 && length > 4096;
+                    loads.push((address, from, length));
+                }
                 DYNAMIC => dynamic = Some(part(from, length)?),
                 LOADER => found.loader = text(&part(from, length)?, 0),
                 _ => {}
@@ -460,7 +478,9 @@ mod tests {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             symlink(format!("/usr/lib/systemd/system/{target}"), at).unwrap();
         };
-        unit("multi.target", "default.target");
+        unit("multi.target", "dsl-apps.target");
+        // DSL starts no target of a computer's.
+        unit("off.service", "default.target.wants/off.service");
         // Turned on by the user, and an instance of a template.
         unit("my.socket", "multi.target.wants/my.socket");
         unit("getty@.service", "multi.target.wants/getty@tty1.service");
@@ -506,6 +526,7 @@ mod tests {
         // The loader or the C library of whichever system this runs on.
         let shell = real(Path::new("/"), Path::new("/bin/sh")).unwrap();
         let found = needs(Path::new("/"), &shell);
+        assert!(!is_data(Path::new("/"), &shell));
         assert!(
             !found.is_empty() && found.iter().all(|one| one.is_file()),
             "{found:?}"

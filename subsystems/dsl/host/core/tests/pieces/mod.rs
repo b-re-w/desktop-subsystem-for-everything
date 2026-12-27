@@ -119,8 +119,12 @@ fn taken(shell: &Shell) -> u64 {
 #[ignore = "needs DSL's kernel and the list of a distribution's pieces"]
 fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     let shell = fetched("pieces-0", Some("record"));
-    shell.must(&["true"]);
-    shell.power_off();
+    // The first start makes some files that the others read. Both are over once nothing is left that waits to begin.
+    for _ in 0..2 {
+        shell.must(&["true"]);
+        shell.run(&["systemctl", "is-system-running", "--wait"]);
+        shell.power_off();
+    }
     let (mut list, pieces) = pieces_of(&shell);
     let here = pieces.here();
     list.first = (0..list.sums.count())
@@ -135,6 +139,7 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     );
     // Each piece came by itself here, so what is there now is what was read.
     shell.must(&["true"]);
+    shell.run(&["systemctl", "is-system-running", "--wait"]);
     let all = list.sums.count();
     let features = Features::open(list.features.clone()).unwrap();
     // What a program reads that needs much of the image as it begins, in whichever distribution it runs first.
@@ -150,12 +155,13 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         );
         list.uses.extend(one);
     };
-    learn(&["python3", "-c", ""]);
+    // With what most programs in it have come first.
+    learn(&["python3", "-c", "import argparse, json, re, subprocess"]);
     look_and_run(&shell);
     let read = here_now(&shell, all);
     // These two are not run below, so what they read is not counted there.
     learn(&["perl", "-e", ""]);
-    learn(&["apt-cache", "policy"]);
+    learn(&["apt-get", "--version"]);
     std::fs::write(shell.programs.join(list_name(&shell.id)), list.bytes()).unwrap();
     shell.power_off();
     let state = shell.state.clone();
@@ -193,10 +199,19 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     let said = shell.log().len();
     let first = python(&shell);
     print_questions(&shell, said);
+    assert!(
+        first < Duration::from_secs(2),
+        "python3 took {first:?} the first time"
+    );
     println!(
         "python3 took {first:?} the first time, and {python_whole:?} where all is there: {:?} longer",
         first.saturating_sub(python_whole)
     );
+    for line in shell.log().lines() {
+        if line.contains("dsl: a start may run ") {
+            println!("{line}");
+        }
+    }
     look_and_run(&shell);
     let again = python(&shell);
     shell.power_off();
