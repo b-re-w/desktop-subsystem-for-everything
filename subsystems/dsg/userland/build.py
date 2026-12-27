@@ -7,7 +7,8 @@
     build.py check      also what is checked of the files (tools/check.py)
 
 It needs an x86_64 Linux with what dsx/kernel/xnu/build.sh needs, and rpcgen. The files are in
-<work>/root, and what failed in <work>/out/summary.txt. A library that fails does not stop the
+<work>/root, the licences that go wherever they go in <work>/out/licences, and what failed in
+<work>/out/summary.txt. A library that fails does not stop the
 others.
 
 DSX_DSG_WORK    the folder for everything that is fetched and built, by default
@@ -31,6 +32,7 @@ sys.path.insert(0, str(HERE / "tools"))
 from builder import Builder  # noqa: E402
 from check import Check  # noqa: E402
 from headers import Headers  # noqa: E402
+import licences  # noqa: E402
 from libraries import Libraries  # noqa: E402
 
 KERNEL = REPOSITORY / "dsx/kernel/xnu"
@@ -182,6 +184,9 @@ def main():
 
     libraries = Libraries(builder, {**theirs, **ours}, kernel)
     libraries.make()
+    # Whoever is given the files is given these.
+    for name in licences.write(work / "src", {**theirs, **ours}, builder.out / "licences"):
+        builder.fail("licences", name, "error: neither the source nor a file of it names a licence")
     wrong = None
     if stage == "check":
         try:

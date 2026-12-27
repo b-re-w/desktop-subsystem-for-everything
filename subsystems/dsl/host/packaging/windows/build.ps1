@@ -130,7 +130,7 @@ Copy-Item "$Cuda\*" "$stage\cuda"
 if ($Settings) { Copy-Item -Recurse $Settings "$stage\settings" }
 
 # --- The licences.
-$notices = @("$dsl\host\packaging\licenses\notices.py", "$stage\licenses", "--windows", "--host", $target,
+$notices = @("$dsl\host\packaging\licenses\notices.py", "$stage\licenses", "--version", $Version, "--windows", "--host", $target,
     "--guest", $(if ($Arch -eq "arm64") { "aarch64-unknown-linux-musl" } else { "x86_64-unknown-linux-musl" }))
 if (Get-Command uv -ErrorAction SilentlyContinue) { uv run --no-project @notices } else { python @notices }
 Assert-Success "writing the licences"
@@ -154,8 +154,10 @@ $parts = @(
     "licenses\LICENSE.txt"
     "licenses\gpl-2.0.txt"
     "licenses\crates.txt"
+    "licenses\rust-library.html"
     "licenses\guest-libraries.txt"
     "licenses\wix-ms-rl.txt"
+    "licenses\winfsp.txt"
 )
 if ($Settings) {
     $parts += "settings\DsxSettings.exe", "settings\DsxSettings.exe.config", "settings\NOTICE.txt"

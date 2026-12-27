@@ -1,0 +1,151 @@
+# Publishes a release of DSX: the release v<version> on GitHub, with the installers and packages of
+# DSL for the hosts it runs on, the sources their licences ask for, SHA256SUMS.txt, and notes from
+# the version's section of CHANGELOG.md. DSW and DSG have no installer yet, as neither runs an app.
+#
+# It runs only by hand, and nothing starts it on a push. What it may publish depends on the branch
+# it runs on (.github/scripts/release/release-branch-channel.sh), which is checked before anything
+# is built: release publishes reviewed releases, preview publishes pre-releases only, and any other
+# branch or a tag is refused. Every version below 1.0 is a pre-release. It runs in the official
+# repository alone (official-repository.sh): in a fork the first job fails.
+#
+# The version follows the rules of check-release-version.sh, which the channels of the updates rely
+# on: a stable release is X.Y.0, a pre-release X.Y.Z with Z above 0. Its section in CHANGELOG.md has
+# to have the day of the release, or the first job fails: a section without it is a draft.
+#
+# It needs no secret. So nothing it publishes is signed, and what it publishes does not update
+# itself: `dsl update` answers that the build names no list of releases. The notes say both. Once
+# the owner has made the key that signs the lists of releases, the list has to be written, signed
+# and published here, and the key's public half and the address of the lists given to the build
+# (DSL_UPDATE_KEYS and DSL_UPDATE_LISTS, subsystems/dsl/host/core/src/update.rs).
+#
+# Which hosts are in a release is said in .github/scripts/release/assets.sh. The Installer build
+# builds the installers of the others too, and one of those that fails holds no release back.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version: a pre-release X.Y.Z with Z above 0 (such as 0.0.1), from 1.0 a stable X.Y.0 too"
+        required: true
+      channel:
+        description: "The release channel. Every version below 1.0, and every release from preview, is a pre-release; stable is refused for them"
+        type: choice
+        options:
+          - prerelease
+          - stable
+        required: false
+        default: prerelease
+      replace_release:
+        description: "Replace a release of the same version that is already published (its files and its tag)"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  channel:
+    name: Check the branch, the version and the changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      channel: ${{ steps.channel.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide what this run may publish
+        id: channel
+        env:
+          REF: ${{ github.ref }}
+          VERSION: ${{ inputs.version }}
+          REQUESTED: ${{ inputs.channel }}
+          REPLACE: ${{ inputs.replace_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/release/official-repository.sh --require
+          channel="$(bash .github/scripts/release/release-branch-channel.sh "$REF" "$VERSION" "$REQUESTED")"
+          # The releases published so far decide which versions may come next.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags.txt"
+          replace=()
+          [[ "$REPLACE" != true ]] || replace=(--replace)
+          bash .github/scripts/release/check-release-version.sh check "$VERSION" "$channel" ${replace[@]+"${replace[@]}"} < "$RUNNER_TEMP/tags.txt"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "DSX $VERSION is released from ${REF#refs/heads/} on the $channel channel"
+
+      - name: Read the changelog's section
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/release/release-notes.sh section "$VERSION" CHANGELOG.md
+
+  build:
+    name: Build
+    needs: channel
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      version: ${{ inputs.version }}
+
+  publish:
+    name: Publish the release
+    needs: [channel, build]
+    # An installer that is not in the release may have failed. One that is in it and is missing
+    # fails the first step that looks for it, before anything is published.
+    if: ${{ !cancelled() && needs.channel.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools that read a package
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q rpm libarchive-tools
+
+      - name: Download the installers, the packages and the sources
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dsl-{windows,linux,macos,kernel-source}-*
+          path: .scratch/artifacts
+
+      - name: Take the files of the release and give them their names
+        run: bash .github/scripts/release/assets.sh gather --version "$VERSION" .scratch/artifacts .scratch/release
+
+      - name: Check every file and its version
+        run: bash .github/scripts/release/assets.sh check --version "$VERSION" .scratch/release
+
+      - name: Write the checksums
+        run: bash .github/scripts/release/assets.sh sums --version "$VERSION" .scratch/release
+
+      - name: Write the notes
+        run: |
+          bash .github/scripts/release/release-notes.sh notes "$VERSION" CHANGELOG.md .scratch/release > .scratch/notes.md
+          cat .scratch/notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.channel.outputs.channel }}
+          REPLACE: ${{ inputs.replace_release }}
+        run: |
+          bash .github/scripts/release/official-repository.sh --require
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            [[ "$REPLACE" == true ]] || { echo "::error::$tag is already published; run again with replace_release to replace it"; exit 1; }
+            gh release delete "$tag" --yes --cleanup-tag
+          fi
+          # The tag names the commit this run built; gh release create would take one that is there.
+          bash .github/scripts/release/check-release-tag.sh "$tag" "$GITHUB_SHA"
+          # As a pre-release, GitHub never shows it as the latest release.
+          flags=()
+          [[ "$CHANNEL" != prerelease ]] || flags=(--prerelease)
+          gh release create "$tag" .scratch/release/* --target "$GITHUB_SHA" --title "DSX $tag" \
+            --notes-file .scratch/notes.md ${flags[@]+"${flags[@]}"}
