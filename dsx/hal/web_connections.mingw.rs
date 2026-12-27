@@ -102,6 +102,9 @@ impl Connections {
                 WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
                 &WINHTTP_PROTOCOL_FLAG_HTTP2,
             );
+            // Else the connections are this process's, and stay for minutes after the session was closed. A Windows
+            // without it keeps them so.
+            let _ = new.set(WINHTTP_OPTION_DISABLE_GLOBAL_POOLING, &1i32);
             *session = Some(Arc::new(new));
         }
         session.clone()
