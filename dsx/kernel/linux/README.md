@@ -98,7 +98,8 @@ them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and 
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
 What such a file holds may come to the host only as it is read: where the host says so of a file
 (`file_comes`), whoever needs a piece of 64 KiB that is not there sleeps until the host has it, or says that
-it does not come (`fs/pieces.c`). Nobody waits with a lock that others need.
+it does not come (`fs/pieces.c`). Nobody waits with a lock that others need. A piece goes again when the host asks
+for that (`file_goes`): it is taken from every program first, and stays when one uses it meanwhile.
 
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room

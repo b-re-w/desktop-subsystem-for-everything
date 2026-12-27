@@ -416,6 +416,7 @@ void __wrap_exit_mmap(struct mm_struct *mm);
 void __wrap_exit_mmap(struct mm_struct *mm)
 {
 	hosted_leave_look(mm);
+	hosted_pieces_exit(mm);
 	free_first(mm);
 	__real_exit_mmap(mm);
 	if (atomic_dec_and_test(&mm->context.needed))
@@ -840,6 +841,15 @@ bool hosted_page_none_now(struct mm_struct *mm, unsigned long address)
 	if (pmd_none(table))
 		return true;
 	return !pmd_leaf(table) && pte_none(ptep_get(pte_offset_kernel(&table, address)));
+}
+
+/* Which page the process has at `address`, or 0 when it has none there. */
+unsigned long hosted_page_number(struct mm_struct *mm, unsigned long address)
+{
+	pmd_t *pmd = table_of(mm, address);
+	pte_t entry = pmd ? entry_of(pmd, address) : __pte(0);
+
+	return pte_present(entry) ? pte_pfn(entry) : 0;
 }
 
 #ifdef CONFIG_HOSTED_TEST_SPENT

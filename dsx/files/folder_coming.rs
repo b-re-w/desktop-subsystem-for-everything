@@ -7,11 +7,11 @@
 //! for as long as the file is open. A piece that is not what the list says is told of and comes again.
 //!
 //! Two connections are for each file ([`Connect`]). Over the first, which begins with [`NEWS`], the program
-//! says which pieces are there, and then each that comes or does not. Over the other ([`WANTS`]) it is told
-//! which are wanted. When either ends nobody brings anything any more: whoever waits hears so at once, and
+//! says which pieces are there, and then each that comes or does not, and which are to go. Over the other
+//! ([`WANTS`]) it is told which are wanted, which of those went, and which programs used. When either ends nobody brings anything any more: whoever waits hears so at once, and
 //! the next one who asks begins the connections anew. All numbers are little-endian.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::ops::Range;
@@ -36,14 +36,34 @@ pub(super) const WANTS: &[u8] = b"wants of ";
 /// What is told: a piece is there, or did not come, with the [`Errno`] that says why.
 const CAME: u8 = 1;
 const FAILED: u8 = 2;
+/// The pieces that are to go, with [`UNUSED`] on those that somebody may still use.
+const GOES: u8 = 3;
+/// On the number of a piece that is to go: it stays when a program has it in its memory.
+pub(super) const UNUSED: u64 = 1 << 63;
 /// Added to the number of a piece that is wanted: it was said to be there, and is not what it should be.
 const DOUBTED: u64 = 1 << 63;
+/// On a number instead: the piece went, or stays, or a program used it.
+const LEFT: u64 = 1 << 62;
+const STAYS: u64 = 1 << 61;
+const USED: u64 = 1 << 60;
+
+/// How many uses are told together at the most. Whoever is told wants them once a program ends, not at each.
+const USES: usize = 512;
 
 /// How many batches are asked for at the same time: one that takes long holds up no other piece.
 const MOST_AT_ONCE: usize = 6;
 
-/// What is done when a piece came or did not.
-pub(super) type News = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
+/// What there is to ask for ([`super::Folders::on_pieces`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceNews {
+    /// A piece came or did not.
+    Came,
+    /// Pieces are to go ([`super::Folders::goes`]).
+    Goes,
+}
+
+/// What is done with it.
+pub(super) type News = Arc<OnceLock<Box<dyn Fn(PieceNews) + Send + Sync>>>;
 
 fn numbers(bytes: &[u8]) -> impl Iterator<Item = u64> + '_ {
     let each = bytes.chunks_exact(8);
@@ -130,6 +150,10 @@ struct State {
     failures: u64,
     /// Those that were found wrong since they were right last.
     wrong: HashSet<u64>,
+    /// Those that are to go and that the kernel was not told of yet.
+    goes: VecDeque<u64>,
+    /// Those that programs used, until it is told.
+    used: Vec<u64>,
 }
 
 impl State {
@@ -262,14 +286,55 @@ impl Coming {
                     lock(&self.state).fail(piece, why as Errno);
                 }
             }
+            Some((&GOES, rest)) => {
+                lock(&self.state).goes.extend(numbers(rest));
+                return self.tell(PieceNews::Goes);
+            }
             _ => return,
         }
-        self.tell();
+        self.tell(PieceNews::Came);
     }
 
-    fn tell(&self) {
+    fn tell(&self, what: PieceNews) {
         if let Some(news) = self.news.get() {
-            news();
+            news(what);
+        }
+    }
+
+    pub(super) fn goes(&self, into: &mut [u64]) -> usize {
+        let mut state = lock(&self.state);
+        let count = into.len().min(state.goes.len());
+        for (to, piece) in into.iter_mut().zip(state.goes.drain(..count)) {
+            *to = piece;
+        }
+        count
+    }
+
+    pub(super) fn left(&self, piece: u64, gone: bool) {
+        if gone {
+            // Before it is said, so that whoever reads it from now on asks for it anew.
+            self.here.set(piece, false);
+            self.right.set(piece, false);
+        }
+        self.say(&[piece | if gone { LEFT } else { STAYS }]);
+    }
+
+    pub(super) fn used(&self, piece: u64, ends: bool) {
+        let used = {
+            let used = &mut lock(&self.state).used;
+            used.push(piece | USED);
+            match ends || used.len() == USES {
+                true => std::mem::take(used),
+                false => return,
+            }
+        };
+        self.say(&used);
+    }
+
+    /// Says something that nobody waits for here. When the program is not there it does not matter.
+    fn say(&self, numbers: &[u64]) {
+        if let Some(link) = lock(&self.wants).as_mut() {
+            let _ = link.wants.send(&bytes_of(numbers), None);
         }
     }
 
@@ -287,7 +352,7 @@ impl Coming {
                 state.fail(piece, errno::EIO);
             }
         }
-        self.tell();
+        self.tell(PieceNews::Came);
     }
 
     /// Whether all of the `length` bytes from `at` of `file` are there and right: `Some` with how many pieces
@@ -357,10 +422,7 @@ impl Coming {
         if wanted.is_empty() {
             return Ok(());
         }
-        let bytes: Vec<u8> = wanted
-            .iter()
-            .flat_map(|piece| piece.to_le_bytes())
-            .collect();
+        let bytes = bytes_of(wanted);
         let sent = self.joined().and_then(|()| {
             let mut wants = lock(&self.wants);
             let link = wants.as_mut().ok_or(errno::EIO)?;
@@ -374,7 +436,7 @@ impl Coming {
                 }
             }
             // Others may wait for what this one asked for.
-            self.tell();
+            self.tell(PieceNews::Came);
         })
     }
 
@@ -398,6 +460,23 @@ impl Coming {
         read_all(&self.sums, HEAD as u64 + piece * 32, &mut sum)?;
         Ok(Sha256::digest(&bytes)[..] == sum[..])
     }
+}
+
+impl Drop for Coming {
+    /// The file is closed: what programs used of it is told now.
+    fn drop(&mut self) {
+        let used = std::mem::take(&mut lock(&self.state).used);
+        if !used.is_empty() {
+            self.say(&used);
+        }
+    }
+}
+
+fn bytes_of(numbers: &[u64]) -> Vec<u8> {
+    numbers
+        .iter()
+        .flat_map(|number| number.to_le_bytes())
+        .collect()
 }
 
 fn read_all(file: &File, at: u64, into: &mut [u8]) -> io::Result<()> {
@@ -457,6 +536,22 @@ pub struct Bringing {
     from: Arc<dyn Bytes>,
     reconnects: Option<Reconnects>,
     state: Mutex<Brings>,
+    /// Held by who has pieces go: one at a time.
+    leaves: Mutex<()>,
+    on_used: OnceLock<Uses>,
+}
+
+/// Hears which pieces programs used.
+type Uses = Box<dyn Fn(&[u64]) + Send + Sync>;
+
+/// Pieces that the kernel is asked to let go of.
+struct Going {
+    left: BTreeSet<u64>,
+    also_kept: bool,
+    gone: Vec<u64>,
+    failed: Option<io::Error>,
+    /// Dropped when each has its answer, or when nobody is there any more to give one.
+    over: Sender<()>,
 }
 
 #[derive(Default)]
@@ -474,6 +569,7 @@ struct Brings {
     more: BTreeSet<u64>,
     queue: Vec<u64>,
     is_queued: bool,
+    going: Option<Going>,
     /// The host's word on the connection, while some wait for it.
     follows: Option<Box<dyn Send>>,
     /// The file is another's by now.
@@ -488,6 +584,8 @@ impl Bringing {
             from,
             reconnects: None,
             state: Mutex::default(),
+            leaves: Mutex::default(),
+            on_used: OnceLock::new(),
         })
     }
 
@@ -503,6 +601,8 @@ impl Bringing {
             from,
             reconnects: Some(reconnects),
             state: Mutex::default(),
+            leaves: Mutex::default(),
+            on_used: OnceLock::new(),
         })
     }
 
@@ -516,10 +616,113 @@ impl Bringing {
             state.waiting.clear();
             state.queue.clear();
             state.away.clear();
+            state.going = None;
             state.follows.take()
         };
         drop(follows);
         self.pieces.close();
+    }
+
+    /// Has `tell` called with the pieces that programs used, as they end or once many were. Said once.
+    pub fn on_used(&self, tell: impl Fn(&[u64]) + Send + Sync + 'static) {
+        let _ = self.on_used.set(Box::new(tell));
+    }
+
+    /// Lets go of those of `these` that are there, and gives which went, once the host has their room back.
+    /// The kernel takes each from every program first. One that somebody uses at that moment stays.
+    ///
+    /// With `unused` one stays as well that a program has in its memory or that is kept ([`Pieces::keep`]).
+    /// Without it such a program has it come anew when it goes on.
+    pub fn leave(&self, these: &[u64], unused: bool) -> io::Result<Vec<u64>> {
+        let _one = lock(&self.leaves);
+        let mut gone = Vec::new();
+        loop {
+            let over = {
+                let mut state = lock(&self.state);
+                if state.is_over {
+                    return Err(ErrorKind::BrokenPipe.into());
+                }
+                let here = self.pieces.here();
+                let kept = self.pieces.kept();
+                let left: BTreeSet<u64> = (these.iter().copied())
+                    .filter(|&piece| here.has(piece) && !(unused && kept.has(piece)))
+                    .collect();
+                match state.readers.len() {
+                    // No kernel has the file open. One that opens it now waits to hear what is there.
+                    0 => {
+                        for piece in left {
+                            if self.pieces.let_go(piece, !unused)? {
+                                gone.push(piece);
+                            }
+                        }
+                        return Ok(gone);
+                    }
+                    1 if left.is_empty() => return Ok(gone),
+                    1 => {}
+                    // Each would have to let go of it.
+                    _ => return Err(ErrorKind::ResourceBusy.into()),
+                }
+                let mark = if unused { UNUSED } else { 0 };
+                let numbers: Vec<u64> = left.iter().map(|piece| piece | mark).collect();
+                let (tell, over) = channel();
+                state.going = Some(Going {
+                    left,
+                    also_kept: !unused,
+                    gone: Vec::new(),
+                    failed: None,
+                    over: tell,
+                });
+                let said = [&[GOES][..], &bytes_of(&numbers)].concat();
+                state
+                    .readers
+                    .retain(|_, reader| reader.send(said.clone()).is_ok());
+                over
+            };
+            // It ends with what tells of it.
+            let _ = over.recv();
+            let going = lock(&self.state).going.take();
+            let Some(mut going) = going else {
+                return Err(ErrorKind::BrokenPipe.into());
+            };
+            gone.append(&mut going.gone);
+            if let Some(why) = going.failed {
+                return Err(why);
+            }
+            if going.left.is_empty() {
+                return Ok(gone);
+            }
+            // The kernel's process went before it answered: what is left may go without it.
+        }
+    }
+
+    /// What the kernel's process says of a piece that is to go.
+    fn left(&self, piece: u64, is_let_go: bool) {
+        let mut state = lock(&self.state);
+        let Some(going) = state.going.as_mut() else {
+            return;
+        };
+        if !going.left.remove(&piece) {
+            return;
+        }
+        if is_let_go {
+            match self.pieces.let_go(piece, going.also_kept) {
+                Ok(true) => going.gone.push(piece),
+                Ok(false) => {}
+                Err(why) => going.failed = Some(why),
+            }
+        }
+        if going.left.is_empty() {
+            let _ = going.over.send(());
+        }
+    }
+
+    /// A reader went.
+    fn without(&self, reader: u64) {
+        let mut state = lock(&self.state);
+        state.readers.remove(&reader);
+        if let (Some(going), true) = (&state.going, state.readers.is_empty()) {
+            let _ = going.over.send(());
+        }
     }
 
     /// The file that comes.
@@ -617,7 +820,7 @@ impl Bringing {
             told.into_iter()
                 .try_for_each(|one| connection.send(&one, None))
         });
-        lock(&self.state).readers.remove(&reader);
+        self.without(reader);
         done
     }
 
@@ -626,13 +829,32 @@ impl Bringing {
     pub(super) fn hear(self: &Arc<Self>, reader: u64, connection: &mut Passing) -> io::Result<()> {
         let heard = loop {
             match connection.receive() {
-                Ok(Some((wanted, _))) => self.want(numbers(&wanted)),
+                Ok(Some((said, _))) => self.heard(&said),
                 Ok(None) => break Ok(()),
                 Err(why) => break Err(why),
             }
         };
-        lock(&self.state).readers.remove(&reader);
+        self.without(reader);
         heard
+    }
+
+    fn heard(self: &Arc<Self>, said: &[u8]) {
+        let mut used = Vec::new();
+        let mut wanted = Vec::new();
+        for number in numbers(said) {
+            let piece = number & !(DOUBTED | LEFT | STAYS | USED);
+            match number & !piece {
+                LEFT => self.left(piece, true),
+                STAYS => self.left(piece, false),
+                USED if piece < self.pieces.count() => used.push(piece),
+                0 | DOUBTED => wanted.push(number),
+                _ => {}
+            }
+        }
+        if let (Some(tell), false) = (self.on_used.get(), used.is_empty()) {
+            tell(&used);
+        }
+        self.want(wanted.into_iter());
     }
 
     fn say(&self, what: Vec<u8>) {

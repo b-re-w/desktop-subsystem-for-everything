@@ -263,9 +263,37 @@ fn ended_program(by_touch: bool) -> Vec<u8> {
     it.end()
 }
 
+/// The program has a page of "second" as its memory, says [`WAITS`], and for some seconds finds in it, as in what
+/// it reads of the file, what is there, whatever the host does with the piece.
+fn going_program() -> Vec<u8> {
+    let mut it = begun();
+    let text = format!("{WAITS}\n");
+    let text_at = put(&mut it.data, text.as_bytes());
+    let (second, to, tenth) = (page(16), page(1), it.tenth);
+    it.map(SECOND, second, 25);
+    let steps = &mut it.steps;
+    steps.read(second);
+    steps.expect(FILLED.into(), 41);
+    steps.call(number::WRITE, &[1, text_at, text.len() as u64]);
+    let mut again = Steps::default();
+    again.call(number::NANOSLEEP, &[tenth, 0]);
+    again.read(second);
+    again.expect(FILLED.into(), 42);
+    again.write(to, 0);
+    reads(&mut again, SECOND, to, 8, 43);
+    again.read(to);
+    again.expect(FILLED.into(), 44);
+    steps.times(50, &again);
+    it.end()
+}
+
 /// Runs `program` as the first of a guest whose disk comes a piece at a time. `waits` is called with the kernel's
 /// process once the program said [`WAITS`]. Returns the disk's file.
-fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> Arc<Pieces> {
+fn run(
+    name: &str,
+    program: &[u8],
+    waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
+) -> Arc<Pieces> {
     // A socket's path is short on every host.
     let scratch = std::env::temp_dir().join(format!("dsx-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -281,7 +309,7 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
     });
     let offered = Arc::new(Offered::new());
     let by = Bringing::new(Arc::clone(&pieces), from);
-    offered.bring("system", "/system.erofs", by);
+    offered.bring("system", "/system.erofs", Arc::clone(&by));
     offered.lend("system", &folder).unwrap();
     let place = match cfg!(windows) {
         true => format!(r"\\.\pipe\dsx-{name}-{}", std::process::id()),
@@ -328,7 +356,8 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
             said.extend(&some[..count]);
             if said.windows(WAITS.len()).any(|it| it == WAITS.as_bytes()) {
                 if let Some(waits) = waits.take() {
-                    std::thread::spawn(move || waits(number));
+                    let by = Arc::clone(&by);
+                    std::thread::spawn(move || waits(number, &by));
                 }
             }
         }
@@ -358,7 +387,7 @@ fn run(name: &str, program: &[u8], waits: impl FnOnce(u32) + Send + 'static) -> 
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_thread_that_waits_for_a_piece_holds_up_nothing_and_one_that_does_not_come_is_an_error()
 {
-    let pieces = run("beside", &beside_program(), |_| ());
+    let pieces = run("beside", &beside_program(), |_, _| ());
     // Nothing came that nobody read.
     let here = pieces.here();
     for file in [SLOW, FIRST, SECOND] {
@@ -370,7 +399,7 @@ fn x_fr36_a_thread_that_waits_for_a_piece_holds_up_nothing_and_one_that_does_not
 #[test]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_whose_memory_does_not_come_gets_a_signal_and_no_other_does() {
-    let pieces = run("broken", &broken_program(), |_| ());
+    let pieces = run("broken", &broken_program(), |_, _| ());
     assert!(!pieces.has(piece_of(BROKEN)));
 }
 
@@ -492,7 +521,9 @@ mod host {
 #[cfg(any(windows, target_os = "linux"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_that_the_host_ends_as_it_reads_a_piece_leaves_nothing_in_the_way() {
-    let pieces = run("ended-read", &ended_program(false), end_who_waits);
+    let pieces = run("ended-read", &ended_program(false), |kernel, _| {
+        end_who_waits(kernel)
+    });
     assert!(pieces.has(piece_of(SLOW)));
 }
 
@@ -500,6 +531,33 @@ fn x_fr36_a_program_that_the_host_ends_as_it_reads_a_piece_leaves_nothing_in_the
 #[cfg(any(windows, target_os = "linux"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_that_the_host_ends_as_it_touches_a_piece_leaves_nothing_in_the_way() {
-    let pieces = run("ended-touch", &ended_program(true), end_who_waits);
+    let pieces = run("ended-touch", &ended_program(true), |kernel, _| {
+        end_who_waits(kernel)
+    });
     assert!(pieces.has(piece_of(SLOW)));
+}
+
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
+    let (tell, told) = channel();
+    let program = going_program();
+    let pieces = run("goes", &program, move |_, by| {
+        let piece = piece_of(SECOND);
+        // The program has it, so nobody takes it who asks for what is unused.
+        let unused = by.leave(&[piece], true).unwrap();
+        let mut went = 0;
+        for _ in 0..20 {
+            went += by.leave(&[piece], false).unwrap().len();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        tell.send((unused, went)).unwrap();
+    });
+    let (unused, went) = told.recv().unwrap();
+    assert_eq!(unused, [], "a piece in a program's memory is in use");
+    assert!(went > 1, "it went {went} times");
+    assert!(
+        pieces.has(piece_of(SECOND)),
+        "the program read it after that"
+    );
 }

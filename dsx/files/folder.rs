@@ -45,7 +45,7 @@ mod held;
 mod offered;
 
 pub use crate::passing::Passing;
-pub use coming::{Bringing, Reconnects};
+pub use coming::{Bringing, PieceNews, Reconnects};
 pub use held::held;
 pub use offered::{Connect, Offered};
 
@@ -812,9 +812,36 @@ impl Folders {
         coming.ready(open.file()?, at, length, asked)
     }
 
-    /// Has `tell` called whenever a piece came that was asked for, or did not come. Said once.
-    pub fn on_pieces(&self, tell: impl Fn() + Send + Sync + 'static) {
+    /// Has `tell` called whenever a piece came that was asked for, or did not come, and when some are to
+    /// go. Said once.
+    pub fn on_pieces(&self, tell: impl Fn(PieceNews) + Send + Sync + 'static) {
         let _ = self.shelf.news.set(Box::new(tell));
+    }
+
+    /// Writes the numbers of the next pieces of an open file that are to go into `into`, and gives how many.
+    /// Those with [`Folders::UNUSED`] stay when a program has them in its memory.
+    pub fn goes(&self, open: u64, into: &mut [u64]) -> Result<usize, Errno> {
+        let open = self.known(open)?;
+        let coming = open.coming.get().ok_or(errno::EINVAL)?;
+        Ok(coming.goes(into))
+    }
+
+    /// In a number that [`Folders::goes`] gives.
+    pub const UNUSED: u64 = coming::UNUSED;
+
+    /// Whether a piece that was to go is gone: nobody reads it before [`Folders::ready`] says that it is
+    /// there.
+    pub fn left(&self, open: u64, piece: u64, gone: bool) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        open.coming.get().ok_or(errno::EINVAL)?.left(piece, gone);
+        Ok(())
+    }
+
+    /// A program used a piece. `ends` says that it had it in its memory and ended.
+    pub fn used(&self, open: u64, piece: u64, ends: bool) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        open.coming.get().ok_or(errno::EINVAL)?.used(piece, ends);
+        Ok(())
     }
 
     /// The host's own open file behind `open`, for what is done with it as memory.

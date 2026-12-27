@@ -611,9 +611,15 @@ static int disk_change(struct disk *disk, struct bio *bio)
 /* Reads what `bio` asks for. */
 static int disk_read(struct disk *disk, struct bio *bio)
 {
+	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
 	int error;
 
-	error = pieces_ready(&disk->pieces, bio->bi_iter.bi_sector << SECTOR_SHIFT, bio->bi_iter.bi_size);
+	/* Between the two they may have gone again. */
+	do {
+		error = pieces_ready(&disk->pieces, at, length);
+		if (!error)
+			error = pieces_use(&disk->pieces, at, length);
+	} while (error == -EAGAIN);
 	if (error)
 		return error;
 	if (disk->room)
@@ -621,6 +627,7 @@ static int disk_read(struct disk *disk, struct bio *bio)
 	error = disk_transfer(disk, bio, false);
 	if (disk->room)
 		room_use_end(disk->room);
+	pieces_use_end(&disk->pieces);
 	return error;
 }
 
@@ -943,7 +950,10 @@ static int disk_add(struct device *parent, const char *name, const char *path, b
 			error = come;
 			goto end;
 		}
-		disk->pieces.come = come;
+		if (come)
+			error = pieces_come(&disk->pieces);
+		if (error)
+			goto end;
 	}
 	if (writable) {
 		disk->cipher = disk_cipher(name);
@@ -1041,6 +1051,23 @@ static int disk_remove(const char *name)
 	disk_end(disk);
 	put_disk(gendisk);
 	return 0;
+}
+
+/* The host wants pieces of some disk's file to go. */
+static void disks_go(struct work_struct *work)
+{
+	struct disk *disk;
+
+	mutex_lock(&disks_lock);
+	list_for_each_entry(disk, &disks, among)
+		pieces_go(&disk->pieces);
+	mutex_unlock(&disks_lock);
+}
+static DECLARE_WORK(goes, disks_go);
+
+void hosted_goes_interrupt(void)
+{
+	schedule_work(&goes);
 }
 
 /* What the command line asks for. It is kept as long as the kernel runs. */

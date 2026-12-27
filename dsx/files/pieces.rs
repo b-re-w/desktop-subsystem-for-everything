@@ -481,6 +481,20 @@ impl Pieces {
         self.empty(piece)
     }
 
+    /// Lets go of a piece of a file that is lent, which the kernel has let go of. Of a kept one only when
+    /// `also_kept`. Whether it went.
+    pub(crate) fn let_go(&self, piece: u64, also_kept: bool) -> io::Result<bool> {
+        let _turn = self.turn(piece);
+        {
+            let mut note = self.note();
+            if !note.here.has(piece) || (note.kept.has(piece) && !also_kept) {
+                return Ok(false);
+            }
+            note.say(piece, false)?;
+        }
+        self.empty(piece).map(|()| true)
+    }
+
     fn empty(&self, piece: u64) -> io::Result<()> {
         let place = place(piece, self.length);
         self.with(|files| files.file.clear(place.start, place.end - place.start))

@@ -188,6 +188,9 @@ struct thread_struct {
 	bool touched_told;
 	/* The part of a file that the task is not to wait for, as it holds locks for a fault (fs/pieces.c). */
 	struct pieces_wanted *pieces_wanted;
+	/* How often the task began to use such a file's pages and did not end it, and what counts it (fs/pieces.c). */
+	unsigned int pieces_uses;
+	int pieces_count;
 	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
 	struct vm_area_struct *faulted;
 	/* The thread's way into the kernel's code in its compartment (kernel/door.c). */

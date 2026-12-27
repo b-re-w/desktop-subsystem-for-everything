@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use dsx_files::bytes::Bytes;
 use dsx_files::errno;
-use dsx_files::folder::{Bringing, Connect, Folders, Offered, Reconnects, READ};
+use dsx_files::folder::{Bringing, Connect, Folders, Offered, PieceNews, Reconnects, READ};
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 
@@ -117,6 +117,7 @@ struct Both {
     by: Arc<Bringing>,
     follows: Mutex<Receiver<Box<dyn Fn() + Send + Sync>>>,
     news: Mutex<Receiver<()>>,
+    goes: Mutex<Receiver<()>>,
 }
 
 const PATH: &str = "/system.erofs";
@@ -161,8 +162,14 @@ fn both(name: &str) -> Both {
     let folders = Folders::new(&[]).unwrap();
     let (tell, news) = channel();
     let tell = Mutex::new(tell);
-    folders.on_pieces(move || {
-        let _ = tell.lock().unwrap().send(());
+    let (goes, wanted) = channel();
+    let goes = Mutex::new(goes);
+    folders.on_pieces(move |news| {
+        let to = match news {
+            PieceNews::Came => &tell,
+            PieceNews::Goes => &goes,
+        };
+        let _ = to.lock().unwrap().send(());
     });
     let connect = Connect::new(move || connect_passing(&place, Keeper::User));
     folders.follow(connect).unwrap();
@@ -180,6 +187,7 @@ fn both(name: &str) -> Both {
         by,
         follows: Mutex::new(follows),
         news: Mutex::new(news),
+        goes: Mutex::new(wanted),
     }
 }
 
@@ -286,6 +294,68 @@ fn x_fr38_what_belongs_with_a_piece_comes_by_itself_and_holds_up_nobody() {
     }
     assert!(!both.by.pieces().has(7) && !both.by.pieces().has(11));
     assert_eq!(both.by.pieces().kept().count(), 0, "nobody chose them");
+}
+
+#[test]
+fn x_nfr11_pieces_go_once_the_kernel_let_go_of_them_and_those_in_use_stay() {
+    let both = Arc::new(both("goes"));
+    for piece in [3, 4, 5] {
+        assert_eq!(both.wait(piece, &mut 0), Ok(1));
+    }
+    let of = Arc::clone(&both);
+    let leaves = std::thread::spawn(move || of.by.leave(&[3, 4, 5, 19], true).unwrap());
+    both.goes.lock().unwrap().recv().unwrap();
+    let mut numbers = [0; 2];
+    let mut all: Vec<u64> = Vec::new();
+    while let count @ 1.. = both.folders.goes(both.open, &mut numbers).unwrap() {
+        all.extend(&numbers[..count]);
+    }
+    // Piece 19 is not there.
+    assert_eq!(all, [3, 4, 5].map(|piece| piece | Folders::UNUSED));
+    assert!(
+        both.by.pieces().has(3),
+        "nothing goes before the kernel says so"
+    );
+    both.folders.left(both.open, 3, true).unwrap();
+    both.folders.left(both.open, 4, false).unwrap();
+    both.folders.left(both.open, 5, true).unwrap();
+    assert_eq!(leaves.join().unwrap(), [3, 5]);
+    let pieces = both.by.pieces();
+    assert_eq!(
+        [3, 4, 5].map(|piece| pieces.has(piece)),
+        [false, true, false]
+    );
+    // Who reads it next has it come again.
+    let mut asked = 0;
+    assert_eq!(both.wait(3, &mut asked), Ok(1));
+    assert!(both.is_whole(3));
+    assert_eq!(both.from.times(3), 2);
+    // With nobody who has the file open there is nobody to ask.
+    both.folders.close(both.open);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while both.by.leave(&[3], false).unwrap().is_empty() {
+        assert!(std::time::Instant::now() < end);
+    }
+    assert!(!pieces.has(3));
+}
+
+#[test]
+fn x_fr38_what_programs_used_is_told() {
+    let both = both("used");
+    let (tell, told) = channel();
+    let tell = Mutex::new(tell);
+    both.by
+        .on_used(move |pieces| tell.lock().unwrap().send(pieces.to_vec()).unwrap());
+    // As pieces are shown first nobody is woken for each, and with the end of a program all are told.
+    both.folders.used(both.open, 3, false).unwrap();
+    both.folders.used(both.open, 4, false).unwrap();
+    assert!(told.try_recv().is_err());
+    both.folders.used(both.open, 4, true).unwrap();
+    assert_eq!(told.recv().unwrap(), [3, 4, 4]);
+    // Or with the end of the file.
+    both.folders.used(both.open, 6, false).unwrap();
+    both.folders.close(both.open);
+    assert_eq!(told.recv().unwrap(), [6]);
 }
 
 #[test]

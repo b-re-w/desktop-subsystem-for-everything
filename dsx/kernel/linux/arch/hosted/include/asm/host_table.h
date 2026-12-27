@@ -1412,6 +1412,19 @@ struct hosted_host {
 	 */
 	long (*file_comes)(unsigned long open);
 	long (*file_ready)(unsigned long open, unsigned long at, unsigned long length, unsigned long *asked);
+	/*
+	 * The host wants pieces of a file that comes to go again, since nobody uses them or the user said so.
+	 * file_goes gives the numbers of `capacity` of them at most, and how many; with HOSTED_PIECE_UNUSED in it, one that
+	 * is to stay when a program has it in its memory. The host sets HOSTED_IRQ_GOES in the first processor's word when
+	 * there are some. The kernel says with file_left of each whether it is gone (1): nothing of it is shown, and nobody
+	 * reads or shows it again before file_ready says that it is there. Or that somebody uses it (0), and it stays.
+	 *
+	 * file_used says that a program used piece `piece`: as it is shown first, and with `ends` as a program that had the
+	 * file in its memory ends, once a day for each.
+	 */
+	long (*file_goes)(unsigned long open, unsigned long *pieces, unsigned long capacity);
+	void (*file_left)(unsigned long open, unsigned long piece, unsigned long gone);
+	void (*file_used)(unsigned long open, unsigned long piece, unsigned long ends);
 };
 
 #endif

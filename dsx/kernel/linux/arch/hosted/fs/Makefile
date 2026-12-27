@@ -26,7 +26,7 @@ endif
 
 # Numbers that only one of the kernel's own files knows, as asm-offsets.h has them.
 ifdef CONFIG_HOSTED_DISK
-$(obj)/disk.o: $(obj)/dax-offsets.h
+$(obj)/disk.o $(obj)/pieces.o: $(obj)/dax-offsets.h
 $(obj)/dax-offsets.h: $(obj)/dax-offsets.s FORCE
 	$(call filechk,offsets,__HOSTED_DAX_OFFSETS_H__)
 targets += dax-offsets.s

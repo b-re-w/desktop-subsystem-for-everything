@@ -352,6 +352,10 @@ struct hosted_network {
 #define HOSTED_IRQ_GONE		1048576UL
 /* A piece of a file came, or did not (file_ready). Only the first processor gets it. */
 #define HOSTED_IRQ_PIECES	2097152UL
+/* The host wants pieces of a file to go (file_goes). Only the first processor gets it. */
+#define HOSTED_IRQ_GOES		4194304UL
+/* In a number that file_goes gives: the piece stays when a program has it in its memory. */
+#define HOSTED_PIECE_UNUSED	(1UL << 63)
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, one
@@ -510,8 +514,20 @@ void hosted_gone_interrupt(void);
 #ifdef CONFIG_HOSTED_DISK
 /* In fs/pieces.c. */
 void hosted_pieces_interrupt(void);
+/* Says what files that come `mm`, which nobody has any more, had in its memory. */
+void hosted_pieces_exit(struct mm_struct *mm);
+/* In fs/disk.c. */
+void hosted_goes_interrupt(void);
 #else
 static inline void hosted_pieces_interrupt(void)
+{
+}
+
+static inline void hosted_pieces_exit(struct mm_struct *mm)
+{
+}
+
+static inline void hosted_goes_interrupt(void)
 {
 }
 #endif

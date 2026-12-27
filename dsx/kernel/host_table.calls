@@ -1119,3 +1119,14 @@ value empties_for_all u64
 /// after that: a piece that did not come since the first time fails, and one that did not before is asked for anew.
 call file_comes(open: u64) -> i64
 call file_ready(open: u64, at: u64, length: u64, asked: words_out) -> i64
+/// The host wants pieces of a file that comes to go again, since nobody uses them or the user said so.
+/// file_goes gives the numbers of `capacity` of them at most, and how many; with HOSTED_PIECE_UNUSED in it, one that
+/// is to stay when a program has it in its memory. The host sets HOSTED_IRQ_GOES in the first processor's word when
+/// there are some. The kernel says with file_left of each whether it is gone (1): nothing of it is shown, and nobody
+/// reads or shows it again before file_ready says that it is there. Or that somebody uses it (0), and it stays.
+///
+/// file_used says that a program used piece `piece`: as it is shown first, and with `ends` as a program that had the
+/// file in its memory ends, once a day for each.
+call file_goes(open: u64, pieces: words_out, capacity: u64) -> i64
+call file_left(open: u64, piece: u64, gone: u64)
+call file_used(open: u64, piece: u64, ends: u64)
