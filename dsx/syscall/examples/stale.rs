@@ -7,6 +7,10 @@
 //! touches a page, the page goes in one of these ways, and a second processor reads and writes there. What it
 //! finds is the page's old memory, the new one, or nothing.
 //!
+//! The other half asks the same of a partition that is gone: each guest process has a partition of its own
+//! with its page tables at one and the same address, so partitions are made and go one after the other here,
+//! each with a page of its own there, and each has to find its own.
+//!
 //!   stale [<rounds>]
 //!
 //! What it finds does not make it fail.
@@ -23,12 +27,13 @@ fn main() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod probe {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::ptr::null;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Hypervisor::*;
     use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
 
     const PAGE: usize = 4096;
     /// What is attached at once: a piece of 64 KiB, whose first page is the one that goes.
@@ -73,6 +78,42 @@ mod probe {
         RunsAfter,
         /// The page is taken up for writing (`WHvAdviseGpaRange`) after the second is made.
         TakenUp,
+        /// Nothing, and the second one is made and runs on another of the computer's processors.
+        Elsewhere,
+        /// The first one ran on both of the computer's processors before the page went. It runs on one of
+        /// them after the second is made, which then runs on the other.
+        RunsElsewhere,
+        /// The first one ran on both, and another page is attached and detached at another address after the
+        /// second is made, which then runs on the other.
+        Detaches,
+        /// The same, before the second is made.
+        DetachesBefore,
+        /// The second one itself runs an instruction on another page first.
+        Itself,
+    }
+
+    impl Between {
+        /// Whether the first one runs on both of the computer's processors before the page goes.
+        fn on_both(self) -> bool {
+            matches!(
+                self,
+                Between::RunsElsewhere | Between::Detaches | Between::DetachesBefore
+            )
+        }
+
+        /// Whether the second one is on the computer's other processor.
+        fn apart(self) -> bool {
+            self.on_both() || self == Between::Elsewhere
+        }
+    }
+
+    /// Has this thread run on processor `index` of the computer alone.
+    fn runs_on(index: u32) {
+        // SAFETY: takes no pointers, and the handle is this thread's own.
+        assert_ne!(
+            unsafe { SetThreadAffinityMask(GetCurrentThread(), 1 << index) },
+            0
+        );
     }
 
     const GOES: [Goes; 5] = [
@@ -82,13 +123,18 @@ mod probe {
         Goes::MadeAgain,
         Goes::Viewed,
     ];
-    const BETWEEN: [Between; 6] = [
+    const BETWEEN: [Between; 11] = [
         Between::Nothing,
         Between::MadeBefore,
         Between::Runs,
         Between::Stopped,
         Between::RunsAfter,
         Between::TakenUp,
+        Between::Elsewhere,
+        Between::RunsElsewhere,
+        Between::Detaches,
+        Between::DetachesBefore,
+        Between::Itself,
     ];
 
     struct Partition {
@@ -133,6 +179,19 @@ mod probe {
             // SAFETY: the caller keeps the memory for as long as the partition is there.
             check("attach", unsafe {
                 WHvMapGpaRange(self.handle, memory.cast(), DATA_AT, LEN as u64, ALL)
+            });
+        }
+
+        /// Attaches a page elsewhere, that no processor touches, and takes it away again.
+        fn detaches(&self) {
+            const AT: u64 = 1 << 24;
+            // SAFETY: the code's page is there for as long as this.
+            check("attach elsewhere", unsafe {
+                WHvMapGpaRange(self.handle, self.code.cast(), AT, PAGE as u64, ALL)
+            });
+            // SAFETY: takes no pointers.
+            check("detach elsewhere", unsafe {
+                WHvUnmapGpaRange(self.handle, AT, PAGE as u64)
             });
         }
 
@@ -287,6 +346,7 @@ mod probe {
         };
         let other = own(LEN);
         let mut now = memory;
+        runs_on(0);
         // Before the partition, so that nothing it still had is freed under it.
         let found = {
             let partition = Partition::new();
@@ -302,6 +362,11 @@ mod probe {
             }
             assert_eq!(partition.reads(0), Found::Old);
             assert_eq!(partition.run(0, 16, OLD).0, WHvRunVpExitReasonX64Halt);
+            if between.on_both() {
+                runs_on(1);
+                assert_eq!(partition.reads(0), Found::Old);
+                runs_on(0);
+            }
 
             // SAFETY: as above. The first processor does not run meanwhile.
             unsafe {
@@ -345,13 +410,16 @@ mod probe {
                     });
                     partition.run(0, 32, 0);
                 }
+                Between::DetachesBefore => partition.detaches(),
                 _ => {}
             }
             if between != Between::MadeBefore {
                 partition.make(1);
             }
             match between {
-                Between::RunsAfter => _ = partition.run(0, 32, 0),
+                Between::RunsAfter | Between::RunsElsewhere => _ = partition.run(0, 32, 0),
+                Between::Detaches => partition.detaches(),
+                Between::Itself => _ = partition.run(1, 32, 0),
                 Between::TakenUp => {
                     let range = WHV_MEMORY_RANGE_ENTRY {
                         GuestAddress: DATA_AT,
@@ -374,6 +442,9 @@ mod probe {
                     };
                 }
                 _ => {}
+            }
+            if between.apart() {
+                runs_on(1);
             }
             let found = partition.reads(1);
             // Only where there is a page now does the process have something to compare.
@@ -402,10 +473,61 @@ mod probe {
         found
     }
 
+    /// Makes `count` partitions, of which `ALIVE` are there at a time, and says how many found another page
+    /// than their own, had what they wrote go elsewhere, and had their page written to by a later one.
+    fn one_after_the_other(count: usize) -> [usize; 3] {
+        const ALIVE: usize = 8;
+        let mut alive: VecDeque<(Partition, *mut u8, u8)> = VecDeque::new();
+        // The pages of those that are gone stay for as long again, to see who writes there.
+        let mut gone: VecDeque<(*mut u8, u8)> = VecDeque::new();
+        let mut wrong = [0; 3];
+        // SAFETY: the page is this function's, its partition is gone, and it is not used after this.
+        let checked = |wrong: &mut [usize; 3], (memory, has): (*mut u8, u8)| unsafe {
+            wrong[2] += usize::from(memory.read_volatile() != has);
+            VirtualFree(memory.cast(), 0, MEM_RELEASE);
+        };
+        for number in 0..count {
+            // Neighbours in time differ, and a page of zeros is nobody's.
+            let has = (number % 100 + 1) as u8;
+            let writes = has + 100;
+            let memory = own(LEN);
+            // SAFETY: the page is new, and no processor has it yet.
+            unsafe { memory.write_volatile(has) };
+            let partition = Partition::new();
+            partition.attach(memory);
+            partition.make(0);
+            let (reason, al) = partition.run(0, 0, 0);
+            wrong[0] += usize::from(reason != WHvRunVpExitReasonX64Halt || al != has);
+            let (reason, _) = partition.run(0, 16, writes);
+            // SAFETY: the page is there, and the processor left.
+            let there = unsafe { memory.read_volatile() };
+            wrong[1] += usize::from(reason != WHvRunVpExitReasonX64Halt || there != writes);
+            alive.push_back((partition, memory, there));
+            if alive.len() > ALIVE {
+                let (partition, memory, has) = alive.pop_front().expect("there are some");
+                drop(partition);
+                gone.push_back((memory, has));
+            }
+            if gone.len() > ALIVE {
+                checked(&mut wrong, gone.pop_front().expect("there are some"));
+            }
+        }
+        for (partition, memory, has) in alive {
+            drop(partition);
+            gone.push_back((memory, has));
+        }
+        gone.into_iter().for_each(|one| checked(&mut wrong, one));
+        wrong
+    }
+
     pub fn main() {
         let rounds = std::env::args()
             .nth(1)
             .map_or(10, |rounds| rounds.parse().expect("how many rounds"));
+        println!(
+            "processor: {}",
+            std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default()
+        );
         let mut wrong = 0;
         for goes in GOES {
             for between in BETWEEN {
@@ -427,6 +549,12 @@ mod probe {
                 );
             }
         }
+        let count = rounds * 100;
+        let [found, wrote, written] = one_after_the_other(count);
+        println!(
+            "partitions one after the other, {count}: {found} found another page than their own, \
+             {wrote} wrote elsewhere, {written} pages were written to by another"
+        );
         println!("stale: {wrong} times another page than the one that is there");
     }
 }
