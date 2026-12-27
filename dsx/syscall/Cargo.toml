@@ -51,6 +51,8 @@ libc = "0.2"
 # Which of the computer's processors are fast, for examples/cost.rs, and the host's clock that a
 # process's creation is told by and the time a thread ran, for examples/start.rs.
 windows-sys = { version = "0.61", features = [
+    # The test that has a process hold none of its pages while code writes to them.
+    "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_WindowsProgramming",
 ] }

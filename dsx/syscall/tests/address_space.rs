@@ -5,9 +5,12 @@
 //! running.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use dsx_memory::{AddressSpace, Attach, Change, Pool, PAGE};
+use dsx_memory::{AddressSpace, Attach, Change, Pool, PAGE, VIEW};
+use dsx_syscall::x86_64::Reg;
 use dsx_syscall::{Access, Compartment, Exit, SyscallTrap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use windows_sys::Win32::System::Memory::VirtualUnlock;
 
 const CODE_AT: u64 = 0x40_0000;
 const DATA_AT: u64 = 0x60_0000;
@@ -314,4 +317,96 @@ fn after_unmap_how(how: How) -> String {
     };
     drop(thread);
     format!("{exit:?}{first_again}")
+}
+
+/// Code in the compartment writes to its pages over and over, and reads what it wrote the time before.
+/// Meanwhile the host is told that this process holds none of them, and the pages between them, which are
+/// free, are written by the kernel's process and given back. Nobody but the code may change what is in
+/// its own, and it is never shown a page that became somebody else's.
+#[test]
+fn x_fr33_what_code_writes_stays_while_its_pages_are_let_go_of_and_those_beside_go() {
+    const PAGES: u64 = 8;
+    const ROUNDS: u32 = 5_000_000;
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // ebx = 0
+    // outer: esi = DATA_AT; ecx = PAGES
+    // inner: if [rsi] != rbx goto end; [rsi] = [rsi + 0xff8] = rbx + 1; rsi += 2 pages; loop
+    // rbx += 1; if ebx < ROUNDS goto outer
+    // end: syscall
+    let mut code = vec![
+        0x31, 0xDB, 0xBE, 0x00, 0x00, 0x60, 0x00, 0xB9, 0x08, 0x00, 0x00, 0x00, 0x48, 0x39, 0x1E,
+        0x75, 0x24, 0x48, 0x8D, 0x43, 0x01, 0x48, 0x89, 0x06, 0x48, 0x89, 0x86, 0xF8, 0x0F, 0x00,
+        0x00, 0x48, 0x81, 0xC6, 0x00, 0x20, 0x00, 0x00, 0xFF, 0xC9, 0x75, 0xE2, 0x48, 0xFF, 0xC3,
+        0x81, 0xFB,
+    ];
+    code.extend(ROUNDS.to_le_bytes());
+    code.extend([0x72, 0xCD, 0x0F, 0x05]);
+
+    // The kernel's process has `pool`, and the guest's the same memory at other addresses.
+    let pool = Pool::create(2 * VIEW).unwrap();
+    pool.commit(0, 2 * VIEW).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let guests = Arc::new(Pool::open(pool.len()).unwrap());
+    for piece in [0, VIEW] {
+        pool.give_beside(&guests, piece).unwrap();
+    }
+    let compartment = Compartment::new(SyscallTrap::Target).unwrap();
+    let mut space = AddressSpace::new(guests.clone());
+    let map = |guest, pages, at, access| Change::Map {
+        guest,
+        pages,
+        at,
+        access,
+    };
+    space
+        .apply(
+            &compartment,
+            [
+                map(CODE_AT, 1, CODE, Access::READ_EXECUTE),
+                map(DATA_AT, 2 * PAGES, VIEW, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    let mut thread = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+
+    let over = AtomicBool::new(false);
+    let base = guests.address(VIEW) as usize;
+    let (exit, passes) = std::thread::scope(|threads| {
+        let takes = threads.spawn(|| {
+            let mut passes = 0u32;
+            while !over.load(Ordering::Relaxed) {
+                // SAFETY: the pages are not locked, so this takes them out of the working set and no more.
+                unsafe { VirtualUnlock(base as *const _, (2 * PAGES * PAGE) as usize) };
+                for page in 0..PAGES {
+                    let beside = VIEW + (2 * page + 1) * PAGE;
+                    pool.write(beside, &[b'a'; PAGE as usize]).unwrap();
+                    pool.empty(beside, PAGE).unwrap();
+                }
+                // Somebody else takes what the host has free now.
+                std::hint::black_box(vec![b'b'; 1 << 20]);
+                passes += 1;
+            }
+            passes
+        });
+        let exit = thread.run();
+        over.store(true, Ordering::Relaxed);
+        (exit, takes.join().unwrap())
+    });
+    assert_eq!(exit.unwrap(), Exit::Syscall);
+    let said = thread.get(&[Reg::Rbx, Reg::Rsi]).unwrap();
+    assert_eq!(
+        said[0],
+        u64::from(ROUNDS),
+        "the page at {:#x} was not as the code left it, after {passes} times",
+        said[1]
+    );
+    assert!(passes > 10, "they were let go of {passes} times only");
+    for page in 0..PAGES {
+        let mut last = [0; 8];
+        (pool.read(VIEW + 2 * page * PAGE + 0xFF8, &mut last)).unwrap();
+        assert_eq!(u64::from_le_bytes(last), u64::from(ROUNDS), "page {page}");
+    }
 }
