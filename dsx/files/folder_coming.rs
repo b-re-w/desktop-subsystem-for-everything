@@ -1025,17 +1025,19 @@ impl Bringing {
 
     /// The host is no longer asked for its word on the connection when nothing waits for it.
     fn rest(&self) {
-        let over = {
+        let (rests, over) = {
             let mut state = lock(&self.state);
             let rests = state.getting == 0 && !state.is_queued;
-            if rests {
-                self.from.rest();
-            }
-            match state.away.is_empty() && rests {
+            let over = match state.away.is_empty() && rests {
                 true => state.follows.take(),
                 false => None,
-            }
+            };
+            (rests, over)
         };
+        // Whoever begins to get some now has what it needs made anew.
+        if rests {
+            self.from.rest();
+        }
         // Without the lock: it waits for a call of the host's, which may want it.
         drop(over);
     }

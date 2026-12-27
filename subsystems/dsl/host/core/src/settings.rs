@@ -3,8 +3,7 @@
 //! and with `--watch` again at each change, one line of JSON each time.
 //!
 //! The app changes something with a command (`dsl share`, `dsl port`, `dsl option`,
-//! `dsl set-default`), and hears of it here like
-//! of any other change. Nothing here starts DSL or looks on a timer: the host says when a file of
+//! `dsl set-default`, `dsl features`), and hears of it here like of any other change. Nothing here starts DSL or looks on a timer: the host says when a file of
 //! the state is replaced ([`FolderWatch`]), and the service when a distribution or a port changed.
 //! The kernel's disks are in folders below the ones watched, so what a distribution writes wakes
 //! nobody.
@@ -26,7 +25,7 @@ use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::lock::Lock;
 use crate::starting::Service;
-use crate::{first_user, install, layout, own_settings, ports, versions};
+use crate::{features, first_user, install, layout, own_settings, ports, system_pieces, versions};
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -113,6 +112,7 @@ fn all(state: &Path, now: &Now) -> Value {
             "shares": shares,
             "folders": folders,
             "ports": ports,
+            "features": features::shown(state, id),
         })
     };
     json!({
@@ -196,7 +196,13 @@ fn tell_changes(
         // A distribution's own folder comes and goes with it.
         let ids = install::read_installed(state);
         let own = (ids.ids().iter()).map(|id| layout::distribution(state, id));
-        let folders: Vec<PathBuf> = std::iter::once(state.to_owned()).chain(own).collect();
+        // There it is told that a feature came or went.
+        let systems = (ids.ids().iter()).map(|id| layout::system(state, id));
+        let systems = systems.filter(|system| system_pieces::is_in_pieces(system));
+        let folders: Vec<PathBuf> = std::iter::once(state.to_owned())
+            .chain(own)
+            .chain(systems)
+            .collect();
         if watched
             .as_ref()
             .is_none_or(|(before, _)| *before != folders)

@@ -134,6 +134,8 @@ pub struct Row {
     pub size: u64,
     /// How much comes back when the user removes it: with it goes what only it needs.
     pub frees: u64,
+    /// How much comes when the user adds it: what is not there of it and of what it needs.
+    pub comes: u64,
     /// The last day it was used, when that is known.
     pub last: Option<Day>,
 }
@@ -377,6 +379,9 @@ impl Book {
                 _ => self.pieces(&self.going_with(&[number])),
             };
             let last = self.uses[number as usize].last;
+            let needs = self.with_needs(&[number]);
+            let absent = needs.iter().flat_map(|&one| self.own(one));
+            let absent = absent.filter(|&piece| !self.here.has(piece));
             Row {
                 feature: number,
                 name: feature.name.clone(),
@@ -384,6 +389,7 @@ impl Book {
                 chosen,
                 size: self.size(self.there(number)),
                 frees: self.size(going.into_iter()),
+                comes: self.size(absent),
                 last: (last > 0 && there > 0).then_some(last),
             }
         };
@@ -549,6 +555,8 @@ mod tests {
         assert_eq!(rows[0].size, PIECE);
         assert_eq!(rows[2].size, PIECE, "without what the guest starts with");
         assert_eq!((rows[0].last, rows[4].last), (Some(100), None));
+        // With the viewer come the tables. What else it needs is there.
+        assert_eq!((rows[4].comes, rows[1].comes), (4 * PIECE, 0));
         assert_eq!(book.nobodys(), [1, 12]);
         let (first, nobodys) = book.rest();
         assert_eq!((first, nobodys), (2 * PIECE, PIECE + 100));

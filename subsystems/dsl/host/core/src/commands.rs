@@ -18,7 +18,9 @@ use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
-use crate::{command_line, data_files, disk_use, first_user, install, layout, terminal_window};
+use crate::{
+    command_line, data_files, disk_use, features, first_user, install, layout, terminal_window,
+};
 
 /// The words after `dsl shell`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -400,13 +402,18 @@ pub fn options(state: &Path, id: &str) -> Result<String, String> {
         let value = now.get(setting).unwrap_or_default();
         format!("{}={value}{whose}", setting.name())
     });
-    Ok(lines.collect::<Vec<_>>().join("\n"))
+    let features = features::options(state, &id);
+    let features = (features.iter()).map(|(name, value, _)| format!("{name}={value}"));
+    Ok(lines.chain(features).collect::<Vec<_>>().join("\n"))
 }
 
 /// Has the setting `name` of the distribution `id` be `value`, or what it is without a choice for
 /// `None`. The default user holds from the next shell on, and the others from the next start.
 pub fn set_option(state: &Path, id: &str, name: &str, value: Option<&str>) -> Result<(), String> {
     let id = named(state, Some(id))?;
+    if let Some(done) = features::set_option(state, &id, name, value) {
+        return done;
+    }
     let known = Setting::of_name(name).filter(|one| own_settings::shown().any(|it| it == *one));
     let setting = known.ok_or_else(|| {
         let names: Vec<_> = own_settings::shown().map(Setting::name).collect();

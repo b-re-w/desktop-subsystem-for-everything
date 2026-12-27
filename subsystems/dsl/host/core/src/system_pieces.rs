@@ -34,7 +34,7 @@ use dsx_base::own_folder;
 use dsx_files::bytes::{Bytes, Taker};
 use dsx_files::feature_book::Book;
 use dsx_files::features::{self, Features, Places};
-use dsx_files::file_write::replace_on_disk;
+use dsx_files::file_write::{replace, replace_on_disk};
 use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::{self, Here, Pieces, Sum, Sums, PIECE};
 use sha2::{Digest, Sha256};
@@ -404,6 +404,8 @@ impl Bytes for Made {
 
     fn rest(&self) {
         *self.disk.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // What came is there now.
+        tell_changed(&self.system);
     }
 }
 
@@ -567,6 +569,15 @@ pub(crate) fn uses_path(system: &Path) -> PathBuf {
     beside(system, ".uses")
 }
 
+/// Replaces a file beside the disk that says nothing, for whoever follows the folder to look anew: what is
+/// there is written into files that stay, which a folder's watch does not hear.
+pub(crate) fn tell_changed(system: &Path) {
+    let changed = beside(system, ".changed");
+    if let Err(why) = replace(&changed, b"", "changed-new") {
+        eprintln!("dsl: {}: {why}", changed.display());
+    }
+}
+
 /// The features that `pieces` are of.
 pub(crate) fn features_with(system: &Path, pieces: &[u64]) -> io::Result<BTreeSet<u32>> {
     let list = Features::open(std::fs::read(features_path(system))?)?;
@@ -621,6 +632,7 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
         }
     }
     by.pieces().keep(&kept, true)?;
+    tell_changed(system);
     by.have(absent.into_iter());
     if packages.is_empty() {
         // dpkg's list could not be read, which is no removal of everything.
@@ -824,6 +836,47 @@ mod tests {
         drop(by);
         // A piece may still be on its way.
         let _ = std::fs::remove_dir_all(system.parent().unwrap());
+    }
+
+    #[test]
+    fn x_fr38_the_settings_app_is_told_of_the_features_and_of_each_change() {
+        use crate::layout;
+        let server = server(usize::MAX);
+        let state = scratch("app");
+        let id = "ubuntu-24.04";
+        let system = layout::system(&state, id);
+        std::fs::write(layout::installed(&state), format!("{id}\n")).unwrap();
+        make(&way_of(&server), &system, &mut |_, _| ()).unwrap();
+        let shown = || {
+            let all = crate::settings::once(&state);
+            let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+            all["instances"][0]["features"].clone()
+        };
+        let features = shown();
+        assert!(features["always"].as_u64().unwrap() > 0);
+        let of_option = |at: usize| {
+            let one = &features["options"][at];
+            (one["name"].clone(), one["value"].clone())
+        };
+        assert_eq!(of_option(0), ("unused-features".into(), "on".into()));
+        assert_eq!(of_option(1), ("days-once".into(), "7".into()));
+        assert_eq!(of_option(2), ("days-often".into(), "30".into()));
+
+        let (tells, told) = std::sync::mpsc::channel();
+        let watch = dsx_files::folder_watch::FolderWatch::new(vec![system.clone()], move || {
+            let _ = tells.send(());
+        });
+        let watch = watch.unwrap();
+        // Once as it begins, and once more for the change.
+        told.recv().unwrap();
+        tell_changed(&system);
+        told.recv().unwrap();
+        drop(watch);
+
+        // One that is there whole has none.
+        std::fs::remove_file(from_path(&system)).unwrap();
+        assert!(shown().is_null());
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]

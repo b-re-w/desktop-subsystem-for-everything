@@ -56,22 +56,134 @@ pub(crate) fn civil(day: Day) -> (u32, u32, u32) {
     (year + turn * 400 + u32::from(month <= 2), month, of_month)
 }
 
-/// After how many days what nobody uses goes, or `None` when nothing goes by itself.
-fn after(state: &Path, id: &str) -> Option<After> {
-    let text = std::fs::read_to_string(layout::features_after(state, id)).unwrap_or_default();
-    read_after(&text)
+/// Whether what nobody uses goes by itself, and after how many days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rule {
+    is_on: bool,
+    after: After,
 }
 
-fn read_after(text: &str) -> Option<After> {
-    let text = text.trim();
-    if text == "never" {
-        return None;
+/// The word before the days in the file of a rule that is off.
+const NEVER: &str = "never";
+
+impl Rule {
+    fn read(text: &str) -> Self {
+        let days = text.trim();
+        let days = days.strip_prefix(NEVER).unwrap_or(days);
+        let mut days = days.split_whitespace().map(str::parse);
+        let after = match (days.next(), days.next()) {
+            (Some(Ok(once)), Some(Ok(often))) => After { once, often },
+            _ => After::default(),
+        };
+        let is_on = !text.trim().starts_with(NEVER);
+        Self { is_on, after }
     }
-    let mut days = text.split_whitespace().map(str::parse);
-    match (days.next(), days.next()) {
-        (Some(Ok(once)), Some(Ok(often))) => Some(After { once, often }),
-        _ => Some(After::default()),
+
+    /// What the user chose for a distribution, or what holds without a choice.
+    fn of(state: &Path, id: &str) -> Self {
+        let text = std::fs::read_to_string(layout::features_after(state, id));
+        Self::read(&text.unwrap_or_default())
     }
+
+    fn text(&self) -> String {
+        let never = if self.is_on { "" } else { "never " };
+        format!("{never}{} {}", self.after.once, self.after.often)
+    }
+}
+
+/// After how many days what nobody uses goes, or `None` when nothing goes by itself.
+fn after(state: &Path, id: &str) -> Option<After> {
+    let rule = Rule::of(state, id);
+    rule.is_on.then_some(rule.after)
+}
+
+/// The settings of the features, by the names that `dsl option` and the settings app have for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Unused,
+    Once,
+    Often,
+}
+
+impl Choice {
+    const ALL: [Self; 3] = [Self::Unused, Self::Once, Self::Often];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Unused => "unused-features",
+            Self::Once => "days-once",
+            Self::Often => "days-often",
+        }
+    }
+
+    fn get(self, rule: &Rule) -> String {
+        match self {
+            Self::Unused => if rule.is_on { "on" } else { "off" }.to_owned(),
+            Self::Once => rule.after.once.to_string(),
+            Self::Often => rule.after.often.to_string(),
+        }
+    }
+
+    /// Has it be `value`, or what it is without a choice for `None`.
+    fn set(self, rule: &mut Rule, value: Option<&str>) -> Result<(), String> {
+        let first = self.get(&Rule::read(""));
+        let value = value.unwrap_or(&first);
+        let days = value.parse::<u32>();
+        let days = days.ok().filter(|days| *days <= MOST_DAYS);
+        let days = || days.ok_or_else(|| format!("{value} is no number from 0 to {MOST_DAYS}"));
+        match self {
+            Self::Unused => {
+                rule.is_on = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("{} is on or off", self.name())),
+                }
+            }
+            Self::Once => rule.after.once = days()?,
+            Self::Often => rule.after.often = days()?,
+        }
+        Ok(())
+    }
+}
+
+/// A hundred years.
+const MOST_DAYS: u32 = 36_500;
+
+/// The settings of the features of a distribution that comes in pieces: the name, the value, and whether it is
+/// a switch.
+pub fn options(state: &Path, id: &str) -> Vec<(&'static str, String, bool)> {
+    if !system_pieces::is_in_pieces(&layout::system(state, id)) {
+        return Vec::new();
+    }
+    let rule = Rule::of(state, id);
+    let one = |one: Choice| (one.name(), one.get(&rule), one == Choice::Unused);
+    Choice::ALL.map(one).into()
+}
+
+/// Has the setting `name` be `value`, or what it is without a choice for `None`. `None` when it is none of the
+/// features'.
+pub fn set_option(
+    state: &Path,
+    id: &str,
+    name: &str,
+    value: Option<&str>,
+) -> Option<Result<(), String>> {
+    let choice = Choice::ALL.into_iter().find(|one| one.name() == name)?;
+    let mut rule = Rule::of(state, id);
+    let set = choice.set(&mut rule, value);
+    Some(set.and_then(|()| choose(state, id, &rule)))
+}
+
+fn choose(state: &Path, id: &str, rule: &Rule) -> Result<(), String> {
+    read_book(state, id)?;
+    let path = layout::features_after(state, id);
+    replace(&path, rule.text().as_bytes(), "new")
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    let asked = ChangeFeatures {
+        tidy: true,
+        ..ChangeFeatures::default()
+    };
+    change(state, id, asked)
 }
 
 /// Who writes the file of the uses holds it: several threads of the service may.
@@ -96,11 +208,16 @@ fn write_uses(
     let mut bytes = Vec::new();
     io::Read::read_to_end(&mut file, &mut bytes)?;
     let mut uses = Use::read(&bytes, last as usize + 1);
+    let mut is_new = false;
     for &feature in features {
         if change(&mut uses[feature as usize]) {
+            is_new = true;
             file.seek(SeekFrom::Start(u64::from(feature) * Use::LENGTH as u64))?;
             file.write_all(&uses[feature as usize].bytes())?;
         }
+    }
+    if is_new {
+        system_pieces::tell_changed(system);
     }
     Ok(())
 }
@@ -191,6 +308,7 @@ impl<'a> Store<'a> {
         }
         self.files.leave(&book.pieces(these), unused)?;
         self.files.leave(&book.nobodys(), true)?;
+        system_pieces::tell_changed(&self.system);
         let now = self.book()?;
         let gone = these.iter().copied().filter(|&one| !now.is_there(one));
         write_uses(&self.system, &gone.collect(), |one| {
@@ -430,6 +548,7 @@ pub fn change_here(
         None => Store::own(state, id).map_err(|why| format!("{id}: {why}"))?,
     };
     let done = store.ok_or_else(|| whole(id))?.change(asked);
+    system_pieces::tell_changed(&layout::system(state, id));
     follow(state);
     done
 }
@@ -519,7 +638,19 @@ pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
             ),
             None => println!("nothing goes by itself"),
         }),
-        ["after", days @ ..] => set_after(state, id, days)?,
+        ["after", days @ ..] => {
+            let mut rule = Rule::of(state, id);
+            let set = match days {
+                [never] if *never == NEVER => Choice::Unused.set(&mut rule, Some("off")),
+                [once, often] => {
+                    rule.is_on = true;
+                    let once = Choice::Once.set(&mut rule, Some(once));
+                    once.and_then(|()| Choice::Often.set(&mut rule, Some(often)))
+                }
+                _ => return None,
+            };
+            set.and_then(|()| choose(state, id, &rule))
+        }
         words => {
             let (mut all, mut as_json) = (false, false);
             for word in words.strip_prefix(&["list"]).unwrap_or(words) {
@@ -532,29 +663,6 @@ pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
             list(state, id, all, as_json)
         }
     })
-}
-
-fn set_after(state: &Path, id: &str, days: &[&str]) -> Option<Result<(), String>> {
-    let text = match days {
-        ["never"] => "never".to_owned(),
-        [once, often] => {
-            let (once, often): (u32, u32) = (once.parse().ok()?, often.parse().ok()?);
-            format!("{once} {often}")
-        }
-        _ => return None,
-    };
-    let write = || {
-        read_book(state, id)?;
-        let path = layout::features_after(state, id);
-        replace(&path, text.as_bytes(), "new")
-            .map_err(|why| format!("{}: {why}", path.display()))?;
-        let asked = ChangeFeatures {
-            tidy: true,
-            ..ChangeFeatures::default()
-        };
-        change(state, id, asked)
-    };
-    Some(write())
 }
 
 fn read_book(state: &Path, id: &str) -> Result<Book, String> {
@@ -611,6 +719,7 @@ pub fn json(book: &Book, all: bool) -> serde_json::Value {
             "chosen": row.chosen,
             "size": row.size,
             "frees": row.frees,
+            "comes": row.comes,
             "last_used": row.last.map(date),
         })
     };
@@ -622,6 +731,24 @@ pub fn json(book: &Book, all: bool) -> serde_json::Value {
         "shared": nobodys,
         "features": rows.map(one).collect::<Vec<_>>(),
     })
+}
+
+/// What the settings app shows of a distribution's features, or null for one that is there whole.
+pub fn shown(state: &Path, id: &str) -> serde_json::Value {
+    let book = system_pieces::book(&layout::system(state, id));
+    let book = book.unwrap_or_else(|why| {
+        eprintln!("dsl: the features of {id}: {why}");
+        None
+    });
+    let Some(book) = book else {
+        return serde_json::Value::Null;
+    };
+    let options = options(state, id)
+        .into_iter()
+        .map(|(name, value, switch)| json!({ "name": name, "switch": switch, "value": value }));
+    let mut shown = json(&book, true);
+    shown["options"] = options.collect();
+    shown
 }
 
 fn list(state: &Path, id: &str, all: bool, as_json: bool) -> Result<(), String> {
@@ -687,9 +814,22 @@ mod tests {
 
     #[test]
     fn x_fr38_the_user_says_after_how_many_days() {
-        assert_eq!(read_after(""), Some(After { once: 7, often: 30 }));
-        assert_eq!(read_after("3 90\n"), Some(After { once: 3, often: 90 }));
-        assert_eq!(read_after("never"), None);
-        assert_eq!(read_after("soon"), Some(After::default()));
+        let mut rule = Rule::read("");
+        assert_eq!(rule, Rule::read("soon"));
+        assert_eq!(rule.after, After { once: 7, often: 30 });
+        assert_eq!(rule.after, After::default());
+        Choice::Often.set(&mut rule, Some("90")).unwrap();
+        Choice::Unused.set(&mut rule, Some("off")).unwrap();
+        for wrong in ["", "-1", "soon", "36501"] {
+            assert!(Choice::Once.set(&mut rule, Some(wrong)).is_err());
+        }
+        assert!(Choice::Unused.set(&mut rule, Some("7")).is_err());
+        assert!(!rule.is_on);
+        // The days are kept for when it is turned on again.
+        assert_eq!(rule.after, After { once: 7, often: 90 });
+        assert_eq!(Rule::read(&rule.text()), rule);
+        Choice::Unused.set(&mut rule, None).unwrap();
+        Choice::Often.set(&mut rule, None).unwrap();
+        assert_eq!(Rule::read(&rule.text()), Rule::read(""));
     }
 }
