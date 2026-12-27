@@ -175,7 +175,9 @@ pub fn follow_time_zone(id: &str, root: &Path, names: &[String]) {
 /// files later.
 fn lead_to_zone(tree: &Root, names: &[String]) -> io::Result<()> {
     let is_there = |path: &str| tree.at(path, libc::O_PATH).is_ok();
-    let etc = path_of(&tree.at("/etc", libc::O_PATH | libc::O_DIRECTORY)?);
+    // The path is that of the open folder, so it stays open.
+    let etc = tree.at("/etc", libc::O_PATH | libc::O_DIRECTORY)?;
+    let etc = path_of(&etc);
     let link = Path::new(&etc).join("localtime");
     let known: Vec<&String> = (names.iter())
         .filter(|name| is_there(&format!("{ZONES}/{name}")))
