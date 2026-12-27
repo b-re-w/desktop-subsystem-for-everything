@@ -152,6 +152,18 @@ impl<'a> Space<'a> {
         Ok(KERNEL + at)
     }
 
+    /// Takes `len` bytes for a stack and has the kernel reach them. Where they begin in memory.
+    ///
+    /// The page below belongs to it as well: what was right below the first thread's stack was gone when the
+    /// kernel came to read it. A kernel's stacks end at a page that is not there, so that what goes over the
+    /// end is found, and it seems to make that page of whatever is there.
+    pub fn take_stack(&mut self, len: u64) -> Result<u64> {
+        let whole = PAGE + len;
+        let at = self.take(whole, PAGE, Holds::Stack)?;
+        self.map(KERNEL + at, at, whole, Access::READ_WRITE)?;
+        Ok(at + PAGE)
+    }
+
     /// Room for an image of the kernel's, `len` bytes, with `behind` bytes of addresses after it that lead
     /// nowhere and that nothing else gets.
     pub fn take_image(&mut self, len: u64, behind: u64) -> Result<u64> {
