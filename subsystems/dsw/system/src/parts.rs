@@ -1,0 +1,188 @@
+//! What a system begins with, made of what its parts say of themselves.
+//!
+//! A system tells of each of its parts in a file (a manifest), and of which parts belong together in others
+//! (packages). Every user may read them. They say what each part sets, so the settings of a new system come out
+//! of them, without an image, and without the settings that this computer's system has by now: those hold its
+//! accounts and what its users did, and are never opened.
+//!
+//! - [`packed`]: the files as their maker packs them.
+//! - [`chosen`]: which parts a new system of an edition has, and which version of each.
+//! - [`says`]: what a part sets.
+//! - [`made`]: the settings of all of them, kept for the guest.
+
+pub mod chosen;
+pub mod made;
+pub mod packed;
+pub mod says;
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The two kinds of files that tell of parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Parts,
+    Packages,
+}
+
+/// Where the files are that tell of a system's parts.
+pub trait Store: Sync {
+    fn names(&self, told: Told) -> io::Result<Vec<String>>;
+    fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>>;
+    /// The library of the system that unpacks them.
+    fn unpacker(&self) -> io::Result<Vec<u8>>;
+}
+
+/// The system that is installed in a folder.
+pub struct Installed(pub PathBuf);
+
+impl Installed {
+    pub fn folder(&self, told: Told) -> PathBuf {
+        self.0.join(match told {
+            Told::Parts => "WinSxS/Manifests",
+            Told::Packages => "servicing/Packages",
+        })
+    }
+}
+
+fn names(folder: PathBuf) -> io::Result<Vec<String>> {
+    let entries = folder.read_dir()?;
+    entries
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
+impl Store for Installed {
+    fn names(&self, told: Told) -> io::Result<Vec<String>> {
+        names(self.folder(told))
+    }
+
+    fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>> {
+        std::fs::read(self.folder(told).join(name))
+    }
+
+    fn unpacker(&self) -> io::Result<Vec<u8>> {
+        let top = self.0.join("WinSxS");
+        let found = newest_unpacker(names(top.clone())?).ok_or(io::ErrorKind::NotFound)?;
+        std::fs::read(top.join(found).join(UNPACKER))
+    }
+}
+
+pub const UNPACKER: &str = "wcp.dll";
+
+/// The folder of the newest version of the part that has the unpacker, among `folders`.
+pub fn newest_unpacker(folders: Vec<String>) -> Option<String> {
+    let ours = folders.into_iter().filter_map(|folder| {
+        let rest = folder.strip_prefix("amd64_microsoft-windows-servicingstack_")?;
+        let version = version(rest.split('_').nth(1)?)?;
+        Some((version, folder))
+    });
+    ours.max().map(|(_, folder)| folder)
+}
+
+pub type Version = [u32; 4];
+
+/// The version `text` says, which has four numbers.
+pub fn version(text: &str) -> Option<Version> {
+    let numbers: Option<Vec<u32>> = text.split('.').map(|one| one.parse().ok()).collect();
+    numbers?.try_into().ok()
+}
+
+/// Does `work` for each of `all` on all processors, and gives what came out in the order of `all`.
+fn each<I: Sync, O: Send>(
+    all: &[I],
+    work: impl Fn(&I) -> Result<O, String> + Sync,
+) -> Result<Vec<O>, String> {
+    let next = AtomicUsize::new(0);
+    let some = || -> Result<Vec<(usize, O)>, String> {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(one) = all.get(index) else {
+                return Ok(done);
+            };
+            done.push((index, work(one)?));
+        }
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let done: Result<Vec<_>, String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(some)).collect();
+        let done = workers.into_iter().map(|worker| {
+            let done = worker.join();
+            done.unwrap_or_else(|why| std::panic::resume_unwind(why))
+        });
+        done.collect()
+    });
+    let mut done: Vec<_> = done?.into_iter().flatten().collect();
+    done.sort_unstable_by_key(|(index, _)| *index);
+    Ok(done.into_iter().map(|(_, out)| out).collect())
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Files that tell of parts, in memory.
+    #[derive(Default)]
+    pub struct Files {
+        pub parts: BTreeMap<String, Vec<u8>>,
+        pub packages: BTreeMap<String, Vec<u8>>,
+        pub unpacker: Vec<u8>,
+    }
+
+    impl Files {
+        fn of(&self, told: Told) -> &BTreeMap<String, Vec<u8>> {
+            match told {
+                Told::Parts => &self.parts,
+                Told::Packages => &self.packages,
+            }
+        }
+    }
+
+    impl Store for Files {
+        fn names(&self, told: Told) -> io::Result<Vec<String>> {
+            Ok(self.of(told).keys().cloned().collect())
+        }
+
+        fn read(&self, told: Told, name: &str) -> io::Result<Vec<u8>> {
+            let found = self.of(told).get(name).cloned();
+            found.ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+
+        fn unpacker(&self) -> io::Result<Vec<u8>> {
+            Ok(self.unpacker.clone())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr4_the_newest_version_is_by_its_numbers() {
+        let folder = |version: &str| {
+            format!("amd64_microsoft-windows-servicingstack_31bf_{version}_none_1a")
+        };
+        let mut folders = ["10.0.26100.1", "10.0.26100.10248", "10.0.26100.998"].map(folder);
+        folders.sort();
+        let newest = newest_unpacker([folders.to_vec(), vec!["other".to_owned()]].concat());
+        assert_eq!(newest, Some(folder("10.0.26100.10248")));
+        assert_eq!((version("1.2.3"), version("1.2.3.4.5")), (None, None));
+    }
+
+    #[test]
+    fn w_fr4_what_is_done_by_many_is_in_order() {
+        let all: Vec<u32> = (0..5000).collect();
+        let doubled = each(&all, |one| Ok(one * 2)).unwrap();
+        assert!(doubled.iter().zip(&all).all(|(out, one)| *out == one * 2));
+        assert_eq!(doubled.len(), all.len());
+        let failed = each(&all, |one| match one {
+            7 => Err("seven".to_owned()),
+            _ => Ok(()),
+        });
+        assert_eq!(failed, Err("seven".to_owned()));
+    }
+}

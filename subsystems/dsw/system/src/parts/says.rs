@@ -1,0 +1,691 @@
+//! What a part sets, by the file that tells of it. There are three ways in which it says so: keys with their values,
+//! services, and lists of what can be set with what is set when nobody does.
+//!
+//! The rest of what a part says is not taken here: who may use a key, what the network's drivers are bound to and
+//! which events are written down.
+
+use dsw_nt::settings::{wide, Settings, BYTES, EXPANDING_TEXT, LONG_NUMBER, NUMBER, TEXT, TEXTS};
+use roxmltree::{Document, Node};
+
+use super::chosen::below;
+
+/// The two files of settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum File {
+    System,
+    Software,
+}
+
+/// How a value goes with one that is there already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    Instead,
+    Before,
+    Behind,
+}
+
+type Value = (u32, Vec<u8>);
+
+/// One thing that a part sets: a value of a key, or that there is the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Says {
+    pub file: File,
+    key: String,
+    value: Option<(String, Value, Goes)>,
+}
+
+impl Says {
+    pub fn put(self, settings: &mut Settings) {
+        let key = settings.key(&self.key);
+        let Some((name, (kind, bytes), goes)) = self.value else {
+            return;
+        };
+        let old = key
+            .value(&name)
+            .filter(|(old, _)| (*old, kind) == (TEXTS, TEXTS));
+        let bytes = match (old, goes) {
+            (None, _) | (_, Goes::Instead) => bytes,
+            (Some((_, old)), Goes::Before) => joined(&bytes, old),
+            (Some((_, old)), Goes::Behind) => joined(old, &bytes),
+        };
+        key.set(&name, kind, bytes);
+    }
+}
+
+/// Two lists of texts as one. The end of each is one more zero.
+fn joined(first: &[u8], second: &[u8]) -> Vec<u8> {
+    [&first[..first.len().saturating_sub(2)], second].concat()
+}
+
+/// The file and the key that `path` is in the guest, for a part for programs of 32 bits when `is_short`. `None`
+/// for what is a user's, and for what is in a file of its own.
+fn key(path: &str, is_short: bool) -> Option<(File, String)> {
+    const CURRENT: &str = "CurrentControlSet";
+    /// What programs of 32 bits have a list of their own of.
+    const APART: [&str; 6] = [
+        "CLSID",
+        "Interface",
+        "AppID",
+        "DirectShow",
+        "Media Type",
+        "MediaFoundation",
+    ];
+    let path = path.trim_end_matches('\\');
+    let cut = |path: &str, first: &str| -> Option<String> {
+        let rest = path.get(first.len()..)?;
+        let is_so = path.get(..first.len())?.eq_ignore_ascii_case(first);
+        match rest.strip_prefix('\\') {
+            Some(rest) if is_so => Some(rest.to_owned()),
+            _ => (is_so && rest.is_empty()).then(String::new),
+        }
+    };
+    if let Some(rest) = cut(path, r"HKEY_LOCAL_MACHINE\SYSTEM") {
+        // Which drivers fit which devices. It is a file of its own, for who installs a driver.
+        if cut(&rest, "DriverDatabase").is_some() {
+            return None;
+        }
+        let key = cut(&rest, CURRENT).map(|below| format!(r"ControlSet001\{below}"));
+        return Some((File::System, key.unwrap_or(rest)));
+    }
+    let classes = cut(path, "HKEY_CLASSES_ROOT");
+    let classes = classes.or_else(|| cut(path, r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"));
+    let key = match classes {
+        Some(rest) if is_short && APART.iter().any(|apart| cut(&rest, apart).is_some()) => {
+            format!(r"Classes\WOW6432Node\{rest}")
+        }
+        Some(rest) => format!(r"Classes\{rest}"),
+        None => {
+            let rest = cut(path, r"HKEY_LOCAL_MACHINE\SOFTWARE")?;
+            if is_short && cut(&rest, "WOW6432Node").is_none() {
+                format!(r"WOW6432Node\{rest}")
+            } else {
+                rest
+            }
+        }
+    };
+    Some((File::Software, key))
+}
+
+/// `text` with the folders of the guest for the names that stand for them: `$(runtime.system32)`.
+fn with_folders(text: &str, is_short: bool) -> String {
+    let mut whole = String::new();
+    let mut rest = text;
+    while let Some((before, behind)) = rest.split_once("$(") {
+        whole.push_str(before);
+        let Some((name, after)) = behind.split_once(')') else {
+            rest = &rest[before.len()..];
+            break;
+        };
+        let (system, programs) = match is_short {
+            true => (r"C:\Windows\SysWOW64", r"C:\Program Files (x86)"),
+            false => (r"C:\Windows\System32", r"C:\Program Files"),
+        };
+        let folder = match &*name.to_ascii_lowercase() {
+            "runtime.system32" => system.to_owned(),
+            "runtime.syswow64" => r"C:\Windows\SysWOW64".to_owned(),
+            "runtime.drivers" => r"C:\Windows\System32\drivers".to_owned(),
+            "runtime.wbem" => format!(r"{system}\wbem"),
+            "runtime.windows" | "runtime.systemroot" => r"C:\Windows".to_owned(),
+            "runtime.inf" => r"C:\Windows\INF".to_owned(),
+            "runtime.fonts" => r"C:\Windows\Fonts".to_owned(),
+            "runtime.help" => r"C:\Windows\Help".to_owned(),
+            "runtime.programfiles" => programs.to_owned(),
+            "runtime.commonfiles" => format!(r"{programs}\Common Files"),
+            "runtime.programdata" => r"C:\ProgramData".to_owned(),
+            "runtime.public" => r"C:\Users\Public".to_owned(),
+            "runtime.userprofile" => r"C:\Users\Default".to_owned(),
+            "runtime.bootdrive" => "C:".to_owned(),
+            _ => format!("$({name})"),
+        };
+        whole.push_str(&folder);
+        rest = after;
+    }
+    whole.push_str(rest);
+    whole
+}
+
+fn texts<'a>(all: impl IntoIterator<Item = &'a str>) -> Value {
+    let mut bytes: Vec<u8> = all.into_iter().flat_map(wide).collect();
+    bytes.extend([0; 2]);
+    (TEXTS, bytes)
+}
+
+/// The texts of `"a","b"`, in which a `"` of a text is written twice.
+fn quoted(list: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut letters = list.chars().peekable();
+    while letters.by_ref().any(|letter| letter == '"') {
+        let mut text = String::new();
+        while let Some(letter) = letters.next() {
+            if letter == '"' && letters.next_if_eq(&'"').is_none() {
+                break;
+            }
+            text.push(letter);
+        }
+        all.push(text);
+    }
+    all
+}
+
+fn number(text: &str) -> Option<u64> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(digits) => u64::from_str_radix(digits, 16).ok(),
+        None => (text.parse().ok()).or_else(|| Some(text.parse::<i64>().ok()? as u64)),
+    }
+}
+
+fn bytes(digits: &str) -> Option<Vec<u8>> {
+    let digits = digits.as_bytes();
+    let pairs = digits.chunks(2).map(|pair| {
+        let pair = std::str::from_utf8(pair)
+            .ok()
+            .filter(|pair| pair.len() == 2)?;
+        u8::from_str_radix(pair, 16).ok()
+    });
+    pairs.collect()
+}
+
+fn word(number: u32) -> Value {
+    (NUMBER, number.to_le_bytes().to_vec())
+}
+
+/// A value of a kind that is called `kind`, as the keys have it.
+fn value(kind: &str, said: &str, is_short: bool) -> Option<Value> {
+    let text = || with_folders(said, is_short);
+    Some(match kind {
+        "REG_SZ" => (TEXT, wide(&text())),
+        "REG_EXPAND_SZ" => (EXPANDING_TEXT, wide(&text())),
+        "REG_MULTI_SZ" => texts(quoted(&text()).iter().map(|one| &**one)),
+        // One without a number is there, and has nothing in it.
+        "REG_DWORD" if said.is_empty() => (NUMBER, Vec::new()),
+        "REG_DWORD" => word(number(said)? as u32),
+        "REG_QWORD" if said.starts_with("0x") => {
+            (LONG_NUMBER, number(said)?.to_le_bytes().to_vec())
+        }
+        "REG_QWORD" => (LONG_NUMBER, bytes(said)?),
+        "REG_BINARY" => (BYTES, bytes(said)?),
+        "REG_NONE" => (0, bytes(said)?),
+        "REG_RESOURCE_LIST" => (8, bytes(said)?),
+        "REG_FULL_RESOURCE_DESCRIPTOR" => (9, bytes(said)?),
+        "REG_RESOURCE_REQUIREMENTS_LIST" => (10, bytes(said)?),
+        // Others are told by their number.
+        other => (u32::from_str_radix(other, 16).ok()?, bytes(said)?),
+    })
+}
+
+/// What is said, and how much of it is not understood.
+#[derive(Default)]
+struct All {
+    says: Vec<Says>,
+    left: usize,
+}
+
+impl All {
+    fn put(&mut self, (file, key): &(File, String), name: &str, value: Option<Value>, goes: Goes) {
+        match value {
+            Some(value) => self.says.push(Says {
+                file: *file,
+                key: key.clone(),
+                value: Some((name.to_owned(), value, goes)),
+            }),
+            None => self.left += 1,
+        }
+    }
+
+    fn there_is(&mut self, (file, key): &(File, String)) {
+        self.says.push(Says {
+            file: *file,
+            key: key.clone(),
+            value: None,
+        });
+    }
+
+    fn keys(&mut self, node: Node, is_short: bool) {
+        for one in below(node, "registryKey") {
+            let path = one.attribute("keyName").unwrap_or_default();
+            let Some(place) = key(path, is_short) else {
+                continue;
+            };
+            self.there_is(&place);
+            for has in below(one, "registryValue") {
+                let read = |name: &str| has.attribute(name).unwrap_or_default();
+                let goes = match read("operationHint") {
+                    "append" => Goes::Behind,
+                    "prepend" => Goes::Before,
+                    _ => Goes::Instead,
+                };
+                let value = value(read("valueType"), read("value"), is_short);
+                self.put(&place, read("name"), value, goes);
+            }
+        }
+    }
+
+    /// What can be set, each with the key it is kept in and what it is when nobody set it.
+    fn defaults(&mut self, node: Node, is_short: bool) {
+        for one in node
+            .descendants()
+            .filter(|one| one.tag_name().name() == "element")
+        {
+            let read = |name: &str| {
+                let mut all = one.attributes().filter(|it| it.name() == name);
+                all.next().map(|it| it.value())
+            };
+            // `regkey('HKEY_LOCAL_MACHINE\...')`
+            let kept = read("handler").and_then(|kept| kept.trim().strip_prefix("regkey"));
+            let path = kept.and_then(|kept| kept.trim().strip_prefix('(')?.strip_suffix(')'));
+            let Some(path) = path.map(|path| path.trim().trim_matches(['\'', '"'])) else {
+                continue;
+            };
+            let Some(place) = key(path, is_short) else {
+                continue;
+            };
+            self.there_is(&place);
+            let Some(said) = read("default") else {
+                continue;
+            };
+            let name = read("legacyName").or_else(|| read("name"));
+            let kind = read("legacyType").unwrap_or(match read("type") {
+                Some("xsd:string") => "REG_SZ",
+                Some("wcm:multiString") => "REG_MULTI_SZ",
+                Some("xsd:hexBinary") => "REG_BINARY",
+                Some("xsd:long" | "xsd:unsignedLong") => "REG_QWORD",
+                _ => "REG_DWORD",
+            });
+            let value = match (kind, said) {
+                ("REG_MULTI_SZ", list) => {
+                    let list: Vec<String> = list.split_whitespace().map(unwritten).collect();
+                    Some(texts(list.iter().map(|one| &**one)))
+                }
+                ("REG_DWORD", "true") => Some(word(1)),
+                ("REG_DWORD", "false") => Some(word(0)),
+                ("REG_QWORD", said) => {
+                    number(said).map(|number| (LONG_NUMBER, number.to_le_bytes().to_vec()))
+                }
+                (kind, said) => value(kind, said, is_short),
+            };
+            self.put(&place, name.unwrap_or_default(), value, Goes::Instead);
+        }
+    }
+
+    fn service(&mut self, node: Node) {
+        let read = |name: &str| node.attribute(name).filter(|said| !said.is_empty());
+        let Some(name) = read("name") else {
+            self.left += 1;
+            return;
+        };
+        let small = |name: &str| read(name).unwrap_or_default().to_ascii_lowercase();
+        let place = (File::System, format!(r"ControlSet001\Services\{name}"));
+        self.there_is(&place);
+        let mut put = |name: &str, value: Option<Value>| {
+            self.put(&place, name, value, Goes::Instead);
+        };
+        let start = small("start");
+        let numbers = [
+            ("Type", service_kind(&small("type"))),
+            ("Start", start_of(&start)),
+            ("ErrorControl", error_control(&small("errorControl"))),
+        ];
+        for (name, number) in numbers {
+            put(name, number.map(word));
+        }
+        if start == "delayedauto" {
+            put("DelayedAutostart", Some(word(1)));
+        }
+        for (name, from) in [
+            ("DisplayName", "displayName"),
+            ("Description", "description"),
+            ("ObjectName", "objectName"),
+            ("Group", "group"),
+        ] {
+            if let Some(said) = read(from) {
+                put(name, Some((TEXT, wide(said))));
+            }
+        }
+        if let Some(said) = read("imagePath") {
+            put("ImagePath", Some((EXPANDING_TEXT, wide(said))));
+        }
+        for (name, from) in [
+            ("DependOnService", "dependOnService"),
+            ("DependOnGroup", "dependOnGroup"),
+            ("RequiredPrivileges", "requiredPrivileges"),
+        ] {
+            if let Some(said) = read(from) {
+                put(name, Some(texts(said.split(',').map(str::trim))));
+            }
+        }
+        if let Some(said) = read("tag") {
+            put("Tag", number(said).map(|number| word(number as u32)));
+        }
+        if read("sidType").is_some() {
+            let kinds = ["none", "unrestricted", "", "restricted"];
+            put(
+                "ServiceSidType",
+                place_in(&kinds, &small("sidType")).map(word),
+            );
+        }
+        if read("launchProtected").is_some() {
+            let kinds = ["none", "windows", "windowslight", "antimalwarelight"];
+            let kind = place_in(&kinds, &small("launchProtected"));
+            put("LaunchProtected", kind.map(word));
+        }
+        if read("failureActionsFlag").is_some() {
+            put("FailureActionsOnNonCrashFailures", Some(word(1)));
+        }
+        for failed in below(node, "failureActions") {
+            put("FailureActions", failure_actions(failed));
+            for (name, from) in [
+                ("FailureCommand", "command"),
+                ("RebootMessage", "rebootMessage"),
+            ] {
+                if let Some(said) = failed.attribute(from) {
+                    put(name, Some((TEXT, wide(said))));
+                }
+            }
+        }
+        for (index, trigger) in below(node, "serviceTrigger").enumerate() {
+            let place = (place.0, format!(r"{}\TriggerInfo\{index}", place.1));
+            match trigger_values(trigger) {
+                Some(values) => {
+                    for (name, value) in values {
+                        self.put(&place, &name, Some(value), Goes::Instead);
+                    }
+                }
+                None => self.left += 1,
+            }
+        }
+    }
+}
+
+/// `text` without what stands for a letter by its number: `&#x20;`.
+fn unwritten(text: &str) -> String {
+    let mut whole = String::new();
+    let mut rest = text;
+    while let Some((before, behind)) = rest.split_once("&#x") {
+        let letter = behind.split_once(';').and_then(|(digits, after)| {
+            let letter = u32::from_str_radix(digits, 16)
+                .ok()
+                .and_then(char::from_u32)?;
+            Some((letter, after))
+        });
+        let Some((letter, after)) = letter else {
+            break;
+        };
+        whole.push_str(before);
+        whole.push(letter);
+        rest = after;
+    }
+    whole + rest
+}
+
+fn place_in(all: &[&str], wanted: &str) -> Option<u32> {
+    let mut all = (0..).zip(all);
+    all.find(|(_, one)| **one == wanted).map(|(at, _)| at)
+}
+
+fn service_kind(kind: &str) -> Option<u32> {
+    Some(match kind {
+        "kerneldriver" => 1,
+        "filesystemdriver" => 2,
+        "recognizerdriver" => 8,
+        "win32ownprocess" => 0x10,
+        "win32shareprocess" => 0x20,
+        "win32userownprocess" => 0x50,
+        "win32usershareprocess" => 0x60,
+        "win32owninteractiveprocess" => 0x110,
+        _ => return None,
+    })
+}
+
+fn start_of(start: &str) -> Option<u32> {
+    let start = if start == "delayedauto" {
+        "auto"
+    } else {
+        start
+    };
+    place_in(&["boot", "system", "auto", "demand", "disabled"], start)
+}
+
+fn error_control(control: &str) -> Option<u32> {
+    place_in(&["ignore", "normal", "severe", "critical"], control)
+}
+
+/// What is done when a service ends by itself, as `SERVICE_FAILURE_ACTIONS` is kept: the list is behind it.
+fn failure_actions(node: Node) -> Option<Value> {
+    const BEHIND: u32 = 20;
+    let steps = below(node, "actions").flat_map(|all| below(all, "action"));
+    let steps = steps.map(|step| {
+        let kind = match &*step.attribute("type")?.to_ascii_lowercase() {
+            "none" => 0,
+            "restartservice" => 1,
+            "reboot" | "rebootmachine" => 2,
+            "runcommand" => 3,
+            _ => return None,
+        };
+        Some([kind, number(step.attribute("delay").unwrap_or("0"))? as u32])
+    });
+    let steps: Vec<[u32; 2]> = steps.collect::<Option<_>>()?;
+    let period = node.attribute("resetPeriod").unwrap_or("0");
+    // One that is not a number is never.
+    let period = number(period).map_or(u32::MAX, |period| period as u32);
+    let mut words = vec![period, 0, 0, steps.len() as u32, BEHIND];
+    words.extend(steps.concat());
+    Some((
+        BYTES,
+        words.into_iter().flat_map(u32::to_le_bytes).collect(),
+    ))
+}
+
+/// The bytes of `{00112233-4455-6677-8899-AABBCCDDEEFF}` as a structure has them.
+fn guid(text: &str) -> Option<Vec<u8>> {
+    let digits: String = text.chars().filter(char::is_ascii_hexdigit).collect();
+    let mut all = bytes(&digits).filter(|all| all.len() == 16)?;
+    for part in [0..4, 4..6, 6..8] {
+        all[part].reverse();
+    }
+    Some(all)
+}
+
+/// When a service is started or stopped by itself: the kinds and names of the public `winsvc.h`.
+fn trigger_values(node: Node) -> Option<Vec<(String, Value)>> {
+    let kind = match &*node.attribute("type")?.to_ascii_lowercase() {
+        "deviceinterfacearrival" => 1,
+        "ipaddressavailability" => 2,
+        "domainavailability" => 3,
+        "firewallportevent" => 4,
+        "grouppolicychange" => 5,
+        "networkendpointevent" => 6,
+        "wnfstateevent" => 7,
+        "custom" => 20,
+        "aggregateevent" => 30,
+        _ => return None,
+    };
+    let action = match &*node.attribute("action")?.to_ascii_lowercase() {
+        "start" => 1,
+        "stop" => 2,
+        _ => return None,
+    };
+    let what = match node.attribute("subtype")? {
+        "RPC_INTERFACE_EVENT" => "bc90d167-9470-4139-a9ba-be0bbbf5b74d",
+        "NAMED_PIPE_EVENT" => "1f81d131-3fac-4537-9e0c-7e7b0c2f4b55",
+        "WNF_STATE_CHANGE" => "2d7a2816-0c5e-45fc-9ce7-570e5ecde9c9",
+        "FIREWALL_PORT_OPEN" => "b7569e07-8421-4ee0-ad10-86915afdad09",
+        "FIREWALL_PORT_CLOSE" => "a144ed38-8e12-4de4-9d96-e64740b1a524",
+        "MACHINE_POLICY_PRESENT" => "659fcae6-5bdb-4da9-b1ff-ca2a178d46e0",
+        "USER_POLICY_PRESENT" => "54fb46c8-f089-464c-b1fd-59d1b62c3b50",
+        "DOMAIN_JOIN" => "1ce20aba-9851-4421-9430-1ddeb766e809",
+        "DOMAIN_LEAVE" => "ddaf516e-58c2-4866-9574-c3b615d42ea1",
+        "FIRST_IP_ADDRESS_ARRIVAL" => "4f27f2de-14e2-430b-a549-7cd48cbc8245",
+        "LAST_IP_ADDRESS_REMOVAL" => "cc4ba62a-162e-4648-847a-b6bdf993e335",
+        own => own,
+    };
+    let mut values = vec![
+        ("Type".to_owned(), word(kind)),
+        ("Action".to_owned(), word(action)),
+        ("GUID".to_owned(), (BYTES, guid(what)?)),
+    ];
+    for (index, data) in below(node, "triggerData").enumerate() {
+        let said = data.attribute("value")?;
+        let (kind, held) = match &*data.attribute("type")?.to_ascii_lowercase() {
+            "binary" => (1, bytes(said)?),
+            "string" => (2, wide(said)),
+            // The texts of a list have a `;` between them.
+            "multistring" => (2, texts(said.split(';')).1),
+            "kwany" => (4, number(said)?.to_le_bytes().to_vec()),
+            _ => return None,
+        };
+        values.push((format!("DataType{index}"), word(kind)));
+        values.push((format!("Data{index}"), (BYTES, held)));
+    }
+    Some(values)
+}
+
+/// What the part sets that `told` tells of, and how many of its values are not understood. It is one for programs of
+/// 32 bits when `is_short`.
+pub fn says(told: &str, is_short: bool) -> Result<(Vec<Says>, usize), String> {
+    let document = Document::parse(told).map_err(|why| why.to_string())?;
+    let root = document.root_element();
+    let mut all = All::default();
+    // What is set outright comes last: it is what holds.
+    for node in below(root, "configuration") {
+        all.defaults(node, is_short);
+    }
+    for node in below(root, "memberships") {
+        let services = node.descendants();
+        for service in services.filter(|one| one.tag_name().name() == "serviceData") {
+            all.service(service);
+        }
+    }
+    for node in below(root, "registryKeys") {
+        all.keys(node, is_short);
+    }
+    Ok((all.says, all.left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(told: &str, is_short: bool, file: File) -> Settings {
+        let (says, left) = says(told, is_short).unwrap();
+        assert_eq!(left, 0);
+        let mut settings = Settings::default();
+        for one in says.into_iter().filter(|one| one.file == file) {
+            one.put(&mut settings);
+        }
+        settings
+    }
+
+    #[test]
+    fn w_fr4_a_parts_keys_are_in_the_files_that_the_system_has_them_in() {
+        let told = r#"<assembly><registryKeys>
+            <registryKey keyName="HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Nls\">
+                <registryValue name="1252" valueType="REG_SZ" value="c_1252.nls"/>
+                <registryValue name="Path" valueType="REG_EXPAND_SZ" value="$(runtime.system32)\a $(b)"/>
+                <registryValue name="Number" valueType="REG_DWORD" value="0xFFFFFFFE"/>
+                <registryValue name="Long" valueType="REG_QWORD" value="0100000000000000"/>
+                <registryValue name="Odd" valueType="FFFF0012" value="4100"/>
+                <registryValue name="List" valueType="REG_MULTI_SZ" value="&quot;a&quot;,&quot;b""c&quot;"/>
+                <registryValue name="List" valueType="REG_MULTI_SZ" operationHint="append" value="&quot;d&quot;"/>
+            </registryKey>
+            <registryKey keyName="HKEY_LOCAL_MACHINE\SYSTEM\DriverDatabase\X"/>
+            <registryKey keyName="HKEY_CURRENT_USER\X"/>
+            <registryKey keyName="HKEY_CLASSES_ROOT\CLSID\{1}"/>
+            <registryKey keyName="HKEY_CLASSES_ROOT\.txt"/>
+            <registryKey keyName="HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft"/>
+        </registryKeys></assembly>"#;
+        let system = settings(told, false, File::System);
+        assert!(system.at("DriverDatabase").is_none() && system.keys.len() == 1);
+        let key = system.at(r"ControlSet001\Control\Nls").unwrap();
+        let has = |name: &str| key.value(name).unwrap().clone();
+        assert_eq!(has("1252"), (TEXT, wide("c_1252.nls")));
+        let path = wide(r"C:\Windows\System32\a $(b)");
+        assert_eq!(has("Path"), (EXPANDING_TEXT, path));
+        assert_eq!(has("Number"), word(u32::MAX - 1));
+        assert_eq!(has("Long"), (LONG_NUMBER, 1u64.to_le_bytes().to_vec()));
+        assert_eq!(has("Odd"), (0xFFFF_0012, vec![0x41, 0]));
+        assert_eq!(has("List"), texts(["a", "b\"c", "d"]));
+        let software = settings(told, false, File::Software);
+        for path in [r"Classes\CLSID\{1}", r"Classes\.txt", "Microsoft"] {
+            assert!(software.at(path).is_some(), "{path}");
+        }
+        // Programs of 32 bits have lists of their own, but for what is the same for all.
+        let software = settings(told, true, File::Software);
+        for path in [
+            r"Classes\WOW6432Node\CLSID\{1}",
+            r"Classes\.txt",
+            r"WOW6432Node\Microsoft",
+        ] {
+            assert!(software.at(path).is_some(), "{path}");
+        }
+        let short = with_folders("$(runtime.system32)", true);
+        assert_eq!(short, r"C:\Windows\SysWOW64");
+    }
+
+    #[test]
+    fn w_fr4_what_can_be_set_has_what_it_is_when_nobody_did() {
+        let told = r#"<assembly xmlns:wcm="w"><configuration><schema>
+            <element name="Folders" default="\Windows \RPC&amp;#x20;Control" type="wcm:multiString"
+                wcm:handler="regkey('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager')"/>
+            <element name="On" default="true" type="xsd:boolean" wcm:legacyName="IsOn"
+                wcm:handler="regkey('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager')"/>
+            <element name="Not" type="xsd:boolean"
+                wcm:handler="regkey('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager')"/>
+            <element name="Elsewhere" default="1" type="xsd:int" wcm:handler="null()"/>
+        </schema></configuration></assembly>"#;
+        let system = settings(told, false, File::System);
+        let key = system.at(r"ControlSet001\Control\Session Manager").unwrap();
+        let folders = texts([r"\Windows", r"\RPC Control"]);
+        assert_eq!(key.value("Folders"), Some(&folders));
+        assert_eq!(key.value("IsOn"), Some(&word(1)));
+        assert_eq!(key.values.len(), 2);
+    }
+
+    #[test]
+    fn w_fr4_a_service_is_kept_as_the_system_keeps_it() {
+        let told = r#"<assembly><memberships><categoryMembership><categoryInstance>
+            <serviceData name="Own" displayName="@own,-1" errorControl="critical" start="delayedAuto"
+                type="win32ShareProcess" imagePath="%SystemRoot%\own.exe" dependOnService="A, B"
+                sidType="restricted" launchProtected="windowsLight">
+                <failureActions resetPeriod="86400"><actions>
+                    <action delay="120000" type="restartService"/>
+                </actions></failureActions>
+                <serviceTrigger action="start" subtype="{53F56307-B6BF-11D0-94F2-00A0C91EFB8B}"
+                    type="DeviceInterfaceArrival"><triggerData type="string" value="x"/></serviceTrigger>
+            </serviceData>
+        </categoryInstance></categoryMembership></memberships></assembly>"#;
+        let system = settings(told, false, File::System);
+        let key = system.at(r"ControlSet001\Services\Own").unwrap();
+        let has = |name: &str| key.value(name).unwrap().clone();
+        for (name, number) in [
+            ("Type", 0x20),
+            ("Start", 2),
+            ("DelayedAutostart", 1),
+            ("ErrorControl", 3),
+            ("ServiceSidType", 3),
+            ("LaunchProtected", 2),
+        ] {
+            assert_eq!(has(name), word(number), "{name}");
+        }
+        assert_eq!(has("DependOnService"), texts(["A", "B"]));
+        let steps = [86400u32, 0, 0, 1, 20, 1, 120_000];
+        let steps: Vec<u8> = steps.into_iter().flat_map(u32::to_le_bytes).collect();
+        assert_eq!(has("FailureActions"), (BYTES, steps));
+        let trigger = key.at(r"TriggerInfo\0").unwrap();
+        assert_eq!(trigger.value("DataType0"), Some(&word(2)));
+        let (_, guid) = trigger.value("GUID").unwrap();
+        assert_eq!(guid[..8], [0x07, 0x63, 0xF5, 0x53, 0xBF, 0xB6, 0xD0, 0x11]);
+        assert_eq!(guid[8..10], [0x94, 0xF2]);
+    }
+
+    #[test]
+    fn w_fr4_a_value_that_is_not_understood_is_counted_and_nothing_is_made_up() {
+        let told = r#"<assembly><registryKeys><registryKey keyName="HKEY_LOCAL_MACHINE\SOFTWARE\A">
+            <registryValue name="a" valueType="REG_DWORD" value="many"/>
+            <registryValue name="b" valueType="REG_BINARY" value="123"/>
+            <registryValue name="c" valueType="REG_OTHER" value=""/>
+        </registryKey></registryKeys></assembly>"#;
+        let (says, left) = says(told, false).unwrap();
+        assert_eq!((says.len(), left), (1, 3));
+        assert!(super::says("<a", false).is_err());
+    }
+}
