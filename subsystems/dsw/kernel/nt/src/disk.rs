@@ -8,6 +8,7 @@
 use crate::hive::Hive;
 use crate::settings::{self, Settings, BYTES, EXPANDING_TEXT, TEXTS};
 use crate::whole;
+use crate::zone::Zone;
 use dsx_memory::Pool;
 use std::collections::VecDeque;
 
@@ -167,8 +168,23 @@ pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
     // A user who wants none says it so too.
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
     memory.set("PagingFiles", TEXTS, vec![0; 2]);
+    // Who starts it says which one it is, each time.
+    Zone::default().put(&mut more, &set);
+    named(&hive, &mut more, &set);
     first_start(&hive, &mut more, &set);
     settings::with(file, &more)
+}
+
+/// Has the network know the computer by the name that it has. An installer writes it down for both.
+fn named(hive: &Hive<'_>, more: &mut Settings, set: &str) {
+    let name = hive.key(&format!(r"{set}\Control\ComputerName\ComputerName"));
+    let Some(name) = name.and_then(|key| key.text("ComputerName")) else {
+        return;
+    };
+    let network = more.key(&format!(r"{set}\Services\Tcpip\Parameters"));
+    for one in ["Hostname", "NV Hostname"] {
+        network.text(one, &name);
+    }
 }
 
 /// The settings `file` with the drivers that are in folders of their own where the settings `own` have them.
@@ -551,6 +567,17 @@ mod tests {
         }
         assert_eq!(setup.number("OOBEInProgress"), Some(0));
         assert_eq!(setup.number("Respecialize"), None);
+        let parameters = r"ControlSet001\Services\Tcpip\Parameters";
+        assert!(hive.key(parameters).is_none());
+        let mut has_name = Settings::default();
+        let key = has_name.key(r"ControlSet001\Control\ComputerName\ComputerName");
+        key.text("ComputerName", "GUEST");
+        let has_name = settings::with(&made::system(), &has_name).unwrap();
+        let has_name = for_a_start(&has_name).unwrap();
+        let key = Hive::read(&has_name).unwrap().key(parameters).unwrap();
+        for one in ["Hostname", "NV Hostname"] {
+            assert_eq!(key.text(one).as_deref(), Some("GUEST"));
+        }
         let mut copied = Settings::default();
         copied.key("Setup").number("Respecialize", 1);
         let copied = settings::with(&made::system(), &copied).unwrap();

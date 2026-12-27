@@ -47,6 +47,7 @@ pub mod symbols;
 #[cfg(test)]
 mod testing;
 pub mod whole;
+pub mod zone;
 
 /// Why the kernel cannot be started, in words for the user.
 pub type Result<T> = std::result::Result<T, String>;

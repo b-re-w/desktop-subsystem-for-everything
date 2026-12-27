@@ -49,6 +49,9 @@ mod rights;
 pub mod signed;
 pub mod source;
 pub mod sums;
+#[cfg(windows)]
+#[path = "zone.mingw.rs"]
+pub mod zone;
 
 use std::path::{Path, PathBuf};
 
