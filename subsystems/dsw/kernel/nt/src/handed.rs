@@ -614,11 +614,12 @@ const ASKED_FOR: u32 = 0x0400_0000;
 
 /// How much longer an entry of the loader's is than the kernel's own, `_KLDR_DATA_TABLE_ENTRY`, which it begins with.
 /// The kernel's symbols do not tell of it. The header `arc.h` of the driver kits of Windows 10 did, as
-/// `_BLDR_DATA_TABLE_ENTRY`: who signed the image and its hash, which nobody looked at here and so are zero, and flags
-/// at the end.
-const OF_THE_LOADER: usize = 0x48;
-/// Where those flags are in that.
-const FLAGS_OF_THE_LOADER: usize = 0x44;
+/// `_BLDR_DATA_TABLE_ENTRY`: who signed the image and its hash, and flags at the end, `0x48` bytes in all. It has grown
+/// since, and how long it is now is not known: this is longer than what the kernel (26H2) was seen to read. All but the
+/// flags is zero.
+const OF_THE_LOADER: usize = 0xE0;
+/// Where those flags are in that: the kernel (26H2) was seen to read them at `0x11C` of the entry.
+const FLAGS_OF_THE_LOADER: usize = 0x7C;
 /// A driver of the list for it asked for the image, or something that such a driver asked for. These are begun before
 /// the others, and their libraries before them: `BLDR_FLAGS_CORE_DRIVER_DEPENDENT_DLL`, and
 /// `BLDR_FLAGS_CORE_EXTENSION_DEPENDENT_DLL`.

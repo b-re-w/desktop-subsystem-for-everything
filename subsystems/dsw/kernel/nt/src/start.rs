@@ -1046,7 +1046,7 @@ mod tests {
             assert_eq!(number(entry + 104) == 0x0400_0000, library.is_asked_for);
             // What a core driver asks for is told apart, behind the kernel's own part of the entry.
             let is_of_core = library.name == "shared.sys";
-            assert_eq!(number(entry + 160 + 0x44), u32::from(is_of_core), "{name}");
+            assert_eq!(number(entry + 0x11C), u32::from(is_of_core), "{name}");
         }
         // All of memory once, and each part as what it is.
         let mut at = 0;
