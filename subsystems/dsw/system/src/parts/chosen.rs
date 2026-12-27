@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use roxmltree::{Document, Node};
 
+use super::beside::winner;
 use super::network::{components, Component};
 use super::packed::text;
 use super::places::{places, Place};
@@ -41,7 +42,7 @@ pub struct Id {
 }
 
 /// Of no language, or of whichever.
-const NEUTRAL: &str = "neutral";
+pub(super) const NEUTRAL: &str = "neutral";
 
 impl Id {
     fn of(node: Node) -> Option<Id> {
@@ -104,7 +105,7 @@ struct Alike {
 }
 
 /// `text` as the names of files have it: of a longer one its beginning and its end.
-fn shortened(text: &str, most: usize) -> String {
+pub(super) fn shortened(text: &str, most: usize) -> String {
     let kept = |letter: &char| letter.is_alphanumeric() || matches!(letter, '-' | '.' | '_');
     let letters: Vec<char> = text.chars().filter(kept).collect();
     if letters.len() <= most {
@@ -116,8 +117,8 @@ fn shortened(text: &str, most: usize) -> String {
     first.iter().chain(&['.', '.']).chain(last).collect()
 }
 
-const MOST_OF_A_NAME: usize = 40;
-const MOST_OF_A_LANGUAGE: usize = 8;
+pub(super) const MOST_OF_A_NAME: usize = 40;
+pub(super) const MOST_OF_A_LANGUAGE: usize = 8;
 
 /// The files by the name, the key and the processor that their names say.
 fn by_names(files: Vec<String>) -> HashMap<[String; 3], Vec<Alike>> {
@@ -257,6 +258,9 @@ fn part(told: &str, file: &str, wanted: &Id) -> Result<Option<Part>, String> {
         left: 0,
     };
     (part.says, part.left) = says(root, part.is_short());
+    let named = below(root, NAMED).next();
+    let winner = named.and_then(|named| winner(&part.id, named));
+    part.says.extend(winner);
     part.network = components(root);
     part.places = places(root, file, part.is_short());
     Ok(Some(part))

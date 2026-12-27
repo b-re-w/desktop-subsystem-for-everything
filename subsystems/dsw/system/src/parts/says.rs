@@ -4,6 +4,8 @@
 //! The rest of what a part says is not taken here: who may use a key, what it has of the network ([`super::network`]) and
 //! which events are written down.
 
+use std::collections::HashMap;
+
 use dsw_nt::settings::{wide, Settings, BYTES, EXPANDING_TEXT, LONG_NUMBER, NUMBER, TEXT, TEXTS};
 use roxmltree::Node;
 
@@ -56,6 +58,18 @@ fn one_more(old: Option<&(u32, Vec<u8>)>, more: &[u8], letter: char, is_first: b
 }
 
 impl Says {
+    pub fn of(file: File, key: String, values: Vec<(String, Value)>) -> Says {
+        let values = values.into_iter();
+        Says {
+            file,
+            key,
+            values: values
+                .map(|(name, value)| (name, value, Goes::Instead))
+                .collect(),
+            is_last: false,
+        }
+    }
+
     pub fn put(self, settings: &mut Settings) {
         let key = settings.key(&self.key);
         for (name, (kind, bytes), goes) in self.values {
@@ -197,8 +211,12 @@ fn texts<'a>(all: impl IntoIterator<Item = &'a str>) -> Value {
     (TEXTS, bytes)
 }
 
-/// The texts of `"a","b"`, in which a `"` of a text is written twice.
+/// The texts of `"a","b"`, in which a `"` of a text is written twice. One without any `"` is a text by itself. Who
+/// installs a part writes each down once, however often it is there.
 fn quoted(list: &str) -> Vec<String> {
+    if !list.contains('"') {
+        return vec![list.to_owned()];
+    }
     let mut all = Vec::new();
     let mut letters = list.chars().peekable();
     while letters.by_ref().any(|letter| letter == '"') {
@@ -209,7 +227,9 @@ fn quoted(list: &str) -> Vec<String> {
             }
             text.push(letter);
         }
-        all.push(text);
+        if !all.contains(&text) {
+            all.push(text);
+        }
     }
     all
 }
@@ -366,8 +386,29 @@ impl All {
         }
     }
 
+    /// The bytes in `list`, each by the name that is said for it, in the key below `place` that is called as the list is.
+    fn list(&mut self, (file, above): (File, String), list: &Node) {
+        self.key((file, format!(r"{above}\{}", list.tag_name().name())));
+        for one in list.children().filter(Node::is_element) {
+            let mut said = one.attributes();
+            let Some(name) = said.find(|it| it.name() == "keyValue") else {
+                self.left += 1;
+                continue;
+            };
+            let digits = one.text().unwrap_or_default().trim();
+            let value = bytes(digits).map(|bytes| (BYTES, bytes));
+            self.put(name.value(), value, Goes::Instead);
+        }
+    }
+
     /// What can be set, each with the key it is kept in and what it is when nobody set it.
     fn defaults(&mut self, node: Node, is_short: bool) {
+        // Lists have their values apart from what says where they are kept.
+        let lists: HashMap<&str, Node> = below(node, "metadata")
+            .flat_map(|one| below(one, "elements"))
+            .flat_map(|one| one.children().filter(Node::is_element))
+            .map(|one| (one.tag_name().name(), one))
+            .collect();
         for one in node
             .descendants()
             .filter(|one| one.tag_name().name() == "element")
@@ -385,6 +426,10 @@ impl All {
             let Some(place) = key(path, is_short) else {
                 continue;
             };
+            if let Some(list) = read("name").and_then(|name| lists.get(name)) {
+                self.list(place, list);
+                continue;
+            }
             self.key(place);
             let Some(said) = read("default") else {
                 continue;
@@ -702,7 +747,9 @@ mod tests {
                 <registryValue name="Number" valueType="REG_DWORD" value="0xFFFFFFFE"/>
                 <registryValue name="Long" valueType="REG_QWORD" value="0100000000000000"/>
                 <registryValue name="Odd" valueType="FFFF0012" value="4100"/>
-                <registryValue name="List" valueType="REG_MULTI_SZ" value="&quot;a&quot;,&quot;b&quot;&quot;c&quot;"/>
+                <registryValue name="List" valueType="REG_MULTI_SZ" value="&quot;a&quot;,&quot;a&quot;,&quot;b&quot;&quot;c&quot;"/>
+                <registryValue name="Alone" valueType="REG_MULTI_SZ" value="$(runtime.windows)\a, b"/>
+                <registryValue name="Empty" valueType="REG_MULTI_SZ" value=""/>
                 <registryValue name="List" valueType="REG_MULTI_SZ" operationHint="append" value="&quot;d&quot;"/>
             </registryKey>
             <registryKey keyName="HKEY_LOCAL_MACHINE\SYSTEM\DriverDatabase\X"/>
@@ -722,6 +769,8 @@ mod tests {
         assert_eq!(has("Long"), (LONG_NUMBER, 1u64.to_le_bytes().to_vec()));
         assert_eq!(has("Odd"), (0xFFFF_0012, vec![0x41, 0]));
         assert_eq!(has("List"), texts(["a", "b\"c", "d"]));
+        assert_eq!(has("Alone"), texts([r"C:\Windows\a, b"]));
+        assert_eq!(has("Empty"), texts([""]));
         let software = settings(told, false, File::Software);
         for path in [r"Classes\CLSID\{1}", r"Classes\.txt", "Microsoft"] {
             assert!(software.at(path).is_some(), "{path}");
@@ -749,13 +798,21 @@ mod tests {
             <element name="Not" type="xsd:boolean"
                 wcm:handler="regkey('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager')"/>
             <element name="Elsewhere" default="1" type="xsd:int" wcm:handler="null()"/>
-        </schema></configuration></assembly>"#;
+            <element name="Order" type="app:Bytes"
+                wcm:handler="regkey('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control')"/>
+        </schema><metadata><elements><Order>
+            <BL wcm:keyValue="Base">0100000002000000</BL><BL wcm:keyValue="Pointer Port">00</BL>
+        </Order></elements></metadata></configuration></assembly>"#;
         let system = settings(told, false, File::System);
         let key = system.at(r"ControlSet001\Control\Session Manager").unwrap();
         let folders = texts([r"\Windows", r"\RPC Control"]);
         assert_eq!(key.value("Folders"), Some(&folders));
         assert_eq!(key.value("IsOn"), Some(&word(1)));
         assert_eq!(key.values.len(), 2);
+        let order = system.at(r"ControlSet001\Control\Order").unwrap();
+        let base = (BYTES, vec![1, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(order.value("Base"), Some(&base));
+        assert_eq!(order.value("Pointer Port"), Some(&(BYTES, vec![0])));
     }
 
     #[test]

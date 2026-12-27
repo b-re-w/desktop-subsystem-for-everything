@@ -18,6 +18,7 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 
+use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::Rights;
@@ -80,7 +81,7 @@ impl Source for New {
         let files = match &self.image {
             Some(image) => {
                 let image = crate::settings_of(image)?;
-                settings(&WithOwnDrivers(&*image, &self.made), says)?
+                settings(&WithOwnParts(&*image, &self.made), says)?
             }
             None => settings(&self.made, says)?,
         };
@@ -90,17 +91,18 @@ impl Source for New {
 
 /// The settings of an image for the files of this computer's system. The two are of one release and not always of one
 /// update, and the folder of a driver has a name that every update changes: the drivers' files are where the parts here say.
-struct WithOwnDrivers<'a>(&'a dyn Files, &'a dyn Files);
+/// Libraries that are there side by side are found by their version, so these are the versions here.
+struct WithOwnParts<'a>(&'a dyn Files, &'a dyn Files);
 
-impl Files for WithOwnDrivers<'_> {
+impl Files for WithOwnParts<'_> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         let file = self.0.file(name)?;
-        if name != "system" {
-            return Some(file);
-        }
-        let own = self.1.file(name)?;
-        dsw_nt::disk::with_drivers_of(&file, &own)
-            .map_err(|why| eprintln!("the drivers of the image's settings: {why}"))
+        let done = match name {
+            "system" => dsw_nt::disk::with_drivers_of(&file, &self.1.file(name)?),
+            "software" => dsw_nt::disk::with_versions_of(&file, &self.1.file(name)?, WINNERS),
+            _ => return Some(file),
+        };
+        done.map_err(|why| eprintln!("the image's settings with the parts that are here: {why}"))
             .ok()
     }
 }

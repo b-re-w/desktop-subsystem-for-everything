@@ -69,6 +69,8 @@ impl Eq for Name {}
 pub struct Settings {
     pub values: BTreeMap<Name, (u32, Vec<u8>)>,
     pub keys: BTreeMap<Name, Settings>,
+    /// Values that are to go from a file that these are put into. It is nothing of a file of its own.
+    pub gone: Vec<Name>,
 }
 
 /// `text` as it is kept, with the zero at its end.
@@ -100,6 +102,11 @@ impl Settings {
 
     pub fn set(&mut self, name: &str, kind: u32, bytes: Vec<u8>) {
         self.values.insert(Name(name.to_owned()), (kind, bytes));
+    }
+
+    /// Has the value `name` go from the file that these are put into.
+    pub fn without(&mut self, name: &str) {
+        self.gone.push(Name(name.to_owned()));
     }
 
     pub fn text(&mut self, name: &str, text: &str) {
@@ -403,7 +410,7 @@ fn merge(cells: &mut Cells, cell: u32, it: &Settings) -> Result<()> {
         Ok(())
     };
     let len_of = |name: &Name| 2 * name.0.encode_utf16().count() as u32;
-    if !it.values.is_empty() {
+    if !it.values.is_empty() || !it.gone.is_empty() {
         let count = word(cells, cell, KEY, 0x24)?;
         let list = word(cells, cell, KEY, 0x28)? as usize;
         let mut values = Vec::new();
@@ -412,6 +419,7 @@ fn merge(cells: &mut Cells, cell: u32, it: &Settings) -> Result<()> {
             let is_short = word(cells, one, b"vk", 16)? & 1 != 0;
             values.push((name_at(cells, one, 2, 20, is_short)?, one));
         }
+        values.retain(|(name, _)| !it.gone.contains(name));
         for (name, value) in &it.values {
             let place = add_value(cells, name, value);
             match values.iter_mut().find(|(known, _)| known == name) {

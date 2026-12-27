@@ -13,6 +13,7 @@
 //! - [`places`]: which folders and files a part has, and where.
 //! - [`made`]: the settings of all of them, kept for the guest.
 
+pub mod beside;
 pub mod chosen;
 pub mod drivers;
 pub mod made;
