@@ -114,13 +114,23 @@ pub fn at_start(state: &Path, ids: &[String]) -> Vec<Distribution> {
 }
 
 /// Has the pieces of the folder `name`, when it is a system that comes in pieces, brought from now on.
-fn bring(offered: &Offered, brings: &All, state: &Path, name: &str, path: &Path) -> io::Result<()> {
+/// `starts` says that its distribution is about to start.
+fn bring(
+    offered: &Offered,
+    brings: &All,
+    state: &Path,
+    (name, path): (&str, &Path),
+    starts: bool,
+) -> io::Result<()> {
     let Some(id) = name.strip_prefix(SYSTEM_FOLDER) else {
         return Ok(());
     };
     let Some(by) = system_pieces::bringing(path)? else {
         return Ok(());
     };
+    if starts {
+        by.hold_more();
+    }
     let looks = features::look_after(state, id, &by);
     waiting::tell(id, &by);
     let one = Brings {
@@ -149,16 +159,17 @@ fn bring(offered: &Offered, brings: &All, state: &Path, name: &str, path: &Path)
 }
 
 impl Held {
-    /// The kernel is started with the folders of `first`.
+    /// The kernel is started with the folders of `first`, of which it starts those of `starts`.
     pub fn new(
         state: &Path,
         first: &[Distribution],
+        starts: &[String],
         offered: Arc<Offered>,
         admissions: Admissions,
     ) -> Held {
         let brings = All::default();
-        let own = |(name, path): (String, PathBuf)| {
-            if let Err(why) = bring(&offered, &brings, state, &name, &path) {
+        let own = |(name, path): (String, PathBuf), starts: bool| {
+            if let Err(why) = bring(&offered, &brings, state, (&name, &path), starts) {
                 // The kernel cannot read it then, and says so as the distribution starts.
                 eprintln!("dsl-hostd: {}: {why}", path.display());
             }
@@ -169,7 +180,11 @@ impl Held {
             }
         };
         let now = (first.iter())
-            .map(|one| (one.id.clone(), folders(one).into_iter().map(own).collect()))
+            .map(|one| {
+                let starts = starts.contains(&one.id);
+                let all = folders(one).into_iter().map(|one| own(one, starts));
+                (one.id.clone(), all.collect())
+            })
             .collect();
         Held {
             state: state.to_owned(),
@@ -209,6 +224,13 @@ impl Held {
         features::change_here(&self.state, id, None, asked)
     }
 
+    /// A distribution started, or ended: what belongs with what it read may come now.
+    pub fn has_started(&self, id: &str) {
+        if let Some(by) = self.by(id) {
+            by.go_on_with_more();
+        }
+    }
+
     /// A distribution ended: something of it may not have been used for long.
     pub fn look_for_unused(&self, id: &str) {
         let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
@@ -225,6 +247,9 @@ impl Held {
     pub fn give(&self, id: &str) -> Result<(), String> {
         let mut now = self.now();
         if now.contains_key(id) {
+            if let Some(by) = self.by(id) {
+                by.hold_more();
+            }
             return Ok(());
         }
         let mut given = Vec::new();
@@ -244,8 +269,14 @@ impl Held {
     }
 
     fn give_one(&self, name: String, path: PathBuf) -> Result<Folder, String> {
-        bring(&self.offered, &self.brings, &self.state, &name, &path)
-            .map_err(|why| format!("{}: {why}", path.display()))?;
+        bring(
+            &self.offered,
+            &self.brings,
+            &self.state,
+            (&name, &path),
+            true,
+        )
+        .map_err(|why| format!("{}: {why}", path.display()))?;
         let given = self.have(&name, &path);
         if given.is_err() {
             self.offered.bring_no_more(&name);
@@ -321,8 +352,8 @@ impl Held {
                         &self.offered,
                         &self.brings,
                         &self.state,
-                        &folder.name,
-                        &folder.path,
+                        (&folder.name, &folder.path),
+                        false,
                     );
                     let _ = self.offered.lend(&folder.name, &folder.path);
                 })

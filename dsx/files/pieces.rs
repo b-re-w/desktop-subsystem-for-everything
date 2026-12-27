@@ -556,6 +556,18 @@ impl Pieces {
         from: &dyn Bytes,
         told: &mut dyn FnMut(u64, Result<(), &io::Error>),
     ) {
+        self.bring_while(wanted, from, &|| true, told);
+    }
+
+    /// The same, for as long as `goes_on` says so, which is asked after each piece. Those that did not come by then
+    /// did not with [`io::ErrorKind::Interrupted`].
+    pub fn bring_while(
+        &self,
+        wanted: &[u64],
+        from: &dyn Bytes,
+        goes_on: &dyn Fn() -> bool,
+        told: &mut dyn FnMut(u64, Result<(), &io::Error>),
+    ) {
         let mut missing = Vec::new();
         for &piece in wanted {
             match piece < self.count() {
@@ -580,13 +592,19 @@ impl Pieces {
                     }
                     Err(why) => told(piece, Err(&why)),
                 }
-                Ok(())
+                match goes_on() {
+                    true => Ok(()),
+                    false => Err(io::ErrorKind::Interrupted.into()),
+                }
             });
             let cut = io::Error::from(io::ErrorKind::UnexpectedEof);
             let why = read.err().unwrap_or(cut);
             missing[came..]
                 .iter()
                 .for_each(|&piece| told(piece, Err(&why)));
+            if why.kind() == io::ErrorKind::Interrupted {
+                return (again.iter()).for_each(|&piece| told(piece, Err(&why)));
+            }
             missing = again;
             if missing.is_empty() {
                 return;

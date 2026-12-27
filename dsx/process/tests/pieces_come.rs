@@ -304,6 +304,53 @@ fn x_fr38_what_belongs_with_a_piece_comes_by_itself_and_holds_up_nobody() {
 }
 
 #[test]
+fn x_fr36_as_the_guest_starts_only_what_it_reads_comes() {
+    let both = both("starts");
+    both.by.hold_more();
+    assert_eq!(both.wait(5, &mut 0), Ok(1));
+    assert_eq!(both.wait(3, &mut 0), Ok(1));
+    assert_eq!(both.by.pieces().here().count(), 2);
+    assert!((8..11).all(|piece| both.from.times(piece) == 0));
+    both.by.go_on_with_more();
+    let news = both.news.lock().unwrap();
+    while !(8..11).all(|piece| both.by.pieces().has(piece)) {
+        news.recv().unwrap();
+    }
+}
+
+#[test]
+fn x_fr36_what_nobody_waits_for_makes_way_for_who_waits_and_goes_on_after() {
+    let both = both("makes-way");
+    both.from.hold(8, false);
+    both.from.hold(3, false);
+    // Nobody waits for these three, and the first does not come yet.
+    both.by.have([8, 9, 10].into_iter());
+    while both.from.times(8) == 0 {
+        std::thread::yield_now();
+    }
+    // Somebody waits for another now. With the first one the rest is left for later.
+    let mut asked = 0;
+    assert_eq!(both.ready(3, &mut asked), Ok(None));
+    while both.from.times(3) == 0 {
+        std::thread::yield_now();
+    }
+    both.from.let_go(8);
+    let news = both.news.lock().unwrap();
+    while !both.by.pieces().has(8) {
+        news.recv().unwrap();
+    }
+    assert_eq!((both.from.times(9), both.from.times(10)), (0, 0));
+    drop(news);
+    both.from.let_go(3);
+    assert_eq!(both.wait(3, &mut asked), Ok(1));
+    let news = both.news.lock().unwrap();
+    while ![9, 10].iter().all(|&piece| both.by.pieces().has(piece)) {
+        news.recv().unwrap();
+    }
+    assert_eq!(both.from.times(8), 1);
+}
+
+#[test]
 fn x_nfr11_pieces_go_once_the_kernel_let_go_of_them_and_those_in_use_stay() {
     let both = Arc::new(both("goes"));
     for piece in [3, 4, 5] {

@@ -109,6 +109,13 @@ impl Power {
         let _ = self.held.set(held);
     }
 
+    /// A distribution is up.
+    pub fn is_up(&self, id: &str) {
+        if let Some(held) = self.held.get() {
+            held.has_started(id);
+        }
+    }
+
     /// Passes the tarballs on that the guest writes.
     pub fn exports(&self) -> &Arc<Exports> {
         &self.exports
@@ -416,6 +423,7 @@ impl Power {
         let exported = self.exports.ended(id, failure);
         let is_last = self.session.ended(id, failure);
         if let Some(held) = self.held.get() {
+            held.has_started(id);
             held.look_for_unused(id);
         }
         // Whoever exported it may ask for its start next, which it can have only now.

@@ -866,10 +866,16 @@ struct Brings {
     /// Those that wait for a connection, which are asked for as well.
     away: BTreeSet<u64>,
     /// The pieces that come though nobody waits for them, until they came or did not, and those of them
-    /// that were not asked for yet. One thread gets them, over one connection.
+    /// that were not asked for yet, those that belong together in one. One thread gets them, over one
+    /// connection, while nobody waits for another.
     more: BTreeSet<u64>,
-    queue: Vec<u64>,
+    queue: VecDeque<Vec<u64>>,
     is_queued: bool,
+    /// Those that the thread gets now. It leaves them for a while when it `yields`.
+    flying: BTreeSet<u64>,
+    yields: bool,
+    /// None is to come yet ([`Bringing::hold_more`]).
+    holds: bool,
     /// Those of which nobody waits for any, and that come once there is a connection.
     later: BTreeSet<u64>,
     going: Option<Going>,
@@ -883,6 +889,13 @@ struct Brings {
     waiters: HashSet<u64>,
     /// The file is another's by now.
     is_over: bool,
+}
+
+impl Brings {
+    /// Whether to have something come that nobody waits for.
+    fn may_have_more(&self) -> bool {
+        self.getting == 0 && !self.holds && !self.is_over && !self.queue.is_empty()
+    }
 }
 
 impl Bringing {
@@ -1015,7 +1028,10 @@ impl Bringing {
             // Nor do those come that nobody waits for.
             let going: HashSet<u64> = these.iter().copied().collect();
             let mut state = lock(&self.state);
-            state.queue.retain(|piece| !going.contains(piece));
+            for some in &mut state.queue {
+                some.retain(|piece| !going.contains(piece));
+            }
+            state.queue.retain(|some| !some.is_empty());
             state.later.retain(|piece| !going.contains(piece));
             state.more.retain(|piece| !going.contains(piece));
         }
@@ -1285,7 +1301,8 @@ impl Bringing {
     fn rest(&self) {
         let (rests, over) = {
             let mut state = lock(&self.state);
-            let rests = state.getting == 0 && !state.is_queued;
+            // As the guest starts the next is wanted at once.
+            let rests = state.getting == 0 && !state.is_queued && !state.holds;
             let waits = !state.away.is_empty() || !state.later.is_empty();
             let over = match !waits && rests {
                 true => {
@@ -1401,7 +1418,10 @@ impl Bringing {
     }
 
     fn came(&self, piece: u64) {
-        lock(&self.state).asked.remove(&piece);
+        {
+            let mut state = lock(&self.state);
+            state.asked.remove(&piece);
+        }
         self.say([&[CAME][..], &piece.to_le_bytes()].concat());
     }
 
@@ -1413,6 +1433,7 @@ impl Bringing {
 
     fn want(self: &Arc<Self>, wanted: impl Iterator<Item = u64>) {
         let mut these = Vec::new();
+        let mut is_near = false;
         for piece in wanted {
             let number = piece & !DOUBTED;
             if number >= self.pieces.count() {
@@ -1424,9 +1445,19 @@ impl Bringing {
             }
             if self.pieces.has(number) {
                 self.came(number);
-            } else if lock(&self.state).asked.insert(number) {
+            } else {
+                let mut state = lock(&self.state);
+                if !state.asked.insert(number) {
+                    continue;
+                }
+                is_near |= state.flying.contains(&number);
                 these.push(number);
             }
+        }
+        // What comes behind is of the same package when it has this one, and likely to be read next. It goes on
+        // beside it then. Else it is in the way.
+        if !these.is_empty() && !is_near {
+            lock(&self.state).yields = true;
         }
         self.start(these);
     }
@@ -1507,13 +1538,37 @@ impl Bringing {
     pub fn have(self: &Arc<Self>, these: impl Iterator<Item = u64>) {
         let count = self.pieces.count();
         {
-            let mut state = lock(&self.state);
-            for piece in these.filter(|&piece| piece < count && !self.pieces.has(piece)) {
-                if !state.asked.contains(&piece) && state.more.insert(piece) {
-                    state.queue.push(piece);
-                }
+            let state = &mut *lock(&self.state);
+            let these = these.filter(|&piece| piece < count && !self.pieces.has(piece));
+            let these = these.filter(|&piece| !state.asked.contains(&piece));
+            let these: Vec<u64> = these.filter(|&piece| state.more.insert(piece)).collect();
+            if !these.is_empty() {
+                // What was read last is likely to be read on.
+                state.queue.push_front(these);
             }
-            if state.is_over || state.is_queued || state.queue.is_empty() {
+        }
+        self.go_on();
+    }
+
+    /// Has nothing come that nobody waits for before [`Bringing::go_on_with_more`]: the guest starts, for which
+    /// every piece is wanted at once.
+    pub fn hold_more(&self) {
+        lock(&self.state).holds = true;
+    }
+
+    /// The guest started: whatever belongs with what it read comes now.
+    pub fn go_on_with_more(self: &Arc<Self>) {
+        lock(&self.state).holds = false;
+        self.go_on();
+        self.rest();
+    }
+
+    /// Has those come that nobody waits for, unless somebody waits for another now: whoever is the last of those
+    /// calls this again.
+    fn go_on(self: &Arc<Self>) {
+        {
+            let mut state = lock(&self.state);
+            if state.is_queued || !state.may_have_more() {
                 return;
             }
             state.is_queued = true;
@@ -1534,34 +1589,54 @@ impl Bringing {
         loop {
             let these = {
                 let mut state = lock(&self.state);
-                let mut these = std::mem::take(&mut state.queue);
-                if these.len() > TOGETHER {
-                    state.queue = these.split_off(TOGETHER);
-                }
+                let mut these = match state.may_have_more() {
+                    true => state.queue.pop_front().unwrap_or_default(),
+                    false => Vec::new(),
+                };
                 if these.is_empty() {
                     state.is_queued = false;
-                    state.more.clear();
                     break;
                 }
+                if these.len() > TOGETHER {
+                    let rest = these.split_off(TOGETHER);
+                    state.queue.push_front(rest);
+                }
+                state.flying = these.iter().copied().collect();
+                state.yields = false;
                 these
             };
-            let (mut failed, mut is_full, mut away) = (None, false, Vec::new());
-            self.pieces
-                .bring(&these, &*self.from, &mut |piece, came| match came {
+            let (mut failed, mut is_full) = (None, false);
+            let (mut away, mut left) = (Vec::new(), Vec::new());
+            // Somebody may wait for another meanwhile, which has all of the connection then.
+            let goes_on = || !lock(&self.state).yields;
+            self.pieces.bring_while(
+                &these,
+                &*self.from,
+                &goes_on,
+                &mut |piece, came| match came {
                     Ok(()) => self.came(piece),
+                    Err(why) if why.kind() == ErrorKind::Interrupted => left.push(piece),
                     Err(why) if why.kind() == ErrorKind::NetworkUnreachable => away.push(piece),
                     Err(why) => {
                         is_full |= errno_of(why) == errno::ENOSPC;
                         failed = Some(why.to_string());
                     }
-                });
+                },
+            );
             let follows = {
-                let mut state = lock(&self.state);
+                let state = &mut *lock(&self.state);
+                state.flying.clear();
                 // One that is not in `more` any more was let go of meanwhile.
+                left.retain(|piece| state.more.contains(piece));
                 away.retain(|piece| state.more.contains(piece));
-                these.iter().for_each(|piece| {
-                    state.more.remove(piece);
-                });
+                for piece in &these {
+                    if !left.contains(piece) {
+                        state.more.remove(piece);
+                    }
+                }
+                if !left.is_empty() {
+                    state.queue.push_front(left);
+                }
                 if let (Some(why), false) = (failed, state.is_over) {
                     eprintln!("some pieces that nobody waits for did not come: {why}");
                 }
@@ -1570,23 +1645,18 @@ impl Bringing {
                     state.queue.clear();
                     state.more.clear();
                 }
-                if away.is_empty() || state.is_over || self.reconnects.is_none() {
-                    let has_more = !state.queue.is_empty();
-                    drop(state);
-                    if has_more {
-                        self.tell_came();
+                let is_away = !away.is_empty() && !state.is_over && self.reconnects.is_some();
+                if is_away {
+                    state.later.extend(away);
+                    // The others would come no more than these did.
+                    for piece in std::mem::take(&mut state.queue).into_iter().flatten() {
+                        state.more.remove(&piece);
+                        state.later.insert(piece);
                     }
-                    continue;
                 }
-                state.later.extend(away);
-                // The others would come no more than these did.
-                let rest = std::mem::take(&mut state.queue);
-                for piece in rest {
-                    state.more.remove(&piece);
-                    state.later.insert(piece);
-                }
-                state.follows.is_some()
+                !is_away || state.follows.is_some()
             };
+            self.tell_came();
             if let (Some(reconnects), false) = (&self.reconnects, follows) {
                 self.follow_connection(reconnects);
             }
@@ -1611,7 +1681,7 @@ impl Bringing {
     fn get(self: &Arc<Self>, mut these: Vec<u64>) {
         while !these.is_empty() {
             let along = self.along(&these);
-            self.have_more(&these);
+            let wanted = these.clone();
             // What somebody waits for is first, and the rest of its file is in the same answer.
             these.extend(along);
             let (mut away, mut any_came) = (Vec::new(), false);
@@ -1655,7 +1725,10 @@ impl Bringing {
                 }
             }
             self.have(later.into_iter());
+            self.have_more(&wanted);
         }
+        // Nobody waits now, as far as it is known here.
+        self.go_on();
         self.rest();
     }
 }

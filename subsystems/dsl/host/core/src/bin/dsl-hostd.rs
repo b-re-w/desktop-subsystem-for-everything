@@ -319,7 +319,13 @@ fn run_guest(
     let place = channels::place(state, "admissions");
     let admissions = Admissions::bind(&place).map_err(|why| format!("{place}: {why}"))?;
     let admissions_end = admissions.closer();
-    power.hold(Held::new(state, &distributions, offered, admissions));
+    power.hold(Held::new(
+        state,
+        &distributions,
+        &first,
+        offered,
+        admissions,
+    ));
     let (exports, exports_end) = power.exports().serve(state)?;
     let (limits, limits_end) = limit::serve(state)?;
     let mut links = vec![Control::link(state), Shells::link(state)];
