@@ -4097,9 +4097,18 @@ static int data_getattr(struct mnt_idmap *idmap, const struct path *path, struct
 	return 0;
 }
 
-static int data_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
+/*
+ * A walk of a path that holds nothing but rcu_read_lock() may come to an inode that goes at this moment
+ * (data_evict_inode()). The walk is done again with what it goes through held then. An inode of ext4's that is
+ * still seen here stays until the walk is over.
+ */
+int data_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
 {
-	return inode_permission(&nop_mnt_idmap, DI(inode)->lower, mask);
+	struct inode *lower = READ_ONCE(DI(inode)->lower);
+
+	if (!lower)
+		return mask & MAY_NOT_BLOCK ? -ECHILD : -EIO;
+	return inode_permission(&nop_mnt_idmap, lower, mask);
 }
 
 static const char *data_get_link(struct dentry *dentry, struct inode *inode,
@@ -4686,7 +4695,8 @@ static void data_evict_inode(struct inode *inode)
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
 	data_close_host(di);
-	di->lower = NULL;
+	/* data_permission() may read it now. */
+	WRITE_ONCE(di->lower, NULL);
 	if (di->writer)
 		put_cred(di->writer);
 	di->writer = NULL;
