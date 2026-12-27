@@ -18,6 +18,7 @@ use dsw_nt::settings::Settings;
 
 use super::chosen::{choose, Part};
 use super::packed::common;
+use super::places::{self, Place};
 use super::says::File;
 use super::{Hears, Installed, Store, Told};
 
@@ -26,6 +27,9 @@ use super::{Hears, Installed, Store, Told};
 pub struct New {
     pub system: Settings,
     pub software: Settings,
+    pub default: Settings,
+    pub user: Settings,
+    pub places: Vec<Place>,
     /// How many parts it has.
     pub parts: usize,
     /// How many values they say that are not understood here, and so are missing.
@@ -50,8 +54,11 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
             match one.file {
                 File::System => one.put(&mut new.system),
                 File::Software => one.put(&mut new.software),
+                File::Default => one.put(&mut new.default),
+                File::User => one.put(&mut new.user),
             }
         }
+        new.places.extend(part.places);
     }
     Ok(new)
 }
@@ -59,6 +66,12 @@ pub fn settings(store: &dyn Store, edition: &str, hears: Hears<'_>) -> Result<Ne
 /// The files of a guest's settings, as whoever starts it asks for them.
 const SYSTEM: &str = "system";
 const SOFTWARE: &str = "software";
+/// Those of whoever works before a user came, and those that a new user begins with.
+const DEFAULT: &str = "default";
+const USER: &str = "ntuser.dat";
+/// Which folders and files a new system has.
+const PLACES: &str = "places";
+const ALL: [&str; 5] = [SYSTEM, SOFTWARE, DEFAULT, USER, PLACES];
 /// What says of which state they are.
 const STATE: &str = "state";
 /// Whoever makes them has this file for itself meanwhile.
@@ -88,9 +101,9 @@ impl Made {
 
     /// What tells one state of the computer's system from another: a folder's time changes with every file that
     /// comes or goes.
-    fn state(&self) -> io::Result<String> {
+    pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 1;
+        const FORM: u32 = 2;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -102,7 +115,7 @@ impl Made {
 
     fn is_kept(&self, state: &str) -> bool {
         let said = fs::read_to_string(self.folder.join(STATE));
-        let mut files = [SYSTEM, SOFTWARE].iter().map(|name| self.folder.join(name));
+        let mut files = ALL.iter().map(|name| self.folder.join(name));
         said.is_ok_and(|said| said == state) && files.all(|file| file.is_file())
     }
 
@@ -133,16 +146,29 @@ impl Made {
             Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(kept(why)),
             _ => {}
         }
-        for (name, settings) in [(SYSTEM, new.system), (SOFTWARE, new.software)] {
-            put(
-                &self.folder.join(name),
-                &settings.file(&name.to_uppercase()),
-            )
-            .map_err(kept)?;
+        for (name, settings) in [
+            (SYSTEM, new.system),
+            (SOFTWARE, new.software),
+            (DEFAULT, new.default),
+            (USER, new.user),
+        ] {
+            let settings = settings.file(&name.to_uppercase());
+            put(&self.folder.join(name), &settings).map_err(kept)?;
         }
+        let places = places::kept(&new.places);
+        put(&self.folder.join(PLACES), places.as_bytes()).map_err(kept)?;
         put(&said, state.as_bytes()).map_err(kept)?;
         says(&format!("made of {parts} parts"));
         Ok(true)
+    }
+
+    /// Which folders and files a new system has.
+    pub fn places(&self, says: &(dyn Fn(&str) + Sync)) -> Result<Vec<Place>, String> {
+        self.ready(says)?;
+        let file = self.folder.join(PLACES);
+        let text = fs::read_to_string(&file);
+        let text = text.map_err(|why| format!("reading {}: {why}", file.display()))?;
+        places::read(&text).ok_or_else(|| format!("{} is not whole", file.display()))
     }
 }
 
@@ -187,7 +213,7 @@ pub(crate) fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 impl Files for Made {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
-        if !matches!(name, SYSTEM | SOFTWARE) {
+        if !matches!(name, SYSTEM | SOFTWARE | DEFAULT | USER) {
             return None;
         }
         let is_there = self.is_there.get_or_init(|| {
@@ -439,11 +465,16 @@ mod tests {
         assert!(!folder.join(SYSTEM).exists() && !folder.join(STATE).exists());
         fs::write(folder.join(SYSTEM), "kept").unwrap();
         fs::write(folder.join(SOFTWARE), "too").unwrap();
+        for name in [DEFAULT, USER] {
+            fs::write(folder.join(name), "").unwrap();
+        }
+        fs::write(folder.join(PLACES), "F\ta\tb\n").unwrap();
         assert_eq!(made().file(SYSTEM), None);
         fs::write(folder.join(STATE), made().state().unwrap()).unwrap();
         assert_eq!(made().file(SYSTEM).unwrap(), b"kept");
         assert_eq!(made().file(SOFTWARE).unwrap(), b"too");
         assert_eq!(made().file("sam"), None);
+        assert_eq!(made().places(&|line| panic!("{line}")).unwrap().len(), 1);
         // What is there is not made again, and nothing is said.
         let ready = made().ready(&|line| panic!("{line}"));
         assert_eq!(ready, Ok(false));

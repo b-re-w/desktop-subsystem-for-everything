@@ -8,11 +8,13 @@
 //! - [`packed`]: the files as their maker packs them.
 //! - [`chosen`]: which parts a new system of an edition has, and which version of each.
 //! - [`says`]: what a part sets.
+//! - [`places`]: which folders and files a part has, and where.
 //! - [`made`]: the settings of all of them, kept for the guest.
 
 pub mod chosen;
 pub mod made;
 pub mod packed;
+pub mod places;
 pub mod says;
 
 use std::io;

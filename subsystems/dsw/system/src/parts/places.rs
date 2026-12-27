@@ -1,0 +1,208 @@
+//! Where the files of a part are in a system, and which folders it has made: what a new system has beside its settings.
+
+use std::collections::HashMap;
+
+use roxmltree::Node;
+
+use super::chosen::below;
+use super::says::with_folders;
+
+/// The folders of the system whose files are taken from there, by whoever makes the guest's disk. A part's own files in
+/// these need not be told of.
+pub const FOLDERS: [&str; 6] = [
+    "System32",
+    "SysWOW64",
+    "WinSxS",
+    "Fonts",
+    "INF",
+    "SystemApps",
+];
+
+/// Something that a part puts at `path`, which is below the top of the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub path: String,
+    pub is: Is,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Is {
+    /// A folder, with what Windows calls its attributes, and who may do what in it as the part writes it (SDDL).
+    Folder {
+        attributes: u32,
+        rights: Option<String>,
+    },
+    /// A file that is at this place in the folder of the parts.
+    File { part: String },
+}
+
+/// `said` below the top of the disk. `None` for one elsewhere.
+fn below_top(said: &str, is_short: bool) -> Option<String> {
+    let path = with_folders(said, is_short);
+    let path = path
+        .get(..2)
+        .filter(|it| it.eq_ignore_ascii_case("C:"))
+        .map(|_| path[2..].trim_matches('\\').to_owned())?;
+    let is_name = |name: &str| !name.is_empty() && !name.contains(['$', ':', '/', '\t', '\n']);
+    // `$` is in names such as `$Recycle.Bin`, and nowhere else but before a folder that is not known here.
+    let is_known = !path.contains("$(")
+        && path
+            .split('\\')
+            .all(|name| is_name(&name.replace('$', "_")));
+    is_known.then_some(path)
+}
+
+/// Whether the file at `path` is in one of [`FOLDERS`].
+fn is_taken(path: &str) -> bool {
+    let mut names = path.split('\\');
+    let is_system = names
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Windows"));
+    let folder = names.next().unwrap_or_default();
+    is_system && FOLDERS.iter().any(|one| one.eq_ignore_ascii_case(folder))
+}
+
+/// What the part that `root` tells of has beside its settings. `file` is the file that tells of it.
+pub fn places(root: Node, file: &str, is_short: bool) -> Vec<Place> {
+    const HIDDEN: u32 = 2;
+    const SYSTEM: u32 = 4;
+    let part = file.trim_end_matches(".manifest");
+    let mut all = Vec::new();
+    for one in below(root, "file") {
+        let said = |name: &str| one.attribute(name);
+        let Some((folder, name)) = said("destinationPath").zip(said("name")) else {
+            continue;
+        };
+        let path = below_top(&format!("{folder}\\{name}").replace(r"\\", r"\"), is_short);
+        let Some(path) = path.filter(|path| !is_taken(path)) else {
+            continue;
+        };
+        let part = format!(r"{part}\{name}");
+        all.push(Place {
+            path,
+            is: Is::File { part },
+        });
+    }
+    let mut folders = below(root, "directories")
+        .flat_map(|all| below(all, "directory"))
+        .peekable();
+    if folders.peek().is_none() {
+        return all;
+    }
+    let rights = root.descendants();
+    let rights = rights.filter(|one| one.tag_name().name() == "securityDescriptorDefinition");
+    let rights = rights.filter_map(|one| Some((one.attribute("name")?, one.attribute("sddl")?)));
+    let rights: HashMap<&str, &str> = rights.collect();
+    for one in folders {
+        let path = one.attribute("destinationPath");
+        let Some(path) = path.and_then(|path| below_top(path, is_short)) else {
+            continue;
+        };
+        let words = one
+            .attribute("attributes")
+            .unwrap_or_default()
+            .to_lowercase();
+        let has = |word: &str, bit: u32| if words.contains(word) { bit } else { 0 };
+        let named = below(one, "securityDescriptor").find_map(|one| one.attribute("name"));
+        let rights = named.and_then(|name| rights.get(name));
+        all.push(Place {
+            path,
+            is: Is::Folder {
+                attributes: has("hidden", HIDDEN) | has("system", SYSTEM),
+                rights: rights.map(|one| (*one).to_owned()),
+            },
+        });
+    }
+    all
+}
+
+/// All of them as they are kept: a line each.
+pub fn kept(all: &[Place]) -> String {
+    let lines = all.iter().map(|one| match &one.is {
+        Is::Folder { attributes, rights } => {
+            let rights = rights.as_deref().unwrap_or_default();
+            format!("D\t{}\t{attributes}\t{rights}\n", one.path)
+        }
+        Is::File { part } => format!("F\t{}\t{part}\n", one.path),
+    });
+    lines.collect()
+}
+
+/// What [`kept`] gave. `None` for a text that is no such one.
+pub fn read(text: &str) -> Option<Vec<Place>> {
+    let place = |line: &str| {
+        let words: Vec<&str> = line.split('\t').collect();
+        let (path, is) = match words[..] {
+            ["D", path, attributes, rights] => {
+                let rights = Some(rights.to_owned()).filter(|rights| !rights.is_empty());
+                let attributes = attributes.parse().ok()?;
+                (path, Is::Folder { attributes, rights })
+            }
+            ["F", path, part] => (
+                path,
+                Is::File {
+                    part: part.to_owned(),
+                },
+            ),
+            _ => return None,
+        };
+        let path = path.to_owned();
+        Some(Place { path, is })
+    };
+    text.lines().map(place).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roxmltree::Document;
+
+    #[test]
+    fn w_fr8_a_part_says_which_folders_and_files_a_new_system_has() {
+        let told = r#"<assembly>
+            <file name="explorer.exe" destinationPath="$(runtime.windows)\"/>
+            <file name="a\b.dll" destinationPath="$(runtime.programFiles)\Common Files"/>
+            <file name="c.dll" destinationPath="$(runtime.system32)\"/>
+            <file name="d.dll"/>
+            <file name="e.dll" destinationPath="$(build.other)\x"/>
+            <directories>
+                <directory destinationPath="$(runtime.bootDrive)\$Recycle.Bin" attributes="hidden system">
+                    <securityDescriptor name="Own"/>
+                </directory>
+                <directory destinationPath="$(runtime.system32)\config\"/>
+                <directory destinationPath="$(runtime.unknown)\x"/>
+            </directories>
+            <trustInfo><securityDescriptorDefinitions>
+                <securityDescriptorDefinition name="Own" sddl="D:P(A;;GA;;;SY)"/>
+            </securityDescriptorDefinitions></trustInfo></assembly>"#;
+        let document = Document::parse(told).unwrap();
+        let read_out =
+            |is_short| places(document.root_element(), "x86_p_1_none_2.manifest", is_short);
+        let folder = |path: &str, attributes, rights: Option<&str>| Place {
+            path: path.to_owned(),
+            is: Is::Folder {
+                attributes,
+                rights: rights.map(str::to_owned),
+            },
+        };
+        let file = |path: &str, part: &str| Place {
+            path: path.to_owned(),
+            is: Is::File {
+                part: format!(r"x86_p_1_none_2\{part}"),
+            },
+        };
+        let all = read_out(false);
+        assert_eq!(
+            all,
+            [
+                file(r"Windows\explorer.exe", "explorer.exe"),
+                file(r"Program Files\Common Files\a\b.dll", r"a\b.dll"),
+                folder("$Recycle.Bin", 6, Some("D:P(A;;GA;;;SY)")),
+                folder(r"Windows\System32\config", 0, None),
+            ]
+        );
+        assert!(read_out(true).contains(&folder(r"Windows\SysWOW64\config", 0, None)));
+        assert_eq!(read(&kept(&all)), Some(all));
+        assert_eq!(read("X\ta"), None);
+    }
+}

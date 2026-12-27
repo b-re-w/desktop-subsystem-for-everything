@@ -9,11 +9,15 @@ use roxmltree::Node;
 
 use super::chosen::below;
 
-/// The two files of settings.
+/// The files of settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum File {
     System,
     Software,
+    /// Those of whoever works before a user came.
+    Default,
+    /// Those that a new user begins with.
+    User,
 }
 
 /// How a value goes with one that is there already.
@@ -86,6 +90,12 @@ fn key(path: &str, is_short: bool) -> Option<(File, String)> {
         let key = cut(&rest, CURRENT).map(|below| format!(r"ControlSet001\{below}"));
         return Some((File::System, key.unwrap_or(rest)));
     }
+    if let Some(rest) = cut(path, r"HKEY_USERS\.DEFAULT") {
+        return Some((File::Default, rest));
+    }
+    if let Some(rest) = cut(path, "HKEY_CURRENT_USER") {
+        return Some((File::User, rest));
+    }
     let classes = cut(path, "HKEY_CLASSES_ROOT");
     let classes = classes.or_else(|| cut(path, r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"));
     let key = match classes {
@@ -106,7 +116,7 @@ fn key(path: &str, is_short: bool) -> Option<(File, String)> {
 }
 
 /// `text` with the folders of the guest for the names that stand for them: `$(runtime.system32)`.
-fn with_folders(text: &str, is_short: bool) -> String {
+pub(super) fn with_folders(text: &str, is_short: bool) -> String {
     let mut whole = String::new();
     let mut rest = text;
     while let Some((before, behind)) = rest.split_once("$(") {
@@ -134,6 +144,9 @@ fn with_folders(text: &str, is_short: bool) -> String {
             "runtime.public" => r"C:\Users\Public".to_owned(),
             "runtime.userprofile" => r"C:\Users\Default".to_owned(),
             "runtime.bootdrive" => "C:".to_owned(),
+            "runtime.apppatch" => r"C:\Windows\apppatch".to_owned(),
+            "runtime.system" => r"C:\Windows\System".to_owned(),
+            "runtime.startmenu" => r"C:\ProgramData\Microsoft\Windows\Start Menu".to_owned(),
             _ => format!("$({name})"),
         };
         whole.push_str(&folder);
