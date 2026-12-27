@@ -64,7 +64,7 @@ mod used;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use dsw_nt::disk::{Disk, Own};
+use dsw_nt::disk::{is_first_start, Disk, Own};
 use dsw_nt::linked::Files;
 use dsw_nt::pe::Image;
 use dsw_nt::start::{function, prepare, Ready, KERNEL_FILE};
@@ -240,24 +240,48 @@ fn start(asked: &Asked) -> Result<(), String> {
     if asked.about {
         return about(&*files);
     }
-    let len = asked.memory.unwrap_or(MEMORY).checked_mul(1 << 20);
-    let len = len.ok_or("that is more memory than there is")?;
-    let memory = Pool::create(len).map_err(|why| format!("the guest's memory: {why}"))?;
-    let begun = std::time::Instant::now();
+    let mut begun = std::time::Instant::now();
     let disk = match asked.symbols.is_some() && asked.system.is_none() && !asked.no_disk {
         true => first_disk(asked.settings.as_deref())?,
         false => None,
     };
+    // A computer that is started anew has nothing left but its disk.
+    while once(asked, &*files, disk.as_ref(), begun)? {
+        println!(
+            "the guest starts again, as it asked to after {:?}",
+            begun.elapsed()
+        );
+        // One that never ends to be the first would start for ever.
+        if let Some(settings) = disk.as_ref().and_then(|disk| disk.settings()) {
+            if is_first_start(&settings?)? {
+                return Err("the guest's first start did not come to its end".to_owned());
+            }
+        }
+        begun = std::time::Instant::now();
+    }
+    Ok(())
+}
+
+/// One start of the guest, from `begun` to its end. Whether it asked for another one.
+fn once<D: Disk>(
+    asked: &Asked,
+    files: &dyn Files,
+    disk: Option<&D>,
+    begun: std::time::Instant,
+) -> Result<bool, String> {
+    let len = asked.memory.unwrap_or(MEMORY).checked_mul(1 << 20);
+    let len = len.ok_or("that is more memory than there is")?;
+    let memory = Pool::create(len).map_err(|why| format!("the guest's memory: {why}"))?;
     let ready = match (&asked.call, &asked.symbols) {
-        (Some((library, name, numbers)), _) => function(&memory, &*files, library, name, numbers)?,
+        (Some((library, name, numbers)), _) => function(&memory, files, library, name, numbers)?,
         (None, Some(symbols)) => {
             let read = std::fs::read(symbols);
             let read = read.map_err(|why| format!("reading {}: {why}", symbols.display()))?;
-            let own = disk.as_ref().map(|disk| Own {
+            let own = disk.map(|disk| Own {
                 disk,
                 driver: DRIVER,
             });
-            prepare(&memory, &*files, &read, &asked.options, own)?
+            prepare(&memory, files, &read, &asked.options, own)?
         }
         (None, None) => return Err(USAGE.to_owned()),
     };
@@ -288,13 +312,7 @@ fn start(asked: &Asked) -> Result<(), String> {
         Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
         None => Vec::new(),
     };
-    run(
-        &memory,
-        &ready,
-        &symbols,
-        asked,
-        disk.as_ref().map(|disk| disk as _),
-    )
+    run(&memory, &ready, &symbols, asked, disk.map(|disk| disk as _))
 }
 
 /// How often a run with an end says where it stands.
@@ -311,6 +329,12 @@ enum Why {
     Over,
 }
 
+/// Who is told when somebody asks. The guest may start more than once, and one thread hears for all of its starts.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+type Stops = Box<dyn Fn() -> bool + Send>;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+static STOPS: std::sync::Mutex<Option<Stops>> = std::sync::Mutex::new(None);
+
 /// Has `stopper` stop the run whenever somebody asks and, for one of `seconds`, at each look.
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 fn stop_when_asked(
@@ -320,13 +344,21 @@ fn stop_when_asked(
 ) {
     let stop = move |why| says.send(why).is_ok() && stopper.stop().is_ok();
     let asked = stop.clone();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            if line.is_err() || !asked(Why::Asked) {
-                break;
+    let stops = || STOPS.lock().unwrap_or_else(|it| it.into_inner());
+    let before = stops().replace(Box::new(move || asked(Why::Asked)));
+    if before.is_none() {
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines() {
+                if line.is_err() {
+                    break;
+                }
+                // Between two starts there is nothing to stop.
+                if let Some(stop) = &*stops() {
+                    stop();
+                }
             }
-        }
-    });
+        });
+    }
     if let Some(seconds) = seconds {
         let each = std::time::Duration::from_secs(seconds) / LOOKS as u32;
         std::thread::spawn(move || {
@@ -347,7 +379,8 @@ fn run(
     symbols: &[u8],
     asked: &Asked,
     disk: Option<&dyn Disk>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    use dsw_nt::firmware::ANEW;
     use dsw_nt::start::{run_from, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
@@ -449,7 +482,16 @@ fn run(
     match &ran.ended {
         Ended::Returned(result) => {
             println!("returned {result:#x}");
-            Ok(())
+            Ok(false)
+        }
+        // Without a disk, it would be the same start again. One that ended by a mistake is not gone through once more.
+        Ended::Stopped(why, standing)
+            if why == ANEW
+                && disk.is_some()
+                && !symbols.is_empty()
+                && !stopped::is_wrong_end(ready, symbols, memory, standing) =>
+        {
+            Ok(true)
         }
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
@@ -469,7 +511,7 @@ fn run(
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked, _: Option<&dyn Disk>) -> Result<(), String> {
+fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked, _: Option<&dyn Disk>) -> Result<bool, String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 

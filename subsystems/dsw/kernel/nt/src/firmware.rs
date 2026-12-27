@@ -182,11 +182,14 @@ pub fn time(since: std::time::Duration) -> [u8; 16] {
     time
 }
 
+/// What is said when the kernel wants the computer to start again.
+pub const ANEW: &str = "it started the computer anew";
+
 /// What the kernel wants of the computer when it asks for its end, by the first argument.
 pub fn end(kind: u64) -> &'static str {
     match kind as u32 {
         2 => "it turned the computer off",
-        _ => "it started the computer anew",
+        _ => ANEW,
     }
 }
 

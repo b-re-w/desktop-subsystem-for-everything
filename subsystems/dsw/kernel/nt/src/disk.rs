@@ -166,7 +166,7 @@ pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
     // A user who wants none says it so too.
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
     memory.set("PagingFiles", TEXTS, vec![0; 2]);
-    installed(&hive, &mut more, &set);
+    first_start(&hive, &mut more, &set);
     settings::with(file, &more)
 }
 
@@ -200,23 +200,46 @@ pub fn with_drivers_of(file: &[u8], own: &[u8]) -> Result<Vec<u8>, String> {
     settings::with(file, &more)
 }
 
-/// Has the system be one that is installed. Its maker's settings are those of one whose installer goes on at its first
-/// start and asks its user for what DSW knows.
-fn installed(hive: &Hive<'_>, more: &mut Settings, set: &str) {
+/// What ends the first start: it is no installer any more, and the next start is an ordinary one. The programs are the
+/// system's own. Windows starts anew when this has ended. The second is done only after the first, so a start that is
+/// broken off in between ends as a first one again.
+const END_OF_FIRST: &str = concat!(
+    r"cmd /d /c reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f",
+    r"&&reg add HKLM\SYSTEM\Setup /v SetupType /t REG_DWORD /d 0 /f"
+);
+
+/// Whether the next start with the settings `file` is the first one still.
+pub fn is_first_start(file: &[u8]) -> Result<bool, String> {
+    let hive = Hive::read(file)?;
+    let kind = hive
+        .key("Setup")
+        .and_then(|setup| setup.number("SetupType"));
+    Ok(kind.unwrap_or(0) != 0)
+}
+
+/// Has the first start make what each computer has of its own, and nothing else of an installer, which would ask its
+/// user for what DSW knows.
+///
+/// A new system has no accounts and no secrets: the files for them are empty in the maker's image. Windows fills them
+/// itself, with an identity that no other computer has, but only while the settings say that it is being installed. The
+/// maker's own small system, which its installer runs in, starts in the same way and from the same empty files.
+fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str) {
     const SETUP: &str = "Setup";
-    const NUMBERS: [&str; 5] = [
-        "OOBEInProgress",
-        "RestartSetup",
-        "SetupPhase",
-        "SetupType",
-        "SystemSetupInProgress",
+    const NUMBERS: [(&str, u32); 5] = [
+        ("OOBEInProgress", 0),
+        ("RestartSetup", 0),
+        ("SetupPhase", 0),
+        // A program is run before anybody can log on, and the computer is started anew behind it.
+        ("SetupType", 1),
+        ("SystemSetupInProgress", 1),
     ];
     let setup = more.key(SETUP);
-    for name in NUMBERS {
-        setup.number(name, 0);
+    for (name, number) in NUMBERS {
+        setup.number(name, number);
     }
-    setup.text("CmdLine", "");
-    // What the first start does before any program: there is none of it without an installer.
+    setup.text("CmdLine", END_OF_FIRST);
+    // What would be done before any program: it gives a copy of an installed system another identity, and this one has
+    // none yet.
     const FIRST: &str = "SETUPEXECUTE";
     let sessions = format!(r"{set}\Control\Session Manager");
     let has_first = hive.key(&sessions).is_some_and(|key| {
@@ -412,7 +435,19 @@ mod tests {
         assert_eq!(drivers.len(), 1);
         assert_eq!((&*drivers[0].path, drivers[0].list), (PATH, List::Boot));
         assert!(drivers[0].is_critical);
-        assert_eq!(hive.key("Setup").unwrap().number("SetupType"), Some(0));
+        assert!(is_first_start(&system).unwrap());
+        assert!(!is_first_start(&made::system()).unwrap());
+        // Windows makes the accounts and the secrets itself while it is being installed, and that has an end.
+        let setup = hive.key("Setup").unwrap();
+        for name in ["SetupType", "SystemSetupInProgress"] {
+            assert_eq!(setup.number(name), Some(1));
+        }
+        assert_eq!(setup.number("OOBEInProgress"), Some(0));
+        let end = setup.text("CmdLine").unwrap();
+        let ends = |name: &str| end.find(&format!(r"\Setup /v {name} /t REG_DWORD /d 0 /f"));
+        assert!(ends("SystemSetupInProgress").unwrap() < ends("SetupType").unwrap());
+        // As long as a path may be, which is what a program's name has room for in many places.
+        assert!(end.len() < 260);
         // What was there is there still.
         assert_eq!(hive.key("Select").unwrap().number("Current"), Some(1));
         // The kernel goes from the device's name to the package, from there to the service, and finds it.
