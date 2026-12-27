@@ -182,16 +182,30 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         extension.number("ApiSetSchemaSize", given.linked.sets.len() as u32)?;
     }
 
+    let expected = expected(space, given.linked);
+    if let Some(expected) = expected {
+        let lens = [layout.len, more.len].map(|len| len as u32);
+        if expected.lens != lens {
+            return Err(format!(
+                "the kernel expects to be handed {:?} bytes, and its symbols tell of {lens:?}",
+                expected.lens
+            ));
+        }
+        if extension.has("MajorRelease") {
+            extension.number("MajorRelease", expected.release)?;
+        }
+    }
+    let (major, minor) = expected.map_or((10, 0), |it| (it.major, it.minor));
     let mut block = Filled::new(&layout);
-    block.number("OsMajorVersion", 10)?;
-    block.number("OsMinorVersion", 0)?;
+    block.number("OsMajorVersion", major)?;
+    block.number("OsMinorVersion", minor)?;
     block.number("Size", layout.len as u32)?;
     block.word("KernelStack", stack)?;
     if block.has("KernelStackSize") {
         block.number("KernelStackSize", STACK as u32)?;
     }
-    // The thread that runs when there is nothing to do has a stack of its own, since the first one is in use
-    // as that thread is made.
+    // The first thread, which runs on when there is nothing to do, has a stack of its own: the kernel keeps
+    // the one that it begins on for other things.
     let idle = space.take(STACK, PAGE, Holds::Stack)?;
     space.map(KERNEL + idle, idle, STACK, dsx_memory::Access::READ_WRITE)?;
     let idle = KERNEL + idle + STACK;
@@ -241,7 +255,7 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     }
     let mut resources = None;
     if block.has("FirmwareInformation") {
-        if let Some((told, list)) = firmware::put(space, symbols)? {
+        if let Some((told, list)) = firmware::put(space, symbols, given.tables.at)? {
             block.put("FirmwareInformation", &told)?;
             resources = Some(block_at + (layout.field("FirmwareInformation")? + list) as u64);
         }
@@ -284,6 +298,42 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     })
 }
 
+/// What the kernel says that it expects of its loader.
+#[derive(Clone, Copy)]
+struct Expected {
+    major: u32,
+    minor: u32,
+    /// The number of its release, as its maker's headers for programmers have it.
+    release: u32,
+    /// How long the structure and its extension are.
+    lens: [u32; 2],
+}
+
+/// The kernel gives this to its loader under a name of its own: six numbers, of which the first says that
+/// they are these. `None` for one that gives none.
+fn expected(space: &Space<'_>, linked: &Linked) -> Option<Expected> {
+    let at = linked.libraries.first()?.export("NtImageInfo")?;
+    let read = |index: u64| crate::space::read(space.memory(), space.top(), at + index * 8);
+    let words = [read(0)?, read(1)?, read(2)?];
+    let [form, major, minor, release, len, more] = {
+        let halves = words.map(|word| [word as u32, (word >> 32) as u32]);
+        [
+            halves[0][0],
+            halves[0][1],
+            halves[1][0],
+            halves[1][1],
+            halves[2][0],
+            halves[2][1],
+        ]
+    };
+    (form == 0).then_some(Expected {
+        major,
+        minor,
+        release,
+        lens: [len, more],
+    })
+}
+
 /// What the kernel keeps of its first processor (KPCR), which its loader makes: empty, with where it is
 /// itself and where the processor's tables are. Its place, and that of its inner part, which it is told.
 fn first_processor(
@@ -302,6 +352,11 @@ fn first_processor(
     filled.word("Self", at)?;
     filled.word("CurrentPrcb", inner)?;
     space.change(at - KERNEL, &filled.bytes)?;
+    // It takes the first thread's stack from where the processor's state has the one for whoever comes from a
+    // program.
+    const FOR_PROGRAMS: u64 = 4;
+    let state = begins.task.1.base - KERNEL;
+    space.change(state + FOR_PROGRAMS, &idle.to_le_bytes())?;
     // Beside the processor's tables it finds this structure again, and the stack.
     let area = symbols.layout("_KPROCESSOR_DESCRIPTOR_AREA")?;
     let begin = begins.gates.base - area.field("Idt")? as u64 - KERNEL;
