@@ -10,7 +10,7 @@
 //! ```
 //!
 //! The system is this computer's own where that is a release that DSW starts. `--system <folder>` before the
-//! rest names another one, by the folder that has its System32.
+//! rest names another one: the folder that has its System32, or an image of it (`.iso`).
 //!
 //! The files are read and never written, and nothing of them is said but names and numbers: what went
 //! wrong and where the processor stood. It ends with 0 when a function returned, with 2 when its words
@@ -18,7 +18,6 @@
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
-mod system;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -109,7 +108,7 @@ fn start(asked: &Asked) -> Result<(), String> {
             Box::new(Installed(folder.clone())),
             folder.display().to_string(),
         ),
-        None => system::files()?,
+        None => dsw_system::files()?,
     };
     println!("the guest's system: {said}");
     if asked.about {
@@ -144,7 +143,9 @@ fn start(asked: &Asked) -> Result<(), String> {
 fn run(memory: &Pool, ready: &Ready, symbols: &[u8]) -> Result<(), String> {
     use dsw_nt::start::{run, Ended};
 
-    let (ended, asked) = run(memory, &ready.start)?;
+    // Only whoever has the symbols looks into a fault.
+    let ran = run(memory, &ready.start, !symbols.is_empty())?;
+    let (ended, asked) = (ran.ended, ran.asked);
     if !asked.read.is_empty() || !asked.written.is_empty() {
         let (read, written) = (&asked.read, &asked.written);
         println!("registers that no processor here has: read {read:x?}, written {written:x?}");
@@ -155,7 +156,7 @@ fn run(memory: &Pool, ready: &Ready, symbols: &[u8]) -> Result<(), String> {
             Ok(())
         }
         Ended::Stopped(why, standing) => {
-            let place = stopped::told(ready, symbols, memory, &standing);
+            let place = stopped::told(ready, symbols, memory, &standing, &ran.faults);
             let fault = standing.fault;
             Err(format!(
                 "the kernel stopped at {place}: {why} (last fault at {fault:#x})"

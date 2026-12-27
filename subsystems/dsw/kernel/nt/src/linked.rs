@@ -166,7 +166,15 @@ impl Linker<'_, '_> {
         // The header is there to be read, as after every loader.
         let mut rights = vec![(0, PAGE as u32, Access::READ)];
         let sections = image.sections.iter();
-        rights.extend(sections.map(|section| (section.at, section.len, section.access)));
+        // As it is handed over, the kernel writes to its constants too, and takes that right from itself
+        // once it has its own tables.
+        rights.extend(sections.map(|section| {
+            let access = Access {
+                write: true,
+                ..section.access
+            };
+            (section.at, section.len, access)
+        }));
         Ok(Loading {
             library: Library {
                 name: name.to_owned(),

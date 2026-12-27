@@ -232,6 +232,11 @@ impl<'a> Space<'a> {
         found(self.memory, self.top, address)
     }
 
+    /// What was taken, each by itself.
+    pub fn taken(&self) -> &[Stretch] {
+        &self.taken
+    }
+
     /// Everything there is of memory, in order, with nothing left out and nothing twice.
     pub fn stretches(&self) -> Vec<Stretch> {
         let mut all: Vec<Stretch> = Vec::new();

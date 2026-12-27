@@ -5,6 +5,7 @@
 //! programs, and no gate at all. A fault before the kernel has gates ends the start, and is told.
 
 use crate::space::{Holds, Space, KERNEL};
+use crate::symbols::Symbols;
 use crate::Result;
 use dsx_memory::{Access, PAGE};
 use dsx_syscall::bare::{Start, Table};
@@ -54,17 +55,51 @@ const EFER: u64 = 1 << 8 | 1 << 10 | 1 << 11;
 /// address it would return to, which is none.
 pub const LEFT: u64 = 0x28;
 
+/// Where the processor's own things lie together: its gates, its state, its segments, and the stack that
+/// whoever comes from a program is on first. The kernel finds what else it keeps there by where the gates
+/// are, so it is laid out as the kernel has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub len: u64,
+    pub gates: u64,
+    pub task: u64,
+    pub segments: u64,
+}
+
+impl Area {
+    /// As a kernel's own symbols say.
+    pub fn of(symbols: &Symbols) -> Result<Area> {
+        let layout = symbols.layout("_KPROCESSOR_DESCRIPTOR_AREA")?;
+        let field = |name| layout.field(name).map(|at| at as u64);
+        Ok(Area {
+            len: layout.len as u64,
+            gates: field("Idt")?,
+            task: field("Tss")?,
+            segments: field("Gdt")?,
+        })
+    }
+
+    /// For code that asks for nothing there but the processor's own.
+    pub const PLAIN: Area = Area {
+        len: 2 * PAGE,
+        gates: PAGE,
+        task: 0x100,
+        segments: 0,
+    };
+}
+
 /// The processor as it stands at the function at `entry`, before it has a stack ([`enter`]).
-pub fn start(space: &mut Space<'_>, entry: u64) -> Result<Start> {
-    let at = space.take(2 * PAGE, PAGE, Holds::Data)?;
-    let (segments_at, task, gates) = (KERNEL + at, KERNEL + at + 0x100, KERNEL + at + PAGE);
+pub fn start(space: &mut Space<'_>, area: &Area, entry: u64) -> Result<Start> {
+    let at = space.take(area.len, PAGE, Holds::Processor)?;
+    let whole = KERNEL + at;
+    let [segments_at, task, gates] = [area.segments, area.task, area.gates].map(|one| whole + one);
     let words = segments(task);
-    space.put(at, &words.map(u64::to_le_bytes).concat())?;
+    space.put(at + area.segments, &words.map(u64::to_le_bytes).concat())?;
     let mut state = [0; TASK_LEN as usize];
     // No stack for whoever comes from a program, since there is none, and no map of ports.
     state[102..104].copy_from_slice(&TASK_LEN.to_le_bytes());
-    space.put(at + 0x100, &state)?;
-    space.map(segments_at, at, 2 * PAGE, Access::READ_WRITE)?;
+    space.put(at + area.task, &state)?;
+    space.map(whole, at, area.len, Access::READ_WRITE)?;
     let word = |reg, word| (reg, Value::Word(word));
     Ok(Start {
         registers: vec![
@@ -131,7 +166,7 @@ mod tests {
     fn w_fr1_the_processor_begins_with_the_segments_of_the_system_and_no_gates() {
         let memory = Pool::create(16 << 20).unwrap();
         let mut space = Space::new(&memory).unwrap();
-        let mut start = start(&mut space, KERNEL + 0x1234).unwrap();
+        let mut start = start(&mut space, &Area::PLAIN, KERNEL + 0x1234).unwrap();
         enter(&mut start, 7, KERNEL + 0x9000);
         let (selector, task) = start.task;
         let mut words = [0; 16];

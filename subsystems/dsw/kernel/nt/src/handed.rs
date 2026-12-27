@@ -59,9 +59,13 @@ impl<'a> Filled<'a> {
     }
 
     fn put(&mut self, field: &str, bytes: &[u8]) -> Result<()> {
-        let at = self.layout.field(field)?;
+        self.put_at(self.layout.field(field)?, bytes)
+            .map_err(|why| format!("{field}: {why}"))
+    }
+
+    fn put_at(&mut self, at: usize, bytes: &[u8]) -> Result<()> {
         let into = self.bytes.get_mut(at..at.saturating_add(bytes.len()));
-        let into = into.ok_or_else(|| format!("{field} lies outside {}", self.layout.name))?;
+        let into = into.ok_or_else(|| format!("it lies outside {}", self.layout.name))?;
         into.copy_from_slice(bytes);
         Ok(())
     }
@@ -87,6 +91,13 @@ impl<'a> Filled<'a> {
         bytes.extend(at.to_le_bytes());
         self.put(field, &bytes)
     }
+}
+
+/// The time now as the system counts it: tenths of a microsecond since the year 1601.
+fn now() -> u64 {
+    const UNTIL_1970: u64 = 11_644_473_600 * 10_000_000;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    UNTIL_1970 + (since.unwrap_or_default().as_nanos() / 100) as u64
 }
 
 /// A list of the system's, which goes round: each part names the next one and the one before.
@@ -118,6 +129,29 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     extension.number("Size", more.len as u32)?;
     extension.word("AcpiTable", given.tables.address)?;
     extension.number("AcpiTableSize", given.tables.len)?;
+    if extension.has("BootEntropyResult") {
+        // The kernel's random numbers begin with the host's.
+        let entropy = symbols.layout("_BOOT_ENTROPY_LDR_RESULT")?;
+        let whole = more.field("BootEntropyResult")?;
+        for (field, len) in [("SeedBytesForCng", 48), ("RngBytesForNtoskrnl", 1024)] {
+            let mut random = vec![0; len];
+            getrandom::getrandom(&mut random).map_err(|why| format!("random numbers: {why}"))?;
+            extension.put_at(whole + entropy.field(field)?, &random)?;
+        }
+    }
+    if extension.has("CodeIntegrityData") {
+        // Signatures are looked at as on any computer.
+        let layout = symbols.layout("_LOADER_PARAMETER_CI_EXTENSION")?;
+        let mut signatures = Filled::new(&layout);
+        const ENABLED: u32 = 1;
+        signatures.number("CodeIntegrityOptions", ENABLED)?;
+        let at = space.give(&signatures.bytes, Holds::Heap)?;
+        extension.word("CodeIntegrityData", at)?;
+        extension.number("CodeIntegrityDataSize", layout.len as u32)?;
+    }
+    if extension.has("SystemTime") {
+        extension.word("SystemTime", now())?;
+    }
     if extension.has("ApiSetSchema") {
         let sets = space.give(&given.linked.sets, Holds::Heap)?;
         extension.word("ApiSetSchema", sets)?;
@@ -144,7 +178,16 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
         ("NtBootPathName", r"\Windows\"),
         ("NtHalPathName", r"\"),
         ("LoadOptions", given.options),
+        ("ArcOSDataDeviceName", "multi(0)disk(0)rdisk(0)partition(1)"),
+        (
+            "ArcWindowsSysPartName",
+            "multi(0)disk(0)rdisk(0)partition(1)",
+        ),
+        ("OsBootstatPathName", r"\Windows\bootstat.dat"),
     ] {
+        if !block.has(field) {
+            continue;
+        }
         let text = [text.as_bytes(), &[0]].concat();
         block.word(field, space.give(&text, Holds::Heap)?)?;
     }
@@ -162,6 +205,11 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     let disks = space.give(&[0; 16], Holds::Heap)?;
     linked(space, disks, &[])?;
     block.word("ArcDiskInformation", disks)?;
+    if let Ok(layout) = symbols.layout("_CONFIGURATION_COMPONENT_DATA") {
+        // The firmware's own list of the computer's parts: the computer, and nothing below it.
+        let computer = space.give(&vec![0; layout.len], Holds::Heap)?;
+        block.word("ConfigurationRoot", computer)?;
+    }
     block.word("Extension", more_at)?;
 
     space.change(block_at - KERNEL, &block.bytes)?;

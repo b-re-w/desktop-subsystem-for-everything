@@ -8,13 +8,19 @@
 //! - `here` (Windows): the facts of this computer.
 //! - [`own`]: the files of this computer's own system, as a guest may have them.
 //! - [`folder`]: files of a system in a folder.
+//! - [`image`]: files of a system in the image that its maker gives.
+//! - [`sums`]: whether an image is the maker's.
+//! - [`kept`]: which image the user gave.
 
 pub mod folder;
 #[cfg(windows)]
 #[path = "here.mingw.rs"]
 pub mod here;
+pub mod image;
+pub mod kept;
 pub mod own;
 pub mod source;
+pub mod sums;
 
 /// What this computer is, as [`source::choose`] asks for it.
 pub fn facts() -> source::Facts {
@@ -27,6 +33,33 @@ pub fn facts() -> source::Facts {
         source::Facts {
             windows: None,
             processor: std::env::consts::ARCH.to_owned(),
+        }
+    }
+}
+
+/// The files of the guest's system on this computer, and what they are in words.
+pub fn files() -> Result<(Box<dyn dsw_nt::linked::Files>, String), String> {
+    match source::choose(&facts())? {
+        source::Source::Host { folder, release } => {
+            let said = format!(
+                "this computer's own files in {}: {} (build {})",
+                folder.display(),
+                release.name,
+                release.build
+            );
+            Ok((Box::new(own::Own { folder, release }), said))
+        }
+        source::Source::Image { why } => {
+            let kept = kept::Kept::read(&kept::folder()?)?;
+            let kept = kept.ok_or_else(|| {
+                format!(
+                    "an image of the system is needed: {why}. `dsw system get` says how to get it"
+                )
+            })?;
+            let said = format!("{} of {}", kept.edition, kept.image.display());
+            let system = image::Image::open(&kept.image).and_then(|it| it.system(&kept.edition));
+            let system = system.map_err(|why| format!("{}: {why}", kept.image.display()))?;
+            Ok((Box::new(system), said))
         }
     }
 }

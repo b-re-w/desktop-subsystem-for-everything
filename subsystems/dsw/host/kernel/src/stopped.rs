@@ -1,11 +1,11 @@
 //! Where the kernel stopped, by the names its maker gives its places, for whoever looks into it.
 
 use dsw_nt::handed::empty;
-use dsw_nt::space;
+use dsw_nt::space::{self, KERNEL};
 use dsw_nt::start::Ready;
 use dsw_nt::symbols::{name_of, Symbols};
 use dsx_memory::Pool;
-use dsx_syscall::bare::Standing;
+use dsx_syscall::bare::{Fault, Standing};
 use dsx_syscall::x86_64::{Reg, Value};
 
 /// How much of the stack is looked at for where the code came from.
@@ -29,8 +29,57 @@ fn place(ready: &Ready, symbols: &[u8], at: u64) -> Option<String> {
     Some(said)
 }
 
-/// Says what is known of a processor that stands, and gives where it does.
-pub fn told(ready: &Ready, symbols: &[u8], memory: &Pool, standing: &Standing) -> String {
+/// What is at the address `at`: a library, or what the start put there.
+fn region(ready: &Ready, symbols: &[u8], at: u64) -> String {
+    let taken = |at: u64| {
+        let place = at.checked_sub(KERNEL)?;
+        let mut taken = ready.taken.iter();
+        let one = taken.find(|one| (one.at..one.at + one.len).contains(&place))?;
+        let begins = KERNEL + one.at;
+        Some(format!(
+            "{}+{:#x} of what begins at {begins:#x}",
+            one.holds.name(),
+            at - begins
+        ))
+    };
+    let known = place(ready, symbols, at).or_else(|| taken(at));
+    known.unwrap_or_else(|| "nothing of the start's".to_owned())
+}
+
+/// A fault in words.
+fn fault(ready: &Ready, symbols: &[u8], fault: &Fault) -> String {
+    const PAGE_FAULT: u8 = 14;
+    let from = region(ready, symbols, fault.at);
+    let mut said = format!("fault {} (code {:#x}) at {from}", fault.vector, fault.code);
+    if fault.vector == PAGE_FAULT {
+        let bit = |bit: u32| fault.code >> bit & 1 != 0;
+        let did = match (bit(1), bit(4)) {
+            (true, _) => "wrote to",
+            (_, true) => "ran",
+            _ => "read",
+        };
+        let why = if bit(0) {
+            "which it may not"
+        } else {
+            "where no page is"
+        };
+        let what = region(ready, symbols, fault.address);
+        said += &format!(": it {did} {:#x}, {why}: {what}", fault.address);
+    }
+    said
+}
+
+/// Says what is known of a processor that stands and of its last `faults`, and gives where it does.
+pub fn told(
+    ready: &Ready,
+    symbols: &[u8],
+    memory: &Pool,
+    standing: &Standing,
+    faults: &[Fault],
+) -> String {
+    for one in faults {
+        println!("{}", fault(ready, symbols, one));
+    }
     let read = |at: u64| space::read(memory, standing.tables, at);
     println!(
         "stands at {:#x}, stack {:#x}, flags {:#x}, rax {:#x}, tables {:#x}, last fault at {:#x}",

@@ -13,3 +13,5 @@ dsx-memory = { path = "../../../../dsx/memory" }
 # The kernel's own compartment. A Linux host has one for this guest alone, whose kernel is none of
 # Linux's.
 dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-linux"] }
+# The random numbers that the kernel begins with.
+getrandom = "0.2"

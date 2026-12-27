@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 # Which release may be started, and what the start asks files for.
 dsw-nt = { path = "../kernel/nt" }
+# Whether an image is the maker's, and whether a file in it is what it was.
+sha1 = "0.11"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 dsx-base = { path = "../../../dsx/base" }

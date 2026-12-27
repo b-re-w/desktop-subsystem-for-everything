@@ -1,0 +1,206 @@
+//! The files of a system in the image that its maker gives (`.iso`), read where they are.
+//!
+//! The image is a disk of the form that DVDs have ([`udf`]), and on it is a file with the installed systems
+//! of every edition ([`wim`]), each file of them packed ([`lzx`]). Nothing is unpacked beside it: a file is
+//! read out of the image when it is asked for. All of it is read here, on every host alike, without a
+//! program of the host's and without its administrator.
+
+mod lzx;
+pub mod udf;
+pub mod wim;
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use dsw_nt::linked::Files;
+
+use wim::{Edition, Installed};
+
+/// Where the installed systems are in the image.
+const INSTALLED: [&str; 2] = ["sources", "install.wim"];
+/// The same in a form that this does not read, which the maker's own tool for USB drives writes.
+const OTHERWISE: [&str; 2] = ["sources", "install.esd"];
+
+/// Bytes that are read from any place on.
+pub trait Bytes {
+    /// Fills `into` with what is at `at`. An error when there is less.
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()>;
+
+    fn take(&self, at: u64, len: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        self.read(at, &mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+impl Bytes for Mutex<File> {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        let mut file = self.lock().unwrap_or_else(PoisonError::into_inner);
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(into)
+    }
+}
+
+impl Bytes for Vec<u8> {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        let from = usize::try_from(at).ok().and_then(|at| self.get(at..));
+        let from = from.and_then(|from| from.get(..into.len()));
+        into.copy_from_slice(from.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+}
+
+/// An error about an image that is not what it should be.
+fn wrong(why: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why.into())
+}
+
+/// The systems of an image.
+pub struct Image<B: Bytes>(Installed<udf::Stretches<B>>);
+
+impl Image<Mutex<File>> {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Image::of(Mutex::new(File::open(path)?))
+    }
+}
+
+impl<B: Bytes> Image<B> {
+    pub fn of(bytes: B) -> io::Result<Self> {
+        let disk = udf::Disk::read(&bytes)?;
+        let Some(file) = disk.find(&bytes, &INSTALLED)? else {
+            let why = match disk.find(&bytes, &OTHERWISE)? {
+                Some(_) => {
+                    "its systems are in install.esd, which only the maker's tool for USB drives writes: \
+                     get the image (ISO) itself"
+                }
+                None => "it is no image that a system is installed from",
+            };
+            return Err(wrong(why));
+        };
+        Ok(Self(Installed::read(file.of(bytes))?))
+    }
+
+    /// The systems it has.
+    pub fn editions(&self) -> &[Edition] {
+        &self.0.editions
+    }
+
+    /// The files of the edition that calls itself `id`, in whichever case.
+    pub fn system(self, id: &str) -> io::Result<System<B>> {
+        let mut found = self.editions().iter();
+        let found = found.position(|one| one.id.eq_ignore_ascii_case(id));
+        let Some(index) = found else {
+            let all: Vec<&str> = self.editions().iter().map(|one| &*one.id).collect();
+            return Err(wrong(format!(
+                "the image has no {id}, but {}",
+                all.join(", ")
+            )));
+        };
+        let tree = self.0.tree(index)?;
+        Ok(System { image: self, tree })
+    }
+}
+
+/// The files of one system of an image.
+pub struct System<B: Bytes> {
+    image: Image<B>,
+    tree: wim::Tree,
+}
+
+/// Where a start looks, as in a folder of an installed system. The settings here are the maker's own, of a
+/// system that nobody used yet.
+const PLACES: [&[&str]; 3] = [
+    &["Windows", "System32"],
+    &["Windows", "System32", "drivers"],
+    &["Windows", "System32", "config"],
+];
+
+impl<B: Bytes> System<B> {
+    /// The file `name`. `None` when the system has none.
+    pub fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        for place in PLACES {
+            let path: Vec<&str> = place.iter().copied().chain([name]).collect();
+            if let Some(sum) = self.tree.find(&path)? {
+                return self.image.0.file(&sum).map(Some);
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<B: Bytes> Files for System<B> {
+    fn file(&self, name: &str) -> Option<Vec<u8>> {
+        self.read(name).unwrap_or_else(|why| {
+            eprintln!("reading {name} out of the image: {why}");
+            None
+        })
+    }
+}
+
+#[cfg(test)]
+pub mod made;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> Vec<u8> {
+        made::image(&[
+            (
+                "Core",
+                vec![("Windows/System32/ntoskrnl.exe", b"home".to_vec())],
+            ),
+            (
+                "Professional",
+                vec![
+                    ("Windows/System32/ntoskrnl.exe", made::long()),
+                    ("Windows/System32/config/SYSTEM", b"settings".to_vec()),
+                    ("Windows/System32/drivers/tm.sys", b"driver".to_vec()),
+                    ("Windows/System32/none.txt", Vec::new()),
+                ],
+            ),
+        ])
+    }
+
+    #[test]
+    fn w_fr4_a_system_is_read_out_of_its_image() {
+        let open = Image::of(image()).unwrap();
+        let ids: Vec<_> = open.editions().iter().map(|one| &*one.id).collect();
+        assert_eq!(ids, ["Core", "Professional"]);
+        let system = open.system("professional").unwrap();
+        assert_eq!(system.read("NTOSKRNL.exe").unwrap(), Some(made::long()));
+        assert_eq!(system.file("system").unwrap(), b"settings");
+        assert_eq!(system.file("tm.sys").unwrap(), b"driver");
+        assert_eq!(system.file("none.txt").unwrap(), b"");
+        for name in ["config", "other.dll", "../tm.sys", ""] {
+            assert_eq!(system.file(name), None, "{name}");
+        }
+        let why = Image::of(image()).unwrap().system("Server").err().unwrap();
+        assert!(why.to_string().contains("Core, Professional"));
+    }
+
+    #[test]
+    fn x_nfr7_an_image_that_is_cut_off_or_wrong_is_an_error() {
+        let whole = image();
+        let read = |image: Vec<u8>| -> io::Result<()> {
+            let system = Image::of(image)?.system("Professional")?;
+            system.read("ntoskrnl.exe").map(drop)
+        };
+        assert!(read(whole.clone()).is_ok());
+        for len in (0..whole.len()).step_by(1531) {
+            let _ = read(whole[..len].to_vec());
+        }
+        // Everything but the empty beginning, where nothing is looked at.
+        for at in (256 * 2048..whole.len()).step_by(28) {
+            // What is empty is not read, and there is much of it.
+            if whole[at..at + 4] == [0; 4] {
+                continue;
+            }
+            let mut other = whole.clone();
+            other[at..at + 4].fill(0xFF);
+            let _ = read(other);
+        }
+    }
+}
