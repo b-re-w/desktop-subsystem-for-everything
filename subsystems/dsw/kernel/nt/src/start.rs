@@ -985,6 +985,49 @@ mod tests {
 
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
+        fn x_nfr7_a_fault_that_comes_again_after_its_handler_goes_to_the_handler_again() {
+            const HANDLER: usize = 16;
+            // `xor eax, eax`, `mov rdx, [0x10]`, `ret`.
+            let mut code = vec![0x31, 0xC0, 0x48, 0x8B, 0x14, 0x25, 0x10, 0, 0, 0, 0xC3];
+            code.resize(HANDLER, 0xCC);
+            // `inc eax`, `cmp eax, 3`, `jb` over what goes on behind the instruction that made the fault:
+            // `add qword ptr [rsp + 8], 8`. Then `add rsp, 8` for the fault's code, and `iretq`.
+            code.extend([0xFF, 0xC0, 0x83, 0xF8, 3, 0x72, 6]);
+            code.extend([0x48, 0x83, 0x44, 0x24, 8, 8]);
+            code.extend([0x48, 0x83, 0xC4, 8, 0x48, 0xCF]);
+            let own = Program {
+                base: 0x1_8000_0000,
+                code,
+                exports: vec![("Own", Gives::At(CODE))],
+                ..Program::default()
+            };
+            let files = Files([("hal.dll", own.file())].into());
+            let memory = Pool::create(64 << 20).unwrap();
+            let ready = function(&memory, &files, "hal.dll", "Own", &[]).unwrap();
+            let entry = ready.linked.libraries[0].export("Own").unwrap();
+            // The gate of page faults, for the kernel's code.
+            let handler = entry + HANDLER as u64;
+            let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
+            let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
+            let at = ready.start.gates.base + 14 * 16;
+            let tables = register(&ready.start, Reg::Cr3);
+            crate::space::write(&memory, tables, at, &gate).unwrap();
+            let watch = Watch {
+                begins: &mut |_| {},
+                stands: &mut |_| true,
+                steps: None,
+                looks: None,
+            };
+            let ran = run(&memory, &ready.start, Some(watch)).unwrap();
+            assert_eq!(ran.ended, Ended::Returned(3));
+            if cfg!(windows) {
+                let faults: Vec<_> = ran.faults.iter().map(|met| met.fault.address).collect();
+                assert_eq!(faults, [0x10; 3]);
+            }
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
         fn x_nfr7_a_kernel_that_goes_wrong_ends_with_the_reason_and_where_it_stood() {
             let memory = Pool::create(64 << 20).unwrap();
             // `ud2`, before the kernel has any gate.
