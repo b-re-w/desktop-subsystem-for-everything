@@ -45,6 +45,8 @@ pub struct Faults {
     pub computers: Vec<u8>,
     /// Of drivers: which of them are not to be loaded.
     pub drivers: Vec<u8>,
+    /// What an update added to the list of drivers. Empty where none did.
+    pub more_drivers: Vec<u8>,
 }
 
 /// What the kernel is handed beside itself.
@@ -197,8 +199,13 @@ pub fn hand(space: &mut Space<'_>, symbols: &Symbols, given: &Given<'_>) -> Resu
     for (at, len, file) in [
         ("EmInfFileImage", "EmInfFileSize", &given.faults.computers),
         ("DrvDBImage", "DrvDBSize", &given.faults.drivers),
+        (
+            "DrvDBPatchImage",
+            "DrvDBPatchSize",
+            &given.faults.more_drivers,
+        ),
     ] {
-        if extension.has(at) {
+        if extension.has(at) && !file.is_empty() {
             extension.word(at, space.give(file, Holds::Settings)?)?;
             extension.number(len, file.len() as u32)?;
         }

@@ -60,6 +60,7 @@ fn faults(settings: &Hive<'_>, files: &dyn Files) -> Result<Faults> {
     Ok(Faults {
         computers: needed(files, &named.to_ascii_lowercase())?,
         drivers: needed(files, "drvmain.sdb")?,
+        more_drivers: files.file("drvpatch.sdb").unwrap_or_default(),
     })
 }
 
@@ -817,6 +818,7 @@ mod tests {
         let faults = Faults {
             computers: b"computers".to_vec(),
             drivers: b"drivers".to_vec(),
+            more_drivers: Vec::new(),
         };
         let found = Found {
             settings: &settings(),
@@ -973,6 +975,11 @@ mod tests {
         let both = || Files([("errata.inf", vec![1]), ("drvmain.sdb", vec![2])].into());
         let found = named(&settings, both()).unwrap();
         assert_eq!((found.computers, found.drivers), (vec![1], vec![2]));
+        // What an update brings is not in every system.
+        assert!(found.more_drivers.is_empty());
+        let mut updated = both();
+        updated.0.insert("drvpatch.sdb", vec![3]);
+        assert_eq!(named(&settings, updated).unwrap().more_drivers, [3]);
         for name in ["errata.inf", "drvmain.sdb"] {
             let mut files = both();
             files.0.remove(name);
