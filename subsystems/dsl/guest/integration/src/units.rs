@@ -111,6 +111,68 @@ ExecStart=pipewire -c /run/dsl/pipewire.conf
     files
 }
 
+/// The unit that looks anew for what a start runs.
+pub const STARTS_AGAIN: &str = "dsl-starts-again.service";
+
+/// The units of a distribution whose system comes in pieces: the name, the text, and whether it starts with the
+/// distribution. They have the host get what a start may run, once it is up and as units are turned on.
+pub fn in_pieces() -> [(&'static str, String, bool); 4] {
+    let service = |again: &str| {
+        format!(
+            "\
+[Unit]
+Description=Has all that a start runs be on the host's disk
+[Service]
+Type=oneshot
+ExecStart={PROGRAM} starts
+{again}"
+        )
+    };
+    let turned_on = [
+        "multi-user",
+        "graphical",
+        "sockets",
+        "timers",
+        "sysinit",
+        "paths",
+    ];
+    let folders =
+        turned_on.map(|target| format!("PathChanged=/etc/systemd/system/{target}.target.wants\n"));
+    [
+        (
+            "dsl-starts.path",
+            "\
+[Unit]
+Description=Waits until the distribution is up
+[Path]
+PathExists=/run/dsl/up
+"
+            .to_owned(),
+            true,
+        ),
+        // It stays active, as the file stays there.
+        (
+            "dsl-starts.service",
+            service("RemainAfterExit=yes\n"),
+            false,
+        ),
+        (
+            "dsl-starts-again.path",
+            format!(
+                "\
+[Unit]
+Description=Hears that a unit is turned on
+[Path]
+PathChanged=/etc/systemd/system
+{}",
+                folders.concat()
+            ),
+            true,
+        ),
+        (STARTS_AGAIN, service(""), false),
+    ]
+}
+
 /// Files by which dpkg and apt run this program after they installed something, for a distribution whose system
 /// comes in pieces. An installation goes on without it.
 pub fn after_installing() -> [(&'static str, String); 2] {
@@ -157,6 +219,14 @@ mod tests {
     fn lfr5_nothing_of_the_integration_runs_until_it_is_asked_for() {
         for (name, _, started) in system() {
             assert_eq!(started, name.ends_with(".socket"), "{name}");
+        }
+    }
+
+    #[test]
+    fn x_fr37_only_paths_that_wait_start_with_a_distribution_in_pieces() {
+        for (name, text, started) in in_pieces() {
+            assert_eq!(started, name.ends_with(".path"), "{name}");
+            assert!(!text.contains("OnCalendar"));
         }
     }
 

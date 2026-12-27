@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dsl_integration_protocol::ChangeFeatures;
@@ -567,6 +567,8 @@ struct Keeper {
     looks: AtomicBool,
     /// Nothing goes by itself before this day.
     next: AtomicU32,
+    /// The pieces that were used while the distribution started, and whether it does still.
+    started: Mutex<(BTreeSet<u64>, bool)>,
 }
 
 impl Keeper {
@@ -577,7 +579,14 @@ impl Keeper {
             .ok()
     }
 
+    fn started(&self) -> MutexGuard<'_, (BTreeSet<u64>, bool)> {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn used(&self, pieces: &[u64]) {
+        if let (used, true) = &mut *self.started() {
+            used.extend(pieces);
+        }
         self.with(|store| {
             let features = system_pieces::features_with(&store.system, pieces)?;
             let today = today();
@@ -632,6 +641,21 @@ impl Looks {
         self.0.look(false);
     }
 
+    /// The distribution starts: what it uses from now on is what a start needs.
+    pub fn starts(&self) {
+        self.0.started().1 = true;
+    }
+
+    /// It is up.
+    pub fn started(&self) {
+        self.0.started().1 = false;
+    }
+
+    /// The pieces that its last starts used, once.
+    pub fn take_started(&self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.0.started().0)
+    }
+
     /// Makes `bytes` of room. Whether it made any.
     pub fn make_room(&self, bytes: u64) -> bool {
         let made = self.0.with(|store| store.make_room(bytes));
@@ -647,6 +671,7 @@ pub fn look_after(state: &Path, id: &str, by: &Arc<Bringing>) -> Looks {
         by: Arc::downgrade(by),
         looks: AtomicBool::new(false),
         next: AtomicU32::new(0),
+        started: Mutex::default(),
     });
     by.on_used({
         let keeper = Arc::clone(&keeper);

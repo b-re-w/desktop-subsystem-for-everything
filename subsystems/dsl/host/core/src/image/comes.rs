@@ -4,7 +4,7 @@
 //! The names, the owners and the places of all files are in the squashfs' tables, which are less than a
 //! hundredth of it and are read first. With them it is known which block of the image has each byte of the disk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -172,6 +172,36 @@ impl Disk {
             files,
             length,
         })
+    }
+
+    /// Where the disk of `image` has the files at these paths. One that the image does not have has no part.
+    pub fn parts_of(
+        image: Ahead,
+        places: &Places,
+        paths: &BTreeSet<&str>,
+    ) -> io::Result<Vec<Range<u64>>> {
+        let plain = |path: &[u8]| path.strip_prefix(b"/").unwrap_or(path).to_vec();
+        let wanted: BTreeSet<Vec<u8>> = paths.iter().map(|path| plain(path.as_bytes())).collect();
+        // A file with several names is known by the first, which may be none of these.
+        let (mut numbers, mut first) = (BTreeSet::new(), BTreeMap::new());
+        let disk = Self::named(image, Some(places), &mut |path, file| {
+            let path = plain(path);
+            let number = match file {
+                Ok(number) => {
+                    first.insert(path.clone(), number);
+                    Some(number)
+                }
+                Err(name) => first.get(&plain(name)).copied(),
+            };
+            if wanted.contains(&path) {
+                numbers.extend(number);
+            }
+        })?;
+        let files = disk
+            .files
+            .iter()
+            .filter(|file| numbers.contains(&file.file));
+        Ok(files.map(|file| file.at..file.at + file.size).collect())
     }
 
     /// Where each file's data is, in the order of the disk.

@@ -60,6 +60,8 @@ message Envelope {
     Installed installed = 37;
     // The `dsl` command to the service.
     ChangeFeatures change_features = 38;
+    // A program of a distribution to the host, over a link of its own.
+    Starts starts = 39;
   }
 }
 
@@ -72,6 +74,14 @@ message Installed {
   repeated string named = 2;
   // Every package that is installed.
   repeated Package packages = 3;
+}
+
+// Files that a start of a distribution may run, for the host, which gets those that are of the distribution's system
+// and keeps them. It answers with Opened, whose request is 0, once all of them are there. More may follow.
+message Starts {
+  string distribution = 1;
+  // Where each is, with no link on the way.
+  repeated string files = 2;
 }
 
 // Changes the features of a distribution whose system comes in pieces. Opened says that all of it is done.

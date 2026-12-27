@@ -305,9 +305,15 @@ fn move_back(shell: &Shell, days: u32) {
 fn away(shell: &Shell) -> impl Fn() {
     let from = system(shell).join(format!("{SYSTEM_FILE}.from"));
     let text = std::fs::read_to_string(&from).unwrap();
-    let (_, rest) = text.split_once('\n').unwrap();
-    std::fs::write(&from, format!("url https://dsl.invalid/image\n{rest}")).unwrap();
-    move || std::fs::write(&from, &text).unwrap()
+    let url = text.lines().next().unwrap().to_owned();
+    // The rest of it may change meanwhile.
+    let write = move |url: &str| {
+        let text = std::fs::read_to_string(&from).unwrap();
+        let (_, rest) = text.split_once('\n').unwrap();
+        std::fs::write(&from, format!("{url}\n{rest}")).unwrap();
+    };
+    write("url https://dsl.invalid/image");
+    move || write(&url)
 }
 
 /// After the first test of this file, whose list this one needs.
@@ -317,6 +323,7 @@ fn x_fr38_features_go_and_come_while_the_distribution_runs() {
     const MIB: u64 = 1 << 20;
     let shell = fetched("pieces-go", Some("1"));
     shell.must(&["true"]);
+    has_all_to_start(&shell);
     let is_all = |shell: &Shell| {
         // More may come meanwhile, though nobody waits for it.
         let (said, disk) = (sizes(shell, "").0, on_disk(shell));
@@ -387,17 +394,65 @@ fn x_fr38_features_go_and_come_while_the_distribution_runs() {
     std::fs::remove_dir_all(state).unwrap();
 }
 
+/// What `dsl status` says is wrong with the distribution.
+fn problem(shell: &Shell) -> String {
+    let done = program(&shell.programs, "dsl")
+        .arg("--state")
+        .arg(&shell.state)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    let said: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+    let all = said["distributions"].as_array().unwrap();
+    let one = all.iter().find(|one| one["id"] == *shell.id).unwrap();
+    one["problem"].as_str().unwrap().to_owned()
+}
+
+/// Returns once all that a start may run is there.
+fn has_all_to_start(shell: &Shell) {
+    let root = ["-u", "root", "--cd", "~"];
+    let done = shell.run_as(None, &root, &["systemctl", "start", "dsl-starts.service"]);
+    assert!(done.status.success());
+}
+
 /// After the first test of this file, whose list this one needs.
 #[test]
 #[ignore = "needs DSL's kernel and the recorded list of a distribution's pieces"]
 fn x_fr37_without_a_connection_runs_what_ran_before_and_what_the_user_added() {
     let shell = fetched("pieces-away", Some("1"));
+    shell.must(&["true"]);
+    shell.power_off();
+    // It was on once, for so short a time that not all came that a start may run. It starts all the same.
+    let back = away(&shell);
+    shell.must(&["true"]);
+    shell.power_off();
+    back();
     python(&shell);
+    let before = sizes(&shell, "").0;
+    has_all_to_start(&shell);
+    println!(
+        "all that a start may run is {} MiB more",
+        (sizes(&shell, "").0 - before) >> 20
+    );
     // Added, and never opened.
     features(&shell, &["add", "bc"]);
+    // Turned on, and never started: its program was not used yet.
+    let root = |command: &[&str]| {
+        let done = shell.run_as(None, &["-u", "root", "--cd", "~"], command);
+        let why = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{command:?}: {why}");
+    };
+    let unit = "[Service]\\nType=oneshot\\nExecStart=/usr/bin/strace -V\\nRemainAfterExit=yes\\n\
+                [Install]\\nWantedBy=multi-user.target\\n";
+    let write = format!("printf '{unit}' > /etc/systemd/system/traces.service");
+    root(&["sh", "-c", &write]);
+    root(&["systemctl", "enable", "traces.service"]);
+    root(&["systemctl", "start", "dsl-starts-again.service"]);
     shell.power_off();
     let back = away(&shell);
     python(&shell);
+    root(&["systemctl", "start", "traces.service"]);
+    assert_eq!(problem(&shell), "", "nothing was missing as it started");
     let done = shell.feed(&["sh"], "echo '6 * 7' | bc");
     assert_eq!(String::from_utf8_lossy(&done.stdout).trim(), "42");
     // One that is not here waits. It can be ended meanwhile, and is in nobody's way.

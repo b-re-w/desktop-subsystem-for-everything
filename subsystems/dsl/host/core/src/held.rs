@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use dsl_integration_protocol::{ChangeFeatures, Installed};
+use dsl_integration_protocol::{ChangeFeatures, Installed, Starts};
 use dsx_files::folder::{is_same_volume, Bringing, Offered};
 use dsx_process::admissions::Admissions;
 
@@ -128,10 +128,11 @@ fn bring(
     let Some(by) = system_pieces::bringing(path)? else {
         return Ok(());
     };
+    let looks = features::look_after(state, id, &by);
     if starts {
         by.hold_more();
+        looks.starts();
     }
-    let looks = features::look_after(state, id, &by);
     waiting::tell(id, &by);
     let one = Brings {
         by: Arc::downgrade(&by),
@@ -150,6 +151,8 @@ fn bring(
     all.insert(name.to_owned(), one);
     drop(all);
     offered.bring(name, &format!("/{SYSTEM_FILE}"), Arc::clone(&by));
+    // What a start may run, of which some did not come before DSL ended.
+    by.have(system_pieces::not_here_to_start(path, &by)?.into_iter());
     if by.pieces().keeps_all() {
         // What did not come yet, as DSL ended before.
         by.have(0..by.pieces().count());
@@ -208,9 +211,7 @@ impl Held {
     }
 
     fn by(&self, id: &str) -> Option<Arc<Bringing>> {
-        let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
-        let one = brings.get(&format!("{SYSTEM_FOLDER}{id}"));
-        one.and_then(|one| one.by.upgrade())
+        self.one(id).map(|(by, _)| by)
     }
 
     /// Changes the features of a distribution, and returns once that is done.
@@ -224,11 +225,30 @@ impl Held {
         features::change_here(&self.state, id, None, asked)
     }
 
-    /// A distribution started, or ended: what nobody waits for may come now.
-    pub fn has_started(&self, id: &str) {
-        if let Some(by) = self.by(id) {
-            by.go_on_with_more();
-        }
+    /// A distribution started, or ended: what nobody waits for may come now. Whether some of what it read could not come.
+    pub fn has_started(&self, id: &str) -> bool {
+        let one = self.one(id);
+        one.is_some_and(|(by, looks)| {
+            looks.started();
+            by.go_on_with_more()
+        })
+    }
+
+    /// Keeps the files that a start may run, with what this one read, and returns once all of it is there.
+    pub fn may_start(&self, starts: &Starts) -> Result<(), String> {
+        let id = &starts.distribution;
+        let Some((by, looks)) = self.one(id) else {
+            return Ok(());
+        };
+        let system = layout::system(&self.state, id);
+        system_pieces::may_start(&system, &by, &starts.files, looks.take_started())
+            .map_err(|why| format!("{id}: {why}"))
+    }
+
+    fn one(&self, id: &str) -> Option<(Arc<Bringing>, features::Looks)> {
+        let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = brings.get(&format!("{SYSTEM_FOLDER}{id}"))?;
+        Some((one.by.upgrade()?, one.looks.clone()))
     }
 
     /// A distribution ended: something of it may not have been used for long.
@@ -247,8 +267,9 @@ impl Held {
     pub fn give(&self, id: &str) -> Result<(), String> {
         let mut now = self.now();
         if now.contains_key(id) {
-            if let Some(by) = self.by(id) {
+            if let Some((by, looks)) = self.one(id) {
                 by.hold_more();
+                looks.starts();
             }
             return Ok(());
         }

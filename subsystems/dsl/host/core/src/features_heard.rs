@@ -1,5 +1,5 @@
-//! Hears from a distribution whose system comes in pieces what its user installed ([`Installed`]), so that the
-//! features it is for are kept.
+//! Hears from a distribution whose system comes in pieces what its user installed (`Installed`), so that the
+//! features it is for are kept, and what a start of it may run (`Starts`), so that it starts without a connection.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,10 +30,15 @@ pub fn serve(state: &Path, power: &Arc<Power>) -> Result<((String, String), Clos
 
 fn heard(guest: &mut dyn Connection, power: &Power) -> Result<(), String> {
     answer(guest, BUILD).map_err(|why| why.to_string())?;
-    let frame = guest.recv(None).map_err(|why| why.to_string())?;
-    let Some(Body::Installed(installed)) = decode(&frame)? else {
-        return Err("it says something else".into());
-    };
-    let error = power.user_installed(&installed).err().unwrap_or_default();
-    send(guest, Body::Opened(Opened { request: 0, error }))
+    // It says what it has to, and leaves.
+    while let Ok(frame) = guest.recv(None) {
+        let done = match decode(&frame)? {
+            Some(Body::Installed(installed)) => power.user_installed(&installed),
+            Some(Body::Starts(starts)) => power.may_start(&starts),
+            _ => return Err("it says something else".into()),
+        };
+        let error = done.err().unwrap_or_default();
+        send(guest, Body::Opened(Opened { request: 0, error }))?;
+    }
+    Ok(())
 }

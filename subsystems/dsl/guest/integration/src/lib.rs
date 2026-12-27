@@ -9,6 +9,7 @@
 //!   of DSL's stays running in a distribution.
 //! - `open`: opens an app, in the distribution, for as long as that takes.
 //! - `installed`: tells the host what the user installed.
+//! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
@@ -30,6 +31,9 @@ pub mod root;
 pub mod shares;
 #[cfg(target_os = "linux")]
 pub mod sound;
+#[cfg(target_os = "linux")]
+#[path = "starts.linux.rs"]
+pub mod starts;
 pub mod tree;
 pub mod units;
 pub mod user;

@@ -1,5 +1,5 @@
 //! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
-//! `sound` and `installed`.
+//! `sound`, `installed` and `starts`.
 
 use std::process::ExitCode;
 
@@ -17,8 +17,9 @@ fn main() -> ExitCode {
             dsl_integration::installed::main();
             Ok(())
         }
+        Some((Some("starts"), [])) => dsl_integration::starts::main(),
         _ => Err(
-            "usage: dsl-integration open | start <program> [<argument>]... | sound | installed"
+            "usage: dsl-integration open | start <program> [<argument>]... | sound | installed | starts"
                 .into(),
         ),
     };

@@ -308,7 +308,7 @@ impl Distribution<'_> {
         mount("tmpfs", &added, "tmpfs", libc::MS_NODEV, "mode=0755")?;
         let mut additions = crate::parts::additions();
         if self.in_pieces {
-            additions.extend(crate::parts::after_installing());
+            additions.extend(crate::parts::in_pieces());
         }
         let layers = Layers {
             user: &user,

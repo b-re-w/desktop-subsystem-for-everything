@@ -111,9 +111,18 @@ impl Power {
 
     /// A distribution is up.
     pub fn is_up(&self, id: &str) {
-        if let Some(held) = self.held.get() {
-            held.has_started(id);
+        let Some(held) = self.held.get() else {
+            return;
+        };
+        if held.has_started(id) {
+            self.session.lacks(id);
         }
+    }
+
+    /// A start of a distribution may run these files.
+    pub fn may_start(&self, starts: &dsl_integration_protocol::Starts) -> Result<(), String> {
+        let held = self.held.get();
+        held.map_or(Ok(()), |held| held.may_start(starts))
     }
 
     /// Passes the tarballs on that the guest writes.
@@ -421,9 +430,17 @@ impl Power {
     /// power button.
     pub fn ended(&self, id: &str, failure: &str) {
         let exported = self.exports.ended(id, failure);
-        let is_last = self.session.ended(id, failure);
-        if let Some(held) = self.held.get() {
-            held.has_started(id);
+        let held = self.held.get();
+        let lacks = held.is_some_and(|held| held.has_started(id));
+        let failure = match lacks && !failure.is_empty() {
+            true => format!(
+                "it could not start without the internet, as some of its parts are not on this computer yet. \
+                 They come once there is a connection ({failure})"
+            ),
+            false => failure.to_owned(),
+        };
+        let is_last = self.session.ended(id, &failure);
+        if let Some(held) = held {
             held.look_for_unused(id);
         }
         // Whoever exported it may ask for its start next, which it can have only now.

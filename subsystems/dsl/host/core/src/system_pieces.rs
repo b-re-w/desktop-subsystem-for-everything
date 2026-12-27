@@ -6,6 +6,8 @@
 //!
 //! - `system.erofs.from`: where its image is, and what its tables and the list of its pieces are known by;
 //! - `system.erofs.features`: which package of the distribution's each piece is of ([`dsx_files::features`]);
+//! - `system.erofs.starts`: the files that a start may run, as the distribution's units say. They and what the starts so
+//!   far read are the pieces it starts with, which never go;
 //! - `system.erofs.uses`: when each of those was used last, and whether on several days;
 //! - `system.erofs.tables`: the image's tables, which say where each file's data is. They can be had again.
 //!
@@ -711,6 +713,100 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
         return Ok(());
     }
     by.leave(&gone, true).map(drop)
+}
+
+/// Who changes what a start may run holds it.
+static STARTS: Mutex<()> = Mutex::new(());
+
+/// The pieces that a start may read and that are not there.
+pub(crate) fn not_here_to_start(system: &Path, by: &Bringing) -> io::Result<Vec<u64>> {
+    let Some(record) = Record::read(system)? else {
+        return Ok(Vec::new());
+    };
+    let mut first = read_runs(&record.first, by.pieces().count())
+        .ok_or_else(|| broken("what says where the distribution comes from"))?;
+    first.retain(|&piece| !by.pieces().has(piece));
+    Ok(first)
+}
+
+/// Keeps what of the system is in `files`, which a start may run, and all of the files that have some of `used`, which
+/// one read. They are of what the distribution starts with from now on, and never go. Returns once all of it is there,
+/// however long the computer has no connection.
+pub(crate) fn may_start(
+    system: &Path,
+    by: &Arc<Bringing>,
+    files: &[String],
+    used: BTreeSet<u64>,
+) -> io::Result<()> {
+    let absent = {
+        let _one = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = beside(system, ".starts");
+        let known = match std::fs::read_to_string(&path) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => String::new(),
+            known => known?,
+        };
+        let mut known: BTreeSet<&str> = known.lines().collect();
+        let new: BTreeSet<&str> = (files.iter().map(String::as_str))
+            .filter(|file| !file.contains('\n') && !known.contains(file))
+            .collect();
+        let record = Record::read(system)?;
+        let record = record.ok_or_else(|| broken("what says where the distribution comes from"))?;
+        if record.alone {
+            // It is there to find out what a first start itself reads.
+            return Ok(());
+        }
+        let mut pieces = by.files_of(&used);
+        if !new.is_empty() {
+            let made = record.made(system, &fetch::remote);
+            let parts = Disk::parts_of(made.ahead()?, &made.places()?, &new)?;
+            pieces.extend(
+                parts
+                    .iter()
+                    .flat_map(|part| part.start / PIECE..part.end.div_ceil(PIECE)),
+            );
+        }
+        let absent = add_first(system, by, &pieces)?;
+        if !new.is_empty() {
+            // Last: whoever asks again after a crash has them looked for again.
+            known.extend(new);
+            let text: Vec<&str> = known.into_iter().collect();
+            replace(&path, text.join("\n").as_bytes(), "starts-new")?;
+        }
+        absent
+    };
+    if !absent.is_empty() {
+        by.have_all(&absent)?;
+        tell_changed(system);
+    }
+    Ok(())
+}
+
+/// Adds pieces to those that a start reads, and gives all of these that are not there.
+fn add_first(system: &Path, by: &Bringing, pieces: &BTreeSet<u64>) -> io::Result<Vec<u64>> {
+    let text = std::fs::read_to_string(from_path(system))?;
+    let count = by.pieces().count();
+    let first = said(&text, "first").and_then(|first| read_runs(first, count));
+    let first = first.ok_or_else(|| broken("what says where the distribution comes from"))?;
+    let mut all: BTreeSet<u64> = first.iter().copied().collect();
+    let before = all.len();
+    all.extend(pieces.iter().filter(|&&piece| piece < count));
+    let all: Vec<u64> = all.into_iter().collect();
+    if all.len() > before {
+        by.pieces().keep(&all, true)?;
+        let lines = text.lines().map(|line| match line.starts_with("first ") {
+            true => format!("first {}\n", runs(&all)),
+            false => format!("{line}\n"),
+        });
+        replace_on_disk(
+            &from_path(system),
+            lines.collect::<String>().as_bytes(),
+            "from-new",
+        )?;
+    }
+    Ok(all
+        .into_iter()
+        .filter(|&piece| !by.pieces().has(piece))
+        .collect())
 }
 
 /// How the host says whether this computer has a connection.

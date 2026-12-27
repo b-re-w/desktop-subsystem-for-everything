@@ -34,6 +34,11 @@ pub fn main() {
     if let Err(why) = done {
         eprintln!("dsl: what was installed is not told to the host: {why}");
     }
+    // What a start runs may be another now. That is found out without whoever installs waiting for it.
+    let _ = std::process::Command::new("systemctl")
+        .args(["start", "--no-block", crate::units::STARTS_AGAIN])
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// The packages the user named, when apt says that it installed them.
