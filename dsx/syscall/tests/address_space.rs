@@ -12,6 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows_sys::Win32::System::Memory::VirtualUnlock;
 
+/// The hypervisor's turn, for one test at a time: Windows lets a process hold one compartment at a time.
+/// `None` where the hypervisor is off.
+fn hypervisor() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if Compartment::available() {
+        let turn = ONE_AT_A_TIME.lock();
+        return Some(turn.unwrap_or_else(|poisoned| poisoned.into_inner()));
+    }
+    eprintln!("skipped: this computer's hypervisor is off");
+    None
+}
+
 const CODE_AT: u64 = 0x40_0000;
 const DATA_AT: u64 = 0x60_0000;
 
@@ -22,10 +34,7 @@ const COPY: u64 = 2 * PAGE;
 
 #[test]
 fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
-    if !Compartment::available() {
-        eprintln!("skipped: this computer's hypervisor is off");
-        return;
-    }
+    let Some(_turn) = hypervisor() else { return };
     // mov al, [DATA_AT]; inc al; mov [DATA_AT], al; syscall
     let code = [
         0x8A, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xFE, 0xC0, 0x88, 0x04, 0x25, 0x00, 0x00, 0x60,
@@ -327,10 +336,7 @@ fn after_unmap_how(how: How) -> String {
 fn x_fr33_what_code_writes_stays_while_its_pages_are_let_go_of_and_those_beside_go() {
     const PAGES: u64 = 8;
     const ROUNDS: u32 = 5_000_000;
-    if !Compartment::available() {
-        eprintln!("skipped: this computer's hypervisor is off");
-        return;
-    }
+    let Some(_turn) = hypervisor() else { return };
     // ebx = 0
     // outer: esi = DATA_AT; ecx = PAGES
     // inner: if [rsi] != rbx goto end; [rsi] = [rsi + 0xff8] = rbx + 1; rsi += 2 pages; loop
