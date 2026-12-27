@@ -10,7 +10,7 @@
 
 use crate::bare::{
     described, is_on_way, then, Controller, Counts, Fault, Left, Standing, Start, Table, Then, Way,
-    DOUBLE_FAULT, PAGE_FAULT,
+    DOUBLE_FAULT, HYPERVISORS, PAGE_FAULT,
 };
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
@@ -97,7 +97,6 @@ impl Drop for Partition {
 pub struct Bare<'a> {
     partition: Partition,
     pool: &'a Pool,
-    name: [u8; 12],
     /// Which pieces of the pool the partition has.
     has: Vec<bool>,
     asked: Asked,
@@ -125,7 +124,7 @@ const STEP: u8 = 1;
 const EACH: u64 = 1 << 8;
 
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, name: [u8; 12], watch: Option<bool>) -> Result<Self> {
+    pub fn new(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: room for the handle.
         check("WHvCreatePartition", unsafe {
@@ -175,7 +174,6 @@ impl<'a> Bare<'a> {
         Ok(Self {
             partition,
             pool,
-            name,
             has: vec![false; pool.len().div_ceil(VIEW) as usize],
             asked: Asked::Nothing,
             steps: watch == Some(true),
@@ -340,6 +338,27 @@ impl<'a> Bare<'a> {
         Ok(())
     }
 
+    /// What a processor answers for a leaf that it has not: one of Intel's what it does for its last ordinary
+    /// one, and any other nothing.
+    fn beyond(&self, subleaf: u32) -> Result<[u32; 4]> {
+        const INTELS: u32 = u32::from_le_bytes(*b"Genu");
+        let [last, vendor, ..] = self.platforms(0, 0)?;
+        if vendor != INTELS {
+            return Ok([0; 4]);
+        }
+        self.platforms(last, subleaf)
+    }
+
+    /// What the platform itself says of its processor for a leaf.
+    fn platforms(&self, leaf: u32, subleaf: u32) -> Result<[u32; 4]> {
+        let mut said = WHV_CPUID_OUTPUT::default();
+        // SAFETY: room for the four numbers.
+        check("WHvGetVirtualProcessorCpuidOutput", unsafe {
+            WHvGetVirtualProcessorCpuidOutput(self.partition.0, 0, leaf, subleaf, &mut said)
+        })?;
+        Ok([said.Eax, said.Ebx, said.Ecx, said.Edx])
+    }
+
     /// Has the run end after the code's next instruction, from how it stood as it left.
     ///
     /// One that lets interrupts in keeps them off for one more instruction. A processor that is entered so,
@@ -407,6 +426,7 @@ impl<'a> Bare<'a> {
                         let mut values = match leaf {
                             // Its caches and how fast it is are the host's.
                             2 | 4 | 0x15 | 0x16 => host_cpuid(leaf, subleaf),
+                            leaf if HYPERVISORS.contains(&leaf) => self.beyond(subleaf)?,
                             // What it can do is what the platform has registers for here, which it says
                             // itself. The host's own processor has more.
                             _ => [
@@ -426,7 +446,7 @@ impl<'a> Bare<'a> {
                             values[3] |= host_cpuid(leaf, subleaf)[3] & EVEN;
                         }
                         let on = self.word(WHvX64RegisterCr4)?;
-                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, &self.name, on);
+                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, on);
                         self.set_word(WHvX64RegisterRax, eax.into())?;
                         self.set_word(WHvX64RegisterRbx, ebx.into())?;
                         self.set_word(WHvX64RegisterRcx, ecx.into())?;

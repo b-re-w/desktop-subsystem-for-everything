@@ -34,28 +34,27 @@ pub struct Bare<'a> {
 }
 
 impl<'a> Bare<'a> {
-    /// One whose memory is `pool`, from address 0. `name` is the hypervisor's, as the code reads it.
-    /// Nothing of the pool is taken for it: what is not there yet comes as the code reaches for it.
-    pub fn new(pool: &'a Pool, name: &[u8; 12]) -> Result<Self> {
-        Self::made(pool, name, None)
+    /// One whose memory is `pool`, from address 0. Nothing of the pool is taken for it: what is not there yet comes as the code reaches for it.
+    pub fn new(pool: &'a Pool) -> Result<Self> {
+        Self::made(pool, None)
     }
 
     /// As [`Bare::new`], with a run ending at every fault of the code ([`Left::Fault`]), for whoever looks
     /// into it, and with `steps` after every instruction ([`Left::Step`]), but not in the code's own handler
     /// of a fault. An error of the kind
     /// [`std::io::ErrorKind::Unsupported`] where the host has no way for it.
-    pub fn watching(pool: &'a Pool, name: &[u8; 12], steps: bool) -> Result<Self> {
-        Self::made(pool, name, Some(steps))
+    pub fn watching(pool: &'a Pool, steps: bool) -> Result<Self> {
+        Self::made(pool, Some(steps))
     }
 
-    fn made(pool: &'a Pool, name: &[u8; 12], watch: Option<bool>) -> Result<Self> {
+    fn made(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
         if pool.len() > LOCAL_APIC {
             return Err(Error::other(
                 "the guest's memory reaches the address of the processor's own interrupt controller",
             ));
         }
         Ok(Self {
-            host: host::Bare::new(pool, *name, watch)?,
+            host: host::Bare::new(pool, watch)?,
         })
     }
 
