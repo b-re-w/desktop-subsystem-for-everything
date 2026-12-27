@@ -94,7 +94,10 @@ struct WithOwnParts<'a>(&'a dyn Files, &'a dyn Files);
 impl Files for WithOwnParts<'_> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
         let mut file = self.0.file(name)?;
-        dsw_nt::disk::on_the_guests_disk(&mut file);
+        if let Err(why) = dsw_nt::disk::on_the_guests_disk(&mut file) {
+            eprintln!("the settings {name} of the image: {why}");
+            return None;
+        }
         let done = match name {
             "system" => dsw_nt::disk::with_drivers_of(&file, &self.1.file(name)?),
             "software" => dsw_nt::disk::with_versions_of(&file, &self.1.file(name)?, WINNERS),

@@ -5,8 +5,9 @@
 //! and asks by one instruction for each request, which comes back when the request is done. What is read goes where the
 //! guest's tables say, page by page, so whole pages may later be shown there instead of copied.
 
-use crate::hive::{Hive, CELLS};
+use crate::hive::Hive;
 use crate::settings::{self, Settings, BYTES, EXPANDING_TEXT, TEXTS};
+use crate::whole;
 use dsx_memory::Pool;
 use std::collections::VecDeque;
 
@@ -202,23 +203,28 @@ pub fn with_drivers_of(file: &[u8], own: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Has the settings `file` of an image name files on the disk that a guest has. The maker put its image together on a disk
 /// with a letter of its own, and an installer writes the right one in its place. Half of all classes are named by it.
-pub fn on_the_guests_disk(file: &mut [u8]) {
+/// Only texts are looked at: a number may have the same bytes.
+pub fn on_the_guests_disk(file: &mut [u8]) -> Result<(), String> {
     const THEIRS: u8 = b'X';
     const GUESTS: u8 = b'C';
     let is_theirs = |byte: u8| byte.eq_ignore_ascii_case(&THEIRS);
     let is_letter = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
-    // The first page is the file's own head.
-    for at in CELLS..file.len().saturating_sub(5) {
-        if !is_theirs(file[at]) {
-            continue;
-        }
-        // In a text, and in the name of a value, which has letters of 8 bits.
-        let wide = file[at + 1..].starts_with(b"\0:\0\\\0") && !is_letter(file.get(at - 2));
-        let short = file[at + 1..].starts_with(b":\\") && !is_letter(file.get(at - 1));
-        if wide || short {
-            file[at] = GUESTS;
+    for text in whole::texts(file)? {
+        let bytes = &mut file[text.at..text.at + text.len];
+        // How long a letter is, and what is behind the one of the disk.
+        let (step, behind) = match text.is_wide {
+            true => (2, &b"\0:\0\\\0"[..]),
+            false => (1, &b":\\"[..]),
+        };
+        for at in (0..bytes.len()).step_by(step) {
+            let before = at.checked_sub(step).and_then(|at| bytes.get(at));
+            let is_disk = bytes[at + 1..].starts_with(behind) && !is_letter(before);
+            if is_theirs(bytes[at]) && is_disk {
+                bytes[at] = GUESTS;
+            }
         }
     }
+    Ok(())
 }
 
 /// The settings `file` of the programs, in which the libraries that are there side by side are of the versions in `own`.
@@ -482,11 +488,14 @@ mod tests {
         key.text(r"x:\b", r#""x:\c" /d @X:\e,-1"#);
         key.text("Other", r"D:\f FOX:\g");
         let mut file = all.file("SOFTWARE");
-        on_the_guests_disk(&mut file);
+        on_the_guests_disk(&mut file).unwrap();
         let hive = Hive::read(&file).unwrap();
         let key = hive.key("A").unwrap();
         assert_eq!(key.text("").unwrap(), r"C:\Windows\a.dll");
         assert_eq!(key.text(r"C:\b").unwrap(), r#""C:\c" /d @C:\e,-1"#);
+        // A number, and letters of another language, that have the same bytes.
+        key.number("Number", u32::from_le_bytes(*b"X:\\\x03"));
+        key.text("Letters", "\u{3A58}\u{5C}");
         assert_eq!(key.text("Other").unwrap(), r"D:\f FOX:\g");
     }
 
@@ -494,6 +503,8 @@ mod tests {
     fn w_fr8_the_libraries_that_an_image_names_are_of_the_versions_that_are_here() {
         const BELOW: &str = r"A\Winners";
         let file = |version: &str, other: &str| {
+        assert_eq!(key.number("Number"), Some(0x035C_3A58));
+        assert_eq!(key.text("Letters").unwrap(), "\u{3A58}\u{5C}");
             let mut all = Settings::default();
             for (part, version) in [("controls", version), (other, "1.0.0.1")] {
                 let key = all.key(&format!(r"{BELOW}\{part}\6.0"));
