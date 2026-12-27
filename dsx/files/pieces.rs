@@ -20,11 +20,12 @@
 //!
 //! The one who has a [`Pieces`] is the only one who writes the file.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -193,6 +194,24 @@ pub struct Pieces {
     file: Sparse,
     sums: Sums,
     note: Mutex<Note>,
+    /// The pieces that somebody puts in or lets go of now, one at a time each.
+    busy: Mutex<BTreeSet<u64>>,
+    rests: Condvar,
+}
+
+/// A piece is this one's alone until it is dropped, for a change of the file and of the note that belong
+/// together. The other pieces go on.
+struct Turn<'a> {
+    of: &'a Pieces,
+    piece: u64,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.of.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.remove(&self.piece);
+        self.of.rests.notify_all();
+    }
 }
 
 struct Note {
@@ -222,6 +241,8 @@ impl Pieces {
                 here,
                 file: note,
             }),
+            busy: Mutex::default(),
+            rests: Condvar::new(),
         })
     }
 
@@ -249,6 +270,8 @@ impl Pieces {
                 kept,
                 file: note,
             }),
+            busy: Mutex::default(),
+            rests: Condvar::new(),
         })
     }
 
@@ -258,6 +281,17 @@ impl Pieces {
 
     fn note(&self) -> MutexGuard<'_, Note> {
         self.note.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, piece: u64) -> Turn<'_> {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while !busy.insert(piece) {
+            busy = self
+                .rests
+                .wait(busy)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Turn { of: self, piece }
     }
 
     /// Which pieces are there now.
@@ -276,6 +310,7 @@ impl Pieces {
                 "piece {piece} is not what the list of pieces says it is"
             )));
         }
+        let _turn = self.turn(piece);
         self.file.write(piece * PIECE, bytes)?;
         self.note().say(piece, true)
     }
@@ -290,6 +325,7 @@ impl Pieces {
 
     /// Somebody found a piece wrong: it is there no more, and may be put in again.
     pub fn doubt(&self, piece: u64) -> io::Result<()> {
+        let _turn = self.turn(piece);
         self.note().say(piece, false)
     }
 
@@ -319,14 +355,17 @@ impl Pieces {
     pub fn leave_unused(&self, these: &[u64]) -> io::Result<u64> {
         let mut gone = 0;
         for &piece in these {
-            let may_go = {
-                let note = self.note();
-                note.here.has(piece) && !note.kept.has(piece)
-            };
-            if may_go {
-                self.leave(piece)?;
-                gone += 1;
+            let _turn = self.turn(piece);
+            {
+                // Asked and said in one: what the user chooses meanwhile stays.
+                let mut note = self.note();
+                if !note.here.has(piece) || note.kept.has(piece) {
+                    continue;
+                }
+                note.say(piece, false)?;
             }
+            self.empty(piece)?;
+            gone += 1;
         }
         Ok(gone)
     }
@@ -334,7 +373,12 @@ impl Pieces {
     /// Lets go of a piece, also of a kept one: the user said so. The host's disk has its room back. Nobody may have it in memory from the file,
     /// since that would be zeros at once, and nobody may ask for it before this returns.
     pub fn leave(&self, piece: u64) -> io::Result<()> {
+        let _turn = self.turn(piece);
         self.note().say(piece, false)?;
+        self.empty(piece)
+    }
+
+    fn empty(&self, piece: u64) -> io::Result<()> {
         let place = place(piece, self.sums.length());
         self.file.clear(place.start, place.end - place.start)
     }
@@ -408,5 +452,70 @@ impl Note {
             self.here.set(piece, !is_there);
         }
         written
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file of three pieces that are all there, in a folder of its own.
+    fn whole(name: &str) -> (PathBuf, Pieces, Vec<u8>) {
+        let folder = std::env::temp_dir().join(format!("dsx-turns-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let bytes: Vec<u8> = (0..3 * PIECE).map(|at| (at / 9 % 251) as u8 + 1).collect();
+        let sums = Sums::of(&mut &bytes[..]).unwrap();
+        let file = Pieces::make(&folder.join("file"), sums).unwrap();
+        for (piece, part) in (0..).zip(bytes.chunks(PIECE as usize)) {
+            file.put(piece, part).unwrap();
+        }
+        (folder, file, bytes)
+    }
+
+    #[test]
+    fn x_nfr11_a_piece_that_the_user_chooses_as_it_is_about_to_go_stays() {
+        let (folder, file, _) = whole("chosen");
+        std::thread::scope(|scope| {
+            let turn = file.turn(1);
+            let going = scope.spawn(|| file.leave_unused(&[0, 1]).unwrap());
+            // It has begun, and is at the piece that this one holds, or comes to it.
+            file.keep(&[1], true).unwrap();
+            drop(turn);
+            assert_eq!(going.join().unwrap(), 1);
+        });
+        assert!(!file.has(0) && file.has(1));
+        assert!(file.check(1).unwrap());
+        drop(file);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn x_nfr11_a_piece_that_comes_as_it_goes_is_there_or_not_and_never_said_to_be() {
+        let (folder, file, bytes) = whole("both");
+        let part = |piece: usize| &bytes[piece * PIECE as usize..(piece + 1) * PIECE as usize];
+        std::thread::scope(|scope| {
+            let turn = file.turn(1);
+            let puts = scope.spawn(|| file.put(1, part(1)));
+            let leaves = scope.spawn(|| file.leave(1));
+            // The others do not wait for that piece.
+            file.leave(2).unwrap();
+            file.put(2, part(2)).unwrap();
+            assert!(file.has(2));
+            assert!(!puts.is_finished() && !leaves.is_finished());
+            drop(turn);
+            puts.join().unwrap().unwrap();
+            leaves.join().unwrap().unwrap();
+        });
+        assert_eq!(file.has(1), file.check(1).unwrap());
+        for _ in 0..200 {
+            std::thread::scope(|scope| {
+                scope.spawn(|| file.put(1, part(1)).unwrap());
+                scope.spawn(|| file.leave(1).unwrap());
+            });
+            assert_eq!(file.has(1), file.check(1).unwrap());
+        }
+        drop(file);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }
