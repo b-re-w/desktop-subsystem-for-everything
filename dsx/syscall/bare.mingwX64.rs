@@ -107,6 +107,8 @@ pub struct Bare<'a> {
     /// The pages that are looked at, and those of them that the code has for one instruction.
     looked_at: Vec<u64>,
     open: Vec<u64>,
+    /// Every page is looked at, and those in the list are not there.
+    all: bool,
     counts: Counts,
     /// The top of the stack as it was last asked for.
     seen: Cell<u64>,
@@ -183,6 +185,7 @@ impl<'a> Bare<'a> {
             sent: None,
             looked_at: Vec::new(),
             open: Vec::new(),
+            all: false,
             counts: Counts::default(),
             seen: Cell::new(0),
         })
@@ -305,7 +308,9 @@ impl<'a> Bare<'a> {
         let start = at - at % VIEW;
         let len = VIEW.min(self.pool.len() - start);
         self.pool.commit(start, len)?;
-        self.map(start, len)?;
+        if !self.all {
+            self.map(start, len)?;
+        }
         self.has[(at / VIEW) as usize] = true;
         Ok(true)
     }
@@ -322,10 +327,10 @@ impl<'a> Bare<'a> {
         })
     }
 
-    fn unmap(&self, page: u64) -> Result<()> {
-        // SAFETY: the call takes the handle and plain values, and only the partition loses the page.
+    fn unmap(&self, start: u64, len: u64) -> Result<()> {
+        // SAFETY: the call takes the handle and plain values, and only the partition loses the pages.
         check("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.partition.0, page, PAGE)
+            WHvUnmapGpaRange(self.partition.0, start, len)
         })
     }
 
@@ -334,7 +339,7 @@ impl<'a> Bare<'a> {
             for page in (at / PAGE..(at + len).div_ceil(PAGE)).map(|page| page * PAGE) {
                 if !self.looked_at.contains(&page) {
                     self.bring(page)?;
-                    self.unmap(page)?;
+                    self.unmap(page, PAGE)?;
                     self.looked_at.push(page);
                 }
             }
@@ -342,14 +347,42 @@ impl<'a> Bare<'a> {
         Ok(())
     }
 
-    pub fn tell_steps(&mut self) -> Result<()> {
-        // Those that are open are the partition's already.
+    /// Gives the partition back the pages that are looked at. Those that are open are its own already.
+    fn look_away(&mut self) -> Result<()> {
         for page in std::mem::take(&mut self.looked_at) {
             if !self.open.contains(&page) {
                 self.map(page, PAGE)?;
             }
         }
         self.open.clear();
+        Ok(())
+    }
+
+    pub fn look_at_all(&mut self, all: bool) -> Result<()> {
+        if self.all == all {
+            return Ok(());
+        }
+        // From here on, what is there is there as a whole or not at all.
+        if self.all {
+            self.close()?;
+        } else {
+            self.look_away()?;
+        }
+        let pieces = (0u64..).zip(&self.has).filter(|(_, has)| **has);
+        for start in pieces.map(|(index, _)| index * VIEW) {
+            let len = VIEW.min(self.pool.len() - start);
+            if all {
+                self.unmap(start, len)?;
+            } else {
+                self.map(start, len)?;
+            }
+        }
+        self.all = all;
+        Ok(())
+    }
+
+    pub fn tell_steps(&mut self) -> Result<()> {
+        self.look_away()?;
         self.steps = true;
         self.seen.set(self.word(WHvX64RegisterRsp)?);
         let flags = self.word(WHvX64RegisterRflags)?;
@@ -419,7 +452,7 @@ impl<'a> Bare<'a> {
     /// Takes back what the code had for one instruction.
     fn close(&mut self) -> Result<()> {
         while let Some(page) = self.open.pop() {
-            self.unmap(page)?;
+            self.unmap(page, PAGE)?;
         }
         Ok(())
     }
@@ -503,11 +536,25 @@ impl<'a> Bare<'a> {
                         let write = access.AccessInfo.AsUINT32 & 3 == 1;
                         let (from, at) = (at, access.Gpa);
                         let page = at - at % PAGE;
-                        if self.looked_at.contains(&page) && !self.open.contains(&page) {
+                        let is_looked_at = match self.all {
+                            true => page < self.pool.len(),
+                            false => self.looked_at.contains(&page),
+                        };
+                        if is_looked_at && !self.open.contains(&page) {
+                            // One that the pool never gave yet.
+                            self.bring(page)?;
                             self.map(page, PAGE)?;
                             self.open.push(page);
                             self.tell_of_next(&context.VpContext)?;
-                            return Ok(Left::Touch { at, write, from });
+                            let info = access.AccessInfo.AsUINT32;
+                            return Ok(Left::Touch {
+                                at,
+                                write,
+                                from,
+                                runs: info & 3 == 2,
+                                // The bit that says whether it is there.
+                                address: (info & 1 << 3 != 0).then_some(access.Gva),
+                            });
                         }
                         if !self.bring(at)? {
                             return Ok(Left::Missing { at, write });
@@ -546,7 +593,7 @@ impl<'a> Bare<'a> {
                         return Ok(Left::RegisterWrite { number, value });
                     }
                     WHvRunVpExitReasonException
-                        if (self.steps || !self.looked_at.is_empty())
+                        if (self.steps || self.all || !self.looked_at.is_empty())
                             && context.Anonymous.VpException.ExceptionType == STEP =>
                     {
                         // The code may have loaded flags of its own.

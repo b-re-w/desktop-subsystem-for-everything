@@ -168,6 +168,10 @@ impl<'a> Bare<'a> {
         Err(Error::from(ErrorKind::Unsupported))
     }
 
+    pub fn look_at_all(&mut self, _: bool) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
     pub fn tell_steps(&mut self) -> Result<()> {
         Err(Error::from(ErrorKind::Unsupported))
     }
