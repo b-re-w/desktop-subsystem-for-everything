@@ -429,7 +429,7 @@ fn run(
                         false => Ok(Vec::new()),
                     };
                     for one in all.unwrap_or_default() {
-                        if seen.insert(one.at) {
+                        if seen.insert((one.at, one.number)) {
                             println!("  new: {}, {}", one.name, one.origin());
                         }
                     }
