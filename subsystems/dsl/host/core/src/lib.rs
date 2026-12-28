@@ -31,7 +31,7 @@
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`looking`]: whether a shell or a window of the guest is open.
 //! - `moving`: copies a distribution to another drive.
-//! - [`notice`]: tells the user that something waits for the internet, and hears what they choose.
+//! - [`notices`]: how DSL shows the notices of what waits for the internet ([`dsx_window::notice`]).
 //! - [`orders`]: what the service tells the guest's kernel while it runs.
 //! - [`own_settings`]: the settings of each distribution, as WSL has them in `/etc/wsl.conf`.
 //! - [`parts`]: where DSL's other parts (windows, integration, CUDA) join the service.
@@ -54,7 +54,6 @@
 //! - [`updating`]: whether setup is replacing or removing DSL.
 //! - [`versions`]: which DSL, kernel and distributions are installed.
 //! - [`windows`]: the distributions' app windows as windows of the host.
-//! - [`waiting`]: the programs that wait for a part of their system without a connection.
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod absent;
@@ -92,7 +91,7 @@ pub mod log;
 pub mod looking;
 pub mod maintenance;
 mod moving;
-pub mod notice;
+pub mod notices;
 pub mod orders;
 pub mod own_settings;
 pub mod parts;
@@ -118,6 +117,5 @@ pub mod units;
 pub mod update;
 pub mod updating;
 pub mod versions;
-pub mod waiting;
 pub mod windows;
 pub mod wsl;

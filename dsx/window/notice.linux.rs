@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::Value;
 
-use super::{About, Answer, Text};
+use super::{About, Answer, Own, Text};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const FIRST: &str = "first";
@@ -16,14 +16,14 @@ const SECOND: &str = "second";
 /// The one that is shown, for whoever takes it back.
 static SHOWN: Mutex<Option<(Proxy<'static>, u32)>> = Mutex::new(None);
 
-pub fn show(text: &Text, _: &About) -> Answer {
-    ask(text).unwrap_or_else(|why| {
-        eprintln!("dsl-open: the desktop shows no notification: {why}");
+pub fn show(text: &Text, _: &About, own: &Own) -> Answer {
+    ask(text, own).unwrap_or_else(|why| {
+        eprintln!("the desktop shows no notification: {why}");
         Answer::Unseen
     })
 }
 
-fn ask(text: &Text) -> zbus::Result<Answer> {
+fn ask(text: &Text, own: &Own) -> zbus::Result<Answer> {
     let session = Connection::session()?;
     let desktop = Proxy::new(&session, NAME, "/org/freedesktop/Notifications", NAME)?;
     // Before it is shown, so that no answer is missed.
@@ -32,7 +32,7 @@ fn ask(text: &Text) -> zbus::Result<Answer> {
     let hints = HashMap::from([("urgency", Value::U8(1))]);
     // It stays until it is answered.
     let shown = (
-        "DSL",
+        own.name,
         0u32,
         "",
         &*text.title,

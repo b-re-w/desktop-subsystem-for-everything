@@ -1,19 +1,20 @@
-//! What DSL tells the user while something waits for the internet, with two answers to choose from.
+//! What the user is told while something waits for the internet, with two answers to choose from.
 //!
-//! A program of its own shows it (`dsl-open --notice`), since the service has no window and a dialog takes a
-//! thread for itself. That program ends with the user's answer, or as its input does: whoever has something told
+//! A program of its own shows it, which the subsystem has run with [`WORD`] ([`run`]), since a service has no window
+//! and a dialog takes a thread for itself. That program ends with the user's answer, or as its input does: whoever has something told
 //! drops the [`Notice`] when it is no longer so.
 //!
 //! On Windows it is a dialog in the look of the system's, over the window of the program that it is about when
 //! that has one, or a notification for a program at a terminal, which a dialog would be in the way of. On Linux
-//! it is the desktop's own notification, as with everything DSL says there, and on macOS an alert.
+//! it is the desktop's own notification, and on macOS an alert.
 
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
 use std::process::{ChildStdin, Command, ExitCode, Stdio};
 
-use crate::integration::menu;
+use crate::widget_windows::ScreenRect;
+use dsx_base::ui_language::UiLanguage;
 
 #[cfg(target_os = "linux")]
 #[path = "notice.linux.rs"]
@@ -26,7 +27,7 @@ mod host;
 mod host;
 mod words;
 
-/// The word that has `dsl-open` show one.
+/// The word that has the program show one.
 pub const WORD: &str = "--notice";
 
 /// How the user answered.
@@ -67,8 +68,8 @@ pub enum About {
     /// A program waits for a part of itself or of what it needs: try again, or close the app.
     Waits {
         name: String,
-        /// Its distribution, and the number that the others there know it by.
-        distribution: String,
+        /// The guest that it runs in, and the number that the others there know it by.
+        guest: String,
         number: u64,
         at_terminal: bool,
     },
@@ -82,13 +83,13 @@ impl About {
         match self {
             About::Waits {
                 name,
-                distribution,
+                guest,
                 number,
                 at_terminal,
             } => vec![
                 "waits".to_owned(),
                 name.clone(),
-                distribution.clone(),
+                guest.clone(),
                 number.to_string(),
                 if *at_terminal { "terminal" } else { "" }.to_owned(),
             ],
@@ -101,9 +102,9 @@ impl About {
     fn read(arguments: &[String]) -> Option<Self> {
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         Some(match arguments[..] {
-            ["waits", name, distribution, number, place] => About::Waits {
+            ["waits", name, guest, number, place] => About::Waits {
                 name: name.to_owned(),
-                distribution: distribution.to_owned(),
+                guest: guest.to_owned(),
                 number: number.parse().ok()?,
                 at_terminal: place == "terminal",
             },
@@ -114,6 +115,17 @@ impl About {
             _ => return None,
         })
     }
+}
+
+/// Whose notices the program shows.
+#[derive(Clone, Copy)]
+pub struct Own {
+    /// The subsystem's name as the user knows it.
+    pub name: &'static str,
+    pub language: UiLanguage,
+    /// Where the window is of the program with a number in a guest, on a host where a notice is shown over it. None
+    /// for a program without one.
+    pub window_of: fn(&str, u64) -> Option<ScreenRect>,
 }
 
 /// The words of one, in the user's language.
@@ -129,15 +141,14 @@ pub struct Notice(#[allow(dead_code)] ChildStdin);
 
 impl Notice {
     /// Has the user told. `answered` hears the answer, on a thread that sleeps until then, also after this was
-    /// dropped. `programs` is the folder of DSL's programs.
+    /// dropped. `program` is the one that shows it.
     pub fn show(
-        programs: &Path,
+        program: &Path,
         about: &About,
         answered: impl FnOnce(Answer) + Send + 'static,
     ) -> Result<Self, String> {
-        let program = programs.join(format!("{}{}", menu::OPENER, std::env::consts::EXE_SUFFIX));
         let at = |why: std::io::Error| format!("{}: {why}", program.display());
-        let mut child = Command::new(&program)
+        let mut child = Command::new(program)
             .arg(WORD)
             .args(about.arguments())
             .stdin(Stdio::piped())
@@ -158,7 +169,7 @@ impl Notice {
 }
 
 /// Shows what the words after [`WORD`] say, and ends the program with the answer.
-pub fn run(arguments: &[OsString]) -> ExitCode {
+pub fn run(arguments: &[OsString], own: &Own) -> ExitCode {
     let arguments: Vec<String> = (arguments.iter())
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
@@ -171,7 +182,7 @@ pub fn run(arguments: &[OsString]) -> ExitCode {
         host::leave();
         std::process::exit(Answer::Closed.code().into());
     });
-    let answer = host::show(&words::text(&about, menu::language()), &about);
+    let answer = host::show(&words::text(&about, own.language), &about, own);
     answer.code().into()
 }
 
@@ -184,7 +195,7 @@ mod tests {
         let all = [
             About::Waits {
                 name: "python3".into(),
-                distribution: "ubuntu-24.04".into(),
+                guest: "ubuntu-24.04".into(),
                 number: 812,
                 at_terminal: true,
             },

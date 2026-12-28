@@ -20,9 +20,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use dsl_integration_protocol::{ChangeFeatures, Installed, Starts};
 use dsx_files::folder::{is_same_volume, Bringing, Offered};
 use dsx_process::admissions::Admissions;
+use dsx_window::notice_waiting;
 
 use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FILE, SYSTEM_FOLDER};
-use crate::{data_files, features, layout, place, system_pieces, waiting};
+use crate::{data_files, features, layout, notices, place, system_pieces};
 
 /// How the kernel's process has a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +134,7 @@ fn bring(
         by.hold_more();
         looks.starts();
     }
-    waiting::tell(id, &by);
+    notice_waiting::tell(id, &by, notices::program_beside());
     let one = Brings {
         by: Arc::downgrade(&by),
         looks: looks.clone(),
