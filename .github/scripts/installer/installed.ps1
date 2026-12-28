@@ -176,7 +176,7 @@ function Remove-Subsystem([string]$Log) {
 
 # Runs a program that is on the path with nothing on its input, and gives how it ended and what it said.
 function Invoke-Start([string]$Program, [string]$Log) {
-    Set-Content -NoNewline empty.txt ''
+    Set-Content -LiteralPath empty.txt -Value '' -NoNewline
     $said = "$PWD\logs\$Log.txt", "$PWD\logs\$Log-errors.txt"
     $run = Start-Process $Program -PassThru -NoNewWindow -RedirectStandardInput empty.txt -RedirectStandardOutput $said[0] -RedirectStandardError $said[1]
     $null = $run.Handle

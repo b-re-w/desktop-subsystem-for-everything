@@ -336,7 +336,7 @@ jobs:
         run: |
           . .github/scripts/installer/installed.ps1
           New-Item -ItemType Directory logs, screens | Out-Null
-          Set-Content -NoNewline "$env:USERPROFILE\.wslconfig" "[wsl2]`r`n"
+          Set-Content -LiteralPath "$env:USERPROFILE\.wslconfig" -Value "[wsl2]`r`n" -NoNewline
           Get-Computer | ConvertTo-Json | Set-Content .scratch/before.json
 
       - name: x_fr11_all_three_install_beside_each_other
