@@ -2524,7 +2524,8 @@ mod tests {
                         }
                     });
                     let (mut heard, mut stopped) = (0, 0);
-                    while heard < 500 {
+                    // Where a stop lands is chance, and on a busy computer all of 500 may land elsewhere.
+                    while heard < 500 || (stopped == 0 && heard < 50_000) {
                         sender.send(()).unwrap();
                         thread.hears_touches(true);
                         let exit = loop {
