@@ -21,11 +21,11 @@
 #           an installer or a package that says another version than <v> of itself.
 # sums      checks nothing, and writes SHA256SUMS.txt beside them.
 #
-# The hosts are those DSL is known to start a distribution on. An installer is also built for
-# windows-arm64 and macos-arm64, where no one has seen it start one yet.
+# The hosts are all that an installer is built for. On windows-arm64 and macos-arm64 no one has seen
+# a distribution start yet, which CHANGELOG.md says.
 set -euo pipefail
 
-hosts="windows-x64 linux-x64 linux-arm64"
+hosts="windows-x64 windows-arm64 linux-x64 linux-arm64 macos-arm64"
 # GitHub refuses a release's file of 2 GiB or more.
 most=$((2 * 1024 * 1024 * 1024))
 
