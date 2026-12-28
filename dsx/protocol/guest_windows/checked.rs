@@ -140,6 +140,77 @@ pub fn news(body: &Body) -> Result<(), String> {
     }
 }
 
+/// The longest side of a picture, in pixels, and the most memory of one buffer.
+pub const LONGEST_PICTURE: u32 = 1 << 14;
+pub const LARGEST_BUFFER: u64 = 64 << 20;
+/// How many buffers one frame is made of at the most.
+pub const MOST_LAYERS: usize = 256;
+
+/// Whether what the guest says of the pictures of its windows can be: a buffer that is lent, one that
+/// is gone, and a frame made of them. That a buffer is really lent is for whoever reads it to know.
+/// Only buffers with four bytes for each pixel are taken here, blue first, line after line.
+pub fn picture(body: &Body) -> Result<(), String> {
+    let is_size = |width: u32, height: u32| {
+        (1..=LONGEST_PICTURE).contains(&width) && (1..=LONGEST_PICTURE).contains(&height)
+    };
+    match body {
+        Body::LentBuffer(told) => {
+            let (width, height) = (told.width, told.height);
+            let is_form = matches!(&told.fourcc.to_le_bytes(), b"AR24" | b"XR24");
+            // Both sides are small here, so no product of them goes over what a number holds.
+            let is_right = told.image != 0
+                && is_form
+                && is_size(width, height)
+                && u64::from(told.stride) >= u64::from(width) * 4
+                && u64::from(told.stride) <= u64::from(LONGEST_PICTURE) * 8
+                && told.length <= LARGEST_BUFFER
+                && told.offset <= LARGEST_BUFFER
+                && told.offset
+                    + u64::from(told.stride) * u64::from(height - 1)
+                    + u64::from(width) * 4
+                    <= told.length;
+            match is_right {
+                true => Ok(()),
+                false => Err(format!(
+                    "the buffer {} of {width} by {height} in {} bytes",
+                    told.image, told.length
+                )),
+            }
+        }
+        Body::LentBufferGone(gone) if gone.image != 0 => Ok(()),
+        Body::MemoryFrame(frame) => {
+            if frame.display_id == 0 || !is_size(frame.width, frame.height) {
+                return Err(format!(
+                    "a frame of {} by {} for {}",
+                    frame.width, frame.height, frame.display_id
+                ));
+            }
+            if frame.layers.len() > MOST_LAYERS {
+                return Err(format!("a frame of {} buffers", frame.layers.len()));
+            }
+            for layer in &frame.layers {
+                let part = [layer.left, layer.top, layer.right, layer.bottom];
+                let is_part = part.iter().all(|side| {
+                    (0.0..=LONGEST_PICTURE as f32).contains(side) // Not a number is in no range.
+                });
+                if !is_part {
+                    return Err(format!("the part {part:?} of a buffer"));
+                }
+                let put = layer.place.as_ref().ok_or("a buffer that is nowhere")?;
+                place(put, "a buffer")?;
+                if let Some(changed) = &layer.changed {
+                    place(changed, "what is new")?;
+                }
+            }
+            match &frame.changed {
+                Some(changed) => place(changed, "what is new"),
+                None => Ok(()),
+            }
+        }
+        _ => Err("a message that is no news of a picture".to_owned()),
+    }
+}
+
 /// Windows are numbered from 1 on.
 fn id(id: i32) -> Result<(), String> {
     match id > 0 {
@@ -175,8 +246,8 @@ fn place(at: &Rect, what: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::types::{
-        AppDescribed, CursorImage, GuestSays, MenuPlace, Popup, WindowCall, WindowCursor,
-        WindowOrder, WindowUpdated,
+        AppDescribed, CursorImage, GuestSays, LentBuffer, LentBufferGone, MemoryFrame, MemoryLayer,
+        MenuPlace, Popup, WindowCall, WindowCursor, WindowOrder, WindowUpdated,
     };
     use crate::{decode, encode};
     use dsx_protocol::control::{TaskRemoved, TaskUpdated};
@@ -310,5 +381,77 @@ mod tests {
         ] {
             assert!(news(&body).is_err(), "{body:?}");
         }
+    }
+
+    #[test]
+    fn x_fr9_a_picture_that_is_not_in_its_buffer_is_refused() {
+        let buffer = |change: fn(&mut LentBuffer)| {
+            let mut told = LentBuffer {
+                image: 3,
+                length: 8 * 4096,
+                stride: 4096,
+                width: 1000,
+                height: 8,
+                fourcc: u32::from_le_bytes(*b"AR24"),
+                ..LentBuffer::default()
+            };
+            change(&mut told);
+            Body::LentBuffer(told)
+        };
+        assert_eq!(picture(&buffer(|_| {})), Ok(()));
+        // The last line has to be there only as far as the picture goes.
+        assert_eq!(
+            picture(&buffer(|told| told.length = 7 * 4096 + 4000)),
+            Ok(())
+        );
+        for change in [
+            (|told| told.image = 0) as fn(&mut LentBuffer),
+            |told| told.length = 7 * 4096 + 3999,
+            |told| told.offset = 97,
+            |told| told.offset = u64::MAX,
+            |told| told.length = u64::MAX,
+            |told| told.stride = 3999,
+            |told| told.stride = u32::MAX,
+            |told| told.width = 0,
+            |told| told.height = 0,
+            |told| (told.width, told.height) = (u32::MAX, u32::MAX),
+            |told| told.fourcc = u32::from_le_bytes(*b"RG16"),
+        ] {
+            assert!(picture(&buffer(change)).is_err());
+        }
+        let frame = |change: fn(&mut MemoryFrame)| {
+            let mut told = MemoryFrame {
+                display_id: 7,
+                frame: 1,
+                width: 1000,
+                height: 8,
+                layers: vec![MemoryLayer {
+                    image: 3,
+                    right: 1000.0,
+                    bottom: 8.0,
+                    place: Some(rect(0, 0, 1000, 8)),
+                    ..MemoryLayer::default()
+                }],
+                ..MemoryFrame::default()
+            };
+            change(&mut told);
+            Body::MemoryFrame(told)
+        };
+        assert_eq!(picture(&frame(|_| {})), Ok(()));
+        for change in [
+            (|told| told.display_id = 0) as fn(&mut MemoryFrame),
+            |told| told.width = 0,
+            |told| told.height = u32::MAX,
+            |told| told.changed = Some(rect(9, 0, 1, 1)),
+            |told| told.layers[0].place = None,
+            |told| told.layers[0].left = f32::NAN,
+            |told| told.layers[0].right = f32::INFINITY,
+            |told| told.layers[0].changed = Some(rect(0, 0, i32::MAX, 1)),
+            |told| told.layers = vec![told.layers[0]; MOST_LAYERS + 1],
+        ] {
+            assert!(picture(&frame(change)).is_err());
+        }
+        assert!(picture(&Body::LentBufferGone(LentBufferGone::default())).is_err());
+        assert!(picture(&Body::WindowRemoved(TaskRemoved { task_id: 7 })).is_err());
     }
 }
