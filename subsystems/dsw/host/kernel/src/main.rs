@@ -40,7 +40,8 @@
 //!                          `90:key=enter`, `91:key=ctrl+a`, `92:move=640,400`, `93:click=640,400`, `94:click=640,400,secondary` or
 //!                          `95:wheel=-0.5`, in points of the guest's screen and notches of the wheel, or `96:by=-20,5` in the
 //!                          mouse's own counts. After `97:locks=caps` the user has that lock on, turned in another program,
-//!                          and it is turned in the guest with the next key
+//!                          and it is turned in the guest with the next key. `98:finger=1,down,640,700` is the finger 1, which then
+//!                          moves (`move`) and leaves (`up`)
 //!                          `--no-disk` starts it without its system disk. `--threads` has it say at the end where
 //!                          every thread of the kernel is and what it waits for
 //! dsw-kernel --call <library> <function> [<number>]...

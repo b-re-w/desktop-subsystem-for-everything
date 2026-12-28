@@ -10,6 +10,7 @@ use crate::settings::Settings;
 use dsx_memory::Pool;
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// The port that the driver asks by, which no device ever had.
 pub const PORT: u16 = 0xE8;
@@ -47,6 +48,7 @@ const KEYBOARD: u8 = 1;
 const MOUSE: u8 = 2;
 const PLAYER: u8 = 3;
 const MOVES: u8 = 4;
+const FINGERS: u8 = 5;
 /// The first and the last key that has a bit in the keyboard's report, behind the eight that go with others.
 const FIRST_KEY: u8 = 0x04;
 const LAST_KEY: u8 = 0xDF;
@@ -67,6 +69,10 @@ pub const PATH: &str = r"System32\drivers\dswinput.sys";
 pub(crate) const DEVICE: &str = "DSWI0001";
 /// The line of the unit for the interrupts of devices that it has. The first 16 were those of the devices of old.
 pub(crate) const LINE: u32 = 16;
+
+/// How many fingers there may be at once, and how many of them a report has room for.
+const MOST_FINGERS: usize = 10;
+const TOGETHER: usize = 4;
 
 /// How a key is told of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +159,17 @@ fn key(code: u32) -> Option<Key> {
     Some(Key::Keyboard(keyboard))
 }
 
+/// Where the point `at` is on a screen of so many points, as a report has it. Windows finds the point again by the share of
+/// the screen: the middle of it, so that no rounding leads to the one beside it.
+fn place(at: (f32, f32), screen: (f32, f32)) -> [u8; 4] {
+    let one = |at: f32, points: f32| {
+        let share = (at.floor() + 0.5) / points.max(1.0);
+        ((share * (LAST_PLACE + 1.0)).clamp(0.0, LAST_PLACE) as u16).to_le_bytes()
+    };
+    let ([left, right], [top, bottom]) = (one(at.0, screen.0), one(at.1, screen.1));
+    [left, right, top, bottom]
+}
+
 /// What the mouse did.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Mouse {
@@ -173,6 +190,24 @@ pub struct Moved {
     /// As those of [`Mouse`].
     pub buttons: u8,
     pub wheel: (f32, f32),
+}
+
+/// What a finger did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    /// It is there, from now on or still.
+    Is,
+    /// It is gone. One that was not meant did nothing, such as one that the host took for its own.
+    Left { is_meant: bool },
+}
+
+/// A finger on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Finger {
+    /// Its number for whoever tells of it, and for the guest.
+    id: u32,
+    number: u8,
+    place: [u8; 4],
 }
 
 /// A report that waits.
@@ -212,6 +247,9 @@ struct Held {
     rest: (f32, f32),
     /// The last report of the mouse that has a place, but for what it did there.
     place: [u8; 4],
+    fingers: Vec<Finger>,
+    /// When the first finger came, from which the time of the others counts.
+    touched: Option<Instant>,
 }
 
 /// The two wheels of a mouse.
@@ -316,6 +354,44 @@ impl Held {
             }
             None => self.push(report(by), is_place),
         }
+    }
+
+    /// Tells of all fingers that are there, among them one that `left` just now: its number, and whether it was meant.
+    fn fingers(&mut self, left: Option<(u8, bool)>, is_place: bool) -> std::io::Result<()> {
+        const TOUCHES: u8 = 1;
+        const MEANT: u8 = 1 << 1;
+        let since = self.touched.get_or_insert_with(Instant::now).elapsed();
+        let time = (since.as_micros() / 100) as u16;
+        let all = self.fingers.clone();
+        let mut done = Ok(());
+        for (index, some) in all.chunks(TOGETHER).enumerate() {
+            let mut bytes = vec![FINGERS];
+            for finger in some {
+                let is = match left {
+                    Some((number, true)) if number == finger.number => MEANT,
+                    Some((number, false)) if number == finger.number => 0,
+                    _ => TOUCHES | MEANT,
+                };
+                bytes.extend([is, finger.number]);
+                bytes.extend(finger.place);
+            }
+            bytes.resize(1 + TOGETHER * 6, 0);
+            bytes.extend(time.to_le_bytes());
+            bytes.push(if index == 0 { all.len() as u8 } else { 0 });
+            done = done.and(self.push(bytes, is_place && all.len() <= TOGETHER));
+        }
+        done
+    }
+
+    /// The finger `id` is gone.
+    fn lift(&mut self, id: u32, is_meant: bool) -> std::io::Result<()> {
+        let Some(at) = self.fingers.iter().position(|one| one.id == id) else {
+            return Ok(());
+        };
+        let number = self.fingers[at].number;
+        let done = self.fingers(Some((number, is_meant)), false);
+        self.fingers.remove(at);
+        done
     }
 
     fn keyboard(&self) -> Vec<u8> {
@@ -492,18 +568,8 @@ impl Input {
         if !held.is_heard {
             return;
         }
-        // Windows finds the point again by the share of the screen: the middle of it, so that no rounding leads to the
-        // one beside it.
-        let place = |at: f32, points: f32| {
-            let share = (at.floor() + 0.5) / points.max(1.0);
-            (share * (LAST_PLACE + 1.0)).clamp(0.0, LAST_PLACE) as u16
-        };
-        let (x, y) = mouse.at;
-        let (width, height) = mouse.screen;
         let wheels = held.wheels.turn(mouse.wheel);
-        let [left, right] = place(x, width).to_le_bytes();
-        let [top, bottom] = place(y, height).to_le_bytes();
-        held.place = [left, right, top, bottom];
+        held.place = place(mouse.at, mouse.screen);
         // The program let go of the pointer, and what is down there is down here now.
         let mut done = Ok(());
         if held.buttons_of_moves != 0 {
@@ -542,7 +608,38 @@ impl Input {
         self.done(done);
     }
 
-    /// Lets go of every key, as when the user goes on with another program.
+    /// The finger that whoever tells of it calls `id` did `touch` at the point `at` of a screen of so many points.
+    pub fn touch(&self, id: u32, touch: Touch, at: (f32, f32), screen: (f32, f32)) {
+        let mut held = self.held();
+        if !held.is_heard {
+            return;
+        }
+        let done = match touch {
+            Touch::Left { is_meant } => held.lift(id, is_meant),
+            Touch::Is => {
+                let place = place(at, screen);
+                let known = held.fingers.iter_mut().find(|one| one.id == id);
+                let is_known = known.is_some();
+                if let Some(known) = known {
+                    known.place = place;
+                }
+                let mut numbers = 0..MOST_FINGERS as u8;
+                let free =
+                    numbers.find(|number| held.fingers.iter().all(|one| one.number != *number));
+                match free.filter(|_| !is_known) {
+                    Some(number) => held.fingers.push(Finger { id, number, place }),
+                    // There are as many as there may be, and this one never came.
+                    None if !is_known => return,
+                    None => {}
+                }
+                held.fingers(None, is_known)
+            }
+        };
+        drop(held);
+        self.done(done);
+    }
+
+    /// Lets go of every key and takes every finger away, as when the user goes on with another program.
     pub fn let_go(&self) {
         let mut held = self.held();
         let mut done = Ok(());
@@ -555,6 +652,10 @@ impl Input {
             held.player = 0;
             let report = held.player();
             done = done.and(held.push(report, false));
+        }
+        while let Some(finger) = held.fingers.last() {
+            let id = finger.id;
+            done = done.and(held.lift(id, false));
         }
         drop(held);
         self.done(done);
@@ -924,6 +1025,62 @@ mod tests {
         let all = come(&input, 16);
         let all: Vec<_> = all.iter().map(|it| (it[0], it[1])).collect();
         assert_eq!(all, [(4, 0), (2, 1), (2, 0), (4, 1)]);
+    }
+
+    #[test]
+    fn w_fr6_every_finger_is_told_of_until_it_left() {
+        let (input, _) = heard();
+        let screen = (1280.0, 800.0);
+        let is = |id: u32, x: f32| input.touch(id, Touch::Is, (x, 0.0), screen);
+        // Of each report: how many fingers there are, and each with whether it touches, its number and its point.
+        type Told = (u8, Vec<(u8, u8, u32)>);
+        let told = || -> Vec<Told> {
+            let one = |report: &Vec<u8>| {
+                assert_eq!((report.len(), report[0]), (28, FINGERS));
+                let fingers = report[1..25].chunks_exact(6);
+                let fingers = fingers.map(|it| {
+                    let place = u32::from(u16::from_le_bytes([it[2], it[3]]));
+                    (it[0], it[1], place * 1280 / 32768)
+                });
+                let fingers = fingers.filter(|it| *it != (0, 0, 0));
+                (report[27], fingers.collect())
+            };
+            come(&input, 16).iter().map(one).collect()
+        };
+        is(700, 5.0);
+        is(700, 6.0);
+        is(700, 7.0);
+        is(9, 100.0);
+        let left = |id, is_meant| input.touch(id, Touch::Left { is_meant }, (0.0, 0.0), screen);
+        left(700, true);
+        is(9, 101.0);
+        left(9, false);
+        // One that never came.
+        left(9, true);
+        let expected = [
+            (1, vec![(3, 0, 5)]),
+            (1, vec![(3, 0, 7)]),
+            (2, vec![(3, 0, 7), (3, 1, 100)]),
+            (2, vec![(2, 0, 7), (3, 1, 100)]),
+            (1, vec![(3, 1, 101)]),
+            (1, vec![(0, 1, 101)]),
+        ];
+        assert_eq!(told(), expected);
+        // Ten are told of in three reports, and an eleventh is not there.
+        for id in 0..11 {
+            is(id, 200.0 + id as f32);
+        }
+        let _ = (come(&input, 16), come(&input, 16));
+        is(3, 300.0);
+        let all = told();
+        let counts: Vec<_> = all
+            .iter()
+            .map(|(count, some)| (*count, some.len()))
+            .collect();
+        assert_eq!(counts, [(10, 4), (0, 4), (0, 2)]);
+        assert_eq!(all[0].1[3], (3, 3, 300));
+        input.let_go();
+        assert!(input.held().fingers.is_empty());
     }
 
     #[test]
