@@ -1336,15 +1336,20 @@ fn x_fr23_a_process_made_ahead_runs_the_program_it_is_told_of() {
         eprintln!("skipped: this computer's hypervisor is off");
         return;
     }
-    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
-    pool.commit(0, 4 * PAGE).unwrap();
-    let guests = Guests::new(HOST.into());
-    guests.begin(&pool);
-    short_programs(&guests, &pool, u64::MAX, 4);
-    let counts = guests.made_ahead();
-    assert_eq!((counts.used, counts.begun), (2, 2), "{counts:?}");
-    guests.rests();
-    assert_eq!(guests.made_ahead().wrong, 1);
+    // Without a word of it the process is the one of the child before.
+    let with = |mode| Guests::new(HOST.into()).with_ahead(mode);
+    for (guests, kept) in [(with(Mode::All), 0), (Guests::new(HOST.into()), 3)] {
+        let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+        pool.commit(0, 4 * PAGE).unwrap();
+        guests.begin(&pool);
+        guests.on_wake(Box::new(|| {}));
+        short_programs(&guests, &pool, u64::MAX, 4);
+        let counts = guests.made_ahead();
+        assert_eq!((counts.used, counts.begun), (2, 2), "{counts:?}");
+        assert_eq!((counts.made, counts.kept), (3, kept), "{counts:?}");
+        guests.rests();
+        assert_eq!(guests.made_ahead().wrong, 1);
+    }
 }
 
 /// How long 50 short programs in a row take to start, with their processes made ahead and without. It

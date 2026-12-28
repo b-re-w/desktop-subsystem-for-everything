@@ -285,9 +285,9 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
-    /// The processes started from here on are to be ready to empty themselves for the next child
-    /// ([`Reply::Empty`]): what they let go of in their own memory is overwritten.
-    fn processes_empty(&self) {}
+    /// Whether the processes started from here on are to be ready to empty themselves for the next child
+    /// ([`Reply::Empty`]): what they let go of in their own memory is overwritten then.
+    fn processes_empty(&self, _ready: bool) {}
 
     /// What the host calls whenever a process rings its bell: a thread that was let go asked
     /// for something or said what it was asked for, or a process ended. Called once, before any
@@ -2161,9 +2161,7 @@ fn makes_ahead<H: Host>(
     named: &Arc<Named>,
 ) -> Arc<Ahead<There<H::Process>>> {
     let mode = if H::MAKES_AHEAD { mode } else { Mode::Off };
-    if mode == Mode::TakenOver {
-        host.processes_empty();
-    }
+    host.processes_empty(mode == Mode::TakenOver);
     let (host, memory) = (host.clone(), memory.clone());
     Ahead::new(mode, named.clone(), move |program| {
         // One that cannot be made is made when it is asked for, which says why it cannot.
@@ -2199,7 +2197,7 @@ impl<H: Host> Guests<H> {
     pub fn with_host(host: H) -> Self {
         let (host, memory, named) = (Arc::new(host), Arc::default(), Arc::default());
         Self {
-            ahead: makes_ahead(Mode::All, &host, &memory, &named),
+            ahead: makes_ahead(Mode::default(), &host, &memory, &named),
             memory,
             host,
             held: Mutex::default(),
