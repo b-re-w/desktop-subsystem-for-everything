@@ -105,6 +105,21 @@ fn bytes(said: &str) -> Option<Vec<u8>> {
     Some(all)
 }
 
+/// What is in `kept`, each by its name, with its kind.
+#[cfg(test)]
+pub fn values(kept: &[u8]) -> BTreeMap<String, (u16, Vec<u8>)> {
+    let half = |at: usize| u16::from_le_bytes([kept[at], kept[at + 1]]);
+    let (mut at, mut all) = (20, BTreeMap::new());
+    while at < kept.len() - 4 {
+        let name = at + 16..at + 16 + usize::from(half(at + 2));
+        let value = name.end..name.end + usize::from(half(at + 6));
+        let units = kept[name].chunks(2).map(|one| char::from(one[0]));
+        all.insert(units.collect(), (half(at + 4), kept[value].to_vec()));
+        at += usize::from(half(at));
+    }
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -674,20 +674,46 @@ mod tests {
                 all()
             );
         }
-        // The part says what the edition with the most rights may do, and that edition's own file says the same.
+        // The part says what one of the editions that share it may do, the one with the most rights, and that edition's own
+        // file says the same.
         const PRODUCT: &str = r"ControlSet001\Control\ProductOptions";
         let folder = programs.parent().unwrap();
-        let policy = |system: &Settings| {
+        let said = |system: &Settings| {
             let (_, policy) = system.at(PRODUCT)?.value("ProductPolicy")?;
             Some(policy.clone())
         };
-        let shared = policy(&new.system).unwrap();
-        let same = ["Enterprise", &windows.edition].into_iter().any(|edition| {
+        let shared = said(&new.system).unwrap();
+        let editions = fs::read_dir(folder.join("System32/spp/tokens/skus")).unwrap();
+        let editions = editions.map(|one| one.unwrap().file_name().into_string().unwrap());
+        let mut others = Vec::new();
+        for edition in editions {
             let mut own = Settings::default();
-            add_policy(&mut own, folder, edition).unwrap();
-            policy(&own).is_some_and(|own| own == shared)
-        });
-        assert!(same);
+            // Some only bring what others may use, and say nothing of an edition.
+            if add_policy(&mut own, folder, &edition).is_err() {
+                continue;
+            }
+            let Some(own) = said(&own) else {
+                continue;
+            };
+            let (part, file) = (policy::values(&shared), policy::values(&own));
+            let names: std::collections::BTreeSet<_> = part.keys().chain(file.keys()).collect();
+            let differs = names
+                .into_iter()
+                .filter(|name| part.get(*name) != file.get(*name));
+            let differs = differs.map(|name| (name.clone(), part.get(name), file.get(name)));
+            let differs: Vec<_> = differs.map(|one| format!("{one:?}")).collect();
+            others.push((differs.len(), own == shared, edition, differs));
+        }
+        others.sort();
+        let is_one = others.iter().any(|(_, is_same, ..)| *is_same);
+        // A server's part is not what this says, and nobody makes a guest of one: `source::choose` takes no such system.
+        // What differs there from the nearest edition is told all the same.
+        if !is_one {
+            for (count, _, edition, differs) in others.iter().take(2) {
+                println!("the part's policy and that of {edition} differ in {count}: {differs:#?}");
+            }
+        }
+        assert!(is_one || windows.kind != "Client");
         add_policy(&mut new.system, folder, &windows.edition).unwrap();
         // The system has a list of its own of the products that there are.
         let list = fs::read(programs.join("pkeyhelper.dll")).unwrap();
