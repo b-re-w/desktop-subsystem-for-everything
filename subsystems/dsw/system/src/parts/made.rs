@@ -245,7 +245,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 16;
+        const FORM: u32 = 17;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -283,7 +283,12 @@ impl Made {
         let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
-        add_edition(&mut new.software, &self.edition);
+        if !add_edition(&mut new.system, &mut new.software, &self.edition) {
+            says(&format!(
+                "the edition {} is what its parts say",
+                self.edition
+            ));
+        }
         add_to_user(&mut new.default);
         add_to_user(&mut new.user);
         let left = give_rights(&mut new);
@@ -534,7 +539,17 @@ mod tests {
         );
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &release::SUPPORTED[0]);
-        add_edition(&mut new.software, crate::kept::EDITION);
+        let edition = crate::kept::EDITION;
+        assert!(add_edition(&mut new.system, &mut new.software, edition));
+        // Which product it is, is the same as there.
+        let there = system.read("system").unwrap().unwrap();
+        let there = Hive::read(&there).unwrap();
+        let product = r"ControlSet001\Control\ProductOptions";
+        let there = there.key(product).unwrap();
+        for name in ["OSProductPfn", "OSProductContentId"] {
+            let ours = new.system.at(product).unwrap().value(name).unwrap();
+            assert_eq!(ours.1, wide(&there.text(name).unwrap()), "{name}");
+        }
         let mut made = [
             flat(&new.system.file("SYSTEM")),
             flat(&new.software.file("SOFTWARE")),
@@ -625,6 +640,18 @@ mod tests {
         for name in ["CurrentBuild", "CurrentBuildNumber"] {
             let (_, said) = about.value(name).unwrap();
             assert_eq!(*said, wide(&windows.build), "{name}");
+        }
+        // The system has a list of its own of the products that there are.
+        let list = fs::read(programs.join("pkeyhelper.dll")).unwrap();
+        if add_edition(&mut new.system, &mut new.software, &windows.edition) {
+            let product = new
+                .system
+                .at(r"ControlSet001\Control\ProductOptions")
+                .unwrap();
+            for name in ["OSProductPfn", "OSProductContentId"] {
+                let (_, said) = product.value(name).unwrap();
+                assert!(list.windows(said.len()).any(|one| one == said), "{name}");
+            }
         }
         // Without these no signature is trusted.
         let trusted = r"Microsoft\SystemCertificates\ROOT\Certificates";
