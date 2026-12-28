@@ -36,6 +36,19 @@ pub const APPS: Trace = Trace {
         ("{cbda4dbf-8d5d-4f69-9578-be14aa540d22}", 0),
         ("{8127f6d4-59f9-4abf-8952-3e3a02073d5f}", 0),
         ("{d49918cf-9489-4bf1-9d7b-014d864cf71f}", 0),
+        ("{89592015-d996-4636-8f61-066b5d4dd739}", 0),
+        // Those that tell why, each by the name that Windows' maker lists it under in a profile for such recordings:
+        // ActivationManager, AppLifeCycle, ProcessLifetimeManager, HostActivityManager, Application.Service,
+        // BrokerInfrastructure, AppXDeploymentServer, TwinAPI and the library of COM.
+        ("{cf7f94b3-08dc-5257-422f-497d7dc86ab3}", 0),
+        ("{ef00584a-2655-462c-bc24-e7de630e7fbf}", 0),
+        ("{072665fb-8953-5a85-931d-d06aeab3d109}", 0),
+        ("{f6a774e5-2fc7-5151-6220-e514f1f387b6}", 0),
+        ("{ac01ece8-0b79-5cdb-9615-1b6a4c5fc871}", 0),
+        ("{63b6c2d2-0440-44de-a674-aa51a251b123}", 0),
+        ("{fe762fb1-341a-4dd4-b399-be1868b3d918}", 0),
+        ("{5f0e257f-c224-43e5-9555-2adcb8540a58}", 0),
+        ("{1aff6089-e863-4d36-bdfd-3581f07440be}", 0),
     ],
 };
 
@@ -59,15 +72,35 @@ pub fn traced(file: &[u8], trace: &Trace) -> Result<Vec<u8>, String> {
     crate::settings::with(file, &more)
 }
 
+/// The settings `file` of the programs with the policy "Admin Approval Mode for the Built-in Administrator account" on:
+/// what that account opens runs without its rights then, until the user says otherwise, as with every other account. It
+/// is for finding out whether something fails only for a program with all rights.
+pub fn with_split_administrator(file: &[u8]) -> Result<Vec<u8>, String> {
+    let mut more = Settings::default();
+    let policies = more.key(r"Microsoft\Windows\CurrentVersion\Policies\System");
+    policies.number("FilterAdministratorToken", 1);
+    crate::settings::with(file, &more)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hive::Hive;
 
     #[test]
+    fn w_fr4_the_administrator_is_as_others_are_when_asked_for() {
+        let file = with_split_administrator(&Settings::default().file("SOFTWARE")).unwrap();
+        crate::whole::check(&file).unwrap();
+        let hive = Hive::read(&file).unwrap();
+        let policies = hive.key(r"Microsoft\Windows\CurrentVersion\Policies\System");
+        let is_split = policies.unwrap().number("FilterAdministratorToken");
+        assert_eq!(is_split, Some(1));
+    }
+
+    #[test]
     fn w_fr5_what_windows_does_is_written_down_when_asked_for() {
         let mut file = crate::made::system();
-        for (trace, parts) in [(DISPLAYS, 1), (APPS, 7)] {
+        for (trace, parts) in [(DISPLAYS, 1), (APPS, 17)] {
             file = traced(&file, &trace).unwrap();
             crate::whole::check(&file).unwrap();
             let hive = Hive::read(&file).unwrap();

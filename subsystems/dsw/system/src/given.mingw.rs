@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 use dsw_nt::linked::Files;
 use dsw_nt::settings::Settings;
-use dsw_nt::traced::{traced, Trace, APPS, DISPLAYS};
+use dsw_nt::traced::{traced, with_split_administrator, Trace, APPS, DISPLAYS};
 use dsw_volume::tree::{Name, Node, Times, Tree, Which, TOP};
 use sha2::{Digest, Sha256};
 
@@ -44,15 +44,24 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     (r"Users\Default\NTUSER.DAT", "ntuser.dat", false),
 ];
 
-/// What the guest writes down of itself, each with a word for it. Only a build that is for looking for what a guest needs
-/// has any.
+/// Whether whoever looks for what a guest needs asked for something, by the name of a variable. Only a build for that hears
+/// it.
+fn is_asked(name: &str) -> bool {
+    cfg!(feature = "leave-out") && std::env::var_os(name).is_some()
+}
+
+/// Whether the guest's administrator is to be as other accounts are, to see what fails only with all rights.
+fn is_split() -> bool {
+    is_asked("DSW_SPLIT_ADMIN")
+}
+
+/// What the guest writes down of itself, each with a word for it.
 fn traces() -> impl Iterator<Item = (&'static str, Trace)> {
     let all = [
         ("traced", "DSW_SCREEN_TRACE", DISPLAYS),
         ("apps-traced", "DSW_APP_TRACE", APPS),
     ];
-    let is_asked = |name: &str| cfg!(feature = "leave-out") && std::env::var_os(name).is_some();
-    let asked = all.into_iter().filter(move |(_, name, _)| is_asked(name));
+    let asked = all.into_iter().filter(|(_, name, _)| is_asked(name));
     asked.map(|(word, _, trace)| (word, trace))
 }
 
@@ -96,6 +105,9 @@ impl Source for New {
         for (word, _) in traces() {
             state += &format!("-{word}");
         }
+        if is_split() {
+            state += "-split";
+        }
         Ok(state.replace(char::is_whitespace, "-"))
     }
 
@@ -120,6 +132,10 @@ impl Source for New {
             for (_, trace) in traces() {
                 *system = traced(system, &trace)?;
             }
+        }
+        let programs = files.iter_mut().find(|(path, _)| path == PROGRAMS);
+        if let Some((_, programs)) = programs.filter(|_| is_split()) {
+            *programs = with_split_administrator(programs)?;
         }
         Ok(Given { places, files })
     }
