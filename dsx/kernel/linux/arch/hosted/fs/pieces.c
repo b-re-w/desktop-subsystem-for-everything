@@ -40,12 +40,14 @@
 #include <linux/err.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/hashtable.h>
 #include <linux/magic.h>
 #include <linux/minmax.h>
 #include <linux/math64.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
 #include <linux/printk.h>
+#include <linux/rcupdate.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/timekeeping.h>
@@ -617,14 +619,35 @@ static void entry_ends(struct address_space *mapping, unsigned long bits)
 		folio->index = 0;
 }
 
-/* The files that have pages of such pieces, or had: by where the kernel has each one's pages. */
-static DEFINE_XARRAY(files);
+/*
+ * The files that have pages of such pieces, or had: by where the kernel has each one's pages. There is one for each
+ * library and program that ran, so what says so is small.
+ */
+struct noted {
+	struct hlist_node among;
+	struct address_space *mapping;
+	struct rcu_head rcu;
+};
+static DEFINE_HASHTABLE(files, 9);
 /* Held by the work that goes through them, and by who takes one away. */
 static DEFINE_MUTEX(files_lock);
+/* Held as one is added or taken away. */
+static DEFINE_SPINLOCK(files_change);
 
-static unsigned long file_index(struct address_space *mapping)
+static struct noted *file_find(struct address_space *mapping)
 {
-	return (unsigned long)mapping / __alignof__(struct address_space);
+	struct noted *noted;
+
+	hash_for_each_possible_rcu(files, noted, among, (unsigned long)mapping, lockdep_is_held(&files_change))
+		if (noted->mapping == mapping)
+			return noted;
+	return NULL;
+}
+
+static bool file_is_noted(struct address_space *mapping)
+{
+	guard(rcu)();
+	return file_find(mapping);
 }
 
 /* An inode loses all its pages, as it goes (--wrap in the Makefile). */
@@ -636,10 +659,16 @@ void __wrap_dax_break_layout_final(struct inode *inode)
 	unsigned long index;
 	void *entry;
 
-	if (xa_load(&files, file_index(mapping))) {
+	if (dax_mapping(mapping) && file_is_noted(mapping)) {
+		struct noted *noted;
+
 		mutex_lock(&files_lock);
-		xa_erase(&files, file_index(mapping));
+		spin_lock(&files_change);
+		noted = file_find(mapping);
+		hash_del_rcu(&noted->among);
+		spin_unlock(&files_change);
 		mutex_unlock(&files_lock);
+		kfree_rcu(noted, rcu);
 	}
 	/* Every inode comes here. In any other file such an entry is what is left of a page that went, or a place in swap. */
 	if (dax_mapping(mapping))
@@ -652,8 +681,22 @@ void __wrap_dax_break_layout_final(struct inode *inode)
 /* A fault is about to bring a page into the file. One that is not in the list only keeps its pieces. */
 static void file_noted(struct address_space *mapping)
 {
-	if (!xa_empty(&coming) && !xa_load(&files, file_index(mapping)))
-		xa_store(&files, file_index(mapping), mapping, GFP_NOFS | __GFP_NOWARN);
+	struct noted *noted;
+
+	if (xa_empty(&coming) || file_is_noted(mapping))
+		return;
+	noted = kmalloc(sizeof(*noted), GFP_NOFS | __GFP_NOWARN);
+	if (!noted)
+		return;
+	noted->mapping = mapping;
+	spin_lock(&files_change);
+	/* Another thread's fault may have been first. */
+	if (!file_find(mapping)) {
+		hash_add_rcu(files, &noted->among, (unsigned long)mapping);
+		noted = NULL;
+	}
+	spin_unlock(&files_change);
+	kfree(noted);
 }
 
 /* Takes the pages of pieces that are to go from a file, and from every program that has them by it. */
@@ -687,12 +730,14 @@ static void file_leaves(struct address_space *mapping)
 
 static void files_leave(void)
 {
-	struct address_space *mapping;
-	unsigned long index;
+	struct noted *noted;
+	unsigned int at;
 
 	mutex_lock(&files_lock);
-	xa_for_each(&files, index, mapping)
-		file_leaves(mapping);
+	/* One that is added meanwhile keeps its pieces. */
+	for (at = 0; at < HASH_SIZE(files); at++)
+		hlist_for_each_entry_rcu(noted, &files[at], among, lockdep_is_held(&files_lock))
+			file_leaves(noted->mapping);
 	mutex_unlock(&files_lock);
 }
 
