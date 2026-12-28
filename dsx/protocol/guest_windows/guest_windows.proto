@@ -239,6 +239,8 @@ message WindowCall {
     bool maximize = 4;
     // Fill the monitor (true) or leave it.
     bool full_screen = 5;
+    // Minimize (true). A guest whose system does it itself (Windows) says so once it is done, and
+    // says false once the window is there again; the same holds for `maximize`.
     bool minimize = 6;
     // Open the window's system menu here.
     MenuPlace menu = 7;
