@@ -129,6 +129,21 @@ fn add_policy(system: &mut Settings, folder: &Path, edition: &str) -> Result<(),
     Ok(())
 }
 
+/// The value that the settings are to be made without: its key and its name. Only a build that is for looking for what a
+/// guest needs (`is_for_looking`) hears what was `said`.
+fn left_out(is_for_looking: bool, said: Option<String>) -> Option<(String, String)> {
+    let said = said.filter(|_| is_for_looking)?;
+    let (key, name) = said.rsplit_once('\\')?;
+    Some((key.to_owned(), name.to_owned()))
+}
+
+fn left_out_here() -> Option<(String, String)> {
+    left_out(
+        cfg!(feature = "leave-out"),
+        std::env::var("DSW_LEAVE_OUT").ok(),
+    )
+}
+
 /// Gives every key of `new` its rights, where a part has words for them. How many kinds of words are not understood. What
 /// is added later has no rights by what is above it, so this is the last that is done.
 fn give_rights(new: &mut New) -> usize {
@@ -268,6 +283,9 @@ impl Made {
             let changed = changed.duration_since(UNIX_EPOCH).unwrap_or_default();
             state.push_str(&format!(" {}", changed.as_nanos()));
         }
+        if let Some((key, name)) = left_out_here() {
+            state.push_str(&format!(" without {key}\\{name}"));
+        }
         Ok(state)
     }
 
@@ -308,6 +326,13 @@ impl Made {
         }
         add_to_user(&mut new.default);
         add_to_user(&mut new.user);
+        if let Some((key, name)) = left_out_here() {
+            let is_there = new.system.at(&key).is_some() && new.system.key(&key).take(&name);
+            if !is_there {
+                return Err(format!("SYSTEM has no {name} in {key} to leave out"));
+            }
+            says(&format!("made without {name} in {key}"));
+        }
         let left = give_rights(&mut new);
         if left > 0 {
             says(&format!(
@@ -814,6 +839,19 @@ mod tests {
         assert!(!given.windows(10).any(|part| part == of_an_account));
         let system = Rights::of_key(&of_text("D:P(A;;KA;;;SY)").unwrap()).unwrap();
         assert_eq!(Rights::of_key(&given), Some(system));
+    }
+
+    #[test]
+    fn w_fr4_nothing_is_left_out_of_the_settings_but_in_a_build_for_looking() {
+        let said = || Some(r"ControlSet001\Control\Own\Value".to_owned());
+        assert_eq!(left_out(false, said()), None);
+        assert_eq!(left_out(true, None), None);
+        let expected = (r"ControlSet001\Control\Own".to_owned(), "Value".to_owned());
+        assert_eq!(left_out(true, said()), Some(expected));
+        let mut all = Settings::default();
+        all.key("Own").number("Value", 1);
+        assert!(all.key("Own").take("VALUE") && !all.key("Own").take("Value"));
+        assert!(all.at("Own").unwrap().value("Value").is_none());
     }
 
     #[test]

@@ -122,6 +122,11 @@ impl Settings {
         self.values.insert(Name(name.to_owned()), (kind, bytes));
     }
 
+    /// Takes the value `name` out of these. Whether it was there.
+    pub fn take(&mut self, name: &str) -> bool {
+        self.values.remove(&Name(name.to_owned())).is_some()
+    }
+
     /// Has the value `name` go from the file that these are put into.
     pub fn without(&mut self, name: &str) {
         self.gone.push(Name(name.to_owned()));

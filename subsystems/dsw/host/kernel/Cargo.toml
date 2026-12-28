@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "dsw-disk"
 path = "src/disk.rs"
 
+[features]
+# For whoever looks for what a guest needs: `DSW_LEAVE_OUT` names one value that the settings are made without. No build
+# that anybody gets has it.
+leave-out = ["dsw-system/leave-out"]
+
 [dependencies]
 dsw-nt = { path = "../../kernel/nt" }
 dsw-system = { path = "../../system" }
