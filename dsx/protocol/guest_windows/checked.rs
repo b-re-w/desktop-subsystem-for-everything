@@ -93,8 +93,11 @@ pub fn news(body: &Body) -> Result<(), String> {
                 Some(image) => {
                     let (width, height) = (image.width, image.height);
                     let is_size = |side: u32| (1..=LARGEST_POINTER).contains(&side);
-                    let len = u64::from(width) * u64::from(height) * 4;
-                    if !is_size(width) || !is_size(height) || image.rgba.len() as u64 != len {
+                    // Only of sides that can be is there a length that is a number.
+                    let is_whole = is_size(width)
+                        && is_size(height)
+                        && image.rgba.len() == width as usize * height as usize * 4;
+                    if !is_whole {
                         return Err(format!(
                             "a pointer of {width} by {height} in {} bytes",
                             image.rgba.len()
@@ -281,6 +284,9 @@ mod tests {
             pointer(2, 2, 15),
             pointer(0, 2, 0),
             pointer(u32::MAX, u32::MAX, 4),
+            // Sides whose length is 0 where a number goes around.
+            pointer(1 << 31, 1 << 31, 0),
+            pointer(LARGEST_POINTER + 1, 1, (LARGEST_POINTER as usize + 1) * 4),
             Body::AppDescribed(AppDescribed::default()),
             order(vec![1, 2, 1]),
             order(vec![0]),
