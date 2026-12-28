@@ -472,6 +472,8 @@ AddPath(
     if (Kept != D3DKMDT_EPT_ROTATION && path.ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED) {
         RtlZeroMemory(&path.ContentTransformation.RotationSupport, sizeof(path.ContentTransformation.RotationSupport));
         path.ContentTransformation.RotationSupport.Identity = 1;
+        /* Beside the turn itself Windows asks by how much a path is turned from others, and none is an answer too. */
+        path.ContentTransformation.RotationSupport.Offset0 = 1;
         is_new = TRUE;
     }
     return is_new ? Interface->pfnUpdatePathSupportInfo(Topology, &path) : STATUS_SUCCESS;
