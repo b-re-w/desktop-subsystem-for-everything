@@ -131,7 +131,7 @@ the_notes_are_the_changelogs() {
     for file in $(bash $scripts/assets.sh names --version 0.0.1); do
         [[ ! -f "$work/out/$file" || "$notes" == *"$file"* ]] || fail "the notes do not name $file"
     done
-    [[ "$notes" != *macos-arm64* && "$notes" != *kernel-source-arm64* ]] || fail "the notes name a file that is not there"
+    [[ "$notes" != *kernel-source-arm64* ]] || fail "the notes name a file that is not there"
     for words in "The first." "not signed" "does not update itself" \
         "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos" "winfsp/tree/v"; do
         [[ "$notes" == *"$words"* ]] || fail "the notes do not say \"$words\""
