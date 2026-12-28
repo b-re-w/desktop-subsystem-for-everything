@@ -25,6 +25,18 @@
 #define STEP_STARTED 4
 #define STEP_STOPPED 5
 #define STEP_CHECKED 6
+#define STEP_CHILDREN 7
+#define STEP_CONNECTED 8
+#define STEP_DESCRIBED 9
+#define STEP_MONITOR 10
+#define STEP_ASKED 11
+#define STEP_RECOMMENDED 12
+#define STEP_MODES 13
+#define STEP_CHOSEN 14
+#define STEP_VISIBLE 15
+#define STEP_PATH 16
+#define STEP_POWER 17
+#define STEP_PRESENTED 18
 
 /* What it is asked with, and 0 for what it did. */
 ULONG DswAskScreen(ULONG64 What, ULONG64 One, ULONG64 Other, PVOID Memory);
@@ -40,12 +52,19 @@ typedef struct _INTEGRITY {
 } INTEGRITY;
 NTSYSAPI NTSTATUS NTAPI ZwQuerySystemInformation(ULONG What, PVOID Into, ULONG Length, PULONG Needed);
 
-/* Has the process know what came of a step, and gives that back. Each comes once for a device. */
+/* Has the process know what came of a step, with a number that says more of it, and gives back what came of it. These are
+ * steps of a start and of a change of what is shown, none of a picture. */
+static NTSTATUS
+ToldOf(_In_ ULONG Step, _In_ ULONG More, _In_ NTSTATUS Status)
+{
+    (VOID)DswAskScreen(ASK_STEP, Step, ((ULONG64)More << 32) | (ULONG)Status, (PVOID)__ImageBase);
+    return Status;
+}
+
 static NTSTATUS
 Told(_In_ ULONG Step, _In_ NTSTATUS Status)
 {
-    (VOID)DswAskScreen(ASK_STEP, Step, (ULONG)Status, (PVOID)__ImageBase);
-    return Status;
+    return ToldOf(Step, 0, Status);
 }
 
 #define TAG 'sWSD'
@@ -78,6 +97,8 @@ typedef struct _SCREEN {
     /* What Windows shows now. Nothing while there is no width. */
     ULONG Width;
     ULONG Height;
+    /* Whether a picture came already. */
+    BOOLEAN HasPicture;
 } SCREEN, *PSCREEN;
 
 DRIVER_INITIALIZE DriverEntry;
@@ -216,7 +237,7 @@ ScreenChildren(
 
     /* One, and behind it an empty one that ends the list. */
     if (Length < 2 * sizeof(*Relations)) {
-        return STATUS_BUFFER_TOO_SMALL;
+        return Told(STEP_CHILDREN, STATUS_BUFFER_TOO_SMALL);
     }
     Relations->ChildDeviceType = TypeVideoOutput;
     Relations->ChildCapabilities.HpdAwareness = HpdAwarenessInterruptible;
@@ -225,7 +246,7 @@ ScreenChildren(
     Relations->ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
     Relations->AcpiUid = 0;
     Relations->ChildUid = TARGET;
-    return STATUS_SUCCESS;
+    return Told(STEP_CHILDREN, STATUS_SUCCESS);
 }
 
 NTSTATUS
@@ -235,10 +256,10 @@ ScreenChildStatus(IN_CONST_PVOID Context, INOUT_PDXGK_CHILD_STATUS Status, IN_BO
     UNREFERENCED_PARAMETER(IsQuiet);
 
     if (Status->ChildUid != TARGET || Status->Type != StatusConnection) {
-        return STATUS_NOT_SUPPORTED;
+        return ToldOf(STEP_CONNECTED, Status->Type, STATUS_NOT_SUPPORTED);
     }
     Status->HotPlug.Connected = TRUE;
-    return STATUS_SUCCESS;
+    return ToldOf(STEP_CONNECTED, Status->Type, STATUS_SUCCESS);
 }
 
 NTSTATUS
@@ -248,7 +269,7 @@ ScreenDescriptor(IN_CONST_PVOID Context, IN_ULONG Child, INOUT_PDXGK_DEVICE_DESC
     UNREFERENCED_PARAMETER(Child);
     UNREFERENCED_PARAMETER(Descriptor);
     /* The monitor has none. What it can show is told when Windows asks for its modes. */
-    return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
+    return Told(STEP_DESCRIBED, STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED);
 }
 
 NTSTATUS
@@ -256,9 +277,8 @@ ScreenPower(IN_CONST_PVOID Context, IN_ULONG Device, IN_DEVICE_POWER_STATE State
 {
     UNREFERENCED_PARAMETER(Context);
     UNREFERENCED_PARAMETER(Device);
-    UNREFERENCED_PARAMETER(State);
     UNREFERENCED_PARAMETER(Action);
-    return STATUS_SUCCESS;
+    return ToldOf(STEP_POWER, State, STATUS_SUCCESS);
 }
 
 VOID
@@ -327,7 +347,7 @@ ScreenIsSupported(IN_CONST_HANDLE Adapter, INOUT_PDXGKARG_ISSUPPORTEDVIDPN Asked
     UNREFERENCED_PARAMETER(Adapter);
     /* With one picture and one monitor there is only one way to put them together. */
     Asked->IsVidPnSupported = TRUE;
-    return STATUS_SUCCESS;
+    return ToldOf(STEP_ASKED, Asked->hDesiredVidPn != 0, STATUS_SUCCESS);
 }
 
 NTSTATUS
@@ -336,7 +356,7 @@ ScreenRecommend(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_RECOMMENDFUNCTIONALVI
 {
     UNREFERENCED_PARAMETER(Adapter);
     UNREFERENCED_PARAMETER(Asked);
-    return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
+    return Told(STEP_RECOMMENDED, STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN);
 }
 
 /* The signal of the monitor. There is none, and these are the numbers of one that would do. */
@@ -479,26 +499,29 @@ AddPath(
     return is_new ? Interface->pfnUpdatePathSupportInfo(Topology, &path) : STATUS_SUCCESS;
 }
 
-NTSTATUS
-APIENTRY
-ScreenModes(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_ENUMVIDPNCOFUNCMODALITY_CONST Asked)
+/* Says what can be shown beside what was chosen already. `Where` is how far it came: 1 to 3 for what Windows has, 4 for the
+ * pictures, 5 for the signals, 6 for the way between them, and 0 for all of it. */
+static NTSTATUS
+Modes(_In_ PSCREEN screen, _In_ const DXGKARG_ENUMVIDPNCOFUNCMODALITY *Asked, _Out_ ULONG *Where)
 {
-    PSCREEN screen = Adapter;
     const DXGK_VIDPN_INTERFACE *vidpn = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE *paths = NULL;
     const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL;
     D3DKMDT_HVIDPNTOPOLOGY topology = 0;
     NTSTATUS status;
 
+    *Where = 1;
     status = screen->Dxgk.DxgkCbQueryVidPnInterface(Asked->hConstrainingVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (!NT_SUCCESS(status)) {
         return status;
     }
+    *Where = 2;
     status = vidpn->pfnGetTopology(Asked->hConstrainingVidPn, &topology, &paths);
     if (!NT_SUCCESS(status)) {
         return status;
     }
     /* There is one picture and one monitor, so there is one way at the most. */
+    *Where = 3;
     status = paths->pfnAcquireFirstPathInfo(topology, &path);
     if (!NT_SUCCESS(status)) {
         return status;
@@ -507,18 +530,34 @@ ScreenModes(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_ENUMVIDPNCOFUNCMODALITY_C
         return STATUS_SUCCESS;
     }
     status = STATUS_SUCCESS;
+    *Where = 4;
     if (Asked->EnumPivotType != D3DKMDT_EPT_VIDPNSOURCE) {
         status = AddSourceModes(screen, Asked->hConstrainingVidPn, vidpn);
     }
     if (NT_SUCCESS(status) && Asked->EnumPivotType != D3DKMDT_EPT_VIDPNTARGET) {
+        *Where = 5;
         status = AddTargetModes(screen, Asked->hConstrainingVidPn, vidpn);
     }
     if (NT_SUCCESS(status)) {
+        *Where = 6;
         status = AddPath(topology, paths, path, Asked->EnumPivotType);
     }
     (VOID)paths->pfnReleasePathInfo(topology, path);
+    if (NT_SUCCESS(status)) {
+        *Where = 0;
+    }
     /* Some answers say more than that it was done, and Windows wants no more here. */
     return NT_SUCCESS(status) ? STATUS_SUCCESS : status;
+}
+
+NTSTATUS
+APIENTRY
+ScreenModes(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_ENUMVIDPNCOFUNCMODALITY_CONST Asked)
+{
+    ULONG where;
+    NTSTATUS status = Modes(Adapter, Asked, &where);
+
+    return ToldOf(STEP_MODES, (where << 8) | (ULONG)Asked->EnumPivotType, status);
 }
 
 NTSTATUS
@@ -527,14 +566,13 @@ ScreenVisible(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_SETVIDPNSOURCEVISIBILIT
 {
     UNREFERENCED_PARAMETER(Adapter);
     (VOID)DswAskScreen(ASK_SHOWN, Asked->Visible ? 1 : 0, 0, NULL);
-    return STATUS_SUCCESS;
+    return ToldOf(STEP_VISIBLE, Asked->Visible ? 1 : 0, STATUS_SUCCESS);
 }
 
-NTSTATUS
-APIENTRY
-ScreenCommit(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_COMMITVIDPN_CONST Asked)
+/* Shows from here on what was chosen. `Paths` is how many ways to a monitor there are in it. */
+static NTSTATUS
+Chosen(_In_ PSCREEN screen, _In_ const DXGKARG_COMMITVIDPN *Asked, _Out_ ULONG *Paths)
 {
-    PSCREEN screen = Adapter;
     const DXGK_VIDPN_INTERFACE *vidpn = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE *paths = NULL;
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *modes = NULL;
@@ -544,6 +582,7 @@ ScreenCommit(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_COMMITVIDPN_CONST Asked)
     SIZE_T count = 0;
     NTSTATUS status;
 
+    *Paths = 0;
     if (Asked->Flags.PathPoweredOff) {
         Nothing(screen);
         return STATUS_SUCCESS;
@@ -560,6 +599,7 @@ ScreenCommit(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_COMMITVIDPN_CONST Asked)
     if (!NT_SUCCESS(status)) {
         return status;
     }
+    *Paths = (ULONG)count;
     if (count == 0) {
         Nothing(screen);
         return STATUS_SUCCESS;
@@ -595,11 +635,21 @@ ScreenCommit(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_COMMITVIDPN_CONST Asked)
 
 NTSTATUS
 APIENTRY
+ScreenCommit(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_COMMITVIDPN_CONST Asked)
+{
+    ULONG paths;
+    NTSTATUS status = Chosen(Adapter, Asked, &paths);
+
+    return ToldOf(STEP_CHOSEN, paths, status);
+}
+
+NTSTATUS
+APIENTRY
 ScreenPath(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_UPDATEACTIVEVIDPNPRESENTPATH_CONST Asked)
 {
     UNREFERENCED_PARAMETER(Adapter);
     UNREFERENCED_PARAMETER(Asked);
-    return STATUS_SUCCESS;
+    return Told(STEP_PATH, STATUS_SUCCESS);
 }
 
 NTSTATUS
@@ -613,7 +663,7 @@ ScreenMonitorModes(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_RECOMMENDMONITORMO
 
     status = modes->pfnCreateNewModeInfo(Asked->hMonitorSourceModeSet, &mode);
     if (!NT_SUCCESS(status)) {
-        return status;
+        return Told(STEP_MONITOR, status);
     }
     SignalOf(screen, &mode->VideoSignalInfo);
     mode->ColorBasis = D3DKMDT_CB_SRGB;
@@ -627,6 +677,7 @@ ScreenMonitorModes(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_RECOMMENDMONITORMO
     if (!NT_SUCCESS(status)) {
         (VOID)modes->pfnReleaseModeInfo(Asked->hMonitorSourceModeSet, mode);
     }
+    (VOID)Told(STEP_MONITOR, status);
     /* Windows may know the same one already. */
     return NT_SUCCESS(status) || status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET ? STATUS_SUCCESS : status;
 }
@@ -652,11 +703,10 @@ Inside(_In_ const SCREEN *Screen, _In_ const RECT *Part, _Out_ RECT *Into)
     return Into->left < Into->right && Into->top < Into->bottom;
 }
 
-NTSTATUS
-APIENTRY
-ScreenPresent(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_PRESENT_DISPLAYONLY Asked)
+/* Tells the process of the new parts of the picture. */
+static NTSTATUS
+Present(_In_ const SCREEN *screen, _In_ const DXGKARG_PRESENT_DISPLAYONLY *Asked)
 {
-    PSCREEN screen = Adapter;
     ULONG count = Asked->NumMoves + Asked->NumDirtyRects;
     LONG top = MAXLONG;
     LONG bottom = 0;
@@ -718,6 +768,21 @@ ScreenPresent(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_PRESENT_DISPLAYONLY Ask
     MmUnlockPages(pages);
     IoFreeMdl(pages);
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+APIENTRY
+ScreenPresent(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_PRESENT_DISPLAYONLY Asked)
+{
+    PSCREEN screen = Adapter;
+    NTSTATUS status = Present(screen, Asked);
+
+    /* The first one, and each that could not be shown. */
+    if (!screen->HasPicture || !NT_SUCCESS(status)) {
+        screen->HasPicture = TRUE;
+        (VOID)ToldOf(STEP_PRESENTED, screen->Width, status);
+    }
+    return status;
 }
 
 NTSTATUS

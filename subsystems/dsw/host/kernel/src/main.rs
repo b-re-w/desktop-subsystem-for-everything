@@ -329,10 +329,7 @@ fn once<D: Disk>(
             let read = read.map_err(|why| format!("reading {}: {why}", symbols.display()))?;
             let own = disk.map(|disk| Own {
                 disk,
-                drivers: &[
-                    (dsw_nt::disk::PATH, DRIVER),
-                    (dsw_nt::screen::FIRST, dsw_system::SCREEN),
-                ],
+                drivers: &[(dsw_nt::disk::PATH, DRIVER)],
             });
             prepare(&memory, files, &read, &asked.options, own)?
         }

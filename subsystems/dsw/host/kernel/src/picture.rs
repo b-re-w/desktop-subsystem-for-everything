@@ -2,6 +2,7 @@
 //! somebody who asks gets them in a file. It is what the guest's system draws, so it goes nowhere else.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 
 use dsw_nt::screen::{Screen, POINT};
@@ -20,6 +21,8 @@ struct Shown {
     /// How many whole pictures came, and how many bytes in all.
     pictures: u64,
     bytes: u64,
+    /// What the driver told of itself, and how often each.
+    told: HashMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -60,7 +63,13 @@ impl Screen for Picture {
     }
 
     fn tells(&self, what: &str) {
-        println!("the screen's driver: {what}");
+        let mut shown = self.0.borrow_mut();
+        let times = shown.told.entry(what.to_owned()).or_default();
+        *times += 1;
+        // Some of it comes again with every change of what is shown.
+        if *times == 1 {
+            println!("the screen's driver: {what}");
+        }
     }
 }
 
@@ -92,6 +101,9 @@ impl Picture {
                     false => ", and the last is not to be seen",
                 }
             );
+        }
+        for (what, times) in self.0.borrow().told.iter().filter(|(_, times)| **times > 1) {
+            println!("the screen's driver told {times} times: {what}");
         }
         let Some(into) = into else {
             return;

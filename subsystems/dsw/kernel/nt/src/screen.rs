@@ -21,7 +21,7 @@ const REFUSED: u64 = 4;
 const STEP: u64 = 5;
 
 /// How far the driver came, by the number that it tells of a step with.
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 19] = [
     "it was loaded",
     "it told Windows what it can do",
     "Windows took the device for it",
@@ -30,6 +30,18 @@ const STEPS: [&str; 7] = [
     "it stopped the device",
     // 1 when signatures are looked at, and 2 beside that when those for a test are taken.
     "Windows says how it looks at signatures",
+    "it said which monitors there are",
+    "it said whether the monitor is there",
+    "it said what the monitor says of itself",
+    "it said what the monitor can show",
+    "it said whether what Windows wants can be shown",
+    "it recommended what to show",
+    "it said what can be shown",
+    "Windows chose what is shown",
+    "Windows has it show the picture or not",
+    "Windows changed the way to the monitor",
+    "Windows changed the power",
+    "it got a picture",
 ];
 /// What is answered for one that was not done.
 const WRONG: u32 = 1;
@@ -42,41 +54,9 @@ const LONGEST: u32 = 16384;
 const MOST: usize = 16;
 const TOLD: usize = 16 + MOST * 16;
 
+const SERVICE: &str = "dswscreen";
 /// Its file below the folder of the system.
 pub const PATH: &str = r"System32\drivers\dswscreen.sys";
-/// The same driver under another name, which is on no disk ([`add_first_to`]).
-pub const FIRST: &str = r"System32\drivers\dswfirst.sys";
-
-/// What one device of the screen is in the settings.
-struct Device {
-    service: &'static str,
-    path: &'static str,
-    /// When its driver is loaded.
-    start: u32,
-    name: &'static str,
-    /// Its number among the drivers of displays, and the one of its display among all that there are.
-    driver: &'static str,
-    display: &'static str,
-}
-
-/// Windows loads this one when it comes to the device.
-const OF_THE_DISK: Device = Device {
-    service: "dswscreen",
-    path: PATH,
-    start: 3,
-    name: "DSWSCREEN",
-    driver: "0000",
-    display: "{9D1C7E52-3B0F-4C86-A5E4-6F2D81B7C093}",
-};
-/// This one begins with the kernel.
-const OF_THE_LOADER: Device = Device {
-    service: "dswfirst",
-    path: FIRST,
-    start: 0,
-    name: "DSWFIRST",
-    driver: "0001",
-    display: "{5B2E60D7-91C4-4F3A-8D15-C7A0E4936B28}",
-};
 
 /// Who gets the picture of a guest.
 pub trait Screen {
@@ -143,7 +123,8 @@ pub fn answer(
         )),
         STEP => match usize::try_from(one).ok().and_then(|one| STEPS.get(one)) {
             Some(step) => {
-                screen.tells(&format!("{step}: {other:#x} (the file at {address:#x})"));
+                let (status, more) = (other as u32, other >> 32);
+                screen.tells(&format!("{step}: {status:#x} (with {more:#x})"));
                 Ok(())
             }
             None => Err(format!("the screen's driver tells of a step {one}")),
@@ -202,21 +183,11 @@ fn parts(
 /// nobody it knows signed the driver, and a display is more: it has a class, a number of its own among the displays, and a
 /// place that leads from that number to the driver. What these are the settings of the class say, in its `Configuration`.
 pub fn add_to_system(all: &mut Settings, set: &str) {
-    add(all, set, &OF_THE_DISK);
-}
-
-/// The settings `file` of a system with a second such device, whose driver the loader brings. This is for whoever looks for
-/// why the first one does not start: both tell of their steps in one start, each with where its file is.
-pub fn add_first_to(file: &[u8]) -> Result<Vec<u8>, String> {
-    let set = crate::disk::current(&crate::hive::Hive::read(file)?)?;
-    let mut more = Settings::default();
-    add(&mut more, &set, &OF_THE_LOADER);
-    crate::settings::with(file, &more)
-}
-
-fn add(all: &mut Settings, set: &str, it: &Device) {
     /// The kind of device: a display.
     const CLASS: &str = "{4d36e968-e325-11ce-bfc1-08002be10318}";
+    const DEVICE: &str = "DSWSCREEN";
+    /// The number of this driver's display among all that there are.
+    const DISPLAY: &str = "{9D1C7E52-3B0F-4C86-A5E4-6F2D81B7C093}";
     /// It is on nothing that has other parts as well.
     const ALONE: &str = "{00000000-0000-0000-FFFF-FFFFFFFFFFFF}";
     const DESCRIPTION: &str = "Screen of DSW";
@@ -224,26 +195,25 @@ fn add(all: &mut Settings, set: &str, it: &Device) {
     /// How well it does for a display, where less is better: before the system's own, which is for any.
     const SCORE: u32 = 0xE6;
 
-    let (service_name, display) = (it.service, it.display);
-    let driver = format!(r"{CLASS}\{}", it.driver);
-    let id = format!(r"ROOT\{}", it.name);
-    let hardware = [wide(&id), vec![0; 2]].concat();
+    let driver = format!(r"{CLASS}\0000");
+    let hardware = format!(r"ROOT\{DEVICE}");
+    let hardware = [wide(&hardware), vec![0; 2]].concat();
 
-    let service = all.key(&format!(r"{set}\Services\{service_name}"));
-    service.text("ImagePath", it.path);
+    let service = all.key(&format!(r"{set}\Services\{SERVICE}"));
+    service.text("ImagePath", PATH);
     service.text("Group", "Video");
     service.text("DisplayName", DESCRIPTION);
-    // A driver of a device. The system starts without it as well.
-    for (name, number) in [("Type", 1), ("Start", it.start), ("ErrorControl", 1)] {
+    // A driver of a device, which Windows loads when it comes to the device. The system starts without it as well.
+    for (name, number) in [("Type", 1), ("Start", 3), ("ErrorControl", 1)] {
         service.number(name, number);
     }
     let video = service.key("Video");
     video.text("DeviceDesc", DESCRIPTION);
-    video.text("Service", service_name);
-    video.text("VideoID", display);
+    video.text("Service", SERVICE);
+    video.text("VideoID", DISPLAY);
     video.number("FeatureScore", SCORE);
 
-    let device = all.key(&format!(r"{set}\Enum\{id}\0000"));
+    let device = all.key(&format!(r"{set}\Enum\ROOT\{DEVICE}\0000"));
     device.set("HardwareID", TEXTS, hardware);
     for (name, text) in [
         ("ClassGUID", CLASS),
@@ -251,13 +221,13 @@ fn add(all: &mut Settings, set: &str, it: &Device) {
         ("DeviceDesc", DESCRIPTION),
         ("Driver", &driver),
         ("Mfg", MAKER),
-        ("Service", service_name),
+        ("Service", SERVICE),
     ] {
         device.text(name, text);
     }
     device.number("Capabilities", 0);
     device.number("ConfigFlags", 0);
-    device.key("Device Parameters").text("VideoID", display);
+    device.key("Device Parameters").text("VideoID", DISPLAY);
 
     let own = all.key(&format!(r"{set}\Control\Class\{driver}"));
     for (name, text) in [
@@ -265,17 +235,41 @@ fn add(all: &mut Settings, set: &str, it: &Device) {
         ("ProviderName", MAKER),
         ("DriverVersion", "0.0.1.0"),
         ("DriverDate", "12-28-2026"),
-        ("MatchingDeviceId", &id.to_lowercase()),
+        ("MatchingDeviceId", r"root\dswscreen"),
     ] {
         own.text(name, text);
     }
     own.number("FeatureScore", SCORE);
 
-    let video = all.key(&format!(r"{set}\Control\Video\{display}\Video"));
+    let video = all.key(&format!(r"{set}\Control\Video\{DISPLAY}\Video"));
     video.text("DeviceDesc", DESCRIPTION);
     video.text("Driver", &driver);
-    video.text("Service", service_name);
+    video.text("Service", SERVICE);
     video.number("FeatureScore", SCORE);
+}
+
+/// The settings `file` of a system that writes down what it does with its displays, from its start on: in the file
+/// `System32\LogFiles\WMI\DswScreen.etl`. This is for whoever looks for why it shows nothing.
+pub fn traced(file: &[u8]) -> Result<Vec<u8>, String> {
+    /// The part of Windows that has the displays, by the name that it tells its events under.
+    const DISPLAYS: &str = "{802ec45a-1e99-4b83-9920-87c98277ba9d}";
+    /// Its kinds of events: what is asked of a driver, what changed with a monitor, and what a driver did wrong.
+    const KINDS: u64 = 0x1 | 0x100 | 0x400 | 0x1_0000 | 0x40_0000;
+    const LONG_NUMBER: u32 = 11;
+    let set = crate::disk::current(&crate::hive::Hive::read(file)?)?;
+    let mut more = Settings::default();
+    let session = more.key(&format!(r"{set}\Control\WMI\Autologger\DswScreen"));
+    session.text("Guid", "{2F6C1B0E-7A35-4D19-B8E2-50D4C3917AF6}");
+    // In MiB. What was seen until then is what counts, and a guest that is ended keeps what was written each second.
+    for (name, number) in [("Start", 1), ("MaxFileSize", 64), ("FlushTimer", 1)] {
+        session.number(name, number);
+    }
+    let displays = session.key(DISPLAYS);
+    displays.number("Enabled", 1);
+    displays.number("EnableLevel", 5);
+    let kinds = KINDS.to_le_bytes().to_vec();
+    displays.set("MatchAnyKeyword", LONG_NUMBER, kinds);
+    crate::settings::with(file, &more)
 }
 
 #[cfg(test)]
@@ -358,8 +352,8 @@ mod tests {
         assert_eq!(ask([MODE, 640, 480, 0]).0, 0);
         assert_eq!(ask([SHOWN, 1, 0, 0]).0, 0);
         assert_eq!(screen.0.take(), ["640 by 480", "shown true"]);
-        assert_eq!(ask([STEP, 2, 0xC000_00BB, 0]).0, 0);
-        let step = "Windows took the device for it: 0xc00000bb (the file at 0x0)";
+        assert_eq!(ask([STEP, 2, 7 << 32 | 0xC000_00BB, 0]).0, 0);
+        let step = "Windows took the device for it: 0xc00000bb (with 0x7)";
         assert_eq!(screen.0.take(), [step]);
         assert_eq!(ask([ABOUT, 0, 8, KERNEL + told_at + 512]).0, 0);
         let mut about = [0; 8];
@@ -372,7 +366,7 @@ mod tests {
             [MODE, 1 << 32, 1, 0],
             [MODE, 20_000, 1, 0],
             [ABOUT, 0, 4, KERNEL + told_at],
-            [STEP, 7, 0, 0],
+            [STEP, 19, 0, 0],
             [9, 0, 0, 0],
         ] {
             let (answer, why) = ask(given);
@@ -387,23 +381,16 @@ mod tests {
     }
 
     #[test]
-    fn w_fr5_a_second_screen_begins_with_the_kernel() {
-        let file = crate::disk::for_a_start(&crate::made::system(), true).unwrap();
-        let file = add_first_to(&file).unwrap();
+    fn w_fr5_what_windows_does_with_its_displays_is_written_down_when_asked_for() {
+        let file = traced(&crate::made::system()).unwrap();
         crate::whole::check(&file).unwrap();
         let hive = Hive::read(&file).unwrap();
-        let drivers = crate::drivers::first(&hive, "ControlSet001", None);
-        let paths: Vec<_> = drivers.iter().map(|one| &*one.path).collect();
-        assert_eq!(paths, [crate::disk::PATH, FIRST]);
-        for (name, start) in [("dswscreen", 3), ("dswfirst", 0)] {
-            let device = format!(r"ControlSet001\Enum\ROOT\{name}\0000");
-            assert_eq!(
-                hive.key(&device).unwrap().text("Service").as_deref(),
-                Some(name)
-            );
-            let service = hive.key(&format!(r"ControlSet001\Services\{name}"));
-            assert_eq!(service.unwrap().number("Start"), Some(start));
-        }
+        let session = r"ControlSet001\Control\WMI\Autologger\DswScreen";
+        let session = hive.key(session).unwrap();
+        assert_eq!(session.number("Start"), Some(1));
+        assert!(session.text("Guid").is_some());
+        assert_eq!(session.keys().unwrap().len(), 1);
+        assert_eq!(session.keys().unwrap()[0].number("Enabled"), Some(1));
     }
 
     #[test]

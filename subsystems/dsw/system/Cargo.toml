@@ -9,8 +9,7 @@ publish.workspace = true
 
 [features]
 # For whoever looks for what a guest needs: `DSW_LEAVE_OUT` names one value that the settings are made without,
-# and with `DSW_SCREEN_FIRST` the guest has a second screen whose driver begins with the kernel. No build that anybody
-# gets has it.
+# and with `DSW_SCREEN_TRACE` the guest writes down what it does with its displays. No build that anybody gets has it.
 leave-out = []
 
 [dependencies]

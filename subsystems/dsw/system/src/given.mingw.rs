@@ -43,10 +43,10 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     (r"Users\Default\NTUSER.DAT", "ntuser.dat", false),
 ];
 
-/// Whether the guest gets a second screen, whose driver begins with the kernel. Only a build that is for looking for what a
+/// Whether the guest writes down what it does with its displays. Only a build that is for looking for what a
 /// guest needs has it.
-fn has_first() -> bool {
-    cfg!(feature = "leave-out") && std::env::var_os("DSW_SCREEN_FIRST").is_some()
+fn is_traced() -> bool {
+    cfg!(feature = "leave-out") && std::env::var_os("DSW_SCREEN_TRACE").is_some()
 }
 
 /// Whoever is told what goes on, a line at a time.
@@ -84,8 +84,8 @@ impl Source for New {
         let sum = Sha256::digest(SCREEN);
         let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
         state += &format!("-screen-{}", sum.collect::<String>());
-        if has_first() {
-            state += "-first";
+        if is_traced() {
+            state += "-traced";
         }
         Ok(state.replace(char::is_whitespace, "-"))
     }
@@ -103,8 +103,8 @@ impl Source for New {
             let path = format!(r"Windows\{}", dsw_nt::screen::PATH);
             files.push((path, SCREEN.to_vec()));
             let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
-            if let Some((_, system)) = system.filter(|_| has_first()) {
-                *system = dsw_nt::screen::add_first_to(system)?;
+            if let Some((_, system)) = system.filter(|_| is_traced()) {
+                *system = dsw_nt::screen::traced(system)?;
             }
         }
         Ok(Given { places, files })
