@@ -1052,6 +1052,10 @@ fn x_nfr2_a_wait_for_a_process_that_is_over_ends_before_the_host_took_it_apart()
         // The process is there still: only its input ends it.
         assert!(!settles.join().unwrap());
         assert!(!controls.is_there());
+        assert!(
+            controls.is_over(),
+            "who waited cannot tell that it may still run"
+        );
         assert!(!controls.settle(), "it is asked for nothing more");
     });
     drop(input);
