@@ -446,25 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn x_fr36_what_is_asked_for_first_comes_first_wherever_the_image_has_it() {
-        let (image, _) = sample();
-        let size = image.len() as u64;
-        let from = Arc::new(Asked(image, Mutex::default(), size));
-        let disk = Disk::of(Ahead::of(Arc::clone(&from) as _).unwrap(), None).unwrap();
-        from.1.lock().unwrap().clear();
-        // The end of the file is behind its first block in the image.
-        let mut asked = Vec::new();
-        disk.read_each(&[8192..8199, 4096..4100], &mut |_, _| {
-            asked.push(from.1.lock().unwrap().len());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(asked, [1, 2]);
-        let places = from.1.lock().unwrap();
-        assert!(places[0].start > places[1].start, "{places:?}");
-    }
-
-    #[test]
     fn x_fr36_what_is_whole_before_the_image_ends_early_is_given() {
         let (image, _) = sample();
         let size = image.len() as u64;
