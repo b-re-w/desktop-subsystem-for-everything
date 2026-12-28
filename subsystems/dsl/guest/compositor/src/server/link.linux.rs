@@ -12,8 +12,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::{decode, guest_connect, local_hello, send_on, LINK};
+use dsl_base_protocol::WINDOWS_LINK;
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::{decode, guest_connect, local_hello, send_on};
 use dsx_transport::stream::{shut_down_both_ways, FramedConnection, StreamSocket};
 use dsx_transport::{Connection, FrameSender};
 use smithay::reexports::calloop::channel::Sender;
@@ -242,7 +243,7 @@ impl Host {
 }
 
 fn connect(link: &Link, distribution: &str) -> Result<(FramedConnection<Socket>, Host), String> {
-    let stream = UnixStream::from(dial(LINK).map_err(|e| e.to_string())?);
+    let stream = UnixStream::from(dial(WINDOWS_LINK).map_err(|e| e.to_string())?);
     let socket = Arc::new(stream.try_clone().map_err(|e| e.to_string())?);
     if !link.is_up(&socket) {
         return Err("the last app is gone".to_owned());

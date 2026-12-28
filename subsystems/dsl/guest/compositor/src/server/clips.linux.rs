@@ -9,12 +9,12 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     clip_read::What, drag_step::Step, ClipData, ClipFile, ClipKind, ClipOffer, ClipRead,
     DragAction, DragStep,
 };
-use dsl_windows_protocol::CLIP_PIECE;
+use dsx_guest_windows::CLIP_PIECE;
 use smithay::input::pointer::{GrabStartData, MotionEvent};
 use smithay::input::touch::{GrabStartData as TouchStart, MotionEvent as TouchMotion, UpEvent};
 use smithay::input::Seat;
@@ -1139,10 +1139,7 @@ impl State {
         }
     }
 
-    fn under_drag(
-        &self,
-        over: &dsl_windows_protocol::types::DragOver,
-    ) -> Option<super::input::Under> {
+    fn under_drag(&self, over: &dsx_guest_windows::types::DragOver) -> Option<super::input::Under> {
         self.windows.get(&over.window_id)?;
         Some(self.under(over.window_id, f64::from(over.x), f64::from(over.y)))
     }

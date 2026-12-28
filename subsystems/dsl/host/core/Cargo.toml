@@ -42,7 +42,7 @@ dsl-integration-protocol = { path = "../../protocol/integration" }
 # The programs of a Windows host that the guest runs.
 dsl-run-protocol = { path = "../../protocol/run" }
 # The messages of the guests' compositors.
-dsl-windows-protocol = { path = "../../protocol/windows" }
+dsx-guest-windows = { path = "../../../../dsx/protocol/guest_windows" }
 # What the user chose for the guest's ports, and the list the settings show.
 dsx-api = { path = "../../../../dsx/api" }
 dsx-base = { path = "../../../../dsx/base" }

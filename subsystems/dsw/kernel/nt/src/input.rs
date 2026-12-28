@@ -25,7 +25,7 @@ const STEP: u64 = 2;
 const SAID: u64 = 3;
 
 /// How far the driver came, by the number that it tells of a step with.
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
     "it was loaded and told Windows of itself",
     "it was given the device",
     "Windows gave the device an interrupt, of the number",
@@ -33,6 +33,7 @@ const STEPS: [&str; 7] = [
     "it said which keys and buttons there are",
     "Windows waits for the first report",
     "the first interrupt came",
+    "it hears the interrupt of the messages for programs",
 ];
 
 /// What is answered for one that was not done, which is also what a port that nobody is at says.

@@ -11,7 +11,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
-use dsl_windows_protocol::types::envelope::Body;
+use dsx_guest_windows::types::envelope::Body;
 use dsx_protocol::control;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::Buffer as _;
@@ -691,7 +691,7 @@ impl State {
     pub fn open_graphics(&mut self) {
         self.lose_graphics();
         let direct = std::path::Path::new("/dev")
-            .join(format!("host-{}", dsl_windows_protocol::BUFFER_LINK))
+            .join(format!("host-{}", dsl_base_protocol::BUFFERS_LINK))
             .exists();
         let there = std::path::Path::new("/dev/host-graphics").exists();
         let opened: io::Result<Box<dyn Screen>> =

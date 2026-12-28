@@ -1,9 +1,12 @@
-//! What DSL's compositor in the guest and DSL's window manager on the host tell each other: the
-//! generated messages of `windows.proto`, the frame codec and the handshake.
+//! What a guest whose system has windows of its own and the window manager on the host tell each
+//! other: the generated messages of `guest_windows.proto`, the frame codec, the handshake, and what
+//! the host takes of a guest at all ([`checked`]).
 //!
-//! The compositor opens the connection and says [`types::Hello`] first; the host answers. Either
-//! end refuses a peer generated from another definition, so an old compositor in a running
-//! distribution never misreads a newer host.
+//! The guest's side (a compositor, or an agent) opens the connection and says [`types::Hello`]
+//! first; the host answers. Either end refuses a peer generated from another definition, so an old
+//! one in a running guest never misreads a newer host.
+
+pub mod checked;
 
 use std::fmt;
 use std::time::Duration;
@@ -15,7 +18,7 @@ use prost::Message;
 /// The generated messages.
 #[allow(clippy::all)]
 pub mod types {
-    include!(concat!(env!("OUT_DIR"), "/dsl.windows.v1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/dsx.windows.v1.rs"));
 }
 
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
@@ -28,15 +31,9 @@ use types::{
 /// The protocol version of this build.
 pub const PROTOCOL_VERSION: u32 = types::ProtocolVersion::Current as u32;
 
-/// The name the guest reaches the host's window manager by: `/dev/host-dsl-windows`.
-pub const LINK: &str = "dsl-windows";
-
 /// The most bytes one read of a clip asks for: far below a frame's limit, so input waits for no
 /// large clip.
 pub const CLIP_PIECE: u32 = 256 * 1024;
-
-/// The name the guest reaches the buffer link by, which only a Linux host serves.
-pub const BUFFER_LINK: &str = "dsl-buffers";
 
 /// The longest message of the buffer link, which carries numbers and no pixels.
 pub const LONGEST_BUFFER_MESSAGE: usize = 4096;
@@ -81,13 +78,13 @@ pub fn send_on(sender: &mut dyn FrameSender, body: Body) -> Result<(), Transport
     sender.send(&encode(body))
 }
 
-/// This build's [`Hello`], from the compositor of `distribution`, or from the host with none.
-pub fn local_hello(build: &str, distribution: &str) -> Hello {
+/// This build's [`Hello`], from the side of `guest`, or from the host with none.
+pub fn local_hello(build: &str, guest: &str) -> Hello {
     Hello {
         protocol_version: PROTOCOL_VERSION,
         schema_hash: SCHEMA_HASH.to_vec(),
         build: build.to_owned(),
-        distribution: distribution.to_owned(),
+        guest: guest.to_owned(),
     }
 }
 
@@ -97,7 +94,7 @@ pub enum HandshakeError {
     Transport(TransportError),
     /// The peer sent something that is not a usable handshake message.
     Malformed(String),
-    /// The two sides do not match: the refusal the host sent, or the one the compositor got.
+    /// The two sides do not match: the refusal the host sent, or the one the guest got.
     Rejected {
         reason: RejectReason,
         detail: String,
@@ -124,14 +121,14 @@ impl From<TransportError> for HandshakeError {
     }
 }
 
-/// Compares a compositor's hello with the host's, and gives the refusal when they differ.
+/// Compares a guest's hello with the host's, and gives the refusal when they differ.
 pub fn check(peer: &Hello, local: &Hello) -> Result<(), (RejectReason, String)> {
     if peer.protocol_version != local.protocol_version {
         return Err((
             RejectReason::ProtocolVersionMismatch,
             format!(
-                "the compositor ({}) speaks version {}, and the window manager ({}) speaks \
-                 version {}; restart DSL so both come from one release",
+                "the guest's side ({}) speaks version {}, and the window manager ({}) speaks \
+                 version {}; restart the guest so both come from one release",
                 peer.build, peer.protocol_version, local.build, local.protocol_version
             ),
         ));
@@ -142,8 +139,8 @@ pub fn check(peer: &Hello, local: &Hello) -> Result<(), (RejectReason, String)> 
         return Err((
             RejectReason::SchemaHashMismatch,
             format!(
-                "the compositor ({}) was built from a different protocol definition (hash {}, \
-                 expected {}); restart DSL so both come from one release",
+                "the guest's side ({}) was built from a different protocol definition (hash {}, \
+                 expected {}); restart the guest so both come from one release",
                 peer.build,
                 short(&peer.schema_hash),
                 short(&local.schema_hash)
@@ -153,7 +150,7 @@ pub fn check(peer: &Hello, local: &Hello) -> Result<(), (RejectReason, String)> 
     Ok(())
 }
 
-/// The host's side: waits at most `timeout` for the compositor's hello, checks it and answers.
+/// The host's side: waits at most `timeout` for the guest's hello, checks it and answers.
 pub fn host_accept(
     connection: &mut dyn Connection,
     local: &Hello,
@@ -180,7 +177,7 @@ pub fn host_accept(
         Err(error) => (RejectReason::MalformedHello, error.to_string()),
     };
     let (reason, detail) = refusal;
-    // The refusal is a courtesy to the compositor; the connection closes either way.
+    // The refusal is a courtesy to the guest; the connection closes either way.
     let _ = send(
         connection,
         Body::HelloRejected(HelloRejected {
@@ -192,7 +189,7 @@ pub fn host_accept(
     Err(HandshakeError::Rejected { reason, detail })
 }
 
-/// The compositor's side: sends `local` and waits at most `timeout` for the answer, which it
+/// The guest's side: sends `local` and waits at most `timeout` for the answer, which it
 /// checks too.
 pub fn guest_connect(
     connection: &mut dyn Connection,

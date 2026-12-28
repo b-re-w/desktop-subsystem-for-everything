@@ -59,7 +59,7 @@ mod host {
     use std::path::Path;
     use std::sync::{mpsc, Arc};
 
-    use dsl_windows_protocol::{BUFFER_LINK, LINK};
+    use dsl_base_protocol::{BUFFERS_LINK, WINDOWS_LINK};
     use dsx_process::link_listener::Carries;
     use dsx_transport::Stop;
 
@@ -117,7 +117,7 @@ mod host {
             .map_err(|e| said("the windows' thread ended", &e))??;
 
         let at = |name: &str| (name.to_owned(), channels::link(state, name));
-        let links = vec![at(LINK), at(BUFFER_LINK)];
+        let links = vec![at(WINDOWS_LINK), at(BUFFERS_LINK)];
         // First, as it finds out whether another service of this state has the places.
         let mut listener = channels::bind(&links[0].1, Carries::Frames, Caller::Guest)
             .map_err(|e| said("no socket for the apps' windows", &e))?;

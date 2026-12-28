@@ -12,13 +12,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use dsl_integration_protocol::desktop_id;
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsx_base::sandbox::app_name;
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     window_call::Call, AppDescribed, CursorImage, CursorShape, Edge, KeyPressed, KeyboardLayout,
     LayoutKey, Monitor, Monitors, Popup, WindowCall as Asked, WindowConfigure, WindowCursor,
     WindowUpdated,
 };
-use dsx_base::sandbox::app_name;
 use dsx_protocol::control;
 use dsx_window::compositor::display_model::DisplayModel;
 use dsx_window::compositor::popup_place::{PopupPlace, PopupSide};

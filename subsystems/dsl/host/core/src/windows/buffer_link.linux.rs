@@ -8,9 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use dsl_windows_protocol::types::{buffer_message::Body, WindowFrame, WindowImage};
-use dsl_windows_protocol::{check, decode_buffer_message, local_hello, LONGEST_BUFFER_MESSAGE};
 use dsx_files::passing::Passing;
+use dsx_guest_windows::types::{buffer_message::Body, WindowFrame, WindowImage};
+use dsx_guest_windows::{check, decode_buffer_message, local_hello, LONGEST_BUFFER_MESSAGE};
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::accept_wait::serve_each;
 use dsx_transport::{Stop, TransportError};
@@ -118,8 +118,8 @@ fn read(mut link: Passing, shows: &dyn Shows) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsl_windows_protocol::frame_buffer_message as framed;
-    use dsl_windows_protocol::types::BufferPlane;
+    use dsx_guest_windows::frame_buffer_message as framed;
+    use dsx_guest_windows::types::BufferPlane;
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::unix::fs::MetadataExt;

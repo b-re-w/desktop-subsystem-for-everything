@@ -16,8 +16,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     clip_read::What, drag_step::Step, BufferFormat, BufferFormats, BufferReleased, ClipKind,
     ClipOffer, ClipRead, DragAction, DragStep, WindowFrame, WindowImage,
 };
@@ -721,7 +721,7 @@ impl Screen {
 mod tests {
     use super::super::guests::tests::listening;
     use super::*;
-    use dsl_windows_protocol::types::BufferPlane;
+    use dsx_guest_windows::types::BufferPlane;
     use dsx_window::input::CapturedPointer;
 
     #[test]

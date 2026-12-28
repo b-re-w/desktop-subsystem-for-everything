@@ -8,8 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{LentBuffer, LentBufferGone, MemoryFrame, MemoryLayer};
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{LentBuffer, LentBufferGone, MemoryFrame, MemoryLayer};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::Format;
 use smithay::reexports::wayland_server::backend::ObjectId;

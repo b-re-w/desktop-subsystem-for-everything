@@ -15,7 +15,8 @@ name = "dsl-compositor"
 path = "src/main.rs"
 
 [dependencies]
-dsl-windows-protocol = { path = "../../protocol/windows" }
+dsl-base-protocol = { path = "../../protocol/base" }
+dsx-guest-windows = { path = "../../../../dsx/protocol/guest_windows" }
 # PNG, as the core writes it.
 dsx-base = { path = "../../../../dsx/base" }
 # The control protocol's messages, which the windows' definition uses.

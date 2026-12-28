@@ -3,6 +3,9 @@
  * Windows' own class driver for such devices (HidClass) asks this one for the next report and waits. What the user did
  * waits in the process that runs the kernel. The first that waits comes as an interrupt, which the tables of devices give
  * this device, and then all of it is got by one instruction. Nobody asks while there is nothing, and nothing is timed.
+ *
+ * The device has a second interrupt, which is not about the input: the process has a message for a program, and the disk's
+ * driver, which carries these, has no device that Windows would give an interrupt. It is told by a callback of the kernel's.
  */
 
 #include <ntddk.h>
@@ -22,6 +25,7 @@
 #define STEP_DESCRIBED 4
 #define STEP_WAITS 5
 #define STEP_HEARD 6
+#define STEP_MESSAGES 7
 
 /* What it is asked with. The answer is 0, or for ASK_NEXT how many came. More than there is room for is none: that is what
  * a port says that nobody is at. */
@@ -136,8 +140,11 @@ typedef struct _INPUT {
     /* What Windows said last of the wheels of each mouse. */
     UCHAR Wheels;
     UCHAR WheelsOfMoves;
-    PKINTERRUPT Interrupt;
+    /* The one of the input, and the one of the messages. */
+    PKINTERRUPT Interrupts[2];
     KDPC Dpc;
+    KDPC MessageDpc;
+    PCALLBACK_OBJECT Message;
 } INPUT, *PINPUT;
 
 DRIVER_INITIALIZE DriverEntry;
@@ -150,6 +157,8 @@ _Dispatch_type_(IRP_MJ_INTERNAL_DEVICE_CONTROL) DRIVER_DISPATCH InputControl;
 IO_COMPLETION_ROUTINE InputStarted;
 KSERVICE_ROUTINE InputInterrupt;
 KDEFERRED_ROUTINE InputDpc;
+KSERVICE_ROUTINE MessageInterrupt;
+KDEFERRED_ROUTINE MessageDpc;
 IO_CSQ_INSERT_IRP QueueInsert;
 IO_CSQ_REMOVE_IRP QueueRemove;
 IO_CSQ_PEEK_NEXT_IRP QueuePeek;
@@ -307,10 +316,38 @@ InputDpc(_In_ PKDPC Dpc, _In_opt_ PVOID Context, _In_opt_ PVOID One, _In_opt_ PV
     HandOn(input);
 }
 
+/* The process has a message for a program, or room for one. */
+BOOLEAN
+MessageInterrupt(_In_ PKINTERRUPT Interrupt, _In_opt_ PVOID Context)
+{
+    PINPUT input = Context;
+
+    UNREFERENCED_PARAMETER(Interrupt);
+    if (input != NULL) {
+        (VOID)KeInsertQueueDpc(&input->MessageDpc, NULL, NULL);
+    }
+    return TRUE;
+}
+
+VOID
+MessageDpc(_In_ PKDPC Dpc, _In_opt_ PVOID Context, _In_opt_ PVOID One, _In_opt_ PVOID Other)
+{
+    PINPUT input = Context;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(One);
+    UNREFERENCED_PARAMETER(Other);
+    if (input != NULL && input->Message != NULL) {
+        ExNotifyCallback(input->Message, NULL, NULL);
+    }
+}
+
 NTSTATUS
 InputAdd(_In_ PDRIVER_OBJECT Driver, _In_ PDEVICE_OBJECT Device)
 {
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Callback\\DswLink");
     PINPUT input = INPUT_OF(Device);
+    OBJECT_ATTRIBUTES attributes;
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(Driver);
@@ -320,6 +357,12 @@ InputAdd(_In_ PDRIVER_OBJECT Driver, _In_ PDEVICE_OBJECT Device)
     KeInitializeSpinLock(&input->QueueLock);
     KeInitializeSpinLock(&input->Lock);
     KeInitializeDpc(&input->Dpc, InputDpc, input);
+    KeInitializeDpc(&input->MessageDpc, MessageDpc, input);
+    /* Whichever driver comes first makes it. Without it there is an input all the same. */
+    InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+    if (!NT_SUCCESS(ExCreateCallback(&input->Message, &attributes, TRUE, TRUE))) {
+        input->Message = NULL;
+    }
     status = IoCsqInitialize(
         &input->Queue, QueueInsert, QueueRemove, QueuePeek, QueueAcquire, QueueRelease, QueueCancel);
     Device->Flags &= ~DO_DEVICE_INITIALIZING;
@@ -339,44 +382,72 @@ InputStarted(_In_ PDEVICE_OBJECT Device, _In_ PIRP Irp, _In_reads_opt_(_Inexpres
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
-/* Has the interrupt that Windows gave the device come here, and the process know which one that is. */
+/* Has one interrupt that Windows gave the device come to `Routine`. A device with more than one says which it means. */
+static NTSTATUS
+Connect(
+    _In_ PDEVICE_OBJECT Device,
+    _In_ const CM_PARTIAL_RESOURCE_DESCRIPTOR *Given,
+    _In_ PKSERVICE_ROUTINE Routine,
+    _Out_ PKINTERRUPT *Interrupt)
+{
+    IO_CONNECT_INTERRUPT_PARAMETERS asked;
+
+    *Interrupt = NULL;
+    RtlZeroMemory(&asked, sizeof(asked));
+    asked.Version = CONNECT_FULLY_SPECIFIED;
+    asked.FullySpecified.PhysicalDeviceObject = EXTENSION(Device)->PhysicalDeviceObject;
+    asked.FullySpecified.InterruptObject = Interrupt;
+    asked.FullySpecified.ServiceRoutine = Routine;
+    asked.FullySpecified.ServiceContext = INPUT_OF(Device);
+    asked.FullySpecified.SynchronizeIrql = (KIRQL)Given->u.Interrupt.Level;
+    asked.FullySpecified.Irql = (KIRQL)Given->u.Interrupt.Level;
+    asked.FullySpecified.Vector = Given->u.Interrupt.Vector;
+    asked.FullySpecified.InterruptMode =
+        (Given->Flags & CM_RESOURCE_INTERRUPT_LATCHED) != 0 ? Latched : LevelSensitive;
+    asked.FullySpecified.ShareVector = Given->ShareDisposition == CmResourceShareShared;
+    asked.FullySpecified.ProcessorEnableMask = Given->u.Interrupt.Affinity;
+    return IoConnectInterruptEx(&asked);
+}
+
+/* Has the interrupts that Windows gave the device come here, and the process know which one that of the input is. They are in
+ * the order in which the tables of devices have them. */
 static NTSTATUS
 Hear(_In_ PDEVICE_OBJECT Device, _In_opt_ PCM_RESOURCE_LIST Resources)
 {
     PINPUT input = INPUT_OF(Device);
-    IO_CONNECT_INTERRUPT_PARAMETERS asked;
-    ULONG vector = 0;
+    const CM_PARTIAL_RESOURCE_DESCRIPTOR *given[RTL_NUMBER_OF(input->Interrupts)] = {NULL, NULL};
+    ULONG count = 0;
     NTSTATUS status;
     ULONG index;
 
     if (Resources != NULL && Resources->Count != 0) {
         const CM_PARTIAL_RESOURCE_LIST *list = &Resources->List[0].PartialResourceList;
 
-        for (index = 0; index < list->Count; index++) {
+        for (index = 0; index < list->Count && count < RTL_NUMBER_OF(given); index++) {
             if (list->PartialDescriptors[index].Type == CmResourceTypeInterrupt) {
-                vector = list->PartialDescriptors[index].u.Interrupt.Vector;
-                break;
+                given[count++] = &list->PartialDescriptors[index];
             }
         }
     }
-    Told(STEP_GIVEN, vector);
-    if (vector == 0) {
+    Told(STEP_GIVEN, given[0] == NULL ? 0 : given[0]->u.Interrupt.Vector);
+    if (given[0] == NULL) {
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
-    RtlZeroMemory(&asked, sizeof(asked));
-    asked.Version = CONNECT_LINE_BASED;
-    asked.LineBased.PhysicalDeviceObject = EXTENSION(Device)->PhysicalDeviceObject;
-    asked.LineBased.InterruptObject = &input->Interrupt;
-    asked.LineBased.ServiceRoutine = InputInterrupt;
-    asked.LineBased.ServiceContext = input;
-    status = IoConnectInterruptEx(&asked);
+    status = Connect(Device, given[0], InputInterrupt, &input->Interrupts[0]);
     Told(STEP_HEARS, (ULONG)status);
     if (!NT_SUCCESS(status)) {
-        input->Interrupt = NULL;
+        input->Interrupts[0] = NULL;
         return status;
     }
-    if (DswAskInput(ASK_READY, vector, 0, NULL) != 0) {
+    if (DswAskInput(ASK_READY, given[0]->u.Interrupt.Vector, 0, NULL) != 0) {
         return STATUS_NO_SUCH_DEVICE;
+    }
+    /* Without this one the input works, and programs hear nothing of the host. */
+    status = given[1] == NULL ? STATUS_DEVICE_CONFIGURATION_ERROR
+                              : Connect(Device, given[1], MessageInterrupt, &input->Interrupts[1]);
+    Told(STEP_MESSAGES, (ULONG)status);
+    if (!NT_SUCCESS(status)) {
+        input->Interrupts[1] = NULL;
     }
     return STATUS_SUCCESS;
 }
@@ -386,17 +457,27 @@ static VOID
 End(_In_ PDEVICE_OBJECT Device)
 {
     PINPUT input = INPUT_OF(Device);
+    BOOLEAN had = FALSE;
+    ULONG index;
     PIRP irp;
 
-    if (input->Interrupt != NULL) {
+    if (input->Interrupts[0] != NULL) {
+        (VOID)DswAskInput(ASK_READY, 0, 0, NULL);
+    }
+    for (index = 0; index < RTL_NUMBER_OF(input->Interrupts); index++) {
         IO_DISCONNECT_INTERRUPT_PARAMETERS asked;
 
-        (VOID)DswAskInput(ASK_READY, 0, 0, NULL);
+        if (input->Interrupts[index] == NULL) {
+            continue;
+        }
         RtlZeroMemory(&asked, sizeof(asked));
-        asked.Version = CONNECT_LINE_BASED;
-        asked.ConnectionContext.InterruptObject = input->Interrupt;
+        asked.Version = CONNECT_FULLY_SPECIFIED;
+        asked.ConnectionContext.InterruptObject = input->Interrupts[index];
         IoDisconnectInterruptEx(&asked);
-        input->Interrupt = NULL;
+        input->Interrupts[index] = NULL;
+        had = TRUE;
+    }
+    if (had) {
         KeFlushQueuedDpcs();
     }
     while ((irp = IoCsqRemoveNextIrp(&input->Queue, NULL)) != NULL) {
@@ -449,6 +530,10 @@ InputPnp(_In_ PDEVICE_OBJECT Device, _Inout_ PIRP Irp)
     case IRP_MN_SURPRISE_REMOVAL:
     case IRP_MN_REMOVE_DEVICE:
         End(Device);
+        if (stack->MinorFunction == IRP_MN_REMOVE_DEVICE && INPUT_OF(Device)->Message != NULL) {
+            ObDereferenceObject(INPUT_OF(Device)->Message);
+            INPUT_OF(Device)->Message = NULL;
+        }
         Irp->IoStatus.Status = STATUS_SUCCESS;
         break;
     default:

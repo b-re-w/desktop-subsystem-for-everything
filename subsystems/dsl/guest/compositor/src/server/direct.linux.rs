@@ -12,8 +12,9 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 
-use dsl_windows_protocol::types::{buffer_message::Body, BufferPlane, WindowFrame, WindowImage};
-use dsl_windows_protocol::{frame_buffer_message, local_hello, BUFFER_LINK};
+use dsl_base_protocol::BUFFERS_LINK;
+use dsx_guest_windows::types::{buffer_message::Body, BufferPlane, WindowFrame, WindowImage};
+use dsx_guest_windows::{frame_buffer_message, local_hello};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc};
 use smithay::backend::egl::{ffi::egl as ffi_egl, EGLContext, EGLDevice, EGLDisplay};
@@ -84,7 +85,7 @@ fn in_one_piece(buffer: &Dmabuf) -> bool {
 
 impl Direct {
     pub fn open() -> io::Result<Direct> {
-        let mut link = File::from(dial(BUFFER_LINK)?);
+        let mut link = File::from(dial(BUFFERS_LINK)?);
         let hello = local_hello(concat!("dsl-compositor ", env!("CARGO_PKG_VERSION")), "");
         link.write_all(&frame_buffer_message(Body::Hello(hello)))?;
         let device = EGLDevice::enumerate()

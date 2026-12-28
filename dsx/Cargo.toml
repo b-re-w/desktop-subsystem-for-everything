@@ -20,6 +20,7 @@ members = [
     "process/shell",
     "protocol",
     "protocol/codegen",
+    "protocol/guest_windows",
     "protocol/schema",
     "protocol/transport",
     "setup",

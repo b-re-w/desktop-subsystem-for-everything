@@ -9,6 +9,8 @@ use crate::handed::{hand, Faults, Given, Letters, TESTSIGNING};
 use crate::hive::Hive;
 #[cfg(target_arch = "x86_64")]
 use crate::input::{self, Input};
+#[cfg(target_arch = "x86_64")]
+use crate::link::{self, Link};
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
 use crate::release::Release;
@@ -504,15 +506,28 @@ fn its_own(
     touched
 }
 
+/// Ends the way to the guest's programs with the run.
+#[cfg(target_arch = "x86_64")]
+struct Over<'a>(Option<&'a Link>);
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        if let Some(link) = self.0 {
+            link.over();
+        }
+    }
+}
+
 /// Runs the kernel in a compartment of this process, with `memory` as its memory, until it stops. With
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
 pub fn run(memory: &Pool, start: &Start, watch: Option<Watch<'_>>) -> Result<Ran> {
-    run_from(memory, start, watch, None, None, None)
+    run_from(memory, start, watch, None, None, None, None)
 }
 
-/// As [`run`], with the disk that the kernel starts from, the screen that it shows its picture on, and the user's keyboard and
-/// mouse.
+/// As [`run`], with the disk that the kernel starts from, the screen that it shows its picture on, the user's keyboard and
+/// mouse, and the way between its programs and the host.
 #[cfg(target_arch = "x86_64")]
 pub fn run_from(
     memory: &Pool,
@@ -521,6 +536,7 @@ pub fn run_from(
     disk: Option<&dyn Disk>,
     screen: Option<&dyn Screen>,
     input: Option<&Input>,
+    link: Option<&Link>,
 ) -> Result<Ran> {
     /// How many of the things that went wrong with the disk, the screen and the input are kept.
     const KEPT: usize = 8;
@@ -546,6 +562,12 @@ pub fn run_from(
         let unit = Arc::clone(&unit);
         input.begins(Box::new(move || unit.raise(input::LINE)));
     }
+    if let Some(link) = link {
+        let unit = Arc::clone(&unit);
+        link.begins(Box::new(move || unit.raise(link::LINE)));
+    }
+    // However the run ends, whoever waits for a program of the guest's hears that there is none any more.
+    let _over = Over(link);
     if let Some(watch) = &mut watch {
         if let Some((stretches, _)) = &watch.looks {
             bare.look_at(stretches).map_err(failed)?;
@@ -674,6 +696,20 @@ pub fn run_from(
                 };
                 let (tables, given) = (standing.tables, standing.given);
                 let (answer, why) = input::answer(input, memory, tables, given);
+                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
+                    asked.wrong.push(why);
+                }
+                bare.give(answer.into()).map_err(failed)?;
+            }
+            Left::PortRead {
+                port: link::PORT, ..
+            } if link.is_some() => {
+                let standing = bare.standing().map_err(failed)?;
+                let Some(link) = link else {
+                    continue;
+                };
+                let (tables, given) = (standing.tables, standing.given);
+                let (answer, why) = link::answer(link, memory, tables, given);
                 if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
                     asked.wrong.push(why);
                 }
@@ -2144,7 +2180,8 @@ mod tests {
                 // The stack has room below what is used of it, which is not on the edge of a page.
                 let into = register(&ready.start, Reg::Rsp) - LEN - PAGE - 8;
                 ready.start.registers.push((Reg::R9, Value::Word(into)));
-                let ran = run_from(&memory, &ready.start, None, Some(&disk), None, None).unwrap();
+                let ran =
+                    run_from(&memory, &ready.start, None, Some(&disk), None, None, None).unwrap();
                 let tables = register(&ready.start, Reg::Cr3);
                 let read = |at: u64| crate::space::read(&memory, tables, into + at).unwrap();
                 (ran.ended, ran.asked, read(0), read(len.saturating_sub(8)))
@@ -2238,7 +2275,7 @@ mod tests {
                     hears.recv().unwrap();
                     assert!(input.key(30, true));
                 });
-                run_from(&memory, &start, None, None, None, Some(input)).unwrap()
+                run_from(&memory, &start, None, None, None, Some(input), None).unwrap()
             });
             assert_eq!(
                 (ran.ended, ran.asked),
