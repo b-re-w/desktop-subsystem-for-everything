@@ -280,6 +280,8 @@ struct Held {
     is_heard: bool,
     /// The driver was told, and has not got all of them yet.
     is_told: bool,
+    /// How many reports of each number it got.
+    got: [u64; PEN as usize + 1],
     /// The keys that are down: those that go with others, and the rest.
     with_others: u8,
     keys: [u8; KEYS],
@@ -540,6 +542,29 @@ impl Input {
         };
     }
 
+    /// How much of what the user did the guest got, for whoever looks into a start.
+    pub fn tells(&self) -> String {
+        const NAMES: [&str; PEN as usize + 1] = [
+            "",
+            "the keyboard",
+            "the mouse",
+            "the keys of a player",
+            "the mouse that moves",
+            "the fingers",
+            "the pen",
+        ];
+        let held = self.held();
+        let some = NAMES.iter().zip(held.got).filter(|(_, count)| *count != 0);
+        let some: Vec<_> = some
+            .map(|(name, count)| format!("{count} of {name}"))
+            .collect();
+        let waits = held.reports.len();
+        format!(
+            "reports that the guest got: {}, and {waits} wait",
+            some.join(", ")
+        )
+    }
+
     fn done(&self, done: std::io::Result<()>) {
         if let Err(why) = done {
             (self.says)(&format!("the guest was not told of the input: {why}"));
@@ -771,6 +796,7 @@ fn ready(input: &Input, vector: u64) {
     *held = Held {
         raises: held.raises.take(),
         is_heard: vector != 0,
+        got: held.got,
         ..Held::default()
     };
 }
@@ -825,7 +851,9 @@ fn next(
         held.is_told = false;
         put(&bytes)?;
     }
-    held.reports.drain(..count);
+    for report in held.reports.drain(..count).collect::<Vec<_>>() {
+        held.got[usize::from(report.bytes[0])] += 1;
+    }
     // With as many as it had room for, it asks again. With fewer, it hears of the next one.
     held.is_told = !held.reports.is_empty() || count == room as usize;
     Ok(count as u32)
@@ -1087,6 +1115,9 @@ mod tests {
         input.moved(by(5.0, 0.0, 1));
         let all = told(&come(&input, 16));
         assert_eq!(all, [(4, 1, 30_000, 0), (4, 1, 30_005, 0)]);
+        assert!(input
+            .tells()
+            .contains("5 of the mouse that moves, and 0 wait"));
         // A button is down on one of the two alone.
         let place = Mouse {
             screen: (100.0, 100.0),
