@@ -423,6 +423,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-guest-picture"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "dsw-guest-windows"
 version = "0.1.0"
 dependencies = [
