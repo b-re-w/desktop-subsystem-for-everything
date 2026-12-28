@@ -36,5 +36,12 @@ try {
         Copy-Item (Join-Path $folder "$target/release/$program") $Out
     }
 } finally {
-    foreach ($one in $before.GetEnumerator()) { [Environment]::SetEnvironmentVariable($one.Key, $one.Value) }
+    foreach ($one in $before.GetEnumerator()) {
+        # One that was not there is taken away: an empty one is not the same for cargo.
+        if ($null -eq $one.Value) {
+            Remove-Item "Env:$($one.Key)" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item "Env:$($one.Key)" $one.Value
+        }
+    }
 }
