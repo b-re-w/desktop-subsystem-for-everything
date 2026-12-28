@@ -13,6 +13,7 @@ use std::time::UNIX_EPOCH;
 use dsw_nt::linked::Files;
 use dsw_nt::settings::Settings;
 use dsw_volume::tree::{Name, Node, Times, Tree, Which, TOP};
+use sha2::{Digest, Sha256};
 
 use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
@@ -40,6 +41,9 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     (r"Windows\System32\config\BBI", "bbi", true),
     (r"Users\Default\NTUSER.DAT", "ntuser.dat", false),
 ];
+
+/// The driver of the guest's screen, which this program has in itself. Empty where it was built without.
+const SCREEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswscreen.sys"));
 
 /// Whoever is told what goes on, a line at a time.
 type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -72,18 +76,26 @@ impl Source for New {
             let file = fs::File::open(image).map_err(failed)?;
             state += &crate::identity::of(&file).map_err(failed)?;
         }
+        // Another driver is another file on the disk.
+        let sum = Sha256::digest(SCREEN);
+        let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
+        state += &format!("-screen-{}", sum.collect::<String>());
         Ok(state.replace(char::is_whitespace, "-"))
     }
 
     fn given(&self, says: Says<'_>) -> Result<Given, String> {
         let places = self.made.places(says)?;
-        let files = match &self.image {
+        let mut files = match &self.image {
             Some(image) => {
                 let image = crate::settings_of(image)?;
                 settings(&WithOwnParts(&*image, &self.made), says)?
             }
             None => settings(&self.made, says)?,
         };
+        if !SCREEN.is_empty() {
+            let path = format!(r"Windows\{}", dsw_nt::screen::PATH);
+            files.push((path, SCREEN.to_vec()));
+        }
         Ok(Given { places, files })
     }
 }
@@ -121,7 +133,7 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
                 says(&format!("nothing says what a new system has in {path}"));
                 continue;
             }
-            Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file)?,
+            Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file, !SCREEN.is_empty())?,
             Some(file) if path == PROGRAMS => dsw_nt::disk::programs_for_a_start(&file)?,
             Some(file) => file,
         };

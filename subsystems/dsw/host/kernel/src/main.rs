@@ -204,8 +204,6 @@ fn about(files: &dyn Files) -> Result<(), String> {
 
 /// The driver of the disk, which this program has in itself. Empty where it was built without.
 const DRIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswdisk.sys"));
-/// That of the screen, in the same way.
-const SCREEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswscreen.sys"));
 
 /// The disk of the guest: of this computer's own system, where that is a guest's. It gets ready while the kernel does.
 #[cfg(windows)]
@@ -331,7 +329,7 @@ fn once<D: Disk>(
             let read = read.map_err(|why| format!("reading {}: {why}", symbols.display()))?;
             let own = disk.map(|disk| Own {
                 disk,
-                drivers: &[(dsw_nt::disk::PATH, DRIVER), (dsw_nt::screen::PATH, SCREEN)],
+                drivers: &[(dsw_nt::disk::PATH, DRIVER)],
             });
             prepare(&memory, files, &read, &asked.options, own)?
         }
@@ -533,8 +531,8 @@ fn run(
     let used = disk.map(used::Used::new);
     let disk = used.as_ref().map(|used| used as &dyn Disk);
     let ran = run_from(memory, &ready.start, watch, disk, Some(&picture))?;
-    // One that was built without the driver, or for a call, has nobody who would tell of a picture.
-    if disk.is_some() && !SCREEN.is_empty() {
+    // Without a disk there is nobody who would tell of a picture.
+    if disk.is_some() {
         picture.tell(asked.picture.as_deref());
     }
     if let Some(used) = &used {

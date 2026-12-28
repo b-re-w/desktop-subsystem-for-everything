@@ -161,8 +161,8 @@ fn parts(
     Ok(())
 }
 
-/// Adds the driver to the settings of a system: as a service that begins with the kernel, and the device itself, which
-/// nothing else tells of. `set` is the path of the set of settings that holds.
+/// Adds the driver to the settings of a system: as a service, whose file is on the disk of the guest, and the device
+/// itself, which nothing else tells of. `set` is the path of the set of settings that holds.
 ///
 /// The device is there as one that was set up before. The kernel sets up only as much of one as a start needs where
 /// nobody it knows signed the driver, and a display is more: it has a class, a number of its own among the displays, and a
@@ -188,8 +188,8 @@ pub fn add_to_system(all: &mut Settings, set: &str) {
     service.text("ImagePath", PATH);
     service.text("Group", "Video");
     service.text("DisplayName", DESCRIPTION);
-    // A driver of a device, which begins with the kernel. The system starts without it as well.
-    for (name, number) in [("Type", 1), ("Start", 0), ("ErrorControl", 1)] {
+    // A driver of a device, which Windows loads when it comes to the device. The system starts without it as well.
+    for (name, number) in [("Type", 1), ("Start", 3), ("ErrorControl", 1)] {
         service.number(name, number);
     }
     let video = service.key("Video");

@@ -103,7 +103,7 @@ pub fn prepare(
         None => needed(files, SYSTEM)?,
         Some(Some(settings)) => settings.map_err(|why| said("the settings on the disk", why))?,
         Some(None) => {
-            let settings = disk::for_a_start(&needed(files, SYSTEM)?);
+            let settings = disk::for_a_start(&needed(files, SYSTEM)?, false);
             settings.map_err(|why| said(SYSTEM, why))?
         }
     };

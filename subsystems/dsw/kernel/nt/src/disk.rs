@@ -158,13 +158,16 @@ pub fn answer(
     }
 }
 
-/// The settings `file` of a new system for a guest that starts from our disk.
-pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
+/// The settings `file` of a new system for a guest that starts from our disk. With `has_screen` the file of the screen's
+/// driver is on the disk.
+pub fn for_a_start(file: &[u8], has_screen: bool) -> Result<Vec<u8>, String> {
     let hive = Hive::read(file)?;
     let set = current(&hive)?;
     let mut more = Settings::default();
     add_to_system(&mut more, &set);
-    crate::screen::add_to_system(&mut more, &set);
+    if has_screen {
+        crate::screen::add_to_system(&mut more, &set);
+    }
     // There is no file for what has no room in memory: the guest's memory is the host's own, which has one already.
     // A user who wants none says it so too.
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
@@ -575,15 +578,19 @@ mod tests {
 
     #[test]
     fn w_fr8_the_disks_driver_begins_with_the_kernel_by_the_settings() {
-        let system = for_a_start(&made::system()).unwrap();
+        let system = for_a_start(&made::system(), true).unwrap();
         let hive = Hive::read(&system).unwrap();
         let drivers = first(&hive, "ControlSet001", None);
         let paths: Vec<_> = drivers.iter().map(|one| &*one.path).collect();
-        assert_eq!(paths, [PATH, crate::screen::PATH]);
+        assert_eq!(paths, [PATH]);
         assert!(drivers.iter().all(|one| one.list == List::Boot));
-        // A guest that shows nothing is one all the same.
-        let critical: Vec<_> = drivers.iter().map(|one| one.is_critical).collect();
-        assert_eq!(critical, [true, false]);
+        assert!(drivers[0].is_critical);
+        // That of the screen comes with its device, from the disk, and only where its file is.
+        const SCREEN: &str = r"ControlSet001\Services\dswscreen";
+        let screen = hive.key(SCREEN).unwrap();
+        assert_eq!(screen.number("Start"), Some(3));
+        let without = for_a_start(&made::system(), false).unwrap();
+        assert!(Hive::read(&without).unwrap().key(SCREEN).is_none());
         assert!(is_first_start(&system).unwrap());
         assert!(!is_first_start(&made::system()).unwrap());
         // Windows makes the accounts and the secrets itself while it is being installed, and that has an end.
@@ -599,7 +606,7 @@ mod tests {
         let key = has_name.key(r"ControlSet001\Control\ComputerName\ComputerName");
         key.text("ComputerName", "GUEST");
         let has_name = settings::with(&made::system(), &has_name).unwrap();
-        let has_name = for_a_start(&has_name).unwrap();
+        let has_name = for_a_start(&has_name, false).unwrap();
         let key = Hive::read(&has_name).unwrap().key(parameters).unwrap();
         for one in ["Hostname", "NV Hostname"] {
             assert_eq!(key.text(one).as_deref(), Some("GUEST"));
@@ -607,7 +614,7 @@ mod tests {
         let mut copied = Settings::default();
         copied.key("Setup").number("Respecialize", 1);
         let copied = settings::with(&made::system(), &copied).unwrap();
-        let copied = for_a_start(&copied).unwrap();
+        let copied = for_a_start(&copied, false).unwrap();
         let key = Hive::read(&copied).unwrap().key("Setup").unwrap();
         assert_eq!(key.number("Respecialize"), Some(0));
         let end = setup.text("CmdLine").unwrap();
