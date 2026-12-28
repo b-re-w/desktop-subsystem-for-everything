@@ -294,6 +294,9 @@ mod tests {
                     <securityDescriptor name="Own"/>
                 </directory>
                 <directory destinationPath="$(runtime.system32)\config\"/>
+                <directory destinationPath="$(runtime.documentsSettings)" attributes="readOnly"/>
+                <directory destinationPath="$(runtime.startup)"/>
+                <directory destinationPath="$(runtime.programFilesX86)\x"/>
                 <directory destinationPath="$(runtime.unknown)\x"/>
             </directories>
             <trustInfo><securityDescriptorDefinitions>
@@ -342,6 +345,13 @@ mod tests {
                 ),
                 folder("$Recycle.Bin", 0x2007, Some("D:P(A;;GA;;;SY)")),
                 folder(r"Windows\System32\config", 0, None),
+                folder("Users", 1, None),
+                folder(
+                    r"ProgramData\Microsoft\Windows\Start Menu\Programs\Startup",
+                    0,
+                    None
+                ),
+                folder(r"Program Files (x86)\x", 0, None),
             ]
         );
         assert!(read_out(true).contains(&folder(r"Windows\SysWOW64\config", 0, None)));
