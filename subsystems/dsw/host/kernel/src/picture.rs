@@ -58,6 +58,10 @@ impl Screen for Picture {
     fn whole(&self) {
         self.0.borrow_mut().pictures += 1;
     }
+
+    fn tells(&self, what: &str) {
+        println!("the screen's driver: {what}");
+    }
 }
 
 impl Picture {

@@ -15,9 +15,26 @@
 #define ASK_SHOWN 2
 #define ASK_PARTS 3
 #define ASK_REFUSED 4
+#define ASK_STEP 5
+
+/* How far the driver came, which ASK_STEP tells with what came of it. */
+#define STEP_BEGAN 0
+#define STEP_KNOWN 1
+#define STEP_TAKEN 2
+#define STEP_ADDED 3
+#define STEP_STARTED 4
+#define STEP_STOPPED 5
 
 /* What it is asked with, and 0 for what it did. */
 ULONG DswAskScreen(ULONG64 What, ULONG64 One, ULONG64 Other, PVOID Memory);
+
+/* Has the process know what came of a step, and gives that back. Each comes once for a device. */
+static NTSTATUS
+Told(_In_ ULONG Step, _In_ NTSTATUS Status)
+{
+    (VOID)DswAskScreen(ASK_STEP, Step, (ULONG)Status, NULL);
+    return Status;
+}
 
 #define TAG 'sWSD'
 #define SOURCE 0
@@ -91,10 +108,10 @@ ScreenAdd(IN_CONST_PDEVICE_OBJECT Device, OUT_PPVOID Context)
     *Context = NULL;
     screen = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*screen), TAG);
     if (screen == NULL) {
-        return STATUS_NO_MEMORY;
+        return Told(STEP_ADDED, STATUS_NO_MEMORY);
     }
     *Context = screen;
-    return STATUS_SUCCESS;
+    return Told(STEP_ADDED, STATUS_SUCCESS);
 }
 
 NTSTATUS
@@ -123,11 +140,11 @@ ScreenStart(
     RtlCopyMemory(&screen->Dxgk, Interface, min(sizeof(screen->Dxgk), Interface->Size));
     if (DswAskScreen(ASK_ABOUT, 0, sizeof(screen->About), &screen->About) != 0 || screen->About.Width == 0 ||
         screen->About.Height == 0) {
-        return STATUS_NO_SUCH_DEVICE;
+        return Told(STEP_STARTED, STATUS_NO_SUCH_DEVICE);
     }
     *Sources = 1;
     *Children = 1;
-    return STATUS_SUCCESS;
+    return Told(STEP_STARTED, STATUS_SUCCESS);
 }
 
 /* Has the process know that nothing is shown any more. */
@@ -145,7 +162,7 @@ NTSTATUS
 ScreenStop(IN_CONST_PVOID Context)
 {
     Nothing(Context);
-    return STATUS_SUCCESS;
+    return Told(STEP_STOPPED, STATUS_SUCCESS);
 }
 
 VOID
@@ -737,11 +754,25 @@ ScreenOfSystemWrite(
     UNREFERENCED_PARAMETER(Top);
 }
 
+/* What Windows' part of the driver does for a new device. */
+static PDRIVER_ADD_DEVICE SystemAdd;
+
+DRIVER_ADD_DEVICE ScreenTake;
+
+/* The same, and what came of it is told. */
+NTSTATUS
+ScreenTake(_In_ PDRIVER_OBJECT Driver, _In_ PDEVICE_OBJECT Device)
+{
+    return Told(STEP_TAKEN, SystemAdd(Driver, Device));
+}
+
 NTSTATUS
 DriverEntry(_In_ PDRIVER_OBJECT Driver, _In_ PUNICODE_STRING Settings)
 {
     KMDDOD_INITIALIZATION_DATA data;
+    NTSTATUS status;
 
+    (VOID)Told(STEP_BEGAN, STATUS_SUCCESS);
     RtlZeroMemory(&data, sizeof(data));
     data.Version = DXGKDDI_INTERFACE_VERSION;
     data.DxgkDdiAddDevice = ScreenAdd;
@@ -772,5 +803,11 @@ DriverEntry(_In_ PDRIVER_OBJECT Driver, _In_ PUNICODE_STRING Settings)
     data.DxgkDdiStopDeviceAndReleasePostDisplayOwnership = ScreenStopAndRelease;
     data.DxgkDdiSystemDisplayEnable = ScreenOfSystem;
     data.DxgkDdiSystemDisplayWrite = ScreenOfSystemWrite;
-    return DxgkInitializeDisplayOnlyDriver(Driver, Settings, &data);
+    status = Told(STEP_KNOWN, DxgkInitializeDisplayOnlyDriver(Driver, Settings, &data));
+    /* Windows' part of the driver takes a device before it asks this one to, and may refuse it without a word. */
+    if (NT_SUCCESS(status) && Driver->DriverExtension->AddDevice != NULL) {
+        SystemAdd = Driver->DriverExtension->AddDevice;
+        Driver->DriverExtension->AddDevice = ScreenTake;
+    }
+    return status;
 }

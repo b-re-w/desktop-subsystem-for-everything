@@ -18,6 +18,17 @@ const MODE: u64 = 1;
 const SHOWN: u64 = 2;
 const PARTS: u64 = 3;
 const REFUSED: u64 = 4;
+const STEP: u64 = 5;
+
+/// How far the driver came, by the number that it tells of a step with.
+const STEPS: [&str; 6] = [
+    "it was loaded",
+    "it told Windows what it can do",
+    "Windows took the device for it",
+    "it was given the device",
+    "it started the device",
+    "it stopped the device",
+];
 /// What is answered for one that was not done.
 const WRONG: u32 = 1;
 
@@ -49,6 +60,11 @@ pub trait Screen {
 
     /// With what came until now the picture is whole.
     fn whole(&self);
+
+    /// What the driver tells of itself, as it comes: each step of its start, and what came of it.
+    fn tells(&self, what: &str) {
+        let _ = what;
+    }
 }
 
 /// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered, and 0 when it
@@ -91,6 +107,13 @@ pub fn answer(
         REFUSED => Err(format!(
             "Windows asked the screen's driver about {one}, which it has no answer to"
         )),
+        STEP => match usize::try_from(one).ok().and_then(|one| STEPS.get(one)) {
+            Some(step) => {
+                screen.tells(&format!("{step}: {other:#x}"));
+                Ok(())
+            }
+            None => Err(format!("the screen's driver tells of a step {one}")),
+        },
         what => Err(format!("the screen's driver asks for {what}")),
     };
     match done {
@@ -243,6 +266,10 @@ mod tests {
         fn whole(&self) {
             self.0.borrow_mut().push("whole".to_owned());
         }
+
+        fn tells(&self, what: &str) {
+            self.0.borrow_mut().push(what.to_owned());
+        }
     }
 
     #[test]
@@ -286,6 +313,9 @@ mod tests {
         assert_eq!(ask([MODE, 640, 480, 0]).0, 0);
         assert_eq!(ask([SHOWN, 1, 0, 0]).0, 0);
         assert_eq!(screen.0.take(), ["640 by 480", "shown true"]);
+        assert_eq!(ask([STEP, 2, 0xC000_00BB, 0]).0, 0);
+        let step = "Windows took the device for it: 0xc00000bb";
+        assert_eq!(screen.0.take(), [step]);
         assert_eq!(ask([ABOUT, 0, 8, KERNEL + told_at + 512]).0, 0);
         let mut about = [0; 8];
         memory.read(told_at + 512, &mut about).unwrap();
@@ -297,6 +327,7 @@ mod tests {
             [MODE, 1 << 32, 1, 0],
             [MODE, 20_000, 1, 0],
             [ABOUT, 0, 4, KERNEL + told_at],
+            [STEP, 6, 0, 0],
             [9, 0, 0, 0],
         ] {
             let (answer, why) = ask(given);
