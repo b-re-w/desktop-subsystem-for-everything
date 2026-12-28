@@ -3,8 +3,10 @@
 
 use std::path::Path;
 
+use dsx_window::notice_connected;
+
 use crate::integration::menu;
-use crate::{connected, features, notices, system_pieces};
+use crate::{features, notices, system_pieces};
 
 /// Whether to open `app` of a distribution: at once when some of it is here or the computer has a connection, and
 /// else as soon as it has one. False when the user cancels.
@@ -14,5 +16,5 @@ pub fn may_open(state: &Path, programs: &Path, id: &str, app: &str) -> Result<bo
     };
     let name = menu::label(state, id, app);
     let reconnects = system_pieces::reconnects().map_err(|why| why.to_string())?;
-    connected::may_open(&reconnects, &notices::program(programs), &name, bytes)
+    notice_connected::may_open(&reconnects, &notices::program(programs), &name, bytes)
 }

@@ -13,8 +13,8 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{ChildStdin, Command, ExitCode, Stdio};
 
+use crate::widget_windows::ScreenRect;
 use dsx_base::ui_language::UiLanguage;
-use dsx_window::widget_windows::ScreenRect;
 
 #[cfg(target_os = "linux")]
 #[path = "notice.linux.rs"]

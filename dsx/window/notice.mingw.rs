@@ -5,8 +5,8 @@
 use std::mem::size_of;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use dsx_window::compositor::fluent_dialog::{self, DialogText, Request};
-use dsx_window::widget_windows::ScreenRect;
+use crate::compositor::fluent_dialog::{self, DialogText, Request};
+use crate::widget_windows::ScreenRect;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{

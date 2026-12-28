@@ -1,12 +1,12 @@
-//! How DSL shows its notices ([`crate::notice`]): `dsl-open` does, in the user's language, and on Windows over the
+//! How DSL shows its notices ([`dsx_window::notice`]): `dsl-open` does, in the user's language, and on Windows over the
 //! window of the program that one is about.
 
 use std::path::{Path, PathBuf};
 
+use dsx_window::notice::Own;
 use dsx_window::widget_windows::ScreenRect;
 
 use crate::integration::menu;
-use crate::notice::Own;
 
 /// The program that shows them, in the folder of DSL's programs.
 pub fn program(programs: &Path) -> PathBuf {

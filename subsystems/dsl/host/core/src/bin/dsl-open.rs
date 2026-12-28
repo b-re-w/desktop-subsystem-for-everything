@@ -18,7 +18,8 @@ use std::process::ExitCode;
 
 use dsl_host_core::features;
 use dsl_host_core::integration::opener::{self, Asked};
-use dsl_host_core::{notice, notices};
+use dsl_host_core::notices;
+use dsx_window::notice;
 
 #[cfg(target_os = "macos")]
 #[path = "../../../platform/macos/integration/bundle.rs"]
