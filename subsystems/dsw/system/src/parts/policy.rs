@@ -42,7 +42,7 @@ pub fn kept(told: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         let said = one.text().unwrap_or_default();
-        let number = |said: &str| said.parse().ok().map(|number: u32| number.to_le_bytes());
+        let number = |said: &str| number(said).map(u32::to_le_bytes);
         let value = match kind {
             // The last kind is a number that those of several licences are added up to.
             "Int" | "Sum" => number(said).map(|number| (NUMBER, number.to_vec())),
@@ -79,6 +79,12 @@ pub fn kept(told: &str) -> Result<Vec<u8>, String> {
     let top = [TOP + len + end, len, end, 0, 1];
     let top: Vec<u8> = top.into_iter().flat_map(u32::to_le_bytes).collect();
     Ok([&top[..], &inside, &END].concat())
+}
+
+/// The number that `said` says in 32 bits. One below zero, such as `-1` for no limit, has the bits of its kind.
+fn number(said: &str) -> Option<u32> {
+    let below = || said.parse().ok().map(|number: i32| number as u32);
+    said.parse().ok().or_else(below)
 }
 
 /// The bytes that `said` says with 64 letters.
@@ -148,6 +154,18 @@ mod tests {
             bytes("//+///////8="),
             Some(vec![255, 255, 191, 255, 255, 255, 255, 255])
         );
+        // One without a limit, and the ends of what there is room for.
+        for (said, expected) in [
+            ("-1", Some(u32::MAX)),
+            ("-2147483648", Some(1 << 31)),
+            ("4294967295", Some(u32::MAX)),
+            ("-2147483649", None),
+            ("4294967296", None),
+            ("", None),
+            ("0x1", None),
+        ] {
+            assert_eq!(number(said), expected, "{said}");
+        }
         // Nothing is made up for what is not understood.
         for (from, to) in [
             (">48<", ">many<"),
