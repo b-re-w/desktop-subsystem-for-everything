@@ -20,7 +20,7 @@
 #include <asm/host.h>
 
 #ifdef CONFIG_HOSTED_ARM64
-#define WAYS	8
+#define WAYS	10
 #define TOLD	(&current->thread.door.state)
 
 /*
@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	6
+#define WAYS	8
 #define TOLD	true
 #define AC	0x40000
 
@@ -144,6 +144,9 @@ static const char *wrong_fixups(void)
 		return "a word that was changed is not said to be, or its memory stays open";
 	if (goes_on(unrung, 9, 0, &old, &open, 0) != 0)
 		return "a processor that was not rung is said to be";
+	if (goes_on(goes_to(way_in(hosted_direct_save)), 9, 0, &old, &open, 0) ||
+	    goes_on(goes_to(way_in(hosted_direct_load)), 9, 0, &old, &open, 0))
+		return "registers that were not all kept or given are said to be";
 #ifndef CONFIG_HOSTED_ARM64
 	if (goes_on(goes_to(way_in(hosted_direct_entry)), 0, 0, &old, &open, 0) != 1)
 		return "a page that is not in the program's tables is said to be";
@@ -159,6 +162,7 @@ static const char *wrong_fixups(void)
 
 static const char *wrong_outside(void)
 {
+	static u8 registers[576] __aligned(64);
 	char to[8] = "before", from[8] = "after";
 	u32 word = 3, old = 3;
 
@@ -175,6 +179,14 @@ static const char *wrong_outside(void)
 		return "a processor is rung outside";
 	if (hosted_entry_new(PAGE_SIZE, 0, PAGE_SIZE))
 		return "the compartment's tables are written outside";
+	memset(registers, 0x5a, sizeof(registers));
+#ifdef CONFIG_HOSTED_ARM64
+	if (hosted_direct_save(registers, TOLD) || hosted_direct_load(registers, TOLD) ||
+#else
+	if (hosted_direct_save(registers) || hosted_direct_load(registers) ||
+#endif
+	    memchr_inv(registers, 0x5a, sizeof(registers)))
+		return "the registers of the host's thread are taken for a program's";
 #ifdef CONFIG_HOSTED_ARM64
 	if (hosted_direct_counter(TOLD) != ~0UL || hosted_direct_forget(TOLD))
 		return "the compartment's counter or tables are used outside";

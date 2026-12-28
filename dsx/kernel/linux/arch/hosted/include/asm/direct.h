@@ -47,6 +47,12 @@ bool hosted_direct_ring(unsigned long cpu, hosted_direct_told told);
 u64 hosted_direct_counter(hosted_direct_told told);
 /* Has every processor forget what it looked up in the kernel's tables of the compartment. False outside. */
 bool hosted_direct_forget(hosted_direct_told told);
+/*
+ * The thread's floating point and vector registers, but for SVE's, into a struct fpsimd_context behind its
+ * head, and from there. False outside, or when it was not done.
+ */
+bool hosted_direct_save(void *record, hosted_direct_told told);
+bool hosted_direct_load(const void *record, hosted_direct_told told);
 #else
 /* Whether the processor refuses a program's memory unless it is opened (SMAP). */
 typedef bool hosted_direct_told;
@@ -61,6 +67,13 @@ bool hosted_ring(unsigned long cpu);
  */
 unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
 				  unsigned long base);
+/*
+ * The thread's floating point and vector registers, all that XCR0 has, into an XSAVE area of the standard
+ * form at a multiple of 64 bytes, and from there. False outside, or when it was not done. Nobody looks
+ * over what is loaded: an area that the processor refuses ends the program's process.
+ */
+bool hosted_direct_save(void *area);
+bool hosted_direct_load(const void *area);
 #endif
 unsigned long hosted_direct_clear(void *user, unsigned long count, hosted_direct_told told);
 bool hosted_direct_word(u32 *word, u32 *old, u32 new, hosted_direct_told told);

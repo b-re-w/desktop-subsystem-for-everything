@@ -269,6 +269,79 @@ SYM_FUNC_START(hosted_direct_forget)
 SYM_FUNC_END(hosted_direct_forget)
 	WAY	.Lforget_begin, .Lforget_end, hosted_direct_not
 
+/*
+ * bool hosted_direct_save(struct fpsimd_context *record, const u32 *state)
+ *
+ * The thread's floating point and vector registers behind the head of `record`. False outside of a
+ * compartment, where they are another thread's, and where the thread left before all was written.
+ */
+SYM_FUNC_START(hosted_direct_save)
+.Lsave_begin:
+	INSIDE	x1, w2, .Lsave_not
+	mrs	x2, fpsr
+	mrs	x3, fpcr
+	stp	w2, w3, [x0, #8]
+	stp	q0, q1, [x0, #16]
+	stp	q2, q3, [x0, #48]
+	stp	q4, q5, [x0, #80]
+	stp	q6, q7, [x0, #112]
+	stp	q8, q9, [x0, #144]
+	stp	q10, q11, [x0, #176]
+	stp	q12, q13, [x0, #208]
+	stp	q14, q15, [x0, #240]
+	stp	q16, q17, [x0, #272]
+	stp	q18, q19, [x0, #304]
+	stp	q20, q21, [x0, #336]
+	stp	q22, q23, [x0, #368]
+	stp	q24, q25, [x0, #400]
+	stp	q26, q27, [x0, #432]
+	stp	q28, q29, [x0, #464]
+	stp	q30, q31, [x0, #496]
+.Lsave_end:
+	mov	w0, #1
+	ret
+.Lsave_not:
+	mov	w0, #0
+	ret
+SYM_FUNC_END(hosted_direct_save)
+	WAY	.Lsave_begin, .Lsave_end, hosted_direct_not
+
+/*
+ * bool hosted_direct_load(const struct fpsimd_context *record, const u32 *state)
+ *
+ * The other way. Where the thread left in between the host gives it all of them once more.
+ */
+SYM_FUNC_START(hosted_direct_load)
+.Lload_begin:
+	INSIDE	x1, w2, .Lload_not
+	ldp	w2, w3, [x0, #8]
+	ldp	q0, q1, [x0, #16]
+	ldp	q2, q3, [x0, #48]
+	ldp	q4, q5, [x0, #80]
+	ldp	q6, q7, [x0, #112]
+	ldp	q8, q9, [x0, #144]
+	ldp	q10, q11, [x0, #176]
+	ldp	q12, q13, [x0, #208]
+	ldp	q14, q15, [x0, #240]
+	ldp	q16, q17, [x0, #272]
+	ldp	q18, q19, [x0, #304]
+	ldp	q20, q21, [x0, #336]
+	ldp	q22, q23, [x0, #368]
+	ldp	q24, q25, [x0, #400]
+	ldp	q26, q27, [x0, #432]
+	ldp	q28, q29, [x0, #464]
+	ldp	q30, q31, [x0, #496]
+	msr	fpsr, x2
+	msr	fpcr, x3
+.Lload_end:
+	mov	w0, #1
+	ret
+.Lload_not:
+	mov	w0, #0
+	ret
+SYM_FUNC_END(hosted_direct_load)
+	WAY	.Lload_begin, .Lload_end, hosted_direct_not
+
 	.pushsection .rodata.hosted_direct, "a", %progbits
 	.globl	hosted_direct_ways_end
 hosted_direct_ways_end:
