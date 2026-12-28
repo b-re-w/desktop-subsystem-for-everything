@@ -29,6 +29,7 @@ dsw-system = { path = "../../system" }
 dsw-volume = { path = "../../volume" }
 # What the kernel's maker gives on the web alone.
 dsx-api = { path = "../../../../dsx/api" }
+dsx-base = { path = "../../../../dsx/base" }
 dsx-files = { path = "../../../../dsx/files" }
 dsx-memory = { path = "../../../../dsx/memory" }
 dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-linux"] }

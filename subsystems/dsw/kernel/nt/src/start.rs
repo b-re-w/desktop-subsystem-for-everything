@@ -10,6 +10,8 @@ use crate::hive::Hive;
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
 use crate::release::Release;
+#[cfg(target_arch = "x86_64")]
+use crate::screen::{self, Screen};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
 use crate::Result;
@@ -84,7 +86,7 @@ fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
 /// Makes the kernel of the system in `files` ready in `memory`, which is new. `symbols` is the file of
 /// symbols that belongs to the kernel.
 ///
-/// With `own` it starts from that disk. Its driver is signed for a test, and the system is told to take such ones.
+/// With `own` it starts from that disk. The drivers there are signed for a test, and the system is told to take such ones.
 pub fn prepare(
     memory: &Pool,
     files: &dyn Files,
@@ -117,17 +119,18 @@ pub fn prepare(
         drivers: &drivers::first(&hive, &current(&hive)?, own.map(|_| disk::FILE_SYSTEM)),
         disk: own.map(|own| own.disk),
     };
-    let driver = own.map(|own| own.driver);
+    let drivers = own.map_or(&[][..], |own| own.drivers);
     let read = begun.elapsed();
-    let mut ready = make_ready(memory, &WithOwn { files, driver }, symbols, found, &options)?;
+    let files = WithOwn { files, drivers };
+    let mut ready = make_ready(memory, &files, symbols, found, &options)?;
     ready.spent.insert(0, ("reading the settings", read));
     Ok(ready)
 }
 
-/// The files of the system and our own driver, which is no file of its.
+/// The files of the system and our own drivers, which are no files of its.
 struct WithOwn<'a> {
     files: &'a dyn Files,
-    driver: Option<&'a [u8]>,
+    drivers: &'a [(&'a str, &'a [u8])],
 }
 
 impl Files for WithOwn<'_> {
@@ -148,9 +151,11 @@ impl Files for WithOwn<'_> {
     }
 
     fn driver(&self, path: &str) -> Result<Option<Program>> {
-        match self.driver.filter(|_| path == disk::PATH) {
+        match self.drivers.iter().find(|(own, _)| *own == path) {
+            // One that this program was built without.
+            Some((_, [])) => Ok(None),
             // It is a part of this very program, so nobody has to say whose it is.
-            Some(driver) => Ok(Some(Program {
+            Some((_, driver)) => Ok(Some(Program {
                 bytes: driver.to_vec(),
                 is_checked: true,
             })),
@@ -311,7 +316,7 @@ pub struct Asked {
     pub written: Vec<u32>,
     /// The ports it used, of which no device is at any, and how often.
     pub ports: BTreeMap<u16, u64>,
-    /// What it asked the disk for, and what of that was wrong, the first few.
+    /// What it asked the disk for, and what of that and of what it told the screen was wrong, the first few.
     pub disk: disk::Counts,
     pub wrong: Vec<String>,
 }
@@ -495,18 +500,19 @@ fn its_own(
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
 pub fn run(memory: &Pool, start: &Start, watch: Option<Watch<'_>>) -> Result<Ran> {
-    run_from(memory, start, watch, None)
+    run_from(memory, start, watch, None, None)
 }
 
-/// As [`run`], with the disk that the kernel starts from.
+/// As [`run`], with the disk that the kernel starts from and the screen that it shows its picture on.
 #[cfg(target_arch = "x86_64")]
 pub fn run_from(
     memory: &Pool,
     start: &Start,
     mut watch: Option<Watch<'_>>,
     disk: Option<&dyn Disk>,
+    screen: Option<&dyn Screen>,
 ) -> Result<Ran> {
-    /// How many of the things that went wrong with the disk are kept.
+    /// How many of the things that went wrong with the disk and the screen are kept.
     const KEPT: usize = 8;
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
     let made = match &watch {
@@ -619,6 +625,20 @@ pub fn run_from(
                     }
                     None => continue,
                 };
+                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
+                    asked.wrong.push(why);
+                }
+                bare.give(answer.into()).map_err(failed)?;
+            }
+            Left::PortRead {
+                port: screen::PORT, ..
+            } if screen.is_some() => {
+                let standing = bare.standing().map_err(failed)?;
+                let Some(screen) = screen else {
+                    continue;
+                };
+                let (tables, given) = (standing.tables, standing.given);
+                let (answer, why) = screen::answer(screen, memory, tables, given);
                 if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
                     asked.wrong.push(why);
                 }
@@ -2089,7 +2109,7 @@ mod tests {
                 // The stack has room below what is used of it, which is not on the edge of a page.
                 let into = register(&ready.start, Reg::Rsp) - LEN - PAGE - 8;
                 ready.start.registers.push((Reg::R9, Value::Word(into)));
-                let ran = run_from(&memory, &ready.start, None, Some(&disk)).unwrap();
+                let ran = run_from(&memory, &ready.start, None, Some(&disk), None).unwrap();
                 let tables = register(&ready.start, Reg::Cr3);
                 let read = |at: u64| crate::space::read(&memory, tables, into + at).unwrap();
                 (ran.ended, ran.asked, read(0), read(len.saturating_sub(8)))

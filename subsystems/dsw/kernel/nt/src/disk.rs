@@ -66,11 +66,11 @@ pub trait Disk {
     }
 }
 
-/// The disk of a start, and the driver for it, which is this project's own.
+/// The disk of a start, and the drivers that are this project's own: each with its path below the folder of the system.
 #[derive(Clone, Copy)]
 pub struct Own<'a> {
     pub disk: &'a dyn Disk,
-    pub driver: &'a [u8],
+    pub drivers: &'a [(&'a str, &'a [u8])],
 }
 
 /// How often the disk was asked, and for how much.
@@ -164,6 +164,7 @@ pub fn for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
     let set = current(&hive)?;
     let mut more = Settings::default();
     add_to_system(&mut more, &set);
+    crate::screen::add_to_system(&mut more, &set);
     // There is no file for what has no room in memory: the guest's memory is the host's own, which has one already.
     // A user who wants none says it so too.
     let memory = more.key(&format!(r"{set}\Control\Session Manager\Memory Management"));
@@ -577,9 +578,12 @@ mod tests {
         let system = for_a_start(&made::system()).unwrap();
         let hive = Hive::read(&system).unwrap();
         let drivers = first(&hive, "ControlSet001", None);
-        assert_eq!(drivers.len(), 1);
-        assert_eq!((&*drivers[0].path, drivers[0].list), (PATH, List::Boot));
-        assert!(drivers[0].is_critical);
+        let paths: Vec<_> = drivers.iter().map(|one| &*one.path).collect();
+        assert_eq!(paths, [PATH, crate::screen::PATH]);
+        assert!(drivers.iter().all(|one| one.list == List::Boot));
+        // A guest that shows nothing is one all the same.
+        let critical: Vec<_> = drivers.iter().map(|one| one.is_critical).collect();
+        assert_eq!(critical, [true, false]);
         assert!(is_first_start(&system).unwrap());
         assert!(!is_first_start(&made::system()).unwrap());
         // Windows makes the accounts and the secrets itself while it is being installed, and that has an end.
