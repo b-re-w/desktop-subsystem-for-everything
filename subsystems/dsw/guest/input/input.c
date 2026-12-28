@@ -12,6 +12,7 @@
 #define ASK_READY 0
 #define ASK_NEXT 1
 #define ASK_STEP 2
+#define ASK_SAID 3
 
 /* How far the driver came, which ASK_STEP tells with a number. */
 #define STEP_BEGAN 0
@@ -36,6 +37,18 @@ typedef struct _REPORT {
 } REPORT;
 C_ASSERT(sizeof(REPORT) == 32);
 
+/* The numbers of the reports that Windows says something to as well. */
+#define REPORT_MOUSE 2
+
+/* The two wheels of a mouse. Each turns by whole notches, until Windows says that it takes parts of them (a resolution
+ * multiplier): a notch is 120 then, as it is in every message of a wheel. */
+#define WHEELS \
+    0xA1, 0x02, 0x09, 0x48, 0x15, 0x00, 0x25, 0x01, 0x35, 0x01, 0x45, 0x78, 0x75, 0x02, 0x95, 0x01, 0xB1, 0x02, \
+    0x35, 0x00, 0x45, 0x00, 0x09, 0x38, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x81, 0x06, 0xC0, \
+    0xA1, 0x02, 0x09, 0x48, 0x15, 0x00, 0x25, 0x01, 0x35, 0x01, 0x45, 0x78, 0x75, 0x02, 0x95, 0x01, 0xB1, 0x02, \
+    0x35, 0x00, 0x45, 0x00, 0x75, 0x04, 0xB1, 0x03, 0x05, 0x0C, 0x0A, 0x38, 0x02, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, \
+    0x75, 0x10, 0x81, 0x06, 0xC0
+
 /* The keys, buttons and wheels that there are. The reports of kernel/nt/src/input.rs have this form. */
 static const UCHAR Descriptor[] = {
     /* A keyboard: the eight keys that go with others, and a bit for each of the rest. */
@@ -49,8 +62,7 @@ static const UCHAR Descriptor[] = {
     0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02,
     0x75, 0x03, 0x95, 0x01, 0x81, 0x03,
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
-    0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
-    0x05, 0x0C, 0x0A, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06,
+    WHEELS,
     0xC0, 0xC0,
     /* The keys of a player and of a browser: the one that is down. */
     0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03,
@@ -74,6 +86,8 @@ typedef struct _INPUT {
     /* Of what is told once. */
     BOOLEAN Waited;
     BOOLEAN Heard;
+    /* What Windows said last of the wheels. */
+    UCHAR Wheels;
     PKINTERRUPT Interrupt;
     KDPC Dpc;
 } INPUT, *PINPUT;
@@ -408,6 +422,49 @@ Answer(_In_ PIRP Irp, _In_reads_bytes_(Length) const VOID *Bytes, _In_ ULONG Len
     return Complete(Irp, STATUS_SUCCESS, Length);
 }
 
+/* Windows says something to the report that has a number: how the wheels are to turn. The process hears it, and it is kept
+ * for when Windows asks. */
+static NTSTATUS
+Said(_Inout_ PINPUT Input, _In_ PIRP Irp)
+{
+    const HID_XFER_PACKET *packet = Irp->UserBuffer;
+
+    if (packet == NULL || packet->reportBuffer == NULL || packet->reportBufferLen < 2) {
+        return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
+    }
+    switch (packet->reportId) {
+    case REPORT_MOUSE:
+        Input->Wheels = packet->reportBuffer[1];
+        break;
+    default:
+        return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
+    }
+    (VOID)DswAskInput(ASK_SAID, packet->reportId, packet->reportBuffer[1], NULL);
+    return Complete(Irp, STATUS_SUCCESS, packet->reportBufferLen);
+}
+
+/* Windows asks for what is said beside the reports. */
+static NTSTATUS
+Feature(_In_ const INPUT *Input, _In_ PIRP Irp)
+{
+    const HID_XFER_PACKET *packet = Irp->UserBuffer;
+    UCHAR value;
+
+    if (packet == NULL || packet->reportBuffer == NULL || packet->reportBufferLen < 2) {
+        return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
+    }
+    switch (packet->reportId) {
+    case REPORT_MOUSE:
+        value = Input->Wheels;
+        break;
+    default:
+        return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
+    }
+    packet->reportBuffer[0] = packet->reportId;
+    packet->reportBuffer[1] = value;
+    return Complete(Irp, STATUS_SUCCESS, 2);
+}
+
 NTSTATUS
 InputControl(_In_ PDEVICE_OBJECT Device, _Inout_ PIRP Irp)
 {
@@ -448,6 +505,10 @@ InputControl(_In_ PDEVICE_OBJECT Device, _Inout_ PIRP Irp)
         IoCsqInsertIrp(&input->Queue, Irp, NULL);
         HandOn(input);
         return STATUS_PENDING;
+    case IOCTL_HID_SET_FEATURE:
+        return Said(input, Irp);
+    case IOCTL_HID_GET_FEATURE:
+        return Feature(input, Irp);
     case IOCTL_HID_ACTIVATE_DEVICE:
     case IOCTL_HID_DEACTIVATE_DEVICE:
         return Complete(Irp, STATUS_SUCCESS, 0);

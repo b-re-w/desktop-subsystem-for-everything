@@ -20,6 +20,8 @@ const READY: u64 = 0;
 /// How many reports it has room for at the address, and how many bytes that is. The answer is how many came.
 const NEXT: u64 = 1;
 const STEP: u64 = 2;
+/// Windows said something to the report of the number, and this is the first byte of it.
+const SAID: u64 = 3;
 
 /// How far the driver came, by the number that it tells of a step with.
 const STEPS: [&str; 7] = [
@@ -180,8 +182,35 @@ struct Held {
     keys: [u8; KEYS],
     player: u16,
     buttons: u8,
-    /// What the wheel turned beyond whole notches.
-    turned: (f32, f32),
+    wheels: Wheels,
+}
+
+/// The two wheels of a mouse.
+#[derive(Default)]
+struct Wheels {
+    /// What they turned beyond what was told, in notches: to the right, and up.
+    rest: (f32, f32),
+    /// What Windows said of how they are to turn: two bits for the one that goes up, and two for the other.
+    said: u8,
+}
+
+impl Wheels {
+    /// How far they are to be told to have turned when they turn by `turned` notches: to the right, and up.
+    fn turn(&mut self, turned: (f32, f32)) -> (i16, i16) {
+        /// The parts that a notch has for Windows.
+        const PARTS: f32 = 120.0;
+        let one = |rest: &mut f32, turned: f32, takes_parts: bool| {
+            let parts = if takes_parts { PARTS } else { 1.0 };
+            let all = *rest + turned;
+            // A part of a notch is no number that is exact here, so the nearest one that is not beyond it counts.
+            let whole = (all * parts * 1.000_01).trunc();
+            *rest = all - whole / parts;
+            whole.clamp(-32767.0, 32767.0) as i16
+        };
+        let right = one(&mut self.rest.0, turned.0, self.said & 0b1100 != 0);
+        let up = one(&mut self.rest.1, turned.1, self.said & 0b11 != 0);
+        (right, up)
+    }
 }
 
 impl Held {
@@ -311,18 +340,11 @@ impl Input {
         };
         let (x, y) = mouse.at;
         let (width, height) = mouse.screen;
-        let notches = |rest: &mut f32, turned: f32| {
-            let all = *rest + turned;
-            let whole = all.trunc().clamp(-127.0, 127.0);
-            *rest = all - all.trunc();
-            whole as i8
-        };
-        let right = notches(&mut held.turned.0, mouse.wheel.0);
-        let up = notches(&mut held.turned.1, mouse.wheel.1);
+        let (right, up) = held.wheels.turn(mouse.wheel);
         let mut bytes = vec![MOUSE, mouse.buttons];
         bytes.extend(place(x, width).to_le_bytes());
         bytes.extend(place(y, height).to_le_bytes());
-        bytes.extend([up as u8, right as u8]);
+        bytes.extend([up, right].map(i16::to_le_bytes).concat());
         let is_place = held.buttons == mouse.buttons && (right, up) == (0, 0);
         held.buttons = mouse.buttons;
         let done = held.push(bytes, is_place);
@@ -369,6 +391,7 @@ pub fn answer(input: &Input, memory: &Pool, tables: u64, given: [u64; 4]) -> (u3
             }
             None => Err(format!("the input's driver tells of a step {one}")),
         },
+        SAID => said(input, one, other as u8).map(|()| 0),
         what => Err(format!("the input's driver asks for {what}")),
     };
     match done {
@@ -386,6 +409,18 @@ fn ready(input: &Input, vector: u64) {
         is_heard: vector != 0,
         ..Held::default()
     };
+}
+
+/// Windows said `what` to the report of the number `report`.
+fn said(input: &Input, report: u64, what: u8) -> Result<(), String> {
+    match u8::try_from(report) {
+        Ok(MOUSE) => {
+            input.held().wheels.said = what;
+            (input.says)(&format!("Windows wants its wheels to turn as {what:#x}"));
+            Ok(())
+        }
+        _ => Err(format!("Windows said {what:#x} to a report {report}")),
+    }
 }
 
 /// Hands over as many reports as there is room for.
@@ -586,8 +621,21 @@ mod tests {
         for up in [-0.5, -0.5, 2.0] {
             input.mouse(turn(up));
         }
-        let wheel: Vec<_> = come(&input, 16).iter().map(|it| it[6] as i8).collect();
-        assert_eq!(wheel, [0, -1, 2]);
+        let wheels = || -> Vec<i16> {
+            let reports = come(&input, 16);
+            let up = reports.iter().map(|it| i16::from_le_bytes([it[6], it[7]]));
+            up.collect()
+        };
+        assert_eq!(wheels(), [0, -1, 2]);
+        // A part of a notch is one when Windows takes them, and all of the parts are the whole.
+        said(&input, MOUSE.into(), 0b0101).unwrap();
+        for _ in 0..10 {
+            input.mouse(turn(0.1));
+        }
+        assert_eq!(wheels(), [12; 10]);
+        input.mouse(turn(-1.5));
+        assert_eq!(wheels(), [-180]);
+        assert!(said(&input, 9, 0).is_err());
     }
 
     #[test]
