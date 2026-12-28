@@ -505,7 +505,7 @@ jobs:
 
   # Only this image of the runners has Windows' whole driver kit.
   dsw-driver:
-    name: Build the driver of DSW's disk
+    name: Build the drivers of DSW's guest
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -514,15 +514,17 @@ jobs:
       - name: Build and sign it for the guest
         shell: pwsh
         run: |
-          ./subsystems/dsw/guest/disk/build.ps1 -Out .scratch/driver
+          foreach ($part in 'disk', 'screen', 'input') {
+            & "./subsystems/dsw/guest/$part/build.ps1" -Out .scratch/driver
+          }
           $left = Get-ChildItem .scratch/driver | Where-Object Extension -in '.pfx', '.pvk', '.key'
           if ($left) { throw "a key was left: $($left.Name)" }
 
-      - name: Upload the driver
+      - name: Upload the drivers
         uses: actions/upload-artifact@v4
         with:
-          name: dsw-disk-driver
-          path: .scratch/driver/dswdisk.sys
+          name: dsw-drivers
+          path: .scratch/driver/*.sys
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 1
@@ -544,7 +546,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: DSW, of: dsw, part: dsw-disk-driver, with: "-Driver .scratch/part/dswdisk.sys" }
+          - { name: DSW, of: dsw, part: dsw-drivers, with: "-Drivers .scratch/part" }
           - { name: DSG, of: dsg, part: dsg-kernel-x86_64, with: "-Kernel .scratch/part" }
     runs-on: windows-latest
     timeout-minutes: 45
