@@ -71,8 +71,6 @@ Told(_In_ ULONG Step, _In_ NTSTATUS Status)
 #define SOURCE 0
 #define TARGET 0
 #define BYTES 4
-/* How often a second a picture may be new. Nothing is done that often: Windows wants a number. */
-#define RATE 60
 /* How many parts are told of at once. More of them are told of in turn. */
 #define PARTS 16
 
@@ -359,7 +357,8 @@ ScreenRecommend(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_RECOMMENDFUNCTIONALVI
     return Told(STEP_RECOMMENDED, STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN);
 }
 
-/* The signal of the monitor. There is none, and these are the numbers of one that would do. */
+/* The signal of the monitor. There is none, so it has a size and no frequency: Windows refuses a target's mode with one
+ * that it did not work out itself (STATUS_GRAPHICS_INVALID_FREQUENCY). */
 static VOID
 SignalOf(_In_ const SCREEN *Screen, _Out_ D3DKMDT_VIDEO_SIGNAL_INFO *Into)
 {
@@ -368,11 +367,11 @@ SignalOf(_In_ const SCREEN *Screen, _Out_ D3DKMDT_VIDEO_SIGNAL_INFO *Into)
     Into->TotalSize.cx = Screen->About.Width;
     Into->TotalSize.cy = Screen->About.Height;
     Into->ActiveSize = Into->TotalSize;
-    Into->VSyncFreq.Numerator = RATE;
-    Into->VSyncFreq.Denominator = 1;
-    Into->HSyncFreq.Numerator = RATE * Screen->About.Height;
-    Into->HSyncFreq.Denominator = 1;
-    Into->PixelRate = (SIZE_T)RATE * Screen->About.Width * Screen->About.Height;
+    Into->VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    Into->VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    Into->HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    Into->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    Into->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Into->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
 }
 
