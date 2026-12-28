@@ -12,6 +12,7 @@ use std::time::UNIX_EPOCH;
 
 use dsw_nt::linked::Files;
 use dsw_nt::settings::Settings;
+use dsw_nt::traced::{traced, Trace, APPS, DISPLAYS};
 use dsw_volume::tree::{Name, Node, Times, Tree, Which, TOP};
 use sha2::{Digest, Sha256};
 
@@ -43,10 +44,16 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     (r"Users\Default\NTUSER.DAT", "ntuser.dat", false),
 ];
 
-/// Whether the guest writes down what it does with its displays. Only a build that is for looking for what a
-/// guest needs has it.
-fn is_traced() -> bool {
-    cfg!(feature = "leave-out") && std::env::var_os("DSW_SCREEN_TRACE").is_some()
+/// What the guest writes down of itself, each with a word for it. Only a build that is for looking for what a guest needs
+/// has any.
+fn traces() -> impl Iterator<Item = (&'static str, Trace)> {
+    let all = [
+        ("traced", "DSW_SCREEN_TRACE", DISPLAYS),
+        ("apps-traced", "DSW_APP_TRACE", APPS),
+    ];
+    let is_asked = |name: &str| cfg!(feature = "leave-out") && std::env::var_os(name).is_some();
+    let asked = all.into_iter().filter(move |(_, name, _)| is_asked(name));
+    asked.map(|(word, _, trace)| (word, trace))
 }
 
 /// Whoever is told what goes on, a line at a time.
@@ -86,8 +93,8 @@ impl Source for New {
             let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
             state += &format!("-{name}-{}", sum.collect::<String>());
         }
-        if is_traced() {
-            state += "-traced";
+        for (word, _) in traces() {
+            state += &format!("-{word}");
         }
         Ok(state.replace(char::is_whitespace, "-"))
     }
@@ -109,8 +116,10 @@ impl Source for New {
         let first = (dsw_nt::disk::FIRST_FILE, dsw_nt::disk::first_file());
         files.push((first.0.to_owned(), first.1));
         let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
-        if let Some((_, system)) = system.filter(|_| is_traced()) {
-            *system = dsw_nt::screen::traced(system)?;
+        if let Some((_, system)) = system {
+            for (_, trace) in traces() {
+                *system = traced(system, &trace)?;
+            }
         }
         Ok(Given { places, files })
     }

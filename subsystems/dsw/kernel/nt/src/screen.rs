@@ -248,30 +248,6 @@ pub fn add_to_system(all: &mut Settings, set: &str) {
     video.number("FeatureScore", SCORE);
 }
 
-/// The settings `file` of a system that writes down what it does with its displays, from its start on: in the file
-/// `System32\LogFiles\WMI\DswScreen.etl`. This is for whoever looks for why it shows nothing.
-pub fn traced(file: &[u8]) -> Result<Vec<u8>, String> {
-    /// The part of Windows that has the displays, by the name that it tells its events under.
-    const DISPLAYS: &str = "{802ec45a-1e99-4b83-9920-87c98277ba9d}";
-    /// Its kinds of events: what is asked of a driver, what changed with a monitor, and what a driver did wrong.
-    const KINDS: u64 = 0x1 | 0x100 | 0x400 | 0x1_0000 | 0x40_0000;
-    const LONG_NUMBER: u32 = 11;
-    let set = crate::disk::current(&crate::hive::Hive::read(file)?)?;
-    let mut more = Settings::default();
-    let session = more.key(&format!(r"{set}\Control\WMI\Autologger\DswScreen"));
-    session.text("Guid", "{2F6C1B0E-7A35-4D19-B8E2-50D4C3917AF6}");
-    // In MiB. What was seen until then is what counts, and a guest that is ended keeps what was written each second.
-    for (name, number) in [("Start", 1), ("MaxFileSize", 64), ("FlushTimer", 1)] {
-        session.number(name, number);
-    }
-    let displays = session.key(DISPLAYS);
-    displays.number("Enabled", 1);
-    displays.number("EnableLevel", 5);
-    let kinds = KINDS.to_le_bytes().to_vec();
-    displays.set("MatchAnyKeyword", LONG_NUMBER, kinds);
-    crate::settings::with(file, &more)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,19 +354,6 @@ mod tests {
         memory.write(told_at + 16, &sides).unwrap();
         assert_eq!(ask([PARTS, 1, TOLD as u64, KERNEL + told_at]).0, WRONG);
         assert!(screen.0.take().is_empty());
-    }
-
-    #[test]
-    fn w_fr5_what_windows_does_with_its_displays_is_written_down_when_asked_for() {
-        let file = traced(&crate::made::system()).unwrap();
-        crate::whole::check(&file).unwrap();
-        let hive = Hive::read(&file).unwrap();
-        let session = r"ControlSet001\Control\WMI\Autologger\DswScreen";
-        let session = hive.key(session).unwrap();
-        assert_eq!(session.number("Start"), Some(1));
-        assert!(session.text("Guid").is_some());
-        assert_eq!(session.keys().unwrap().len(), 1);
-        assert_eq!(session.keys().unwrap()[0].number("Enabled"), Some(1));
     }
 
     #[test]
