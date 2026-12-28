@@ -49,6 +49,11 @@ pub const APPS: Trace = Trace {
         ("{fe762fb1-341a-4dd4-b399-be1868b3d918}", 0),
         ("{5f0e257f-c224-43e5-9555-2adcb8540a58}", 0),
         ("{1aff6089-e863-4d36-bdfd-3581f07440be}", 0),
+        // Who looks at the licence of an app before it is opened, and says why one has none: Microsoft-Windows-Store,
+        // Microsoft.Windows.LicenseManager.Telemetry and Microsoft-Client-Licensing-Platform.
+        ("{9c2a37f3-e5fd-5cae-bcd1-43dafeee1ff0}", 0),
+        ("{8fb3af3a-a324-5082-f052-1c0f840e7374}", 0),
+        ("{b6cc0d55-9ecc-49a8-b929-2b9022426f2a}", 0),
     ],
 };
 
@@ -100,7 +105,7 @@ mod tests {
     #[test]
     fn w_fr5_what_windows_does_is_written_down_when_asked_for() {
         let mut file = crate::made::system();
-        for (trace, parts) in [(DISPLAYS, 1), (APPS, 17)] {
+        for (trace, parts) in [(DISPLAYS, 1), (APPS, 20)] {
             file = traced(&file, &trace).unwrap();
             crate::whole::check(&file).unwrap();
             let hive = Hive::read(&file).unwrap();
