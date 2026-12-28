@@ -175,6 +175,8 @@ impl Given {
             said => said.flatten(),
         };
         let given = from.and_then(|from| from.below_key(own.as_deref()));
+        // This computer reads the words, and takes its own guest and administrator where they mean the system's.
+        let given = given.map(Rights::without_accounts);
         let given = given.map_or(above.clone(), |given| given.bytes().into());
         self.known.insert(both, given.clone());
         given
@@ -699,6 +701,21 @@ mod tests {
         drop(first);
         second.join().unwrap().unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn w_fr8_no_account_of_this_computer_is_in_the_rights_of_a_key() {
+        let mut new = New::default();
+        // The rules are for the guest account and for the system.
+        let key = new.software.key("A");
+        key.rights = Some(b"D:P(D;;KA;;;LG)(A;;KA;;;SY)"[..].into());
+        assert_eq!(give_rights(&mut new), 0);
+        let given = new.software.at("A").unwrap().rights.clone().unwrap();
+        let of_an_account = [0, 0, 0, 0, 0, 5, 21, 0, 0, 0];
+        assert!(!given.windows(10).any(|part| part == of_an_account));
+        let system = Rights::of_key(&of_text("D:P(A;;KA;;;SY)").unwrap()).unwrap();
+        assert_eq!(Rights::of_key(&given), Some(system));
     }
 
     #[test]
