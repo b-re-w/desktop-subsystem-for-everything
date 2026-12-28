@@ -86,6 +86,34 @@ impl Stopper {
     }
 }
 
+/// The same, for whoever interrupts its processor.
+#[derive(Clone)]
+pub struct Raiser(Stopper);
+
+impl Raiser {
+    pub fn raise(&self, vector: u8) -> Result<()> {
+        // Held until the call is over, as for a stop.
+        let partition = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(partition) = *partition else {
+            return Ok(());
+        };
+        // A fixed one, at an edge, for the processor whose controller has the number 0.
+        let interrupt = WHV_INTERRUPT_CONTROL {
+            _bitfield: 0,
+            Destination: 0,
+            Vector: vector.into(),
+        };
+        // SAFETY: the partition is there, any thread may ask for this, and the length is the structure's.
+        check("WHvRequestInterrupt", unsafe {
+            WHvRequestInterrupt(
+                partition,
+                &interrupt,
+                size_of::<WHV_INTERRUPT_CONTROL>() as u32,
+            )
+        })
+    }
+}
+
 impl Drop for Partition {
     fn drop(&mut self) {
         let stopper = &self.1 .0;
@@ -193,6 +221,10 @@ impl<'a> Bare<'a> {
 
     pub fn stopper(&self) -> Result<Stopper> {
         Ok(self.partition.1.clone())
+    }
+
+    pub fn raiser(&self) -> Raiser {
+        Raiser(self.partition.1.clone())
     }
 
     pub fn counts(&self) -> Counts {

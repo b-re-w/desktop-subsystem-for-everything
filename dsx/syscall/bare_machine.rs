@@ -28,6 +28,20 @@ impl Stopper {
     }
 }
 
+/// Interrupts a compartment's processor from another thread ([`Bare::raiser`]), as a device does. It may outlive the
+/// compartment.
+#[derive(Clone)]
+pub struct Raiser(host::Raiser);
+
+impl Raiser {
+    /// The interrupt `vector` comes to the processor, once and as soon as the code lets it in. A processor that waits
+    /// goes on with it. Nothing happens to one that has not turned its interrupt controller on, and when the
+    /// compartment is gone.
+    pub fn raise(&self, vector: u8) -> Result<()> {
+        self.0.raise(vector)
+    }
+}
+
 /// A compartment with one processor and the whole of a pool as its memory.
 pub struct Bare<'a> {
     host: host::Bare<'a>,
@@ -62,6 +76,11 @@ impl<'a> Bare<'a> {
     /// host that has no way for it here.
     pub fn stopper(&self) -> Result<Stopper> {
         self.host.stopper().map(Stopper)
+    }
+
+    /// What interrupts its processor from another thread.
+    pub fn raiser(&self) -> Raiser {
+        Raiser(self.host.raiser())
     }
 
     pub fn counts(&self) -> Counts {

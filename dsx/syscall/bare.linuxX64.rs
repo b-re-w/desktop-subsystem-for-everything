@@ -15,11 +15,13 @@ use dsx_memory::Pool;
 use std::io::{Error, ErrorKind, Result};
 use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::{Arc, Weak};
 
 const ENABLE_CAP: u64 = 0x4068_AEA3;
 const CHECK_EXTENSION: u64 = crate::compartment::CHECK_EXTENSION;
 const CAP_SPLIT_IRQCHIP: u32 = 121;
 const CAP_USER_SPACE_MSR: u32 = 188;
+const SIGNAL_MSI: u64 = 0x4020_AEA5;
 /// Registers that KVM does not know, and values it does not take.
 const MSR_UNKNOWN_OR_INVALID: u64 = 3;
 
@@ -40,6 +42,17 @@ struct Capability {
     pad: [u8; 64],
 }
 const _: () = assert!(size_of::<Capability>() == 104);
+
+/// An interrupt as a device tells of it: by a write of `data` to an address of the processors' controllers.
+#[repr(C)]
+struct Message {
+    address: u64,
+    data: u32,
+    flags: u32,
+    device: u32,
+    pad: [u8; 12],
+}
+const _: () = assert!(size_of::<Message>() == 32);
 
 /// The read that is to be answered.
 enum Asked {
@@ -71,12 +84,34 @@ impl Stopper {
     }
 }
 
+/// The machine, for as long as there is one.
+#[derive(Clone)]
+pub struct Raiser(Weak<OwnedFd>);
+
+impl Raiser {
+    pub fn raise(&self, vector: u8) -> Result<()> {
+        let Some(vm) = self.0.upgrade() else {
+            return Ok(());
+        };
+        // A fixed one, at an edge, for the processor whose controller has the number 0.
+        let message = Message {
+            address: crate::bare::LOCAL_APIC,
+            data: vector.into(),
+            flags: 0,
+            device: 0,
+            pad: [0; 12],
+        };
+        // SAFETY: the request takes the structure, and any thread may make it.
+        unsafe { asked(vm.as_raw_fd(), SIGNAL_MSI, &raw const message as u64) }.map(drop)
+    }
+}
+
 pub struct Bare<'a> {
     // The page goes first: it is the processor's, and that is the machine's.
     page: Page,
     page_len: usize,
     vcpu: OwnedFd,
-    _vm: OwnedFd,
+    vm: Arc<OwnedFd>,
     asked: Asked,
     counts: Counts,
     _memory: PhantomData<&'a Pool>,
@@ -147,7 +182,7 @@ impl<'a> Bare<'a> {
             page,
             page_len,
             vcpu,
-            _vm: vm,
+            vm: Arc::new(vm),
             asked: Asked::Nothing,
             counts: Counts::default(),
             _memory: PhantomData,
@@ -161,6 +196,10 @@ impl<'a> Bare<'a> {
             ErrorKind::Unsupported,
             "a run of the host's KVM is not stopped from another thread",
         ))
+    }
+
+    pub fn raiser(&self) -> Raiser {
+        Raiser(Arc::downgrade(&self.vm))
     }
 
     /// Nothing is watched here.
