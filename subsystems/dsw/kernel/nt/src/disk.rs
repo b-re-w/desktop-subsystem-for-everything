@@ -158,11 +158,13 @@ pub fn answer(
     }
 }
 
-/// Which of our drivers have their files on the disk of the guest, beside that of the disk itself.
+/// Which of our drivers have their files on the disk of the guest, beside that of the disk itself, and whether the service
+/// has that tells of its windows.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OnDisk {
     pub has_screen: bool,
     pub has_input: bool,
+    pub has_service: bool,
 }
 
 /// The settings `file` of a new system for a guest that starts from our disk. Its other drivers
@@ -177,6 +179,9 @@ pub fn for_a_start(file: &[u8], own: OnDisk) -> Result<Vec<u8>, String> {
     }
     if own.has_input {
         crate::input::add_to_system(&mut more, &set);
+    }
+    if own.has_service {
+        crate::news::add_to_system(&mut more, &set);
     }
     // There is no file for what has no room in memory: the guest's memory is the host's own, which has one already.
     // A user who wants none says it so too.
@@ -640,6 +645,7 @@ mod tests {
         let all = OnDisk {
             has_screen: true,
             has_input: true,
+            ..OnDisk::default()
         };
         let system = for_a_start(&made::system(), all).unwrap();
         let hive = Hive::read(&system).unwrap();

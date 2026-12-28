@@ -59,6 +59,9 @@ use std::path::{Path, PathBuf};
 pub const SCREEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswscreen.sys"));
 /// That of its keyboard and mouse, in the same way.
 pub const INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswinput.sys"));
+/// The service that tells of its windows and the agent that the service starts, in the same way.
+pub const SERVICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswservice.exe"));
+pub const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswagent.exe"));
 
 pub use dsw_nt::linked::Files;
 use dsw_nt::release::Release;

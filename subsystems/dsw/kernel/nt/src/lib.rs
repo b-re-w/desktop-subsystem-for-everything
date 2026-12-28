@@ -42,6 +42,7 @@ pub mod link;
 pub mod linked;
 pub mod logged;
 pub mod made;
+pub mod news;
 pub mod pe;
 pub mod processor;
 pub mod release;

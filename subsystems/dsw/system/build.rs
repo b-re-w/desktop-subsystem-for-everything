@@ -1,6 +1,9 @@
 //! Gives the library the drivers that go onto the guest's disk: that of its screen, which `guest/screen/build.ps1` builds,
 //! and that of its keyboard and mouse (`guest/input/build.ps1`). Their paths are in `DSW_SCREEN_DRIVER` and
 //! `DSW_INPUT_DRIVER`. Without the first the guest shows nothing, and without the second it hears nothing of the user.
+//!
+//! Also the two programs that tell of the guest's windows (`guest/windows/build.ps1`), whose paths are in
+//! `DSW_SERVICE_PROGRAM` and `DSW_AGENT_PROGRAM`. Without them the guest starts all the same, and tells of none.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -8,6 +11,8 @@ fn main() {
     for (named, name) in [
         ("DSW_SCREEN_DRIVER", "dswscreen.sys"),
         ("DSW_INPUT_DRIVER", "dswinput.sys"),
+        ("DSW_SERVICE_PROGRAM", "dswservice.exe"),
+        ("DSW_AGENT_PROGRAM", "dswagent.exe"),
     ] {
         println!("cargo:rerun-if-env-changed={named}");
         let driver = std::env::var_os(named).filter(|path| !path.is_empty());
@@ -16,6 +21,6 @@ fn main() {
             std::fs::read(&path).unwrap_or_else(|why| panic!("{}: {why}", path.to_string_lossy()))
         });
         let into = std::path::Path::new(&out).join(name);
-        std::fs::write(into, bytes).expect("the driver is written for the library");
+        std::fs::write(into, bytes).expect("it is written for the library");
     }
 }

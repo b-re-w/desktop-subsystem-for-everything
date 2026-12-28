@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use dsw_nt::linked::Files;
+use dsw_nt::news;
 use dsw_nt::settings::Settings;
 use dsw_nt::traced::{traced, Trace, APPS, DISPLAYS};
 use dsw_volume::tree::{Name, Node, Times, Tree, Which, TOP};
@@ -20,7 +21,7 @@ use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::{of_text, Rights};
-use crate::{INPUT, SCREEN};
+use crate::{AGENT, INPUT, SCREEN, SERVICE};
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -54,6 +55,11 @@ fn traces() -> impl Iterator<Item = (&'static str, Trace)> {
     let is_asked = |name: &str| cfg!(feature = "leave-out") && std::env::var_os(name).is_some();
     let asked = all.into_iter().filter(move |(_, name, _)| is_asked(name));
     asked.map(|(word, _, trace)| (word, trace))
+}
+
+/// Whether this library has the two programs that tell of the guest's windows. One is of no use without the other.
+fn has_service() -> bool {
+    !SERVICE.is_empty() && !AGENT.is_empty()
 }
 
 /// Whoever is told what goes on, a line at a time.
@@ -93,6 +99,12 @@ impl Source for New {
             let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
             state += &format!("-{name}-{}", sum.collect::<String>());
         }
+        if has_service() {
+            let both = Sha256::new().chain_update(SERVICE).chain_update(AGENT);
+            let sum = both.finalize();
+            let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
+            state += &format!("-windows-{}", sum.collect::<String>());
+        }
         for (word, _) in traces() {
             state += &format!("-{word}");
         }
@@ -111,6 +123,11 @@ impl Source for New {
         for (path, driver) in [(dsw_nt::screen::PATH, SCREEN), (dsw_nt::input::PATH, INPUT)] {
             if !driver.is_empty() {
                 files.push((format!(r"Windows\{path}"), driver.to_vec()));
+            }
+        }
+        if has_service() {
+            for (path, program) in [(news::PATH, SERVICE), (news::AGENT_PATH, AGENT)] {
+                files.push((format!(r"Windows\{path}"), program.to_vec()));
             }
         }
         let first = (dsw_nt::disk::FIRST_FILE, dsw_nt::disk::first_file());
@@ -154,6 +171,7 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
     let own = dsw_nt::disk::OnDisk {
         has_screen: !SCREEN.is_empty(),
         has_input: !INPUT.is_empty(),
+        has_service: has_service(),
     };
     for (path, name, is_empty) in SETTINGS {
         let file = match files.file(name) {
