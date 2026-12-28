@@ -436,6 +436,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-syscall",
+ "dsx-window",
 ]
 
 [[package]]

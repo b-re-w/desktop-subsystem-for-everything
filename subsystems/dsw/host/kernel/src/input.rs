@@ -1,0 +1,233 @@
+//! The user's keyboard and mouse for the guest. A window of the host's tells of them in the words of the core's window
+//! layer, and they go to the guest's input driver from here. Until the guest has windows, a list on the command line is the
+//! only user.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dsw_nt::input::{Input, Mouse};
+use dsx_window::input::seat_keys::{evdev_key as key, SeatInput};
+use dsx_window::input::{buttons, PointerAction, PointerEvent, PointerTool};
+
+/// What a pointer did in a window that shows all of a screen of `size` points. A finger or a pen is a mouse with its first
+/// button for the guest, as it has no other device for them yet.
+pub fn pointer(input: &Input, event: &PointerEvent, size: (u32, u32)) {
+    let down = match event.tool {
+        PointerTool::Mouse => event.buttons,
+        _ if matches!(event.action, PointerAction::Down | PointerAction::Move) => buttons::PRIMARY,
+        _ => 0,
+    };
+    let down = match event.action {
+        PointerAction::Cancel => 0,
+        // It is somewhere else, and nothing in the guest follows it there.
+        PointerAction::HoverExit => return,
+        _ => down,
+    };
+    // The five that a mouse has are in the same order there and here.
+    const OF_A_MOUSE: u32 = buttons::PRIMARY
+        | buttons::SECONDARY
+        | buttons::TERTIARY
+        | buttons::BACK
+        | buttons::FORWARD;
+    input.mouse(Mouse {
+        at: (event.x, event.y),
+        screen: (size.0 as f32, size.1 as f32),
+        buttons: (down & OF_A_MOUSE) as u8,
+        wheel: (event.scroll_x, event.scroll_y),
+    });
+}
+
+/// What a key did. The guest types with the keyboard itself, so it hears of the keys by their places.
+pub fn keyboard(input: &Input, event: &SeatInput) {
+    match event {
+        SeatInput::Key { code, down, .. } => drop(input.key(*code, *down)),
+        // The guest's Windows has the layout that its user chose there.
+        SeatInput::Layout { .. } => {}
+    }
+}
+
+/// Something that the user does.
+#[derive(Debug, Clone, PartialEq)]
+enum Deed {
+    /// Keys that go down one after the other, and up the other way round.
+    Keys(Vec<u32>),
+    Move(f32, f32),
+    Click(f32, f32, u32),
+    /// Notches, up or down, where the mouse is.
+    Wheel(f32),
+}
+
+/// Something that the user does at a time after the guest's start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Done {
+    after: Duration,
+    deed: Deed,
+}
+
+/// Compared only by whoever looks at what was read.
+impl Eq for Done {}
+
+fn code(name: &str) -> Option<u32> {
+    const LETTERS: [(&str, u32); 3] = [
+        ("qwertyuiop", key::Q),
+        ("asdfghjkl", key::A),
+        ("zxcvbnm", key::Z),
+    ];
+    let mut letters = name.chars();
+    if let (Some(letter), None) = (letters.next(), letters.next()) {
+        let of = |(row, first): (&str, u32)| Some(first + row.find(letter)? as u32);
+        return match letter {
+            '0' => Some(key::KEY_0),
+            '1'..='9' => Some(key::KEY_1 + letter as u32 - '1' as u32),
+            _ => LETTERS.into_iter().find_map(of),
+        };
+    }
+    Some(match name {
+        "enter" => key::ENTER,
+        "esc" => key::ESC,
+        "space" => key::SPACE,
+        "tab" => key::TAB,
+        "backspace" => key::BACKSPACE,
+        "delete" => key::DELETE,
+        "shift" => key::LEFTSHIFT,
+        "ctrl" => key::LEFTCTRL,
+        "alt" => key::LEFTALT,
+        "win" => key::LEFTMETA,
+        "up" => key::UP,
+        "down" => key::DOWN,
+        "left" => key::LEFT,
+        "right" => key::RIGHT,
+        "home" => key::HOME,
+        "end" => key::END,
+        _ => {
+            let number: u32 = name.strip_prefix('f')?.parse().ok()?;
+            match number {
+                1..=10 => key::F1 + number - 1,
+                11 => key::F11,
+                12 => key::F12,
+                _ => return None,
+            }
+        }
+    })
+}
+
+impl Done {
+    /// Out of `<seconds>:<what>=<of it>`.
+    pub fn read(said: &str) -> Option<Self> {
+        let (after, deed) = said.split_once(':')?;
+        let after = Duration::try_from_secs_f64(after.parse().ok()?).ok()?;
+        let (what, of) = deed.split_once('=')?;
+        let number = |word: &str| word.parse().ok().filter(|number: &f32| number.is_finite());
+        let parts: Vec<&str> = of.split(',').collect();
+        let deed = match (what, &parts[..]) {
+            ("key", _) => Deed::Keys(of.split('+').map(code).collect::<Option<_>>()?),
+            ("wheel", [turns]) => Deed::Wheel(number(turns)?),
+            ("move", [x, y]) => Deed::Move(number(x)?, number(y)?),
+            ("click", [x, y, rest @ ..]) => {
+                let button = match rest {
+                    [] => buttons::PRIMARY,
+                    ["secondary"] => buttons::SECONDARY,
+                    ["middle"] => buttons::TERTIARY,
+                    _ => return None,
+                };
+                Deed::Click(number(x)?, number(y)?, button)
+            }
+            _ => return None,
+        };
+        Some(Self { after, deed })
+    }
+}
+
+/// Does `deed`. `at` is where the mouse is, and is after it.
+fn act(input: &Input, deed: &Deed, size: (u32, u32), at: &mut (f32, f32)) {
+    let mouse = |action, down, scroll_y, at| {
+        let mut event = PointerEvent::new(0, action, PointerTool::Mouse, at);
+        (event.buttons, event.scroll_y) = (down, scroll_y);
+        pointer(input, &event, size);
+    };
+    match deed {
+        Deed::Keys(codes) => {
+            let press = |code: &u32, down| {
+                let event = SeatInput::Key {
+                    task_id: 0,
+                    code: *code,
+                    down,
+                    caps_lock: false,
+                    num_lock: false,
+                };
+                keyboard(input, &event);
+            };
+            codes.iter().for_each(|code| press(code, true));
+            codes.iter().rev().for_each(|code| press(code, false));
+        }
+        Deed::Move(x, y) => {
+            *at = (*x, *y);
+            mouse(PointerAction::HoverMove, 0, 0.0, *at);
+        }
+        Deed::Click(x, y, button) => {
+            *at = (*x, *y);
+            mouse(PointerAction::HoverMove, 0, 0.0, *at);
+            mouse(PointerAction::Down, *button, 0.0, *at);
+            mouse(PointerAction::Up, 0, 0.0, *at);
+        }
+        Deed::Wheel(turns) => mouse(PointerAction::Scroll, 0, *turns, *at),
+    }
+}
+
+/// The input of a guest that starts now, whose user does what `does` says. Its screen has `size` points.
+pub fn user(does: &[Done], size: (u32, u32)) -> Arc<Input> {
+    let input = Input::new(|what| println!("the input's driver: {what}"));
+    let input = Arc::new(input);
+    let mut does = does.to_vec();
+    does.sort_by_key(|done| done.after);
+    if does.is_empty() {
+        return input;
+    }
+    let begun = Instant::now();
+    let guest = Arc::downgrade(&input);
+    std::thread::spawn(move || {
+        let mut at = (0.0, 0.0);
+        for done in does {
+            std::thread::sleep(done.after.saturating_sub(begun.elapsed()));
+            // The guest may have ended or started anew meanwhile, and another one does it for that.
+            let Some(input) = guest.upgrade() else {
+                return;
+            };
+            println!("the user does {:?} after {:?}", done.deed, begun.elapsed());
+            act(&input, &done.deed, size, &mut at);
+        }
+    });
+    input
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_fr6_what_the_user_is_to_do_is_read() {
+        let deed = |said: &str| Done::read(said).map(|done| done.deed);
+        assert_eq!(deed("1:key=enter"), Some(Deed::Keys(vec![key::ENTER])));
+        let keys = vec![key::LEFTCTRL, key::A + 1, key::KEY_1 + 8, key::F1 + 4];
+        assert_eq!(deed("1:key=ctrl+s+9+f5"), Some(Deed::Keys(keys)));
+        assert_eq!(deed("1:move=3,4.5"), Some(Deed::Move(3.0, 4.5)));
+        let click = |button| Some(Deed::Click(3.0, 4.0, button));
+        assert_eq!(deed("1:click=3,4"), click(buttons::PRIMARY));
+        assert_eq!(deed("1:click=3,4,secondary"), click(buttons::SECONDARY));
+        assert_eq!(deed("1:wheel=-3"), Some(Deed::Wheel(-3.0)));
+        let after = Done::read("2.5:wheel=1").unwrap().after;
+        assert_eq!(after, Duration::from_millis(2500));
+        for wrong in [
+            "key=enter",
+            "1:enter",
+            "-1:key=enter",
+            "1:key=",
+            "1:key=f13",
+            "1:move=1",
+            "1:click=1,2,fourth",
+            "1:wheel=NaN",
+        ] {
+            assert_eq!(Done::read(wrong), None, "{wrong}");
+        }
+    }
+}

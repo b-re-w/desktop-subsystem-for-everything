@@ -36,9 +36,10 @@ jobs:
         run: |
           ./subsystems/dsw/guest/disk/build.ps1 -Out .scratch/driver
           ./subsystems/dsw/guest/screen/build.ps1 -Out .scratch/driver
+          ./subsystems/dsw/guest/input/build.ps1 -Out .scratch/driver
           $left = Get-ChildItem .scratch/driver | Where-Object Extension -in '.pfx', '.pvk', '.key'
           if ($left) { throw "a key was left: $($left.Name)" }
-          foreach ($name in 'dswdisk', 'dswscreen') {
+          foreach ($name in 'dswdisk', 'dswscreen', 'dswinput') {
             (Get-AuthenticodeSignature ".scratch/driver/$name.sys").SignerCertificate.Subject
           }
 

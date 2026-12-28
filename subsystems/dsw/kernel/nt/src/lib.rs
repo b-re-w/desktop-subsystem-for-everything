@@ -37,6 +37,7 @@ pub mod drivers;
 pub mod firmware;
 pub mod handed;
 pub mod hive;
+pub mod input;
 pub mod linked;
 pub mod logged;
 pub mod made;
