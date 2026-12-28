@@ -232,7 +232,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 14;
+        const FORM: u32 = 15;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -593,7 +593,9 @@ mod tests {
     fn w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts() {
         let windows = crate::facts().windows.unwrap();
         let begun = std::time::Instant::now();
+        use crate::parts::beside;
         use dsw_nt::closed;
+        let programs = windows.folder.join("System32");
         let mut new = settings(&Installed(windows.folder), &windows.edition, &|_| {}).unwrap();
         println!("{} kinds of rights not understood", give_rights(&mut new));
         let made = begun.elapsed();
@@ -604,6 +606,27 @@ mod tests {
             new.parts, new.left
         );
         assert!(!started_first(&flat(&new.system.file("SYSTEM"))).is_empty());
+        // Those that a session begins with, the program of the first start, and one with every kind of word in it.
+        for name in [
+            "dwm.exe",
+            "LogonUI.exe",
+            "cmd.exe",
+            "explorer.exe",
+            "notepad.exe",
+        ] {
+            let folder = programs.parent().unwrap();
+            let file = fs::read(programs.join(name)).or_else(|_| fs::read(folder.join(name)));
+            let file = file.unwrap();
+            let at = |words: &[u8]| file.windows(words.len()).position(|one| one == words);
+            let (begin, end) = (at(b"<assembly").unwrap(), at(b"</assembly>").unwrap());
+            let manifest = std::str::from_utf8(&file[begin..end + b"</assembly>".len()]).unwrap();
+            let processor = match cfg!(target_arch = "aarch64") {
+                true => "arm64",
+                false => "amd64",
+            };
+            let missing = beside::lacks(manifest, processor, &new.software).unwrap();
+            assert_eq!(missing, [""; 0], "{name}");
+        }
         for (name, settings) in [
             ("SYSTEM", &new.system),
             ("SOFTWARE", &new.software),

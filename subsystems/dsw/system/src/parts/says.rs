@@ -42,6 +42,8 @@ pub struct Says {
     pub file: File,
     key: String,
     values: Vec<(String, Value, Goes)>,
+    /// A value of another key that belongs to it: the key, the name and the value.
+    pub above: Option<(String, String, Value)>,
     /// Who may do what with the key, as the part says it (SDDL).
     rights: Option<String>,
     /// It adds to what others set, whichever part these are of. So it has its turn when all of them had theirs.
@@ -69,6 +71,7 @@ impl Says {
             values: values
                 .map(|(name, value)| (name, value, Goes::Instead))
                 .collect(),
+            above: None,
             rights: None,
             is_last: false,
         }
@@ -76,6 +79,9 @@ impl Says {
 
     /// Puts it into `settings`. The rights stay the text that they are until all parts had their turn.
     pub fn put(self, settings: &mut Settings) {
+        if let Some((key, name, (kind, bytes))) = self.above {
+            settings.key(&key).set(&name, kind, bytes);
+        }
         let key = settings.key(&self.key);
         if let Some(rights) = self.rights {
             key.rights = Some(rights.into_bytes().into());
@@ -319,6 +325,7 @@ impl All {
             file,
             key,
             values: Vec::new(),
+            above: None,
             rights: None,
             is_last: false,
         });
