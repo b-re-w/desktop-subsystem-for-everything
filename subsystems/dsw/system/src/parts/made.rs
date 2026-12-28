@@ -15,11 +15,12 @@ use std::time::UNIX_EPOCH;
 use dsw_nt::linked::Files;
 use dsw_nt::made::{add_edition, add_to_software, add_to_system, add_to_user};
 use dsw_nt::release::Release;
-use dsw_nt::settings::{rights, wide, Settings, TEXTS};
+use dsw_nt::settings::{rights, wide, Settings, BYTES, TEXTS};
 
 use super::chosen::{choose, Part};
 use super::packed::{common, text};
 use super::places::{self, Place};
+use super::policy;
 use super::says::{File, Says};
 use super::sockets::Sockets;
 use super::unread::{count, Unread};
@@ -111,6 +112,21 @@ pub fn settings(
     zones::put(&mut new.software, zones::this_year());
     new.drivers = drivers::apart(&mut new.system);
     Ok(new)
+}
+
+/// Adds what `edition` may do, as its file in the system's `folder` says. A system that has no such file has it from the
+/// edition's parts.
+fn add_policy(system: &mut Settings, folder: &Path, edition: &str) -> Result<(), String> {
+    let file = folder.join(policy::file(edition));
+    let failed = |why: String| format!("what the edition {edition} may do: {why}");
+    let told = match fs::read(&file) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
+        told => told.map_err(|why| failed(format!("{}: {why}", file.display())))?,
+    };
+    let kept = text(&[], told).and_then(|told| policy::kept(&told));
+    let product = system.key(r"ControlSet001\Control\ProductOptions");
+    product.set("ProductPolicy", BYTES, kept.map_err(failed)?);
+    Ok(())
 }
 
 /// Gives every key of `new` its rights, where a part has words for them. How many kinds of words are not understood. What
@@ -245,7 +261,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 17;
+        const FORM: u32 = 18;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -283,11 +299,12 @@ impl Made {
         let parts = new.parts;
         add_to_system(&mut new.system);
         add_to_software(&mut new.software, &self.release);
-        if !add_edition(&mut new.system, &mut new.software, &self.edition) {
-            says(&format!(
+        match add_edition(&mut new.system, &mut new.software, &self.edition) {
+            true => add_policy(&mut new.system, &self.installed.0, &self.edition)?,
+            false => says(&format!(
                 "the edition {} is what its parts say",
                 self.edition
-            ));
+            )),
         }
         add_to_user(&mut new.default);
         add_to_user(&mut new.user);
@@ -641,13 +658,25 @@ mod tests {
             let (_, said) = about.value(name).unwrap();
             assert_eq!(*said, wide(&windows.build), "{name}");
         }
+        // The part says what the edition with the most rights may do, and that edition's own file says the same.
+        const PRODUCT: &str = r"ControlSet001\Control\ProductOptions";
+        let folder = programs.parent().unwrap();
+        let policy = |system: &Settings| {
+            let (_, policy) = system.at(PRODUCT)?.value("ProductPolicy")?;
+            Some(policy.clone())
+        };
+        let shared = policy(&new.system).unwrap();
+        let same = ["Enterprise", &windows.edition].into_iter().any(|edition| {
+            let mut own = Settings::default();
+            add_policy(&mut own, folder, edition).unwrap();
+            policy(&own).is_some_and(|own| own == shared)
+        });
+        assert!(same);
+        add_policy(&mut new.system, folder, &windows.edition).unwrap();
         // The system has a list of its own of the products that there are.
         let list = fs::read(programs.join("pkeyhelper.dll")).unwrap();
         if add_edition(&mut new.system, &mut new.software, &windows.edition) {
-            let product = new
-                .system
-                .at(r"ControlSet001\Control\ProductOptions")
-                .unwrap();
+            let product = new.system.at(PRODUCT).unwrap();
             for name in ["OSProductPfn", "OSProductContentId"] {
                 let (_, said) = product.value(name).unwrap();
                 assert!(list.windows(said.len()).any(|one| one == said), "{name}");
