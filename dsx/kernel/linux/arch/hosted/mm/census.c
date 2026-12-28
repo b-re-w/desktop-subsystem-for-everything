@@ -259,7 +259,9 @@ static void census(struct work_struct *work)
 	figures[FIGURE_NAMES] = KIB(global_node_page_state_pages(NR_SLAB_RECLAIMABLE_B));
 	figures[FIGURE_RECORDS] = KIB(global_node_page_state_pages(NR_SLAB_UNRECLAIMABLE_B));
 	figures[FIGURE_TABLES] = KIB(global_node_page_state(NR_PAGETABLE));
-	figures[FIGURE_STACKS] = global_node_page_state(NR_KERNEL_STACK_KB);
+	/* Most of a sleeping thread's went back (stacks.c), which the kernel's own counter does not know. */
+	figures[FIGURE_STACKS] = IS_ENABLED(CONFIG_PAGE_REPORTING) ? KIB(hosted_stacks_there()) :
+				 global_node_page_state(NR_KERNEL_STACK_KB);
 	figures[FIGURE_PER_CPU] = KIB(pcpu_nr_pages());
 	figures[FIGURE_LENT] = hosted_link_lent() >> 10;
 	count_free(&free, there);

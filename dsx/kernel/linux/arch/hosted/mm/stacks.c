@@ -114,6 +114,26 @@ void hosted_stacks_give_back(bool again)
 	took_us = ktime_us_delta(ktime_get(), start);
 }
 
+unsigned long hosted_stacks_there(void)
+{
+	unsigned char held[THREAD_SIZE >> PAGE_SHIFT];
+	struct task_struct *task;
+	unsigned long there = 0;
+	int number = 1, at;
+
+	while ((task = next_thread_from(&number))) {
+		if (try_get_task_stack(task)) {
+			hosted_host->memory_held(__pa(task_stack_page(task)), ARRAY_SIZE(held), held);
+			for (at = 0; at < ARRAY_SIZE(held); at++)
+				there += held[at];
+			put_task_stack(task);
+		}
+		put_task_struct(task);
+		cond_resched();
+	}
+	return there;
+}
+
 unsigned long hosted_stacks_given(void)
 {
 	return READ_ONCE(given);
