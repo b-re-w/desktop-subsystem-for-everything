@@ -357,7 +357,6 @@ jobs:
           # Only the path is another. The settings of how the computer starts are not touched either.
           $before.Remove('Path')
           Assert-SameComputer $before
-          if (bcdedit.exe /enum '{current}' | Select-String 'testsigning\s+Yes') { throw 'the computer trusts test signatures' }
           if (Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -match 'DSX|DSW|DSG') { throw 'the computer trusts a certificate of ours' }
 
       - name: x_fr14_no_file_of_the_guests_maker_is_in_dsw_and_dsg

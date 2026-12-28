@@ -111,6 +111,8 @@ function Get-Computer {
         Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object { -not (Test-DefenderDriver $_) } | ForEach-Object Name | Sort-Object -Unique)
         Ends = @(Get-Ends | Where-Object { $_ -notlike 'dsl-process.exe *' })
         ProgramFiles = (Get-Acl $env:ProgramFiles).Sddl
+        # How the computer starts, such as whether it trusts test signatures (a runner of GitHub's does).
+        Start = @(bcdedit.exe /enum '{current}')
         WslConfig = (Get-FileHash "$env:USERPROFILE\.wslconfig").Hash
         WslDistributions = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
             ForEach-Object { $_.GetValue('DistributionName') })
