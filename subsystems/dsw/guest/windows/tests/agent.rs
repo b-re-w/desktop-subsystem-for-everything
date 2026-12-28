@@ -13,15 +13,17 @@ use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::WindowUpdated;
 use dsx_guest_windows::{checked, decode};
 use windows_sys::core::w;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, SetWindowPos, SetWindowTextW,
-    ShowWindow, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
+    SetWindowPos, SetWindowTextW, ShowWindow, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_MINIMIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 /// What of `heard` is the first that `is` takes. This thread's own windows go on meanwhile.
 fn until<T>(heard: &Receiver<Body>, is: impl Fn(Body) -> Option<T>) -> T {
     let mut message = MSG::default();
+    let mut other = Vec::new();
     for _ in 0..1000 {
         // SAFETY: a place for a message of this thread's windows.
         unsafe {
@@ -30,12 +32,23 @@ fn until<T>(heard: &Receiver<Body>, is: impl Fn(Body) -> Option<T>) -> T {
             }
         }
         if let Ok(body) = heard.recv_timeout(Duration::from_millis(20)) {
-            if let Some(found) = is(body) {
+            if let Some(found) = is(body.clone()) {
                 return found;
             }
+            other.push(body);
         }
     }
-    panic!("the agent does not say it");
+    panic!("the agent does not say it, but {other:#?}");
+}
+
+unsafe extern "system" fn window_does(
+    window: HWND,
+    what: u32,
+    one: WPARAM,
+    other: LPARAM,
+) -> LRESULT {
+    // SAFETY: what Windows gave, handed on.
+    unsafe { DefWindowProcW(window, what, one, other) }
 }
 
 fn called(body: Body, title: &str) -> Option<WindowUpdated> {
@@ -71,11 +84,20 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
             }
         }
     });
-    // SAFETY: a window of a class that Windows has, of this thread's.
+    // One as an app has it, which leaves to Windows what it does not see to itself. Those of Windows' own parts tell of
+    // less.
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(window_does),
+        lpszClassName: w!("dsw-test-window"),
+        ..Default::default()
+    };
+    // SAFETY: a name that ends with a zero, and a function of this program.
+    assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+    // SAFETY: a window of the class above, of this thread's.
     let window = unsafe {
         CreateWindowExW(
             0,
-            w!("STATIC"),
+            w!("dsw-test-window"),
             w!("first name"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             100,
