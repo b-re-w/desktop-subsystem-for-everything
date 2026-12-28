@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use super::Run;
-use crate::feature_store::civil;
+use dsx_files::feature_store::civil;
 
 pub(super) const PROGRAM: &str = "dsl";
 

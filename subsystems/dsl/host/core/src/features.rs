@@ -1,5 +1,5 @@
 //! The features of a distribution whose system comes in pieces: its packages. They come as they are used and go
-//! when nobody uses them, by themselves or because the user says so ([`crate::feature_store`]).
+//! when nobody uses them, by themselves or because the user says so ([`dsx_files::feature_store`]).
 //!
 //! What a feature is like is read from the distribution's files by whoever asks. Only who has the files changes
 //! anything: DSL's service while it runs, for the kernel has them open then, and else the `dsl` command itself.
@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use dsl_integration_protocol::ChangeFeatures;
 use dsx_files::feature_book::{Book, Day, Row, State};
+use dsx_files::feature_store::{
+    self, date, whole, Change, Choice, Home, Looks, Own, Rule, Store, NEVER, OFFLINE,
+};
 use dsx_files::file_write::replace;
 use dsx_files::folder::Bringing;
 use serde_json::json;
 
-use crate::feature_store::{
-    self, date, whole, Change, Choice, Home, Looks, Own, Rule, Store, NEVER, OFFLINE,
-};
 use crate::install::{installed_now, size};
 use crate::integration::opener;
 use crate::lock::Lock;

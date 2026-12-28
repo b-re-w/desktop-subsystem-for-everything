@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dsx_files::bytes::Bytes;
-use dsx_files::feature_book::{After, Book, Day, Use, NAMED};
-use dsx_files::folder::Bringing;
-use dsx_files::pieces::Pieces;
+use crate::bytes::Bytes;
+use crate::feature_book::{After, Book, Day, Use, NAMED};
+use crate::folder::Bringing;
+use crate::pieces::Pieces;
 
 /// A guest whose system comes in pieces, as its subsystem has it on the disk.
 pub trait Home: Send + Sync {

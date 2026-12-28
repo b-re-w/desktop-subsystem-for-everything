@@ -18,11 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use dsl_integration_protocol::{ChangeFeatures, Installed, Starts};
+use dsx_files::feature_store::Looks;
 use dsx_files::folder::{is_same_volume, Bringing, Offered};
 use dsx_process::admissions::Admissions;
 use dsx_window::notice_waiting;
 
-use crate::feature_store::Looks;
 use crate::kernel::{Distribution, DATA_FOLDER, OLD_FOLDER, SYSTEM_FILE, SYSTEM_FOLDER};
 use crate::{data_files, features, layout, notices, place, system_pieces};
 

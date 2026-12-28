@@ -7,7 +7,7 @@ use dsx_base::app_bundle::xml_escape;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::Run;
-use crate::feature_store::civil;
+use dsx_files::feature_store::civil;
 
 /// A program without a window, which `dsl` would have for a moment.
 pub(super) const PROGRAM: &str = "dsl-open";
