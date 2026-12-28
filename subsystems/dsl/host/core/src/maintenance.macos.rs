@@ -8,7 +8,7 @@ use std::process::Command;
 use dsx_base::app_bundle::{plist_strings, xml_escape};
 
 use super::Run;
-use crate::features::civil;
+use dsx_files::feature_store::civil;
 
 pub(super) const PROGRAM: &str = "dsl";
 

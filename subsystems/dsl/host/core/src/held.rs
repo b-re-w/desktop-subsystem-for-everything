@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use dsl_integration_protocol::{ChangeFeatures, Installed, Starts};
+use dsx_files::feature_store::Looks;
 use dsx_files::folder::{is_same_volume, Bringing, Offered};
 use dsx_process::admissions::Admissions;
 use dsx_window::notice_waiting;
@@ -54,7 +55,7 @@ pub struct Held {
 #[derive(Clone)]
 struct Brings {
     by: Weak<Bringing>,
-    looks: features::Looks,
+    looks: Looks,
     /// The volume that the system is on.
     path: PathBuf,
 }
@@ -246,7 +247,7 @@ impl Held {
             .map_err(|why| format!("{id}: {why}"))
     }
 
-    fn one(&self, id: &str) -> Option<(Arc<Bringing>, features::Looks)> {
+    fn one(&self, id: &str) -> Option<(Arc<Bringing>, Looks)> {
         let brings = self.brings.lock().unwrap_or_else(PoisonError::into_inner);
         let one = brings.get(&format!("{SYSTEM_FOLDER}{id}"))?;
         Some((one.by.upgrade()?, one.looks.clone()))
