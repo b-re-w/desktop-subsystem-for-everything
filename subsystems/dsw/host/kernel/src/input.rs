@@ -236,12 +236,30 @@ impl Done {
 #[derive(Default)]
 struct User {
     at: (f32, f32),
+    /// The window holds the pointer for a program, so the mouse has no place until it is somewhere again.
+    is_held: bool,
     /// Which locks are on, once the list says so. Before that they are as in the guest.
     locks: Option<(bool, bool)>,
 }
 
 fn act(input: &Input, deed: &Deed, size: (u32, u32), user: &mut User) {
-    let User { at, locks } = user;
+    let User { at, is_held, locks } = user;
+    match deed {
+        Deed::MoveBy(..) => *is_held = true,
+        Deed::Move(..) | Deed::Click(..) => *is_held = false,
+        _ => {}
+    }
+    let moved = |dx: f32, dy: f32, scroll_y: f32| {
+        let moved = CapturedPointer {
+            task_id: 0,
+            dx,
+            dy,
+            buttons: 0,
+            scroll_x: 0.0,
+            scroll_y,
+        };
+        captured(input, &CaptureInput::Pointer(moved));
+    };
     let mouse = |action, down, scroll_y, at| {
         let mut event = PointerEvent::new(0, action, PointerTool::Mouse, at);
         (event.buttons, event.scroll_y) = (down, scroll_y);
@@ -293,17 +311,8 @@ fn act(input: &Input, deed: &Deed, size: (u32, u32), user: &mut User) {
             event.pointer_id = *number;
             pointer(input, &event, size);
         }
-        Deed::MoveBy(dx, dy) => {
-            let moved = CapturedPointer {
-                task_id: 0,
-                dx: *dx,
-                dy: *dy,
-                buttons: 0,
-                scroll_x: 0.0,
-                scroll_y: 0.0,
-            };
-            captured(input, &CaptureInput::Pointer(moved));
-        }
+        Deed::MoveBy(dx, dy) => moved(*dx, *dy, 0.0),
+        Deed::Wheel(turns) if *is_held => moved(0.0, 0.0, *turns),
         Deed::Wheel(turns) => mouse(PointerAction::Scroll, 0, *turns, *at),
     }
 }

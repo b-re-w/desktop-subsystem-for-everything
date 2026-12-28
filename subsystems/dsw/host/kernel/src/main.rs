@@ -553,6 +553,7 @@ fn run(
         Some(&picture),
         Some(&input),
     )?;
+    println!("{}", input.tells());
     println!("the unit for the interrupts of devices:");
     ran.unit.iter().for_each(|told| println!("  {told}"));
     // Without a disk there is nobody who would tell of a picture.

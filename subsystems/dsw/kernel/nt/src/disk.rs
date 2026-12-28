@@ -297,10 +297,39 @@ pub fn with_versions_of(file: &[u8], own: &[u8], below: &str) -> Result<Vec<u8>,
 /// What ends the first start: it is no installer any more, and the next start is an ordinary one. The programs are the
 /// system's own. Windows starts anew when this has ended. The second is done only after the first, so a start that is
 /// broken off in between ends as a first one again.
+///
+/// Before that it says which workgroup the computer is in ([`first_file`]). What came of it is in a file beside that one,
+/// and a computer that is in none still starts.
 const END_OF_FIRST: &str = concat!(
-    r"cmd /d /c reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f",
+    r"cmd /d /c reg import C:\Windows\Setup\DSW\first.reg >C:\Windows\Setup\DSW\first.log 2>&1",
+    r"&reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f",
     r"&&reg add HKLM\SYSTEM\Setup /v SetupType /t REG_DWORD /d 0 /f"
 );
+
+/// Where the file of the first start is, below the top of the disk.
+pub const FIRST_FILE: &str = r"Windows\Setup\DSW\first.reg";
+
+/// What the first start adds to the settings once Windows made its own secrets: the workgroup of the computer.
+///
+/// Windows makes the domain of its own accounts itself, and only its installer says what the computer is a member of. A
+/// computer that is a member of nothing at all logs nobody on, since there is no domain. The name is the one that every
+/// computer gets whose user gives no other. It is written down as the name of the computer's own domain is there: how long
+/// it is, how much room it has, where it begins, and the name. A workgroup has no identity, unlike a domain.
+pub fn first_file() -> Vec<u8> {
+    const WORKGROUP: &str = "WORKGROUP";
+    let name = settings::wide(WORKGROUP);
+    let room = name.len() as u16;
+    let lens = [room - 2, room].map(u16::to_le_bytes).concat();
+    let bytes = [&lens[..], &8u32.to_le_bytes(), &name].concat();
+    let bytes: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let text = format!(
+        "\u{FEFF}Windows Registry Editor Version 5.00\r\n\r\n\
+         [HKEY_LOCAL_MACHINE\\SECURITY\\Policy\\PolPrDmN]\r\n@=hex(0):{}\r\n\r\n\
+         [HKEY_LOCAL_MACHINE\\SECURITY\\Policy\\PolPrDmS]\r\n@=hex(0):\r\n",
+        bytes.join(",")
+    );
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
 
 /// Whether the next start with the settings `file` is the first one still.
 pub fn is_first_start(file: &[u8]) -> Result<bool, String> {
@@ -573,6 +602,26 @@ mod tests {
         assert_eq!(versions("controls"), ["", "6.0.0.2"]);
         assert_eq!(versions("x"), ["", "1.0.0.1"]);
         assert_eq!(versions("y"), ["", "1.0.0.1"]);
+    }
+
+    #[test]
+    fn w_fr4_a_new_system_is_in_the_workgroup_that_every_computer_begins_in() {
+        let file = first_file();
+        let units: Vec<u16> = file
+            .chunks_exact(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .collect();
+        let text = String::from_utf16(&units).unwrap();
+        let mut lines = text.lines();
+        let first = lines.next();
+        assert_eq!(first, Some("\u{FEFF}Windows Registry Editor Version 5.00"));
+        // As the domain of the computer's own accounts is there: `10 00 12 00 08 00 00 00` before eight letters.
+        let name = lines.find(|line| line.starts_with("@=")).unwrap();
+        let expected = "@=hex(0):12,00,14,00,08,00,00,00,57,00,4f,00,52,00,4b,00,47,00,52,00,4f,00,55,00,50,00,00,00";
+        assert_eq!(name, expected);
+        assert_eq!(lines.next_back(), Some("@=hex(0):"));
+        let (_, file) = FIRST_FILE.split_once('\\').unwrap();
+        assert!(END_OF_FIRST.contains(&format!(r"reg import C:\Windows\{file} >")));
     }
 
     #[test]
