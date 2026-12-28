@@ -44,7 +44,8 @@ use super::{each, version, Hears, Store, Told, Version};
 pub struct Id {
     pub name: String,
     pub key: String,
-    /// The processor it is for. `wow64` and `x86` are for programs of 32 bits.
+    /// The processor it is for. `wow64`, `x86` and, on a computer with ARM,
+    /// `arm64.x86` are for programs of 32 bits.
     pub processor: String,
     pub language: String,
 }
@@ -103,7 +104,7 @@ pub struct Part {
 impl Part {
     /// Whether it is for programs of 32 bits.
     pub fn is_short(&self) -> bool {
-        matches!(&*self.id.processor, "x86" | "wow64")
+        matches!(&*self.id.processor, "x86" | "wow64" | "arm64.x86")
     }
 }
 
@@ -695,6 +696,36 @@ mod tests {
         "A-Name-That-Is-Longer-One-Than-The-Names-Of-Files-Have-Room-For",
         "A-Name-That-Is-Longer-Two-Than-The-Names-Of-Files-Have-Room-For",
     ];
+
+    #[test]
+    fn w_fr4_what_is_for_programs_of_32_bits_is_known_on_every_computer() {
+        for (processor, is_short) in [
+            ("amd64", false),
+            ("arm64", false),
+            ("msil", false),
+            ("x86", true),
+            ("wow64", true),
+            ("arm64.x86", true),
+        ] {
+            let told = format!(
+                "<assembly><assemblyIdentity name='A' processorArchitecture='{processor}'/>\
+                 <registryKeys><registryKey keyName='HKEY_LOCAL_MACHINE\\SOFTWARE\\A'/></registryKeys></assembly>"
+            );
+            let document = Document::parse(&told).unwrap();
+            let id = ids(document.root_element()).remove(0);
+            let part = part(&told, "a.manifest", &id).unwrap().unwrap();
+            assert_eq!(part.is_short(), is_short, "{processor}");
+            // Those have a place of their own, so that they do not change what the others are told.
+            let mut software = dsw_nt::settings::Settings::default();
+            part.says.into_iter().for_each(|one| one.put(&mut software));
+            assert_eq!(software.at("A").is_none(), is_short, "{processor}");
+            assert_eq!(
+                software.at(r"WOW6432Node\A").is_some(),
+                is_short,
+                "{processor}"
+            );
+        }
+    }
 
     #[test]
     fn w_fr4_a_long_name_is_shortened_as_the_names_of_the_files_are() {
