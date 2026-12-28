@@ -71,6 +71,8 @@ mod input;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod inside;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod news;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod picture;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod programs;
@@ -545,6 +547,11 @@ fn run(
     let used = disk.map(used::Used::new);
     let disk = used.as_ref().map(|used| used as &dyn Disk);
     let input = input::user(&asked.does, dsw_nt::screen::Screen::size(&picture));
+    let link = std::sync::Arc::new(dsw_nt::link::Link::default());
+    // The driver of the disk is the one that carries what the guest's programs say.
+    if disk.is_some() {
+        news::begin(std::sync::Arc::clone(&link));
+    }
     let ran = run_from(
         memory,
         &ready.start,
@@ -552,6 +559,7 @@ fn run(
         disk,
         Some(&picture),
         Some(&input),
+        Some(&*link),
     )?;
     println!("{}", input.tells());
     println!("the unit for the interrupts of devices:");

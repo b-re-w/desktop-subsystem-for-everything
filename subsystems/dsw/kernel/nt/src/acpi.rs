@@ -91,7 +91,8 @@ fn holds(begin: &[u8], parts: &[&[u8]]) -> Vec<u8> {
     all
 }
 
-/// The description of the devices there are: the one of the input driver, with the line that it has for itself.
+/// The description of the devices there are: the one of the input driver, with the line that it has for itself, and the one
+/// that says that there is a message for a program ([`crate::link`]).
 fn devices() -> Vec<u8> {
     use crate::input::{DEVICE, LINE};
     const SCOPE: &[u8] = &[0x10];
@@ -103,8 +104,11 @@ fn devices() -> Vec<u8> {
     const ZERO: u8 = 0;
     let named = |name: &[u8; 4], what: &[u8]| [&[NAME], &name[..], what].concat();
     // Of an interrupt: how long it is, that the device takes it, at an edge that goes up, alone, and that there is one.
-    let mut has = vec![0x89, 6, 0, 1 | 1 << 1, 1];
-    has.extend(LINE.to_le_bytes());
+    let mut has = Vec::new();
+    for line in [LINE, crate::link::LINE] {
+        has.extend([0x89, 6, 0, 1 | 1 << 1, 1]);
+        has.extend(line.to_le_bytes());
+    }
     // The end, with a sum that nobody looks at.
     has.extend([0x79, 0]);
     let has = holds(BUFFER, &[&[BYTE, has.len() as u8], &has]);
@@ -168,16 +172,17 @@ mod tests {
     use dsx_memory::Pool;
 
     #[test]
-    fn w_fr6_the_input_is_a_device_with_an_interrupt_of_its_own() {
+    fn w_fr6_the_input_is_a_device_with_interrupts_of_its_own() {
         // By the public specification, byte for byte.
-        let mut expected = vec![0x10, 0x36];
+        let mut expected = vec![0x10, 0x3F];
         expected.extend(b"\\_SB_");
-        expected.extend([0x5B, 0x82, 0x2E]);
+        expected.extend([0x5B, 0x82, 0x37]);
         expected.extend(b"DSWI");
         expected.extend([&[8][..], b"_HID", &[0x0D], b"DSWI0001", &[0]].concat());
         expected.extend([&[8][..], b"_UID", &[0]].concat());
-        expected.extend([&[8][..], b"_CRS", &[0x11, 0x0E, 0x0A, 0x0B]].concat());
-        expected.extend([0x89, 6, 0, 3, 1, 16, 0, 0, 0, 0x79, 0]);
+        expected.extend([&[8][..], b"_CRS", &[0x11, 0x17, 0x0A, 0x14]].concat());
+        expected.extend([0x89, 6, 0, 3, 1, 16, 0, 0, 0]);
+        expected.extend([0x89, 6, 0, 3, 1, 17, 0, 0, 0, 0x79, 0]);
         assert_eq!(devices(), expected);
         // One that is longer says so in two bytes.
         let long = holds(&[0x10], &[&[7; 100]]);

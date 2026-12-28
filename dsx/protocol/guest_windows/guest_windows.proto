@@ -53,6 +53,7 @@ message Envelope {
     LentBuffer lent_buffer = 19;
     LentBufferGone lent_buffer_gone = 20;
     MemoryFrame memory_frame = 21;
+    WindowOrder window_order = 22;
 
     // Host to guest.
     WindowConfigure window_configure = 30;
@@ -216,6 +217,13 @@ enum Edge {
   EDGE_RIGHT = 6;
   EDGE_TOP_RIGHT = 7;
   EDGE_BOTTOM_RIGHT = 8;
+}
+
+// Guest to host, from a guest whose system keeps its windows one above another and tells of it
+// (Windows): those that it told of, from the front to the back. Sent when that changed, also when no
+// window became the active one. A Wayland guest has no such order and sends none.
+message WindowOrder {
+  repeated int32 window_ids = 1;
 }
 
 // What an app asks of its window. The host's window system carries it out, as if the user

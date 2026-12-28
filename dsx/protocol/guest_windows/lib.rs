@@ -6,6 +6,8 @@
 //! first; the host answers. Either end refuses a peer generated from another definition, so an old
 //! one in a running guest never misreads a newer host.
 
+pub mod checked;
+
 use std::fmt;
 use std::time::Duration;
 
