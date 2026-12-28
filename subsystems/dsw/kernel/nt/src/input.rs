@@ -52,6 +52,11 @@ const FIRST_KEY: u8 = 0x04;
 const LAST_KEY: u8 = 0xDF;
 const KEYS: usize = ((LAST_KEY - FIRST_KEY) as usize + 1).div_ceil(8);
 const FIRST_WITH_OTHERS: u8 = 0xE0;
+/// The keys that turn a lock on and off, each with the bit of its light.
+const LOCKS: [(u8, u8); 2] = [(0x53, NUM), (0x39, CAPS)];
+const NUM: u8 = 1;
+const CAPS: u8 = 1 << 1;
+
 /// The last place on the screen in each direction.
 const LAST_PLACE: f32 = 32767.0;
 
@@ -191,6 +196,11 @@ struct Held {
     /// The keys that are down: those that go with others, and the rest.
     with_others: u8,
     keys: [u8; KEYS],
+    /// The locks that are on in the guest, by the lights of the keyboard, once it said so. One that was pressed here counts
+    /// before the light comes.
+    lights: Option<u8>,
+    /// How the lights will come to be, one after the other, by what was pressed and not answered by them yet.
+    lights_to_come: VecDeque<u8>,
     player: u16,
     /// The buttons that are down of the mouse that has a place, and of the one that moves. The user has one, so one of them
     /// has none.
@@ -314,6 +324,60 @@ impl Held {
         bytes
     }
 
+    /// The bit of a key of the keyboard, and the byte of the keys that has it.
+    fn bit(key: u8) -> (usize, u8) {
+        let place = key - FIRST_KEY;
+        (usize::from(place / 8), 1 << (place % 8))
+    }
+
+    /// Has the locks `which` be on in the guest that are on in `on`, and the others of them off, by pressing their keys as
+    /// the user would.
+    fn lock(&mut self, on: u8, which: u8) -> std::io::Result<()> {
+        let mut done = Ok(());
+        for (key, light) in LOCKS {
+            let (byte, bit) = Self::bit(key);
+            // Nobody knows yet how it is there, or the user has the key down.
+            let Some(lights) = self.lights.filter(|_| self.keys[byte] & bit == 0) else {
+                continue;
+            };
+            if which & light == 0 || (lights ^ on) & light == 0 {
+                continue;
+            }
+            self.keys[byte] |= bit;
+            let down = self.keyboard();
+            self.keys[byte] &= !bit;
+            let up = self.keyboard();
+            done = done.and(self.push(down, false)).and(self.push(up, false));
+            self.turned(light);
+        }
+        done
+    }
+
+    /// The key of the lock with the light `light` was pressed.
+    fn turned(&mut self, light: u8) {
+        /// More of them than anybody presses before the first is answered.
+        const MANY: usize = 16;
+        let Some(lights) = self.lights.map(|lights| lights ^ light) else {
+            return;
+        };
+        self.lights = Some(lights);
+        if self.lights_to_come.len() == MANY {
+            self.lights_to_come.pop_front();
+        }
+        self.lights_to_come.push_back(lights);
+    }
+
+    /// The guest says how its lights are. Those on the way to how they will be are no news.
+    fn lit(&mut self, lights: u8) {
+        match self.lights_to_come.iter().position(|one| *one == lights) {
+            Some(at) => drop(self.lights_to_come.drain(..=at)),
+            None => {
+                self.lights = Some(lights);
+                self.lights_to_come.clear();
+            }
+        }
+    }
+
     fn player(&self) -> Vec<u8> {
         let [low, high] = self.player.to_le_bytes();
         vec![PLAYER, low, high]
@@ -353,6 +417,31 @@ impl Input {
         }
     }
 
+    /// The locks of the user's keyboard are so: one that was turned in another program is turned here as well. Whoever tells
+    /// of a key says it before.
+    pub fn locks(&self, caps: bool, num: bool) {
+        self.lock(caps, num, NUM | CAPS);
+    }
+
+    fn lock(&self, caps: bool, num: bool, which: u8) {
+        let on = if caps { CAPS } else { 0 } | if num { NUM } else { 0 };
+        let mut held = self.held();
+        let done = held.lock(on, which);
+        drop(held);
+        self.done(done);
+    }
+
+    /// As [`Input::key`], with how the locks of the user's keyboard are now. Those of a key that turns one are already as it
+    /// left them, and the guest turns its own by the key.
+    pub fn key_with(&self, code: u32, is_down: bool, caps: bool, num: bool) -> bool {
+        let turns = LOCKS
+            .iter()
+            .find(|(lock, _)| key(code) == Some(Key::Keyboard(*lock)));
+        let turns = turns.filter(|_| is_down).map_or(0, |(_, light)| *light);
+        self.lock(caps, num, (NUM | CAPS) & !turns);
+        self.key(code, is_down)
+    }
+
     /// The key that evdev has as `code` went down or up. Whether there is such a key.
     pub fn key(&self, code: u32, is_down: bool) -> bool {
         let Some(key) = key(code) else {
@@ -372,8 +461,13 @@ impl Input {
                 match key.checked_sub(FIRST_WITH_OTHERS) {
                     Some(bit) => set(&mut held.with_others, bit),
                     None => {
-                        let bit = key - FIRST_KEY;
-                        set(&mut held.keys[usize::from(bit / 8)], bit % 8);
+                        let (byte, bit) = Held::bit(key);
+                        let was_down = held.keys[byte] & bit != 0;
+                        set(&mut held.keys[byte], bit.trailing_zeros() as u8);
+                        let turns = LOCKS.iter().find(|(lock, _)| *lock == key);
+                        if let Some((_, light)) = turns.filter(|_| is_down && !was_down) {
+                            held.turned(*light);
+                        }
                     }
                 }
                 held.keyboard()
@@ -510,6 +604,11 @@ fn ready(input: &Input, vector: u64) {
 /// Windows said `what` to the report of the number `report`.
 fn said(input: &Input, report: u64, what: u8) -> Result<(), String> {
     match u8::try_from(report) {
+        Ok(KEYBOARD) => {
+            input.held().lit(what);
+            (input.says)(&format!("the lights of the guest's keyboard are {what:#x}"));
+            Ok(())
+        }
         Ok(report @ (MOUSE | MOVES)) => {
             let mut held = input.held();
             match report {
@@ -668,6 +767,49 @@ mod tests {
         assert_eq!(reports.len(), 3);
         assert_eq!(reports[0][2 + (0x73 - 4) / 8], 1 << ((0x73 - 4) % 8));
         assert_eq!(reports[2][1..], [0; 1 + KEYS]);
+    }
+
+    #[test]
+    fn w_fr6_a_lock_that_was_turned_elsewhere_is_turned_in_the_guest() {
+        let (caps, num, a) = (58, 69, 30);
+        let (input, _) = heard();
+        // Which of the three keys are down in each report that comes.
+        let come = || -> Vec<Vec<u32>> {
+            let is_down = |report: &[u8], code: u32| match key(code) {
+                Some(Key::Keyboard(key)) => {
+                    let (byte, bit) = Held::bit(key);
+                    report[2 + byte] & bit != 0
+                }
+                _ => false,
+            };
+            let all = come(&input, 16);
+            let down = all.iter().map(|report| {
+                let keys = [caps, num, a].into_iter();
+                keys.filter(|code| is_down(report, *code)).collect()
+            });
+            down.collect()
+        };
+        // Nothing is turned before the guest said how its own are.
+        input.key_with(a, true, true, false);
+        input.key_with(a, false, true, false);
+        assert_eq!(come(), [vec![a], vec![]]);
+        said(&input, KEYBOARD.into(), NUM).unwrap();
+        input.key_with(a, true, true, false);
+        let expected = [vec![num], vec![], vec![caps], vec![], vec![a]];
+        assert_eq!(come(), expected);
+        // Once: the lights come later, and one after the other.
+        said(&input, KEYBOARD.into(), 0).unwrap();
+        input.key_with(a, false, true, false);
+        assert_eq!(come(), [vec![]]);
+        said(&input, KEYBOARD.into(), CAPS).unwrap();
+        // The user turns it off with the guest's window in front, so the key does it.
+        input.key_with(caps, true, false, false);
+        input.key_with(caps, false, false, false);
+        input.key_with(a, true, false, false);
+        assert_eq!(come(), [vec![caps], vec![], vec![a]]);
+        // One key does not hide that another lock was turned elsewhere.
+        input.key_with(caps, true, true, true);
+        assert_eq!(come(), [vec![num, a], vec![a], vec![caps, a]]);
     }
 
     #[test]

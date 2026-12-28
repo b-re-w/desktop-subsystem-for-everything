@@ -59,7 +59,15 @@ pub fn captured(input: &Input, event: &CaptureInput) {
 /// What a key did. The guest types with the keyboard itself, so it hears of the keys by their places.
 pub fn keyboard(input: &Input, event: &SeatInput) {
     match event {
-        SeatInput::Key { code, down, .. } => drop(input.key(*code, *down)),
+        SeatInput::Key {
+            code,
+            down,
+            caps_lock,
+            num_lock,
+            ..
+        } => {
+            input.key_with(*code, *down, *caps_lock, *num_lock);
+        }
         // The guest's Windows has the layout that its user chose there.
         SeatInput::Layout { .. } => {}
     }
@@ -76,6 +84,11 @@ enum Deed {
     MoveBy(f32, f32),
     /// Notches, up or down, where the mouse is.
     Wheel(f32),
+    /// The user turns the locks in another program: whether each is on from here on.
+    Locks {
+        caps: bool,
+        num: bool,
+    },
 }
 
 /// Something that the user does at a time after the guest's start.
@@ -118,6 +131,8 @@ fn code(name: &str) -> Option<u32> {
         "down" => key::DOWN,
         "left" => key::LEFT,
         "right" => key::RIGHT,
+        "capslock" => key::CAPSLOCK,
+        "numlock" => key::NUMLOCK,
         "home" => key::HOME,
         "end" => key::END,
         _ => {
@@ -142,6 +157,16 @@ impl Done {
         let parts: Vec<&str> = of.split(',').collect();
         let deed = match (what, &parts[..]) {
             ("key", _) => Deed::Keys(of.split('+').map(code).collect::<Option<_>>()?),
+            ("locks", _) => {
+                let of: Vec<&str> = of.split('+').collect();
+                if of.iter().any(|one| !["none", "caps", "num"].contains(one)) {
+                    return None;
+                }
+                Deed::Locks {
+                    caps: of.contains(&"caps"),
+                    num: of.contains(&"num"),
+                }
+            }
             ("wheel", [turns]) => Deed::Wheel(number(turns)?),
             ("move", [x, y]) => Deed::Move(number(x)?, number(y)?),
             ("by", [x, y]) => Deed::MoveBy(number(x)?, number(y)?),
@@ -160,8 +185,16 @@ impl Done {
     }
 }
 
-/// Does `deed`. `at` is where the mouse is, and is after it.
-fn act(input: &Input, deed: &Deed, size: (u32, u32), at: &mut (f32, f32)) {
+/// How the user's mouse and keyboard are between two deeds.
+#[derive(Default)]
+struct User {
+    at: (f32, f32),
+    /// Which locks are on, once the list says so. Before that they are as in the guest.
+    locks: Option<(bool, bool)>,
+}
+
+fn act(input: &Input, deed: &Deed, size: (u32, u32), user: &mut User) {
+    let User { at, locks } = user;
     let mouse = |action, down, scroll_y, at| {
         let mut event = PointerEvent::new(0, action, PointerTool::Mouse, at);
         (event.buttons, event.scroll_y) = (down, scroll_y);
@@ -169,19 +202,30 @@ fn act(input: &Input, deed: &Deed, size: (u32, u32), at: &mut (f32, f32)) {
     };
     match deed {
         Deed::Keys(codes) => {
-            let press = |code: &u32, down| {
+            let mut press = |code: &u32, down| {
+                let Some((caps_lock, num_lock)) = locks else {
+                    input.key(*code, down);
+                    return;
+                };
+                // The user's own keyboard turns with the key.
+                match *code {
+                    key::CAPSLOCK if down => *caps_lock = !*caps_lock,
+                    key::NUMLOCK if down => *num_lock = !*num_lock,
+                    _ => {}
+                }
                 let event = SeatInput::Key {
                     task_id: 0,
                     code: *code,
                     down,
-                    caps_lock: false,
-                    num_lock: false,
+                    caps_lock: *caps_lock,
+                    num_lock: *num_lock,
                 };
                 keyboard(input, &event);
             };
             codes.iter().for_each(|code| press(code, true));
             codes.iter().rev().for_each(|code| press(code, false));
         }
+        Deed::Locks { caps, num } => *locks = Some((*caps, *num)),
         Deed::Move(x, y) => {
             *at = (*x, *y);
             mouse(PointerAction::HoverMove, 0, 0.0, *at);
@@ -219,7 +263,7 @@ pub fn user(does: &[Done], size: (u32, u32)) -> Arc<Input> {
     let begun = Instant::now();
     let guest = Arc::downgrade(&input);
     std::thread::spawn(move || {
-        let mut at = (0.0, 0.0);
+        let mut user = User::default();
         for done in does {
             std::thread::sleep(done.after.saturating_sub(begun.elapsed()));
             // The guest may have ended or started anew meanwhile, and another one does it for that.
@@ -227,7 +271,7 @@ pub fn user(does: &[Done], size: (u32, u32)) -> Arc<Input> {
                 return;
             };
             println!("the user does {:?} after {:?}", done.deed, begun.elapsed());
-            act(&input, &done.deed, size, &mut at);
+            act(&input, &done.deed, size, &mut user);
         }
     });
     input
@@ -248,6 +292,10 @@ mod tests {
         assert_eq!(deed("1:click=3,4"), click(buttons::PRIMARY));
         assert_eq!(deed("1:click=3,4,secondary"), click(buttons::SECONDARY));
         assert_eq!(deed("1:wheel=-3"), Some(Deed::Wheel(-3.0)));
+        let locks = |caps, num| Some(Deed::Locks { caps, num });
+        assert_eq!(deed("1:locks=caps"), locks(true, false));
+        assert_eq!(deed("1:locks=caps+num"), locks(true, true));
+        assert_eq!(deed("1:locks=none"), locks(false, false));
         assert_eq!(deed("1:by=-3,4"), Some(Deed::MoveBy(-3.0, 4.0)));
         let after = Done::read("2.5:wheel=1").unwrap().after;
         assert_eq!(after, Duration::from_millis(2500));
@@ -257,6 +305,7 @@ mod tests {
             "-1:key=enter",
             "1:key=",
             "1:key=f13",
+            "1:locks=scroll",
             "1:move=1",
             "1:click=1,2,fourth",
             "1:wheel=NaN",

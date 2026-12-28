@@ -38,6 +38,7 @@ typedef struct _REPORT {
 C_ASSERT(sizeof(REPORT) == 32);
 
 /* The numbers of the reports that Windows says something to as well. */
+#define REPORT_KEYBOARD 1
 #define REPORT_MOUSE 2
 #define REPORT_MOVES 4
 
@@ -57,6 +58,8 @@ static const UCHAR Descriptor[] = {
     0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
     0x19, 0x04, 0x29, 0xDF, 0x96, 0xDC, 0x00, 0x81, 0x02,
     0x95, 0x04, 0x81, 0x03,
+    /* Its lights, which say which locks are on. */
+    0x05, 0x08, 0x19, 0x01, 0x29, 0x03, 0x95, 0x03, 0x91, 0x02, 0x95, 0x05, 0x91, 0x03,
     0xC0,
     /* A mouse: five buttons, where it is on the screen, and its two wheels. */
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00,
@@ -431,8 +434,8 @@ Answer(_In_ PIRP Irp, _In_reads_bytes_(Length) const VOID *Bytes, _In_ ULONG Len
     return Complete(Irp, STATUS_SUCCESS, Length);
 }
 
-/* Windows says something to the report that has a number: how the wheels are to turn. The process hears it, and it is kept
- * for when Windows asks. */
+/* Windows says something to the report that has a number: which lights are on, or how the wheels are to turn. The process
+ * hears it, and what Windows may ask for is kept. */
 static NTSTATUS
 Said(_Inout_ PINPUT Input, _In_ PIRP Irp)
 {
@@ -442,6 +445,8 @@ Said(_Inout_ PINPUT Input, _In_ PIRP Irp)
         return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
     }
     switch (packet->reportId) {
+    case REPORT_KEYBOARD:
+        break;
     case REPORT_MOUSE:
         Input->Wheels = packet->reportBuffer[1];
         break;
@@ -521,6 +526,8 @@ InputControl(_In_ PDEVICE_OBJECT Device, _Inout_ PIRP Irp)
         HandOn(input);
         return STATUS_PENDING;
     case IOCTL_HID_SET_FEATURE:
+    case IOCTL_HID_WRITE_REPORT:
+    case IOCTL_HID_SET_OUTPUT_REPORT:
         return Said(input, Irp);
     case IOCTL_HID_GET_FEATURE:
         return Feature(input, Irp);
