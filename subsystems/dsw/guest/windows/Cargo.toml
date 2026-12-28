@@ -33,8 +33,11 @@ dsx-protocol = { path = "../../../../dsx/protocol" }
 
 [target.'cfg(windows)'.dependencies]
 dsw-guest-link = { path = "../link" }
+dsw-guest-picture = { path = "../picture" }
 dsx-base = { path = "../../../../dsx/base" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
+# The names that guest/picture has for a window and a rectangle.
+windows = { version = "0.62", features = ["Win32_Foundation"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -43,6 +46,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_Packaging_Appx",
     "Win32_System_EventLog",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_RemoteDesktop",
     "Win32_System_Services",
     "Win32_System_Threading",

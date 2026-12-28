@@ -435,10 +435,12 @@ version = "0.1.0"
 dependencies = [
  "dsw-exe-resources",
  "dsw-guest-link",
+ "dsw-guest-picture",
  "dsx-base",
  "dsx-guest-windows",
  "dsx-protocol",
  "dsx-transport",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -479,6 +481,7 @@ dependencies = [
  "dsx-guest-windows",
  "dsx-memory",
  "dsx-process",
+ "dsx-protocol",
  "dsx-syscall",
  "dsx-transport",
  "dsx-window",

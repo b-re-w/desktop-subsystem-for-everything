@@ -78,7 +78,8 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
     let hears = std::thread::spawn(move || {
         while let Ok(Some(message)) = hear(&mut from) {
             let body = decode(&message).unwrap();
-            checked::news(&body).unwrap();
+            let is_known = checked::news(&body).or_else(|_| checked::picture(&body));
+            is_known.unwrap();
             if says.send(body).is_err() {
                 break;
             }
@@ -121,6 +122,16 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
         _ => None,
     };
     until(&heard, orders);
+    // Its picture is there as well, or the agent says why there is none.
+    let shows = |body| match body {
+        Body::MemoryFrame(frame) => (frame.display_id == id as u32).then_some(()),
+        Body::GuestSays(said) => {
+            println!("{}", said.what);
+            Some(())
+        }
+        _ => None,
+    };
+    until(&heard, shows);
     // SAFETY: the window is this thread's.
     unsafe { SetWindowTextW(window, w!("other name")) };
     let other = until(&heard, |body| called(body, "other name"));

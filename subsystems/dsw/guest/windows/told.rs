@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use dsx_guest_windows::checked::{self, MOST_WINDOWS};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::window_call::Call;
-use dsx_guest_windows::types::{WindowCall, WindowOrder, WindowUpdated};
-use dsx_protocol::control::TaskRemoved;
+use dsx_guest_windows::types::{LentBufferGone, WindowCall, WindowOrder, WindowUpdated};
+use dsx_protocol::control::{RequestTaskFrame, TaskRemoved};
 
 struct Window {
     /// Its number for the host.
@@ -40,18 +40,98 @@ impl Window {
 struct Session {
     windows: BTreeMap<i32, Window>,
     order: Vec<i32>,
+    /// The buffers that it lends, with their numbers for the host.
+    images: BTreeMap<u32, u32>,
 }
 
 #[derive(Default)]
 pub struct Told {
     last: i32,
+    last_image: u32,
     sessions: BTreeMap<u32, Session>,
 }
 
 impl Told {
+    /// As [`Told::hear`], for what is said of the pictures of the windows.
+    fn hear_of_picture(&mut self, session: u32, body: Body) -> Result<Body, String> {
+        checked::picture(&body)?;
+        let of = self.sessions.entry(session).or_default();
+        let none = |image: u32| format!("the buffer {image} is not lent");
+        match body {
+            Body::LentBuffer(mut told) => {
+                if of.images.contains_key(&told.image) || of.images.len() == MOST_WINDOWS {
+                    return Err(format!("the buffer {} cannot be lent", told.image));
+                }
+                let next = self.last_image.checked_add(1);
+                self.last_image = next.ok_or("there were too many buffers")?;
+                of.images.insert(told.image, self.last_image);
+                // Where the agent has it is for the service alone.
+                (told.image, told.address) = (self.last_image, 0);
+                Ok(Body::LentBuffer(told))
+            }
+            Body::LentBufferGone(mut gone) => {
+                let image = of.images.remove(&gone.image);
+                gone.image = image.ok_or_else(|| none(gone.image))?;
+                Ok(Body::LentBufferGone(gone))
+            }
+            Body::MemoryFrame(mut frame) => {
+                let own = i32::try_from(frame.display_id).unwrap_or(0);
+                let window = of.windows.get(&own);
+                let window = window.ok_or_else(|| format!("there is no window {own}"))?;
+                frame.display_id = window.id as u32;
+                for layer in frame.layers.iter_mut().filter(|layer| layer.image != 0) {
+                    let image = of.images.get(&layer.image);
+                    layer.image = *image.ok_or_else(|| none(layer.image))?;
+                }
+                Ok(Body::MemoryFrame(frame))
+            }
+            _ => Err("an agent says nothing of that kind".to_owned()),
+        }
+    }
+
+    /// What the host says of a window, with the session whose agent has it, in that one's numbers. `None` for a window
+    /// that is gone meanwhile, and for what no agent does anything for.
+    pub fn for_agent(&self, body: Body) -> Option<(u32, Body)> {
+        let own = |id: i32| {
+            let mut all = self.sessions.iter().flat_map(|(session, of)| {
+                let windows = of.windows.iter();
+                windows.map(move |(own, window)| (*session, *own, window.id))
+            });
+            all.find(|(_, _, one)| *one == id)
+                .map(|(session, own, _)| (session, own))
+        };
+        match body {
+            Body::MemoryFrameTaken(mut taken) => {
+                let (session, own) = own(i32::try_from(taken.display_id).ok()?)?;
+                taken.display_id = own as u32;
+                Some((session, Body::MemoryFrameTaken(taken)))
+            }
+            Body::RequestFrame(mut asked) => {
+                let (session, own) = own(asked.task_id)?;
+                asked.task_id = own;
+                Some((session, Body::RequestFrame(asked)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Asks for the picture of every window, by the host's numbers.
+    pub fn all_frames(&self) -> Vec<Body> {
+        let of = self.sessions.values();
+        let ids = of.flat_map(|of| of.windows.values().map(|window| window.id));
+        ids.map(|task_id| Body::RequestFrame(RequestTaskFrame { task_id }))
+            .collect()
+    }
+
     /// What the agent of `session` says: what the host is to hear. An error for what cannot be, after which nothing that
     /// this agent says is to be taken.
     pub fn hear(&mut self, session: u32, body: Body) -> Result<Vec<Body>, String> {
+        if matches!(
+            body,
+            Body::LentBuffer(_) | Body::LentBufferGone(_) | Body::MemoryFrame(_)
+        ) {
+            return self.hear_of_picture(session, body).map(|body| vec![body]);
+        }
         checked::news(&body)?;
         let of = self.sessions.entry(session).or_default();
         let none = |id: i32| format!("there is no window {id}");
@@ -144,8 +224,14 @@ impl Told {
     pub fn gone(&mut self, session: u32) -> Vec<Body> {
         let of = self.sessions.remove(&session).unwrap_or_default();
         let ids = of.windows.values().map(|window| window.id);
-        ids.map(|task_id| Body::WindowRemoved(TaskRemoved { task_id }))
-            .collect()
+        let windows = ids.map(|task_id| Body::WindowRemoved(TaskRemoved { task_id }));
+        let images = of.images.values().map(|image| {
+            Body::LentBufferGone(LentBufferGone {
+                image: *image,
+                ..LentBufferGone::default()
+            })
+        });
+        windows.chain(images).collect()
     }
 
     /// All that the host has to hear when it knows nothing.
@@ -175,7 +261,7 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_guest_windows::types::Popup;
+    use dsx_guest_windows::types::{LentBuffer, MemoryFrame, MemoryFrameTaken, MemoryLayer, Popup};
     use dsx_protocol::control::{Rect, TaskUpdated};
 
     fn window(id: i32, parent_id: i32) -> Body {
@@ -260,5 +346,70 @@ mod tests {
         assert!(told.hear(2, window(9999, 0)).is_err());
         told.last = i32::MAX;
         assert!(told.hear(1, window(2, 0)).is_err());
+    }
+
+    fn lent(image: u32, address: u64) -> Body {
+        Body::LentBuffer(LentBuffer {
+            image,
+            address,
+            length: 4096,
+            stride: 40,
+            width: 10,
+            height: 10,
+            fourcc: u32::from_le_bytes(*b"AR24"),
+            ..LentBuffer::default()
+        })
+    }
+
+    fn frame(display_id: u32, image: u32) -> Body {
+        Body::MemoryFrame(MemoryFrame {
+            display_id,
+            frame: 1,
+            width: 10,
+            height: 10,
+            layers: vec![MemoryLayer {
+                image,
+                place: Some(Rect::default()),
+                ..MemoryLayer::default()
+            }],
+            ..MemoryFrame::default()
+        })
+    }
+
+    #[test]
+    fn w_fr5_the_pictures_of_a_sessions_windows_go_by_the_hosts_numbers_and_back() {
+        let mut told = Told::default();
+        told.hear(1, window(1, 0)).unwrap();
+        told.hear(2, window(1, 0)).unwrap();
+        // Where the agent has the memory does not go to the host.
+        assert_eq!(told.hear(1, lent(1, 99)), Ok(vec![lent(1, 0)]));
+        assert_eq!(told.hear(2, lent(1, 99)), Ok(vec![lent(2, 0)]));
+        assert_eq!(told.hear(2, frame(1, 1)), Ok(vec![frame(2, 2)]));
+        // One window, buffer or number that is not there, or is another agent's.
+        for wrong in [frame(2, 1), frame(1, 2), frame(u32::MAX, 1), lent(1, 5)] {
+            assert!(told.hear(2, wrong).is_err());
+        }
+        let taken = |display_id| {
+            Body::MemoryFrameTaken(MemoryFrameTaken {
+                display_id,
+                frame: 1,
+            })
+        };
+        assert_eq!(told.for_agent(taken(2)), Some((2, taken(1))));
+        assert_eq!(told.for_agent(taken(9)), None);
+        assert_eq!(told.for_agent(window(1, 0)), None);
+        let asked = |task_id| Body::RequestFrame(RequestTaskFrame { task_id });
+        assert_eq!(told.all_frames(), [asked(1), asked(2)]);
+        assert_eq!(told.for_agent(asked(2)), Some((2, asked(1))));
+        let gone = |image| {
+            Body::LentBufferGone(LentBufferGone {
+                image,
+                ..LentBufferGone::default()
+            })
+        };
+        assert_eq!(told.gone(2), [removed(2), gone(2)]);
+        assert_eq!(told.hear(1, gone(1)), Ok(vec![gone(1)]));
+        assert!(told.hear(1, frame(1, 1)).is_err());
+        assert_eq!(told.gone(1), [removed(1)]);
     }
 }

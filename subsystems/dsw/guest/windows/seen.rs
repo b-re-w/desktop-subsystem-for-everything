@@ -121,6 +121,13 @@ impl Seen {
         self.windows.contains_key(&handle)
     }
 
+    /// The windows that are told of, with their numbers, but for those that are minimized: they have no picture.
+    pub fn with_pictures(&self) -> impl Iterator<Item = (Handle, i32)> + '_ {
+        let all = self.windows.iter();
+        let shown = all.filter(|(_, window)| !window.look.is_minimized);
+        shown.map(|(handle, window)| (*handle, window.id))
+    }
+
     /// The windows as they are now, from the front to the back, and the one that the user is in. What of it is news.
     pub fn all(&mut self, now: Vec<(Handle, Look)>, front: Handle) -> Vec<Body> {
         let mut news = Vec::new();

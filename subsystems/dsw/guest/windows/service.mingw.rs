@@ -11,9 +11,9 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use dsw_guest_link::Host;
+use dsw_guest_link::{Host, Lender, Loan};
 use dsw_guest_windows::falls::Falls;
-use dsw_guest_windows::pipe::hear;
+use dsw_guest_windows::pipe::{hear, tell};
 use dsw_guest_windows::queue::Queue;
 use dsw_guest_windows::told::Told;
 use dsx_base::background_process::{
@@ -21,11 +21,13 @@ use dsx_base::background_process::{
 };
 use dsx_base::user;
 use dsx_guest_windows::types::envelope::Body;
-use dsx_guest_windows::types::GuestSays;
-use dsx_guest_windows::{decode, guest_connect, local_hello, send_on};
+use dsx_guest_windows::types::{GuestSays, LentBuffer};
+use dsx_guest_windows::{decode, encode, guest_connect, local_hello, send_on};
 use dsx_transport::{Closer, Connection, FrameSender};
 use windows_sys::core::{w, PWSTR};
-use windows_sys::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_TOKEN, NO_ERROR};
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_TOKEN, HANDLE, NO_ERROR,
+};
 use windows_sys::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_WARNING_TYPE,
 };
@@ -33,6 +35,9 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Memory::{
+    MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTSSESSION_NOTIFICATION,
@@ -45,6 +50,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
 };
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGOFF, WTS_SESSION_LOGON};
 
 const NAME: *const u16 = w!("dswservice");
@@ -76,6 +82,8 @@ enum Heard {
     Gone(u64, String),
     /// The host is gone that this number is of.
     HostGone(u64),
+    /// The host says something of a window.
+    Host(Body),
     /// The probe says a line.
     Probed(String),
 }
@@ -146,6 +154,8 @@ impl Tie {
 struct Agent {
     number: u64,
     process: Arc<BackgroundChild>,
+    /// Where it hears what the host says of its windows.
+    into: File,
     begun: Instant,
     /// It said what cannot be, and nothing more of it is taken.
     is_over: bool,
@@ -155,6 +165,7 @@ struct Agent {
 struct ToHost {
     number: u64,
     says: Box<dyn FrameSender>,
+    lender: Lender,
     closer: Closer,
     begun: Instant,
 }
@@ -169,23 +180,88 @@ struct Service {
     /// The sessions that somebody is logged on to, with how their agents fell.
     sessions: HashMap<u32, Falls>,
     agents: HashMap<u32, Agent>,
+    /// What the agents lend, by the numbers that the host has for it.
+    lent: HashMap<u32, Lent>,
     /// What is still to be started beside an agent.
     probe: Option<&'static str>,
 }
 
-/// Starts `name`, which lies beside this program, on the desktop of the user that `token` is of. What it writes comes out
-/// of the pipe, which ends with it.
-fn started(name: &str, token: &user::OwnedHandle) -> io::Result<(BackgroundChild, File)> {
+/// Memory of an agent's that the host reads.
+struct Lent {
+    /// It goes before the view does, so that nobody reads what is not there.
+    loan: Option<Loan>,
+    at: MEMORY_MAPPED_VIEW_ADDRESS,
+}
+
+// SAFETY: the view is this process's, and is only given to the driver and taken away.
+unsafe impl Send for Lent {}
+
+impl Lent {
+    /// The memory that `agent` names, as the host has it by `image`.
+    fn new(
+        agent: &BackgroundChild,
+        told: &LentBuffer,
+        image: u32,
+        lender: &Lender,
+    ) -> Result<Lent, String> {
+        let failed = |what: &str| format!("{what}: {}", io::Error::last_os_error());
+        let len = usize::try_from(told.length).map_err(|why| why.to_string())?;
+        let mut section = null_mut();
+        // SAFETY: an agent that is there, a number of its own that may be of nothing, and a place for the handle.
+        let section = unsafe {
+            let from = told.address as usize as HANDLE;
+            let own = GetCurrentProcess();
+            if DuplicateHandle(
+                agent.raw_handle(),
+                from,
+                own,
+                &mut section,
+                FILE_MAP_READ,
+                0,
+                0,
+            ) == 0
+            {
+                return Err(failed("taking the memory of a picture"));
+            }
+            OwnedHandle::from_raw_handle(section)
+        };
+        // SAFETY: what is no memory, or is shorter, is an error.
+        let at = unsafe { MapViewOfFile(section.as_raw_handle(), FILE_MAP_READ, 0, 0, len) };
+        if at.Value.is_null() {
+            return Err(failed("looking into the memory of a picture"));
+        }
+        let mut lent = Lent { loan: None, at };
+        // SAFETY: the view is there until the loan is gone.
+        let loan = unsafe { lender.lend(at.Value.cast(), len, image) };
+        lent.loan = Some(loan.map_err(|why| format!("lending the memory of a picture: {why}"))?);
+        Ok(lent)
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.loan = None;
+        // SAFETY: the view that was made for this one.
+        unsafe { UnmapViewOfFile(self.at) };
+    }
+}
+
+/// A program that was started, the pipe that what it writes comes out of, and the one that it reads.
+type Started = (BackgroundChild, File, File);
+
+/// Starts `name`, which lies beside this program, on the desktop of the user that `token` is of. The pipes end with it.
+fn started(name: &str, token: &user::OwnedHandle) -> io::Result<Started> {
     let folder = std::env::current_exe()?;
     let folder: PathBuf = folder.parent().map(Into::into).unwrap_or_default();
     let program = folder.join(name);
     let (from, into) = pipe()?;
+    let (hears, says) = pipe()?;
     let begins = Start {
         program: &program,
         line: name,
         folder: Some(&folder),
         env: &[],
-        streams: [None, Some(into.as_handle()), None],
+        streams: [Some(hears.as_handle()), Some(into.as_handle()), None],
         console: Console::None,
         token: Some(token),
     };
@@ -193,7 +269,7 @@ fn started(name: &str, token: &user::OwnedHandle) -> io::Result<(BackgroundChild
         desktop: Some(DESKTOP),
         rights: Some(RIGHTS),
     };
-    start_elsewhere(&begins, &elsewhere).map(|child| (child, from))
+    start_elsewhere(&begins, &elsewhere).map(|child| (child, from, says))
 }
 
 /// Begins to talk with the host, and has a thread wait until it is gone.
@@ -204,17 +280,22 @@ fn to_host(heard: &Arc<Queue<Heard>>, number: u64) -> Result<ToHost, String> {
     let closer = host.closer().map_err(|why| why.to_string())?;
     let says = host.try_clone_sender();
     let says = says.ok_or("the way to the host has one end only")?;
+    let lender = host.lender();
     let heard = Arc::clone(heard);
     let waits = std::thread::Builder::new().name("host".to_owned());
     let waits = waits.spawn(move || {
-        // It says nothing yet that an agent does something for.
-        while host.recv(None).is_ok() {}
+        while let Ok(message) = host.recv(None) {
+            if let Ok(body) = decode(&message) {
+                heard.put(Heard::Host(body));
+            }
+        }
         heard.put(Heard::HostGone(number));
     });
     waits.map_err(|why| why.to_string())?;
     Ok(ToHost {
         number,
         says,
+        lender,
         closer,
         begun: Instant::now(),
     })
@@ -254,6 +335,9 @@ fn user_of(session: u32) -> io::Result<Option<user::OwnedHandle>> {
 impl Service {
     fn say(&mut self, news: Vec<Body>) {
         for body in news {
+            if let Body::LentBufferGone(gone) = &body {
+                self.lent.remove(&gone.image);
+            }
             // The thread that waits for the host hears of its end as well, and then all is said anew.
             if send_on(&mut *self.host.says, body).is_err() {
                 break;
@@ -263,7 +347,7 @@ impl Service {
 
     /// Starts an agent in `session`, whose user it is.
     fn start(&mut self, session: u32, token: &user::OwnedHandle) -> io::Result<()> {
-        let (process, mut from) = started(AGENT, token)?;
+        let (process, mut from, into) = started(AGENT, token)?;
         let process = Arc::new(process);
         if let Err(why) = self.tie.holds(&process) {
             let _ = process.kill();
@@ -301,6 +385,7 @@ impl Service {
         let agent = Agent {
             number,
             process,
+            into,
             begun: Instant::now(),
             is_over: false,
         };
@@ -316,7 +401,7 @@ impl Service {
 
     /// Has a thread tell each line that the probe says, until it ended.
     fn start_probe(&self, name: &str, token: &user::OwnedHandle) -> io::Result<()> {
-        let (child, from) = started(name, token)?;
+        let (child, from, _) = started(name, token)?;
         self.tie.holds(&child)?;
         let heard = Arc::clone(&self.heard);
         let waits = std::thread::Builder::new().name("probe".to_owned());
@@ -362,7 +447,20 @@ impl Service {
         if self.agents[&session].is_over {
             return;
         }
-        match said.and_then(|body| self.told.hear(session, body)) {
+        let said = said.and_then(|body| {
+            let lends = match &body {
+                Body::LentBuffer(told) => Some(*told),
+                _ => None,
+            };
+            let news = self.told.hear(session, body)?;
+            if let (Some(told), [Body::LentBuffer(for_host)]) = (lends, &news[..]) {
+                let agent = &self.agents[&session].process;
+                let lent = Lent::new(agent, &told, for_host.image, &self.host.lender)?;
+                self.lent.insert(for_host.image, lent);
+            }
+            Ok(news)
+        });
+        match said {
             Ok(news) => self.say(news),
             Err(why) => {
                 log(&format!(
@@ -392,6 +490,17 @@ impl Service {
         }
     }
 
+    /// Has the agent of the window hear what the host says of it.
+    fn for_agent(&mut self, body: Body) {
+        let Some((session, body)) = self.told.for_agent(body) else {
+            return;
+        };
+        if let Some(agent) = self.agents.get_mut(&session) {
+            // One that is gone is heard of by the end of its other pipe.
+            let _ = tell(&mut agent.into, &encode(body));
+        }
+    }
+
     /// The host has ended the connection. Whether there is another one.
     fn host_gone(&mut self) -> bool {
         let mut lived = self.host.begun.elapsed();
@@ -400,8 +509,13 @@ impl Service {
             match to_host(&self.heard, self.last) {
                 Ok(host) => {
                     self.host = host;
+                    // It has none of the memory that the one before read. The agents lend anew when they are asked for all.
+                    self.lent.clear();
                     let all = self.told.all();
                     self.say(all);
+                    for asked in self.told.all_frames() {
+                        self.for_agent(asked);
+                    }
                     return true;
                 }
                 Err(why) => log(&format!("The host does not answer: {why}")),
@@ -443,6 +557,7 @@ impl Service {
                     }
                 }
                 Heard::HostGone(_) => {}
+                Heard::Host(body) => self.for_agent(body),
             }
         }
         self.host.closer.close();
@@ -461,6 +576,7 @@ fn service() -> Result<Service, String> {
         told: Told::default(),
         sessions: HashMap::new(),
         agents: HashMap::new(),
+        lent: HashMap::new(),
         probe: PROBE,
     })
 }

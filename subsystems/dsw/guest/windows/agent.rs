@@ -4,6 +4,9 @@
 #[cfg(windows)]
 #[path = "agent.mingw.rs"]
 mod inside;
+#[cfg(windows)]
+#[path = "pictures.mingw.rs"]
+mod pictures;
 
 fn main() {
     #[cfg(windows)]

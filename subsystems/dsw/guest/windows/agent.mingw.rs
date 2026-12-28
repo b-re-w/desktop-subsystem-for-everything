@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::io::Read;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 
-use dsw_guest_windows::pipe::tell;
+use dsw_guest_windows::pipe::{hear, tell};
 use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
-use dsx_guest_windows::encode;
 use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::{decode, encode};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -40,8 +41,32 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINEVENT_SKIPOWNPROCESS, WM_APP,
 };
 
+use crate::pictures::Pictures;
+
 /// Says to this thread that there is something to look at, once for all that came until then.
 const LOOK: u32 = WM_APP;
+/// Says that the window that is named has a newer picture, that the host has read the last one of the window with the number
+/// that is named, or that it wants all of it.
+const NEWER: u32 = WM_APP + 1;
+const READ: u32 = WM_APP + 2;
+const WANTED: u32 = WM_APP + 3;
+
+/// Has the thread `to` come to what is said, with a window or a number.
+fn post(to: u32, what: u32, of: usize) {
+    // SAFETY: a message of numbers alone. One to a thread that is gone is an error, and as well.
+    unsafe { PostThreadMessageW(to, what, of, 0) };
+}
+
+/// What the service says, which comes out of the pipe `from`, until that ends.
+fn hear_the_host(mut from: impl Read, to: u32) {
+    while let Ok(Some(message)) = hear(&mut from) {
+        match decode(&message) {
+            Ok(Body::MemoryFrameTaken(taken)) => post(to, READ, taken.display_id as usize),
+            Ok(Body::RequestFrame(asked)) => post(to, WANTED, asked.task_id as usize),
+            _ => {}
+        }
+    }
+}
 
 /// What is to be looked at, and which windows are told of. Nothing of it is held while Windows is asked for something, so
 /// an event that comes then as well is taken.
@@ -364,6 +389,12 @@ impl Agent {
     }
 }
 
+/// Tells the service of `news`. Without it there is nobody to tell, and then this is false.
+fn say(into: &mut File, news: Vec<Body>) -> bool {
+    news.into_iter()
+        .all(|body| tell(into, &encode(body)).is_ok())
+}
+
 pub fn run() {
     // SAFETY: nothing of this program was shown yet. Places are the screen's own points from here on.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -384,6 +415,16 @@ pub fn run() {
         std::process::exit(1);
     }
     let mut agent = Agent::default();
+    // SAFETY: a question about this thread.
+    let own = unsafe { GetCurrentThreadId() };
+    let input = std::thread::Builder::new().stack_size(64 << 10);
+    if input
+        .spawn(move || hear_the_host(std::io::stdin(), own))
+        .is_err()
+    {
+        std::process::exit(1);
+    }
+    let mut pictures = Pictures::new(move |handle| post(own, NEWER, handle as usize));
     CHANGED.with(|changed| changed.all.set(true));
     loop {
         loop {
@@ -394,11 +435,10 @@ pub fn run() {
             if !all && some.is_empty() {
                 break;
             }
-            for body in agent.looks((!all).then_some(some)) {
-                // Without the service there is nobody to tell.
-                if tell(&mut into, &encode(body)).is_err() {
-                    return;
-                }
+            let mut news = agent.looks((!all).then_some(some));
+            news.extend(pictures.of(agent.seen.with_pictures().collect()));
+            if !say(&mut into, news) {
+                return;
             }
         }
         // SAFETY: a place for a message, which is only handed on.
@@ -407,10 +447,25 @@ pub fn run() {
                 if GetMessageW(&mut message, null_mut(), 0, 0) <= 0 {
                     return;
                 }
-                if message.message == LOOK && message.hwnd.is_null() {
+                let of = message.wParam;
+                let news = match message.message {
+                    _ if !message.hwnd.is_null() => {
+                        DispatchMessageW(&message);
+                        continue;
+                    }
+                    LOOK => break,
+                    NEWER => pictures.newer(of as Handle),
+                    READ => pictures.read(of as i32),
+                    WANTED => pictures.wanted(of as i32),
+                    _ => continue,
+                };
+                if !say(&mut into, news) {
+                    return;
+                }
+                if pictures.is_to_begin() {
+                    CHANGED.with(|changed| changed.all.set(true));
                     break;
                 }
-                DispatchMessageW(&message);
             }
         }
     }
