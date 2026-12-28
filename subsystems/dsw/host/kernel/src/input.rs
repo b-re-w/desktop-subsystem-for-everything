@@ -5,14 +5,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dsw_nt::input::{Input, Mouse, Moved, Touch};
+use dsw_nt::input::{Input, Mouse, Moved, Pen, Touch};
 use dsx_window::input::seat_keys::{evdev_key as key, SeatInput};
 use dsx_window::input::{buttons, CaptureInput, CapturedPointer};
 use dsx_window::input::{PointerAction, PointerEvent, PointerTool};
 
-/// What a pointer did in a window that shows all of a screen of `size` points. A pen is a mouse with its first button for
-/// the guest, as it has no other device for it yet.
+/// What a pointer did in a window that shows all of a screen of `size` points.
 pub fn pointer(input: &Input, event: &PointerEvent, size: (u32, u32)) {
+    let screen = (size.0 as f32, size.1 as f32);
     if event.tool == PointerTool::Touch {
         let touch = match event.action {
             PointerAction::Down | PointerAction::Move => Touch::Is,
@@ -21,23 +21,35 @@ pub fn pointer(input: &Input, event: &PointerEvent, size: (u32, u32)) {
             // A finger does nothing before it touches.
             PointerAction::Scroll | PointerAction::HoverMove | PointerAction::HoverExit => return,
         };
-        let size = (size.0 as f32, size.1 as f32);
-        return input.touch(event.pointer_id, touch, (event.x, event.y), size);
+        return input.touch(event.pointer_id, touch, (event.x, event.y), screen);
     }
-    let down = match event.tool {
-        PointerTool::Mouse => event.buttons,
-        _ if matches!(event.action, PointerAction::Down | PointerAction::Move) => buttons::PRIMARY,
-        _ => 0,
-    };
+    if matches!(event.tool, PointerTool::Pen | PointerTool::Eraser) {
+        return input.pen(Pen {
+            at: (event.x, event.y),
+            screen,
+            is_near: !matches!(
+                event.action,
+                PointerAction::HoverExit | PointerAction::Cancel
+            ),
+            touches: matches!(event.action, PointerAction::Down | PointerAction::Move),
+            wipes: event.tool == PointerTool::Eraser,
+            buttons: (
+                event.buttons & buttons::STYLUS_PRIMARY != 0,
+                event.buttons & buttons::STYLUS_SECONDARY != 0,
+            ),
+            pressure: event.pressure,
+            leans: (event.tilt_x, event.tilt_y),
+        });
+    }
     let down = match event.action {
         PointerAction::Cancel => 0,
         // It is somewhere else, and nothing in the guest follows it there.
         PointerAction::HoverExit => return,
-        _ => down,
+        _ => event.buttons,
     };
     input.mouse(Mouse {
         at: (event.x, event.y),
-        screen: (size.0 as f32, size.1 as f32),
+        screen,
         buttons: of_a_mouse(down),
         wheel: (event.scroll_x, event.scroll_y),
     });
@@ -95,6 +107,8 @@ enum Deed {
     MoveBy(f32, f32),
     /// Notches, up or down, where the mouse is.
     Wheel(f32),
+    /// The pen comes near there, touches, moves, stops touching, or goes away.
+    Pen(PointerAction, f32, f32),
     /// The finger of the number touches there, moves there, or leaves.
     Finger(u32, PointerAction, f32, f32),
     /// The user turns the locks in another program: whether each is on from here on.
@@ -179,6 +193,17 @@ impl Done {
                 };
                 Deed::Finger(number_of_it.parse().ok()?, does, number(x)?, number(y)?)
             }
+            ("pen", [does, x, y]) => {
+                let does = match *does {
+                    "near" => PointerAction::HoverMove,
+                    "down" => PointerAction::Down,
+                    "move" => PointerAction::Move,
+                    "up" => PointerAction::Up,
+                    "away" => PointerAction::HoverExit,
+                    _ => return None,
+                };
+                Deed::Pen(does, number(x)?, number(y)?)
+            }
             ("locks", _) => {
                 let of: Vec<&str> = of.split('+').collect();
                 if of.iter().any(|one| !["none", "caps", "num"].contains(one)) {
@@ -258,6 +283,11 @@ fn act(input: &Input, deed: &Deed, size: (u32, u32), user: &mut User) {
             mouse(PointerAction::Down, *button, 0.0, *at);
             mouse(PointerAction::Up, 0, 0.0, *at);
         }
+        Deed::Pen(does, x, y) => {
+            let mut event = PointerEvent::new(0, *does, PointerTool::Pen, (*x, *y));
+            event.pressure = 0.5;
+            pointer(input, &event, size);
+        }
         Deed::Finger(number, does, x, y) => {
             let mut event = PointerEvent::new(0, *does, PointerTool::Touch, (*x, *y));
             event.pointer_id = *number;
@@ -325,6 +355,8 @@ mod tests {
         assert_eq!(deed("1:locks=none"), locks(false, false));
         let finger = Deed::Finger(2, PointerAction::Down, 3.0, 4.0);
         assert_eq!(deed("1:finger=2,down,3,4"), Some(finger));
+        let pen = Deed::Pen(PointerAction::HoverMove, 3.0, 4.0);
+        assert_eq!(deed("1:pen=near,3,4"), Some(pen));
         assert_eq!(deed("1:by=-3,4"), Some(Deed::MoveBy(-3.0, 4.0)));
         let after = Done::read("2.5:wheel=1").unwrap().after;
         assert_eq!(after, Duration::from_millis(2500));

@@ -49,6 +49,7 @@ const MOUSE: u8 = 2;
 const PLAYER: u8 = 3;
 const MOVES: u8 = 4;
 const FINGERS: u8 = 5;
+const PEN: u8 = 6;
 /// The first and the last key that has a bit in the keyboard's report, behind the eight that go with others.
 const FIRST_KEY: u8 = 0x04;
 const LAST_KEY: u8 = 0xDF;
@@ -201,6 +202,57 @@ pub enum Touch {
     Left { is_meant: bool },
 }
 
+/// How a pen is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Pen {
+    /// As those of [`Mouse`].
+    pub at: (f32, f32),
+    pub screen: (f32, f32),
+    /// It is near enough to be seen, and it touches.
+    pub is_near: bool,
+    pub touches: bool,
+    /// The end that is near is the one that wipes out.
+    pub wipes: bool,
+    /// The two buttons on its side.
+    pub buttons: (bool, bool),
+    /// From 0 to 1.
+    pub pressure: f32,
+    /// In degrees from upright: to the right, and to the user.
+    pub leans: (f32, f32),
+}
+
+impl Pen {
+    /// What of it is so or not, by the bits of its report.
+    fn is(&self) -> u8 {
+        let bits = [
+            self.touches && !self.wipes,
+            self.buttons.0,
+            self.touches && self.wipes,
+            self.wipes,
+            true,
+            self.buttons.1,
+        ];
+        let bits = bits.into_iter().enumerate();
+        // One that is away is nothing else.
+        let all = bits.map(|(bit, is)| u8::from(is && self.is_near) << bit);
+        all.sum()
+    }
+
+    fn report(&self) -> Vec<u8> {
+        /// The hardest that it may be pressed.
+        const HARDEST: f32 = 4095.0;
+        let mut bytes = vec![PEN, self.is()];
+        bytes.extend(place(self.at, self.screen));
+        let touches = self.touches && self.is_near;
+        let pressure = if touches { self.pressure } else { 0.0 };
+        bytes.extend(((pressure.clamp(0.0, 1.0) * HARDEST) as u16).to_le_bytes());
+        for degrees in [self.leans.0, self.leans.1] {
+            bytes.extend(((degrees.clamp(-90.0, 90.0) * 100.0) as i16).to_le_bytes());
+        }
+        bytes
+    }
+}
+
 /// A finger on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Finger {
@@ -248,6 +300,7 @@ struct Held {
     /// The last report of the mouse that has a place, but for what it did there.
     place: [u8; 4],
     fingers: Vec<Finger>,
+    pen: Pen,
     /// When the first finger came, from which the time of the others counts.
     touched: Option<Instant>,
 }
@@ -639,7 +692,22 @@ impl Input {
         self.done(done);
     }
 
-    /// Lets go of every key and takes every finger away, as when the user goes on with another program.
+    pub fn pen(&self, pen: Pen) {
+        let mut held = self.held();
+        if !held.is_heard {
+            return;
+        }
+        let before = std::mem::replace(&mut held.pen, pen);
+        // One that is away stays so, wherever it is.
+        if !pen.is_near && !before.is_near {
+            return;
+        }
+        let done = held.push(pen.report(), before.is() == pen.is());
+        drop(held);
+        self.done(done);
+    }
+
+    /// Lets go of every key and takes every finger and the pen away, as when the user goes on with another program.
     pub fn let_go(&self) {
         let mut held = self.held();
         let mut done = Ok(());
@@ -656,6 +724,11 @@ impl Input {
         while let Some(finger) = held.fingers.last() {
             let id = finger.id;
             done = done.and(held.lift(id, false));
+        }
+        if held.pen.is_near {
+            held.pen.is_near = false;
+            let report = held.pen.report();
+            done = done.and(held.push(report, false));
         }
         drop(held);
         self.done(done);
@@ -1081,6 +1154,58 @@ mod tests {
         assert_eq!(all[0].1[3], (3, 3, 300));
         input.let_go();
         assert!(input.held().fingers.is_empty());
+    }
+
+    #[test]
+    fn w_fr6_a_pen_says_how_it_is_held() {
+        let (input, _) = heard();
+        let near = Pen {
+            screen: (1280.0, 800.0),
+            is_near: true,
+            leans: (-45.5, 90.0),
+            pressure: 0.5,
+            ..Pen::default()
+        };
+        let touches = Pen {
+            touches: true,
+            ..near
+        };
+        // One that was never near does not leave.
+        input.pen(Pen::default());
+        input.pen(near);
+        input.pen(touches);
+        for x in 0..5 {
+            let at = (x as f32, 0.0);
+            input.pen(Pen { at, ..touches });
+        }
+        input.pen(Pen {
+            wipes: true,
+            buttons: (true, true),
+            ..touches
+        });
+        input.let_go();
+        let reports = come(&input, 16);
+        let number = |it: &Vec<u8>, at: usize| i16::from_le_bytes([it[at], it[at + 1]]);
+        let told = reports
+            .iter()
+            .map(|it| (it.len(), it[0], it[1], number(it, 6)));
+        let told: Vec<_> = told.collect();
+        let (is_near, tip, wiping) = (0b1_0000, 0b1_0001, 0b11_1110);
+        let is = |is: u8, pressure: i16| (12, PEN, is, pressure);
+        let expected = [
+            is(is_near, 0),
+            is(tip, 2047),
+            is(tip, 2047),
+            is(wiping, 2047),
+            is(0, 0),
+        ];
+        assert_eq!(told, expected);
+        assert_eq!(
+            (number(&reports[0], 8), number(&reports[0], 10)),
+            (-4550, 9000)
+        );
+        // The last of the places.
+        assert_eq!(number(&reports[2], 2), (4.5 / 1280.0 * 32768.0) as i16);
     }
 
     #[test]
