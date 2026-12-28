@@ -1,6 +1,9 @@
 //! Where the threads of a guest's program are in its own code, for whoever looks for what it waits for: the kernel only sees
 //! that it waits. A stack has the places that calls come back to, and those of calls that are over as well.
 //!
+//! What went wrong in a thread is told as well: an exception lies on the stack of the thread that has it, with what it was
+//! given, which is where a library says why it ended its program.
+//!
 //! A library's places have names when its public file of symbols is in the folder that was named, as `<library>.pdb`.
 
 use std::collections::HashMap;
@@ -17,6 +20,8 @@ use crate::programs::Program;
 /// How many words of a stack are looked at, and how many callers are said of each thread.
 const WORDS: u64 = 4096;
 const SAID: usize = 40;
+/// How many are looked at for an exception: it lies beneath all that was called since.
+const MORE_WORDS: u64 = 1 << 15;
 const PAGE: usize = 4096;
 
 /// The names of a library's places, in the order of these.
@@ -37,6 +42,41 @@ fn named(names: &Names, at: u32) -> Option<String> {
     let behind = names.partition_point(|(place, _)| *place <= at);
     let (place, name) = names.get(behind.checked_sub(1)?)?;
     Some(format!("{name}+{:#x}", at - place))
+}
+
+/// An exception as the system writes one down (`EXCEPTION_RECORD`): what it is, where it was, and what it was given.
+#[derive(Debug, PartialEq, Eq)]
+struct Exception {
+    code: u32,
+    at: u64,
+    given: Vec<u64>,
+}
+
+/// The exception that lies at `at`, if one does. `is_code` says whether an address is in a program's file.
+fn exception(
+    read: &dyn Fn(u64) -> Option<u64>,
+    is_code: &dyn Fn(u64) -> bool,
+    at: u64,
+) -> Option<Exception> {
+    /// The most that one is given.
+    const MOST: u64 = 15;
+    // It goes no further, it came while another was looked at, and a program raised it itself.
+    const FLAGS: u32 = 0xFF;
+    let word = |index: u64| read(at + index * 8);
+    let first = word(0)?;
+    let (code, flags) = (first as u32, (first >> 32) as u32);
+    // The two highest bits say that it is an error.
+    let is_one = code >> 30 == 3 && flags & !FLAGS == 0 && word(1)? == 0;
+    let (place, count) = (word(2)?, word(3)? & 0xFFFF_FFFF);
+    if !is_one || count > MOST || !is_code(place) {
+        return None;
+    }
+    let given: Option<Vec<u64>> = (0..count).map(|index| word(4 + index)).collect();
+    Some(Exception {
+        code,
+        at: place,
+        given: given?,
+    })
 }
 
 /// Whether a call is right before `at`: near ones, and those by an address in memory or in a register.
@@ -123,6 +163,22 @@ pub fn tell(
             let now = place(code).unwrap_or_else(|| format!("{code:#x}"));
             println!("  its thread {at:#x} is at {now}, called from:");
             let words = base.saturating_sub(stack) / 8;
+            let is_code = |at: u64| {
+                let mut files = one.files.iter();
+                files.any(|(base, len, _)| (*base..base + len).contains(&at))
+            };
+            let mut met = Vec::new();
+            for index in 0..words.min(MORE_WORDS) {
+                let found = exception(&its, &is_code, stack + index * 8);
+                // It is copied from one place to the next on its way.
+                if let Some(found) = found.filter(|found| !met.contains(found)) {
+                    met.push(found);
+                }
+            }
+            for Exception { code, at, given } in met {
+                let at = place(at).unwrap_or_else(|| format!("{at:#x}"));
+                println!("    exception {code:#x} at {at}, given {given:#x?}");
+            }
             let mut said = 0;
             for index in 0..words.min(WORDS) {
                 let Some(word) = its(stack + index * 8) else {
@@ -168,6 +224,28 @@ mod tests {
         }
         assert_eq!(sections(&head), Some(vec![0x1000, 0x5000]));
         assert_eq!(sections(&head[..0x90]), None);
+    }
+
+    #[test]
+    fn w_fr1_an_exception_is_told_with_what_it_was_given() {
+        const CODE: u64 = 0x7FFF_0000_1000;
+        let words = [1, 0x81_E046_4645, 0, CODE, 2, 0x8000_4005, 7, 9];
+        let read = |words: [u64; 8]| move |at: u64| words.get((at / 8) as usize).copied();
+        let is_code = |at: u64| at == CODE;
+        let found = exception(&read(words), &is_code, 8);
+        let expected = Exception {
+            code: 0xE046_4645,
+            at: CODE,
+            given: vec![0x8000_4005, 7],
+        };
+        assert_eq!(found, Some(expected));
+        assert_eq!(exception(&read(words), &is_code, 0), None);
+        // It is none when it was nowhere, when it has too much, and when it is no error.
+        for (index, word) in [(3, 5), (4, 16), (1, 0x81_0046_4645)] {
+            let mut words = words;
+            words[index] = word;
+            assert_eq!(exception(&read(words), &is_code, 8), None);
+        }
     }
 
     #[test]
