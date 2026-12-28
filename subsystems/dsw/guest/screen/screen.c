@@ -24,15 +24,27 @@
 #define STEP_ADDED 3
 #define STEP_STARTED 4
 #define STEP_STOPPED 5
+#define STEP_CHECKED 6
 
 /* What it is asked with, and 0 for what it did. */
 ULONG DswAskScreen(ULONG64 What, ULONG64 One, ULONG64 Other, PVOID Memory);
+
+/* Where this file is in memory: the linker's own name for it. */
+extern const UCHAR __ImageBase[];
+
+/* What Windows says of how it looks at signatures. The kit has these for programs only (winternl.h). */
+#define CODE_INTEGRITY 103
+typedef struct _INTEGRITY {
+    ULONG Length;
+    ULONG Options;
+} INTEGRITY;
+NTSYSAPI NTSTATUS NTAPI ZwQuerySystemInformation(ULONG What, PVOID Into, ULONG Length, PULONG Needed);
 
 /* Has the process know what came of a step, and gives that back. Each comes once for a device. */
 static NTSTATUS
 Told(_In_ ULONG Step, _In_ NTSTATUS Status)
 {
-    (VOID)DswAskScreen(ASK_STEP, Step, (ULONG)Status, NULL);
+    (VOID)DswAskScreen(ASK_STEP, Step, (ULONG)Status, (PVOID)__ImageBase);
     return Status;
 }
 
@@ -770,9 +782,13 @@ NTSTATUS
 DriverEntry(_In_ PDRIVER_OBJECT Driver, _In_ PUNICODE_STRING Settings)
 {
     KMDDOD_INITIALIZATION_DATA data;
+    INTEGRITY integrity = {sizeof(integrity), 0};
     NTSTATUS status;
 
     (VOID)Told(STEP_BEGAN, STATUS_SUCCESS);
+    if (NT_SUCCESS(ZwQuerySystemInformation(CODE_INTEGRITY, &integrity, sizeof(integrity), NULL))) {
+        (VOID)Told(STEP_CHECKED, (NTSTATUS)integrity.Options);
+    }
     RtlZeroMemory(&data, sizeof(data));
     data.Version = DXGKDDI_INTERFACE_VERSION;
     data.DxgkDdiAddDevice = ScreenAdd;

@@ -19,6 +19,7 @@ use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::{of_text, Rights};
+use crate::SCREEN;
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -42,8 +43,11 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     (r"Users\Default\NTUSER.DAT", "ntuser.dat", false),
 ];
 
-/// The driver of the guest's screen, which this program has in itself. Empty where it was built without.
-const SCREEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswscreen.sys"));
+/// Whether the guest gets a second screen, whose driver begins with the kernel. Only a build that is for looking for what a
+/// guest needs has it.
+fn has_first() -> bool {
+    cfg!(feature = "leave-out") && std::env::var_os("DSW_SCREEN_FIRST").is_some()
+}
 
 /// Whoever is told what goes on, a line at a time.
 type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -80,6 +84,9 @@ impl Source for New {
         let sum = Sha256::digest(SCREEN);
         let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
         state += &format!("-screen-{}", sum.collect::<String>());
+        if has_first() {
+            state += "-first";
+        }
         Ok(state.replace(char::is_whitespace, "-"))
     }
 
@@ -95,6 +102,10 @@ impl Source for New {
         if !SCREEN.is_empty() {
             let path = format!(r"Windows\{}", dsw_nt::screen::PATH);
             files.push((path, SCREEN.to_vec()));
+            let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
+            if let Some((_, system)) = system.filter(|_| has_first()) {
+                *system = dsw_nt::screen::add_first_to(system)?;
+            }
         }
         Ok(Given { places, files })
     }
