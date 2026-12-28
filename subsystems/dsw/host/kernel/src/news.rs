@@ -2,13 +2,118 @@
 //! ([`dsw_nt::link`]): the connection as the core knows one, and whoever takes the news. Until there is somebody who shows
 //! the windows, they are said here.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dsw_nt::link::{Link, Not, LONGEST};
+use dsx_base::png::{encode as encode_png, Rgba};
 use dsx_guest_windows::types::envelope::Body;
-use dsx_guest_windows::{checked, decode, host_accept, local_hello};
+use dsx_guest_windows::types::{LentBuffer, MemoryFrame, MemoryFrameTaken};
+use dsx_guest_windows::{checked, decode, encode, host_accept, local_hello};
+use dsx_memory::Pool;
+use dsx_protocol::control::Rect;
 use dsx_transport::{Closer, Connection, FrameSender, TransportError};
+
+/// The most that all buffers say they have together.
+const MOST_PICTURES: usize = 512 << 20;
+
+/// The picture of a window as it is now.
+#[derive(Default)]
+struct Picture {
+    width: u32,
+    height: u32,
+    /// Blue, green, red and how much it covers, line after line.
+    points: Vec<u8>,
+    /// How many came.
+    frames: u64,
+}
+
+/// The pictures of the windows, which are read out of the guest's memory where it lends them.
+#[derive(Default)]
+pub struct Pictures {
+    windows: Mutex<HashMap<u32, Picture>>,
+}
+
+/// The buffers that one program of the guest's lends.
+type Buffers = HashMap<u32, LentBuffer>;
+
+impl Pictures {
+    fn windows(&self) -> MutexGuard<'_, HashMap<u32, Picture>> {
+        self.windows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads what is new of `frame`, whose buffers are `buffers`, with what fills a line from a place in a buffer. A frame
+    /// of a buffer that is not there, or not any more, is left out.
+    fn take(
+        &self,
+        frame: &MemoryFrame,
+        buffers: &Buffers,
+        mut read: impl FnMut(u32, u64, &mut [u8]) -> Option<()>,
+    ) -> Option<()> {
+        // DSW's windows are one buffer each.
+        let [layer] = &frame.layers[..] else {
+            return None;
+        };
+        let buffer = buffers.get(&layer.image)?;
+        let is_whole = (buffer.width, buffer.height) == (frame.width, frame.height);
+        is_whole.then_some(())?;
+        let mut windows = self.windows();
+        let others = windows.iter().filter(|(id, _)| **id != frame.display_id);
+        let others: usize = others.map(|(_, one)| one.points.len()).sum();
+        let len = frame.width as usize * frame.height as usize * 4;
+        (others + len <= MOST_PICTURES).then_some(())?;
+        let picture = windows.entry(frame.display_id).or_default();
+        let is_new = (picture.width, picture.height) != (frame.width, frame.height);
+        if is_new {
+            (picture.width, picture.height) = (frame.width, frame.height);
+            picture.points = vec![0; len];
+        }
+        let all = Rect {
+            left: 0,
+            top: 0,
+            right: frame.width as i32,
+            bottom: frame.height as i32,
+        };
+        let part = frame.changed.filter(|_| !is_new).unwrap_or(all);
+        let across = |side: i32| side.clamp(0, all.right) as usize;
+        let down = |side: i32| side.clamp(0, all.bottom) as usize;
+        let (left, right) = (across(part.left), across(part.right));
+        let line_len = frame.width as usize * 4;
+        for line in down(part.top)..down(part.bottom) {
+            let into = &mut picture.points[line * line_len..][left * 4..right * 4];
+            let at = u64::from(buffer.stride) * line as u64 + left as u64 * 4;
+            read(layer.image, buffer.offset + at, into)?;
+        }
+        picture.frames += 1;
+        Some(())
+    }
+
+    /// Says what came, and puts the picture of each window into a file of the folder `into`, if one is named.
+    pub fn tell(&self, into: Option<&Path>) {
+        let windows = self.windows();
+        for (id, picture) in windows.iter() {
+            let (width, height, frames) = (picture.width, picture.height, picture.frames);
+            println!("the window {id} came {frames} times, now {width} by {height}");
+            let Some(into) = into else { continue };
+            let points = picture.points.chunks_exact(4);
+            let pixels = points.flat_map(|one| [one[2], one[1], one[0], one[3]]);
+            let image = Rgba {
+                width,
+                height,
+                pixels: pixels.collect(),
+            };
+            let path = into.join(format!("window-{id}.png"));
+            let written = std::fs::create_dir_all(into)
+                .and_then(|()| std::fs::write(&path, encode_png(&image, false)));
+            match written {
+                Ok(()) => println!("its picture is in {}", path.display()),
+                Err(why) => println!("its picture is not in {}: {why}", path.display()),
+            }
+        }
+    }
+}
 
 /// How long a program that began has to say who it is.
 const HELLO: Duration = Duration::from_secs(10);
@@ -65,8 +170,15 @@ impl FrameSender for Says {
 }
 
 /// Takes the news of every program of the guest's that comes, one after the other, until the guest is over. `hears` gets
-/// each that can be. One that cannot ends the connection with whoever said it, and the guest may begin again.
-fn take(link: &Arc<Link>, says: &dyn Fn(&str), hears: &mut dyn FnMut(Body)) {
+/// each that can be, and the pictures of the windows go into `pictures` out of `memory`. News that cannot be end the
+/// connection with whoever said them, and the guest may begin again.
+fn take(
+    link: &Arc<Link>,
+    memory: &Pool,
+    pictures: &Pictures,
+    says: &dyn Fn(&str),
+    hears: &mut dyn FnMut(Body),
+) {
     let mut last = 0;
     while let Ok(with) = link.accept(last, None) {
         last = with;
@@ -83,11 +195,36 @@ fn take(link: &Arc<Link>, says: &dyn Fn(&str), hears: &mut dyn FnMut(Body)) {
                 continue;
             }
         }
+        let mut buffers = Buffers::new();
+        pictures.windows().clear();
         while let Ok(frame) = guest.recv(None) {
             let body = decode(&frame).map_err(|why| why.to_string());
+            if let Ok(of @ (Body::LentBuffer(_) | Body::LentBufferGone(_) | Body::MemoryFrame(_))) =
+                &body
+            {
+                let done = checked::picture(of)
+                    .and_then(|()| picture(link, memory, pictures, &mut buffers, of));
+                match done {
+                    Ok(None) => continue,
+                    Ok(Some(taken)) => {
+                        // One that is gone is heard of by the next that is to come of it.
+                        let _ = guest.send(&encode(taken));
+                        continue;
+                    }
+                    Err(why) => {
+                        says(&format!("the guest shows what cannot be: {why}"));
+                        break;
+                    }
+                }
+            }
             let body = body.and_then(|body| checked::news(&body).map(|()| body));
             match body {
-                Ok(body) => hears(body),
+                Ok(body) => {
+                    if let Body::WindowRemoved(gone) = &body {
+                        pictures.windows().remove(&(gone.task_id as u32));
+                    }
+                    hears(body);
+                }
                 Err(why) => {
                     says(&format!("the guest tells of what no window is: {why}"));
                     break;
@@ -95,6 +232,40 @@ fn take(link: &Arc<Link>, says: &dyn Fn(&str), hears: &mut dyn FnMut(Body)) {
             }
         }
         guest.close();
+    }
+}
+
+/// Does what is said of a picture. What the guest is to hear of it.
+fn picture(
+    link: &Link,
+    memory: &Pool,
+    pictures: &Pictures,
+    buffers: &mut Buffers,
+    body: &Body,
+) -> Result<Option<Body>, String> {
+    match body {
+        Body::LentBuffer(told) => {
+            // The memory was lent before it was told of.
+            if link.lent_len(told.image) != Some(told.length) {
+                return Err(format!("the buffer {} is not lent so", told.image));
+            }
+            buffers.insert(told.image, *told);
+            Ok(None)
+        }
+        Body::LentBufferGone(gone) => {
+            buffers.remove(&gone.image);
+            Ok(None)
+        }
+        Body::MemoryFrame(frame) => {
+            let read = |image, at, into: &mut [u8]| link.read_lent(memory, image, at, into);
+            // One that is not there any more is as well as read: a newer one comes.
+            let _ = pictures.take(frame, buffers, read);
+            Ok(Some(Body::MemoryFrameTaken(MemoryFrameTaken {
+                display_id: frame.display_id,
+                frame: frame.frame,
+            })))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -132,11 +303,11 @@ fn told(body: &Body) -> String {
     }
 }
 
-/// Has a thread of its own take the news of the guest of `link`, and say them.
-pub fn begin(link: Arc<Link>) {
-    std::thread::spawn(move || {
-        let says = |what: &str| println!("the windows: {what}");
-        take(&link, &says, &mut |body| says(&told(&body)));
+/// Takes the news of the guest of `link`, whose memory is `memory`, and says them, until the guest is over.
+pub fn hear(link: &Arc<Link>, memory: &Pool, pictures: &Pictures) {
+    let says = |what: &str| println!("the windows: {what}");
+    take(link, memory, pictures, &says, &mut |body| {
+        says(&told(&body))
     });
 }
 
@@ -144,11 +315,10 @@ pub fn begin(link: Arc<Link>) {
 mod tests {
     use super::*;
     use dsw_nt::link;
-    use dsx_guest_windows::types::WindowOrder;
-    use dsx_guest_windows::{encode, guest_connect};
-    use dsx_memory::{Pool, PAGE};
+    use dsx_guest_windows::guest_connect;
+    use dsx_guest_windows::types::{MemoryLayer, WindowOrder};
+    use dsx_memory::PAGE;
     use std::sync::mpsc::{channel, Receiver};
-    use std::sync::Mutex;
 
     /// The guest's end, as the driver has it: by the same requests, out of a guest's memory.
     struct Driver<'a> {
@@ -250,7 +420,11 @@ mod tests {
             let (said, heard) = (&said, &heard);
             threads.spawn(move || {
                 let says = |what: &str| said.lock().unwrap().push(what.to_owned());
-                take(&host, &says, &mut |body| heard.lock().unwrap().push(body));
+                let none = Pool::create(1 << 20).unwrap();
+                let pictures = Pictures::default();
+                take(&host, &none, &pictures, &says, &mut |body| {
+                    heard.lock().unwrap().push(body)
+                });
             });
             let order = |all: &[i32]| {
                 encode(Body::WindowOrder(WindowOrder {
@@ -272,5 +446,74 @@ mod tests {
         let said = said.lock().unwrap();
         assert_eq!(said.len(), 4, "{said:?}");
         assert!(said[1].contains("twice"), "{said:?}");
+    }
+
+    #[test]
+    fn w_fr5_a_picture_is_read_where_it_is_new_and_only_out_of_a_buffer_that_is_lent() {
+        let buffer = LentBuffer {
+            image: 3,
+            length: 4096,
+            offset: 8,
+            stride: 20,
+            width: 4,
+            height: 3,
+            ..LentBuffer::default()
+        };
+        let buffers = Buffers::from([(3, buffer)]);
+        let frame = |image, changed| MemoryFrame {
+            display_id: 7,
+            frame: 1,
+            width: 4,
+            height: 3,
+            layers: vec![MemoryLayer {
+                image,
+                ..MemoryLayer::default()
+            }],
+            changed,
+        };
+        let pictures = Pictures::default();
+        let asked = Mutex::new(Vec::new());
+        let read = |byte| {
+            let asked = &asked;
+            move |image: u32, at: u64, into: &mut [u8]| {
+                asked.lock().unwrap().push((image, at, into.len()));
+                into.fill(byte);
+                Some(())
+            }
+        };
+        let part = Some(Rect {
+            left: 1,
+            top: 1,
+            right: 3,
+            bottom: 2,
+        });
+        // The first one is all new, whatever it says.
+        pictures.take(&frame(3, part), &buffers, read(1)).unwrap();
+        let told = std::mem::take(&mut *asked.lock().unwrap());
+        assert_eq!(told, [(3, 8, 16), (3, 28, 16), (3, 48, 16)]);
+        pictures.take(&frame(3, part), &buffers, read(2)).unwrap();
+        assert_eq!(*asked.lock().unwrap(), [(3, 32, 8)]);
+        let points = pictures.windows()[&7].points.clone();
+        assert_eq!(
+            points[16..32],
+            [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+        );
+        // Parts that are outside are cut off, and a buffer that is not lent is none.
+        let outside = Some(Rect {
+            left: -9,
+            top: 2,
+            right: 99,
+            bottom: 99,
+        });
+        asked.lock().unwrap().clear();
+        pictures
+            .take(&frame(3, outside), &buffers, read(3))
+            .unwrap();
+        assert_eq!(*asked.lock().unwrap(), [(3, 48, 16)]);
+        assert!(pictures.take(&frame(4, None), &buffers, read(4)).is_none());
+        assert!(pictures
+            .take(&frame(3, None), &buffers, |_, _, _| None)
+            .is_none());
+        assert_eq!(pictures.windows()[&7].frames, 3);
     }
 }

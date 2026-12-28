@@ -36,6 +36,7 @@
 //!                          ends one, and with `--inside <program>`, as with `--for`, where that one's threads are
 //!                          `--picture <file>` leaves the last picture that the guest showed in that file (PNG), at the end
 //!                          and whenever it says how it stands
+//!                          `--windows <folder>` leaves the last picture of each window there is in that folder at the end
 //!                          `--do <seconds>:<what>` has the user do that then, so many seconds after each start, such as
 //!                          `90:key=enter`, `91:key=ctrl+a`, `92:move=640,400`, `93:click=640,400`, `94:click=640,400,secondary` or
 //!                          `95:wheel=-0.5`, in points of the guest's screen and notches of the wheel, or `96:by=-20,5` in the
@@ -103,7 +104,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--again] [--picture <file>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--again] [--picture <file>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about | dsw-kernel --holds";
 
 /// What the words ask for.
@@ -125,6 +126,7 @@ struct Asked {
     no_disk: bool,
     again: bool,
     picture: Option<PathBuf>,
+    windows: Option<PathBuf>,
     does: Vec<input::Done>,
     inside: Vec<String>,
     names: Option<PathBuf>,
@@ -166,6 +168,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
             "--picture" => asked.picture = Some(words.next()?.into()),
+            "--windows" => asked.windows = Some(words.next()?.into()),
             "--do" => asked.does.push(input::Done::read(words.next()?)?),
             "--inside" => asked.inside.push(words.next()?.clone()),
             "--until" => asked.until = Some(words.next()?.clone()),
@@ -453,6 +456,17 @@ fn stop_when_asked(
     }
 }
 
+/// Ends the way to the guest's programs when it goes.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+struct Over<'a>(&'a dsw_nt::link::Link);
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.over();
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 fn run(
     memory: &Pool,
@@ -563,19 +577,25 @@ fn run(
     let disk = used.as_ref().map(|used| used as &dyn Disk);
     let input = input::user(&asked.does, dsw_nt::screen::Screen::size(&picture));
     let link = std::sync::Arc::new(dsw_nt::link::Link::default());
-    // The driver of the disk is the one that carries what the guest's programs say.
-    if disk.is_some() {
-        news::begin(std::sync::Arc::clone(&link));
-    }
-    let ran = run_from(
-        memory,
-        &ready.start,
-        watch,
-        disk,
-        Some(&picture),
-        Some(&input),
-        Some(&*link),
-    )?;
+    let pictures = news::Pictures::default();
+    let ran = std::thread::scope(|threads| {
+        // However the run ends, whoever waits for the guest's programs hears that there are none any more.
+        let _over = Over(&link);
+        // The driver of the disk is the one that carries what the guest's programs say.
+        if disk.is_some() {
+            threads.spawn(|| news::hear(&link, memory, &pictures));
+        }
+        run_from(
+            memory,
+            &ready.start,
+            watch,
+            disk,
+            Some(&picture),
+            Some(&input),
+            Some(&*link),
+        )
+    })?;
+    pictures.tell(asked.windows.as_deref());
     println!("{}", input.tells());
     println!("the unit for the interrupts of devices:");
     ran.unit.iter().for_each(|told| println!("  {told}"));

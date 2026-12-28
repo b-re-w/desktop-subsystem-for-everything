@@ -34,6 +34,7 @@ dsx-files = { path = "../../../../dsx/files" }
 dsx-memory = { path = "../../../../dsx/memory" }
 # What the guest says of its windows, and how a connection to it is used.
 dsx-guest-windows = { path = "../../../../dsx/protocol/guest_windows" }
+dsx-protocol = { path = "../../../../dsx/protocol" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
 # What a window hears of the user's keyboard and mouse, in the words that it has for that.
 dsx-window = { path = "../../../../dsx/window" }
