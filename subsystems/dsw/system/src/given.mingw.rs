@@ -19,7 +19,7 @@ use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::{of_text, Rights};
-use crate::SCREEN;
+use crate::{INPUT, SCREEN};
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -81,9 +81,11 @@ impl Source for New {
             state += &crate::identity::of(&file).map_err(failed)?;
         }
         // Another driver is another file on the disk.
-        let sum = Sha256::digest(SCREEN);
-        let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
-        state += &format!("-screen-{}", sum.collect::<String>());
+        for (name, driver) in [("screen", SCREEN), ("input", INPUT)] {
+            let sum = Sha256::digest(driver);
+            let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
+            state += &format!("-{name}-{}", sum.collect::<String>());
+        }
         if is_traced() {
             state += "-traced";
         }
@@ -99,13 +101,14 @@ impl Source for New {
             }
             None => settings(&self.made, says)?,
         };
-        if !SCREEN.is_empty() {
-            let path = format!(r"Windows\{}", dsw_nt::screen::PATH);
-            files.push((path, SCREEN.to_vec()));
-            let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
-            if let Some((_, system)) = system.filter(|_| is_traced()) {
-                *system = dsw_nt::screen::traced(system)?;
+        for (path, driver) in [(dsw_nt::screen::PATH, SCREEN), (dsw_nt::input::PATH, INPUT)] {
+            if !driver.is_empty() {
+                files.push((format!(r"Windows\{path}"), driver.to_vec()));
             }
+        }
+        let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
+        if let Some((_, system)) = system.filter(|_| is_traced()) {
+            *system = dsw_nt::screen::traced(system)?;
         }
         Ok(Given { places, files })
     }
@@ -137,6 +140,10 @@ impl Files for WithOwnParts<'_> {
 /// The files of settings that a guest begins with, out of `files`.
 fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut all = Vec::new();
+    let own = dsw_nt::disk::OnDisk {
+        has_screen: !SCREEN.is_empty(),
+        has_input: !INPUT.is_empty(),
+    };
     for (path, name, is_empty) in SETTINGS {
         let file = match files.file(name) {
             None if is_empty => Settings::default().file(&name.to_uppercase()),
@@ -144,7 +151,7 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
                 says(&format!("nothing says what a new system has in {path}"));
                 continue;
             }
-            Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file, !SCREEN.is_empty())?,
+            Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file, own)?,
             Some(file) if path == PROGRAMS => dsw_nt::disk::programs_for_a_start(&file)?,
             Some(file) => file,
         };

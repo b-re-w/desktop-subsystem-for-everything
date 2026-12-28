@@ -37,6 +37,7 @@ pub mod drivers;
 pub mod firmware;
 pub mod handed;
 pub mod hive;
+pub mod input;
 pub mod linked;
 pub mod logged;
 pub mod made;
@@ -50,6 +51,7 @@ pub mod start;
 pub mod symbols;
 #[cfg(test)]
 mod testing;
+pub mod unit;
 pub mod whole;
 pub mod zone;
 

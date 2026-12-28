@@ -7,6 +7,8 @@ use crate::drivers::{self, Driver};
 use crate::firmware;
 use crate::handed::{hand, Faults, Given, Letters, TESTSIGNING};
 use crate::hive::Hive;
+#[cfg(target_arch = "x86_64")]
+use crate::input::{self, Input};
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
 use crate::release::Release;
@@ -14,6 +16,8 @@ use crate::release::Release;
 use crate::screen::{self, Screen};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
+#[cfg(target_arch = "x86_64")]
+use crate::unit::{self, Unit};
 use crate::Result;
 use dsx_memory::{Access, Pool, PAGE};
 use dsx_syscall::bare::Start;
@@ -21,6 +25,8 @@ use dsx_syscall::bare::Start;
 use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
 use std::collections::BTreeMap;
+#[cfg(target_arch = "x86_64")]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(target_arch = "x86_64")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -103,7 +109,7 @@ pub fn prepare(
         None => needed(files, SYSTEM)?,
         Some(Some(settings)) => settings.map_err(|why| said("the settings on the disk", why))?,
         Some(None) => {
-            let settings = disk::for_a_start(&needed(files, SYSTEM)?, false);
+            let settings = disk::for_a_start(&needed(files, SYSTEM)?, disk::OnDisk::default());
             settings.map_err(|why| said(SYSTEM, why))?
         }
     };
@@ -415,6 +421,8 @@ pub struct Ran {
     /// How often something else ran in the stretch that everything is told of ([`Watch::within`]), before an
     /// instruction of it was done.
     pub interrupted: u32,
+    /// How the unit for the interrupts of devices stands ([`Unit::tells`]).
+    pub unit: Vec<String>,
 }
 
 /// An address that leads to `at` for a processor that stands so, where the host does not tell it: one near what the
@@ -500,10 +508,11 @@ fn its_own(
 /// `watch` its last faults are kept, on a host that has a way for that.
 #[cfg(target_arch = "x86_64")]
 pub fn run(memory: &Pool, start: &Start, watch: Option<Watch<'_>>) -> Result<Ran> {
-    run_from(memory, start, watch, None, None)
+    run_from(memory, start, watch, None, None, None)
 }
 
-/// As [`run`], with the disk that the kernel starts from and the screen that it shows its picture on.
+/// As [`run`], with the disk that the kernel starts from, the screen that it shows its picture on, and the user's keyboard and
+/// mouse.
 #[cfg(target_arch = "x86_64")]
 pub fn run_from(
     memory: &Pool,
@@ -511,8 +520,9 @@ pub fn run_from(
     mut watch: Option<Watch<'_>>,
     disk: Option<&dyn Disk>,
     screen: Option<&dyn Screen>,
+    input: Option<&Input>,
 ) -> Result<Ran> {
-    /// How many of the things that went wrong with the disk and the screen are kept.
+    /// How many of the things that went wrong with the disk, the screen and the input are kept.
     const KEPT: usize = 8;
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
     let made = match &watch {
@@ -526,6 +536,16 @@ pub fn run_from(
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
+    let unit = Arc::new(Unit::default());
+    let raiser = bare.raiser();
+    unit.begins(Box::new(move |vector| raiser.raise(vector)));
+    let registers = Arc::clone(&unit);
+    let registers = move |place, value| registers.register(place, value);
+    (bare.answers(unit::AT, Box::new(registers))).map_err(failed)?;
+    if let Some(input) = input {
+        let unit = Arc::clone(&unit);
+        input.begins(Box::new(move || unit.raise(input::LINE)));
+    }
     if let Some(watch) = &mut watch {
         if let Some((stretches, _)) = &watch.looks {
             bare.look_at(stretches).map_err(failed)?;
@@ -551,6 +571,7 @@ pub fn run_from(
         counts: bare.counts(),
         controller: bare.controller(),
         interrupted: interrupted.get(),
+        unit: unit.tells(),
     };
     let is_watched = watch.is_some();
     let mut place = Place::Outside;
@@ -639,6 +660,20 @@ pub fn run_from(
                 };
                 let (tables, given) = (standing.tables, standing.given);
                 let (answer, why) = screen::answer(screen, memory, tables, given);
+                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
+                    asked.wrong.push(why);
+                }
+                bare.give(answer.into()).map_err(failed)?;
+            }
+            Left::PortRead {
+                port: input::PORT, ..
+            } if input.is_some() => {
+                let standing = bare.standing().map_err(failed)?;
+                let Some(input) = input else {
+                    continue;
+                };
+                let (tables, given) = (standing.tables, standing.given);
+                let (answer, why) = input::answer(input, memory, tables, given);
                 if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
                     asked.wrong.push(why);
                 }
@@ -2109,7 +2144,7 @@ mod tests {
                 // The stack has room below what is used of it, which is not on the edge of a page.
                 let into = register(&ready.start, Reg::Rsp) - LEN - PAGE - 8;
                 ready.start.registers.push((Reg::R9, Value::Word(into)));
-                let ran = run_from(&memory, &ready.start, None, Some(&disk), None).unwrap();
+                let ran = run_from(&memory, &ready.start, None, Some(&disk), None, None).unwrap();
                 let tables = register(&ready.start, Reg::Cr3);
                 let read = |at: u64| crate::space::read(&memory, tables, into + at).unwrap();
                 (ran.ended, ran.asked, read(0), read(len.saturating_sub(8)))
@@ -2141,6 +2176,74 @@ mod tests {
             // Behind its end there is nothing, and the driver hears it.
             let (ended, asked, ..) = asks(1, 1 << 20, 512);
             assert_eq!((ended, asked.wrong.len()), (Ended::Returned(1), 1));
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr6_a_processor_that_waits_goes_on_when_a_key_is_pressed() {
+            const VECTOR: u8 = 0x81;
+            const CONTROLLER: u64 = KERNEL + dsx_syscall::bare::LOCAL_APIC;
+            const UNIT: u64 = KERNEL + unit::AT;
+            const HANDLER: usize = 160;
+            let mut code = Vec::new();
+            // The unit, as a kernel uses it: `mov rax, UNIT`, `mov dword ptr [rax], 1`, `mov ebx, [rax + 0x10]`.
+            code.extend([0x48, 0xB8]);
+            code.extend(UNIT.to_le_bytes());
+            code.extend([0xC7, 0x00, 1, 0, 0, 0, 0x8B, 0x58, 0x10]);
+            // The entry of the line is the number of the interrupt: `mov dword ptr [rax], register`, `mov edx, VECTOR`,
+            // `mov [rax + 0x10], edx`.
+            code.extend([0xC7, 0x00, 0x10 + 2 * input::LINE as u8, 0, 0, 0]);
+            code.extend([0xBA, VECTOR, 0, 0, 0, 0x89, 0x50, 0x10]);
+            // `mov rax, CONTROLLER`, `mov dword ptr [rax + 0xF0], 0x1FF`: it is on.
+            code.extend([0x48, 0xB8]);
+            code.extend(CONTROLLER.to_le_bytes());
+            code.extend([0xC7, 0x80, 0xF0, 0, 0, 0, 0xFF, 1, 0, 0]);
+            // `xor ecx, ecx`, `mov edx, VECTOR`, `in eax, port`: it hears that one.
+            code.extend([0x31, 0xC9, 0xBA, VECTOR, 0, 0, 0, 0xE5, input::PORT as u8]);
+            // `mov ecx, 2`, `xor edx, edx`, `xor r8d, r8d`, `in eax, port`: a step, which has the host press a key.
+            code.extend([0xB9, 2, 0, 0, 0, 0x31, 0xD2, 0x45, 0x31, 0xC0]);
+            code.extend([0xE5, input::PORT as u8]);
+            // `xor eax, eax`, then `sti`, `hlt` and `cli` until something came: `test eax, eax`, `jz`.
+            code.extend([0x31, 0xC0, 0xFB, 0xF4, 0xFA, 0x85, 0xC0, 0x74, 0xF9]);
+            // `out 0xF4, al`, `hlt`.
+            code.extend([0xE6, RETURNED as u8, 0xF4]);
+            assert!(code.len() <= HANDLER);
+            code.resize(HANDLER, 0xCC);
+            // `mov eax, ebx`, `iretq`: what the unit said of its lines.
+            code.extend([0x89, 0xD8, 0x48, 0xCF]);
+
+            let memory = Pool::create(64 << 20).unwrap();
+            let mut space = Space::new(&memory).unwrap();
+            let linked = link(&mut space, KERNEL_FILE, &kernel(code)).unwrap();
+            let entry = linked.libraries[0].entry;
+            let at = dsx_syscall::bare::LOCAL_APIC;
+            (space.map(CONTROLLER, at, PAGE, Access::READ_WRITE)).unwrap();
+            (space.map(UNIT, unit::AT, PAGE, Access::READ_WRITE)).unwrap();
+            let stack = space.give(&[0; 4 * PAGE as usize], Holds::Stack).unwrap();
+            let mut start = processor::start(&mut space, &Area::PLAIN, entry).unwrap();
+            processor::enter(&mut start, 0, stack + 4 * PAGE);
+            let handler = entry + HANDLER as u64;
+            let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
+            let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
+            let at = start.gates.base + u64::from(VECTOR) * 16;
+            let tables = register(&start, Reg::Cr3);
+            crate::space::write(&memory, tables, at, &gate).unwrap();
+
+            // Another thread presses it, while the processor waits or before.
+            let (says, hears) = std::sync::mpsc::channel();
+            let input = Input::new(move |_| says.send(()).unwrap());
+            let ran = std::thread::scope(|threads| {
+                let input = &input;
+                threads.spawn(move || {
+                    hears.recv().unwrap();
+                    assert!(input.key(30, true));
+                });
+                run_from(&memory, &start, None, None, None, Some(input)).unwrap()
+            });
+            assert_eq!(
+                (ran.ended, ran.asked),
+                (Ended::Returned(0x0017_0020), Asked::default())
+            );
         }
 
         #[test]

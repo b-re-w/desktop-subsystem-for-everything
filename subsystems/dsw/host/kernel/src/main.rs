@@ -36,6 +36,9 @@
 //!                          ends one, and with `--inside <program>`, as with `--for`, where that one's threads are
 //!                          `--picture <file>` leaves the last picture that the guest showed in that file (PNG), at the end
 //!                          and whenever it says how it stands
+//!                          `--do <seconds>:<what>` has the user do that then, so many seconds after each start, such as
+//!                          `90:key=enter`, `91:key=ctrl+a`, `92:move=640,400`, `93:click=640,400`, `94:click=640,400,secondary` or
+//!                          `95:wheel=-3`, in points of the guest's screen and notches of the wheel
 //!                          `--no-disk` starts it without its system disk. `--threads` has it say at the end where
 //!                          every thread of the kernel is and what it waits for
 //! dsw-kernel --call <library> <function> [<number>]...
@@ -56,6 +59,11 @@ mod devices;
 mod got;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod heard;
+#[cfg_attr(
+    not(all(target_arch = "x86_64", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
+mod input;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod inside;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -88,7 +96,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--again] [--picture <file>] [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--again] [--picture <file>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -109,6 +117,7 @@ struct Asked {
     no_disk: bool,
     again: bool,
     picture: Option<PathBuf>,
+    does: Vec<input::Done>,
     inside: Vec<String>,
     names: Option<PathBuf>,
     until: Option<String>,
@@ -148,6 +157,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
             "--picture" => asked.picture = Some(words.next()?.into()),
+            "--do" => asked.does.push(input::Done::read(words.next()?)?),
             "--inside" => asked.inside.push(words.next()?.clone()),
             "--until" => asked.until = Some(words.next()?.clone()),
             "--until-end" => asked.until_end = Some(words.next()?.clone()),
@@ -530,7 +540,17 @@ fn run(
     });
     let used = disk.map(used::Used::new);
     let disk = used.as_ref().map(|used| used as &dyn Disk);
-    let ran = run_from(memory, &ready.start, watch, disk, Some(&picture))?;
+    let input = input::user(&asked.does, dsw_nt::screen::Screen::size(&picture));
+    let ran = run_from(
+        memory,
+        &ready.start,
+        watch,
+        disk,
+        Some(&picture),
+        Some(&input),
+    )?;
+    println!("the unit for the interrupts of devices:");
+    ran.unit.iter().for_each(|told| println!("  {told}"));
     // Without a disk there is nobody who would tell of a picture.
     if disk.is_some() {
         picture.tell(asked.picture.as_deref());
@@ -636,6 +656,9 @@ mod tests {
         assert_eq!(asked.seconds, Some(20));
         let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
         assert_eq!(asked.show, ["a:_B", "c:_D"]);
+        let asked = read(&words("--do 5:key=enter --do 6:wheel=1")).unwrap();
+        assert_eq!(asked.does.len(), 2);
+        assert!(read(&words("--do 5:key=nothing")).is_none());
         let asked = read(&words("--symbols k.pdb --trace 4")).unwrap();
         assert_eq!(asked.trace, Some(4));
         let asked = read(&words("--symbols k.pdb --trace 4 --from F")).unwrap();

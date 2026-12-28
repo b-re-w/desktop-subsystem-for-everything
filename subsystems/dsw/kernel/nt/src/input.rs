@@ -1,0 +1,643 @@
+//! The guest's keyboard and mouse, as far as a start has to do with them: what the settings and the tables of devices say
+//! of our input driver, and what the driver asks the kernel's process for.
+//!
+//! The driver is a HID minidriver, in `guest/input`: it is one device with a keyboard, the keys of a player, and a mouse
+//! that says where it is on the screen. What the user does waits here in reports, in the form that the device says it has.
+//! The first one that waits interrupts the guest's processor, as a device would, and the driver gets all that is there by
+//! one instruction. So nobody asks while the user does nothing.
+
+use crate::settings::Settings;
+use dsx_memory::Pool;
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The port that the driver asks by, which no device ever had.
+pub const PORT: u16 = 0xE8;
+
+// What it asks, in the first register of a function, with two numbers and an address behind that.
+/// The number is the interrupt that it hears, or 0 when it does not hear any more.
+const READY: u64 = 0;
+/// How many reports it has room for at the address, and how many bytes that is. The answer is how many came.
+const NEXT: u64 = 1;
+const STEP: u64 = 2;
+
+/// How far the driver came, by the number that it tells of a step with.
+const STEPS: [&str; 7] = [
+    "it was loaded and told Windows of itself",
+    "it was given the device",
+    "Windows gave the device an interrupt, of the number",
+    "it hears the interrupt",
+    "it said which keys and buttons there are",
+    "Windows waits for the first report",
+    "the first interrupt came",
+];
+
+/// What is answered for one that was not done, which is also what a port that nobody is at says.
+const NOTHING: u32 = u32::MAX;
+
+/// The length of a place for a report: how long the report is, and the report.
+const PLACE: usize = 32;
+/// How many reports wait at the most.
+const MOST: usize = 1024;
+
+/// The numbers of the reports, as the driver's descriptor has them.
+const KEYBOARD: u8 = 1;
+const MOUSE: u8 = 2;
+const PLAYER: u8 = 3;
+/// The first and the last key that has a bit in the keyboard's report, behind the eight that go with others.
+const FIRST_KEY: u8 = 0x04;
+const LAST_KEY: u8 = 0xDF;
+const KEYS: usize = ((LAST_KEY - FIRST_KEY) as usize + 1).div_ceil(8);
+const FIRST_WITH_OTHERS: u8 = 0xE0;
+/// The last place on the screen in each direction.
+const LAST_PLACE: f32 = 32767.0;
+
+const SERVICE: &str = "dswinput";
+/// Its file below the folder of the system.
+pub const PATH: &str = r"System32\drivers\dswinput.sys";
+/// What the tables of devices call the device, and which one of those it is.
+pub(crate) const DEVICE: &str = "DSWI0001";
+/// The line of the unit for the interrupts of devices that it has. The first 16 were those of the devices of old.
+pub(crate) const LINE: u32 = 16;
+
+/// How a key is told of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    /// By its number on the page of keyboards.
+    Keyboard(u8),
+    /// By its number on the page of players and the like.
+    Player(u16),
+}
+
+/// The key that evdev has as `code`, as the public tables of HID number it.
+fn key(code: u32) -> Option<Key> {
+    /// Those of evdev from 1 to 88, which are the places of the first keyboards of 101 keys.
+    const FIRST: [u8; 88] = [
+        0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x2B,
+        0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0xE0, 0x04,
+        0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35, 0xE1, 0x31, 0x1D, 0x1B,
+        0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x55, 0xE2, 0x2C, 0x39, 0x3A, 0x3B,
+        0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x53, 0x47, 0x5F, 0x60, 0x61, 0x56, 0x5C,
+        0x5D, 0x5E, 0x57, 0x59, 0x5A, 0x5B, 0x62, 0x63, 0, 0x94, 0x64, 0x44, 0x45,
+    ];
+    let keyboard = match code {
+        1..=88 => match FIRST[code as usize - 1] {
+            0 => return None,
+            key => key,
+        },
+        // Those of Japanese, Brazilian and Korean keyboards.
+        89 => 0x87,
+        90 => 0x92,
+        91 => 0x93,
+        92 => 0x8A,
+        93 => 0x88,
+        94 => 0x8B,
+        121 => 0x85,
+        122 => 0x90,
+        123 => 0x91,
+        124 => 0x89,
+        // The right half of the keypad's block, and the keys between it and the letters.
+        96 => 0x58,
+        97 => 0xE4,
+        98 => 0x54,
+        99 => 0x46,
+        100 => 0xE6,
+        102 => 0x4A,
+        103 => 0x52,
+        104 => 0x4B,
+        105 => 0x50,
+        106 => 0x4F,
+        107 => 0x4D,
+        108 => 0x51,
+        109 => 0x4E,
+        110 => 0x49,
+        111 => 0x4C,
+        117 => 0x67,
+        119 => 0x48,
+        125 => 0xE3,
+        126 => 0xE7,
+        127 => 0x65,
+        // F13 to F24.
+        183..=194 => 0x68 + (code - 183) as u8,
+        _ => {
+            return Some(Key::Player(match code {
+                113 => 0xE2,
+                114 => 0xEA,
+                115 => 0xE9,
+                163 => 0xB5,
+                164 => 0xCD,
+                165 => 0xB6,
+                166 => 0xB7,
+                // The calculator, the mail, and the browser's keys.
+                140 => 0x192,
+                155 => 0x18A,
+                128 => 0x226,
+                156 => 0x22A,
+                158 => 0x224,
+                159 => 0x225,
+                172 => 0x223,
+                173 => 0x227,
+                217 => 0x221,
+                _ => return None,
+            }));
+        }
+    };
+    Some(Key::Keyboard(keyboard))
+}
+
+/// What the mouse did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mouse {
+    /// The point of the screen that it is at, and how many the screen has.
+    pub at: (f32, f32),
+    pub screen: (f32, f32),
+    /// The buttons that are down now: the first, the second, the wheel's, back and forward, from the lowest bit on.
+    pub buttons: u8,
+    /// How far the wheel turned, in notches: to the right, and up.
+    pub wheel: (f32, f32),
+}
+
+/// A report that waits.
+struct Report {
+    bytes: Vec<u8>,
+    /// It says nothing but where the mouse is, so a later place takes its place.
+    is_place: bool,
+}
+
+/// What raises the line that the device has.
+pub type Raises = Box<dyn Fn() -> std::io::Result<()> + Send>;
+
+#[derive(Default)]
+struct Held {
+    reports: VecDeque<Report>,
+    raises: Option<Raises>,
+    /// The driver hears its interrupt. Nobody hears of anything before.
+    is_heard: bool,
+    /// The driver was told, and has not got all of them yet.
+    is_told: bool,
+    /// The keys that are down: those that go with others, and the rest.
+    with_others: u8,
+    keys: [u8; KEYS],
+    player: u16,
+    buttons: u8,
+    /// What the wheel turned beyond whole notches.
+    turned: (f32, f32),
+}
+
+impl Held {
+    /// Has `bytes` wait, and the driver hear of it if it does not know that something does.
+    fn push(&mut self, bytes: Vec<u8>, is_place: bool) -> std::io::Result<()> {
+        if !self.is_heard {
+            return Ok(());
+        }
+        let is_full = self.reports.len() == MOST;
+        // Each says how things are and not what changed, so the last one of a kind is the one that counts.
+        let last = match is_place || is_full {
+            true => self.reports.back_mut(),
+            false => None,
+        };
+        let last = last.filter(|last| last.bytes[0] == bytes[0] && (is_full || last.is_place));
+        match last {
+            Some(last) => *last = Report { bytes, is_place },
+            None => {
+                if is_full {
+                    self.reports.pop_front();
+                }
+                self.reports.push_back(Report { bytes, is_place });
+            }
+        }
+        if self.is_told {
+            return Ok(());
+        }
+        self.is_told = true;
+        self.raises.as_ref().map_or(Ok(()), |raises| raises())
+    }
+
+    fn keyboard(&self) -> Vec<u8> {
+        let mut bytes = vec![KEYBOARD, self.with_others];
+        bytes.extend(self.keys);
+        bytes
+    }
+
+    fn player(&self) -> Vec<u8> {
+        let [low, high] = self.player.to_le_bytes();
+        vec![PLAYER, low, high]
+    }
+}
+
+/// The keyboard and the mouse of a guest, for whoever has the user's. Any thread may tell it of them.
+pub struct Input {
+    held: Mutex<Held>,
+    says: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Input {
+    /// `says` hears how far the guest's driver comes.
+    pub fn new(says: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self {
+            held: Mutex::default(),
+            says: Box::new(says),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The guest begins, and `raises` has its processor hear of the device.
+    pub fn begins(&self, raises: Raises) {
+        *self.held() = Held {
+            raises: Some(raises),
+            ..Held::default()
+        };
+    }
+
+    fn done(&self, done: std::io::Result<()>) {
+        if let Err(why) = done {
+            (self.says)(&format!("the guest was not told of the input: {why}"));
+        }
+    }
+
+    /// The key that evdev has as `code` went down or up. Whether there is such a key.
+    pub fn key(&self, code: u32, is_down: bool) -> bool {
+        let Some(key) = key(code) else {
+            return false;
+        };
+        let mut held = self.held();
+        // What was done before the driver was there did nothing, and neither did letting go of it.
+        if !held.is_heard {
+            return true;
+        }
+        let set = |bits: &mut u8, bit: u8| match is_down {
+            true => *bits |= 1 << bit,
+            false => *bits &= !(1 << bit),
+        };
+        let report = match key {
+            Key::Keyboard(key) => {
+                match key.checked_sub(FIRST_WITH_OTHERS) {
+                    Some(bit) => set(&mut held.with_others, bit),
+                    None => {
+                        let bit = key - FIRST_KEY;
+                        set(&mut held.keys[usize::from(bit / 8)], bit % 8);
+                    }
+                }
+                held.keyboard()
+            }
+            Key::Player(key) => {
+                // It has one at a time, and the end of one that another followed is no news.
+                if !is_down && held.player != key {
+                    return true;
+                }
+                held.player = if is_down { key } else { 0 };
+                held.player()
+            }
+        };
+        let done = held.push(report, false);
+        drop(held);
+        self.done(done);
+        true
+    }
+
+    pub fn mouse(&self, mouse: Mouse) {
+        let mut held = self.held();
+        if !held.is_heard {
+            return;
+        }
+        // Windows finds the point again by the share of the screen: the middle of it, so that no rounding leads to the
+        // one beside it.
+        let place = |at: f32, points: f32| {
+            let share = (at.floor() + 0.5) / points.max(1.0);
+            (share * (LAST_PLACE + 1.0)).clamp(0.0, LAST_PLACE) as u16
+        };
+        let (x, y) = mouse.at;
+        let (width, height) = mouse.screen;
+        let notches = |rest: &mut f32, turned: f32| {
+            let all = *rest + turned;
+            let whole = all.trunc().clamp(-127.0, 127.0);
+            *rest = all - all.trunc();
+            whole as i8
+        };
+        let right = notches(&mut held.turned.0, mouse.wheel.0);
+        let up = notches(&mut held.turned.1, mouse.wheel.1);
+        let mut bytes = vec![MOUSE, mouse.buttons];
+        bytes.extend(place(x, width).to_le_bytes());
+        bytes.extend(place(y, height).to_le_bytes());
+        bytes.extend([up as u8, right as u8]);
+        let is_place = held.buttons == mouse.buttons && (right, up) == (0, 0);
+        held.buttons = mouse.buttons;
+        let done = held.push(bytes, is_place);
+        drop(held);
+        self.done(done);
+    }
+
+    /// Lets go of every key, as when the user goes on with another program.
+    pub fn let_go(&self) {
+        let mut held = self.held();
+        let mut done = Ok(());
+        if held.with_others != 0 || held.keys != [0; KEYS] {
+            (held.with_others, held.keys) = (0, [0; KEYS]);
+            let report = held.keyboard();
+            done = held.push(report, false);
+        }
+        if held.player != 0 {
+            held.player = 0;
+            let report = held.player();
+            done = done.and(held.push(report, false));
+        }
+        drop(held);
+        self.done(done);
+    }
+}
+
+/// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered. An error is for
+/// whoever runs the kernel to tell.
+pub fn answer(input: &Input, memory: &Pool, tables: u64, given: [u64; 4]) -> (u32, Option<String>) {
+    let [what, one, other, address] = given;
+    let done = match what {
+        READY => {
+            ready(input, one);
+            Ok(0)
+        }
+        NEXT => next(input, one, other, |bytes| {
+            crate::space::write(memory, tables, address, bytes)
+                .ok_or_else(|| format!("the input's driver has nothing at {address:#x}"))
+        }),
+        STEP => match usize::try_from(one).ok().and_then(|one| STEPS.get(one)) {
+            Some(step) => {
+                (input.says)(&format!("{step}: {other:#x}"));
+                Ok(0)
+            }
+            None => Err(format!("the input's driver tells of a step {one}")),
+        },
+        what => Err(format!("the input's driver asks for {what}")),
+    };
+    match done {
+        Ok(answer) => (answer, None),
+        Err(why) => (NOTHING, Some(why)),
+    }
+}
+
+/// The driver hears its interrupt from here on, of the number `vector`, or none. The number is only for whoever looks into
+/// a start: the unit for the interrupts of devices has it from the system itself.
+fn ready(input: &Input, vector: u64) {
+    let mut held = input.held();
+    *held = Held {
+        raises: held.raises.take(),
+        is_heard: vector != 0,
+        ..Held::default()
+    };
+}
+
+/// Hands over as many reports as there is room for.
+fn next(
+    input: &Input,
+    room: u64,
+    len: u64,
+    put: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<u32, String> {
+    if room == 0 || room > MOST as u64 || len != room * PLACE as u64 {
+        return Err(format!(
+            "the input's driver has {len} bytes for {room} reports"
+        ));
+    }
+    let mut held = input.held();
+    let count = held.reports.len().min(room as usize);
+    let mut bytes = Vec::with_capacity(count * PLACE);
+    for report in held.reports.iter().take(count) {
+        let end = bytes.len() + PLACE;
+        bytes.push(report.bytes.len() as u8);
+        bytes.extend(&report.bytes);
+        bytes.resize(end, 0);
+    }
+    if count != 0 {
+        // When it has nothing there, whatever comes next tells it again.
+        held.is_told = false;
+        put(&bytes)?;
+    }
+    held.reports.drain(..count);
+    // With as many as it had room for, it asks again. With fewer, it hears of the next one.
+    held.is_told = !held.reports.is_empty() || count == room as usize;
+    Ok(count as u32)
+}
+
+/// Adds the driver to the settings of a system: as a service, whose file is on the disk of the guest, and the device as one
+/// that was set up before. The device itself is in the tables of devices. `set` is the path of the set of settings that
+/// holds.
+pub fn add_to_system(all: &mut Settings, set: &str) {
+    /// The kind of device: one for people.
+    const CLASS: &str = "{745a17a0-74d3-11d0-b6fe-00a0c90f57da}";
+    const DESCRIPTION: &str = "Keyboard and mouse of DSW";
+    const MAKER: &str = "Thisisthepy";
+
+    let driver = format!(r"{CLASS}\0000");
+    let service = all.key(&format!(r"{set}\Services\{SERVICE}"));
+    service.text("ImagePath", PATH);
+    service.text("DisplayName", DESCRIPTION);
+    // A driver of a device, which Windows loads when it comes to the device. The system starts without it as well.
+    for (name, number) in [("Type", 1), ("Start", 3), ("ErrorControl", 1)] {
+        service.number(name, number);
+    }
+    // The last part is the number that the tables give it.
+    let device = all.key(&format!(r"{set}\Enum\ACPI\{DEVICE}\0"));
+    for (name, text) in [
+        ("ClassGUID", CLASS),
+        ("DeviceDesc", DESCRIPTION),
+        ("Driver", &driver),
+        ("Mfg", MAKER),
+        ("Service", SERVICE),
+    ] {
+        device.text(name, text);
+    }
+    device.number("ConfigFlags", 0);
+    let own = all.key(&format!(r"{set}\Control\Class\{driver}"));
+    for (name, text) in [
+        ("DriverDesc", DESCRIPTION),
+        ("ProviderName", MAKER),
+        ("DriverVersion", "0.0.1.0"),
+        ("DriverDate", "12-28-2026"),
+        ("MatchingDeviceId", r"acpi\dswi0001"),
+    ] {
+        own.text(name, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hive::Hive;
+    use std::sync::Arc;
+
+    /// An input whose driver hears its interrupt, and how often that came.
+    fn heard() -> (Input, Arc<Mutex<u32>>) {
+        let input = Input::new(|_| {});
+        let raised = Arc::new(Mutex::new(0));
+        let raises = Arc::clone(&raised);
+        input.begins(Box::new(move || {
+            *raises.lock().unwrap() += 1;
+            Ok(())
+        }));
+        ready(&input, 0x81);
+        (input, raised)
+    }
+
+    /// The reports that come next, with room for `room`.
+    fn come(input: &Input, room: u64) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        let count = next(input, room, room * PLACE as u64, |bytes| {
+            all = bytes.to_vec();
+            Ok(())
+        });
+        let places = all.chunks_exact(PLACE);
+        let all: Vec<_> = places
+            .map(|one| one[1..=usize::from(one[0])].to_vec())
+            .collect();
+        assert_eq!(count, Ok(all.len() as u32));
+        all
+    }
+
+    #[test]
+    fn w_fr6_keys_come_as_the_keyboard_that_the_driver_says_there_is() {
+        let (shift, a, volume_up) = (42, 30, 115);
+        let (input, raised) = heard();
+        for (code, is_down) in [(shift, true), (a, true), (a, false), (shift, false)] {
+            assert!(input.key(code, is_down));
+        }
+        // One interrupt for all of them, until they were got.
+        assert_eq!(*raised.lock().unwrap(), 1);
+        let reports = come(&input, 16);
+        let first = |report: &Vec<u8>| (report.len(), report[0], report[1], report[2]);
+        let reports: Vec<_> = reports.iter().map(first).collect();
+        let len = 2 + KEYS;
+        assert_eq!(
+            reports,
+            [
+                (len, 1, 2, 0),
+                (len, 1, 2, 1),
+                (len, 1, 2, 0),
+                (len, 1, 0, 0)
+            ]
+        );
+        assert!(input.key(volume_up, true) && input.key(volume_up, false));
+        assert_eq!(*raised.lock().unwrap(), 2);
+        assert_eq!(come(&input, 16), [[3, 0xE9, 0], [3, 0, 0]]);
+        assert!(!input.key(0, true) && !input.key(84, true) && !input.key(700, true));
+        // The last one that has a bit, and what is let go of all at once.
+        input.key(194, true);
+        input.key(a, true);
+        input.let_go();
+        input.let_go();
+        let reports = come(&input, 16);
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[0][2 + (0x73 - 4) / 8], 1 << ((0x73 - 4) % 8));
+        assert_eq!(reports[2][1..], [0; 1 + KEYS]);
+    }
+
+    #[test]
+    fn w_fr6_every_key_has_a_number_of_its_own_that_the_report_has_room_for() {
+        let keys: Vec<_> = (0..256).filter_map(key).collect();
+        for (index, one) in keys.iter().enumerate() {
+            assert!(!keys[..index].contains(one), "{one:?}");
+            if let Key::Keyboard(key) = one {
+                assert!((FIRST_KEY..FIRST_WITH_OTHERS + 8).contains(key));
+            }
+        }
+        assert!(keys.len() > 120);
+    }
+
+    #[test]
+    fn w_fr6_the_mouse_is_at_a_point_and_only_its_last_place_waits() {
+        let (input, raised) = heard();
+        let at = |x: f32, y: f32| Mouse {
+            at: (x, y),
+            screen: (1280.0, 800.0),
+            ..Mouse::default()
+        };
+        for x in 0..50 {
+            input.mouse(at(x as f32, 0.0));
+        }
+        let down = |x| Mouse {
+            buttons: 1,
+            ..at(x, 799.0)
+        };
+        input.mouse(down(1279.0));
+        // A move with the button down is behind where that went down.
+        input.mouse(down(640.0));
+        input.mouse(down(641.0));
+        input.mouse(at(641.0, 799.0));
+        let reports = come(&input, 16);
+        assert_eq!(*raised.lock().unwrap(), 1);
+        let point = |report: &[u8], from: usize, points: u32| {
+            let place = u32::from(u16::from_le_bytes([report[from], report[from + 1]]));
+            place * points / 32768
+        };
+        let told = reports
+            .iter()
+            .map(|it| (it[1], point(it, 2, 1280), point(it, 4, 800)));
+        let told: Vec<_> = told.collect();
+        assert_eq!(
+            told,
+            [(0, 49, 0), (1, 1279, 799), (1, 641, 799), (0, 641, 799)]
+        );
+        // Two halves of a notch are one.
+        let turn = |up| Mouse {
+            wheel: (0.0, up),
+            ..at(0.0, 0.0)
+        };
+        for up in [-0.5, -0.5, 2.0] {
+            input.mouse(turn(up));
+        }
+        let wheel: Vec<_> = come(&input, 16).iter().map(|it| it[6] as i8).collect();
+        assert_eq!(wheel, [0, -1, 2]);
+    }
+
+    #[test]
+    fn w_fr6_what_waits_is_told_of_once_and_none_of_it_before_there_is_a_driver() {
+        let (input, raised) = heard();
+        for turn in 0..5 {
+            input.key(30, turn % 2 == 0);
+        }
+        // There was only room for some, so it asks again without another interrupt.
+        assert_eq!(come(&input, 2).len(), 2);
+        input.key(30, false);
+        assert_eq!(come(&input, 4).len(), 4);
+        assert_eq!(*raised.lock().unwrap(), 1);
+        assert!(come(&input, 4).is_empty());
+        input.key(30, true);
+        assert_eq!(*raised.lock().unwrap(), 2);
+        // One that nobody gets does not grow for ever, and what is true at last is still there.
+        for turn in 0..3 * MOST {
+            input.key(30, turn % 2 == 0);
+        }
+        assert_eq!(input.held().reports.len(), MOST);
+        let last = come(&input, MOST as u64).pop().unwrap();
+        assert_eq!(last[2] & 1, 0);
+
+        ready(&input, 0);
+        input.key(30, true);
+        input.mouse(Mouse::default());
+        ready(&input, 0x91);
+        assert!(come(&input, 4).is_empty());
+        for (room, len) in [(0, 0), (1, 31), (MOST as u64 + 1, 0)] {
+            assert!(next(&input, room, len, |_| Ok(())).is_err());
+        }
+    }
+
+    #[test]
+    fn w_fr6_the_settings_lead_from_the_device_to_its_driver() {
+        let mut all = Settings::default();
+        add_to_system(&mut all, "ControlSet001");
+        let file = all.file("SYSTEM");
+        crate::whole::check(&file).unwrap();
+        let hive = Hive::read(&file).unwrap();
+        let key = |path: &str| hive.key(&format!(r"ControlSet001\{path}")).unwrap();
+        let device = key(&format!(r"Enum\ACPI\{DEVICE}\0"));
+        let service = key(&format!(r"Services\{}", device.text("Service").unwrap()));
+        assert_eq!(service.text("ImagePath"), Some(PATH.to_owned()));
+        assert_eq!(service.number("Start"), Some(3));
+        let driver = device.text("Driver").unwrap();
+        assert!(driver.starts_with(&device.text("ClassGUID").unwrap()));
+        assert!(key(&format!(r"Control\Class\{driver}"))
+            .text("DriverDesc")
+            .is_some());
+    }
+}

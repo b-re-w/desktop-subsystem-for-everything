@@ -49,7 +49,7 @@ const MARKS: &str = "written.marks";
 /// What the disk was given beside the files of this computer's system, for each table.
 const GIVEN: &str = "given-";
 /// Raised when the same files are to give another table.
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 
 /// Whoever is told what goes on, a line at a time.
 pub type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -699,7 +699,7 @@ mod tests {
         }
 
         fn given(&self, _: Says<'_>) -> Result<given::Given, String> {
-            let system = dsw_nt::disk::for_a_start(&dsw_nt::made::system(), false)?;
+            let system = dsw_nt::disk::for_a_start(&dsw_nt::made::system(), Default::default())?;
             let logs = LOGS.map(|log| (format!("{SYSTEM}{log}"), Vec::new()));
             Ok(given::Given {
                 places: Vec::new(),

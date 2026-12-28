@@ -32,6 +32,8 @@ dsx-api = { path = "../../../../dsx/api" }
 dsx-base = { path = "../../../../dsx/base" }
 dsx-files = { path = "../../../../dsx/files" }
 dsx-memory = { path = "../../../../dsx/memory" }
+# What a window hears of the user's keyboard and mouse, in the words that it has for that.
+dsx-window = { path = "../../../../dsx/window" }
 dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-linux"] }
 
 [target.'cfg(windows)'.dependencies]
