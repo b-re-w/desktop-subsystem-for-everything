@@ -6463,6 +6463,11 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
+    fn wakes(&self, task: u64) {
+        locked(&self.aways.held).woken.push_back(task);
+        self.aways.wake();
+    }
+
     fn woken(&self, tasks: &mut [u64]) -> usize {
         let mut held = locked(&self.aways.held);
         let count = tasks.len().min(held.woken.len());
@@ -9018,6 +9023,21 @@ mod tests {
             // It holds the guests, which hold it.
             *locked(&holder.shuts) = None;
         }
+    }
+
+    #[test]
+    fn nfr4_a_task_that_waited_for_work_done_aside_is_woken_once() {
+        let guests = Guests::with_host(PieceHost);
+        let rung = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let rings = rung.clone();
+        guests.on_wake(Box::new(move || {
+            rings.fetch_add(1, Ordering::SeqCst);
+        }));
+        guests.wakes(7);
+        let mut tasks = [0; 4];
+        assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, 7));
+        assert_eq!(rung.load(Ordering::SeqCst), 1);
+        assert_eq!(guests.woken(&mut tasks), 0);
     }
 
     #[test]
