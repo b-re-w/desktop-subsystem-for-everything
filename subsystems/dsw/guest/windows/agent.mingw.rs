@@ -2,7 +2,7 @@
 //! there is no window to tell of, only a window that appears wakes it. What moves and what is called otherwise is heard
 //! from the threads that have such windows alone, since every pointer and every caret tells of the same.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -43,18 +43,31 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// Says to this thread that there is something to look at, once for all that came until then.
 const LOOK: u32 = WM_APP;
 
-/// What is to be looked at.
+/// What is to be looked at, and which windows are told of. Nothing of it is held while Windows is asked for something, so
+/// an event that comes then as well is taken.
 #[derive(Default)]
 struct Changed {
-    all: bool,
-    some: HashSet<Handle>,
-    is_said: bool,
+    all: Cell<bool>,
+    some: RefCell<HashSet<Handle>>,
+    is_said: Cell<bool>,
+    told: RefCell<HashSet<Handle>>,
+}
+
+impl Changed {
+    /// Has this thread look, once for all that came until then. The wait for messages does not end for an event alone, and
+    /// more of them may come at once.
+    fn say(&self) {
+        if !self.is_said.get() {
+            // SAFETY: a message without anything to this very thread.
+            let is_said = unsafe { PostThreadMessageW(GetCurrentThreadId(), LOOK, 0, 0) } != 0;
+            self.is_said.set(is_said);
+        }
+    }
 }
 
 #[derive(Default)]
 struct Agent {
     seen: Seen,
-    changed: Changed,
     /// What is heard of while there are windows, and what of the threads that have them.
     hooks: Vec<Hook>,
     of_threads: HashMap<u32, Hook>,
@@ -63,7 +76,7 @@ struct Agent {
 }
 
 thread_local! {
-    static AGENT: RefCell<Agent> = RefCell::default();
+    static CHANGED: Changed = Changed::default();
 }
 
 /// Events that are heard of until this is dropped.
@@ -99,13 +112,9 @@ unsafe extern "system" fn happened(
     if object != OBJID_WINDOW || child != 0 || window.is_null() {
         return;
     }
-    AGENT.with(|agent| {
-        // Events come only while this thread waits, so nobody else has it. If one did not, it would be looked at anew.
-        let Ok(mut agent) = agent.try_borrow_mut() else {
-            return;
-        };
+    CHANGED.with(|changed| {
         let handle = window as Handle;
-        let is_told = agent.seen.has(handle);
+        let is_told = changed.told.borrow().contains(&handle);
         let (all, one) = match event {
             // SAFETY: only questions about a window, which may be gone.
             EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => unsafe {
@@ -117,15 +126,14 @@ unsafe extern "system" fn happened(
             EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => (is_told, false),
             _ => (false, is_told),
         };
-        agent.changed.all |= all;
-        if one {
-            agent.changed.some.insert(handle);
+        if all {
+            changed.all.set(true);
         }
-        if (all || one) && !agent.changed.is_said {
-            // The wait for messages does not end for an event alone, and more of them may come at once.
-            // SAFETY: a message without anything to this very thread.
-            agent.changed.is_said =
-                unsafe { PostThreadMessageW(GetCurrentThreadId(), LOOK, 0, 0) } != 0;
+        if one {
+            changed.some.borrow_mut().insert(handle);
+        }
+        if all || one {
+            changed.say();
         }
     });
 }
@@ -290,18 +298,20 @@ impl Agent {
         }
     }
 
-    /// Looks at what changed. What is new of it.
-    fn looks(&mut self) -> Vec<Body> {
-        let changed = std::mem::take(&mut self.changed);
-        if !changed.all {
+    /// Looks at what changed: at `some` of the windows, or at all without any. What is new of it.
+    fn looks(&mut self, some: Option<HashSet<Handle>>) -> Vec<Body> {
+        if let Some(some) = some {
             let mut news = Vec::new();
-            for handle in changed.some {
+            for handle in some {
                 let look = self.look(handle, kind(handle as HWND));
                 news.extend(self.seen.one(handle, look));
             }
             return news;
         }
         let told = told_of(&visible());
+        // Before they are looked at, so that what changes from here on is looked at again.
+        let handles = told.iter().map(|(handle, _)| *handle).collect();
+        CHANGED.with(|changed| changed.told.replace(handles));
         let told = told.into_iter();
         let now: Vec<(Handle, Look)> = told
             .map(|(handle, kind)| (handle, self.look(handle, kind)))
@@ -316,7 +326,7 @@ impl Agent {
         let news = self.seen.all(now, front);
         if is_new {
             // What happened before these were heard of is found by looking once more.
-            self.changed.all = true;
+            CHANGED.with(|changed| changed.all.set(true));
         }
         news
     }
@@ -373,18 +383,22 @@ pub fn run() {
         // The service says that it ended.
         std::process::exit(1);
     }
-    AGENT.with(|agent| agent.borrow_mut().changed.all = true);
+    let mut agent = Agent::default();
+    CHANGED.with(|changed| changed.all.set(true));
     loop {
         loop {
-            let news = AGENT.with(|agent| agent.borrow_mut().looks());
-            for body in news {
+            let (all, some) = CHANGED.with(|changed| {
+                changed.is_said.set(false);
+                (changed.all.take(), changed.some.take())
+            });
+            if !all && some.is_empty() {
+                break;
+            }
+            for body in agent.looks((!all).then_some(some)) {
                 // Without the service there is nobody to tell.
                 if tell(&mut into, &encode(body)).is_err() {
                     return;
                 }
-            }
-            if !AGENT.with(|agent| agent.borrow().changed.all) {
-                break;
             }
         }
         // SAFETY: a place for a message, which is only handed on.
