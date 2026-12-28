@@ -6,6 +6,7 @@
 # -Drivers has the drivers of the guest, which guest/<part>/build.ps1 makes with Windows' driver kit: that of its disk
 # (dswdisk.sys), of its screen (dswscreen.sys), and of its keyboard, mouse, touch and pen (dswinput.sys). They are signed
 # for a test. The programs have them inside, and only the guest ever loads them: this computer trusts nothing new for it.
+# The programs that tell of the guest's windows are inside as well, and build.ps1 builds them.
 # -Certificate signs every program and package, as dsx\setup\package.mingw\package.ps1 says.
 #
 # Nothing of the guest's own system is in it, and no file of its symbols: those are read on the user's

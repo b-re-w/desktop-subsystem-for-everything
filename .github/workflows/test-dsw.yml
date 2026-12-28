@@ -43,6 +43,15 @@ jobs:
             (Get-AuthenticodeSignature ".scratch/driver/$name.sys").SignerCertificate.Subject
           }
 
+      # The programs of the guest that tell of its windows, beside its drivers. A build of the host's side takes both.
+      - name: Build the programs that tell of its windows
+        shell: pwsh
+        run: |
+          ./subsystems/dsw/guest/windows/build.ps1 -Out .scratch/driver
+          Get-ChildItem .scratch/driver -Filter *.exe | ForEach-Object {
+            "$($_.Name): $($_.Length) bytes, $($_.VersionInfo.FileDescription)"
+          }
+
       - name: Keep it
         uses: actions/upload-artifact@v4
         with:
@@ -104,6 +113,14 @@ jobs:
             $says = (Get-Item ".scratch/dsw/$file").VersionInfo
             "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"
             if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
+          }
+          # What goes into a guest is inside the kernel's program.
+          if ('${{ matrix.target }}' -like 'x86_64*') {
+            $inside = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path .scratch/dsw/dsw-kernel.exe)))
+            foreach ($file in 'dswservice.exe', 'dswagent.exe') {
+              $own = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path "subsystems/dsw/target/guest/out/$file")))
+              if (-not $inside.Contains($own, [StringComparison]::Ordinal)) { throw "dsw-kernel.exe has no $file for a guest" }
+            }
           }
 
       # The tests look for what the workspace makes beside their own programs.
