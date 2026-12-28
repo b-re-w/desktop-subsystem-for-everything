@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use dsl_windows_protocol::LINK;
+use dsl_base_protocol::WINDOWS_LINK;
 use dsx_process::link_listener::Carries;
 use dsx_transport::Stop;
 
@@ -36,7 +36,7 @@ impl Drop for Shown {
 }
 
 fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
-    let place = channels::link(state, LINK);
+    let place = channels::link(state, WINDOWS_LINK);
     let mut guests = channels::bind(&place, Carries::Bytes, Caller::Guest)?;
     let stop = Stop::new();
     let (state, until, looking) = (state.to_owned(), stop.clone(), Arc::clone(looking));
@@ -46,7 +46,7 @@ fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
         .map_err(|why| why.to_string())?;
     Ok(Shown {
         stop,
-        link: (LINK.to_owned(), place),
+        link: (WINDOWS_LINK.to_owned(), place),
         hands: Some(hands),
     })
 }

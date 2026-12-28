@@ -2,8 +2,8 @@
 //! and what the host's user did to it. The host moves, sizes and stacks windows; nothing of
 //! that is decided here.
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     window_call::Call, AppDescribed, Edge, MenuPlace, Popup, WindowCall, WindowConfigure,
     WindowUpdated,
 };

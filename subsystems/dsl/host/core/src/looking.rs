@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dsl_windows_protocol::types::envelope::Body;
+use dsx_guest_windows::types::envelope::Body;
 
 use crate::windows::guests::{GuestEvent, Hears};
 
@@ -135,7 +135,7 @@ impl<H: Hears> Hears for Counted<H> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use dsl_windows_protocol::types::WindowUpdated;
+    use dsx_guest_windows::types::WindowUpdated;
     use dsx_protocol::control::{TaskRemoved, TaskUpdated};
     use std::sync::atomic::{AtomicUsize, Ordering};
 

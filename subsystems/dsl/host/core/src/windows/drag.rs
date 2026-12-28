@@ -2,7 +2,7 @@
 //! says where its own drags are, another program's of the host. The host's side of it: which guest
 //! is told what, as the pointer moves and the button goes up.
 
-use dsl_windows_protocol::types::{drag_step::Step, DragAction, DragOver};
+use dsx_guest_windows::types::{drag_step::Step, DragAction, DragOver};
 
 /// What a guest is told: the guest, its number of the offer, and the step.
 pub type Told = (u32, u32, Step);

@@ -1,9 +1,9 @@
-//! The compositor and the window manager check each other before anything else is said.
+//! The guest's side and the window manager check each other before anything else is said.
 
 use std::time::Duration;
 
-use dsl_windows_protocol::types::{envelope::Body, RejectReason};
-use dsl_windows_protocol::*;
+use dsx_guest_windows::types::{envelope::Body, RejectReason};
+use dsx_guest_windows::*;
 use dsx_transport::memory::connection_pair;
 use dsx_transport::Connection;
 
@@ -23,14 +23,14 @@ fn meet(
 }
 
 #[test]
-fn lfr4_the_compositor_of_a_distribution_connects() {
+fn x_fr9_the_compositor_of_a_distribution_connects() {
     let (host, guest) = meet(local_hello("compositor 1", "ubuntu"));
-    assert_eq!(host.unwrap().distribution, "ubuntu");
+    assert_eq!(host.unwrap().guest, "ubuntu");
     assert_eq!(guest.unwrap().build, "host 1");
 }
 
 #[test]
-fn lfr4_a_compositor_of_another_definition_is_refused() {
+fn x_fr9_a_compositor_of_another_definition_is_refused() {
     let mut old = local_hello("compositor 0", "ubuntu");
     old.schema_hash = vec![1; 32];
     let (host, guest) = meet(old);
@@ -46,7 +46,7 @@ fn lfr4_a_compositor_of_another_definition_is_refused() {
 }
 
 #[test]
-fn lfr4_a_connection_that_starts_without_a_hello_is_refused() {
+fn x_fr9_a_connection_that_starts_without_a_hello_is_refused() {
     let (mut host_end, mut guest_end) = connection_pair();
     guest_end.send(b"\xff\xff\xff").unwrap();
     assert!(matches!(

@@ -33,8 +33,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{BufferFormats, Monitors};
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{BufferFormats, Monitors};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
@@ -95,7 +95,7 @@ use crate::clock::Clock;
 pub struct Screenful {
     pub output: Output,
     global: GlobalId,
-    pub about: dsl_windows_protocol::types::Monitor,
+    pub about: dsx_guest_windows::types::Monitor,
 }
 
 /// The globals that only have to live.
@@ -276,7 +276,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // An app that starts before the host said what monitors it has finds one all the same.
     state.set_monitors(Monitors {
         host_places_popups: false,
-        monitors: vec![dsl_windows_protocol::types::Monitor {
+        monitors: vec![dsx_guest_windows::types::Monitor {
             name: "host".to_owned(),
             area: Some(windows::rect(0, 0, 1920, 1080)),
             work_area: Some(windows::rect(0, 0, 1920, 1080)),

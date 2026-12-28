@@ -5,7 +5,7 @@
 //! An app that does not speak the protocol (an X11 app, or an old one) is typed to: what the
 //! host's input method committed goes to it as presses of keys that no keyboard has.
 
-use dsl_windows_protocol::types::envelope::Body;
+use dsx_guest_windows::types::envelope::Body;
 use dsx_protocol::control::{
     ImeCommit, ImeComposition, ImeCursor, ImeDeleteSurrounding, ImeEditor, ImeInputKind,
 };

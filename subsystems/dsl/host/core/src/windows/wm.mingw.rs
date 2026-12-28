@@ -16,13 +16,13 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsl_base_protocol::WINDOWS_LINK;
+use dsx_base::background_process::{spawn, Background};
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     clip_read::What, ClipKind, ClipOffer, ClipRead, DragStep, LentBufferTaken, MemoryFrameTaken,
     MemoryLoans, Monitors,
 };
-use dsl_windows_protocol::LINK;
-use dsx_base::background_process::{spawn, Background};
 use dsx_hal::clipboard::{Clip, HostClipboard, MAX_CLIPBOARD_BYTES, MAX_IMAGE_BYTES};
 use dsx_hal::clipboard_window::ClipboardWindow;
 use dsx_process::link_listener::{connect, Carries, LinkListener};
@@ -282,7 +282,7 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
 
     let mut manager = Manager {
         door: door.clone(),
-        link: channels::link(state, LINK),
+        link: channels::link(state, WINDOWS_LINK),
         kernels: Arc::clone(&kernels),
         events: to_windows,
         router,

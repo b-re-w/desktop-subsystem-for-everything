@@ -520,8 +520,9 @@ dependencies = [
 name = "dsl-compositor"
 version = "0.1.0"
 dependencies = [
- "dsl-windows-protocol",
+ "dsl-base-protocol",
  "dsx-base",
+ "dsx-guest-windows",
  "dsx-protocol",
  "dsx-transport",
  "libc",
@@ -578,10 +579,10 @@ dependencies = [
  "dsl-host-cuda",
  "dsl-integration-protocol",
  "dsl-run-protocol",
- "dsl-windows-protocol",
  "dsx-api",
  "dsx-base",
  "dsx-files",
+ "dsx-guest-windows",
  "dsx-hal",
  "dsx-memory",
  "dsx-process",
@@ -707,18 +708,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dsl-windows-protocol"
-version = "0.1.0"
-dependencies = [
- "dsx-protocol",
- "dsx-protocol-schema",
- "dsx-transport",
- "prost",
- "prost-build",
- "protox",
-]
-
-[[package]]
 name = "dsx-api"
 version = "0.1.0"
 dependencies = [
@@ -762,6 +751,18 @@ dependencies = [
  "libc",
  "sha2 0.11.3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-guest-windows"
+version = "0.1.0"
+dependencies = [
+ "dsx-protocol",
+ "dsx-protocol-schema",
+ "dsx-transport",
+ "prost",
+ "prost-build",
+ "protox",
 ]
 
 [[package]]

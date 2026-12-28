@@ -7,11 +7,11 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Weak};
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     clip_read::What, ClipData, ClipFile, ClipKind, ClipOffer, ClipRead, CursorImage,
 };
-use dsl_windows_protocol::CLIP_PIECE;
+use dsx_guest_windows::CLIP_PIECE;
 
 use super::guests::Guest;
 

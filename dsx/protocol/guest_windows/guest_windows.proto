@@ -1,6 +1,7 @@
-// The connection between DSL's compositor in the guest and DSL's window manager on the host:
-// which windows the guest's apps have, what the user does in them, and what crosses between
-// the clipboards. Pixels never travel here. What an app draws with the CPU on a Windows host is
+// The connection between a guest whose system has windows of its own and the subsystem's window
+// manager on the host: which windows the guest's apps have, what the user does in them, and what
+// crosses between the clipboards. In the guest it is whoever knows the windows: DSL's compositor,
+// and DSW's agent. A guest that shows each app as a task (Android) has the control protocol alone. Pixels never travel here. What an app draws with the CPU on a Windows host is
 // memory the window manager reads where it is: the guest lends it the pages of each buffer
 // (LentBuffer), and a MemoryFrame says which of them make the window. Where the host's renderer
 // draws for the guest, frames go through the graphics stream, one display for each window, as on
@@ -20,11 +21,11 @@
 // control protocol's own (control.proto): a window here is a task there, named by the same
 // int32, and its display is TaskFrames'.
 //
-// The first message is the compositor's Hello and the second the host's answer. Everything
+// The first message is the guest's Hello and the second the host's answer. Everything
 // after it goes both ways without an order between the two directions.
 syntax = "proto3";
 
-package dsl.windows.v1;
+package dsx.windows.v1;
 
 import "control.proto";
 
@@ -144,8 +145,9 @@ message Hello {
   bytes schema_hash = 2;
   // The program and its version, for messages.
   string build = 3;
-  // The distribution whose apps the compositor shows; empty from the host.
-  string distribution = 4;
+  // The guest whose apps have the windows, by the name that its subsystem has for it (a
+  // distribution's in DSL); empty from the host, and where a subsystem has one guest.
+  string guest = 4;
 }
 
 message HelloAccepted {

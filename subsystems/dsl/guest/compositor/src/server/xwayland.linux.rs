@@ -16,8 +16,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{window_call::Call, AppDescribed, Edge};
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{window_call::Call, AppDescribed, Edge};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

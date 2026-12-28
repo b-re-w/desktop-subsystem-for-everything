@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use dsl_windows_protocol::types::envelope::Body;
-use dsl_windows_protocol::types::{
+use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{
     CursorImage, CursorShape, DragAction, KeyPressed, KeyboardLayout, WindowCursor,
 };
 use dsx_protocol::control::{self, PointerAction, PointerTool};
