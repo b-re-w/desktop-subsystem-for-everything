@@ -106,6 +106,8 @@ impl Source for New {
                 files.push((format!(r"Windows\{path}"), driver.to_vec()));
             }
         }
+        let first = (dsw_nt::disk::FIRST_FILE, dsw_nt::disk::first_file());
+        files.push((first.0.to_owned(), first.1));
         let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
         if let Some((_, system)) = system.filter(|_| is_traced()) {
             *system = dsw_nt::screen::traced(system)?;
