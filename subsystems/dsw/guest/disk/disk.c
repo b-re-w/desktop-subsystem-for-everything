@@ -8,6 +8,9 @@
  * waits in the driver until it has something to tell (IOCTL_MINIPORT_PROCESS_SERVICE_IRP), so there is no driver more. A
  * message of a program goes to the process at once. One for a program comes when the program's request is there, and where
  * there is none yet, the interrupt of our input's device tells of it (guest/input), by a callback of the kernel's.
+ *
+ * Pictures of windows do not go that way. A program lends memory for them: its pages are held where they are and the
+ * process is told of these places, so that it reads there itself. That request waits as long as the memory is lent.
  */
 
 #include <ntifs.h>
@@ -30,6 +33,8 @@ ULONG DswAsk(ULONG64 What, ULONG64 At, ULONG64 Length, PVOID Memory);
 #define LINK_SEND 1
 #define LINK_NEXT 2
 #define LINK_CLOSE 3
+#define LINK_LEND 4
+#define LINK_BACK 5
 
 /* What it answers, but for the length of the next message. */
 #define LINK_DONE 0
@@ -37,7 +42,7 @@ ULONG DswAsk(ULONG64 What, ULONG64 At, ULONG64 Length, PVOID Memory);
 #define LINK_OVER 0xFFFFFFFDul
 #define LINK_TOO_LONG 0xFFFFFFFEul
 
-ULONG DswAskLink(ULONG64 What, ULONG64 Nothing, ULONG64 Length, PVOID Memory);
+ULONG DswAskLink(ULONG64 What, ULONG64 One, ULONG64 Length, PVOID Memory);
 
 /* 'DSWL', and the longest message. */
 #define LINK_MARK 0x4C575344ul
@@ -48,6 +53,19 @@ typedef struct _LINK_HEAD {
     ULONG Mark;
     ULONG What;
 } LINK_HEAD, *PLINK_HEAD;
+
+/* The most that is lent at once by one request. */
+#define LENT_LONGEST (64 * 1024 * 1024)
+
+/* A request that lends memory: whole pages of the program's own, by a number that it has not used for others. */
+typedef struct _LINK_LENT {
+    LINK_HEAD Head;
+    ULONG64 Address;
+    ULONG64 Length;
+    ULONG64 Image;
+    /* The pages as they are held, which the driver puts here. What the program has here is nothing. */
+    PMDL Pages;
+} LINK_LENT, *PLINK_LENT;
 
 #define BLOCK 512
 /* As much as the memory manager reads in one go, and more than it writes. */
@@ -175,7 +193,13 @@ LinkRelease(_In_ PIO_CSQ Queue, _In_ KIRQL Irql)
 
 /* Asks the process for something of the messages of the program whose request `Irp` is. */
 static ULONG
-LinkAsk(_Inout_ PDISK Disk, _In_ PIRP Irp, _In_ ULONG What, _In_ ULONG Length, _In_opt_ PVOID Memory)
+LinkAsk(
+    _Inout_ PDISK Disk,
+    _In_ PIRP Irp,
+    _In_ ULONG What,
+    _In_ ULONG64 One,
+    _In_ ULONG Length,
+    _In_opt_ PVOID Memory)
 {
     PFILE_OBJECT file = IoGetCurrentIrpStackLocation(Irp)->FileObject;
     ULONG answer = LINK_OVER;
@@ -186,13 +210,28 @@ LinkAsk(_Inout_ PDISK Disk, _In_ PIRP Irp, _In_ ULONG What, _In_ ULONG Length, _
         answer = DswAskLink(What, 0, 0, NULL);
         Disk->Owner = answer == LINK_DONE ? file : NULL;
     } else if (Disk->Owner == file) {
-        answer = DswAskLink(What, 0, Length, Memory);
+        answer = DswAskLink(What, One, Length, Memory);
         if (What == LINK_CLOSE) {
             Disk->Owner = NULL;
         }
     }
     KeReleaseSpinLock(&Disk->OwnerLock, irql);
     return answer;
+}
+
+/* Memory that was lent is the program's alone again: first the process reads there no more, then the pages may go. */
+static VOID
+LinkBack(_Inout_ PDISK Disk, _In_ PIRP Irp)
+{
+    PLINK_LENT lent = Irp->AssociatedIrp.SystemBuffer;
+
+    if (Asks(Irp) != LINK_LEND || lent->Pages == NULL) {
+        return;
+    }
+    (VOID)LinkAsk(Disk, Irp, LINK_BACK, lent->Image, 0, NULL);
+    MmUnlockPages(lent->Pages);
+    IoFreeMdl(lent->Pages);
+    lent->Pages = NULL;
 }
 
 /* A request is taken back. That to begin is there as long as its program, so with it the program is gone. */
@@ -202,8 +241,9 @@ LinkCancel(_In_ PIO_CSQ Queue, _In_ PIRP Irp)
     PDISK disk = DISK_OF(Queue);
 
     if (Asks(Irp) == LINK_OPEN) {
-        (VOID)LinkAsk(disk, Irp, LINK_CLOSE, 0, NULL);
+        (VOID)LinkAsk(disk, Irp, LINK_CLOSE, 0, 0, NULL);
     }
+    LinkBack(disk, Irp);
     LinkDone(disk, Irp, STATUS_CANCELLED, 0);
 }
 
@@ -214,6 +254,7 @@ LinkFlush(_Inout_ PDISK Disk, _In_ NTSTATUS Status)
     PIRP irp;
 
     while ((irp = IoCsqRemoveNextIrp(&Disk->Queue, NULL)) != NULL) {
+        LinkBack(Disk, irp);
         LinkDone(Disk, irp, Status, 0);
     }
 }
@@ -229,7 +270,7 @@ LinkServe(_In_ PDISK Disk, _In_ PIRP Irp)
     if (Asks(Irp) == LINK_SEND) {
         ULONG length = stack->Parameters.DeviceIoControl.InputBufferLength - sizeof(LINK_HEAD);
 
-        answer = LinkAsk(Disk, Irp, LINK_SEND, length, buffer + sizeof(LINK_HEAD));
+        answer = LinkAsk(Disk, Irp, LINK_SEND, 0, length, buffer + sizeof(LINK_HEAD));
         if (answer == LINK_LATER) {
             return FALSE;
         }
@@ -241,7 +282,7 @@ LinkServe(_In_ PDISK Disk, _In_ PIRP Irp)
             0);
         return TRUE;
     }
-    answer = LinkAsk(Disk, Irp, LINK_NEXT, stack->Parameters.DeviceIoControl.OutputBufferLength, buffer);
+    answer = LinkAsk(Disk, Irp, LINK_NEXT, 0, stack->Parameters.DeviceIoControl.OutputBufferLength, buffer);
     if (answer == 0) {
         return FALSE;
     }
@@ -352,6 +393,48 @@ LinkHear(_Inout_ PDISK Disk)
     return status;
 }
 
+/* Holds the pages that the request lends where they are, and tells the process where that is. */
+static NTSTATUS
+LinkLend(_Inout_ PDISK Disk, _In_ PIRP Irp, _Inout_ PLINK_LENT Lent)
+{
+    PMDL pages;
+    KAPC_STATE before;
+    NTSTATUS status = STATUS_SUCCESS;
+    ULONG answer;
+
+    Lent->Pages = NULL;
+    if (Lent->Address == 0 || BYTE_OFFSET(Lent->Address) != 0 || Lent->Length == 0 ||
+        Lent->Length > LENT_LONGEST || BYTE_OFFSET(Lent->Length) != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    pages = IoAllocateMdl((PVOID)(ULONG_PTR)Lent->Address, (ULONG)Lent->Length, FALSE, FALSE, NULL);
+    if (pages == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    /* The addresses are the program's, whichever thread this is. */
+    KeStackAttachProcess(IoGetRequestorProcess(Irp), &before);
+    __try {
+        MmProbeAndLockPages(pages, UserMode, IoReadAccess);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = GetExceptionCode();
+    }
+    KeUnstackDetachProcess(&before);
+    if (!NT_SUCCESS(status)) {
+        IoFreeMdl(pages);
+        return status;
+    }
+    answer = LinkAsk(
+        Disk, Irp, LINK_LEND, Lent->Image, (ULONG)(Lent->Length / PAGE_SIZE * sizeof(PFN_NUMBER)),
+        MmGetMdlPfnArray(pages));
+    if (answer != LINK_DONE) {
+        MmUnlockPages(pages);
+        IoFreeMdl(pages);
+        return answer == LINK_OVER ? STATUS_CONNECTION_DISCONNECTED : STATUS_INVALID_PARAMETER;
+    }
+    Lent->Pages = pages;
+    return STATUS_SUCCESS;
+}
+
 /* A program asks for something of the link. Windows comes here at the level of programs. */
 VOID
 LinkRequest(_In_ PVOID Extension, _In_ PVOID Request)
@@ -374,7 +457,7 @@ LinkRequest(_In_ PVOID Extension, _In_ PVOID Request)
     switch (head->What) {
     case LINK_OPEN:
         status = LinkHear(disk);
-        if (NT_SUCCESS(status) && LinkAsk(disk, irp, LINK_OPEN, 0, NULL) != LINK_DONE) {
+        if (NT_SUCCESS(status) && LinkAsk(disk, irp, LINK_OPEN, 0, 0, NULL) != LINK_DONE) {
             /* The host has nobody for it. */
             status = STATUS_NO_SUCH_DEVICE;
         }
@@ -399,6 +482,16 @@ LinkRequest(_In_ PVOID Extension, _In_ PVOID Request)
             return;
         }
         break;
+    case LINK_LEND:
+        status = length == sizeof(LINK_LENT) ? LinkLend(disk, irp, irp->AssociatedIrp.SystemBuffer)
+                                             : STATUS_INVALID_PARAMETER;
+        if (!NT_SUCCESS(status)) {
+            LinkDone(disk, irp, status, 0);
+            return;
+        }
+        /* It waits here until the program takes it back or ends. */
+        (VOID)IoCsqInsertIrpEx(&disk->Queue, irp, NULL, NULL);
+        return;
     default:
         LinkDone(disk, irp, STATUS_INVALID_PARAMETER, 0);
         return;

@@ -7,11 +7,14 @@
 //! waits here, and where a program waits for it, a line of the device of our input driver ([`LINE`]) has the guest come
 //! for it. So nobody asks while there is nothing, on either side.
 //!
+//! Large things, such as the picture of a window, do not come as messages. A program lends memory for them, which the
+//! driver holds where it is, and the host reads it there ([`Link::read_lent`]) until the program takes it back.
+//!
 //! Nothing that the guest says is believed. A message has a length of at most [`LONGEST`], and only so many wait here: the
 //! guest keeps the next one until there is room. The other end may be gone at any time.
 
-use dsx_memory::Pool;
-use std::collections::VecDeque;
+use dsx_memory::{Pool, PAGE};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -29,6 +32,9 @@ const SEND: u64 = 1;
 const NEXT: u64 = 2;
 /// The program is gone.
 const CLOSE: u64 = 3;
+/// It lends memory by a number, whose pages are listed by theirs, and takes it back.
+const LEND: u64 = 4;
+const BACK: u64 = 5;
 
 // What is answered. For the next message it is its length, or 0 while there is none.
 const DONE: u32 = 0;
@@ -46,6 +52,10 @@ pub const LONGEST: usize = 512 << 10;
 /// How many bytes wait at the most in each direction, and how many messages.
 const MOST: usize = 4 * LONGEST;
 const MOST_MESSAGES: usize = 4096;
+/// How many pages may be lent by one number, and by all, and how many numbers there may be.
+const MOST_PAGES: usize = 16 << 10;
+const MOST_LENT: usize = 128 << 10;
+const MOST_IMAGES: usize = 4096;
 
 /// Has the guest's processor hear of the line.
 pub type Raises = crate::input::Raises;
@@ -87,6 +97,8 @@ struct Held {
     waits: bool,
     for_guest: Waiting,
     of_guest: Waiting,
+    /// The places of the pages that are lent, by their numbers.
+    lent: HashMap<u64, Vec<u64>>,
 }
 
 impl Held {
@@ -102,6 +114,7 @@ impl Held {
         self.is_open = false;
         self.for_guest = Waiting::default();
         self.of_guest = Waiting::default();
+        self.lent.clear();
     }
 }
 
@@ -222,6 +235,54 @@ impl Link {
         self.changed.notify_all();
     }
 
+    /// The pages of these numbers are lent as `image`, in a memory of `room` bytes.
+    fn lends(&self, image: u64, pages: &[u64], room: u64) -> Result<u32, String> {
+        let mut held = self.held();
+        if !held.is_open {
+            return Ok(OVER);
+        }
+        let all: usize = held.lent.values().map(Vec::len).sum();
+        let is_too_much = all + pages.len() > MOST_LENT || held.lent.len() == MOST_IMAGES;
+        if image == 0 || held.lent.contains_key(&image) || is_too_much {
+            return Err(format!(
+                "a program of the guest lends {} pages as {image}, which cannot be",
+                pages.len()
+            ));
+        }
+        let place = |page: &u64| page.checked_mul(PAGE).filter(|at| *at < room);
+        let places: Option<Vec<u64>> = pages.iter().map(place).collect();
+        let places = places.ok_or("a program of the guest lends memory that it has not")?;
+        held.lent.insert(image, places);
+        Ok(DONE)
+    }
+
+    /// How many bytes are lent as `image`. `None` when nothing is.
+    pub fn lent_len(&self, image: u32) -> Option<u64> {
+        let held = self.held();
+        let pages = held.lent.get(&u64::from(image))?;
+        Some(pages.len() as u64 * PAGE)
+    }
+
+    /// Fills `into` with what is lent as `image` in `memory`, from `at` on. `None` when it is not lent, or not so far. The
+    /// guest may write there meanwhile, so it is only what a picture is made of, and nothing that anybody counts on.
+    pub fn read_lent(&self, memory: &Pool, image: u32, at: u64, into: &mut [u8]) -> Option<()> {
+        // The guest gets none of it back while this reads.
+        let held = self.held();
+        let pages = held.lent.get(&u64::from(image))?;
+        let end = at.checked_add(into.len() as u64)?;
+        (end <= pages.len() as u64 * PAGE).then_some(())?;
+        let mut done = 0;
+        while done < into.len() {
+            let now = at + done as u64;
+            let len = (PAGE - now % PAGE).min((into.len() - done) as u64) as usize;
+            let place = pages.get((now / PAGE) as usize)? + now % PAGE;
+            memory.commit(place, len as u64).ok()?;
+            memory.read(place, &mut into[done..done + len]).ok()?;
+            done += len;
+        }
+        Some(())
+    }
+
     /// The program is gone, however it ended.
     fn gone(&self) -> u32 {
         let mut held = self.held();
@@ -298,7 +359,7 @@ impl Link {
 /// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered, and what went
 /// wrong, for whoever runs the kernel to tell.
 pub fn answer(link: &Link, memory: &Pool, tables: u64, given: [u64; 4]) -> (u32, Option<String>) {
-    let [what, _, len, address] = given;
+    let [what, one, len, address] = given;
     let nothing = || format!("the driver of the link has nothing at {address:#x}");
     let done = match what {
         OPEN => Ok(link.open()),
@@ -309,7 +370,22 @@ pub fn answer(link: &Link, memory: &Pool, tables: u64, given: [u64; 4]) -> (u32,
         NEXT => link.gives(len, |message| {
             crate::space::write(memory, tables, address, message).ok_or_else(nothing)
         }),
-        what => Err(format!("the driver of the link asks for {what}")),
+        LEND if len % 8 == 0 && (1..=MOST_PAGES as u64 * 8).contains(&len) => {
+            let mut listed = vec![0; len as usize];
+            let read = crate::space::read_all(memory, tables, address, &mut listed);
+            read.ok_or_else(nothing).and_then(|()| {
+                let numbers = listed.chunks_exact(8);
+                let numbers = numbers.map(|one| crate::bytes::u64_at(one, 0).unwrap_or(u64::MAX));
+                link.lends(one, &numbers.collect::<Vec<_>>(), memory.len())
+            })
+        }
+        BACK => {
+            link.held().lent.remove(&one);
+            Ok(DONE)
+        }
+        what => Err(format!(
+            "the driver of the link asks for {what}, with {len} bytes"
+        )),
     };
     match done {
         Ok(answer) => (answer, None),
@@ -451,5 +527,53 @@ mod tests {
             link.over();
             assert_eq!(waits.join().unwrap(), Err(Not::There));
         });
+    }
+
+    #[test]
+    fn w_fr5_memory_that_is_lent_is_read_where_it_is_until_it_is_taken_back() {
+        let memory = Pool::create(4 << 20).unwrap();
+        memory.commit(0, 4 << 20).unwrap();
+        let last = memory.len() / PAGE - 1;
+        // Two pages that are not behind one another.
+        for (page, byte) in [(9, 1u8), (4, 2)] {
+            memory
+                .write(page * PAGE, &vec![byte; PAGE as usize])
+                .unwrap();
+        }
+        let (link, _) = begun();
+        let read = |at: u64, len: usize| {
+            let mut into = vec![0; len];
+            link.read_lent(&memory, 7, at, &mut into).map(|()| into)
+        };
+        // Before a program began nobody lends anything.
+        assert_eq!(link.lends(7, &[9, 4], memory.len()), Ok(OVER));
+        link.open();
+        assert_eq!(read(0, 1), None);
+        assert_eq!(link.lends(7, &[9, 4], memory.len()), Ok(DONE));
+        assert_eq!(link.lent_len(7), Some(2 * PAGE));
+        assert_eq!(read(PAGE - 1, 3), Some(vec![1, 2, 2]));
+        assert_eq!(read(2 * PAGE - 1, 1), Some(vec![2]));
+        for (at, len) in [(2 * PAGE, 1), (2 * PAGE - 1, 2), (u64::MAX, 1)] {
+            assert_eq!(read(at, len), None, "{at}");
+        }
+        // A number that there is, none, memory that the guest has not, and too much of it.
+        for (image, pages) in [
+            (7, vec![1]),
+            (0, vec![1]),
+            (8, vec![last + 1]),
+            (8, vec![u64::MAX]),
+            (8, vec![1; MOST_LENT]),
+        ] {
+            assert!(link.lends(image, &pages, memory.len()).is_err(), "{image}");
+        }
+        assert_eq!(answer(&link, &memory, 0, [BACK, 7, 0, 0]), (DONE, None));
+        assert_eq!(read(0, 1), None);
+        // With the program all that it lent is its own again.
+        assert_eq!(link.lends(7, &[last], memory.len()), Ok(DONE));
+        link.gone();
+        assert_eq!(read(0, 1), None);
+        for wrong in [[LEND, 7, 12, 0], [LEND, 7, 0, 0], [LEND, 7, 8 << 20, 0]] {
+            assert_eq!(answer(&link, &memory, 0, wrong).0, WRONG);
+        }
     }
 }

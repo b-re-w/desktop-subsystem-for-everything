@@ -38,6 +38,7 @@ const MARK: u32 = u32::from_le_bytes(*b"DSWL");
 const OPEN: u32 = 0;
 const SEND: u32 = 1;
 const NEXT: u32 = 2;
+const LEND: u32 = 4;
 /// The longest message.
 const LONGEST: usize = 512 << 10;
 
@@ -236,6 +237,36 @@ impl Shared {
     }
 }
 
+/// Lends memory to the host. Any thread may.
+#[derive(Clone)]
+pub struct Lender(Arc<Shared>);
+
+/// Memory that the host reads, until this is dropped. Then it is this program's alone again.
+pub struct Loan {
+    _asked: Asked,
+}
+
+impl Lender {
+    /// Lends the `len` bytes at `at`, which are whole pages, by the number `image`, which is that of nothing else that is
+    /// lent.
+    ///
+    /// # Safety
+    ///
+    /// They stay there until the loan is dropped.
+    pub unsafe fn lend(
+        &self,
+        at: *const u8,
+        len: usize,
+        image: u32,
+    ) -> Result<Loan, TransportError> {
+        let words = [at as u64, len as u64, u64::from(image), 0].map(u64::to_le_bytes);
+        let words = words.concat();
+        // The driver has the request for as long as the memory is lent. One that is refused is so at once.
+        let asked = Asked::begin(&self.0.device, LEND, &[&words], 0).map_err(why)?;
+        Ok(Loan { _asked: asked })
+    }
+}
+
 /// How the driver says that the host has ended it, as the connection does.
 fn why(error: io::Error) -> TransportError {
     match error.raw_os_error().map(|code| code as u32) {
@@ -286,6 +317,12 @@ impl Host {
         let asked = Asked::begin(&shared.device, OPEN, &[], 0).map_err(why)?;
         *shared.open.lock().unwrap_or_else(PoisonError::into_inner) = Some(asked);
         Ok(Host { shared, next: None })
+    }
+}
+
+impl Host {
+    pub fn lender(&self) -> Lender {
+        Lender(Arc::clone(&self.shared))
     }
 }
 

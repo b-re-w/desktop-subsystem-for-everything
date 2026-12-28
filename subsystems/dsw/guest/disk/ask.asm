@@ -12,7 +12,7 @@ DswAsk PROC
     ret
 DswAsk ENDP
 
-; ULONG DswAskLink(ULONG64 What, ULONG64 Nothing, ULONG64 Length, PVOID Memory)
+; ULONG DswAskLink(ULONG64 What, ULONG64 One, ULONG64 Length, PVOID Memory)
 ;
 ; The same for the messages between a program of the guest and the host, by a port of their own.
 

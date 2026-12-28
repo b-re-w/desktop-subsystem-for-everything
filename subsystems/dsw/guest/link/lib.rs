@@ -4,10 +4,12 @@
 //! A request for the next message waits in the driver until there is one, so a thread that waits here sleeps, and nothing
 //! wakes it but a message, its time, or the connection's end.
 //!
+//! Large things go another way: memory is lent ([`Lender`]), and the host reads it where it is.
+//!
 //! [`Connection`]: dsx_transport::Connection
 
 #[cfg(windows)]
 #[path = "lib.mingw.rs"]
 mod inside;
 #[cfg(windows)]
-pub use inside::Host;
+pub use inside::{Host, Lender, Loan};
