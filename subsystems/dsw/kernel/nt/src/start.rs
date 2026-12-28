@@ -9,6 +9,7 @@ use crate::handed::{hand, Faults, Given, Letters, TESTSIGNING};
 use crate::hive::Hive;
 #[cfg(target_arch = "x86_64")]
 use crate::input::{self, Input};
+#[cfg(target_arch = "x86_64")]
 use crate::link::{self, Link};
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};

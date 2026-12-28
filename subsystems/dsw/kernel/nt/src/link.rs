@@ -27,6 +27,8 @@ const OPEN: u64 = 0;
 const SEND: u64 = 1;
 /// The next message for the guest, for which there is so much room.
 const NEXT: u64 = 2;
+/// The program is gone.
+const CLOSE: u64 = 3;
 
 // What is answered. For the next message it is its length, or 0 while there is none.
 const DONE: u32 = 0;
@@ -220,6 +222,16 @@ impl Link {
         self.changed.notify_all();
     }
 
+    /// The program is gone, however it ended.
+    fn gone(&self) -> u32 {
+        let mut held = self.held();
+        held.ends();
+        held.waits = false;
+        drop(held);
+        self.changed.notify_all();
+        DONE
+    }
+
     fn open(&self) -> u32 {
         let mut held = self.held();
         held.ends();
@@ -290,6 +302,7 @@ pub fn answer(link: &Link, memory: &Pool, tables: u64, given: [u64; 4]) -> (u32,
     let nothing = || format!("the driver of the link has nothing at {address:#x}");
     let done = match what {
         OPEN => Ok(link.open()),
+        CLOSE => Ok(link.gone()),
         SEND => link.takes(len, |into| {
             crate::space::read_all(memory, tables, address, into).ok_or_else(nothing)
         }),
@@ -424,6 +437,15 @@ mod tests {
             (raised.load(Ordering::SeqCst), hears(&link, 9).0),
             (1, OVER)
         );
+        // One that ends without a word is heard of as well, and the next one is another.
+        link.open();
+        let last = link.accept(other, None).unwrap();
+        std::thread::scope(|threads| {
+            let waits = threads.spawn(|| link.recv(last, None));
+            link.gone();
+            assert_eq!(waits.join().unwrap(), Err(Not::There));
+        });
+        assert_eq!(link.accept(last, NOW), Err(Not::Yet));
         std::thread::scope(|threads| {
             let waits = threads.spawn(|| link.accept(other, None));
             link.over();

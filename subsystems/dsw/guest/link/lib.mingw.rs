@@ -182,6 +182,9 @@ struct Shared {
     is_over: AtomicBool,
     /// One says something at a time, so that messages keep their order.
     says: Mutex<()>,
+    /// The request to begin, which the driver has as long as this is there: by it the host hears that the program is gone.
+    /// It is given back before the device is closed.
+    open: Mutex<Option<Asked>>,
 }
 
 impl Shared {
@@ -189,6 +192,12 @@ impl Shared {
         self.is_over.store(true, Ordering::SeqCst);
         // SAFETY: the event is this one's.
         unsafe { SetEvent(self.ended.as_raw_handle()) };
+        drop(
+            self.open
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
     }
 
     /// Waits until the driver is done with `asked`, the connection is over, or `end` is there.
@@ -271,9 +280,11 @@ impl Host {
             ended: event()?,
             is_over: AtomicBool::new(false),
             says: Mutex::new(()),
+            open: Mutex::new(None),
         });
-        let mut asked = Asked::begin(&shared.device, OPEN, &[], 0).map_err(why)?;
-        asked.result(true).map_err(why)?;
+        // One that is refused is so at once, and any other stays with the driver.
+        let asked = Asked::begin(&shared.device, OPEN, &[], 0).map_err(why)?;
+        *shared.open.lock().unwrap_or_else(PoisonError::into_inner) = Some(asked);
         Ok(Host { shared, next: None })
     }
 }

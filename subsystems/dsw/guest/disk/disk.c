@@ -29,6 +29,7 @@ ULONG DswAsk(ULONG64 What, ULONG64 At, ULONG64 Length, PVOID Memory);
 #define LINK_OPEN 0
 #define LINK_SEND 1
 #define LINK_NEXT 2
+#define LINK_CLOSE 3
 
 /* What it answers, but for the length of the next message. */
 #define LINK_DONE 0
@@ -68,6 +69,10 @@ typedef struct _DISK {
     IO_CSQ Queue;
     LIST_ENTRY Waiting;
     KSPIN_LOCK QueueLock;
+    /* The program that messages are with, by the file that it opened, and what guards it while the process is asked: a
+     * message is never one of a program that another one took the place of. */
+    KSPIN_LOCK OwnerLock;
+    PFILE_OBJECT Owner;
     /* Somebody goes through them, and is to do it once more. */
     KSPIN_LOCK Lock;
     BOOLEAN IsBusy;
@@ -168,10 +173,49 @@ LinkRelease(_In_ PIO_CSQ Queue, _In_ KIRQL Irql)
     KeReleaseSpinLock(&DISK_OF(Queue)->QueueLock, Irql);
 }
 
+/* Asks the process for something of the messages of the program whose request `Irp` is. */
+static ULONG
+LinkAsk(_Inout_ PDISK Disk, _In_ PIRP Irp, _In_ ULONG What, _In_ ULONG Length, _In_opt_ PVOID Memory)
+{
+    PFILE_OBJECT file = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    ULONG answer = LINK_OVER;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Disk->OwnerLock, &irql);
+    if (What == LINK_OPEN) {
+        answer = DswAskLink(What, 0, 0, NULL);
+        Disk->Owner = answer == LINK_DONE ? file : NULL;
+    } else if (Disk->Owner == file) {
+        answer = DswAskLink(What, 0, Length, Memory);
+        if (What == LINK_CLOSE) {
+            Disk->Owner = NULL;
+        }
+    }
+    KeReleaseSpinLock(&Disk->OwnerLock, irql);
+    return answer;
+}
+
+/* A request is taken back. That to begin is there as long as its program, so with it the program is gone. */
 VOID
 LinkCancel(_In_ PIO_CSQ Queue, _In_ PIRP Irp)
 {
-    LinkDone(DISK_OF(Queue), Irp, STATUS_CANCELLED, 0);
+    PDISK disk = DISK_OF(Queue);
+
+    if (Asks(Irp) == LINK_OPEN) {
+        (VOID)LinkAsk(disk, Irp, LINK_CLOSE, 0, NULL);
+    }
+    LinkDone(disk, Irp, STATUS_CANCELLED, 0);
+}
+
+/* Whoever waits hears that it is over. */
+static VOID
+LinkFlush(_Inout_ PDISK Disk, _In_ NTSTATUS Status)
+{
+    PIRP irp;
+
+    while ((irp = IoCsqRemoveNextIrp(&Disk->Queue, NULL)) != NULL) {
+        LinkDone(Disk, irp, Status, 0);
+    }
 }
 
 /* Hands one request to the process. Whether it is done: another one waits. */
@@ -185,7 +229,7 @@ LinkServe(_In_ PDISK Disk, _In_ PIRP Irp)
     if (Asks(Irp) == LINK_SEND) {
         ULONG length = stack->Parameters.DeviceIoControl.InputBufferLength - sizeof(LINK_HEAD);
 
-        answer = DswAskLink(LINK_SEND, 0, length, buffer + sizeof(LINK_HEAD));
+        answer = LinkAsk(Disk, Irp, LINK_SEND, length, buffer + sizeof(LINK_HEAD));
         if (answer == LINK_LATER) {
             return FALSE;
         }
@@ -197,7 +241,7 @@ LinkServe(_In_ PDISK Disk, _In_ PIRP Irp)
             0);
         return TRUE;
     }
-    answer = DswAskLink(LINK_NEXT, 0, stack->Parameters.DeviceIoControl.OutputBufferLength, buffer);
+    answer = LinkAsk(Disk, Irp, LINK_NEXT, stack->Parameters.DeviceIoControl.OutputBufferLength, buffer);
     if (answer == 0) {
         return FALSE;
     }
@@ -330,11 +374,17 @@ LinkRequest(_In_ PVOID Extension, _In_ PVOID Request)
     switch (head->What) {
     case LINK_OPEN:
         status = LinkHear(disk);
-        if (NT_SUCCESS(status) && DswAskLink(LINK_OPEN, 0, 0, NULL) != LINK_DONE) {
+        if (NT_SUCCESS(status) && LinkAsk(disk, irp, LINK_OPEN, 0, NULL) != LINK_DONE) {
             /* The host has nobody for it. */
             status = STATUS_NO_SUCH_DEVICE;
         }
-        LinkDone(disk, irp, status, 0);
+        if (!NT_SUCCESS(status)) {
+            LinkDone(disk, irp, status, 0);
+            return;
+        }
+        /* What was before is over. This request waits as long as its program is there. */
+        LinkFlush(disk, STATUS_CONNECTION_DISCONNECTED);
+        (VOID)IoCsqInsertIrpEx(&disk->Queue, irp, NULL, NULL);
         return;
     case LINK_SEND:
         if (length == sizeof(*head) || length > sizeof(*head) + LINK_LONGEST) {
@@ -361,12 +411,7 @@ LinkRequest(_In_ PVOID Extension, _In_ PVOID Request)
 VOID
 LinkEnd(_In_ PVOID Extension)
 {
-    PDISK disk = Extension;
-    PIRP irp;
-
-    while ((irp = IoCsqRemoveNextIrp(&disk->Queue, NULL)) != NULL) {
-        LinkDone(disk, irp, STATUS_NO_SUCH_DEVICE, 0);
-    }
+    LinkFlush(Extension, STATUS_NO_SUCH_DEVICE);
 }
 
 ULONG
@@ -393,6 +438,7 @@ DiskFind(
     }
     InitializeListHead(&disk->Waiting);
     KeInitializeSpinLock(&disk->QueueLock);
+    KeInitializeSpinLock(&disk->OwnerLock);
     KeInitializeSpinLock(&disk->Lock);
     if (!NT_SUCCESS(IoCsqInitializeEx(
             &disk->Queue, LinkInsert, LinkRemove, LinkPeek, LinkAcquire, LinkRelease, LinkCancel))) {
