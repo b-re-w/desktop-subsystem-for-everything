@@ -71,6 +71,7 @@ pub mod disk_use;
 pub mod distros;
 pub mod export;
 pub mod exports;
+pub mod feature_store;
 pub mod features;
 pub mod features_heard;
 pub mod fetch;

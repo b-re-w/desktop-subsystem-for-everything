@@ -980,7 +980,8 @@ pub fn user_installed(system: &Path, by: &Arc<Bringing>, installed: &Installed) 
     let (by_name, by_need) = (of(&by_name), of(&by_need));
     let is_gone = |one: &u32| !packages.contains_key(&*book.feature(*one).name);
     let mut free: BTreeSet<u32> = all.iter().copied().filter(is_gone).collect();
-    crate::features::write_uses_of(system, &all, |one, its| {
+    let tell = || tell_changed(system);
+    crate::feature_store::write_uses_of(&uses_path(system), &tell, &all, |one, its| {
         let mut roots = if free.contains(&one) {
             0
         } else {
