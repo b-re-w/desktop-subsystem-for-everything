@@ -213,7 +213,7 @@ pub fn make_ready(
             "the file of symbols is not this kernel's: it was made with {name}"
         ));
     }
-    let tables = acpi::put(&mut space, 1)?;
+    let tables = acpi::put(&mut space, 1, found.disk.map(|disk| disk.id()))?;
     // The processor's own things come first: what the kernel is handed tells of all memory.
     let mut start = processor::start(&mut space, &Area::of(&symbols)?, kernel.entry)?;
     let shared = space.take(PAGE, PAGE, Holds::Data)?;
