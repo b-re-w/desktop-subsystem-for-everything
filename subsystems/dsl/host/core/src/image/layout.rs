@@ -240,9 +240,12 @@ impl<B: AsRef<[u8]>> Layout<B> {
                 self.needs(&file, index, one, &mut blocks)?;
             }
         }
+        let mut blocks: Vec<_> = blocks.into_iter().collect();
+        // The first of the parts that need it is the first of its shares.
+        blocks.sort_by_key(|((place, _), shares)| (turn(shares[0].part, wanted.len()), *place));
         Ok(Plan {
             parts,
-            blocks: blocks.into_iter().collect(),
+            blocks,
             whole: u32_at(self.all(), 88) as usize,
             how: u32_at(self.all(), 92).into(),
         })
@@ -315,6 +318,26 @@ pub(super) fn overlay(part: &mut [u8], wanted: &Range<u64>, at: u64, bytes: &[u8
     }
 }
 
+/// The most parts that somebody waits for some of. Nobody waits for one of more, such as an install's.
+const WAITED_FOR: usize = 512;
+/// In how many turns the image is asked for the parts behind the first. In each its blocks are asked for in the
+/// image's order: a server may give the whole file to who asks for parts of it in too wild an order, and Apache does
+/// after 20 steps back.
+const TURNS: usize = 16;
+/// The least parts in a turn: blocks that follow each other are one stretch then.
+const IN_A_TURN: usize = 8;
+
+/// In which turn the blocks of the part `part` of `count` are asked for. The first part is what somebody waits for, and
+/// the others are in the order in which they are likely to be read. They are given on in that order, so a block of the
+/// first that came last would hold up all of them.
+fn turn(part: usize, count: usize) -> usize {
+    match part {
+        _ if count > WAITED_FOR => 0,
+        0 => 0,
+        _ => 1 + (part - 1) / (count - 1).div_ceil(TURNS).max(IN_A_TURN),
+    }
+}
+
 impl Plan {
     /// The parts as they are so far, for who has some of them.
     pub(super) fn parts(&mut self) -> &mut [Vec<u8>] {
@@ -363,5 +386,24 @@ impl Plan {
             }
             give(&mut parts, &left)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_fr36_the_first_part_is_alone_in_the_first_turn_and_a_question_steps_back_seldom() {
+        for count in 1..=WAITED_FOR {
+            let turns: Vec<_> = (0..count).map(|part| turn(part, count)).collect();
+            assert_eq!(turns.iter().filter(|turn| **turn == 0).count(), 1);
+            assert!(turns.is_sorted());
+            // Each turn may begin before the end of the one before it.
+            assert!(turns[count - 1] <= TURNS, "{count}");
+        }
+        assert_eq!([turn(1, 128), turn(8, 128), turn(9, 128)], [1, 1, 2]);
+        // An install's are in the image's order.
+        assert!((0..=WAITED_FOR).all(|part| turn(part, WAITED_FOR + 1) == 0));
     }
 }

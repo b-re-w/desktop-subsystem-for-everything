@@ -126,11 +126,12 @@ pub struct Use {
     /// The pieces of the package that has the program. One of them leads to all the others. Another program may read
     /// one of the others as well, so of those it takes two.
     pub by: Range<u64>,
+    /// In the order in which the program reads them, which is the one they come in.
     pub pieces: Vec<u64>,
 }
 
 impl Use {
-    /// What came as a program ran, by the features of the list. `None` when that is nothing.
+    /// What came as a program ran, in that order, by the features of the list. `None` when that is nothing.
     pub fn of(pieces: Vec<u64>, features: &Features<Vec<u8>>) -> io::Result<Option<Self>> {
         let mut most = BTreeMap::<u32, usize>::new();
         for &piece in &pieces {
@@ -637,7 +638,7 @@ impl Bytes for Made {
         let mut waited = self.waited.lock().unwrap_or_else(PoisonError::into_inner);
         // The package of the program may be there whole, so that nobody waits for any of it.
         let begins = |(number, one): &(usize, &Use)| {
-            one.pieces.binary_search(&piece).is_ok()
+            one.pieces.contains(&piece)
                 && (*waited.entry(*number).or_insert(piece) != piece || one.by.contains(&piece))
         };
         let uses = self.uses.iter().enumerate().filter(begins);
@@ -1298,8 +1299,9 @@ mod tests {
         assert_eq!(Use::of(Vec::new(), &features).unwrap(), None);
         way.list.uses = vec![Use {
             by: 3..9,
-            pieces: vec![1, 4, 5, 12],
+            pieces: vec![4, 5, 12, 1],
         }];
+        assert_eq!(way.list.uses[0].line(), "use 3-9 4-5 12-12 1-1\n");
         make(&way, &system, &mut |_, _| ()).unwrap();
         let made = |piece: u64| {
             let record = Record::read(&system).unwrap().unwrap();
@@ -1310,7 +1312,8 @@ mod tests {
             let more = more.unwrap().into_iter();
             more.map(|part| part.start / PIECE).collect::<Vec<_>>()
         };
-        assert_eq!(made(4), [1, 4, 5, 12]);
+        // In the order that the program read them in.
+        assert_eq!(made(4), [4, 5, 12, 1]);
         // One that others read too, one of the same package that it does not read, and one of neither.
         for other in [1, 12, 3, 20] {
             assert_eq!(made(other), Vec::<u64>::new(), "{other}");

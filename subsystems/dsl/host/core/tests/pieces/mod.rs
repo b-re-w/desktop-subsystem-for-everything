@@ -53,6 +53,23 @@ fn print_questions(shell: &Shell, from: usize) {
     }
 }
 
+/// The pieces that somebody waited for since the log had `from` bytes, in their order, and how long the answer to each
+/// question took from the question to its end.
+fn questions(shell: &Shell, from: usize) -> Vec<(u64, Duration)> {
+    let log = shell.log();
+    let lines = log.get(from..).unwrap_or_default().lines();
+    let number = |line: &str, before: &str| -> Option<u64> {
+        let (_, rest) = line.split_once(before)?;
+        rest.split(' ').next()?.parse().ok()
+    };
+    let one = |line: &str| {
+        let (_, line) = line.split_once("dsl: pieces: ")?;
+        let took = Duration::from_millis(number(line, ", all ")?);
+        Some((number(line, "the first ")?, took))
+    };
+    lines.filter_map(one).collect()
+}
+
 /// The time from the command that installs it to the end of its first program, and that of the install
 /// alone.
 fn first_use(name: &str, how: Option<&str>) -> (Shell, Duration, Duration) {
@@ -144,11 +161,19 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     let features = Features::open(list.features.clone()).unwrap();
     // What a program reads that needs much of the image as it begins, in whichever distribution it runs first.
     let mut learn = |program: &[&str]| {
-        let before = here_now(&shell, all);
+        let (before, said) = (here_now(&shell, all), shell.log().len());
         shell.must(program);
         let after = here_now(&shell, all);
-        let read = (0..all).filter(|&piece| after.has(piece) && !before.has(piece));
-        let one = Use::of(read.collect(), &features).unwrap();
+        let is_read = |piece: &u64| after.has(*piece) && !before.has(*piece);
+        // Each came by itself, so the log has them in the order in which they were read.
+        let mut read: Vec<u64> = Vec::new();
+        let in_order = questions(&shell, said).into_iter().map(|(piece, _)| piece);
+        for piece in in_order.chain(0..all).filter(is_read) {
+            if !read.contains(&piece) {
+                read.push(piece);
+            }
+        }
+        let one = Use::of(read, &features).unwrap();
         println!(
             "{program:?} reads {} pieces more",
             one.as_ref().map_or(0, |one| one.pieces.len())
@@ -199,9 +224,14 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     let said = shell.log().len();
     let first = python(&shell);
     print_questions(&shell, said);
+    // How fast the publisher's server is that moment is not DSL's. It is asked one question that has all of it, and
+    // the user waits no longer than for the answer. A piece that is waited for after another one would be longer.
+    let answer = questions(&shell, said).into_iter().map(|(_, took)| took);
+    let answer = answer.max().unwrap_or_default();
+    let own = Duration::from_millis(400);
     assert!(
-        first < Duration::from_secs(2),
-        "python3 took {first:?} the first time"
+        first <= python_whole + answer + own,
+        "python3 took {first:?} the first time, {python_whole:?} where all is there, and the longest answer {answer:?}"
     );
     println!(
         "python3 took {first:?} the first time, and {python_whole:?} where all is there: {:?} longer",
