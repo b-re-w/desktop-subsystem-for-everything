@@ -1,17 +1,18 @@
 # Changelog
 
-## v0.0.1 (draft, not released)
+## v0.0.1 (2026-12-28)
 
-The first release of DSX, a pre-release. It has one subsystem that runs apps: DSL, Desktop
-Subsystem for Linux.
+The first release of DSX, an early pre-release to look at and not to depend on. It was published as
+it stood, without waiting for all of its tests. One subsystem runs apps: DSL, Desktop Subsystem for
+Linux. Keep a copy of what matters to you: `dsl export` makes one of a distribution.
 
 ### What runs where
 
 | Subsystem | In this release |
 | --- | --- |
-| DSL | Windows on x64, and Linux on x86_64 and ARM64. The installers for macOS and for Windows on ARM64 are not in it: nobody has seen a distribution start there yet. |
-| DSW | No app runs, and there is no installer. DSW runs Windows apps on the real NT kernel, and that kernel does not start yet. |
-| DSG | No app runs, and there is no installer. The real XNU starts as a program of the host and stops before its first program. |
+| DSL | Windows on x64, and Linux on x86_64 and ARM64. There are installers for macOS on Apple silicon and for Windows on ARM64 too, but nobody has seen a distribution start there yet. |
+| DSW | No app runs, and there is no installer: its source is in this release. The real NT kernel starts on Windows x64, without a copy of Windows' files, as far as the sign-in screen of the guest, which nothing shows yet. |
+| DSG | No app runs, and there is no installer: its source is in this release. The real XNU starts as a program of the host on Windows and Linux x86_64 and runs a first small program. |
 
 ### DSL
 - Ubuntu Server 26.04 LTS or 24.04 LTS on a real Linux kernel that runs as a program of your
@@ -29,8 +30,13 @@ Subsystem for Linux.
 - On Windows, a program of Windows starts from the distribution's shell.
 - Apps with a window open in windows of the host. They draw without the GPU on Windows.
 - One settings app, on each host.
+- A distribution follows the host's time zone, also when it changes. `[time]` in `/etc/wsl.conf` or
+  the settings turn that off.
 
 ### Not finished
+- A test of this version's start without a connection failed on Linux ARM64 in one of its runs. That
+  belongs to distributions that come in pieces instead of as a whole, which this release has turned
+  off.
 - The installers and programs are not signed, so the system warns that it does not know their
   publisher.
 - DSL does not update itself: `dsl update` says so. Install a later version from its release. Your

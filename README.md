@@ -23,7 +23,8 @@ with that system's real kernel and real libraries underneath. It sits between a 
 and a compatibility layer: it is not a virtual machine, and it does not reimplement the
 guest the way Wine does.
 
-DSX is in design. Nothing is released yet.
+DSX is at its first pre-release, [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1).
+DSL runs Linux apps. DSW and DSG run no app yet.
 
 ## Guests
 
