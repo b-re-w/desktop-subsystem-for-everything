@@ -9,6 +9,8 @@
 //!    system says in a list.
 //! 3. The edition's own package names others, and they name parts. What a user can turn on counts where the package
 //!    says that it is on in a new system, and what is only for another one of these where that one is on.
+//!    So does the package that turns the system into the release that it is. Nothing names it: whoever brings a release adds
+//!    it, and what is of that release alone belongs to it.
 //! 4. A package that names one of these as the one it belongs to counts as well: languages, and what is
 //!    delivered apart. Some say that they are only there for whichever they belong to. Such a one may be named by the
 //!    edition too, so that its files are at hand, and counts where one that it belongs to is on. What a language says of
@@ -339,8 +341,8 @@ fn made_of(list: &str, edition: &str) -> Result<String, String> {
     Err(format!("the edition {edition} is made of itself"))
 }
 
-/// The parts that those of `packages` name that a new system of `edition` has.
-fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
+/// The parts that those of `packages` name that a new system of `edition` has, in the release whose build is `build`.
+fn named_parts(packages: &[Package], edition: &str, build: u32) -> Result<Vec<Id>, String> {
     let mut alike: HashMap<[String; 3], Vec<usize>> = HashMap::new();
     for (index, one) in packages.iter().enumerate() {
         let like = alike.entry(one.id.without_language()).or_default();
@@ -350,8 +352,13 @@ fn named_parts(packages: &[Package], edition: &str) -> Result<Vec<Id>, String> {
     let first = packages.iter().position(|one| one.id.name == first);
     let first =
         first.ok_or_else(|| format!("the system has no package of the edition {edition}"))?;
-    let mut chosen = HashSet::from([first]);
+    // `Microsoft-Windows-Ge-Client-Server-26300-Version-Enablement-Package`
+    let turns_on = format!("-{build}-version-enablement-package");
+    let release = packages.iter().enumerate();
+    let release = release.filter(|(_, one)| one.id.name.ends_with(&turns_on));
     let mut waiting = vec![first];
+    waiting.extend(release.map(|(index, _)| index));
+    let mut chosen: HashSet<usize> = waiting.iter().copied().collect();
     // Those that are named, and are only there for others.
     let mut held: HashSet<usize> = HashSet::new();
     // What is there whichever the language is, by the package.
@@ -545,7 +552,7 @@ pub fn choose(
         None => Ok(edition.to_owned()),
     });
     let made_of = made_of.map_err(|why| format!("the list of the system's editions: {why}"))?;
-    let named = named_parts(&packages, &made_of)?;
+    let named = named_parts(&packages, &made_of, build)?;
     let mut files = names(Told::Parts)?;
     files.retain(|file| file.ends_with(".manifest"));
     with_what_they_need(files, build, named, &|file| read(Told::Parts, file))
@@ -615,6 +622,14 @@ mod tests {
         }
         let theirs = owner("Base") + &update("l", part("Language"));
         add("Base-Words", "1.0.0.3", "ko-KR", &theirs);
+        // What turns the system into a release is named by nothing. This one is of the release, and the other is not.
+        for build in [BUILD, BUILD + 1] {
+            let release = format!("Microsoft-Windows-{build}-Version-Enablement-Package");
+            add(&release, "1.0.0.3", "", &update("r", String::new()));
+            let owner = owner(&release).replace("<parent>", "<parent integrate='delegate'>");
+            let name = format!("Of-{build}");
+            add(&name, "1.0.0.3", "", &(owner + &update("o", part(&name))));
+        }
         let other = owner("Enterprise") + &update("e", part("Enterprise"));
         add("Enterprise-More", "1.0.0.3", "", &other);
     }
@@ -655,6 +670,8 @@ mod tests {
             "Below",
             "Held",
             "Kept",
+            "Of-100",
+            "Of-101",
         ];
         for name in alone {
             add(name, "1.0.0.1", "neutral", "");
@@ -751,6 +768,7 @@ mod tests {
             "amd64_base_31bf_2.0.0.1_none_1a.manifest",
             "amd64_kept_31bf_1.0.0.1_none_1a.manifest",
             "amd64_language_31bf_1.0.0.1_none_1a.manifest",
+            "amd64_of-100_31bf_1.0.0.1_none_1a.manifest",
             "amd64_on_31bf_1.0.0.1_none_1a.manifest",
             "amd64_on_31bf_1.100.0.1_none_1a.manifest",
             "amd64_on_31bf_1.90.0.1_none_1a.manifest",

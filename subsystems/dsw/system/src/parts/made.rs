@@ -261,7 +261,7 @@ impl Made {
     /// comes or goes.
     pub fn state(&self) -> io::Result<String> {
         /// Raised when the same files are to give other settings.
-        const FORM: u32 = 18;
+        const FORM: u32 = 19;
         let mut state = format!("{FORM} {} {}", self.release.build, self.edition);
         for told in [Told::Parts, Told::Packages] {
             let changed = fs::metadata(self.installed.folder(told))?.modified()?;
@@ -656,7 +656,23 @@ mod tests {
         let about = new.software.key(r"Microsoft\Windows NT\CurrentVersion");
         for name in ["CurrentBuild", "CurrentBuildNumber"] {
             let (_, said) = about.value(name).unwrap();
-            assert_eq!(*said, wide(&windows.build), "{name}");
+            let all = || {
+                // Which parts say one, for a computer that nobody can look at any more.
+                let store = Installed(programs.parent().unwrap().to_owned());
+                let common = common(&store.unpacker().unwrap()).unwrap();
+                let parts = choose(&store, &common, &windows.edition, build, &|_| {}).unwrap();
+                let parts = parts.into_iter().map(|one| one.file);
+                let names = ["versioninfo", "enablement", "ekb"];
+                let of_it = parts.filter(|file| names.iter().any(|name| file.contains(name)));
+                let all = store.names(Told::Parts).unwrap().into_iter();
+                let there = all.filter(|file| file.contains(&format!("_10.{build}.")));
+                (of_it.collect::<Vec<_>>(), there.collect::<Vec<_>>())
+            };
+            assert!(
+                *said == wide(&windows.build),
+                "{name}: {said:?} by {:?}",
+                all()
+            );
         }
         // The part says what the edition with the most rights may do, and that edition's own file says the same.
         const PRODUCT: &str = r"ControlSet001\Control\ProductOptions";

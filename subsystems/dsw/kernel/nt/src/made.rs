@@ -207,7 +207,9 @@ pub fn add_edition(system: &mut Settings, software: &mut Settings, edition: &str
 /// Adds which release the system says it is.
 pub fn add_to_software(all: &mut Settings, release: &Release) {
     let about = all.key(r"Microsoft\Windows NT\CurrentVersion");
-    about.text("CurrentBuildNumber", &release.build.to_string());
+    for name in ["CurrentBuild", "CurrentBuildNumber"] {
+        about.text(name, &release.build.to_string());
+    }
     about.text("DisplayVersion", release.name);
     // The first program looks here for where it is.
     about.text("SystemRoot", r"C:\Windows");
