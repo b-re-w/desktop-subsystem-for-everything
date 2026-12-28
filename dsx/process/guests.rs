@@ -2287,7 +2287,7 @@ impl<H: Host> Guests<H> {
 
     /// Says where the time of every thread of the guest went since this was asked before, and
     /// asks none of them. `names` gives the guest's number and the name of the process of each
-    /// space, after the threads were looked at.
+    /// space, after the threads were looked at. It may take long, and holds nobody up.
     #[cfg(feature = "settle-dump")]
     pub fn say_spent(&self, names: impl FnOnce() -> BTreeMap<u64, (u32, String)>) {
         let spaces: Vec<_> = (self.held().spaces.iter())
@@ -2301,7 +2301,7 @@ impl<H: Host> Guests<H> {
                 threads.push((space, host, channel.counts()));
             }
         }
-        let said = locked(&self.spent).say(threads, names);
+        let said = crate::spent_since::SpentSince::say(&self.spent, threads, names);
         let counts = self.ahead.counts();
         // In one write: guest processes write to the same console.
         let table = self.owners.get().map(|owners| {
@@ -5378,10 +5378,14 @@ impl<H: Host> Spaces for Guests<H> {
             .map(|(&number, space)| (number, space.clone()))
             .collect();
         for (number, space) in spaces {
+            #[cfg(feature = "settle-dump")]
+            let mut took = crate::spent_since::Letting::go();
             let mut space = locked(&space);
             let Some(guest) = space.guest.clone() else {
                 continue;
             };
+            #[cfg(feature = "settle-dump")]
+            took.has(guest.host_id());
             let (mut had, mut waits) = (false, false);
             for &(at, made) in gone {
                 // The process lets go of it once it has detached what it had of it: the host
@@ -5406,6 +5410,8 @@ impl<H: Host> Spaces for Guests<H> {
             // A process whose threads all wait would keep the memory for as long as they do.
             let queued = !owes || space.queue_late();
             drop(space);
+            #[cfg(feature = "settle-dump")]
+            took.taken();
             let full = owes && guest.let_go() && !queued;
             if full || waits {
                 // The process applies what is in its queue. There is room in it then.
