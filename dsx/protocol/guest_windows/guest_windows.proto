@@ -54,6 +54,7 @@ message Envelope {
     LentBufferGone lent_buffer_gone = 20;
     MemoryFrame memory_frame = 21;
     WindowOrder window_order = 22;
+    GuestSays guest_says = 23;
 
     // Host to guest.
     WindowConfigure window_configure = 30;
@@ -224,6 +225,12 @@ enum Edge {
 // window became the active one. A Wayland guest has no such order and sends none.
 message WindowOrder {
   repeated int32 window_ids = 1;
+}
+
+// Guest to host: something for whoever looks into the guest, in words and one line at a time, such as
+// why it can give no picture of a window. Nothing is done by it.
+message GuestSays {
+  string what = 1;
 }
 
 // What an app asks of its window. The host's window system carries it out, as if the user

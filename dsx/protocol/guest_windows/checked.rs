@@ -131,6 +131,11 @@ pub fn news(body: &Body) -> Result<(), String> {
             }
             Ok(())
         }
+        // It goes where a person reads it, and is to do nothing there but be read.
+        Body::GuestSays(said) => match said.what.chars().any(char::is_control) {
+            true => Err("words that are more than words".to_owned()),
+            false => text(&said.what, LONGEST_TITLE, "something said"),
+        },
         _ => Err("a message that is no news of a window".to_owned()),
     }
 }
@@ -170,8 +175,8 @@ fn place(at: &Rect, what: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::types::{
-        AppDescribed, CursorImage, MenuPlace, Popup, WindowCall, WindowCursor, WindowOrder,
-        WindowUpdated,
+        AppDescribed, CursorImage, GuestSays, MenuPlace, Popup, WindowCall, WindowCursor,
+        WindowOrder, WindowUpdated,
     };
     use crate::{decode, encode};
     use dsx_protocol::control::{TaskRemoved, TaskUpdated};
@@ -222,6 +227,9 @@ mod tests {
             call(Call::Menu(MenuPlace { x: -3, y: 9 })),
             Body::WindowOrder(WindowOrder {
                 window_ids: vec![7, 3, 9],
+            }),
+            Body::GuestSays(GuestSays {
+                what: "no picture: 0x80004001".to_owned(),
             }),
             Body::AppDescribed(AppDescribed {
                 app_id: "notepad.exe".to_owned(),
@@ -288,6 +296,12 @@ mod tests {
             pointer(1 << 31, 1 << 31, 0),
             pointer(LARGEST_POINTER + 1, 1, (LARGEST_POINTER as usize + 1) * 4),
             Body::AppDescribed(AppDescribed::default()),
+            Body::GuestSays(GuestSays {
+                what: "\u{1b}[2J".to_owned(),
+            }),
+            Body::GuestSays(GuestSays {
+                what: "a".repeat(LONGEST_TITLE + 1),
+            }),
             order(vec![1, 2, 1]),
             order(vec![0]),
             order((1..=MOST_WINDOWS as i32 + 1).collect()),
