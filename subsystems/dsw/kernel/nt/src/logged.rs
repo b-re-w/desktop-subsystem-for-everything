@@ -2,7 +2,8 @@
 //!
 //! A system writes what changed into a log first, and into the file itself only later or when it ends. So whoever starts it
 //! after it ended without a word puts the two together, as every loader does. The form of the file and its logs is the one
-//! that `regf` was found to have by those who look into it for evidence, and the logs of the maker's own image have it.
+//! that `regf` was found to have by those who look into it for evidence, and the logs of the maker's own image have it. So
+//! is what is taken of the logs, and in which order.
 //!
 //! The kernel takes what it is started with for what is in the file, and writes a page there only when it changes it. So
 //! what was put together has to be in the file before the start, or it is nowhere once the logs are used again. But a file
@@ -89,6 +90,23 @@ fn change(log: &[u8], at: usize) -> Option<(Change<'_>, usize)> {
         pages,
     };
     Some((change, at + len))
+}
+
+/// The changes that `log` has. The first has the number that its own first page says, and each other one the next. What is
+/// behind them is what was there before the log was begun anew.
+fn those_of(log: &[u8]) -> Vec<Change<'_>> {
+    let mut changes = Vec::new();
+    let number = u32_at(log, 4).filter(|number| u32_at(log, 8) == Some(*number));
+    let Some(mut number) = number.filter(|_| is_whole(log)) else {
+        return changes;
+    };
+    let mut at = SECTOR;
+    while let Some((change, next)) = change(log, at).filter(|(change, _)| change.number == number) {
+        changes.push(change);
+        number = number.wrapping_add(1);
+        at = next;
+    }
+    changes
 }
 
 /// The end of settings, for which their file had no room when they were made whole.
@@ -238,20 +256,22 @@ pub fn whole(file: &[u8], logs: [&[u8]; 2], rests: &[Rest]) -> Result<Option<Vec
     if began == done {
         return Ok(newest.map(|_| file));
     }
-    let mut changes = Vec::new();
-    for log in logs.into_iter().filter(|log| is_whole(log)) {
-        let mut at = SECTOR;
-        while let Some((change, next)) = change(log, at) {
-            changes.push(change);
-            at = next;
-        }
-    }
-    changes.sort_by_key(|change| change.number);
+    // How far a change is behind the last one that the first page tells of, or before it.
+    let from_done = |number: u32| number.wrapping_sub(done) as i32;
+    let mut changes: Vec<Vec<Change<'_>>> = logs.into_iter().map(those_of).collect();
+    changes.sort_by_key(|of| of.first().map(|first| from_done(first.number)));
     let mut next = done;
-    for change in changes {
-        // One that the file has already, and one behind a gap, which belongs to nothing that is known.
-        if change.number != next {
+    let mut is_first = true;
+    for change in changes.into_iter().flatten() {
+        // One that the file has already.
+        if from_done(change.number) < 0 {
             continue;
+        }
+        // Those between the first page's number and the first change are in the file: a log is begun anew only when all
+        // of the other one is written there, and the first page stays as it was meanwhile. From then on each is behind
+        // the one before.
+        if !is_first && change.number != next {
+            break;
         }
         if change.len > LONGEST || change.len % CELLS != 0 {
             return Err("a log of the settings says of them what cannot be".to_owned());
@@ -265,7 +285,8 @@ pub fn whole(file: &[u8], logs: [&[u8]; 2], rests: &[Rest]) -> Result<Option<Vec
                 .copy_from_slice(page);
         }
         put(&mut file, 40, change.len as u32);
-        next = next.wrapping_add(1);
+        next = change.number.wrapping_add(1);
+        is_first = false;
     }
     // Without any change the file is as it was before the one that did not come to be.
     for at in [4, 8] {
@@ -325,16 +346,27 @@ mod tests {
         let len = old.len() - CELLS;
         let file = numbered(old.clone(), 8, 7);
         assert!(Hive::read(&file).is_err());
-        let log = |parts: &[Vec<u8>]| [&old[..SECTOR], &parts.concat()].concat();
+        let log = |number, parts: &[Vec<u8>]| {
+            let head = numbered(old.clone(), number, number);
+            [&head[..SECTOR], &parts.concat()].concat()
+        };
         let [new, newest] = [new, newest].map(|file| file[CELLS..].to_vec());
-        let first = log(&[part(6, len, 0, &newest), part(7, len, 0, &new)]);
-        let second = log(&[part(8, len, 0, &newest)]);
+        let first = log(6, &[part(6, len, 0, &newest), part(7, len, 0, &new)]);
+        let second = log(8, &[part(8, len, 0, &newest)]);
         let read = |logs| whole(&file, logs, &[]).unwrap().unwrap();
         assert_eq!(current(&read([&first, &[]])), Some(2));
         // The two are one behind the other, whichever is which.
         assert_eq!(current(&read([&second, &first])), Some(3));
-        // Without the one between them the later one is not taken, and what is cut off is not either.
-        assert_eq!(current(&read([&second, &[]])), Some(1));
+        // One that begins later tells by that that what was before is in the file.
+        assert_eq!(current(&read([&second, &[]])), Some(3));
+        // One that is not the next is of something else, and so is one behind the end of a log.
+        let later = log(9, &[part(9, len, 0, &newest)]);
+        assert_eq!(current(&read([&later, &first])), Some(2));
+        let more = log(7, &[part(7, len, 0, &new), part(5, len, 0, &newest)]);
+        assert_eq!(current(&read([&more, &[]])), Some(2));
+        let other = log(5, &[part(7, len, 0, &new)]);
+        assert_eq!(current(&read([&other, &[]])), Some(1));
+        // What is cut off is not taken.
         for cut in (SECTOR..first.len() - 1).step_by(SECTOR) {
             assert_eq!(current(&read([&first[..cut], &[]])), Some(1));
         }
@@ -403,13 +435,36 @@ mod tests {
     /// A kernel that was started with the settings `had` and changes them to each of `now`, one after the other. It says
     /// of the last page that it wrote into the file, and of each step before, how the disk is then: with how many of the
     /// changes at least.
-    fn runs(mut disk: Disk, had: &[u8], now: &[Vec<u8>], log: usize) -> Vec<(Disk, usize)> {
+    ///
+    /// With `swaps` it begins the other log for each change, once all that it changed before is in the file. The first page
+    /// stays as it is then, so the logs begin with later and later numbers than it has.
+    fn runs(
+        mut disk: Disk,
+        had: &[u8],
+        now: &[Vec<u8>],
+        mut log: usize,
+        swaps: bool,
+    ) -> Vec<(Disk, usize)> {
         let number = u32_at(had, 8).unwrap();
         let mut all = vec![(disk.clone(), 0)];
         let mut before = had.to_vec();
         let mut changed = std::collections::BTreeSet::new();
         disk.logs[log] = first_page(had, number, number)[..SECTOR].to_vec();
         for (index, one) in now.iter().enumerate() {
+            if swaps && index > 0 {
+                for at in std::mem::take(&mut changed) {
+                    disk.write(CELLS + at, &before[CELLS + at..][..CELLS]);
+                    all.push((disk.clone(), index));
+                }
+                log = 1 - log;
+                let number = number + index as u32;
+                disk.logs[log].splice(..SECTOR.min(disk.logs[log].len()), Vec::new());
+                let head = first_page(&before, number, number)[..SECTOR].to_vec();
+                // What the log had is behind that still, until something is written there.
+                disk.logs[log].splice(..0, head);
+                all.push((disk.clone(), index));
+                disk.logs[log].truncate(SECTOR);
+            }
             let len = one.len() - CELLS;
             let pages = (0..len).step_by(CELLS);
             let pages = pages.filter(|at| {
@@ -506,7 +561,7 @@ mod tests {
             rests: Vec::new(),
         };
         let had = first.clone().start(usize::MAX).unwrap();
-        for (disk, least) in runs(first, &had, &ways[1..3], 0) {
+        for (disk, least) in runs(first, &had, &ways[1..3], 0, false) {
             // The host may end in the middle of any start as well.
             for most in 0.. {
                 let mut disk = disk.clone();
@@ -518,7 +573,7 @@ mod tests {
                 // is where the end of the settings was lost: nobody had written it.
                 if is_done || most % 5 == 1 {
                     for more in [&ways[found + 1..found + 2], &ways[found + 1..]] {
-                        for (mut disk, count) in runs(disk.clone(), settings, more, 1) {
+                        for (mut disk, count) in runs(disk.clone(), settings, more, 1, false) {
                             let last = disk.start(usize::MAX).unwrap();
                             let last = &last[..CELLS + u32_at(&last, 40).unwrap() as usize];
                             crate::whole::check(last).unwrap();
@@ -534,6 +589,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn w_fr8_a_guest_that_ends_after_its_logs_were_begun_anew_has_what_it_changed_last() {
+        let ways: Vec<Vec<u8>> = (0..6).map(|value| grown(3 + value, value + 1)).collect();
+        let mut first = Disk {
+            // Its file is as long as it will be.
+            written: ways[5].len(),
+            file: ways[0].clone(),
+            logs: [Vec::new(), Vec::new()],
+            rests: Vec::new(),
+        };
+        first.file.resize(ways[5].len(), 0);
+        let had = ways[0].clone();
+        let mut gaps = 0;
+        for (mut disk, least) in runs(first, &had, &ways[1..], 0, true) {
+            let number = |of: &[u8], at| u32_at(of, at).unwrap_or(0);
+            let firsts = disk.logs.each_ref().map(|log| number(log, 4));
+            gaps += u32::from(firsts.iter().all(|first| *first > number(&disk.file, 8)));
+            let settings = disk.start(usize::MAX).unwrap();
+            let settings = &settings[..CELLS + u32_at(&settings, 40).unwrap() as usize];
+            crate::whole::check(settings).unwrap();
+            let found = ways
+                .iter()
+                .position(|way| way[CELLS..] == settings[CELLS..]);
+            let found = found.expect("the settings are none that there ever were");
+            assert!(
+                (least..=least + 1).contains(&found),
+                "{found} and not {least}"
+            );
+        }
+        assert!(gaps > 0);
     }
 
     #[test]
