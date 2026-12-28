@@ -17,6 +17,7 @@ const ABOUT: u64 = 0;
 const MODE: u64 = 1;
 const SHOWN: u64 = 2;
 const PARTS: u64 = 3;
+const REFUSED: u64 = 4;
 /// What is answered for one that was not done.
 const WRONG: u32 = 1;
 
@@ -87,6 +88,9 @@ pub fn answer(
                 screen.whole();
             }
         }),
+        REFUSED => Err(format!(
+            "Windows asked the screen's driver about {one}, which it has no answer to"
+        )),
         what => Err(format!("the screen's driver asks for {what}")),
     };
     match done {

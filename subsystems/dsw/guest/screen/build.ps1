@@ -8,4 +8,4 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\..\driver.ps1" -Source $PSScriptRoot -Name dswscreen -Code screen -Library displib.lib -Out $Out -Kit $Kit `
-    -Defines '/DNTDDI_VERSION=0x0A000008', '/DDXGKDDI_INTERFACE_VERSION=0x300E'
+    -Defines '/DNTDDI_VERSION=0x0A000008', '/DDXGKDDI_INTERFACE_VERSION=0x5023'

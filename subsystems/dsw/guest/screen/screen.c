@@ -14,6 +14,7 @@
 #define ASK_MODE 1
 #define ASK_SHOWN 2
 #define ASK_PARTS 3
+#define ASK_REFUSED 4
 
 /* What it is asked with, and 0 for what it did. */
 ULONG DswAskScreen(ULONG64 What, ULONG64 One, ULONG64 Other, PVOID Memory);
@@ -241,10 +242,22 @@ APIENTRY
 ScreenAbout(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_QUERYADAPTERINFO Asked)
 {
     DXGK_DRIVERCAPS *caps;
+    DXGK_DISPLAY_DRIVERCAPS_EXTENSION *more;
 
     UNREFERENCED_PARAMETER(Adapter);
 
+    if (Asked->Type == DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION) {
+        if (Asked->OutputDataSize < sizeof(*more)) {
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+        /* Windows may show a picture of another size than the monitor has: it stretches it itself. */
+        more = Asked->pOutputData;
+        RtlZeroMemory(more, Asked->OutputDataSize);
+        more->VirtualModeSupport = 1;
+        return STATUS_SUCCESS;
+    }
     if (Asked->Type != DXGKQAITYPE_DRIVERCAPS) {
+        (VOID)DswAskScreen(ASK_REFUSED, Asked->Type, 0, NULL);
         return STATUS_NOT_SUPPORTED;
     }
     if (Asked->OutputDataSize < sizeof(*caps)) {
