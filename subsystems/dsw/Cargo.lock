@@ -431,6 +431,7 @@ dependencies = [
  "dsw-system",
  "dsw-volume",
  "dsx-api",
+ "dsx-base",
  "dsx-files",
  "dsx-memory",
  "dsx-process",

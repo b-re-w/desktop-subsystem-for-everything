@@ -34,6 +34,8 @@
 //!                          such as `csrss.exe:3` for the third one, and `--until-end <program>` just before
 //!                          the first one of that name ends. It then says of each program that comes and of whoever
 //!                          ends one, and with `--inside <program>`, as with `--for`, where that one's threads are
+//!                          `--picture <file>` leaves the last picture that the guest showed in that file (PNG), at the end
+//!                          and whenever it says how it stands
 //!                          `--no-disk` starts it without its system disk. `--threads` has it say at the end where
 //!                          every thread of the kernel is and what it waits for
 //! dsw-kernel --call <library> <function> [<number>]...
@@ -56,6 +58,8 @@ mod got;
 mod heard;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod inside;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod picture;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod programs;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -84,7 +88,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--again] [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--no-disk] [--again] [--picture <file>] [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about";
 
 /// What the words ask for.
@@ -104,6 +108,7 @@ struct Asked {
     touches: Option<(String, u64, u64)>,
     no_disk: bool,
     again: bool,
+    picture: Option<PathBuf>,
     inside: Vec<String>,
     names: Option<PathBuf>,
     until: Option<String>,
@@ -142,6 +147,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--trace" => asked.trace = Some(number(words.next()?)?),
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
+            "--picture" => asked.picture = Some(words.next()?.into()),
             "--inside" => asked.inside.push(words.next()?.clone()),
             "--until" => asked.until = Some(words.next()?.clone()),
             "--until-end" => asked.until_end = Some(words.next()?.clone()),
@@ -269,7 +275,7 @@ fn start(asked: &mut Asked) -> Result<(), String> {
         }
         if asked.seconds.is_none() {
             println!(
-                "Enter has it say how it stands, and Ctrl+C ends it. Nothing shows its screen yet."
+                "Enter has it say how it stands, and Ctrl+C ends it. --picture <file> keeps its last picture."
             );
         }
     }
@@ -323,7 +329,7 @@ fn once<D: Disk>(
             let read = read.map_err(|why| format!("reading {}: {why}", symbols.display()))?;
             let own = disk.map(|disk| Own {
                 disk,
-                driver: DRIVER,
+                drivers: &[(dsw_nt::disk::PATH, DRIVER)],
             });
             prepare(&memory, files, &read, &asked.options, own)?
         }
@@ -430,6 +436,7 @@ fn run(
     let (says, hears) = std::sync::mpsc::channel();
     // The programs that were there at a look. One that is gone at the end was perhaps what mattered.
     let mut seen = std::collections::HashSet::new();
+    let picture = picture::Picture::default();
     let mut stands = |ran: &Ran| {
         let Ended::Stopped(_, standing) = &ran.ended else {
             return true;
@@ -453,6 +460,7 @@ fn run(
                 Why::Asked => {
                     let place = stopped::told(ready, symbols, memory, ran, standing);
                     println!("it goes on at {place}");
+                    picture.tell(asked.picture.as_deref());
                 }
                 Why::Over => goes_on = false,
             }
@@ -522,7 +530,11 @@ fn run(
     });
     let used = disk.map(used::Used::new);
     let disk = used.as_ref().map(|used| used as &dyn Disk);
-    let ran = run_from(memory, &ready.start, watch, disk)?;
+    let ran = run_from(memory, &ready.start, watch, disk, Some(&picture))?;
+    // Without a disk there is nobody who would tell of a picture.
+    if disk.is_some() {
+        picture.tell(asked.picture.as_deref());
+    }
     if let Some(used) = &used {
         used.tell();
         let counts = &ran.asked.disk;

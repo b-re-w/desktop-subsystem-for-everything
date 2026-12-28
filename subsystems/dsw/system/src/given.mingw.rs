@@ -13,11 +13,13 @@ use std::time::UNIX_EPOCH;
 use dsw_nt::linked::Files;
 use dsw_nt::settings::Settings;
 use dsw_volume::tree::{Name, Node, Times, Tree, Which, TOP};
+use sha2::{Digest, Sha256};
 
 use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::{of_text, Rights};
+use crate::SCREEN;
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -40,6 +42,12 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     (r"Windows\System32\config\BBI", "bbi", true),
     (r"Users\Default\NTUSER.DAT", "ntuser.dat", false),
 ];
+
+/// Whether the guest writes down what it does with its displays. Only a build that is for looking for what a
+/// guest needs has it.
+fn is_traced() -> bool {
+    cfg!(feature = "leave-out") && std::env::var_os("DSW_SCREEN_TRACE").is_some()
+}
 
 /// Whoever is told what goes on, a line at a time.
 type Says<'a> = &'a (dyn Fn(&str) + Sync);
@@ -72,18 +80,33 @@ impl Source for New {
             let file = fs::File::open(image).map_err(failed)?;
             state += &crate::identity::of(&file).map_err(failed)?;
         }
+        // Another driver is another file on the disk.
+        let sum = Sha256::digest(SCREEN);
+        let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
+        state += &format!("-screen-{}", sum.collect::<String>());
+        if is_traced() {
+            state += "-traced";
+        }
         Ok(state.replace(char::is_whitespace, "-"))
     }
 
     fn given(&self, says: Says<'_>) -> Result<Given, String> {
         let places = self.made.places(says)?;
-        let files = match &self.image {
+        let mut files = match &self.image {
             Some(image) => {
                 let image = crate::settings_of(image)?;
                 settings(&WithOwnParts(&*image, &self.made), says)?
             }
             None => settings(&self.made, says)?,
         };
+        if !SCREEN.is_empty() {
+            let path = format!(r"Windows\{}", dsw_nt::screen::PATH);
+            files.push((path, SCREEN.to_vec()));
+            let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
+            if let Some((_, system)) = system.filter(|_| is_traced()) {
+                *system = dsw_nt::screen::traced(system)?;
+            }
+        }
         Ok(Given { places, files })
     }
 }
@@ -121,7 +144,7 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
                 says(&format!("nothing says what a new system has in {path}"));
                 continue;
             }
-            Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file)?,
+            Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file, !SCREEN.is_empty())?,
             Some(file) if path == PROGRAMS => dsw_nt::disk::programs_for_a_start(&file)?,
             Some(file) => file,
         };
