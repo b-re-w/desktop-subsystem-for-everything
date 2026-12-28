@@ -164,15 +164,15 @@ struct Report {
     is_place: bool,
 }
 
-/// What interrupts the guest's processor with the number that it is given.
-pub type Raises = Box<dyn Fn(u8) -> std::io::Result<()> + Send>;
+/// What raises the line that the device has.
+pub type Raises = Box<dyn Fn() -> std::io::Result<()> + Send>;
 
 #[derive(Default)]
 struct Held {
     reports: VecDeque<Report>,
     raises: Option<Raises>,
-    /// The interrupt that the driver hears. Nobody hears of anything while there is none.
-    vector: Option<u8>,
+    /// The driver hears its interrupt. Nobody hears of anything before.
+    is_heard: bool,
     /// The driver was told, and has not got all of them yet.
     is_told: bool,
     /// The keys that are down: those that go with others, and the rest.
@@ -187,9 +187,9 @@ struct Held {
 impl Held {
     /// Has `bytes` wait, and the driver hear of it if it does not know that something does.
     fn push(&mut self, bytes: Vec<u8>, is_place: bool) -> std::io::Result<()> {
-        let Some(vector) = self.vector else {
+        if !self.is_heard {
             return Ok(());
-        };
+        }
         let is_full = self.reports.len() == MOST;
         // Each says how things are and not what changed, so the last one of a kind is the one that counts.
         let last = match is_place || is_full {
@@ -210,7 +210,7 @@ impl Held {
             return Ok(());
         }
         self.is_told = true;
-        self.raises.as_ref().map_or(Ok(()), |raises| raises(vector))
+        self.raises.as_ref().map_or(Ok(()), |raises| raises())
     }
 
     fn keyboard(&self) -> Vec<u8> {
@@ -244,7 +244,7 @@ impl Input {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The guest begins, and `raises` interrupts its processor.
+    /// The guest begins, and `raises` has its processor hear of the device.
     pub fn begins(&self, raises: Raises) {
         *self.held() = Held {
             raises: Some(raises),
@@ -265,7 +265,7 @@ impl Input {
         };
         let mut held = self.held();
         // What was done before the driver was there did nothing, and neither did letting go of it.
-        if held.vector.is_none() {
+        if !held.is_heard {
             return true;
         }
         let set = |bits: &mut u8, bit: u8| match is_down {
@@ -300,7 +300,7 @@ impl Input {
 
     pub fn mouse(&self, mouse: Mouse) {
         let mut held = self.held();
-        if held.vector.is_none() {
+        if !held.is_heard {
             return;
         }
         // Windows finds the point again by the share of the screen: the middle of it, so that no rounding leads to the
@@ -354,7 +354,10 @@ impl Input {
 pub fn answer(input: &Input, memory: &Pool, tables: u64, given: [u64; 4]) -> (u32, Option<String>) {
     let [what, one, other, address] = given;
     let done = match what {
-        READY => ready(input, one).map(|()| 0),
+        READY => {
+            ready(input, one);
+            Ok(0)
+        }
         NEXT => next(input, one, other, |bytes| {
             crate::space::write(memory, tables, address, bytes)
                 .ok_or_else(|| format!("the input's driver has nothing at {address:#x}"))
@@ -374,25 +377,15 @@ pub fn answer(input: &Input, memory: &Pool, tables: u64, given: [u64; 4]) -> (u3
     }
 }
 
-/// The driver hears the interrupt `vector` from here on, or none.
-fn ready(input: &Input, vector: u64) -> Result<(), String> {
-    /// Below are the processor's own, and the last one is what its controller says when there was none.
-    const VECTORS: std::ops::Range<u64> = 0x20..0xFF;
+/// The driver hears its interrupt from here on, of the number `vector`, or none. The number is only for whoever looks into
+/// a start: the unit for the interrupts of devices has it from the system itself.
+fn ready(input: &Input, vector: u64) {
     let mut held = input.held();
     *held = Held {
         raises: held.raises.take(),
+        is_heard: vector != 0,
         ..Held::default()
     };
-    match vector {
-        0 => Ok(()),
-        _ if VECTORS.contains(&vector) => {
-            held.vector = Some(vector as u8);
-            Ok(())
-        }
-        _ => Err(format!(
-            "the input's driver hears an interrupt {vector:#x}, which a processor has not"
-        )),
-    }
 }
 
 /// Hands over as many reports as there is room for.
@@ -474,16 +467,16 @@ mod tests {
     use crate::hive::Hive;
     use std::sync::Arc;
 
-    /// An input whose driver hears the interrupt 0x81, and which ones came.
-    fn heard() -> (Input, Arc<Mutex<Vec<u8>>>) {
+    /// An input whose driver hears its interrupt, and how often that came.
+    fn heard() -> (Input, Arc<Mutex<u32>>) {
         let input = Input::new(|_| {});
-        let raised = Arc::new(Mutex::new(Vec::new()));
+        let raised = Arc::new(Mutex::new(0));
         let raises = Arc::clone(&raised);
-        input.begins(Box::new(move |vector| {
-            raises.lock().unwrap().push(vector);
+        input.begins(Box::new(move || {
+            *raises.lock().unwrap() += 1;
             Ok(())
         }));
-        ready(&input, 0x81).unwrap();
+        ready(&input, 0x81);
         (input, raised)
     }
 
@@ -510,7 +503,7 @@ mod tests {
             assert!(input.key(code, is_down));
         }
         // One interrupt for all of them, until they were got.
-        assert_eq!(*raised.lock().unwrap(), [0x81]);
+        assert_eq!(*raised.lock().unwrap(), 1);
         let reports = come(&input, 16);
         let first = |report: &Vec<u8>| (report.len(), report[0], report[1], report[2]);
         let reports: Vec<_> = reports.iter().map(first).collect();
@@ -525,7 +518,7 @@ mod tests {
             ]
         );
         assert!(input.key(volume_up, true) && input.key(volume_up, false));
-        assert_eq!(raised.lock().unwrap().len(), 2);
+        assert_eq!(*raised.lock().unwrap(), 2);
         assert_eq!(come(&input, 16), [[3, 0xE9, 0], [3, 0, 0]]);
         assert!(!input.key(0, true) && !input.key(84, true) && !input.key(700, true));
         // The last one that has a bit, and what is let go of all at once.
@@ -572,7 +565,7 @@ mod tests {
         input.mouse(down(641.0));
         input.mouse(at(641.0, 799.0));
         let reports = come(&input, 16);
-        assert_eq!(raised.lock().unwrap().len(), 1);
+        assert_eq!(*raised.lock().unwrap(), 1);
         let point = |report: &[u8], from: usize, points: u32| {
             let place = u32::from(u16::from_le_bytes([report[from], report[from + 1]]));
             place * points / 32768
@@ -607,10 +600,10 @@ mod tests {
         assert_eq!(come(&input, 2).len(), 2);
         input.key(30, false);
         assert_eq!(come(&input, 4).len(), 4);
-        assert_eq!(raised.lock().unwrap().len(), 1);
+        assert_eq!(*raised.lock().unwrap(), 1);
         assert!(come(&input, 4).is_empty());
         input.key(30, true);
-        assert_eq!(raised.lock().unwrap().len(), 2);
+        assert_eq!(*raised.lock().unwrap(), 2);
         // One that nobody gets does not grow for ever, and what is true at last is still there.
         for turn in 0..3 * MOST {
             input.key(30, turn % 2 == 0);
@@ -619,14 +612,11 @@ mod tests {
         let last = come(&input, MOST as u64).pop().unwrap();
         assert_eq!(last[2] & 1, 0);
 
-        ready(&input, 0).unwrap();
+        ready(&input, 0);
         input.key(30, true);
         input.mouse(Mouse::default());
-        ready(&input, 0x91).unwrap();
+        ready(&input, 0x91);
         assert!(come(&input, 4).is_empty());
-        for wrong in [3, 0xFF, 0x181] {
-            assert!(ready(&input, wrong).is_err());
-        }
         for (room, len) in [(0, 0), (1, 31), (MOST as u64 + 1, 0)] {
             assert!(next(&input, room, len, |_| Ok(())).is_err());
         }

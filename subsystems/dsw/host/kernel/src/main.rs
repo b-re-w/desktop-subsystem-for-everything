@@ -549,6 +549,8 @@ fn run(
         Some(&picture),
         Some(&input),
     )?;
+    println!("the unit for the interrupts of devices:");
+    ran.unit.iter().for_each(|told| println!("  {told}"));
     // Without a disk there is nobody who would tell of a picture.
     if disk.is_some() {
         picture.tell(asked.picture.as_deref());

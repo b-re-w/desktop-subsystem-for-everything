@@ -16,6 +16,8 @@ use crate::release::Release;
 use crate::screen::{self, Screen};
 use crate::space::{Holds, Space, Stretch, KERNEL, SHARED_WITH_PROGRAMS};
 use crate::symbols::Symbols;
+#[cfg(target_arch = "x86_64")]
+use crate::unit::{self, Unit};
 use crate::Result;
 use dsx_memory::{Access, Pool, PAGE};
 use dsx_syscall::bare::Start;
@@ -23,6 +25,8 @@ use dsx_syscall::bare::Start;
 use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
 use std::collections::BTreeMap;
+#[cfg(target_arch = "x86_64")]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(target_arch = "x86_64")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -417,6 +421,8 @@ pub struct Ran {
     /// How often something else ran in the stretch that everything is told of ([`Watch::within`]), before an
     /// instruction of it was done.
     pub interrupted: u32,
+    /// How the unit for the interrupts of devices stands ([`Unit::tells`]).
+    pub unit: Vec<String>,
 }
 
 /// An address that leads to `at` for a processor that stands so, where the host does not tell it: one near what the
@@ -530,9 +536,15 @@ pub fn run_from(
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
+    let unit = Arc::new(Unit::default());
+    let raiser = bare.raiser();
+    unit.begins(Box::new(move |vector| raiser.raise(vector)));
+    let registers = Arc::clone(&unit);
+    let registers = move |place, value| registers.register(place, value);
+    (bare.answers(unit::AT, Box::new(registers))).map_err(failed)?;
     if let Some(input) = input {
-        let raiser = bare.raiser();
-        input.begins(Box::new(move |vector| raiser.raise(vector)));
+        let unit = Arc::clone(&unit);
+        input.begins(Box::new(move || unit.raise(input::LINE)));
     }
     if let Some(watch) = &mut watch {
         if let Some((stretches, _)) = &watch.looks {
@@ -559,6 +571,7 @@ pub fn run_from(
         counts: bare.counts(),
         controller: bare.controller(),
         interrupted: interrupted.get(),
+        unit: unit.tells(),
     };
     let is_watched = watch.is_some();
     let mut place = Place::Outside;
@@ -2170,8 +2183,17 @@ mod tests {
         fn w_fr6_a_processor_that_waits_goes_on_when_a_key_is_pressed() {
             const VECTOR: u8 = 0x81;
             const CONTROLLER: u64 = KERNEL + dsx_syscall::bare::LOCAL_APIC;
-            const HANDLER: usize = 96;
+            const UNIT: u64 = KERNEL + unit::AT;
+            const HANDLER: usize = 160;
             let mut code = Vec::new();
+            // The unit, as a kernel uses it: `mov rax, UNIT`, `mov dword ptr [rax], 1`, `mov ebx, [rax + 0x10]`.
+            code.extend([0x48, 0xB8]);
+            code.extend(UNIT.to_le_bytes());
+            code.extend([0xC7, 0x00, 1, 0, 0, 0, 0x8B, 0x58, 0x10]);
+            // The entry of the line is the number of the interrupt: `mov dword ptr [rax], register`, `mov edx, VECTOR`,
+            // `mov [rax + 0x10], edx`.
+            code.extend([0xC7, 0x00, 0x10 + 2 * input::LINE as u8, 0, 0, 0]);
+            code.extend([0xBA, VECTOR, 0, 0, 0, 0x89, 0x50, 0x10]);
             // `mov rax, CONTROLLER`, `mov dword ptr [rax + 0xF0], 0x1FF`: it is on.
             code.extend([0x48, 0xB8]);
             code.extend(CONTROLLER.to_le_bytes());
@@ -2187,8 +2209,8 @@ mod tests {
             code.extend([0xE6, RETURNED as u8, 0xF4]);
             assert!(code.len() <= HANDLER);
             code.resize(HANDLER, 0xCC);
-            // `mov eax, 7`, `iretq`.
-            code.extend([0xB8, 7, 0, 0, 0, 0x48, 0xCF]);
+            // `mov eax, ebx`, `iretq`: what the unit said of its lines.
+            code.extend([0x89, 0xD8, 0x48, 0xCF]);
 
             let memory = Pool::create(64 << 20).unwrap();
             let mut space = Space::new(&memory).unwrap();
@@ -2196,6 +2218,7 @@ mod tests {
             let entry = linked.libraries[0].entry;
             let at = dsx_syscall::bare::LOCAL_APIC;
             (space.map(CONTROLLER, at, PAGE, Access::READ_WRITE)).unwrap();
+            (space.map(UNIT, unit::AT, PAGE, Access::READ_WRITE)).unwrap();
             let stack = space.give(&[0; 4 * PAGE as usize], Holds::Stack).unwrap();
             let mut start = processor::start(&mut space, &Area::PLAIN, entry).unwrap();
             processor::enter(&mut start, 0, stack + 4 * PAGE);
@@ -2219,7 +2242,7 @@ mod tests {
             });
             assert_eq!(
                 (ran.ended, ran.asked),
-                (Ended::Returned(7), Asked::default())
+                (Ended::Returned(0x0017_0020), Asked::default())
             );
         }
 

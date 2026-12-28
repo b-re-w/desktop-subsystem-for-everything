@@ -11,6 +11,7 @@ fn main() {
     if of("ENV") == "msvc" && of("ARCH") == "x86_64" {
         for argument in [
             "/DELAYLOAD:WinHvPlatform.dll",
+            "/DELAYLOAD:WinHvEmulation.dll",
             "delayimp.lib",
             "/DEPENDENTLOADFLAG:0x800",
         ] {
