@@ -12,9 +12,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
+    DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
     GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
     PIPE_ACCESS_INBOUND, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
@@ -96,6 +100,17 @@ pub struct Start<'a> {
     pub console: Console,
     /// Whose rights it has; this process's own without one.
     pub token: Option<&'a user::OwnedHandle>,
+}
+
+/// Where a program runs that is started into another session, as by a service. By default all of it is
+/// as for this process's own.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Elsewhere<'a> {
+    /// The desktop that its windows are on, such as `winsta0\default` for the one the user of its session
+    /// sees.
+    pub desktop: Option<&'a str>,
+    /// Who may do what with its process, as text (SDDL).
+    pub rights: Option<&'a str>,
 }
 
 /// The console a started program is in.
@@ -491,8 +506,55 @@ pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
     })
 }
 
+/// Rights as Windows reads them out of a text, freed when dropped.
+struct Rights(PSECURITY_DESCRIPTOR);
+
+impl Rights {
+    fn read(text: &str) -> io::Result<Rights> {
+        let mut rights: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: the text ends with a zero, and there is a place for the result.
+        let read = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(text).as_ptr(),
+                SDDL_REVISION_1,
+                &mut rights,
+                std::ptr::null_mut(),
+            )
+        };
+        match read {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(Rights(rights)),
+        }
+    }
+}
+
+impl Drop for Rights {
+    fn drop(&mut self) {
+        // SAFETY: Windows gave it above, and it is freed once.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
 /// Starts a program as `start` says, without the busy pointer.
 pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
+    start_elsewhere(start, &Elsewhere::default())
+}
+
+/// As [`start`], in the place that `elsewhere` says.
+pub fn start_elsewhere(
+    start: &Start<'_>,
+    elsewhere: &Elsewhere<'_>,
+) -> io::Result<BackgroundChild> {
+    let rights = elsewhere.rights.map(Rights::read).transpose()?;
+    let security = rights.as_ref().map(|rights| SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: rights.0,
+        bInheritHandle: 0,
+    });
+    let security = security
+        .as_ref()
+        .map_or(std::ptr::null(), |it| it as *const _);
+    let mut desktop = elsewhere.desktop.map(wide);
     let mut streams = [const { None }; 3];
     for (copy, stream) in streams.iter_mut().zip(start.streams) {
         *copy = stream.map(inheritable).transpose()?;
@@ -514,6 +576,9 @@ pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
     startup.StartupInfo.hStdInput = input;
     startup.StartupInfo.hStdOutput = output;
     startup.StartupInfo.hStdError = error;
+    if let Some(desktop) = &mut desktop {
+        startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+    }
 
     let application = wide(&start.program.to_string_lossy());
     let mut line = wide(start.line);
@@ -535,7 +600,7 @@ pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
         .map_or(std::ptr::null(), |text| text.as_ptr());
     let environment = (environment.as_ref()).map_or(std::ptr::null(), |block| block.as_ptr());
     let mut process = PROCESS_INFORMATION::default();
-    // SAFETY: NUL-terminated strings, a writable command line, an environment block of
+    // SAFETY: NUL-terminated strings, a writable command line, rights or none, an environment block of
     // the kind the flags say, an open token, and an extended start-up structure whose attribute
     // list names only the handles above, all of which outlive the call.
     let created = unsafe {
@@ -544,7 +609,7 @@ pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
                 token.0,
                 application.as_ptr(),
                 line.as_mut_ptr(),
-                std::ptr::null(),
+                security,
                 std::ptr::null(),
                 inherits,
                 flags,
@@ -556,7 +621,7 @@ pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
             None => CreateProcessW(
                 application.as_ptr(),
                 line.as_mut_ptr(),
-                std::ptr::null(),
+                security,
                 std::ptr::null(),
                 inherits,
                 flags,
@@ -589,6 +654,43 @@ mod tests {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
     use std::sync::mpsc::channel;
+
+    /// The program is started where it is said, and nobody but this process may do anything with it.
+    #[test]
+    fn w_fr5_a_program_gets_the_desktop_and_the_rights_that_are_said() {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let system = std::env::var("SystemRoot").unwrap();
+        let program = PathBuf::from(system).join("System32").join("cmd.exe");
+        let (input, end) = pipe().unwrap();
+        let begin = |elsewhere: &Elsewhere<'_>| {
+            let start = Start {
+                program: &program,
+                line: "cmd /q",
+                folder: None,
+                env: &[],
+                streams: [Some(input.as_handle()), None, None],
+                console: Console::Unseen,
+                token: None,
+            };
+            start_elsewhere(&start, elsewhere)
+        };
+        let rights = Some("D:P(A;;GA;;;SY)(A;;0x100000;;;OW)");
+        let desktop = Some(r"winsta0\default");
+        let child = begin(&Elsewhere { desktop, rights }).unwrap();
+        // SAFETY: only a question about a process.
+        let other = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, child.id()) };
+        let is_system = user::current_user_sid().unwrap() == "S-1-5-18";
+        assert!(other.is_null() || is_system);
+        child.kill().unwrap();
+        let wrong = Elsewhere {
+            rights: Some("not rights"),
+            ..Elsewhere::default()
+        };
+        assert!(begin(&wrong).is_err());
+        drop(end);
+    }
 
     /// A program that runs on may keep the writing end of what another one's output went to.
     #[test]

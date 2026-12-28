@@ -63,8 +63,8 @@ fn quote_into(arg: &str, line: &mut String) {
 pub mod host;
 #[cfg(windows)]
 pub use host::{
-    pipe, spawn, start, startup_info, Background, BackgroundChild, Console, Output, PipeOutput,
-    Start,
+    pipe, spawn, start, start_elsewhere, startup_info, Background, BackgroundChild, Console,
+    Elsewhere, Output, PipeOutput, Start,
 };
 
 #[cfg(test)]
