@@ -1,0 +1,403 @@
+//! Hears of the windows from Windows' own events, and says what is new. Nothing is looked at while nothing happens: while
+//! there is no window to tell of, only a window that appears wakes it. What moves and what is called otherwise is heard
+//! from the threads that have such windows alone, since every pointer and every caret tells of the same.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::null_mut;
+
+use dsw_guest_windows::pipe::tell;
+use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
+use dsx_guest_windows::encode;
+use dsx_guest_windows::types::envelope::Body;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetMessageW, GetShellWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, IsZoomed, PeekMessageW, PostThreadMessageW, EVENT_OBJECT_CLOAKED,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE,
+    EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GA_PARENT, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP,
+};
+
+/// Says to this thread that there is something to look at, once for all that came until then.
+const LOOK: u32 = WM_APP;
+
+/// What is to be looked at.
+#[derive(Default)]
+struct Changed {
+    all: bool,
+    some: HashSet<Handle>,
+    is_said: bool,
+}
+
+#[derive(Default)]
+struct Agent {
+    seen: Seen,
+    changed: Changed,
+    /// What is heard of while there are windows, and what of the threads that have them.
+    hooks: Vec<Hook>,
+    of_threads: HashMap<u32, Hook>,
+    /// The apps by their processes, for those that have windows.
+    apps: HashMap<u32, String>,
+}
+
+thread_local! {
+    static AGENT: RefCell<Agent> = RefCell::default();
+}
+
+/// Events that are heard of until this is dropped.
+struct Hook(HWINEVENTHOOK);
+
+impl Hook {
+    /// Those from `first` to `last`, of one thread or of all (0).
+    fn new(first: u32, last: u32, thread: u32) -> Option<Hook> {
+        let how = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        // SAFETY: the function is this program's, and is called while this thread waits for its messages.
+        let hook =
+            unsafe { SetWinEventHook(first, last, null_mut(), Some(happened), 0, thread, how) };
+        (!hook.is_null()).then_some(Hook(hook))
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        // SAFETY: the hook is this one's, and of this thread.
+        unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+unsafe extern "system" fn happened(
+    _: HWINEVENTHOOK,
+    event: u32,
+    window: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if object != OBJID_WINDOW || child != 0 || window.is_null() {
+        return;
+    }
+    AGENT.with(|agent| {
+        // Events come only while this thread waits, so nobody else has it. If one did not, it would be looked at anew.
+        let Ok(mut agent) = agent.try_borrow_mut() else {
+            return;
+        };
+        let handle = window as Handle;
+        let is_told = agent.seen.has(handle);
+        let (all, one) = match event {
+            // SAFETY: only questions about a window, which may be gone.
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => unsafe {
+                (GetAncestor(window, GA_PARENT) == GetDesktopWindow(), false)
+            },
+            // SAFETY: as above.
+            EVENT_OBJECT_REORDER => unsafe { (window == GetDesktopWindow(), false) },
+            EVENT_SYSTEM_FOREGROUND => (true, false),
+            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => (is_told, false),
+            _ => (false, is_told),
+        };
+        agent.changed.all |= all;
+        if one {
+            agent.changed.some.insert(handle);
+        }
+        if (all || one) && !agent.changed.is_said {
+            // The wait for messages does not end for an event alone, and more of them may come at once.
+            // SAFETY: a message without anything to this very thread.
+            agent.changed.is_said =
+                unsafe { PostThreadMessageW(GetCurrentThreadId(), LOOK, 0, 0) } != 0;
+        }
+    });
+}
+
+unsafe extern "system" fn found(window: HWND, all: LPARAM) -> i32 {
+    // SAFETY: the list that `visible` hands over, which waits for this.
+    unsafe { &mut *(all as *mut Vec<HWND>) }.push(window);
+    1
+}
+
+/// Whether the user can see it, were it not behind others.
+fn is_visible(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: a window that may be gone, and room of the size said.
+    unsafe {
+        let len = size_of::<u32>() as u32;
+        DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), len);
+        IsWindowVisible(window) != 0 && cloaked == 0 && window != GetShellWindow()
+    }
+}
+
+fn kind(window: HWND) -> Kind {
+    // SAFETY: only questions about a window, which may be gone.
+    unsafe {
+        Kind {
+            style: GetWindowLongPtrW(window, GWL_STYLE) as u32,
+            more: GetWindowLongPtrW(window, GWL_EXSTYLE) as u32,
+            owner: GetWindow(window, GW_OWNER) as Handle,
+        }
+    }
+}
+
+/// The windows that are visible, from the front to the back.
+fn visible() -> Vec<(Handle, Kind)> {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the list is there until the call comes back, and nobody else has it.
+    unsafe { EnumWindows(Some(found), (&raw mut all) as LPARAM) };
+    all.retain(|window| is_visible(*window));
+    let all = all.into_iter();
+    all.map(|window| (window as Handle, kind(window))).collect()
+}
+
+fn thread_and_process(window: HWND) -> (u32, u32) {
+    let mut process = 0;
+    // SAFETY: a window that may be gone, and a place for the number.
+    let thread = unsafe { GetWindowThreadProcessId(window, &mut process) };
+    (thread, process)
+}
+
+/// What Windows calls the app of the process: by its package's name for it, or by its file.
+fn app(process: u32) -> String {
+    let mut text = [0u16; 1024];
+    let mut len = text.len() as u32;
+    // SAFETY: only a question may be asked with this handle.
+    let opened = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) };
+    if opened.is_null() {
+        return String::new();
+    }
+    // SAFETY: it was opened just now, and nobody else has it.
+    let process = unsafe { OwnedHandle::from_raw_handle(opened) };
+    let process = process.as_raw_handle();
+    // SAFETY: there is as much room as said, and the length that was written comes back, with its zero.
+    if unsafe { GetApplicationUserModelId(process, &mut len, text.as_mut_ptr()) } == 0 {
+        return String::from_utf16_lossy(&text[..(len as usize).saturating_sub(1).min(text.len())]);
+    }
+    len = text.len() as u32;
+    // SAFETY: as above, but for the zero.
+    let done = unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, text.as_mut_ptr(), &mut len)
+    };
+    match done {
+        0 => String::new(),
+        _ => String::from_utf16_lossy(&text[..(len as usize).min(text.len())]),
+    }
+}
+
+/// The window whose program is the app. The frame of an app of the store is another program's, and the app's own window is
+/// in it.
+fn of_app(window: HWND) -> HWND {
+    let mut name = [0u16; 64];
+    // SAFETY: a window that may be gone, and as much room as said.
+    let len = unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) };
+    let name = String::from_utf16_lossy(&name[..usize::try_from(len).unwrap_or(0)]);
+    if name != "ApplicationFrameWindow" {
+        return window;
+    }
+    let inner: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
+    // SAFETY: the name ends with a zero, and the text is not asked for.
+    let inner = unsafe { FindWindowExW(window, null_mut(), inner.as_ptr(), std::ptr::null()) };
+    match inner.is_null() {
+        true => window,
+        false => inner,
+    }
+}
+
+/// Where the window is, as the user sees it: without the edges that only take the pointer.
+fn place(window: HWND, is_minimized: bool) -> [i32; 4] {
+    let mut at = RECT::default();
+    // SAFETY: a window that may be gone, and room of the sizes said.
+    unsafe {
+        if is_minimized {
+            let mut told = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            GetWindowPlacement(window, &mut told);
+            at = told.rcNormalPosition;
+            // It is told from where the part of the monitor begins that is for windows.
+            let mut monitor = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(MonitorFromRect(&at, MONITOR_DEFAULTTONEAREST), &mut monitor);
+            let across = monitor.rcWork.left - monitor.rcMonitor.left;
+            let down = monitor.rcWork.top - monitor.rcMonitor.top;
+            return [
+                at.left.saturating_add(across),
+                at.top.saturating_add(down),
+                at.right.saturating_add(across),
+                at.bottom.saturating_add(down),
+            ];
+        }
+        let len = size_of::<RECT>() as u32;
+        let what = DWMWA_EXTENDED_FRAME_BOUNDS as u32;
+        if DwmGetWindowAttribute(window, what, (&raw mut at).cast(), len) != 0 {
+            GetWindowRect(window, &mut at);
+        }
+    }
+    [at.left, at.top, at.right, at.bottom]
+}
+
+impl Agent {
+    fn look(&mut self, handle: Handle, kind: Kind) -> Look {
+        let window = handle as HWND;
+        let mut title = [0u16; 1024];
+        // SAFETY: a window that may be gone, and as much room as said. The title of another program's window is asked of
+        // Windows, not of the program.
+        let len = unsafe { GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32) };
+        let title = &title[..usize::try_from(len).unwrap_or(0)];
+        let (_, process) = thread_and_process(of_app(window));
+        // SAFETY: only questions about it.
+        let (is_minimized, is_maximized, dpi) = unsafe {
+            (
+                IsIconic(window) != 0,
+                IsZoomed(window) != 0,
+                GetDpiForWindow(window),
+            )
+        };
+        Look {
+            kind,
+            title: String::from_utf16_lossy(title),
+            app: self
+                .apps
+                .entry(process)
+                .or_insert_with(|| app(process))
+                .clone(),
+            process,
+            dpi,
+            at: place(window, is_minimized),
+            is_minimized,
+            is_maximized,
+        }
+    }
+
+    /// Looks at what changed. What is new of it.
+    fn looks(&mut self) -> Vec<Body> {
+        let changed = std::mem::take(&mut self.changed);
+        if !changed.all {
+            let mut news = Vec::new();
+            for handle in changed.some {
+                let look = self.look(handle, kind(handle as HWND));
+                news.extend(self.seen.one(handle, look));
+            }
+            return news;
+        }
+        let told = told_of(&visible());
+        let told = told.into_iter();
+        let now: Vec<(Handle, Look)> = told
+            .map(|(handle, kind)| (handle, self.look(handle, kind)))
+            .collect();
+        let has = |process: &u32| now.iter().any(|(_, look)| look.process == *process);
+        self.apps.retain(|process, _| has(process));
+        let threads = now.iter();
+        let threads = threads.map(|(handle, _)| thread_and_process(*handle as HWND).0);
+        let is_new = self.hear(threads.filter(|thread| *thread != 0).collect());
+        // SAFETY: only a question.
+        let front = unsafe { GetForegroundWindow() } as Handle;
+        let news = self.seen.all(now, front);
+        if is_new {
+            // What happened before these were heard of is found by looking once more.
+            self.changed.all = true;
+        }
+        news
+    }
+
+    /// Hears of what there is to hear while `threads` have windows. Whether there is more of it than before.
+    fn hear(&mut self, threads: HashSet<u32>) -> bool {
+        let mut is_new = false;
+        self.of_threads.retain(|thread, _| threads.contains(thread));
+        for thread in &threads {
+            if !self.of_threads.contains_key(thread) {
+                let (first, last) = (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE);
+                if let Some(hook) = Hook::new(first, last, *thread) {
+                    self.of_threads.insert(*thread, hook);
+                    is_new = true;
+                }
+            }
+        }
+        if threads.is_empty() {
+            self.hooks.clear();
+        } else if self.hooks.is_empty() {
+            let all = [
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY),
+                (EVENT_OBJECT_HIDE, EVENT_OBJECT_REORDER),
+                (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CLOAKED),
+            ];
+            let hooks = all.into_iter();
+            self.hooks = hooks
+                .filter_map(|(first, last)| Hook::new(first, last, 0))
+                .collect();
+            is_new = true;
+        }
+        is_new
+    }
+}
+
+pub fn run() {
+    // SAFETY: nothing of this program was shown yet. Places are the screen's own points from here on.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // The pipe to the service, in the place of what a program writes to.
+    let output = std::io::stdout().as_raw_handle();
+    if output.is_null() {
+        return;
+    }
+    // SAFETY: nobody else in this program writes to it.
+    let mut into = unsafe { File::from_raw_handle(output) };
+    let mut message = MSG::default();
+    // SAFETY: a place for a message. After this the thread has a row of them.
+    unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE) };
+    let appears = [EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED];
+    let appears = appears.map(|event| Hook::new(event, event, 0));
+    if appears.iter().any(Option::is_none) {
+        // The service says that it ended.
+        std::process::exit(1);
+    }
+    AGENT.with(|agent| agent.borrow_mut().changed.all = true);
+    loop {
+        loop {
+            let news = AGENT.with(|agent| agent.borrow_mut().looks());
+            for body in news {
+                // Without the service there is nobody to tell.
+                if tell(&mut into, &encode(body)).is_err() {
+                    return;
+                }
+            }
+            if !AGENT.with(|agent| agent.borrow().changed.all) {
+                break;
+            }
+        }
+        // SAFETY: a place for a message, which is only handed on.
+        unsafe {
+            loop {
+                if GetMessageW(&mut message, null_mut(), 0, 0) <= 0 {
+                    return;
+                }
+                if message.message == LOOK && message.hwnd.is_null() {
+                    break;
+                }
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}

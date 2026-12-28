@@ -61,6 +61,40 @@ pub mod names {
         "Kernel untuk DSW",
         "Çekirdek (DSW için)",
     ];
+    /// `dswservice.exe`: the service of the guest's system that tells the host of the windows there.
+    pub const SERVICE: Name = [
+        "App window service for DSW",
+        "DSW용 앱 창 서비스",
+        "アプリウィンドウサービス (DSW 用)",
+        "适用于 DSW 的应用窗口服务",
+        "適用於 DSW 的應用程式視窗服務",
+        "Servicio de ventanas de aplicaciones para DSW",
+        "Service de fenêtres d'applications pour DSW",
+        "App-Fensterdienst für DSW",
+        "Serviço de janelas de apps para DSW",
+        "Служба окон приложений для DSW",
+        "Servizio finestre delle app per DSW",
+        "Dịch vụ cửa sổ ứng dụng cho DSW",
+        "Layanan jendela aplikasi untuk DSW",
+        "Uygulama penceresi hizmeti (DSW için)",
+    ];
+    /// `dswagent.exe`: what tells the service of the windows of one session.
+    pub const AGENT: Name = [
+        "App windows for DSW",
+        "DSW용 앱 창",
+        "アプリウィンドウ (DSW 用)",
+        "适用于 DSW 的应用窗口",
+        "適用於 DSW 的應用程式視窗",
+        "Ventanas de aplicaciones para DSW",
+        "Fenêtres d'applications pour DSW",
+        "App-Fenster für DSW",
+        "Janelas de apps para DSW",
+        "Окна приложений для DSW",
+        "Finestre delle app per DSW",
+        "Cửa sổ ứng dụng cho DSW",
+        "Jendela aplikasi untuk DSW",
+        "Uygulama pencereleri (DSW için)",
+    ];
 }
 
 /// For a build script: gives the program `bin` its name, DSW's version and DSW's logo.
@@ -80,7 +114,13 @@ mod tests {
 
     #[test]
     fn x_fr13_every_program_says_it_is_dsws_and_has_no_other_companys_mark() {
-        let all = [names::COMMAND, names::OPENER, names::KERNEL];
+        let all = [
+            names::COMMAND,
+            names::OPENER,
+            names::KERNEL,
+            names::SERVICE,
+            names::AGENT,
+        ];
         for text in all.iter().flatten() {
             assert!(text.contains("DSW"), "{text} does not say whose it is");
             for mark in ["Windows", "Microsoft", "Win32"] {

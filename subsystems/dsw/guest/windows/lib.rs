@@ -1,0 +1,10 @@
+//! What tells the host of the guest's windows. A service of the guest's system holds the way to the host
+//! (`dsw-guest-link`), which nobody but the system itself may use. It has no windows and sees none: these are in the
+//! sessions of the users. So it starts an agent in each session that somebody logged on to, with that user's rights, and
+//! the agent tells it of the windows there.
+//!
+//! What does not need Windows for it is here: which windows the agent tells of ([`seen`]), and how the two talk
+//! ([`pipe`]).
+
+pub mod pipe;
+pub mod seen;
