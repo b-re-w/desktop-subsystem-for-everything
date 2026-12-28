@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-use dsw_guest_picture::{Capture, Drawer};
+use dsw_guest_picture::{is_supported, Capture, Drawer};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, FILETIME, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -320,13 +320,29 @@ fn on_screen(x: i32, y: i32) -> u32 {
 }
 
 pub fn run() {
-    if let Err(why) = measure() {
-        println!("it broke off: {why}");
-        std::process::exit(1);
+    if !is_supported() {
+        println!("NOTHING WAS MEASURED: this Windows captures no windows");
+        std::process::exit(3);
     }
+    let code = match measure() {
+        Ok(wrong) if wrong.is_empty() => {
+            println!("the two that count are as they are to be");
+            0
+        }
+        Ok(wrong) => {
+            wrong.iter().for_each(|what| println!("WRONG: {what}"));
+            1
+        }
+        Err(why) => {
+            println!("WRONG: it broke off: {why}");
+            1
+        }
+    };
+    std::process::exit(code);
 }
 
-fn measure() -> Result<()> {
+/// Measures all. What is not as the way that the windows of a guest are shown counts on.
+fn measure() -> Result<Vec<&'static str>> {
     // SAFETY: nothing of this program was shown yet, and the class has a function of it.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -341,24 +357,28 @@ fn measure() -> Result<()> {
     say("what draws the pictures", drawer.name()?);
     let before = memory();
     let window = Window::app(w!("DSW picture probe"), [200, 200, 1000, 700], RED)?;
-    if !frame_and_first(&drawer, &window, before)? {
-        println!("without a first picture there is nothing to measure");
-        return Ok(());
+    let mut wrong = Vec::new();
+    match frame_and_first(&drawer, &window, before)? {
+        None => return Ok(vec!["no picture came, so nothing else was measured"]),
+        Some(0) => {}
+        Some(_) => wrong.push("the frame that Windows shows around the window is in its picture"),
     }
     let mut watched = Watched::new(&drawer, &window)?;
     watched.settle();
     costs(&window, &mut watched);
-    places(&window, &mut watched)?;
+    if !places(&window, &mut watched)? {
+        wrong.push("a change of a window that is covered does not come");
+    }
     others(&drawer, &window, &mut watched)?;
     say(
         "memory at the end, in KiB more than before",
         memory().saturating_sub(before),
     );
-    Ok(())
+    Ok(wrong)
 }
 
-/// The first picture, and whether the frame that Windows shows is in it. Whether there was one.
-fn frame_and_first(drawer: &Drawer, window: &Window, before: usize) -> Result<bool> {
+/// The first picture, and how many points of a later one are as the frame that Windows shows. `None` without a picture.
+fn frame_and_first(drawer: &Drawer, window: &Window, before: usize) -> Result<Option<usize>> {
     let seen = window.seen();
     let around = || {
         let middle = (seen.top + seen.bottom) / 2;
@@ -372,7 +392,7 @@ fn frame_and_first(drawer: &Drawer, window: &Window, before: usize) -> Result<bo
     let first = watched.until(RED, LONG);
     say("the first picture comes", whether(&first));
     let Some((first, _)) = first else {
-        return Ok(false);
+        return Ok(None);
     };
     say(
         "its size, and that of the window as the user sees it",
@@ -397,7 +417,7 @@ fn frame_and_first(drawer: &Drawer, window: &Window, before: usize) -> Result<bo
     );
     say("the same with a capture", around());
     say("memory for it, in KiB", memory().saturating_sub(before));
-    Ok(true)
+    Ok(yellow)
 }
 
 /// What it costs while nothing changes, and when all or little does.
@@ -443,8 +463,8 @@ fn costs(window: &Window, watched: &mut Watched<'_>) {
     );
 }
 
-/// A window that is covered, on no screen, moved, and of another size.
-fn places(window: &Window, watched: &mut Watched<'_>) -> Result<()> {
+/// A window that is covered, on no screen, moved, and of another size. Whether the change of the covered one came.
+fn places(window: &Window, watched: &mut Watched<'_>) -> Result<bool> {
     let cover = Window::app(w!("DSW picture probe, above"), [150, 150, 1200, 900], GREY)?;
     // SAFETY: a window of this thread's.
     let _ = unsafe {
@@ -456,6 +476,7 @@ fn places(window: &Window, watched: &mut Watched<'_>) -> Result<()> {
     window.draw(RED, None);
     let found = watched.until(RED, LONG);
     say("a change of one that is covered comes", whether(&found));
+    let comes = found.is_some();
     drop(cover);
 
     window.put((-9000, 200), None);
@@ -500,7 +521,7 @@ fn places(window: &Window, watched: &mut Watched<'_>) -> Result<()> {
         "of 20 new sizes, how late the picture had them",
         shares(late),
     );
-    Ok(())
+    Ok(comes)
 }
 
 /// A menu of the window, one that asks not to be captured, and one that is minimized.
