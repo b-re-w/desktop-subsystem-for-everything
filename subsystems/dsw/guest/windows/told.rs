@@ -71,10 +71,15 @@ impl Told {
                 if known.is_none() && of.windows.len() == MOST_WINDOWS {
                     return Err("there are too many windows".to_owned());
                 }
-                let id = known.unwrap_or_else(|| {
-                    self.last += 1;
-                    self.last
-                });
+                let id = match known {
+                    Some(id) => id,
+                    None => {
+                        // An agent that lets windows come and go for ever is to stop no other one.
+                        let next = self.last.checked_add(1);
+                        self.last = next.ok_or("there were too many windows")?;
+                        self.last
+                    }
+                };
                 window.task_id = id;
                 told.parent_id = of.windows.get(&parent).map_or(0, |parent| parent.id);
                 let kept = of.windows.entry(own).or_insert_with(|| Window {
@@ -252,5 +257,7 @@ mod tests {
             told.hear(2, window(id, 0)).unwrap();
         }
         assert!(told.hear(2, window(9999, 0)).is_err());
+        told.last = i32::MAX;
+        assert!(told.hear(1, window(2, 0)).is_err());
     }
 }
