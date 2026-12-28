@@ -655,11 +655,49 @@ mod tests {
     use std::os::windows::io::AsHandle;
     use std::sync::mpsc::channel;
 
-    /// The program is started where it is said, and nobody but this process may do anything with it.
+    /// The program is started where it is said, and its process has the rights that are said and no others. Whether somebody
+    /// gets at it says less: one with the right to debug gets at every process.
     #[test]
     fn w_fr5_a_program_gets_the_desktop_and_the_rights_that_are_said() {
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+        let of = |child: &BackgroundChild| {
+            let mut rights: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let mut text = std::ptr::null_mut();
+            // SAFETY: a process of this one's with all access, and places for what is given back, which is freed once.
+            unsafe {
+                let none: *mut std::ffi::c_void = std::ptr::null_mut();
+                let what = DACL_SECURITY_INFORMATION;
+                let process = child.raw_handle() as HANDLE;
+                let kind = SE_KERNEL_OBJECT;
+                let read = GetSecurityInfo(
+                    process,
+                    kind,
+                    what,
+                    none.cast(),
+                    none.cast(),
+                    none.cast(),
+                    none.cast(),
+                    &mut rights,
+                );
+                assert_eq!(read, 0);
+                let form = SDDL_REVISION_1;
+                let done = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    rights,
+                    form,
+                    what,
+                    &mut text,
+                    std::ptr::null_mut(),
+                );
+                assert_ne!(done, 0);
+                let len = (0..).take_while(|at| *text.add(*at) != 0).count();
+                let said = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                LocalFree(text.cast());
+                LocalFree(rights);
+                said
+            }
         };
         let system = std::env::var("SystemRoot").unwrap();
         let program = PathBuf::from(system).join("System32").join("cmd.exe");
@@ -679,11 +717,15 @@ mod tests {
         let rights = Some("D:P(A;;GA;;;SY)(A;;0x100000;;;OW)");
         let desktop = Some(r"winsta0\default");
         let child = begin(&Elsewhere { desktop, rights }).unwrap();
-        // SAFETY: only a question about a process.
-        let other = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, child.id()) };
-        let is_system = user::current_user_sid().unwrap() == "S-1-5-18";
-        assert!(other.is_null() || is_system);
+        let said = of(&child);
         child.kill().unwrap();
+        // All that there is for a process, in the numbers of its own kind.
+        assert_eq!(said, "D:P(A;;0x1fffff;;;SY)(A;;0x100000;;;OW)");
+        // Without any said it has others, so these are not what every process has.
+        let usual = begin(&Elsewhere::default()).unwrap();
+        let has = of(&usual);
+        usual.kill().unwrap();
+        assert_ne!(has, said);
         let wrong = Elsewhere {
             rights: Some("not rights"),
             ..Elsewhere::default()
