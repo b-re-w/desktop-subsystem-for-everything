@@ -46,6 +46,7 @@ const MOST: usize = 1024;
 const KEYBOARD: u8 = 1;
 const MOUSE: u8 = 2;
 const PLAYER: u8 = 3;
+const MOVES: u8 = 4;
 /// The first and the last key that has a bit in the keyboard's report, behind the eight that go with others.
 const FIRST_KEY: u8 = 0x04;
 const LAST_KEY: u8 = 0xDF;
@@ -159,6 +160,16 @@ pub struct Mouse {
     pub wheel: (f32, f32),
 }
 
+/// What the mouse did for a program that holds the pointer and hears of nothing but how it moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Moved {
+    /// How far, in the mouse's own counts: to the right, and down.
+    pub by: (f32, f32),
+    /// As those of [`Mouse`].
+    pub buttons: u8,
+    pub wheel: (f32, f32),
+}
+
 /// A report that waits.
 struct Report {
     bytes: Vec<u8>,
@@ -181,8 +192,16 @@ struct Held {
     with_others: u8,
     keys: [u8; KEYS],
     player: u16,
+    /// The buttons that are down of the mouse that has a place, and of the one that moves. The user has one, so one of them
+    /// has none.
     buttons: u8,
+    buttons_of_moves: u8,
     wheels: Wheels,
+    wheels_of_moves: Wheels,
+    /// How far the mouse moved beyond whole counts.
+    rest: (f32, f32),
+    /// The last report of the mouse that has a place, but for what it did there.
+    place: [u8; 4],
 }
 
 /// The two wheels of a mouse.
@@ -240,6 +259,53 @@ impl Held {
         }
         self.is_told = true;
         self.raises.as_ref().map_or(Ok(()), |raises| raises())
+    }
+
+    /// Has the mouse that has a place stay there with `buttons`.
+    fn mouse(
+        &mut self,
+        buttons: u8,
+        (right, up): (i16, i16),
+        is_place: bool,
+    ) -> std::io::Result<()> {
+        self.buttons = buttons;
+        let mut bytes = vec![MOUSE, buttons];
+        bytes.extend(self.place);
+        bytes.extend([up, right].map(i16::to_le_bytes).concat());
+        self.push(bytes, is_place)
+    }
+
+    fn moves(
+        &mut self,
+        buttons: u8,
+        by: (i16, i16),
+        (right, up): (i16, i16),
+    ) -> std::io::Result<()> {
+        let is_place = self.buttons_of_moves == buttons && (right, up) == (0, 0);
+        self.buttons_of_moves = buttons;
+        let report = |(x, y): (i16, i16)| {
+            let mut bytes = vec![MOVES, buttons];
+            bytes.extend([x, y, up, right].map(i16::to_le_bytes).concat());
+            bytes
+        };
+        // A move that nobody got yet goes on with this one, as far as there is a number for it.
+        let last = self.reports.back().filter(|_| is_place);
+        let last = last.filter(|last| last.is_place && last.bytes[0] == MOVES);
+        let sum = last.and_then(|last| {
+            let one = |at: usize| i16::from_le_bytes([last.bytes[at], last.bytes[at + 1]]);
+            Some((one(2).checked_add(by.0)?, one(4).checked_add(by.1)?))
+        });
+        match sum {
+            Some(sum) => self.push(report(sum), true),
+            // One that is not to take the place of the last one.
+            None if last.is_some() => {
+                if let Some(last) = self.reports.back_mut() {
+                    last.is_place = false;
+                }
+                self.push(report(by), true)
+            }
+            None => self.push(report(by), is_place),
+        }
     }
 
     fn keyboard(&self) -> Vec<u8> {
@@ -340,14 +406,44 @@ impl Input {
         };
         let (x, y) = mouse.at;
         let (width, height) = mouse.screen;
-        let (right, up) = held.wheels.turn(mouse.wheel);
-        let mut bytes = vec![MOUSE, mouse.buttons];
-        bytes.extend(place(x, width).to_le_bytes());
-        bytes.extend(place(y, height).to_le_bytes());
-        bytes.extend([up, right].map(i16::to_le_bytes).concat());
-        let is_place = held.buttons == mouse.buttons && (right, up) == (0, 0);
-        held.buttons = mouse.buttons;
-        let done = held.push(bytes, is_place);
+        let wheels = held.wheels.turn(mouse.wheel);
+        let [left, right] = place(x, width).to_le_bytes();
+        let [top, bottom] = place(y, height).to_le_bytes();
+        held.place = [left, right, top, bottom];
+        // The program let go of the pointer, and what is down there is down here now.
+        let mut done = Ok(());
+        if held.buttons_of_moves != 0 {
+            done = held.moves(0, (0, 0), (0, 0));
+        }
+        let is_place = held.buttons == mouse.buttons && wheels == (0, 0);
+        done = done.and(held.mouse(mouse.buttons, wheels, is_place));
+        drop(held);
+        self.done(done);
+    }
+
+    /// The mouse moved while a program holds the pointer.
+    pub fn moved(&self, moved: Moved) {
+        let mut held = self.held();
+        if !held.is_heard {
+            return;
+        }
+        let whole = |rest: &mut f32, by: f32| {
+            let all = *rest + by;
+            *rest = all.fract();
+            all.trunc() as i16
+        };
+        let by = (
+            whole(&mut held.rest.0, moved.by.0),
+            whole(&mut held.rest.1, moved.by.1),
+        );
+        let wheels = held.wheels_of_moves.turn(moved.wheel);
+        let mut done = Ok(());
+        if held.buttons != 0 {
+            done = held.mouse(0, (0, 0), false);
+        }
+        if by != (0, 0) || wheels != (0, 0) || held.buttons_of_moves != moved.buttons {
+            done = done.and(held.moves(moved.buttons, by, wheels));
+        }
         drop(held);
         self.done(done);
     }
@@ -414,9 +510,16 @@ fn ready(input: &Input, vector: u64) {
 /// Windows said `what` to the report of the number `report`.
 fn said(input: &Input, report: u64, what: u8) -> Result<(), String> {
     match u8::try_from(report) {
-        Ok(MOUSE) => {
-            input.held().wheels.said = what;
-            (input.says)(&format!("Windows wants its wheels to turn as {what:#x}"));
+        Ok(report @ (MOUSE | MOVES)) => {
+            let mut held = input.held();
+            match report {
+                MOUSE => held.wheels.said = what,
+                _ => held.wheels_of_moves.said = what,
+            }
+            drop(held);
+            (input.says)(&format!(
+                "Windows wants the wheels of the mouse {report} to turn as {what:#x}"
+            ));
             Ok(())
         }
         _ => Err(format!("Windows said {what:#x} to a report {report}")),
@@ -636,6 +739,49 @@ mod tests {
         input.mouse(turn(-1.5));
         assert_eq!(wheels(), [-180]);
         assert!(said(&input, 9, 0).is_err());
+    }
+
+    #[test]
+    fn w_fr6_a_mouse_whose_pointer_is_held_says_how_far_it_moved() {
+        let (input, _) = heard();
+        let by = |x: f32, y: f32, buttons| Moved {
+            by: (x, y),
+            buttons,
+            ..Moved::default()
+        };
+        let told = |reports: &[Vec<u8>]| -> Vec<_> {
+            let number = |it: &Vec<u8>, at: usize| i16::from_le_bytes([it[at], it[at + 1]]);
+            let one = |it: &Vec<u8>| (it[0], it[1], number(it, 2), number(it, 4));
+            reports.iter().map(one).collect()
+        };
+        // All of the way is told, also what nobody got in between, and what is less than a count.
+        for _ in 0..10 {
+            input.moved(by(1.5, -3.0, 0));
+        }
+        input.moved(by(1.0, 0.0, 1));
+        input.moved(by(2.0, 0.0, 1));
+        input.moved(by(3.0, 0.0, 1));
+        assert_eq!(
+            told(&come(&input, 16)),
+            [(4, 0, 15, -30), (4, 1, 1, 0), (4, 1, 5, 0)]
+        );
+        // More than there is a number for comes in two.
+        input.moved(by(30_000.0, 0.0, 1));
+        input.moved(by(30_000.0, 0.0, 1));
+        input.moved(by(5.0, 0.0, 1));
+        let all = told(&come(&input, 16));
+        assert_eq!(all, [(4, 1, 30_000, 0), (4, 1, 30_005, 0)]);
+        // A button is down on one of the two alone.
+        let place = Mouse {
+            screen: (100.0, 100.0),
+            buttons: 1,
+            ..Mouse::default()
+        };
+        input.mouse(place);
+        input.moved(by(0.0, 0.0, 1));
+        let all = come(&input, 16);
+        let all: Vec<_> = all.iter().map(|it| (it[0], it[1])).collect();
+        assert_eq!(all, [(4, 0), (2, 1), (2, 0), (4, 1)]);
     }
 
     #[test]

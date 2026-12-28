@@ -5,9 +5,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dsw_nt::input::{Input, Mouse};
+use dsw_nt::input::{Input, Mouse, Moved};
 use dsx_window::input::seat_keys::{evdev_key as key, SeatInput};
-use dsx_window::input::{buttons, PointerAction, PointerEvent, PointerTool};
+use dsx_window::input::{buttons, CaptureInput, CapturedPointer};
+use dsx_window::input::{PointerAction, PointerEvent, PointerTool};
 
 /// What a pointer did in a window that shows all of a screen of `size` points. A finger or a pen is a mouse with its first
 /// button for the guest, as it has no other device for them yet.
@@ -23,18 +24,36 @@ pub fn pointer(input: &Input, event: &PointerEvent, size: (u32, u32)) {
         PointerAction::HoverExit => return,
         _ => down,
     };
-    // The five that a mouse has are in the same order there and here.
-    const OF_A_MOUSE: u32 = buttons::PRIMARY
+    input.mouse(Mouse {
+        at: (event.x, event.y),
+        screen: (size.0 as f32, size.1 as f32),
+        buttons: of_a_mouse(down),
+        wheel: (event.scroll_x, event.scroll_y),
+    });
+}
+
+/// The five buttons that a mouse has, which are in the same order there and here.
+fn of_a_mouse(down: u32) -> u8 {
+    const ALL: u32 = buttons::PRIMARY
         | buttons::SECONDARY
         | buttons::TERTIARY
         | buttons::BACK
         | buttons::FORWARD;
-    input.mouse(Mouse {
-        at: (event.x, event.y),
-        screen: (size.0 as f32, size.1 as f32),
-        buttons: (down & OF_A_MOUSE) as u8,
-        wheel: (event.scroll_x, event.scroll_y),
-    });
+    (down & ALL) as u8
+}
+
+/// What the mouse did while the window holds the pointer for a program of the guest.
+pub fn captured(input: &Input, event: &CaptureInput) {
+    let moved = match event {
+        CaptureInput::Pointer(pointer) => Moved {
+            by: (pointer.dx, pointer.dy),
+            buttons: of_a_mouse(pointer.buttons),
+            wheel: (pointer.scroll_x, pointer.scroll_y),
+        },
+        // Nothing is down any more. The guest's own window hears that it lost the pointer from the guest.
+        CaptureInput::Release { .. } => Moved::default(),
+    };
+    input.moved(moved);
 }
 
 /// What a key did. The guest types with the keyboard itself, so it hears of the keys by their places.
@@ -53,6 +72,8 @@ enum Deed {
     Keys(Vec<u32>),
     Move(f32, f32),
     Click(f32, f32, u32),
+    /// Counts of the mouse, while the window holds the pointer.
+    MoveBy(f32, f32),
     /// Notches, up or down, where the mouse is.
     Wheel(f32),
 }
@@ -123,6 +144,7 @@ impl Done {
             ("key", _) => Deed::Keys(of.split('+').map(code).collect::<Option<_>>()?),
             ("wheel", [turns]) => Deed::Wheel(number(turns)?),
             ("move", [x, y]) => Deed::Move(number(x)?, number(y)?),
+            ("by", [x, y]) => Deed::MoveBy(number(x)?, number(y)?),
             ("click", [x, y, rest @ ..]) => {
                 let button = match rest {
                     [] => buttons::PRIMARY,
@@ -170,6 +192,17 @@ fn act(input: &Input, deed: &Deed, size: (u32, u32), at: &mut (f32, f32)) {
             mouse(PointerAction::Down, *button, 0.0, *at);
             mouse(PointerAction::Up, 0, 0.0, *at);
         }
+        Deed::MoveBy(dx, dy) => {
+            let moved = CapturedPointer {
+                task_id: 0,
+                dx: *dx,
+                dy: *dy,
+                buttons: 0,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+            };
+            captured(input, &CaptureInput::Pointer(moved));
+        }
         Deed::Wheel(turns) => mouse(PointerAction::Scroll, 0, *turns, *at),
     }
 }
@@ -215,6 +248,7 @@ mod tests {
         assert_eq!(deed("1:click=3,4"), click(buttons::PRIMARY));
         assert_eq!(deed("1:click=3,4,secondary"), click(buttons::SECONDARY));
         assert_eq!(deed("1:wheel=-3"), Some(Deed::Wheel(-3.0)));
+        assert_eq!(deed("1:by=-3,4"), Some(Deed::MoveBy(-3.0, 4.0)));
         let after = Done::read("2.5:wheel=1").unwrap().after;
         assert_eq!(after, Duration::from_millis(2500));
         for wrong in [

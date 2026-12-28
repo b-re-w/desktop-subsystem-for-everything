@@ -39,6 +39,7 @@ C_ASSERT(sizeof(REPORT) == 32);
 
 /* The numbers of the reports that Windows says something to as well. */
 #define REPORT_MOUSE 2
+#define REPORT_MOVES 4
 
 /* The two wheels of a mouse. Each turns by whole notches, until Windows says that it takes parts of them (a resolution
  * multiplier): a notch is 120 then, as it is in every message of a wheel. */
@@ -67,7 +68,14 @@ static const UCHAR Descriptor[] = {
     /* The keys of a player and of a browser: the one that is down. */
     0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03,
     0x19, 0x00, 0x2A, 0xFF, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
-    0xC0};
+    0xC0,
+    /* A mouse that says how far it moved, for a program that holds the pointer. */
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x04, 0x09, 0x01, 0xA1, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02,
+    0x75, 0x03, 0x95, 0x01, 0x81, 0x03,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
+    WHEELS,
+    0xC0, 0xC0};
 
 typedef struct _INPUT {
     /* The requests for a report that wait, and what guards their list. */
@@ -86,8 +94,9 @@ typedef struct _INPUT {
     /* Of what is told once. */
     BOOLEAN Waited;
     BOOLEAN Heard;
-    /* What Windows said last of the wheels. */
+    /* What Windows said last of the wheels of each mouse. */
     UCHAR Wheels;
+    UCHAR WheelsOfMoves;
     PKINTERRUPT Interrupt;
     KDPC Dpc;
 } INPUT, *PINPUT;
@@ -436,6 +445,9 @@ Said(_Inout_ PINPUT Input, _In_ PIRP Irp)
     case REPORT_MOUSE:
         Input->Wheels = packet->reportBuffer[1];
         break;
+    case REPORT_MOVES:
+        Input->WheelsOfMoves = packet->reportBuffer[1];
+        break;
     default:
         return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
     }
@@ -456,6 +468,9 @@ Feature(_In_ const INPUT *Input, _In_ PIRP Irp)
     switch (packet->reportId) {
     case REPORT_MOUSE:
         value = Input->Wheels;
+        break;
+    case REPORT_MOVES:
+        value = Input->WheelsOfMoves;
         break;
     default:
         return Complete(Irp, STATUS_INVALID_PARAMETER, 0);
