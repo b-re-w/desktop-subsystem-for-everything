@@ -51,6 +51,7 @@ pub mod start;
 pub mod symbols;
 #[cfg(test)]
 mod testing;
+pub mod traced;
 pub mod unit;
 pub mod whole;
 pub mod zone;
