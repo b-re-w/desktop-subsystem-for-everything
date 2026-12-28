@@ -63,6 +63,25 @@ pub const INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswinput.sys"
 pub const SERVICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswservice.exe"));
 pub const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswagent.exe"));
 
+/// What this library has in itself for a guest, each by the name of its file.
+pub const HELD: [(&str, &[u8]); 4] = [
+    ("dswscreen.sys", SCREEN),
+    ("dswinput.sys", INPUT),
+    ("dswservice.exe", SERVICE),
+    ("dswagent.exe", AGENT),
+];
+
+/// Which file `bytes` are: the name, how long it is and its sum (SHA-256), or that the program was built without it.
+pub fn tells_of(name: &str, bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    if bytes.is_empty() {
+        return format!("{name} is not in it");
+    }
+    let sum = Sha256::digest(bytes);
+    let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{name} {} {sum}", bytes.len())
+}
+
 pub use dsw_nt::linked::Files;
 use dsw_nt::release::Release;
 

@@ -41,6 +41,29 @@ try {
     foreach ($program in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe') {
         Copy-Item (Join-Path $dsw "target/$target/release/$program") $Out
     }
+    # The program itself says what it has for a guest. It is what it was to have, and nothing where nothing was named.
+    $parts = [ordered]@{
+        'dswdisk.sys' = $env:DSW_DISK_DRIVER
+        'dswscreen.sys' = $env:DSW_SCREEN_DRIVER
+        'dswinput.sys' = $env:DSW_INPUT_DRIVER
+        'dswservice.exe' = $env:DSW_SERVICE_PROGRAM
+        'dswagent.exe' = $env:DSW_AGENT_PROGRAM
+    }
+    $wanted = foreach ($part in $parts.GetEnumerator()) {
+        if ($part.Value) {
+            $sum = (Get-FileHash -Algorithm SHA256 $part.Value).Hash.ToLowerInvariant()
+            "$($part.Key) $((Get-Item $part.Value).Length) $sum"
+        } else {
+            "$($part.Key) is not in it"
+        }
+    }
+    $held = @(& (Join-Path $Out 'dsw-kernel.exe') --holds)
+    if ($LASTEXITCODE -ne 0) { throw 'dsw-kernel.exe does not say what it has for a guest' }
+    if (Compare-Object $wanted $held) {
+        throw "dsw-kernel.exe has not what it was to have for a guest:`n$($held -join "`n")`nand not:`n$($wanted -join "`n")"
+    }
+    'dsw-kernel.exe has for a guest:'
+    $held | ForEach-Object { "  $_" }
 } finally {
     $env:RUSTFLAGS = $before
     foreach ($name in $own.Keys) { Remove-Item "Env:$name" }

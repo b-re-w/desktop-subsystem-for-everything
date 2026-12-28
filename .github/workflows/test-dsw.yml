@@ -114,12 +114,11 @@ jobs:
             "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"
             if ($says.FileDescription -notmatch 'DSW') { throw "$file does not say its name" }
           }
-          # What goes into a guest is inside the kernel's program.
+          # build.ps1 compared what is in it for a guest with what was built. Here these two are to be there at all.
           if ('${{ matrix.target }}' -like 'x86_64*') {
-            $inside = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path .scratch/dsw/dsw-kernel.exe)))
+            $held = .scratch/dsw/dsw-kernel.exe --holds
             foreach ($file in 'dswservice.exe', 'dswagent.exe') {
-              $own = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path "subsystems/dsw/target/guest/out/$file")))
-              if (-not $inside.Contains($own, [StringComparison]::Ordinal)) { throw "dsw-kernel.exe has no $file for a guest" }
+              if (-not ($held -match "^$([regex]::Escape($file)) \d+ ")) { throw "dsw-kernel.exe has no $file for a guest" }
             }
           }
 

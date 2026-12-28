@@ -48,6 +48,7 @@
 //! dsw-kernel --call <library> <function> [<number>]...
 //!                          calls one function that a library of it gives, and says what it returns
 //! dsw-kernel --about       says which file of symbols belongs to its kernel
+//! dsw-kernel --holds       says what it has in itself for a guest: each file with how long it is and its sum (SHA-256)
 //! ```
 //!
 //! The system is this computer's own where that is a release that DSW starts. `--system <folder>` before the
@@ -103,7 +104,7 @@ const MEMORY: u64 = 2048;
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
     [--no-disk] [--again] [--picture <file>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
-    dsw-kernel [--system <folder>] --about";
+    dsw-kernel [--system <folder>] --about | dsw-kernel --holds";
 
 /// What the words ask for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -115,6 +116,7 @@ struct Asked {
     options: String,
     call: Option<(String, String, Vec<u64>)>,
     about: bool,
+    holds: bool,
     seconds: Option<u64>,
     show: Vec<String>,
     trace: Option<u64>,
@@ -151,6 +153,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--system" => asked.system = Some(words.next()?.into()),
             "--settings" => asked.settings = Some(words.next()?.into()),
             "--about" => asked.about = true,
+            "--holds" => asked.holds = true,
             "--symbols" => asked.symbols = Some(words.next()?.into()),
             "--memory" => asked.memory = Some(number(words.next()?)?),
             "--for" => asked.seconds = Some(number(words.next()?)?),
@@ -191,7 +194,12 @@ fn read(words: &[String]) -> Option<Asked> {
             _ => return None,
         }
     }
-    let wants = [asked.call.is_some(), asked.symbols.is_some(), asked.about];
+    let wants = [
+        asked.call.is_some(),
+        asked.symbols.is_some(),
+        asked.about,
+        asked.holds,
+    ];
     // None of them starts the system too, with the symbols that are got for it.
     (wants.iter().filter(|one| **one).count() <= 1).then_some(asked)
 }
@@ -268,6 +276,13 @@ impl Disk for NoDisk {
 }
 
 fn start(asked: &mut Asked) -> Result<(), String> {
+    if asked.holds {
+        // Whoever builds it compares these with the files that it was to have.
+        for (name, bytes) in [("dswdisk.sys", DRIVER)].iter().chain(&dsw_system::HELD) {
+            println!("{}", dsw_system::tells_of(name, bytes));
+        }
+        return Ok(());
+    }
     let (files, said): (Box<dyn Files>, _) = match (&asked.system, &asked.settings) {
         (Some(path), None) => dsw_system::named(path)?,
         (None, Some(image)) => dsw_system::files_with(image)?,
