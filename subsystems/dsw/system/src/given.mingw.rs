@@ -21,7 +21,7 @@ use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::{of_text, Rights};
-use crate::{AGENT, INPUT, SCREEN, SERVICE};
+use crate::{AGENT, INPUT, PROBE, SCREEN, SERVICE};
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -100,7 +100,10 @@ impl Source for New {
             state += &format!("-{name}-{}", sum.collect::<String>());
         }
         if has_service() {
-            let both = Sha256::new().chain_update(SERVICE).chain_update(AGENT);
+            let both = Sha256::new()
+                .chain_update(SERVICE)
+                .chain_update(AGENT)
+                .chain_update(PROBE);
             let sum = both.finalize();
             let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
             state += &format!("-windows-{}", sum.collect::<String>());
@@ -128,6 +131,10 @@ impl Source for New {
         if has_service() {
             for (path, program) in [(news::PATH, SERVICE), (news::AGENT_PATH, AGENT)] {
                 files.push((format!(r"Windows\{path}"), program.to_vec()));
+            }
+            if !PROBE.is_empty() {
+                let path = format!(r"Windows\{}", news::PROBE_PATH);
+                files.push((path, PROBE.to_vec()));
             }
         }
         let first = (dsw_nt::disk::FIRST_FILE, dsw_nt::disk::first_file());

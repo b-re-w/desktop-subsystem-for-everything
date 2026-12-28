@@ -3,11 +3,15 @@
 #   dswservice.exe  the service of the guest's system
 #   dswagent.exe    what the service starts in each session
 #
-#   pwsh subsystems/dsw/guest/windows/build.ps1 -Out <folder>
+#   pwsh subsystems/dsw/guest/windows/build.ps1 -Out <folder> [-Probe]
+#
+# With -Probe, which is for looking into a guest and never for what is shipped, the service starts dswprobe.exe
+# (guest/picture) once somebody logged on, and has the host say what it measured. That one is built as well then.
 #
 # They are in every guest all the time, so they are built to be small, in a folder of their own beside the other builds.
 param(
-    [Parameter(Mandatory)] [string] $Out
+    [Parameter(Mandatory)] [string] $Out,
+    [switch] $Probe
 )
 $ErrorActionPreference = 'Stop'
 
@@ -30,8 +34,9 @@ try {
         $before[$one.Key] = [Environment]::GetEnvironmentVariable($one.Key)
         Set-Item "Env:$($one.Key)" $one.Value
     }
-    cargo build --release --locked --manifest-path (Join-Path $dsw 'Cargo.toml') --target $target --target-dir $folder -p dsw-guest-windows
+    cargo build --release --locked --manifest-path (Join-Path $dsw 'Cargo.toml') --target $target --target-dir $folder -p dsw-guest-windows @(if ($Probe) { '-p', 'dsw-guest-picture', '--features', 'dsw-guest-windows/probe' })
     if ($LASTEXITCODE -ne 0) { throw "building for $target failed" }
+    if ($Probe) { Copy-Item (Join-Path $folder "$target/release/dsw-picture-probe.exe") (Join-Path $Out 'dswprobe.exe') }
     foreach ($program in 'dswservice.exe', 'dswagent.exe') {
         Copy-Item (Join-Path $folder "$target/release/$program") $Out
     }

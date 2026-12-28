@@ -7,6 +7,8 @@ const SERVICE: &str = "dswservice";
 /// The files of the two below the folder of the system.
 pub const PATH: &str = r"System32\dswservice.exe";
 pub const AGENT_PATH: &str = r"System32\dswagent.exe";
+/// What the service of a guest that is looked into starts once.
+pub const PROBE_PATH: &str = r"System32\dswprobe.exe";
 
 /// What it may do beside what everybody may: ask for the rights of whoever is logged on, and start a program with them.
 /// It has no other right of the system's.

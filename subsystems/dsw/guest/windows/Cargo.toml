@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# For looking into a guest, never in what is shipped: the service starts the probe that lies beside it once somebody
+# logged on, and tells the host what it says.
+probe = []
+
 [lib]
 path = "lib.rs"
 

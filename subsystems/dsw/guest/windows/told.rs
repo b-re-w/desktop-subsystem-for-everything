@@ -127,6 +127,7 @@ impl Told {
                 of.order = order.window_ids;
                 Ok(self.order().into_iter().collect())
             }
+            Body::GuestSays(said) => Ok(vec![Body::GuestSays(said)]),
             _ => Err("an agent says nothing of that kind".to_owned()),
         }
     }

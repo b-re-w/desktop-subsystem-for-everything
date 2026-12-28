@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::io;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -20,6 +21,7 @@ use dsx_base::background_process::{
 };
 use dsx_base::user;
 use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::GuestSays;
 use dsx_guest_windows::{decode, guest_connect, local_hello, send_on};
 use dsx_transport::{Closer, Connection, FrameSender};
 use windows_sys::core::{w, PWSTR};
@@ -47,6 +49,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGOFF, WTS_SESSIO
 
 const NAME: *const u16 = w!("dswservice");
 const AGENT: &str = "dswagent.exe";
+/// What is started once beside the first agent, in a build for that alone.
+const PROBE: Option<&str> = if cfg!(feature = "probe") {
+    Some("dswprobe.exe")
+} else {
+    None
+};
 /// How long the host has for its answer to who this is.
 const HELLO: Duration = Duration::from_secs(10);
 /// The desktop that a user sees.
@@ -68,6 +76,8 @@ enum Heard {
     Gone(u64, String),
     /// The host is gone that this number is of.
     HostGone(u64),
+    /// The probe says a line.
+    Probed(String),
 }
 
 /// What the system's notices are put into. There is one service in this process.
@@ -159,6 +169,31 @@ struct Service {
     /// The sessions that somebody is logged on to, with how their agents fell.
     sessions: HashMap<u32, Falls>,
     agents: HashMap<u32, Agent>,
+    /// What is still to be started beside an agent.
+    probe: Option<&'static str>,
+}
+
+/// Starts `name`, which lies beside this program, on the desktop of the user that `token` is of. What it writes comes out
+/// of the pipe, which ends with it.
+fn started(name: &str, token: &user::OwnedHandle) -> io::Result<(BackgroundChild, File)> {
+    let folder = std::env::current_exe()?;
+    let folder: PathBuf = folder.parent().map(Into::into).unwrap_or_default();
+    let program = folder.join(name);
+    let (from, into) = pipe()?;
+    let begins = Start {
+        program: &program,
+        line: name,
+        folder: Some(&folder),
+        env: &[],
+        streams: [None, Some(into.as_handle()), None],
+        console: Console::None,
+        token: Some(token),
+    };
+    let elsewhere = Elsewhere {
+        desktop: Some(DESKTOP),
+        rights: Some(RIGHTS),
+    };
+    start_elsewhere(&begins, &elsewhere).map(|child| (child, from))
 }
 
 /// Begins to talk with the host, and has a thread wait until it is gone.
@@ -228,26 +263,8 @@ impl Service {
 
     /// Starts an agent in `session`, whose user it is.
     fn start(&mut self, session: u32, token: &user::OwnedHandle) -> io::Result<()> {
-        let folder = std::env::current_exe()?;
-        let folder: PathBuf = folder.parent().map(Into::into).unwrap_or_default();
-        let program = folder.join(AGENT);
-        let (mut from, into) = pipe()?;
-        let begins = Start {
-            program: &program,
-            line: AGENT,
-            folder: Some(&folder),
-            env: &[],
-            streams: [None, Some(into.as_handle()), None],
-            console: Console::None,
-            token: Some(token),
-        };
-        let elsewhere = Elsewhere {
-            desktop: Some(DESKTOP),
-            rights: Some(RIGHTS),
-        };
-        let process = Arc::new(start_elsewhere(&begins, &elsewhere)?);
-        // Its own end alone is open from here on, so the pipe ends with it.
-        drop(into);
+        let (process, mut from) = started(AGENT, token)?;
+        let process = Arc::new(process);
         if let Err(why) = self.tie.holds(&process) {
             let _ = process.kill();
             return Err(why);
@@ -288,6 +305,29 @@ impl Service {
             is_over: false,
         };
         self.agents.insert(session, agent);
+        if let Some(name) = self.probe.take() {
+            if let Err(why) = self.start_probe(name, token) {
+                let said = format!("{name} was not started: {why}");
+                self.heard.put(Heard::Probed(said));
+            }
+        }
+        Ok(())
+    }
+
+    /// Has a thread tell each line that the probe says, until it ended.
+    fn start_probe(&self, name: &str, token: &user::OwnedHandle) -> io::Result<()> {
+        let (child, from) = started(name, token)?;
+        self.tie.holds(&child)?;
+        let heard = Arc::clone(&self.heard);
+        let waits = std::thread::Builder::new().name("probe".to_owned());
+        waits.spawn(move || {
+            for line in BufReader::new(from).lines().map_while(Result::ok) {
+                heard.put_later(Heard::Probed(line));
+            }
+            let ended = child.wait_for(None).ok().flatten();
+            let said = format!("the probe ended with {:#x}", ended.unwrap_or(u32::MAX));
+            heard.put_later(Heard::Probed(said));
+        })?;
         Ok(())
     }
 
@@ -396,6 +436,7 @@ impl Service {
                 }
                 Heard::Said(number, said) => self.said(number, said),
                 Heard::Gone(number, how) => self.gone(number, &how),
+                Heard::Probed(what) => self.say(vec![Body::GuestSays(GuestSays { what })]),
                 Heard::HostGone(number) if number == self.host.number => {
                     if !self.host_gone() {
                         break;
@@ -420,6 +461,7 @@ fn service() -> Result<Service, String> {
         told: Told::default(),
         sessions: HashMap::new(),
         agents: HashMap::new(),
+        probe: PROBE,
     })
 }
 

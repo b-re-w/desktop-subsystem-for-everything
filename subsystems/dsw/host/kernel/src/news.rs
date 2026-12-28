@@ -126,6 +126,7 @@ fn told(body: &Body) -> String {
         Body::WindowCursor(look) => {
             format!("the pointer over {} is {}", look.window_id, look.shape)
         }
+        Body::GuestSays(said) => format!("the guest says: {}", said.what),
         Body::AppDescribed(app) => format!("{} is called {:?}", app.app_id, app.name),
         _ => "something else".to_owned(),
     }

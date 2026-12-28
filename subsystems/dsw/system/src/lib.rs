@@ -63,6 +63,12 @@ pub const INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswinput.sys"
 pub const SERVICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswservice.exe"));
 pub const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswagent.exe"));
 
+/// What the service of a guest that is looked into starts once. Nothing that is shipped has it.
+#[cfg(feature = "leave-out")]
+pub const PROBE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswprobe.exe"));
+#[cfg(not(feature = "leave-out"))]
+pub const PROBE: &[u8] = &[];
+
 /// What this library has in itself for a guest, each by the name of its file.
 pub const HELD: [(&str, &[u8]); 4] = [
     ("dswscreen.sys", SCREEN),
