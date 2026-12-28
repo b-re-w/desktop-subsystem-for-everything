@@ -16,6 +16,10 @@ pub fn ticks() -> Option<u64> {
     host::ticks().ok().filter(|ticks| *ticks != 0)
 }
 
+/// A page of a device's registers ([`Bare::answers`]): what is read at a place in it, or what is written there, which is
+/// answered by nothing. Each is a word of 32 bits, as the devices have them that are read and written so.
+pub type Registers<'a> = Box<dyn FnMut(u64, Option<u32>) -> u32 + 'a>;
+
 /// Stops a compartment's run from another thread ([`Bare::stopper`]). It may outlive the compartment.
 #[derive(Clone)]
 pub struct Stopper(host::Stopper);
@@ -70,6 +74,17 @@ impl<'a> Bare<'a> {
         Ok(Self {
             host: host::Bare::new(pool, watch)?,
         })
+    }
+
+    /// Has `registers` answer from here on for the page at `page`, which is behind the end of the memory. The code reads and
+    /// writes there as on any computer, and a run goes on by itself. There is one such page at most.
+    pub fn answers(&mut self, page: u64, registers: Registers<'a>) -> Result<()> {
+        if page % dsx_memory::PAGE != 0 || page < self.host.memory() {
+            return Err(Error::other(format!(
+                "a device's registers at {page:#x} are not a page behind the memory"
+            )));
+        }
+        self.host.answers(page, registers)
     }
 
     /// What stops its run from another thread. An error of the kind [`std::io::ErrorKind::Unsupported`] on a
