@@ -3,8 +3,11 @@
 //! sessions of the users. So it starts an agent in each session that somebody logged on to, with that user's rights, and
 //! the agent tells it of the windows there.
 //!
-//! What does not need Windows for it is here: which windows the agent tells of ([`seen`]), and how the two talk
-//! ([`pipe`]).
+//! What does not need Windows for it is here: which windows the agent tells of ([`seen`]), what the service makes of it
+//! ([`told`]), how the two talk ([`pipe`]), and when it is enough of starting again ([`falls`]).
 
+pub mod falls;
 pub mod pipe;
+pub mod queue;
 pub mod seen;
+pub mod told;

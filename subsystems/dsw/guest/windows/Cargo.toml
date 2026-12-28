@@ -10,6 +10,12 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+# Runs as the system itself, holds the way to the host, and starts the agents.
+[[bin]]
+name = "dswservice"
+path = "service.rs"
+test = false
+
 # Runs as the user of a session, and tells the service of the windows there.
 [[bin]]
 name = "dswagent"
