@@ -1,4 +1,4 @@
-//! The words of the notices, in the languages that DSL speaks.
+//! The words of the notices, in the languages of the user interface.
 
 use dsx_base::ui_language::UiLanguage;
 
@@ -186,7 +186,7 @@ mod tests {
             let name = "a {1} b".to_owned();
             let waits = About::Waits {
                 name: name.clone(),
-                distribution: "ubuntu-24.04".into(),
+                guest: "ubuntu-24.04".into(),
                 number: 1,
                 at_terminal: false,
             };

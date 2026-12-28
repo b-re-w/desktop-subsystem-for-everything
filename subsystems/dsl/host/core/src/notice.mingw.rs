@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use dsx_window::compositor::fluent_dialog::{self, DialogText, Request};
 use dsx_window::widget_windows::ScreenRect;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -18,13 +18,11 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, GetPropW,
-    GetWindowRect, IsIconic, IsWindowVisible, LoadIconW, PostQuitMessage, RegisterClassExW,
-    TranslateMessage, IDI_INFORMATION, MSG, WM_APP, WNDCLASSEXW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadIconW, PostQuitMessage,
+    RegisterClassExW, TranslateMessage, IDI_INFORMATION, MSG, WM_APP, WNDCLASSEXW, WS_POPUP,
 };
 
-use super::{About, Answer, Text};
-use crate::windows::names::{program_mark, program_property, WINDOW_NAMES};
+use super::{About, Answer, Own, Text};
 
 /// What the icon says, as the shell tells it.
 const WM_ICON: u32 = WM_APP + 1;
@@ -34,7 +32,7 @@ const NIN_KEY_SELECT: u32 = 0x401;
 /// The window of the icon that is shown, or 0.
 static ICON: AtomicIsize = AtomicIsize::new(0);
 
-pub fn show(text: &Text, about: &About) -> Answer {
+pub fn show(text: &Text, about: &About, own: &Own) -> Answer {
     // SAFETY: takes no pointers.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let over = match about {
@@ -42,7 +40,7 @@ pub fn show(text: &Text, about: &About) -> Answer {
             at_terminal: true, ..
         } => {
             loop {
-                if !wait_for_click(text) {
+                if !wait_for_click(text, own) {
                     // Without the taskbar there is still the dialog.
                     break;
                 }
@@ -54,11 +52,7 @@ pub fn show(text: &Text, about: &About) -> Answer {
             }
             None
         }
-        About::Waits {
-            distribution,
-            number,
-            ..
-        } => window_of(distribution, *number),
+        About::Waits { guest, number, .. } => (own.window_of)(guest, *number),
         About::Absent { .. } => None,
     };
     ask(text, over)
@@ -125,8 +119,8 @@ fn icon_of(window: HWND) -> NOTIFYICONDATAW {
 
 /// Shows the notification and the icon, and sleeps until the user clicks one. False when there is no taskbar to
 /// show them.
-fn wait_for_click(text: &Text) -> bool {
-    let class = wide("DslNotice");
+fn wait_for_click(text: &Text, own: &Own) -> bool {
+    let class = wide(&format!("{}Notice", own.name));
     // SAFETY: the class and the window are of this thread, the texts live through the calls, and each structure
     // says its size.
     unsafe {
@@ -204,44 +198,4 @@ fn own_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
             false => icon,
         }
     }
-}
-
-/// Every window of the class `class` that no other one has.
-fn windows_of(class: &str) -> impl Iterator<Item = HWND> {
-    let class = wide(class);
-    let mut last: HWND = std::ptr::null_mut();
-    std::iter::from_fn(move || {
-        // SAFETY: the name lives through the call. After one that is gone meanwhile there is none.
-        last =
-            unsafe { FindWindowExW(std::ptr::null_mut(), last, class.as_ptr(), std::ptr::null()) };
-        (!last.is_null()).then_some(last)
-    })
-}
-
-fn property(window: HWND, name: &str) -> isize {
-    let name = wide(name);
-    // SAFETY: the name lives through the call, and a window that is gone has no property.
-    unsafe { GetPropW(window, name.as_ptr()) as isize }
-}
-
-/// Where the window is of the program `number` of a distribution. The window manager says which program each
-/// window is of ([`program_property`]).
-fn window_of(distribution: &str, number: u64) -> Option<ScreenRect> {
-    let mark = program_mark(distribution, number as u32);
-    windows_of(WINDOW_NAMES.task_window_class).find_map(|window| {
-        let task = property(window, WINDOW_NAMES.task_property);
-        let name = program_property((task - 1) as i32);
-        let mut managers = windows_of(WINDOW_NAMES.window_manager_class);
-        if task <= 0 || !managers.any(|manager| property(manager, &name) == mark) {
-            return None;
-        }
-        let mut rect = RECT::default();
-        // SAFETY: writes the local, and asks about a window that may be gone meanwhile, which fails.
-        let is_seen = unsafe {
-            IsWindowVisible(window) != 0
-                && IsIconic(window) == 0
-                && GetWindowRect(window, &mut rect) != 0
-        };
-        is_seen.then_some((rect.left, rect.top, rect.right, rect.bottom))
-    })
 }

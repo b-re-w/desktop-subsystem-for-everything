@@ -1,11 +1,11 @@
-//! A notice as an alert of macOS's own, as DSL has one for what went wrong. macOS shows a notification with
+//! A notice as an alert of macOS's own. macOS shows a notification with
 //! answers only for a program that the user let do so.
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use super::{About, Answer, Text};
+use super::{About, Answer, Own, Text};
 
 /// What is said is an argument, so nothing in it is read as a script. The last button is the one on the right,
 /// which Return presses.
@@ -18,7 +18,7 @@ const SCRIPT: &str = "on run argv\n\
 
 static ALERT: Mutex<Option<Child>> = Mutex::new(None);
 
-pub fn show(text: &Text, _: &About) -> Answer {
+pub fn show(text: &Text, _: &About, _: &Own) -> Answer {
     let alert = Command::new("/usr/bin/osascript")
         .args(["-e", SCRIPT, &text.title, &text.body])
         .args([&text.first, &text.second])
@@ -28,7 +28,7 @@ pub fn show(text: &Text, _: &About) -> Answer {
     let mut alert = match alert {
         Ok(alert) => alert,
         Err(why) => {
-            eprintln!("dsl-open: osascript: {why}");
+            eprintln!("osascript: {why}");
             return Answer::Unseen;
         }
     };

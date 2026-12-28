@@ -1,5 +1,5 @@
-//! The programs of a distribution that wait for a part of its system, which cannot come as the computer has no
-//! connection or the publisher's server cannot be reached: the user is told of each, and may try again or close it.
+//! The programs of a guest that wait for a part of its system, which cannot come as the computer has no connection or
+//! the publisher's server cannot be reached: the user is told of each, and may try again or close it.
 //!
 //! The kernel says when a program begins to wait, and when it no longer does ([`Bringing::on_waits`]). Nothing here
 //! looks after them, and nothing waits for a time to pass.
@@ -29,23 +29,21 @@ struct One {
 }
 
 struct Waiting {
-    distribution: String,
+    guest: String,
     by: Weak<Bringing>,
     shows: Shows,
     all: Mutex<BTreeMap<u64, One>>,
 }
 
-/// Has the user told of the programs of `distribution` that wait for what `by` brings.
-pub fn tell(distribution: &str, by: &Arc<Bringing>) {
-    let own = std::env::current_exe().ok();
-    let programs = own.and_then(|own| own.parent().map(PathBuf::from));
-    let programs = programs.unwrap_or_default();
+/// Has the user told of the programs of `guest` that wait for what `by` brings, by the program `program` that shows
+/// notices.
+pub fn tell(guest: &str, by: &Arc<Bringing>, program: PathBuf) {
     let shows: Shows = Box::new(move |about, answered| {
-        let notice = Notice::show(&programs, about, answered)?;
+        let notice = Notice::show(&program, about, answered)?;
         Ok(Box::new(notice))
     });
     let waiting = Arc::new(Waiting {
-        distribution: distribution.to_owned(),
+        guest: guest.to_owned(),
         by: Arc::downgrade(by),
         shows,
         all: Mutex::default(),
@@ -82,7 +80,7 @@ impl Waiting {
         one.turn += 1;
         let about = About::Waits {
             name: one.waiter.name.clone(),
-            distribution: self.distribution.clone(),
+            guest: self.guest.clone(),
             number: one.waiter.seen,
             at_terminal: one.waiter.at_terminal,
         };
@@ -90,10 +88,7 @@ impl Waiting {
         let answered = Box::new(move |answer| of.answered(number, turn, answer));
         match (self.shows)(&about, answered) {
             Ok(notice) => one.notice = Some(notice),
-            Err(why) => eprintln!(
-                "dsl-hostd: nobody is told that {} waits: {why}",
-                one.waiter.name
-            ),
+            Err(why) => eprintln!("nobody is told that {} waits: {why}", one.waiter.name),
         }
     }
 
@@ -147,7 +142,7 @@ mod tests {
             Ok(Box::new(Fake(say.clone())))
         });
         let waiting = Arc::new(Waiting {
-            distribution: "ubuntu-24.04".into(),
+            guest: "ubuntu-24.04".into(),
             by: Weak::new(),
             shows,
             all: Mutex::default(),

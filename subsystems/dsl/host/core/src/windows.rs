@@ -31,6 +31,9 @@ mod memory;
 #[path = "windows/names.mingw.rs"]
 pub mod names;
 #[cfg(windows)]
+#[path = "windows/of_program.mingw.rs"]
+pub mod of_program;
+#[cfg(windows)]
 #[path = "windows/program.mingw.rs"]
 pub mod program;
 #[cfg(windows)]

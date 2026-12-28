@@ -1,6 +1,7 @@
 //! DSL's host side: its distributions, its one kernel process, and the service that runs them.
 //!
 //! - [`absent`]: an app that is opened without a connection while nothing of it is on this computer.
+//! - [`connected`]: what is opened waits for a connection, and the user is told.
 //! - [`blank_disk`]: the file of an ext4, before the guest makes it.
 //! - [`channels`]: the places where DSL's programs and the guest reach the service.
 //! - [`choosing`]: which distribution is meant when none is named.
@@ -31,6 +32,7 @@
 //! - [`log`]: where the service, which has no terminal, says what went wrong.
 //! - [`looking`]: whether a shell or a window of the guest is open.
 //! - `moving`: copies a distribution to another drive.
+//! - [`notices`]: how DSL shows those.
 //! - [`notice`]: tells the user that something waits for the internet, and hears what they choose.
 //! - [`orders`]: what the service tells the guest's kernel while it runs.
 //! - [`own_settings`]: the settings of each distribution, as WSL has them in `/etc/wsl.conf`.
@@ -63,6 +65,7 @@ pub mod channels;
 pub mod choosing;
 pub mod command_line;
 pub mod commands;
+pub mod connected;
 pub mod container;
 pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
@@ -93,6 +96,7 @@ pub mod looking;
 pub mod maintenance;
 mod moving;
 pub mod notice;
+pub mod notices;
 pub mod orders;
 pub mod own_settings;
 pub mod parts;
