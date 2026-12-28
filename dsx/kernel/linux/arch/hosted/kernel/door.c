@@ -274,7 +274,6 @@ static bool begins_outside(long number, const unsigned long *arguments)
 	case __NR_exit:
 	case __NR_exit_group:
 	case __NR_unshare:
-	case __NR_rt_sigreturn:
 	case __NR_rt_sigsuspend:
 	case __NR_rt_sigtimedwait:
 	case __NR_nanosleep:
@@ -317,17 +316,33 @@ static bool begins_outside(long number, const unsigned long *arguments)
 static struct hosted_door *ends(struct pt_regs *at)
 {
 	struct thread_struct *thread = &current->thread;
+	unsigned long work;
 
 	local_irq_disable();
-	/*
-	 * What a call put off to its end, as the last hold of a file that it closed (task_work_add()). With
-	 * anything that leaves the compartment all of it is done there.
-	 */
-	while (!(WORK & _TIF_NOTIFY_RESUME) &&
-	       (read_thread_flags() & (WORK | _TIF_NOTIFY_RESUME)) == _TIF_NOTIFY_RESUME) {
-		local_irq_enable();
-		resume_user_mode_work(&thread->regs);
-		local_irq_disable();
+	for (;;) {
+		work = read_thread_flags();
+		if ((work & (WORK | WATCHED)) == _TIF_SIGPENDING) {
+			bool begun;
+
+			/* A handler of the program's begins here. Any other signal leaves with the rest below. */
+			local_irq_enable();
+			begun = hosted_signals_inside();
+			local_irq_disable();
+			if (!begun)
+				break;
+		} else if (!(WORK & _TIF_NOTIFY_RESUME) &&
+			   (work & (WORK | _TIF_NOTIFY_RESUME)) == _TIF_NOTIFY_RESUME) {
+			/*
+			 * What a call put off to its end, as the last hold of a file that it closed
+			 * (task_work_add()). With anything that leaves the compartment all of it is done
+			 * there.
+			 */
+			local_irq_enable();
+			resume_user_mode_work(&thread->regs);
+			local_irq_disable();
+		} else {
+			break;
+		}
 	}
 	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
 	    READ_ONCE(thread->wanted) || hosted_debug_owed(current))
@@ -337,6 +352,20 @@ static struct hosted_door *ends(struct pt_regs *at)
 	*at = thread->regs;
 	hosted_spent_returns();
 	return &thread->door;
+}
+
+/*
+ * A program ends in the kernel's process, whoever ends it: a signal that kills it may come while another one's
+ * handler is begun here. The linker sends every caller here (--wrap in the Makefile), but for the call that
+ * begins outside.
+ */
+void __noreturn __real_do_group_exit(int code);
+void __noreturn __wrap_do_group_exit(int code);
+
+void __noreturn __wrap_do_group_exit(int code)
+{
+	hosted_go_outside();
+	__real_do_group_exit(code);
 }
 
 /* The start of it: nothing changed yet. */

@@ -31,6 +31,7 @@ void __init hosted_door_finds(void)
 	asm("cpuid" : "+a" (a), "=b" (b), "+c" (c), "=d" (d));
 	hosted_inside_smap = b & FEATURE_SMAP;
 	hosted_inside_window = WINDOW;
+	hosted_signal_finds();
 }
 
 /* The bits of the processor's error code of a page fault. */

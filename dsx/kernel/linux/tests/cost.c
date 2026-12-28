@@ -173,7 +173,71 @@ __asm__(
 "	.globl handled\n"
 "handled:	movl $15, %eax\n"
 "	syscall\n"
-"	ud2\n");
+"	ud2\n"
+/* signals_itself(): the sixteen vectors, and rbx, r12 to r15, rdx, r8 and r9. */
+"	.globl signals_itself\n"
+"signals_itself:	pushq %rbx\n"
+"	pushq %r12\n"
+"	pushq %r13\n"
+"	pushq %r14\n"
+"	pushq %r15\n"
+"	pushq %rdx\n"
+"	.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+"	movdqu \\n * 16(%rsi), %xmm\\n\n"
+"	.endr\n"
+"	movq 256(%rsi), %rbx\n"
+"	movq 264(%rsi), %r12\n"
+"	movq 272(%rsi), %r13\n"
+"	movq 280(%rsi), %r14\n"
+"	movq 288(%rsi), %r15\n"
+"	movq 296(%rsi), %rdx\n"
+"	movq 304(%rsi), %r8\n"
+"	movq 312(%rsi), %r9\n"
+"	movl $10, %esi\n"
+"	movl $62, %eax\n"
+"	syscall\n"
+"	popq %rcx\n"
+"	.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+"	movdqu %xmm\\n, \\n * 16(%rcx)\n"
+"	.endr\n"
+"	movq %rbx, 256(%rcx)\n"
+"	movq %r12, 264(%rcx)\n"
+"	movq %r13, 272(%rcx)\n"
+"	movq %r14, 280(%rcx)\n"
+"	movq %r15, 288(%rcx)\n"
+"	movq %rdx, 296(%rcx)\n"
+"	movq %r8, 304(%rcx)\n"
+"	movq %r9, 312(%rcx)\n"
+"	popq %r15\n"
+"	popq %r14\n"
+"	popq %r13\n"
+"	popq %r12\n"
+"	popq %rbx\n"
+"	ret\n"
+"	.globl spoils_vectors\n"
+"spoils_vectors:\n"
+"	.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+"	pcmpeqd %xmm\\n, %xmm\\n\n"
+"	.endr\n"
+"	ret\n");
+
+#define VECTOR_WORDS 32UL
+/* In words of the context a handler is given: rdx, and where the extended state is. */
+#define FRAME_THIRD 17
+#define FRAME_THIRD_KEPT (VECTOR_WORDS + 5)
+/* The words there of the fourth vector, and what breaks the state: MXCSR's bits, and which parts there are. */
+#define STATE_VECTOR 26
+static word *state_of(word *context)
+{
+	return (word *)context[28];
+}
+static void breaks(word *context, int how)
+{
+	if (how)
+		state_of(context)[64] = ~0UL;
+	else
+		((half *)state_of(context))[6] = ~0U;
+}
 
 #elif defined(__aarch64__)
 
@@ -267,7 +331,64 @@ __asm__(
 "	.globl handled\n"
 "handled:	mov x8, #139\n"
 "	svc #0\n"
-"	brk #1\n");
+"	brk #1\n"
+/* signals_itself(): the first sixteen vectors, and x19 to x23, x2, x3 and x4. */
+"	.globl signals_itself\n"
+"signals_itself:	stp x19, x20, [sp, #-128]!\n"
+"	stp x21, x22, [sp, #16]\n"
+"	stp x23, x2, [sp, #32]\n"
+"	stp d8, d9, [sp, #48]\n"
+"	stp d10, d11, [sp, #64]\n"
+"	stp d12, d13, [sp, #80]\n"
+"	stp d14, d15, [sp, #96]\n"
+"	.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+"	ldr q\\n, [x1, #\\n * 16]\n"
+"	.endr\n"
+"	ldp x19, x20, [x1, #256]\n"
+"	ldp x21, x22, [x1, #272]\n"
+"	ldp x23, x2, [x1, #288]\n"
+"	ldp x3, x4, [x1, #304]\n"
+"	mov x1, #10\n"
+"	mov x8, #129\n"
+"	svc #0\n"
+"	ldr x5, [sp, #40]\n"
+"	.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+"	str q\\n, [x5, #\\n * 16]\n"
+"	.endr\n"
+"	stp x19, x20, [x5, #256]\n"
+"	stp x21, x22, [x5, #272]\n"
+"	stp x23, x2, [x5, #288]\n"
+"	stp x3, x4, [x5, #304]\n"
+"	ldp d14, d15, [sp, #96]\n"
+"	ldp d12, d13, [sp, #80]\n"
+"	ldp d10, d11, [sp, #64]\n"
+"	ldp d8, d9, [sp, #48]\n"
+"	ldr x23, [sp, #32]\n"
+"	ldp x21, x22, [sp, #16]\n"
+"	ldp x19, x20, [sp], #128\n"
+"	ret\n"
+/* A handler keeps d8 to d15 for whoever calls it, but nobody calls this one. */
+"	.globl spoils_vectors\n"
+"spoils_vectors:\n"
+"	.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+"	movi v\\n\\().16b, #255\n"
+"	.endr\n"
+"	ret\n");
+
+#define VECTOR_WORDS 32UL
+/* In words of the context a handler is given: x2. The records begin at the 58th. */
+#define FRAME_THIRD 25
+#define FRAME_THIRD_KEPT (VECTOR_WORDS + 5)
+#define STATE_VECTOR 8
+static word *state_of(word *context)
+{
+	return context + 58;
+}
+/* The first record says that it is no record, or that it is too short for one. */
+static void breaks(word *context, int how)
+{
+	((half *)state_of(context))[1] = how ? 0 : 24;
+}
 
 #else
 #error "this processor has no calls here"
@@ -499,6 +620,9 @@ static void on_signal(int signal)
  * A signal the program sends itself: the call, the handler's frame with the thread's whole state in
  * it, and the way back from it, which gives the thread that state again.
  */
+static void ends_with(half status, half wanted, const char *what);
+static half child_that(void (*does)(void));
+
 static void time_signals(word rounds)
 {
 	/* SA_RESTORER: the handler returns to `handled`. No signal is held back meanwhile. */
@@ -519,6 +643,80 @@ static void time_signals(word rounds)
 		must(-1, "a signal was not handled");
 	tell("a signal of its own, handled", rounds, 2000);
 	say_calls(rounds);
+}
+
+/*
+ * x_fr33_a_handler_gives_the_thread_back_what_it_had
+ *
+ * A handler that spoils the vectors leaves the thread with its own, what it writes to its frame is what the
+ * thread has then, and a frame that no processor takes ends the program and nothing else.
+ */
+#define KEPT 40UL
+/* Loads what `with` has, sends this process, which is `self`, a signal, and writes what it has then to `after`. */
+void signals_itself(long self, const word *with, word *after);
+void spoils_vectors(void);
+
+static enum { SPOILS, CHANGES, BREAKS_FIRST, BREAKS_SECOND } handler_does;
+
+static void on_signal_with(int signal, void *about, word *context)
+{
+	(void)signal;
+	(void)about;
+	signals++;
+	if (handler_does == CHANGES) {
+		context[FRAME_THIRD] = 12345;
+		state_of(context)[STATE_VECTOR] = 54321;
+	}
+	if (handler_does >= BREAKS_FIRST)
+		breaks(context, handler_does == BREAKS_SECOND);
+	spoils_vectors();
+}
+
+static void takes_signals(void)
+{
+	/* SA_SIGINFO and SA_RESTORER. */
+	struct { void (*handler)(int, void *, word *); word flags; void (*restorer)(void); word held; } action = {
+		on_signal_with, 0x04000004, handled, 0,
+	};
+	long self = call(GETPID, 0, 0, 0, 0, 0, 0);
+	word with[KEPT], after[KEPT], at, round;
+
+	must(call(SIGACTION, SIGUSR1, (long)&action, 0, sizeof(action.held), 0, 0), "rt_sigaction");
+	for (at = 0; at < KEPT; at++)
+		with[at] = (at + 1) * 0x9e3779b97f4a7c15UL;
+	for (round = 0; round < 64; round++) {
+		signals = 0;
+		signals_itself(self, with, after);
+		if (signals != 1)
+			leave(2);
+		for (at = 0; at < KEPT; at++) {
+			word is = with[at];
+
+			if (handler_does == CHANGES && at == FRAME_THIRD_KEPT)
+				is = 12345;
+			/* The first half of the fourth vector. */
+			if (handler_does == CHANGES && at == 6)
+				is = 54321;
+			if (after[at] != is)
+				leave(3);
+		}
+	}
+	leave(ANSWER);
+}
+
+static void check_signals(void)
+{
+	half status;
+
+	handler_does = SPOILS;
+	ends_with(child_that(takes_signals), ANSWER << 8, "a program whose handler spoils the vectors");
+	handler_does = CHANGES;
+	ends_with(child_that(takes_signals), ANSWER << 8, "a program whose handler changes its frame");
+	for (handler_does = BREAKS_FIRST; handler_does <= BREAKS_SECOND; handler_does++) {
+		status = child_that(takes_signals);
+		/* With or without a dump of its memory. */
+		ends_with(status & 0x7f, 11, "a program whose handler breaks its frame");
+	}
 }
 
 /*
@@ -2998,6 +3196,7 @@ void begin(word *start)
 	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
 	time_calls(ROUNDS / part);
 	time_signals(ROUNDS / part);
+	check_signals();
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
 	time_new((part == 1 ? 256 : 16) * MIB / PAGE, 1);
