@@ -225,7 +225,10 @@ __asm__(
 /* In words of the context a handler is given: rdx, and where the extended state is. */
 #define FRAME_THIRD 17
 #define FRAME_THIRD_KEPT (VECTOR_WORDS + 5)
-/* The words there of the fourth vector, and what breaks the state: MXCSR's bits, and which parts there are. */
+/*
+ * The words there of the fourth vector, and what breaks the state: MXCSR's bits, which parts there are, the word
+ * behind that, which is a zero, and MXCSR's bits where no part has values.
+ */
 #define STATE_VECTOR 26
 static word *state_of(word *context)
 {
@@ -233,10 +236,16 @@ static word *state_of(word *context)
 }
 static void breaks(word *context, int how)
 {
-	if (how)
-		state_of(context)[64] = ~0UL;
-	else
-		((half *)state_of(context))[6] = ~0U;
+	word *state = state_of(context);
+
+	if (how == 0 || how == 3)
+		((half *)state)[6] = ~0U;
+	if (how == 1)
+		state[64] = ~0UL;
+	if (how == 2)
+		state[65] = 1;
+	if (how == 3)
+		state[64] = 0;
 }
 
 #elif defined(__aarch64__)
@@ -384,10 +393,19 @@ static word *state_of(word *context)
 {
 	return context + 58;
 }
-/* The first record says that it is no record, or that it is too short for one. */
+/* The first record has a length that none has or none at all, is of a kind that nobody knows, or is the end. */
 static void breaks(word *context, int how)
 {
-	((half *)state_of(context))[1] = how ? 0 : 24;
+	half *record = (half *)state_of(context);
+
+	if (how == 0)
+		record[1] = 24;
+	if (how == 1 || how == 3)
+		record[1] = 0;
+	if (how == 2)
+		record[0] = 0x12345678;
+	if (how == 3)
+		record[0] = 0;
 }
 
 #else
@@ -656,7 +674,10 @@ static void time_signals(word rounds)
 void signals_itself(long self, const word *with, word *after);
 void spoils_vectors(void);
 
-static enum { SPOILS, CHANGES, BREAKS_FIRST, BREAKS_SECOND } handler_does;
+/* The ways that breaks() has. */
+#define WAYS_TO_BREAK 4
+static enum { SPOILS, CHANGES, BREAKS } handler_does;
+static int breaks_how;
 
 static void on_signal_with(int signal, void *about, word *context)
 {
@@ -667,8 +688,8 @@ static void on_signal_with(int signal, void *about, word *context)
 		context[FRAME_THIRD] = 12345;
 		state_of(context)[STATE_VECTOR] = 54321;
 	}
-	if (handler_does >= BREAKS_FIRST)
-		breaks(context, handler_does == BREAKS_SECOND);
+	if (handler_does == BREAKS)
+		breaks(context, breaks_how);
 	spoils_vectors();
 }
 
@@ -712,7 +733,8 @@ static void check_signals(void)
 	ends_with(child_that(takes_signals), ANSWER << 8, "a program whose handler spoils the vectors");
 	handler_does = CHANGES;
 	ends_with(child_that(takes_signals), ANSWER << 8, "a program whose handler changes its frame");
-	for (handler_does = BREAKS_FIRST; handler_does <= BREAKS_SECOND; handler_does++) {
+	handler_does = BREAKS;
+	for (breaks_how = 0; breaks_how < WAYS_TO_BREAK; breaks_how++) {
 		status = child_that(takes_signals);
 		/* With or without a dump of its memory. */
 		ends_with(status & 0x7f, 11, "a program whose handler breaks its frame");

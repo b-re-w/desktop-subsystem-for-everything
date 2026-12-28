@@ -142,8 +142,8 @@ static unsigned long extended_here(unsigned long area, unsigned long *features)
 
 /*
  * Whether the processor takes the `length` bytes at `area`, which are the program's word, for a thread that
- * has `parts`: as the host looks them over (into_compacted() in dsx/syscall/extended.rs). What only the kernel
- * may say in the header is cleared.
+ * has `parts`: as the host looks them over (takes() in dsx/syscall/extended.rs). The rest of the header, which
+ * no processor reads, is cleared.
  */
 static bool area_fits(unsigned long area, unsigned long length, unsigned long parts)
 {
@@ -151,16 +151,19 @@ static bool area_fits(unsigned long area, unsigned long length, unsigned long pa
 	struct _fpstate_64 *first = (struct _fpstate_64 *)area;
 	unsigned long needs;
 
-	if (header[0] & ~(u64)parts)
+	/* Behind the parts the header has two words that are zeros in the standard form. */
+	if ((header[0] & ~(u64)parts) || header[1] || header[2])
 		return false;
 	needs = area_length(header[0]);
 	if (!needs || needs > length)
 		return false;
-	memset(header + 1, 0, EXTENDED_HEADER - sizeof(*header));
 	/* The processor reads MXCSR also where no part that it belongs to has values. */
+	if (first->mxcsr & ~mxcsr_known)
+		return false;
+	memset(header + 1, 0, EXTENDED_HEADER - sizeof(*header));
 	if (!(header[0] & (BIT(1) | PART_AVX)))
 		first->mxcsr = MXCSR_BEGINS;
-	return !(first->mxcsr & ~mxcsr_known);
+	return true;
 }
 
 int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
