@@ -223,19 +223,25 @@ pub(super) fn with_folders(text: &str, is_short: bool) -> String {
             "runtime.syswow64" => r"C:\Windows\SysWOW64".to_owned(),
             "runtime.drivers" => r"C:\Windows\System32\drivers".to_owned(),
             "runtime.wbem" => format!(r"{system}\wbem"),
-            "runtime.windows" | "runtime.systemroot" => r"C:\Windows".to_owned(),
+            "runtime.windows" | "runtime.windir" | "runtime.systemroot" => r"C:\Windows".to_owned(),
             "runtime.inf" => r"C:\Windows\INF".to_owned(),
             "runtime.fonts" => r"C:\Windows\Fonts".to_owned(),
             "runtime.help" => r"C:\Windows\Help".to_owned(),
             "runtime.programfiles" => programs.to_owned(),
+            "runtime.programfilesx86" => r"C:\Program Files (x86)".to_owned(),
             "runtime.commonfiles" => format!(r"{programs}\Common Files"),
             "runtime.programdata" => r"C:\ProgramData".to_owned(),
             "runtime.public" => r"C:\Users\Public".to_owned(),
+            // By the name that it had before Windows Vista.
+            "runtime.documentssettings" => r"C:\Users".to_owned(),
             "runtime.userprofile" => r"C:\Users\Default".to_owned(),
             "runtime.bootdrive" => "C:".to_owned(),
             "runtime.apppatch" => r"C:\Windows\apppatch".to_owned(),
             "runtime.system" => r"C:\Windows\System".to_owned(),
             "runtime.startmenu" => r"C:\ProgramData\Microsoft\Windows\Start Menu".to_owned(),
+            "runtime.startup" => {
+                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup".to_owned()
+            }
             _ => format!("$({name})"),
         };
         whole.push_str(&folder);
