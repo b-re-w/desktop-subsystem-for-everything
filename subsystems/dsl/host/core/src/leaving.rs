@@ -20,7 +20,7 @@ pub fn leave(state: &Path) -> Result<(), String> {
     let at = |why: io::Error| format!("{}: {why}", state.display());
     let running = Running::take(state).map_err(at)?.ok_or("DSL still runs")?;
     menu::clear(state, &[])?;
-    maintenance::clear(state)?;
+    maintenance::of(state)?.clear()?;
     let kept = [
         layout::installed(state),
         layout::default_distribution(state),

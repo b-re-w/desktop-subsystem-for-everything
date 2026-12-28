@@ -211,7 +211,8 @@ fn next_day(state: &Path) -> Option<Day> {
 
 /// Has the host's maintenance run DSL's on the next day on which something goes, or never.
 fn follow(state: &Path) {
-    if let Err(why) = maintenance::follow(state, next_day(state)) {
+    let asked = maintenance::of(state).and_then(|run| run.follow(next_day(state)));
+    if let Err(why) = asked {
         eprintln!("dsl: the host's maintenance is not asked: {why}");
     }
 }
@@ -267,7 +268,7 @@ pub fn tidy(state: &Path) -> Result<(), String> {
         problems.extend(change(state, id, asked).err());
     }
     // The run that was asked for is this one.
-    maintenance::ran(state)?;
+    maintenance::of(state)?.ran()?;
     follow(state);
     match problems.is_empty() {
         true => Ok(()),
