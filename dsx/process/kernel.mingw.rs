@@ -878,7 +878,8 @@ impl crate::guests::Process for Guest {
     }
 
     fn over(&self) {
-        super::over(self.watch.child())
+        super::over(self.watch.child());
+        self.control.over();
     }
 
     fn stop(&self, place: u32) {

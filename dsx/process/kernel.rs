@@ -165,6 +165,13 @@ impl Controls {
         !self.channel.closed()
     }
 
+    /// The host was told to end the process, and runs no more of its code ([`over`]). Whoever waits for its
+    /// answer goes on now. The host takes its memory apart first, for up to seconds, before it says that the
+    /// process ended.
+    pub fn over(&self) {
+        self.channel.close();
+    }
+
     /// What the control is with, in words, for a report of a process that does not answer. It waits
     /// for nothing.
     pub fn doing(&self) -> String {
