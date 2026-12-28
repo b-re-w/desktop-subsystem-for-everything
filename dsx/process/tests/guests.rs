@@ -1875,6 +1875,11 @@ fn x_fr23_a_process_is_kept_for_the_next_child_of_the_same_program_alone() {
     };
     let _ = children.guests.make_socket(next.thread, kind);
     assert!(!children.ends(next, true), "a socket of its may be there");
+
+    // Three in a row left none, so one is made as the next child begins, and there are never two. The
+    // child after it leaves its own again.
+    let next = children.begins(MAKER);
+    assert!(!children.ends(next, true), "one is there already");
     let next = children.begins(MAKER);
     assert!(children.ends(next, true));
 }
