@@ -280,6 +280,20 @@ impl Power {
         };
         self.shells
             .tell_guest(kernel_of(id), Body::StartDistribution(start));
+        // Only by force one ends that did not come up. What was said of it before this, or before there was
+        // anybody to hear it, was of nothing that the guest knows.
+        if self.session.is_ending(id) {
+            self.tell_stop(id, true);
+        }
+    }
+
+    fn tell_stop(&self, id: &str, force: bool) {
+        let kernel = kernel_of(id);
+        let id = id.to_owned();
+        self.shells.tell_guest(
+            kernel,
+            Body::StopDistribution(StopDistribution { id, force }),
+        );
     }
 
     /// The user of a distribution installed something there.
@@ -306,13 +320,11 @@ impl Power {
 
     /// Ends the distribution `id`, and waits until it is off. The others go on.
     pub fn stop(&self, id: &str, force: bool) {
-        if self.session.begin_end(id, force) {
-            let id = id.to_owned();
-            let kernel = kernel_of(&id).to_owned();
-            let stop = Body::StopDistribution(StopDistribution { id, force });
-            self.shells.tell_guest(&kernel, stop);
+        let end = self.session.begin_end(id, force);
+        if end.begins {
+            self.tell_stop(id, force);
         }
-        self.session.wait_until_off(id);
+        self.session.wait_until_off(&end);
     }
 
     /// Ends the distribution `id`, and has whatever kernel has them let go of all of its files. It starts for
@@ -525,12 +537,15 @@ pub mod tests {
     use super::*;
     use crate::looking::tests::counting;
     use crate::own_settings::Setting;
+    use crate::session::tests::ends;
     use dsl_base_protocol::decode;
     use dsl_base_protocol::types::Settings;
     use dsx_api::answers::Answers;
     use dsx_transport::memory::{connection_pair, MemoryConnection};
+    use dsx_transport::{FrameSender, TransportError};
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::time::Duration;
 
     /// Gives each kernel that starts to the test, with the first program's end of its connection.
     pub struct Started(pub Mutex<Sender<Process>>, pub Arc<Shells>);
@@ -655,7 +670,7 @@ pub mod tests {
         assert!(matches!(told(&mut other), Body::PowerOff(_)));
         assert!(!stopping.is_finished(), "its kernel still runs");
         assert!(!off(&power, &b));
-        stopping.join().unwrap();
+        ends("the end of b", stopping);
         assert!(power.session.is_on("a"));
         // One that is off is not asked to end, so the next word is of `a`.
         power.stop("b", true);
@@ -663,6 +678,81 @@ pub mod tests {
         assert!(matches!(told(&mut guest), Body::PowerOff(_)));
         assert!(off(&power, &a), "it was the last");
         assert!(power.start("a").is_err());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    /// The way to a first program, on which something else happens as soon as a distribution is told to end.
+    struct Meanwhile<F>(Option<F>);
+
+    impl<F: FnOnce() + Send> FrameSender for Meanwhile<F> {
+        fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+            if matches!(decode(frame), Ok(Body::StopDistribution(_))) {
+                if let Some(happens) = self.0.take() {
+                    happens();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn l_fr13_whoever_ends_a_distribution_hears_it_although_another_starts_it_at_once() {
+        let (power, kernels, state) = power("crossed");
+        let (_a, _guest) = there(&power, &kernels);
+        power.session.up("a");
+        power.start("b").unwrap();
+        let (_b, _other) = there(&power, &kernels);
+        power.session.up("b");
+        // All of it before the one who ends it begins to wait: it ends, its kernel goes and a shell opens.
+        let session = Arc::clone(&power.session);
+        let happens = move || {
+            session.ended("b", "");
+            let (why, failed, again) = (String::new(), false, false);
+            session.kernel_ended("b", &KernelEnd { why, failed, again });
+            assert_eq!(session.begin("b"), Ok(true));
+        };
+        let way = Box::new(Meanwhile(Some(happens)));
+        power.shells.guest_is_there("b", Some(way));
+        let stopping = {
+            let power = Arc::clone(&power);
+            std::thread::spawn(move || power.stop("b", false))
+        };
+        ends("the end of b, which is on again", stopping);
+        assert!(power.session.is_on("b"), "the other one has it");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_one_that_is_ended_by_force_before_its_kernel_is_there_ends() {
+        let (power, kernels, state) = power("forced");
+        let (_a, _guest) = there(&power, &kernels);
+        power.session.up("a");
+        power.start("b").unwrap();
+        let (b, mut other) = kernels.recv().unwrap();
+        let stopping = {
+            let power = Arc::clone(&power);
+            std::thread::spawn(move || power.stop("b", true))
+        };
+        while !power.session.is_ending("b") {
+            std::thread::yield_now();
+        }
+        power.guest_is_there(&b);
+        // The guest knows nothing of `b` before it is told to start it.
+        let mut starts = false;
+        loop {
+            let frame = other.recv(Some(Duration::from_secs(20)));
+            match decode(&frame.expect("the guest is not told to end what it was told to start")) {
+                Ok(Body::StartDistribution(_)) => starts = true,
+                Ok(Body::StopDistribution(stop)) if starts => break assert!(stop.force),
+                _ => {}
+            }
+        }
+        power.ended("b", "");
+        assert!(!off(&power, &b));
+        ends("the end of b", stopping);
+        // It can be had again.
+        power.start("b").unwrap();
+        assert_eq!(started(&mut there(&power, &kernels).1).id, "b");
         std::fs::remove_dir_all(state).unwrap();
     }
 
@@ -744,7 +834,7 @@ pub mod tests {
                 failure: failure.into(),
             };
             power.disks_removed(&power.kernels.of("a").unwrap(), removed);
-            releasing.join().unwrap()
+            ends("that its files are let go of", releasing)
         };
         let why = releasing(&power, &mut guest, "a program has it").unwrap_err();
         assert!(why.contains("a program has it"), "{why}");
@@ -780,7 +870,7 @@ pub mod tests {
             power.ended(id, "");
             assert!(matches!(told(first), Body::PowerOff(_)));
             off(&power, guest);
-            releasing.join().unwrap()
+            ends("that its files are let go of", releasing)
         };
         assert_eq!(release("b", &b, &mut other), Ok(true));
         assert!(power.start("b").is_err());
@@ -811,7 +901,7 @@ pub mod tests {
         power.ended("a", "");
         let start = started(&mut guest);
         assert!(start.export && start.id == "a");
-        exporting.join().unwrap();
+        ends("that the tarball is what comes next", exporting);
         assert!(command.recv(None).unwrap().is_empty());
         // It ended before it wrote anything, and the guest goes with it.
         power.ended("a", "");
@@ -851,7 +941,7 @@ pub mod tests {
                 panic!("the guest was asked for something else");
             };
             power.shells.opened(told.shell, Err("no".into()));
-            opening.join().unwrap();
+            ends("the answer for the shell", opening);
             (told.user, told.user_or_root)
         };
         assert_eq!(asked(""), ("root".into(), true));
@@ -887,7 +977,7 @@ pub mod tests {
         power
             .shells
             .opened(number, Ok(Box::new(connection_pair().0)));
-        let first = opening.join().unwrap().unwrap();
+        let first = ends("the answer for the shell", opening).unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 0, "a shell is open");
 
         // The first ends while another opens.
@@ -896,7 +986,7 @@ pub mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 0, "a shell opens");
         // One that did not open is over as well.
         power.shells.opened(number, Err("no room".into()));
-        assert!(opening.join().unwrap().is_err());
+        assert!(ends("the answer for the shell", opening).is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(state).unwrap();
     }

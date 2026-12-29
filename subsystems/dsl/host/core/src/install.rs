@@ -36,14 +36,20 @@ pub trait Host {
     fn room(&self, folder: &Path) -> io::Result<u64>;
     /// Tells the user what is being done.
     fn say(&mut self, what: &str);
+    /// Hears how far a download is.
+    fn progress(&self) -> fetch::Progress;
 }
 
 /// This computer.
-pub struct Computer;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Computer {
+    /// A program reads how far it is, and has words of its own for what is being done.
+    pub as_json: bool,
+}
 
 impl Host for Computer {
     fn fetch(&mut self, pin: &Pin, to: &Path) -> Result<(), String> {
-        fetch::fetch(pin, to)
+        fetch::fetch(pin, to, self.progress())
     }
 
     fn in_pieces(&self, pin: &Pin) -> Option<Way> {
@@ -56,7 +62,16 @@ impl Host for Computer {
     }
 
     fn say(&mut self, what: &str) {
-        eprintln!("dsl: {what}");
+        if !self.as_json {
+            eprintln!("dsl: {what}");
+        }
+    }
+
+    fn progress(&self) -> fetch::Progress {
+        match self.as_json {
+            true => fetch::Progress::as_json(),
+            false => fetch::Progress::new(),
+        }
     }
 }
 
@@ -155,7 +170,7 @@ pub fn install(
         host.say(&format!("getting what {id} starts with"));
         // In the folder that stays when this is cut off, so that the next try goes on.
         let system = work.join(layout::SYSTEM);
-        let mut progress = fetch::Progress::new();
+        let mut progress = host.progress();
         system_pieces::make(&way, &system, &mut |came, all| progress.at(came, all))
             .map_err(|why| format!("{id} could not be had: {why}"))?;
         drop(progress);
@@ -462,6 +477,10 @@ mod tests {
         }
 
         fn say(&mut self, _what: &str) {}
+
+        fn progress(&self) -> fetch::Progress {
+            fetch::Progress::new()
+        }
     }
 
     #[test]
@@ -520,6 +539,10 @@ mod tests {
         }
 
         fn say(&mut self, _what: &str) {}
+
+        fn progress(&self) -> fetch::Progress {
+            fetch::Progress::new()
+        }
     }
 
     /// A tarball of no files, compressed as a publisher's is.
