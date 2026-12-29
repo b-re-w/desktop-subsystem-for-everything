@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use dsl_host_core::layout;
@@ -178,6 +178,21 @@ impl Drop for Start<'_> {
     }
 }
 
+/// Closes the windows and waits until nothing of them runs on the host.
+fn close(windows: &[isize]) {
+    let (_, manager) = process_of(window_manager());
+    let hosts: Vec<_> = windows.iter().map(|hwnd| process_of(*hwnd)).collect();
+    for hwnd in windows {
+        // SAFETY: takes no pointers.
+        unsafe { PostMessageW(*hwnd as _, WM_CLOSE, 0, 0) };
+    }
+    for (_, host) in &hosts {
+        ends(host, "the program of a window");
+    }
+    // Nothing of the windows runs while no app does.
+    ends(&manager, "the window manager");
+}
+
 struct Log<'a>(&'a Shell);
 
 impl Drop for Log<'_> {
@@ -233,20 +248,102 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
             GetWindowTextW(new as _, title.as_mut_ptr(), title.len() as i32)
         };
         assert!(length > 0, "the window of {app} has no title");
-        hosts.push((app, process_of(new)));
+        hosts.push(process_of(new).0);
         known = windows;
     }
     // Each app has a program of its own, so one that hangs takes no other's window with it.
-    assert_ne!(hosts[0].1 .0, hosts[1].1 .0);
+    assert_ne!(hosts[0], hosts[1]);
+    close(&known);
+}
 
-    let (_, manager) = process_of(window_manager());
-    for hwnd in known {
-        // SAFETY: takes no pointers.
-        unsafe { PostMessageW(hwnd as _, WM_CLOSE, 0, 0) };
+impl Shell {
+    /// Begins `dsl shell <words> -- <command>`, whose input stays open.
+    fn begin(&self, words: &[&str], command: &[&str]) -> Child {
+        let shell = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .arg("shell")
+            .args(words)
+            .arg("--")
+            .args(command)
+            .stdin(Stdio::piped())
+            .spawn();
+        shell.unwrap()
     }
-    for (app, (_, host)) in &hosts {
-        ends(host, app);
+}
+
+/// The app is typed in a shell, as the user, as root and by `sudo`, while another shell stays open.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
+    let shell = shell("shell-windows");
+    let _log = Log(&shell);
+    shell.say_faults();
+    shell.update();
+    let packages = ["foot", "xterm", "xwayland", "sudo", "dbus-user-session"];
+    shell.must(&[&["apt-get", "install", "--yes"][..], &packages].concat());
+    shell.script(
+        "useradd --create-home --shell /bin/bash ana
+         echo 'ana ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/ana
+         echo 'export DISPLAY=:77' > /home/ana/.bash_profile",
+    );
+    let ana = ["-u", "ana", "--cd", "~"];
+    let root = ["-u", "root", "--cd", "~"];
+    let has = |words: &[&str], command: &[&str]| {
+        let done = shell.run_as(None, words, command);
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    };
+
+    // Not one of them is there for a shell alone, and what is said of them leads somewhere.
+    let uid = has(&ana, &["id", "-u"]);
+    let services = [
+        "dsl-compositor-0.service".to_owned(),
+        format!("dsl-compositor-{uid}.service"),
+        format!("dsl-session-{uid}.service"),
+        format!("user@{uid}.service"),
+    ];
+    let services: Vec<&str> = services.iter().map(String::as_str).collect();
+    let open = shell.begin(&ana, &["cat"]);
+    assert_eq!(shell.states(&services), ["inactive"; 4]);
+    let runtime = format!("/run/user/{uid}");
+    assert_eq!(has(&ana, &["printenv", "XDG_RUNTIME_DIR"]), runtime);
+    assert_eq!(has(&ana, &["stat", "-c", "%a:%U", &runtime]), "700:ana");
+    for name in ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"] {
+        assert_ne!(has(&ana, &["printenv", name]), "", "{name}");
     }
-    // Nothing of the windows runs while no app does.
-    ends(&manager, "the window manager");
+    // The user's own profile has the last word.
+    let login = has(&ana, &["bash", "--login", "-c", "printenv DISPLAY"]);
+    assert_eq!(login, ":77");
+    assert_eq!(shell.states(&services), ["inactive"; 4]);
+
+    for (words, command) in [
+        (&root, &["foot"][..]),
+        (&root, &["xterm"]),
+        (&ana, &["foot"]),
+        (&ana, &["xterm"]),
+        (&ana, &["sudo", "xterm"]),
+    ] {
+        assert!(task_windows_of(&WINDOW_NAMES).is_empty());
+        let begin = Instant::now();
+        let mut app = shell.begin(words, command);
+        let windows = shown(1);
+        println!(
+            "== {words:?} {command:?}: a window after {:.1?}",
+            begin.elapsed()
+        );
+        assert_eq!(app.try_wait().unwrap(), None, "{command:?} does not go on");
+        close(&windows);
+        app.wait().unwrap();
+    }
+    // The first program that uses the user's D-Bus has the user's own systemd start, and reaches it.
+    let ask = ["busctl", "--user", "status", "org.freedesktop.systemd1"];
+    assert!(shell.run_as(None, &ana, &ask).status.success());
+    // The compositors and the session went with their last programs. systemd keeps a user's own for ten seconds
+    // after a login. One shell is still open.
+    for service in &services {
+        shell.wait_for_unit(service, "inactive");
+    }
+    // What was there before the login is there again.
+    assert!(shell.run_as(None, &ana, &ask).status.success());
+    drop(open);
 }

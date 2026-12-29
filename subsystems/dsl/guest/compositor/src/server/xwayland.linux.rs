@@ -1,17 +1,16 @@
 //! X11 apps, through the distribution's own Xwayland without a root window: one window of the
 //! host for each X window, and the window manager's side of X here.
 //!
-//! The X server runs only while an X11 app does. This program listens on the display itself,
+//! The X server runs only while an X11 app does. This program has the display's socket from systemd,
 //! starts the server when an app connects, hands it the socket, and ends it with the last app.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{SocketAddr, UnixListener};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,7 +20,7 @@ use dsx_guest_windows::types::{window_call::Call, AppDescribed, Edge};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Client, Resource};
+use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
@@ -41,8 +40,8 @@ use super::State;
 
 /// The name the X server is started by, and which smithay looks for.
 const SERVER: &str = "Xwayland";
-/// Says to the starter which descriptors are the display's sockets.
-const SOCKETS: &str = "DSL_X11_SOCKETS";
+/// Says to the starter which descriptor is the display's socket.
+const SOCKET: &str = "DSL_X11_SOCKET";
 /// What Xwayland draws with the GPU through, by the names it has them loaded by when it first needs
 /// them, and in place of the second the third. No package of it asks for them, and without them it
 /// aborts at its start.
@@ -58,7 +57,7 @@ pub fn start_as_server() -> Option<io::Error> {
     if Path::new(&name).file_name()? != SERVER {
         return None;
     }
-    let sockets = std::env::var(SOCKETS).unwrap_or_default();
+    let socket = std::env::var(SOCKET).unwrap_or_default();
     let Some(server) = real_server() else {
         return Some(io::Error::new(
             io::ErrorKind::NotFound,
@@ -71,10 +70,13 @@ pub fn start_as_server() -> Option<io::Error> {
     if !gpu {
         command.arg("-shm");
     }
-    for socket in sockets.split(',').filter(|socket| !socket.is_empty()) {
+    if !socket.is_empty() {
         command.arg("-listenfd").arg(socket);
     }
-    Some(command.env_remove(SOCKETS).exec())
+    // The kernel lets only the display's user and root reach its sockets, and `sudo` runs an app as root.
+    // By itself the server would turn root away.
+    command.arg("-ac");
+    Some(command.env_remove(SOCKET).exec())
 }
 
 /// Whether the distribution has what `server` draws with the GPU through. Otherwise it is to draw into
@@ -96,7 +98,7 @@ fn what_is_loaded(program: &Path, libraries: &[&str]) -> String {
         .arg("-version")
         .env("LD_TRACE_LOADED_OBJECTS", "1")
         .env("LD_PRELOAD", libraries.join(" "))
-        .env_remove(SOCKETS)
+        .env_remove(SOCKET)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -126,85 +128,16 @@ fn real_server() -> Option<PathBuf> {
         })
 }
 
-/// A display's place among the X displays: its lock and its sockets, removed at the end.
+/// The display that X11 apps are given, on which systemd listened before this program ran.
 struct Display {
     number: u32,
-    sockets: Vec<UnixListener>,
+    socket: UnixListener,
 }
 
 impl Display {
-    fn lock(number: u32) -> PathBuf {
-        format!("/tmp/.X{number}-lock").into()
-    }
-
-    fn socket(number: u32) -> PathBuf {
-        format!("/tmp/.X11-unix/X{number}").into()
-    }
-
-    fn open(number: u32) -> io::Result<Display> {
-        let lock = Self::lock(number);
-        let mut tried = false;
-        let mut file = loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock)
-            {
-                Ok(file) => break file,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && !tried => {
-                    // Another X server's, unless that one is gone.
-                    let holder = fs::read_to_string(&lock)?;
-                    let holder = holder.trim();
-                    if !holder.is_empty() && Path::new("/proc").join(holder).exists() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AddrInUse,
-                            format!("display :{number} is process {holder}'s"),
-                        ));
-                    }
-                    fs::remove_file(&lock)?;
-                    tried = true;
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        writeln!(file, "{:>10}", std::process::id())?;
-        let mut display = Display {
-            number,
-            sockets: Vec::new(),
-        };
-        let place = Self::socket(number);
-        if let Some(folder) = place.parent() {
-            if fs::create_dir(folder).is_ok() {
-                // Every user's X servers put their sockets here.
-                fs::set_permissions(folder, fs::Permissions::from_mode(0o1777))?;
-            }
-        }
-        let _ = fs::remove_file(&place);
-        display.sockets.push(UnixListener::bind(&place)?);
-        // Some apps look for the other kind of address first. Another distribution may have
-        // it, where the two share a network; the first is enough then.
-        let address = SocketAddr::from_abstract_name(place.as_os_str().as_bytes())?;
-        if let Ok(socket) = UnixListener::bind_addr(&address) {
-            display.sockets.push(socket);
-        }
-        for socket in &display.sockets {
-            socket.set_nonblocking(true)?;
-        }
-        Ok(display)
-    }
-
     /// Turns away the apps that wait, as there is no server for them.
     fn refuse(&self) {
-        for socket in &self.sockets {
-            while socket.accept().is_ok() {}
-        }
-    }
-}
-
-impl Drop for Display {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(Self::socket(self.number));
-        let _ = fs::remove_file(Self::lock(self.number));
+        while self.socket.accept().is_ok() {}
     }
 }
 
@@ -338,7 +271,7 @@ struct Server {
 #[derive(Default)]
 pub struct X11 {
     display: Option<Display>,
-    listening: Vec<RegistrationToken>,
+    listening: Option<RegistrationToken>,
     /// An app connected, and the server starts once the host said how its monitors are.
     called: bool,
     server: Option<Server>,
@@ -381,6 +314,35 @@ fn kept_open(socket: &UnixListener, kept: bool) {
     }
 }
 
+/// Starts the X server through the starter in `path`, which hands it the open `socket` too. smithay has
+/// the server listen at a display of smithay's choice as well, and removes the socket there is at any
+/// that has no lock. So it is told which one: never the first, a name of the user's own display.
+fn spawn_server(
+    display: &DisplayHandle,
+    path: &OsStr,
+    socket: RawFd,
+) -> io::Result<(XWayland, Client)> {
+    let socket = socket.to_string();
+    let spawn = |own: u32| {
+        XWayland::spawn(
+            display,
+            own,
+            [("PATH", path), (SOCKET, OsStr::new(&socket))],
+            false,
+            Stdio::null(),
+            Stdio::inherit(),
+            |_| {},
+        )
+    };
+    let is_taken = |tried: &io::Result<_>| {
+        (tried.as_ref()).is_err_and(|error: &io::Error| error.kind() == io::ErrorKind::AddrInUse)
+    };
+    (1..33)
+        .map(spawn)
+        .find(|tried| !is_taken(tried))
+        .unwrap_or_else(|| Err(io::ErrorKind::AddrInUse.into()))
+}
+
 fn process_handle(pid: u32) -> Option<OwnedFd> {
     // SAFETY: the call takes numbers only and returns a new descriptor or an error.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
@@ -402,49 +364,40 @@ fn starter() -> io::Result<PathBuf> {
 }
 
 impl State {
-    /// Takes the display apps are given (`DISPLAY`) and waits for the first X11 app.
-    pub fn listen_for_x11(&mut self) {
-        let number = std::env::var("DISPLAY")
-            .ok()
-            .and_then(|name| {
-                let name = name.rsplit_once(':')?.1;
-                name.split('.').next()?.parse().ok()
-            })
-            .unwrap_or(0);
-        match Display::open(number) {
-            Ok(display) => {
-                self.x11.display = Some(display);
-                self.wait_for_x11_app();
-            }
-            Err(error) => eprintln!("dsl-compositor: X11 apps cannot connect: {error}"),
-        }
+    /// Waits for the first X11 app on `socket`, the display that apps are given (`DISPLAY`).
+    pub fn listen_for_x11(&mut self, socket: UnixListener) {
+        let name = std::env::var("DISPLAY").unwrap_or_default();
+        let Ok(number) = name.trim_start_matches(':').parse() else {
+            eprintln!("dsl-compositor: X11 apps cannot connect: {name:?} is no display");
+            return;
+        };
+        self.x11.display = Some(Display { number, socket });
+        self.wait_for_x11_app();
     }
 
     fn wait_for_x11_app(&mut self) {
         let Some(display) = &self.x11.display else {
             return;
         };
-        for socket in &display.sockets {
-            let waits = socket.try_clone().map(|socket| {
-                self.handle.insert_source(
-                    Generic::new(socket, Interest::READ, Mode::Level),
-                    |_, _, state| {
-                        state.x11_called();
-                        Ok(PostAction::Continue)
-                    },
-                )
-            });
-            match waits {
-                Ok(Ok(token)) => self.x11.listening.push(token),
-                Ok(Err(error)) => eprintln!("dsl-compositor: X11 apps cannot connect: {error}"),
-                Err(error) => eprintln!("dsl-compositor: X11 apps cannot connect: {error}"),
-            }
+        let waits = display.socket.try_clone().map(|socket| {
+            self.handle.insert_source(
+                Generic::new(socket, Interest::READ, Mode::Level),
+                |_, _, state| {
+                    state.x11_called();
+                    Ok(PostAction::Continue)
+                },
+            )
+        });
+        match waits {
+            Ok(Ok(token)) => self.x11.listening = Some(token),
+            Ok(Err(error)) => eprintln!("dsl-compositor: X11 apps cannot connect: {error}"),
+            Err(error) => eprintln!("dsl-compositor: X11 apps cannot connect: {error}"),
         }
     }
 
     /// The first X11 app connected. It waits in the display's own queue.
     fn x11_called(&mut self) {
-        for token in self.x11.listening.drain(..) {
+        if let Some(token) = self.x11.listening.take() {
             self.handle.remove(token);
         }
         self.x11.called = true;
@@ -488,29 +441,9 @@ impl State {
             path.push(":");
             path.push(rest);
         }
-        let sockets: Vec<String> = display
-            .sockets
-            .iter()
-            .map(|socket| socket.as_raw_fd().to_string())
-            .collect();
-        for socket in &display.sockets {
-            kept_open(socket, true);
-        }
-        let started = XWayland::spawn(
-            &self.display,
-            None,
-            [
-                ("PATH".to_owned(), path),
-                (SOCKETS.to_owned(), sockets.join(",").into()),
-            ],
-            false,
-            Stdio::null(),
-            Stdio::inherit(),
-            |_| {},
-        );
-        for socket in &display.sockets {
-            kept_open(socket, false);
-        }
+        kept_open(&display.socket, true);
+        let started = spawn_server(&self.display, &path, display.socket.as_raw_fd());
+        kept_open(&display.socket, false);
         let (process, client) = started?;
         // smithay's own source would turn without end for a server that ended before it was
         // ready, so the pipe is watched here.

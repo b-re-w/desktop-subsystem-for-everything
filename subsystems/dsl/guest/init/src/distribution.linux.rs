@@ -23,7 +23,11 @@ use std::process::{Command, Stdio};
 use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
+use dsl_integration::root::Root;
+use dsl_integration::session::prepare::make_folders;
 use dsl_integration::shares::Shares;
+use dsl_integration::tree::Tree;
+use dsl_integration::user::{self, User};
 use dsl_integration_protocol::shares::Seen;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
@@ -325,6 +329,10 @@ impl Distribution<'_> {
         let first = settings::read(self.id, layers);
         let settings = effective(self.chosen, &first, self.sandbox);
         additions.extend(settings::additions(self.id, &settings));
+        let users = users_of(layers, &settings);
+        for (user, is_main) in &users {
+            additions.extend(crate::parts::of_user(user.uid, *is_main));
+        }
         // The host says which DNS servers it has once the guest runs.
         let mut entries = units::entries(&[], &additions);
         settings::leave_out(&mut entries, &settings);
@@ -385,6 +393,15 @@ impl Distribution<'_> {
                 Entry::Mask { path } => link(&below(&root, path)?, "/dev/null")?,
                 Entry::Link { path, target } => link(&below(&root, path)?, target)?,
                 Entry::Overlaid { .. } | Entry::OverlaidLink { .. } | Entry::Hidden { .. } => {}
+            }
+        }
+        for (user, is_main) in &users {
+            // The distribution starts without it, and its shells open.
+            if let Err(why) = make_folders(&root, user, *is_main) {
+                eprintln!(
+                    "dsl-init: {} in {} has no session: {why}",
+                    user.name, self.id
+                );
             }
         }
         Ok((root, first))
@@ -454,6 +471,24 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// The users whose sessions are there from the start, with whether the host opens that user's apps: the
+/// default user first, and root.
+fn users_of(layers: Layers, settings: &Settings) -> Vec<(User, bool)> {
+    let default = settings.default_user.as_deref().unwrap_or(ROOT);
+    let users = [layers.user, layers.image].into_iter().find_map(|layer| {
+        let layer = Root::open(layer).ok()?;
+        layer.text("/etc/passwd", user::MOST)
+    });
+    let users = users.unwrap_or_default();
+    let default = user::or_root(&users, default);
+    let root = user::or_root(&users, ROOT);
+    let mut all = vec![(default, true)];
+    if all[0].0.uid != root.uid {
+        all.push((root, false));
+    }
+    all
 }
 
 /// The files of a distribution that does not run.
