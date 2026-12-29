@@ -528,6 +528,8 @@ dependencies = [
  "libc",
  "smithay",
  "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
  "x11rb",
 ]
