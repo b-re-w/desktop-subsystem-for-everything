@@ -271,6 +271,7 @@ impl Power {
         let start = StartDistribution {
             id: id.to_owned(),
             chosen: Some(own_settings::chosen(&self.state, id)),
+            distribution_host_name: own_settings::distribution_host_name(&self.state, id),
             sandbox: is_sandbox(),
             shares: shares.unwrap_or_default(),
             export,
