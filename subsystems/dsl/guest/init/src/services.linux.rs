@@ -274,6 +274,33 @@ pub fn kept_down(layers: Layers) -> Vec<Entry> {
     entries
 }
 
+/// Leaves the settings of the kernel to the distribution that has it, for a desktop on the same kernel whose
+/// publisher's files are at `image`: the kernel has one value of each for all, and some cannot be taken back
+/// while it runs. Those that the image brings are not read, also after an update of their packages. What the
+/// user writes to `/etc/sysctl.d` is, as on any computer.
+pub fn kernel_settings(image: &Path) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for folder in ["usr/lib/sysctl.d", "usr/local/lib/sysctl.d", "etc/sysctl.d"] {
+        let files = fs::read_dir(image.join(folder)).into_iter().flatten();
+        let names = files.flatten().map(|file| file.file_name().into_string());
+        let mut names: Vec<_> = names
+            .flatten()
+            .filter(|name| name.ends_with(".conf"))
+            .collect();
+        names.sort();
+        entries.extend(names.into_iter().map(|name| match folder {
+            "etc/sysctl.d" => Entry::Hidden {
+                path: format!("/{folder}/{name}"),
+            },
+            // It is read in place of one of the same name in the packages' folders.
+            _ => Entry::Mask {
+                path: format!("/run/sysctl.d/{name}"),
+            },
+        }));
+    }
+    entries
+}
+
 /// Has D-Bus answer that there is none of the services in `units` that it would start by the
 /// unit's own name, unless the user turned the unit on. One that runs is found as ever. D-Bus
 /// reads this folder before the one packages write to, and takes the first file of a name.
@@ -593,6 +620,30 @@ mod tests {
         );
         assert_eq!(others, []);
         assert!(disks.turned_on().is_empty());
+    }
+
+    #[test]
+    fn x_fr39_a_desktops_image_changes_no_setting_of_the_kernel_it_shares() {
+        let disks = Disks::new(
+            "kernel",
+            &[
+                "usr/lib/sysctl.d/990-security-misc.conf",
+                "etc/sysctl.d/30-brave.conf",
+                "etc/sysctl.d/README.sysctl",
+            ],
+            &["etc/sysctl.d/90-mine.conf"],
+        );
+        assert_eq!(
+            kernel_settings(&disks.0.join("image")),
+            [
+                Entry::Mask {
+                    path: "/run/sysctl.d/990-security-misc.conf".into()
+                },
+                Entry::Hidden {
+                    path: "/etc/sysctl.d/30-brave.conf".into()
+                },
+            ]
+        );
     }
 
     #[test]
