@@ -15,6 +15,7 @@
 //! of every other folder. `ldconfig` makes the list, and whoever installs a library runs it.
 
 use crate::driver;
+use crate::shown::{mounted, open_to_all};
 use crate::units::{Addition, Scope};
 use std::path::{Path, PathBuf};
 
@@ -50,11 +51,6 @@ const VARIABLE: &str = "LD_AUDIT";
 /// What makes the list anew at a start that finds one without [`FIRST`].
 const LIST_UNIT: &str = "dsl-cuda-libraries.service";
 
-/// Everyone may read and run what is in the host's folders, and nobody may change it. Without this
-/// they would be for root alone, as the guest's kernel has folders of the host otherwise.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const ACCESS: &str = "fmode=555,dmode=555";
-
 /// The links of every distribution.
 pub fn additions() -> Vec<Addition> {
     let line = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
@@ -62,7 +58,7 @@ pub fn additions() -> Vec<Addition> {
     let mut additions = Vec::new();
     if Path::new(SERVICE).exists() {
         open_to_all(SERVICE);
-        if mounted(driver::OWN_FOLDER) {
+        if mounted(HERE, driver::OWN_FOLDER) {
             links.extend(own(TRIPLET));
             let place = Path::new(HERE).join(driver::OWN_FOLDER);
             if let Ok(audit) = std::fs::read(place.join(driver::AUDIT)) {
@@ -76,7 +72,7 @@ pub fn additions() -> Vec<Addition> {
         if let Some((version, count)) = driver::told(&line) {
             let names = (0..count).map(|at| format!("{}{at}", driver::FOLDER));
             let folders: Vec<PathBuf> = names
-                .filter(|name| mounted(name))
+                .filter(|name| mounted(HERE, name))
                 .map(|name| Path::new(HERE).join(name))
                 .collect();
             links.extend(theirs(&version, &folders, TRIPLET));
@@ -253,43 +249,6 @@ fn theirs(version: &str, folders: &[PathBuf], triplet: &str) -> Vec<(String, Str
         .collect()
 }
 
-/// Whether the host's folder that the kernel has by `name` is at its place below [`HERE`], which
-/// every distribution sees. It is mounted when it is first asked for.
-#[cfg(target_os = "linux")]
-fn mounted(name: &str) -> bool {
-    let place = Path::new(HERE).join(name);
-    if place.is_dir() {
-        return true;
-    }
-    let fixed = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
-    match crate::sys::mount(name, &place, "hosted", fixed, ACCESS) {
-        Ok(()) => true,
-        Err(why) => {
-            eprintln!("dsl-init: the host's folder {name} is not there: {why}");
-            let _ = std::fs::remove_dir(&place);
-            false
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn mounted(_name: &str) -> bool {
-    false
-}
-
-/// Any user of a distribution may use the GPU, as with the nodes of NVIDIA's driver. Each
-/// distribution's node is made with the access this one has.
-#[cfg(target_os = "linux")]
-fn open_to_all(node: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Err(why) = std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o666)) {
-        eprintln!("dsl-init: only root may use {node}: {why}");
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_to_all(_node: &str) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,15 +256,6 @@ mod tests {
     #[test]
     fn lfr8_without_a_driver_on_the_host_no_library_is_there() {
         assert_eq!(additions(), []);
-    }
-
-    #[test]
-    fn lfr8_every_user_may_read_and_run_the_hosts_files_and_nobody_may_write_them() {
-        for option in ACCESS.split(',') {
-            let (_, mode) = option.split_once('=').unwrap();
-            assert_eq!(u32::from_str_radix(mode, 8), Ok(0o555), "{option}");
-        }
-        assert!(ACCESS.contains("fmode=") && ACCESS.contains("dmode="));
     }
 
     fn target<'a>(additions: &'a [Addition], wanted: &str) -> Option<&'a str> {

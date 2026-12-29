@@ -368,7 +368,7 @@ fn kept(shell: &Shell, package: &str) -> (u64, u64) {
 #[ignore = "needs DSL's kernel and the recorded list of a distribution's pieces"]
 fn x_fr38_what_the_user_installs_is_kept_with_what_it_needs() {
     let shell = fetched("pieces-kept", Some("1"));
-    shell.is_roots();
+    shell.is_default("root");
     shell.update();
     let quiet = ["-y", "-o", "Acquire::Retries=3"];
     let install = |package| {
@@ -485,7 +485,7 @@ fn x_fr38_features_go_and_come_while_the_distribution_runs() {
         python3 > MIB && used >= before + python3,
         "{before} {used} {python3}"
     );
-    shell.is_roots();
+    shell.is_default("root");
     shell.script(
         "systemd-run --quiet --unit=long python3 -c 'import time; time.sleep(600)'; \
          until pgrep -f time.sleep > /dev/null; do sleep 0.1; done",

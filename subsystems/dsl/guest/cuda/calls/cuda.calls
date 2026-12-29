@@ -27,6 +27,11 @@ handle CUdevResourceDesc
 handle CUmemGenericAllocationHandle
 handle CUtexObject
 handle CUsurfObject
+# Those of the libraries that stand on the driver API (blas.calls).
+handle cublasHandle
+handle cublasLtMatmulDesc
+handle cublasLtMatrixLayout
+handle cublasLtMatmulPreference
 
 value CUaddress_mode u32
 value CUarray_format u32
@@ -607,6 +612,9 @@ host graph_text sync (hGraph: CUgraph, flags: u32, text: out u8[*size], size: io
 # Functions of the driver that only a table of cuGetExportTable has.
 host context_create sync forget (pctx: out CUcontext, flags: u32, dev: CUdevice)
 host integrity sync (version: u32, seconds: u64, result: out CUuuid)
+# Opens one of NVIDIA's packages on the host (PACKAGES of src/lib.rs), or goes on with fetching it. The
+# answer has what there is to say to the person.
+host package sync (which: u32, version: text, step: u32, said: out u8[room], room: usize, size: out usize)
 # What another program of the guest opens (sharing.rs).
 host share sync (what: u32, of: u64, handle: out u8[size], size: usize)
 host open_shared_memory sync (at: out CUdeviceptr, handle: in u8[size], size: usize, flags: u32)

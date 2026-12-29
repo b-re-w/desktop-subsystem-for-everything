@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::layout;
-use crate::lock::Lock;
+use dsx_files::lock::Lock;
 
 /// The program that `process` runs.
 fn program_of(process: &OwnedHandle) -> Option<PathBuf> {

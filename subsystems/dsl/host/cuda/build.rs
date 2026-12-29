@@ -11,6 +11,7 @@ fn main() {
     let tables = [
         ("cuda.rs", Table::parse(CUDA)),
         ("runtime.rs", dsl_cuda_calls::runtime()),
+        ("blas.rs", dsl_cuda_calls::blas()),
         ("nvml.rs", Table::parse(NVML)),
     ];
     for (name, table) in tables {

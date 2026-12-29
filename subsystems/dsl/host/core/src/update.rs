@@ -25,9 +25,9 @@ use ed25519_dalek::VerifyingKey;
 
 use crate::fetch::web;
 use crate::install::sum_of;
-use crate::lock::Lock;
 use crate::starting::Service;
 use crate::{layout, versions};
+use dsx_files::lock::Lock;
 
 #[cfg(windows)]
 #[path = "update.mingw.rs"]

@@ -8,7 +8,7 @@
 
 use dsl_cuda_calls::generate::OUTPUT;
 use dsl_cuda_calls::ring::{Bell, Doorbell, Region, REGION};
-use dsl_cuda_calls::{Ask, Hello, LineKind, Shared, HANDLE};
+use dsl_cuda_calls::{Ask, Hello, LineKind, Package, Shared, HANDLE};
 use dsl_cuda_link::{Connection, Host, BLOCK};
 use dsl_host_cuda::serve::{serve, Order};
 use dsl_host_cuda::{cuda, nvml, Contents, Memory, Opened, Program, WHOLE};
@@ -26,6 +26,8 @@ pub fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 type Name = [u8; HANDLE];
+/// A package by what it is, its version, and whether it was to be fetched.
+pub type Asked = (&'static str, String, bool);
 
 /// The program as the host's side knows it, and what the tests look at.
 pub struct Fake {
@@ -48,8 +50,8 @@ pub struct Fake {
     /// What was shared, by its name, and the names that a file stands for.
     pub shares: Mutex<BTreeMap<Name, (Shared, Name)>>,
     pub given: Mutex<BTreeMap<i32, Name>>,
-    /// Which runtimes were asked for, and how many files are memory of the host's side.
-    pub opened: Mutex<Vec<(String, bool)>>,
+    /// Which packages were asked for, and how many files are memory of the host's side.
+    pub opened: Mutex<Vec<Asked>>,
     pub views: AtomicU64,
     /// Handles the host's side closed.
     pub closed: Mutex<Vec<u64>>,
@@ -200,12 +202,24 @@ impl Program for Fake {
         Some(Arc::new(Lent(address, len)))
     }
 
-    fn open_runtime(&self, version: &str, fetch: bool) -> Opened {
-        locked(&self.opened).push((version.to_owned(), fetch));
-        if !fetch {
-            return Opened::Later("the runtime is fetched first".into());
+    /// Every package is on its way for two calls, and then there.
+    fn open_package(&self, package: &'static Package, version: &str, fetch: bool) -> Opened {
+        if let Some(real) = REAL.get() {
+            return (real.package)(package);
         }
-        Opened::Here(Box::new(runtime::find))
+        let mut opened = locked(&self.opened);
+        opened.push((package.what, version.to_owned(), fetch));
+        if !fetch {
+            return Opened::Later(format!("{} is fetched first", package.what));
+        }
+        let asked = |one: &&Asked| one.0 == package.what && one.2;
+        if opened.iter().filter(asked).count() < 2 {
+            return Opened::Coming(50);
+        }
+        Opened::Here(match package.what {
+            "cuBLAS" => Box::new(blas::find),
+            _ => Box::new(runtime::find),
+        })
     }
 
     fn say(&self, line: &str) {
@@ -325,13 +339,27 @@ pub struct Here {
     pub serves: fn(Doorbell, Region),
 }
 
+/// NVIDIA's own libraries of the host, for a test that runs where they are: the functions of the driver,
+/// and those of a package.
+pub struct Real {
+    pub driver: fn(&'static str) -> *const (),
+    pub package: fn(&'static Package) -> Opened,
+}
+
+pub static REAL: OnceLock<Real> = OnceLock::new();
+
 /// Runs a thread's calls with the driver's library.
 pub fn with_cuda(bell: Doorbell, region: Region) {
     static PROCESS: OnceLock<Arc<cuda::Process>> = OnceLock::new();
     let process = PROCESS.get_or_init(|| {
         let program: Arc<dyn Program> = Arc::clone(fake()) as _;
         // SAFETY: the functions below take what the driver's do.
-        unsafe { cuda::Process::new(cuda::Api::load(&mut driver::find), program) }
+        unsafe {
+            let mut find = REAL
+                .get()
+                .map_or(driver::find as fn(_) -> _, |real| real.driver);
+            cuda::Process::new(cuda::Api::load(&mut find), program)
+        }
     });
     let mut state = cuda::State::new(process);
     serve(region, &bell, &fake().order, &**fake(), &mut state).unwrap();
@@ -486,7 +514,7 @@ pub mod driver {
     }
 
     /// Has the device do `work` after everything before.
-    fn give(work: Work) -> i32 {
+    pub fn give(work: Work) -> i32 {
         static QUEUE: OnceLock<Mutex<Sender<Work>>> = OnceLock::new();
         let queue = QUEUE.get_or_init(|| {
             let (queue, works) = channel::<Work>();
@@ -513,7 +541,7 @@ pub mod driver {
         0
     }
 
-    fn all() -> i32 {
+    pub fn all() -> i32 {
         let given = device().given;
         reach(given)
     }
@@ -624,7 +652,7 @@ pub mod driver {
         0
     }
 
-    fn reaches(at: u64, len: u64) -> bool {
+    pub fn reaches(at: u64, len: u64) -> bool {
         let device = device();
         let holds = |ranges: &BTreeMap<u64, u64>| {
             let range = ranges.range(..=at).next_back();
@@ -1019,6 +1047,239 @@ pub mod runtime {
             cudaGetErrorString __cudaRegisterFatBinary __cudaRegisterFatBinaryEnd
             __cudaUnregisterFatBinary __cudaRegisterFunction __cudaRegisterVar
             cudaGetFuncBySymbol cudaGetSymbolAddress cudaGetSymbolSize
+        )
+    }
+}
+
+/// cuBLAS, as far as the tests go: a product and a sum of products, with numbers of the program's or
+/// of the device's, both done by the device in its order.
+pub mod blas {
+    use super::*;
+
+    const HANDLE: u64 = 0x6_0000;
+    const PRODUCT: u64 = 0x6_1000;
+    const LAYOUT: u64 = 0x6_2000;
+
+    #[derive(Default)]
+    struct Known {
+        /// Whether the numbers are the device's, for the handle and for a product.
+        there: bool,
+        product: u32,
+        stream: u64,
+    }
+
+    static KNOWN: Mutex<Known> = Mutex::new(Known {
+        there: false,
+        product: 0,
+        stream: 0,
+    });
+
+    /// The stream the handle was given.
+    pub fn stream() -> u64 {
+        locked(&KNOWN).stream
+    }
+
+    /// A number at `at`, read by the device when it comes to it, or now when it is the program's.
+    fn number(at: u64, there: bool) -> Box<dyn Fn() -> f32 + Send> {
+        assert_eq!(driver::reaches(at, 4), there, "whose number it is");
+        if there {
+            return Box::new(move || unsafe { (at as *const f32).read() });
+        }
+        let now = unsafe { (at as *const f32).read_unaligned() };
+        Box::new(move || now)
+    }
+
+    unsafe fn product(
+        [m, n, k]: [i32; 3],
+        (alpha, alpha_there): (u64, bool),
+        [a, b, c]: [u64; 3],
+        (beta, beta_there): (u64, bool),
+    ) -> i32 {
+        let [m, n, k] = [m, n, k].map(|size| size as usize);
+        for (at, len) in [(a, m * k), (b, k * n), (c, m * n)] {
+            if !driver::reaches(at, len as u64 * 4) {
+                return 13;
+            }
+        }
+        let (alpha, beta) = (number(alpha, alpha_there), number(beta, beta_there));
+        driver::give(Box::new(move || unsafe {
+            let [a, b] = [a as *const f32, b as *const f32];
+            for column in 0..n {
+                for row in 0..m {
+                    let each =
+                        (0..k).map(|at| a.add(row + at * m).read() * b.add(at + column * k).read());
+                    let to = (c as *mut f32).add(row + column * m);
+                    to.write(alpha() * each.sum::<f32>() + beta() * to.read());
+                }
+            }
+        }))
+    }
+
+    unsafe extern "C" fn cublasCreate_v2(handle: *mut u64) -> i32 {
+        *handle = HANDLE;
+        0
+    }
+    unsafe extern "C" fn cublasDestroy_v2(_: u64) -> i32 {
+        locked(&KNOWN).there = false;
+        0
+    }
+    unsafe extern "C" fn cublasSetPointerMode_v2(_: u64, mode: u32) -> i32 {
+        locked(&KNOWN).there = mode == 1;
+        0
+    }
+    unsafe extern "C" fn cublasSetStream_v2(_: u64, stream: u64) -> i32 {
+        locked(&KNOWN).stream = stream;
+        0
+    }
+    unsafe extern "C" fn cublasSgemm_v2(
+        _: u64,
+        _: u32,
+        _: u32,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: u64,
+        a: u64,
+        lda: i32,
+        b: u64,
+        ldb: i32,
+        beta: u64,
+        c: u64,
+        ldc: i32,
+    ) -> i32 {
+        if (lda, ldb, ldc) != (m, k, m) {
+            return 7;
+        }
+        let there = locked(&KNOWN).there;
+        product([m, n, k], (alpha, there), [a, b, c], (beta, there))
+    }
+    unsafe extern "C" fn cublasGemmEx(
+        _: u64,
+        _: u32,
+        _: u32,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: u64,
+        a: u64,
+        a_kind: u32,
+        _: i32,
+        b: u64,
+        _: u32,
+        _: i32,
+        beta: u64,
+        c: u64,
+        _: u32,
+        _: i32,
+        compute: u32,
+        algorithm: u32,
+    ) -> i32 {
+        assert_eq!((a_kind, compute, algorithm), (0, 68, 0));
+        let there = locked(&KNOWN).there;
+        product([m, n, k], (alpha, there), [a, b, c], (beta, there))
+    }
+    unsafe extern "C" fn cublasSdot_v2(
+        _: u64,
+        n: i32,
+        x: u64,
+        _: i32,
+        y: u64,
+        _: i32,
+        result: u64,
+    ) -> i32 {
+        let there = locked(&KNOWN).there;
+        assert_eq!(driver::reaches(result, 4), there, "whose number it is");
+        let work = move || unsafe {
+            let [x, y] = [x as *const f32, y as *const f32];
+            let each = (0..n as usize).map(|at| x.add(at).read() * y.add(at).read());
+            (result as *mut f32).write(each.sum());
+        };
+        driver::give(Box::new(work));
+        // The program looks at its own as soon as the call returns.
+        if there {
+            0
+        } else {
+            driver::all()
+        }
+    }
+    unsafe extern "C" fn cublasLtMatmulDescCreate(to: *mut u64, _: u32, _: u32) -> i32 {
+        locked(&KNOWN).product = 0;
+        *to = PRODUCT;
+        0
+    }
+    unsafe extern "C" fn cublasLtMatmulDescDestroy(_: u64) -> i32 {
+        0
+    }
+    unsafe extern "C" fn cublasLtMatmulDescSetAttribute(
+        _: u64,
+        which: u32,
+        value: *const u32,
+        size: usize,
+    ) -> i32 {
+        if which == 2 {
+            assert_eq!(size, 4);
+            locked(&KNOWN).product = *value;
+        }
+        0
+    }
+    unsafe extern "C" fn cublasLtMatrixLayoutCreate(
+        to: *mut u64,
+        _: u32,
+        rows: u64,
+        columns: u64,
+        _: i64,
+    ) -> i32 {
+        *to = LAYOUT + (rows << 32 | columns << 48);
+        0
+    }
+    unsafe extern "C" fn cublasLtMatmul(
+        _: u64,
+        _: u64,
+        alpha: u64,
+        a: u64,
+        a_layout: u64,
+        b: u64,
+        b_layout: u64,
+        beta: u64,
+        c: u64,
+        _: u64,
+        d: u64,
+        _: u64,
+        algorithm: u64,
+        _: u64,
+        _: usize,
+        _: u64,
+    ) -> i32 {
+        assert_eq!((c, algorithm), (d, 0));
+        let sizes = |layout: u64| ((layout >> 32 & 0xffff) as i32, (layout >> 48) as i32);
+        let ((m, k), (_, n)) = (sizes(a_layout), sizes(b_layout));
+        let (alpha_there, beta_there) = match locked(&KNOWN).product {
+            0 => (false, false),
+            4 => (true, false),
+            _ => (true, true),
+        };
+        product(
+            [m, n, k],
+            (alpha, alpha_there),
+            [a, b, c],
+            (beta, beta_there),
+        )
+    }
+
+    pub fn find(name: &'static str) -> *const () {
+        macro_rules! among {
+            ($($known:ident)*) => {
+                match name {
+                    $(stringify!($known) => $known as *const (),)*
+                    _ => std::ptr::null(),
+                }
+            };
+        }
+        among!(
+            cublasCreate_v2 cublasDestroy_v2 cublasSetPointerMode_v2 cublasSetStream_v2
+            cublasSgemm_v2 cublasGemmEx cublasSdot_v2 cublasLtMatmulDescCreate
+            cublasLtMatmulDescDestroy cublasLtMatmulDescSetAttribute cublasLtMatrixLayoutCreate
+            cublasLtMatmul
         )
     }
 }

@@ -161,11 +161,15 @@ fn lfr8_a_compiled_programs_kernels_run_under_the_addresses_it_knows_them_by() {
     let said = locked(&fake().said).clone();
     assert!(said
         .iter()
-        .any(|line| line == "the runtime is fetched first"));
+        .any(|line| line == "CUDA runtime is fetched first"));
     // Once for all of a program, whichever test here came first.
     let version = || "12.9.79".to_owned();
     let opened = locked(&fake().opened).clone();
-    assert_eq!(opened, [(version(), false), (version(), true)]);
+    let steps = [false, true, true];
+    assert_eq!(
+        opened,
+        steps.map(|fetch| ("CUDA runtime", version(), fetch))
+    );
 
     // One that is loaded later, of no file: its code is copied once.
     *locked(&fake().file) = None;

@@ -6,9 +6,6 @@
 //! under the addresses that the guest's program knows them by, which are none here.
 
 use super::*;
-use crate::Opened;
-use dsl_cuda_calls::{LATER, NONE};
-use std::ffi::CStr;
 use std::sync::OnceLock;
 
 /// What the definition of the calls makes.
@@ -45,6 +42,20 @@ struct Parts {
     /// The code, which the runtime reads when it needs it, and what else it keeps addresses of.
     _files: Vec<Arc<dyn Memory>>,
     _kept: Vec<Vec<u64>>,
+}
+
+impl Runtime {
+    pub fn is_open(&self) -> bool {
+        self.api.get().is_some()
+    }
+
+    /// # Safety
+    ///
+    /// `find` gives the functions of the runtime.
+    pub unsafe fn open(&self, find: &mut dyn FnMut(&'static str) -> *const ()) {
+        // SAFETY: the caller's contract.
+        let _ = self.api.set(unsafe { Api::load(find) });
+    }
 }
 
 impl State {
@@ -137,35 +148,6 @@ pub(super) mod own {
                 None => return $state.unsupported(stringify!($name)),
             }
         };
-    }
-
-    pub unsafe fn library(
-        state: &mut State,
-        version: &mut Pointed,
-        fetch: u32,
-        said: &mut Pointed,
-        _room: usize,
-        size: &mut Pointed,
-    ) -> i32 {
-        if state.process.runtime.api.get().is_some() {
-            return 0;
-        }
-        let version = version
-            .bytes()
-            .and_then(|text| CStr::from_bytes_until_nul(text).ok());
-        let version = version.map(CStr::to_string_lossy).unwrap_or_default();
-        let (result, line) = match state.process.program.open_runtime(&version, fetch != 0) {
-            Opened::Here(mut find) => {
-                let api = Api::load(&mut *find);
-                let _ = state.process.runtime.api.set(api);
-                (0, String::new())
-            }
-            Opened::Later(line) => (LATER, line),
-            Opened::None(line) => (NONE, line),
-        };
-        let text = std::ffi::CString::new(line).unwrap_or_default();
-        copy_text(text.as_ptr() as u64, said, size);
-        result
     }
 
     pub unsafe fn begin(state: &mut State, device: i32) -> i32 {

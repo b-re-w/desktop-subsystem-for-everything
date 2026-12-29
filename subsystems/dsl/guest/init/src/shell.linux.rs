@@ -8,6 +8,11 @@
 //! What the shell is like is as `wsl.exe` has it: the user's login shell when no command is given,
 //! and otherwise the same shell run for that command, in the folder the host names. The user is the
 //! one the host names, with the groups the distribution has them in.
+//!
+//! It is no login that systemd knows of: that would start the user's own systemd, D-Bus and all they
+//! bring for a shell that may need none of it. Its programs find all of that at the places
+//! [`dsl_integration::session`] has for it, where it starts as the first one connects. The variables that
+//! lead there are set before the shell reads the user's profile, so what the user sets there wins.
 
 use std::fs;
 use std::io;
@@ -20,6 +25,7 @@ use std::sync::{Mutex, PoisonError};
 use dsl_base_protocol::types::{OpenShell, ShellOpened};
 use dsl_base_protocol::{Body, SHELL_LINK};
 use dsl_integration::open::here;
+use dsl_integration::session::prepare::{prepare, variables};
 use dsl_integration::user::{self, User};
 use dsl_run_protocol::PATHS;
 use dsx_protocol::host_api::types::{self, envelope};
@@ -121,6 +127,10 @@ fn run(host: &mut dyn Connection, asked: &OpenShell) -> io::Result<()> {
     }
     let terminal = (asked.pty).then(|| (cells(asked.rows), cells(asked.cols)));
     let mut command = account.command(asked, language(), &folder);
+    if let Err(why) = prepare(&account.0, false) {
+        eprintln!("dsl-init: a shell's programs have no session: {why}");
+    }
+    command.envs(variables(Path::new("/"), &account.0));
     // SAFETY: it makes system calls alone, and takes no memory.
     unsafe { command.pre_exec(move || ids.take()) };
     carry(host, command, terminal)?;

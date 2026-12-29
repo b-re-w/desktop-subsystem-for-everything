@@ -22,6 +22,7 @@ mod driver;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod jobs;
 mod parts;
+mod shown;
 
 #[cfg(target_os = "linux")]
 #[path = "carry.linux.rs"]
@@ -75,6 +76,7 @@ fn main() {
 #[cfg(not(target_os = "linux"))]
 fn main() {
     let _ = (parts::additions, parts::in_pieces);
+    let _ = parts::of_user(0, true);
     eprintln!("dsl-init is the first program of DSL's Linux guest, and runs only there");
     std::process::exit(1);
 }

@@ -6,28 +6,20 @@
 //! are, under the same version, and the computer of the person fetches them once from there, when
 //! a program first needs them. NVIDIA's terms lie beside them, as they are in the package.
 
+use dsl_cuda_calls::{Package, PACKAGES};
 use dsx_api::web::{Policy, Web};
+use dsx_files::lock::Lock;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-/// The names of a package, and of the file in it that is opened.
-pub struct Package {
-    pub name: &'static str,
-    /// What it is to the person.
-    pub what: &'static str,
-    pub file: &'static str,
-}
-
-pub const RUNTIME: Package = Package {
-    name: "nvidia-cuda-runtime-cu12",
-    what: "CUDA runtime",
-    file: "cudart64_12.dll",
-};
+/// The folder in which packages are until all of them is there.
+const COMING: &str = "coming";
 
 /// Where NVIDIA has its terms, which are in each package too.
 const TERMS: &str = "https://docs.nvidia.com/cuda/eula/";
@@ -59,17 +51,19 @@ fn folder(store: &Path, package: &Package, version: &str) -> PathBuf {
     store.join(package.name).join(version)
 }
 
-/// The package's file on this computer.
+/// The folder on this computer that has all of the package's files.
 pub fn find(store: &Path, package: &Package, version: &str) -> Option<PathBuf> {
     if !is_version(version) {
         return None;
     }
     let programs = std::env::var_os("ProgramFiles").map(PathBuf::from);
     let toolkit = programs.map(|programs| of_toolkit(&programs, version));
-    let places = toolkit.into_iter().chain([folder(store, package, version)]);
-    places
-        .map(|place| place.join(package.file))
-        .find(|file| file.is_file())
+    let mut places = toolkit.into_iter().chain([folder(store, package, version)]);
+    places.find(|place| has(place, package))
+}
+
+fn has(folder: &Path, package: &Package) -> bool {
+    package.files.iter().all(|file| folder.join(file).is_file())
 }
 
 /// What `json`, PyPI's word on a version of a package, says of its file for this Windows.
@@ -138,34 +132,195 @@ fn sum(file: &Path) -> io::Result<String> {
     Ok(sum.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Fetches a package, and gives its file.
-pub fn fetch(store: &Path, package: &Package, version: &str) -> Result<PathBuf, String> {
+/// Fetches a package, and gives its folder. `progress` hears how many bytes are there, and of how many.
+/// One that was begun before goes on where it ended.
+fn fetch(
+    store: &Path,
+    package: &Package,
+    version: &str,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<PathBuf, String> {
     let file = look_up(package, version)?;
     let to = folder(store, package, version);
-    // Two programs may do this at once: each has its own, and one of them is the first.
-    let work = store.join(format!("coming-{}", std::process::id()));
-    let done = (|| {
-        fs::create_dir_all(&work).map_err(|why| format!("{}: {why}", work.display()))?;
-        let wheel = work.join("package.whl");
-        web().resume(&file.url, &wheel, file.size, &mut |_| ())?;
-        let has = sum(&wheel).map_err(|why| format!("{}: {why}", wheel.display()))?;
-        if has != file.sha256 {
+    let work = store.join(COMING);
+    let at = |place: &Path, why: io::Error| format!("{}: {why}", place.display());
+    let mut fetch = || {
+        fs::create_dir_all(&work).map_err(|why| at(&work, why))?;
+        // Two programs may want it at once: one fetches it, and the other then finds it there.
+        let lock = work.join("lock");
+        let _held = Lock::wait(&lock).map_err(|why| at(&lock, why))?;
+        if has(&to, package) {
+            return Ok(to.clone());
+        }
+        let wheel = work.join(format!("{}-{version}.whl", package.name));
+        web().resume(&file.url, &wheel, file.size, &mut |have| {
+            progress(have, file.size);
+        })?;
+        if sum(&wheel).map_err(|why| at(&wheel, why))? != file.sha256 {
+            // What there is of it is no beginning of the right one.
+            let _ = fs::remove_file(&wheel);
             return Err("what came is not what NVIDIA published".to_owned());
         }
         let made = work.join(version);
+        let _ = fs::remove_dir_all(&made);
         unpack(&wheel, &made)?;
-        if !made.join(package.file).is_file() {
-            return Err(format!("the package has no {}", package.file));
+        if !has(&made, package) {
+            return Err(format!(
+                "the package has no {}",
+                package.files.join(" and ")
+            ));
         }
         let parent = store.join(package.name);
-        fs::create_dir_all(&parent).map_err(|why| format!("{}: {why}", parent.display()))?;
-        match fs::rename(&made, &to) {
-            Err(why) if !to.join(package.file).is_file() => Err(format!("{}: {why}", to.display())),
-            _ => Ok(to.join(package.file)),
+        fs::create_dir_all(&parent).map_err(|why| at(&parent, why))?;
+        fs::rename(&made, &to).map_err(|why| at(&to, why))?;
+        let _ = fs::remove_file(&wheel);
+        Ok(to.clone())
+    };
+    fetch().map_err(|why| format!("NVIDIA's {} {version} did not come: {why}", package.what))
+}
+
+/// How far a package is that somebody waits for.
+#[derive(Default)]
+struct Way {
+    percent: u64,
+    done: Option<Result<PathBuf, String>>,
+}
+
+/// A package on its way, which a thread of its own fetches.
+#[derive(Default)]
+pub struct Fetching {
+    way: Mutex<Way>,
+    moved: Condvar,
+}
+
+/// What came of waiting for one.
+pub enum Came {
+    Percent(u64),
+    Done(Result<PathBuf, String>),
+}
+
+impl Fetching {
+    pub fn begin(store: &Path, package: &'static Package, version: &str) -> Arc<Self> {
+        let this = Arc::new(Self::default());
+        let (store, version, that) = (store.to_owned(), version.to_owned(), Arc::clone(&this));
+        let begun = std::thread::Builder::new()
+            .name("package".into())
+            .spawn(move || {
+                let mut progress = |have: u64, all: u64| {
+                    that.further(have.saturating_mul(100) / all.max(1));
+                };
+                let done = fetch(&store, package, &version, &mut progress);
+                that.end(done);
+            });
+        if let Err(why) = begun {
+            this.end(Err(why.to_string()));
         }
-    })();
-    let _ = fs::remove_dir_all(&work);
-    done.map_err(|why| format!("NVIDIA's {} {version} did not come: {why}", package.what))
+        this
+    }
+
+    fn way(&self) -> MutexGuard<'_, Way> {
+        self.way.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn further(&self, percent: u64) {
+        let mut way = self.way();
+        if way.percent != percent {
+            way.percent = percent;
+            self.moved.notify_all();
+        }
+    }
+
+    fn end(&self, done: Result<PathBuf, String>) {
+        self.way().done = Some(done);
+        self.moved.notify_all();
+    }
+
+    /// Waits until it is further than `told`, or done.
+    pub fn wait(&self, told: u64) -> Came {
+        let still = |way: &mut Way| way.done.is_none() && way.percent <= told;
+        let way =
+            (self.moved.wait_while(self.way(), still)).unwrap_or_else(|held| held.into_inner());
+        match &way.done {
+            // It stays for whoever else waits.
+            Some(done) => Came::Done(done.clone()),
+            None => Came::Percent(way.percent),
+        }
+    }
+}
+
+/// A package that was fetched to this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fetched {
+    /// Its name and version, as [`remove`] takes them.
+    pub name: String,
+    pub version: String,
+    /// What it is to the person.
+    pub what: String,
+    pub bytes: u64,
+    pub folder: PathBuf,
+}
+
+fn bytes_in(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let bytes = entries.map(|entry| match entry.metadata() {
+        Ok(about) if about.is_dir() => bytes_in(&entry.path()),
+        Ok(about) => about.len(),
+        Err(_) => 0,
+    });
+    bytes.sum()
+}
+
+/// What was fetched, by name and version.
+pub fn fetched(store: &Path) -> Vec<Fetched> {
+    let mut all = Vec::new();
+    for package in &PACKAGES {
+        let folders = fs::read_dir(store.join(package.name));
+        for folder in folders.into_iter().flatten().flatten() {
+            let version = folder.file_name().to_string_lossy().into_owned();
+            if is_version(&version) {
+                all.push(Fetched {
+                    name: package.name.to_owned(),
+                    version,
+                    what: package.what.to_owned(),
+                    bytes: bytes_in(&folder.path()),
+                    folder: folder.path(),
+                });
+            }
+        }
+    }
+    all.sort_by(|one, other| (&one.name, &one.version).cmp(&(&other.name, &other.version)));
+    all
+}
+
+/// Removes a package that was fetched. The next program that needs it has it fetched again. One that a
+/// program uses right now stays as it is.
+pub fn remove(store: &Path, name: &str, version: &str) -> Result<(), String> {
+    let known = fetched(store);
+    let mut known = known.iter();
+    let one = known.find(|one| one.name == name && one.version == version);
+    let one = one.ok_or_else(|| format!("no {name} {version} was fetched"))?;
+    // The host does not move the folder of a file that is open, and so nothing of it is lost.
+    let away = store.join(format!("{name}-{version}.removed"));
+    let _ = fs::remove_dir_all(&away);
+    fs::rename(&one.folder, &away).map_err(|why| {
+        format!("{name} {version} stays, for a program of a distribution may use it: {why}")
+    })?;
+    fs::remove_dir_all(&away).map_err(|why| format!("{}: {why}", away.display()))
+}
+
+/// How many bytes a fetch that was cut off left.
+pub fn unfinished(store: &Path) -> u64 {
+    bytes_in(&store.join(COMING))
+}
+
+/// Removes those.
+pub fn remove_unfinished(store: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(store.join(COMING)) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => {
+            Err(format!("a package is being fetched right now: {why}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Takes the libraries and the terms out of a package, all into one folder, by the host's own
@@ -222,26 +377,58 @@ mod tests {
         assert!(published(elsewhere.as_bytes()).is_none());
         for version in ["", "12", "12..6", "../12.6", "12.6.77/..", "12.6a"] {
             assert!(!is_version(version), "{version}");
-            assert!(find(Path::new("none"), &RUNTIME, version).is_none());
+            assert!(find(Path::new("none"), &PACKAGES[0], version).is_none());
         }
     }
 
     #[test]
-    fn lfr8_a_library_that_is_there_is_not_fetched_again() {
+    fn lfr8_a_library_that_is_there_is_not_fetched_again_and_goes_when_asked() {
         let store = std::env::temp_dir().join(format!("dsl-published-{}", std::process::id()));
+        let [runtime, blas] = [&PACKAGES[0], &PACKAGES[1]];
         // A version no toolkit has.
         let version = "12.99.1";
-        assert_eq!(find(&store, &RUNTIME, version), None);
-        let place = folder(&store, &RUNTIME, version);
+        assert_eq!(find(&store, runtime, version), None);
+        let place = folder(&store, runtime, version);
         fs::create_dir_all(&place).unwrap();
-        fs::write(place.join(RUNTIME.file), "").unwrap();
-        assert_eq!(
-            find(&store, &RUNTIME, version),
-            Some(place.join(RUNTIME.file))
-        );
+        fs::write(place.join(runtime.files[0]), "library").unwrap();
+        assert_eq!(find(&store, runtime, version), Some(place.clone()));
+        let known = fetched(&store);
+        assert_eq!((known.len(), known[0].version.as_str()), (1, version));
+        assert_eq!(known[0].bytes, 7);
+        assert!(remove(&store, "../x", version).is_err());
+        // A program has it open.
+        let open = fs::File::open(place.join(runtime.files[0])).unwrap();
+        assert!(remove(&store, runtime.name, version).is_err());
+        assert_eq!(find(&store, runtime, version), Some(place.clone()));
+        drop(open);
+        remove(&store, runtime.name, version).unwrap();
+        assert_eq!((fetched(&store), place.exists()), (Vec::new(), false));
+        // Half of the files is not the package.
+        let half = folder(&store, blas, version);
+        fs::create_dir_all(&half).unwrap();
+        fs::write(half.join(blas.files[0]), "").unwrap();
+        assert_eq!(find(&store, blas, version), None);
         fs::remove_dir_all(store).unwrap();
         let toolkit = of_toolkit(Path::new("p"), "12.6.77");
         assert!(toolkit.ends_with(r"CUDA\v12.6\bin"));
+    }
+
+    #[test]
+    fn lfr8_who_waits_for_a_package_hears_each_percent_and_the_end() {
+        let fetching = Arc::new(Fetching::default());
+        let that = Arc::clone(&fetching);
+        that.further(3);
+        assert!(matches!(fetching.wait(0), Came::Percent(3)));
+        // Nobody looks on a timer: the wait ends with the news.
+        let waits = std::thread::spawn(move || match that.wait(3) {
+            Came::Percent(percent) => percent,
+            Came::Done(_) => 0,
+        });
+        fetching.further(3);
+        fetching.further(4);
+        assert_eq!(waits.join().unwrap(), 4);
+        fetching.end(Err("no way".into()));
+        assert!(matches!(fetching.wait(4), Came::Done(Err(why)) if why == "no way"));
     }
 
     #[test]

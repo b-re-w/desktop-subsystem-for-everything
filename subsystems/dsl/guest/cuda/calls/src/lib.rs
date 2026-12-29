@@ -22,6 +22,8 @@ pub const CUDA: &str = include_str!("../cuda.calls");
 pub const CUDA_ADDRESSES: &str = include_str!("../cuda.addresses");
 /// The CUDA runtime, which stands on the driver API.
 pub const RUNTIME: &str = include_str!("../runtime.calls");
+/// cuBLAS and cuBLASLt, which stand on the driver API too.
+pub const BLAS: &str = include_str!("../blas.calls");
 /// The management library.
 pub const NVML: &str = include_str!("../nvml.calls");
 
@@ -30,10 +32,15 @@ pub fn runtime() -> Result<generate::Table, String> {
     generate::Table::parse(CUDA)?.joined("runtime", 1, RUNTIME)
 }
 
+/// The definition of the calls of cuBLAS and cuBLASLt.
+pub fn blas() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("blas", 2, BLAS)
+}
+
 /// What both sides compare when they meet: the definitions of all that goes over one connection.
 pub fn hash(library: Library) -> Result<u64, String> {
     Ok(match library {
-        Library::Cuda => runtime()?.hash(),
+        Library::Cuda => runtime()?.hash().rotate_left(1) ^ blas()?.hash(),
         Library::Nvml => generate::Table::parse(NVML)?.hash(),
     })
 }
@@ -73,10 +80,49 @@ pub enum LineKind {
     Shared = 2,
 }
 
-/// What the guest hears when it asks for one of NVIDIA's libraries on the host: it has to be fetched
-/// first, or cannot be had. What there is to say to the person comes with both.
+/// A package of NVIDIA's libraries, which a program for Linux and this subsystem's host each have for
+/// their own system, under the same name and version.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Package {
+    /// As PyPI has it.
+    pub name: &'static str,
+    /// What it is to the person.
+    pub what: &'static str,
+    /// The files for Windows whose functions are called.
+    pub files: &'static [&'static str],
+    /// The version for a program that says none: the last for Windows that works as every one of
+    /// its first number before it.
+    pub newest: &'static str,
+}
+
+pub static PACKAGES: [Package; 2] = [
+    Package {
+        name: "nvidia-cuda-runtime-cu12",
+        what: "CUDA runtime",
+        files: &["cudart64_12.dll"],
+        newest: "12.9.79",
+    },
+    Package {
+        name: "nvidia-cublas-cu12",
+        what: "cuBLAS",
+        files: &["cublas64_12.dll", "cublasLt64_12.dll"],
+        newest: "12.9.2.10",
+    },
+];
+
+/// The places of the packages in [`PACKAGES`].
+pub const OF_RUNTIME: u32 = 0;
+pub const OF_BLAS: u32 = 1;
+
+/// What the guest asks when it needs a package: whether it is there, and to go on with fetching it.
+pub const LOOK: u32 = 0;
+pub const GO_ON: u32 = 1;
+
+/// What it hears beside 0: the package has to be fetched first, is coming and as far as the number
+/// of percent that is said, or cannot be had. What there is to say to the person comes with it.
 pub const LATER: i32 = -1;
 pub const NONE: i32 = -2;
+pub const COMING: i32 = -3;
 
 /// How many bytes a program gives another for it to open memory or an event of the GPU.
 pub const HANDLE: usize = 64;
@@ -324,6 +370,50 @@ mod tests {
         assert_eq!(captured(12000), Ok("cuStreamGetCaptureInfo_v2_ptsz"));
         assert_eq!(address("cuMemcpy", 12000, true), Ok("cuMemcpy_ptds"));
         assert_eq!(address("cuMemcpy", 12000, false), Ok("cuMemcpy"));
+    }
+
+    #[test]
+    fn lfr8_every_function_pytorch_calls_of_cublas_has_what_its_name_says() {
+        let table = blas().unwrap();
+        for name in [
+            "cublasSgemm_v2",
+            "cublasGemmStridedBatchedEx",
+            "cublasLtMatmul",
+        ] {
+            assert!(table.exports(name), "{name}");
+        }
+        let calls = |line: &&str| {
+            ["call ", "bent ", "guest "]
+                .iter()
+                .any(|w| line.starts_with(w))
+        };
+        assert_eq!(BLAS.lines().filter(calls).count(), 164 + 11);
+        // A number of the program's is as long as the letter says: its own kind, or the real one.
+        for line in BLAS.lines().filter(|line| line.contains("alpha: scalar")) {
+            let name = line.split(' ').nth(1).unwrap();
+            let kind = line.split("alpha: scalar ").nth(1).unwrap();
+            let kind = kind.split(',').next().unwrap();
+            let letter = name.as_bytes()["cublas".len()];
+            let whole = match letter {
+                b'S' => "f32",
+                b'D' => "f64",
+                b'C' => "cuComplex",
+                _ => "cuDoubleComplex",
+            };
+            let half = match letter {
+                b'C' => "f32",
+                _ => "f64",
+            };
+            let real = [
+                "cublasCherk_v2",
+                "cublasZherk_v2",
+                "cublasCher_v2",
+                "cublasZher_v2",
+            ];
+            let real = real.contains(&name) || name.contains("sscal") || name.contains("dscal_v2");
+            let real = real && name != "cublasDscal_v2";
+            assert_eq!(kind, if real { half } else { whole }, "{name}");
+        }
     }
 
     #[test]
