@@ -44,6 +44,9 @@ pub const GRAPHICS_FOLDER: &str = "graphics-driver";
 
 /// The driver's file in it.
 pub const GRAPHICS_DRIVER: &str = "libvulkan_dsl.so";
+/// What stands for the host's GPU among the guest's devices. The kernel has it while the host has a
+/// renderer.
+pub const GRAPHICS_NODE: &str = "/dev/dri/renderD128";
 
 /// The name it reaches the link of its buffers by, which only a Linux host serves.
 pub const BUFFERS_LINK: &str = "dsl-buffers";

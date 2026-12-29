@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include <memory>
@@ -193,4 +194,16 @@ class HostedDevice : public VirtGpuDevice {
 
 VirtGpuDevice* hostedCreateVirtGpuDevice(enum VirtGpuCapset capset) {
     return new HostedDevice(capset);
+}
+
+// The kernel has it while the host has a renderer.
+bool hostedRenderNode(int64_t* majorOut, int64_t* minorOut) {
+    struct stat about = {};
+    if (stat("/dev/dri/renderD128", &about) != 0 || !S_ISCHR(about.st_mode)) {
+        *majorOut = *minorOut = 0;
+        return false;
+    }
+    *majorOut = major(about.st_rdev);
+    *minorOut = minor(about.st_rdev);
+    return true;
 }

@@ -8,7 +8,9 @@
 
 use crate::shown::{mounted, open_to_all};
 use crate::units::Addition;
-use dsl_base_protocol::{GRAPHICS_DRIVER, GRAPHICS_FOLDER, GRAPHICS_LINK, GRAPHICS_PROCESS_LINK};
+use dsl_base_protocol::{
+    GRAPHICS_DRIVER, GRAPHICS_FOLDER, GRAPHICS_LINK, GRAPHICS_NODE, GRAPHICS_PROCESS_LINK,
+};
 
 /// Where the driver's folder is for `dsl-init`, and for a distribution.
 const HERE: &str = "/dsl/graphics";
@@ -25,11 +27,12 @@ pub fn additions() -> Vec<Addition> {
     if !std::path::Path::new(&device(GRAPHICS_LINK)).exists() || !mounted(HERE, GRAPHICS_FOLDER) {
         return Vec::new();
     }
-    for node in [
-        &device(GRAPHICS_LINK),
-        &device(GRAPHICS_PROCESS_LINK),
-        BUFFERS,
-    ] {
+    let links = [device(GRAPHICS_LINK), device(GRAPHICS_PROCESS_LINK)];
+    for node in links
+        .iter()
+        .map(String::as_str)
+        .chain([GRAPHICS_NODE, BUFFERS])
+    {
         open_to_all(node);
     }
     files()

@@ -10,8 +10,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
-use dsl_base_protocol::GRAPHICS_LINK;
+use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_NODE};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::Format;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -200,7 +201,9 @@ impl Screen for Mixed {
     }
 
     fn device(&self) -> Option<libc::dev_t> {
-        None
+        // Mesa has OpenGL drawn by the GPU for an app of Wayland only when it is told the device.
+        let node = std::fs::metadata(GRAPHICS_NODE).ok()?;
+        self.there.then(|| node.rdev())
     }
 
     fn numbered(&mut self, display: u32, own: u32) {
