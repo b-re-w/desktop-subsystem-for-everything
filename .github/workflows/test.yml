@@ -183,7 +183,7 @@ jobs:
         env:
           GSK_RENDERER: cairo
         run: >-
-          xvfb-run -s "-screen 0 800x760x24" dbus-run-session --
+          xvfb-run -s "-screen 0 1100x820x24" dbus-run-session --
           bash .github/scripts/settings/pictures.sh .scratch/package/usr/lib/dsl/bin .scratch/pictures
 
       - name: Test the app for macOS
