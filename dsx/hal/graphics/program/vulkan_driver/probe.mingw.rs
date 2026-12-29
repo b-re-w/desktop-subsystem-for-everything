@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 use super::{
     drivers_select, find_pack_manifest, narrowed_look_serves, pack_loader, Found, PackIcd,
@@ -556,6 +557,20 @@ pub fn find_compatibility_pack() -> Option<(PathBuf, Option<PackIcd>)> {
     let root = pack_root()?;
     let manifest = find_pack_manifest(&root);
     Some((root, manifest))
+}
+
+/// Whether the computer has a Vulkan loader, its own or the pack's. It loads nothing: what the loader
+/// lists is not known by it.
+pub fn has_loader() -> bool {
+    let mut room = [0u16; 512];
+    // SAFETY: room of the length given.
+    let len = unsafe { GetSystemDirectoryW(room.as_mut_ptr(), room.len() as u32) } as usize;
+    let system = room.get(..len).filter(|path| !path.is_empty());
+    system.is_some_and(|path| {
+        PathBuf::from(String::from_utf16_lossy(path))
+            .join("vulkan-1.dll")
+            .is_file()
+    }) || pack_root().is_some_and(|root| pack_loader(&root).is_some())
 }
 
 /// Looks at what this process's Vulkan loader lists, with the pack's Dozen added when the

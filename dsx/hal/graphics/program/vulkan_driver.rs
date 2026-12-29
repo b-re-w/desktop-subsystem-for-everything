@@ -703,8 +703,8 @@ pub fn pack_loader(root: &Path) -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub use probe::{
-    adapter_driver_manifests, find_compatibility_pack, look, look_for, look_with, runs_elevated,
-    KeptDrivers,
+    adapter_driver_manifests, find_compatibility_pack, has_loader, look, look_for, look_with,
+    runs_elevated, KeptDrivers,
 };
 
 #[cfg(windows)]
