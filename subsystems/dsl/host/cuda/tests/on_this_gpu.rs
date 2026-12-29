@@ -9,7 +9,7 @@ mod fake;
 
 use cublas::calls::*;
 use cudart::calls::*;
-use dsl_cuda_calls::Package;
+use dsl_cuda_calls::{Package, OF_BLAS, PACKAGES};
 use dsl_host_cuda::{published, Opened};
 use fake::{Here, Real, REAL};
 use std::ffi::CString;
@@ -70,6 +70,48 @@ fn real_package(package: &'static Package) -> Opened {
             .find(|found| !found.is_null())
             .unwrap_or(std::ptr::null())
     }))
+}
+
+/// Microseconds of one 4x4 product when a program of the host calls cuBLAS itself, as the measure.
+unsafe fn by_the_host_alone(a: u64, b: u64, c: u64) -> f64 {
+    type Create = unsafe extern "C" fn(*mut u64) -> i32;
+    type Destroy = unsafe extern "C" fn(u64) -> i32;
+    type Numbers = *const f32;
+    type Product = unsafe extern "C" fn(
+        u64,
+        u32,
+        u32,
+        i32,
+        i32,
+        i32,
+        Numbers,
+        u64,
+        i32,
+        u64,
+        i32,
+        Numbers,
+        u64,
+        i32,
+    ) -> i32;
+    let Opened::Here(mut find) = real_package(&PACKAGES[OF_BLAS as usize]) else {
+        unreachable!("it was opened above")
+    };
+    let create: Create = std::mem::transmute(find("cublasCreate_v2"));
+    let destroy: Destroy = std::mem::transmute(find("cublasDestroy_v2"));
+    let product: Product = std::mem::transmute(find("cublasSgemm_v2"));
+    let (mut handle, one) = (0, 1f32);
+    assert_eq!(create(&mut handle), 0);
+    let run = || {
+        let result = product(handle, 0, 0, 4, 4, 4, &one, a, 4, b, 4, &one, c, 4);
+        assert_eq!(result, 0);
+    };
+    run();
+    let began = Instant::now();
+    (0..2000).for_each(|_| run());
+    let took = began.elapsed().as_secs_f64() * 1e6 / 2000.;
+    // It waits for what the handle was asked for.
+    assert_eq!(destroy(handle), 0);
+    took
 }
 
 fn word(give: impl FnOnce(u64) -> i32) -> u64 {
@@ -252,8 +294,10 @@ fn lfr8_products_on_this_computers_gpu_are_those_of_the_processor() {
         assert_eq!(cudaDeviceSynchronize(), 0);
         let began = Instant::now();
         (0..2000).for_each(|_| small(4));
-        println!("a call of a 4x4 product: {:.1?}", began.elapsed() / 2000);
+        let through = began.elapsed().as_secs_f64() * 1e6 / 2000.;
         assert_eq!(cudaDeviceSynchronize(), 0);
+        let alone = by_the_host_alone(at_a, at_b, at_c);
+        println!("SMALL PRODUCT 4x4, us until the call returns: {through:.1} by the guest, {alone:.1} by the host");
         const LARGE: usize = 4096;
         let memory = word(|to| cudaMalloc(to, LARGE * LARGE * 12));
         assert_eq!(cudaMemset(memory, 0, LARGE * LARGE * 12), 0);
