@@ -573,7 +573,7 @@ unsafe fn graph<'a>(
     with_handle: bool,
     count: usize,
 ) -> Result<(u64, impl Fn() -> Result<(), String> + use<'a>), String> {
-    /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic, a double and a
+    /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic, a float and a
     /// descriptor.
     const HANDLE: u32 = 0;
     const TYPE: u32 = 1;
@@ -581,7 +581,7 @@ unsafe fn graph<'a>(
     const ADDRESS: u32 = 6;
     const MODE: u32 = 7;
     const HEURISTIC: u32 = 8;
-    const DOUBLE: u32 = 5;
+    const FLOAT: u32 = 4;
     const PART: u32 = 15;
     let result = there(&vec![9.; count]);
     let node = |step: &str, shape: [usize; 4], number: u64, at: u64| {
@@ -618,11 +618,12 @@ unsafe fn graph<'a>(
             (106, WIDE, &[2]),
         ],
     )?;
-    // What the result is multiplied with is no 1 by itself: without it every result is 0.
-    let (one, zero) = (1f64.to_bits(), 0f64.to_bits());
+    // Of the kind that the numbers have. The first half of a double's 1 is a float's 0, and the library
+    // takes it without a word.
+    let (one, zero) = (u64::from(1f32.to_bits()), u64::from(0f32.to_bits()));
     let parts: [(u32, u32, &[u64]); 6] = [
-        (700, DOUBLE, &[one]),
-        (701, DOUBLE, &[zero]),
+        (700, FLOAT, &[one]),
+        (701, FLOAT, &[zero]),
         (702, PART, &[layer]),
         (704, PART, &[x]),
         (703, PART, &[w]),
@@ -679,8 +680,16 @@ unsafe fn graph<'a>(
         }
     };
     assert_eq!(cudaDeviceSynchronize(), 0);
+    let on_device = |what: &str| {
+        let [x, w] = [(at_x, IMAGES), (at_w, FILTERS)]
+            .map(|(at, shape)| range(&here(at, self::count(shape))));
+        let y = range(&here(result, count));
+        println!("on the device {what} the run: images {x}, filters {w}, results {y}");
+    };
+    on_device("before");
     run()?;
     assert_eq!(cudaDeviceSynchronize(), 0);
+    on_device("after");
     Ok((result, run))
 }
 
