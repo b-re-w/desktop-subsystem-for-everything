@@ -11,7 +11,7 @@ mod fake;
 use cublas::calls::*;
 use cudart::calls::*;
 use cudnn::calls::*;
-use dsl_cuda_calls::{Package, OF_BLAS, PACKAGES};
+use dsl_cuda_calls::{Package, OF_BLAS, OF_DNN, PACKAGES};
 use dsl_host_cuda::{published, Opened};
 use fake::{Here, Real, REAL};
 use std::ffi::CString;
@@ -396,9 +396,319 @@ fn numbers_of<T: TryFrom<usize>>(shape: [usize; 4]) -> [T; 4] {
     shape.map(|one| T::try_from(one).ok().unwrap())
 }
 
+/// What a graph is made and run with: the guest's functions, or the host's library itself.
+struct Graphs {
+    create: unsafe extern "C" fn(u32, *mut u8) -> i32,
+    destroy: unsafe extern "C" fn(u64) -> i32,
+    finalize: unsafe extern "C" fn(u64) -> i32,
+    set: unsafe extern "C" fn(u64, u32, u32, i64, u64) -> i32,
+    get: unsafe extern "C" fn(u64, u32, u32, i64, u64, u64) -> i32,
+    execute: unsafe extern "C" fn(u64, u64, u64) -> i32,
+    last_error: unsafe extern "C" fn(u64, usize) -> i32,
+}
+
+fn of_the_guest() -> Graphs {
+    Graphs {
+        create: cudnnBackendCreateDescriptor,
+        destroy: cudnnBackendDestroyDescriptor,
+        finalize: cudnnBackendFinalize,
+        set: cudnnBackendSetAttribute,
+        get: cudnnBackendGetAttribute,
+        execute: cudnnBackendExecute,
+        last_error: cudnnGetLastErrorString,
+    }
+}
+
+impl Graphs {
+    /// What came of a step, with the library's own words for it.
+    unsafe fn went(&self, step: &str, result: i32) -> Result<(), String> {
+        if result == 0 {
+            return Ok(());
+        }
+        let mut said = [0u8; 4096];
+        (self.last_error)(said.as_mut_ptr() as u64, said.len());
+        let end = said.iter().position(|&byte| byte == 0);
+        let said = String::from_utf8_lossy(&said[..end.unwrap_or(said.len())]);
+        Err(format!("{step}: {result}: {said}"))
+    }
+
+    unsafe fn make(&self, step: &str, kind: u32) -> Result<u64, String> {
+        let mut one = 0u64;
+        self.went(step, (self.create)(kind, (&raw mut one).cast()))?;
+        Ok(one)
+    }
+
+    unsafe fn give(&self, step: &str, to: u64, all: &[(u32, u32, &[u64])]) -> Result<(), String> {
+        for &(attribute, kind, values) in all {
+            // An element of a type or a mode is shorter than a word, and there is one of it.
+            let (count, at) = (values.len() as i64, values.as_ptr() as u64);
+            let result = (self.set)(to, attribute, kind, count, at);
+            self.went(&format!("attribute {attribute} of {step}"), result)?;
+        }
+        Ok(())
+    }
+
+    /// One with its attributes, and finished.
+    unsafe fn whole(
+        &self,
+        step: &str,
+        kind: u32,
+        all: &[(u32, u32, &[u64])],
+    ) -> Result<u64, String> {
+        let one = self.make(step, kind)?;
+        self.give(step, one, all)?;
+        self.went(&format!("the end of {step}"), (self.finalize)(one))?;
+        Ok(one)
+    }
+}
+
+/// The convolution as a graph, with the plan that the library finds for it: microseconds until its
+/// addresses are said and it is begun.
+unsafe fn graph(
+    by: &Graphs,
+    handle: u64,
+    [at_x, at_w]: [u64; 2],
+    with_handle: bool,
+    want: &[f32],
+) -> Result<f64, String> {
+    /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic and a descriptor.
+    const HANDLE: u32 = 0;
+    const TYPE: u32 = 1;
+    const WIDE: u32 = 3;
+    const ADDRESS: u32 = 6;
+    const MODE: u32 = 7;
+    const HEURISTIC: u32 = 8;
+    const PART: u32 = 15;
+    let node = |step: &str, shape: [usize; 4], number: u64| {
+        let sizes = numbers_of::<u64>(shape);
+        let [_, b, c, d] = sizes;
+        let strides = [b * c * d, c * d, d, 1];
+        by.whole(
+            step,
+            17,
+            &[
+                (901, TYPE, &[0]),
+                (902, WIDE, &sizes),
+                (903, WIDE, &strides),
+                (906, WIDE, &[number]),
+            ],
+        )
+    };
+    let x = node("the images", IMAGES, 1)?;
+    let w = node("the filters", FILTERS, 2)?;
+    let y = node("the results", RESULTS, 3)?;
+    let layer = by.whole(
+        "the convolution",
+        1,
+        &[
+            (100, TYPE, &[0]),
+            (101, MODE, &[1]),
+            (102, WIDE, &[1; 2]),
+            (103, WIDE, &[2; 2]),
+            (104, WIDE, &[1; 2]),
+            (105, WIDE, &[1; 2]),
+            (106, WIDE, &[2]),
+        ],
+    )?;
+    let parts: [(u32, u32, &[u64]); 4] = [
+        (702, PART, &[layer]),
+        (704, PART, &[x]),
+        (703, PART, &[w]),
+        (705, PART, &[y]),
+    ];
+    let operation = by.whole("the operation", 10, &parts)?;
+    let of_graph: [(u32, u32, &[u64]); 2] = [(800, HANDLE, &[handle]), (801, PART, &[operation])];
+    let of_graph = &of_graph[usize::from(!with_handle)..];
+    let graph = by.whole("the graph", 15, of_graph)?;
+    let asked: [(u32, u32, &[u64]); 2] = [(201, PART, &[graph]), (200, HEURISTIC, &[3])];
+    let search = by.whole("the search", 4, &asked)?;
+    let mut ways = 0i64;
+    let to = (&raw mut ways) as u64;
+    by.went("how many ways", (by.get)(search, 202, PART, 0, to, 0))?;
+    println!("{ways} ways to do it");
+    let mut found = Vec::new();
+    for _ in 0..ways {
+        found.push(by.make("a way", 3)?);
+    }
+    let at = found.as_mut_ptr() as u64;
+    by.went("the ways", (by.get)(search, 202, PART, ways, to, at))?;
+    let mut plan = Err("no way at all".to_owned());
+    let began = Instant::now();
+    for &way in found.iter().take(ways as usize) {
+        let of_plan: [(u32, u32, &[u64]); 2] = [(400, HANDLE, &[handle]), (401, PART, &[way])];
+        plan = by.whole("the plan", 5, &of_plan);
+        if plan.is_ok() {
+            break;
+        }
+        println!("a way that this GPU has not: {plan:?}");
+    }
+    let plan = plan?;
+    println!("a plan: {:.0?}", began.elapsed());
+    let (mut size, mut got) = (0i64, 0i64);
+    let (to_size, to_got) = ((&raw mut size) as u64, (&raw mut got) as u64);
+    by.went("its room", (by.get)(plan, 402, WIDE, 1, to_got, to_size))?;
+    let work = word(|to| cudaMalloc(to, (size as usize).max(1)));
+    let result = there(&vec![9.; want.len()]);
+    let run = || {
+        let addresses: [(u32, u32, &[u64]); 3] = [
+            (1001, ADDRESS, &[at_x, at_w, result]),
+            (1000, WIDE, &[1, 2, 3]),
+            (1003, ADDRESS, &[work]),
+        ];
+        let pack = by.whole("the addresses", 16, &addresses)?;
+        by.went("the run", (by.execute)(handle, plan, pack))?;
+        by.went("the end", (by.destroy)(pack))
+    };
+    assert_eq!(cudaDeviceSynchronize(), 0);
+    run()?;
+    assert_eq!(cudaDeviceSynchronize(), 0);
+    near(&here(result, want.len()), want, "a convolution as a graph");
+    let began = Instant::now();
+    for _ in 0..500 {
+        run()?;
+    }
+    let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
+    assert_eq!(cudaDeviceSynchronize(), 0);
+    Ok(took)
+}
+
+/// The host's library itself, as a program of the host calls it.
+struct Native {
+    find: Box<dyn FnMut(&'static str) -> *const ()>,
+    create: unsafe extern "C" fn(u64) -> i32,
+    destroy: unsafe extern "C" fn(u64) -> i32,
+    graph: Graphs,
+}
+
+// The fields and the names beside say which types they are.
+#[allow(clippy::missing_transmute_annotations)]
+impl Native {
+    /// # Safety
+    ///
+    /// The library is NVIDIA's.
+    unsafe fn open() -> Self {
+        let Opened::Here(mut open) = real_package(&PACKAGES[OF_DNN as usize]) else {
+            unreachable!("it was opened above")
+        };
+        let mut find = move |name| {
+            let found = open(name);
+            assert!(!found.is_null(), "{name}");
+            found
+        };
+        use std::mem::transmute;
+        // As the documentation has them.
+        let graph = Graphs {
+            create: transmute(find("cudnnBackendCreateDescriptor")),
+            destroy: transmute(find("cudnnBackendDestroyDescriptor")),
+            finalize: transmute(find("cudnnBackendFinalize")),
+            set: transmute(find("cudnnBackendSetAttribute")),
+            get: transmute(find("cudnnBackendGetAttribute")),
+            execute: transmute(find("cudnnBackendExecute")),
+            last_error: transmute(find("cudnnGetLastErrorString")),
+        };
+        Self {
+            create: transmute(find("cudnnCreate")),
+            destroy: transmute(find("cudnnDestroy")),
+            graph,
+            find: Box::new(find),
+        }
+    }
+
+    /// Microseconds of the convolution by the older functions, described anew each time as a program
+    /// does it: the guest's side has it so too.
+    unsafe fn convolution(
+        &mut self,
+        [x, w, y]: [u64; 3],
+        algorithm: u32,
+        (work, size): (u64, usize),
+    ) -> f64 {
+        type Make = unsafe extern "C" fn(u64) -> i32;
+        type Tensor = unsafe extern "C" fn(u64, u32, i32, *const i32, *const i32) -> i32;
+        type Filter = unsafe extern "C" fn(u64, u32, u32, i32, *const i32) -> i32;
+        type Numbers = *const i32;
+        type Layer = unsafe extern "C" fn(u64, i32, Numbers, Numbers, Numbers, u32, u32) -> i32;
+        type Forward = unsafe extern "C" fn(
+            u64,
+            *const f32,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u32,
+            u64,
+            usize,
+            *const f32,
+            u64,
+            u64,
+        ) -> i32;
+        use std::mem::transmute;
+        let find = &mut self.find;
+        let tensor: Tensor = transmute(find("cudnnSetTensorNdDescriptor"));
+        let filter: Filter = transmute(find("cudnnSetFilterNdDescriptor"));
+        let layer: Layer = transmute(find("cudnnSetConvolutionNdDescriptor"));
+        let forward: Forward = transmute(find("cudnnConvolutionForward"));
+        let makes: [Make; 3] = [
+            transmute(find("cudnnCreateTensorDescriptor")),
+            transmute(find("cudnnCreateFilterDescriptor")),
+            transmute(find("cudnnCreateConvolutionDescriptor")),
+        ];
+        let ends: [Make; 3] = [
+            transmute(find("cudnnDestroyTensorDescriptor")),
+            transmute(find("cudnnDestroyFilterDescriptor")),
+            transmute(find("cudnnDestroyConvolutionDescriptor")),
+        ];
+        let handle = word(|to| (self.create)(to));
+        let [images, filters, results] = [IMAGES, FILTERS, RESULTS].map(numbers_of::<i32>);
+        let (one, zero) = (1f32, 0f32);
+        let run = || {
+            let of_x = word(|to| makes[0](to));
+            let of_y = word(|to| makes[0](to));
+            let of_w = word(|to| makes[1](to));
+            let of_layer = word(|to| makes[2](to));
+            let none = std::ptr::null();
+            assert_eq!(tensor(of_x, 0, 4, images.as_ptr(), none), 0);
+            assert_eq!(tensor(of_y, 0, 4, results.as_ptr(), none), 0);
+            assert_eq!(filter(of_w, 0, 0, 4, filters.as_ptr()), 0);
+            let (edge, step) = ([1, 1], [2, 2]);
+            let set = layer(
+                of_layer,
+                2,
+                edge.as_ptr(),
+                step.as_ptr(),
+                edge.as_ptr(),
+                1,
+                0,
+            );
+            assert_eq!(set, 0);
+            let went = forward(
+                handle, &one, of_x, x, of_w, w, of_layer, algorithm, work, size, &zero, of_y, y,
+            );
+            assert_eq!(went, 0);
+            for (end, made) in [(0, of_x), (0, of_y), (1, of_w), (2, of_layer)] {
+                assert_eq!(ends[end](made), 0);
+            }
+        };
+        run();
+        assert_eq!(cudaDeviceSynchronize(), 0);
+        let began = Instant::now();
+        (0..500).for_each(|_| run());
+        let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
+        assert_eq!(cudaDeviceSynchronize(), 0);
+        assert_eq!((self.destroy)(handle), 0);
+        took
+    }
+}
+
 #[test]
 #[ignore = "it needs NVIDIA's GPU, driver, cuBLAS and cuDNN"]
 fn lfr8_layers_on_this_computers_gpu_are_those_of_the_processor() {
+    // The library says why it refuses something. It looks at these when it is loaded.
+    for (name, value) in [("CUDNN_LOGLEVEL_DBG", "2"), ("CUDNN_LOGDEST_DBG", "stderr")] {
+        if std::env::var_os(name).is_none() {
+            std::env::set_var(name, value);
+        }
+    }
     begin();
     let (x, w) = (numbers(count(IMAGES), 1), numbers(count(FILTERS), 2));
     let dy = numbers(count(RESULTS), 3);
@@ -472,7 +782,12 @@ fn lfr8_layers_on_this_computers_gpu_are_those_of_the_processor() {
         let began = Instant::now();
         (0..500).for_each(|_| assert_eq!(forward(), 0));
         let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
-        println!("SMALL CONVOLUTION, us until the call returns: {took:.1} by the guest");
+        assert_eq!(cudaDeviceSynchronize(), 0);
+        let mut native = Native::open();
+        let alone = native.convolution([at_x, at_w, result], algorithm, (work, size));
+        println!(
+            "SMALL CONVOLUTION, us until the call returns: {took:.1} by the guest, {alone:.1} by the host"
+        );
 
         let (work, size) = room(&|to| {
             cudnnGetConvolutionBackwardDataWorkspaceSize(handle, of_w, of_y, layer, of_x, 0, to)
@@ -555,104 +870,33 @@ fn lfr8_layers_on_this_computers_gpu_are_those_of_the_processor() {
         let want: Vec<f32> = means.iter().map(|mean| (mean * 0.1) as f32).collect();
         near(&here(mean, channels), &want, "its running mean");
 
-        // The convolution again as PyTorch asks for it: a graph, and the plan that the library finds.
-        /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic and a descriptor.
-        const HANDLE: u32 = 0;
-        const TYPE: u32 = 1;
-        const WIDE: u32 = 3;
-        const ADDRESS: u32 = 6;
-        const MODE: u32 = 7;
-        const HEURISTIC: u32 = 8;
-        const PART: u32 = 15;
-        let make = |kind| word(|to| cudnnBackendCreateDescriptor(kind, to as *mut u8));
-        let set = |to, attribute, kind, values: &[u64]| {
-            let values_at = values.as_ptr() as u64;
-            let result =
-                cudnnBackendSetAttribute(to, attribute, kind, values.len() as i64, values_at);
-            assert_eq!(result, 0, "attribute {attribute}");
-        };
-        let whole = |one| {
-            assert_eq!(cudnnBackendFinalize(one), 0);
-            one
-        };
-        let node = |shape: [usize; 4], number: u64| {
-            let one = make(17);
-            let sizes = numbers_of::<u64>(shape);
-            let [_, b, c, d] = sizes;
-            set(one, 901, TYPE, &[0]);
-            set(one, 902, WIDE, &sizes);
-            set(one, 903, WIDE, &[b * c * d, c * d, d, 1]);
-            set(one, 906, WIDE, &[number]);
-            whole(one)
-        };
-        let nodes = [node(IMAGES, 1), node(FILTERS, 2), node(RESULTS, 3)];
-        let shape = make(1);
-        set(shape, 100, TYPE, &[0]);
-        set(shape, 101, MODE, &[1]);
-        for (attribute, value) in [(102, 1), (103, 2), (104, 1), (105, 1)] {
-            set(shape, attribute, WIDE, &[value; 2]);
+        // The convolution again as PyTorch asks for it, and the same calls to the host's library itself.
+        // What both refuse is the test's fault, and what only the guest's does is this subsystem's.
+        let own = word(|to| (native.create)(to));
+        let memory = [at_x, at_w];
+        let (mut worked, mut differ) = (0, Vec::new());
+        for with_handle in [true, false] {
+            let went = [
+                ("host", graph(&native.graph, own, memory, with_handle, &y)),
+                (
+                    "guest",
+                    graph(&of_the_guest(), handle, memory, with_handle, &y),
+                ),
+            ];
+            for (who, went) in &went {
+                println!("GRAPH by the {who}, its handle said: {with_handle}: {went:?}");
+            }
+            if went[0].1.is_ok() != went[1].1.is_ok() {
+                differ.push(with_handle);
+            }
+            worked += i32::from(went[1].1.is_ok());
         }
-        set(shape, 106, WIDE, &[2]);
-        let operation = make(10);
-        set(operation, 702, PART, &[whole(shape)]);
-        set(operation, 704, PART, &nodes[..1]);
-        set(operation, 703, PART, &nodes[1..2]);
-        set(operation, 705, PART, &nodes[2..]);
-        let graph = make(15);
-        // Older ones ask for the handle here, and newer ones call it out of use.
-        let at_handle = (&raw const handle) as u64;
-        let taken = cudnnBackendSetAttribute(graph, 800, HANDLE, 1, at_handle);
-        println!("a graph's handle: {taken}");
-        set(graph, 801, PART, &[whole(operation)]);
-        let search = make(4);
-        set(search, 201, PART, &[whole(graph)]);
-        set(search, 200, HEURISTIC, &[3]);
-        whole(search);
-        let ways = {
-            let mut ways = 0i64;
-            let to = (&raw mut ways) as u64;
-            assert_eq!(cudnnBackendGetAttribute(search, 202, PART, 0, to, 0), 0);
-            assert!(ways > 0);
-            let mut found: Vec<u64> = (0..ways).map(|_| make(3)).collect();
-            let at = found.as_mut_ptr() as u64;
-            assert_eq!(cudnnBackendGetAttribute(search, 202, PART, ways, to, at), 0);
-            found.truncate(ways as usize);
-            found
-        };
-        println!("{} ways to do it", ways.len());
-        let began = Instant::now();
-        let plan = ways.iter().find_map(|&way| {
-            let plan = make(5);
-            set(plan, 400, HANDLE, &[handle]);
-            set(plan, 401, PART, &[way]);
-            (cudnnBackendFinalize(plan) == 0).then_some(plan)
-        });
-        let plan = plan.expect("a way that this GPU has");
-        println!("a plan: {:.0?}", began.elapsed());
-        let (mut size, mut got) = (0i64, 0i64);
-        let (to_size, to_got) = ((&raw mut size) as u64, (&raw mut got) as u64);
-        assert_eq!(
-            cudnnBackendGetAttribute(plan, 402, WIDE, 1, to_got, to_size),
-            0
+        assert!(
+            differ.is_empty(),
+            "the two are not alike, handle said: {differ:?}"
         );
-        let work = word(|to| cudaMalloc(to, (size as usize).max(1)));
-        let run = || {
-            let pack = make(16);
-            set(pack, 1001, ADDRESS, &[at_x, at_w, result]);
-            set(pack, 1000, WIDE, &[1, 2, 3]);
-            set(pack, 1003, ADDRESS, &[work]);
-            assert_eq!(cudnnBackendExecute(handle, plan, whole(pack)), 0);
-            assert_eq!(cudnnBackendDestroyDescriptor(pack), 0);
-        };
-        run();
-        near(&here(result, y.len()), &y, "a convolution as a graph");
-        let began = Instant::now();
-        (0..500).for_each(|_| run());
-        let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
-        println!(
-            "SMALL GRAPH, us until its addresses are set and it is begun: {took:.1} by the guest"
-        );
-        assert_eq!(cudaDeviceSynchronize(), 0);
+        assert!(worked > 0, "no graph was run");
+        assert_eq!((native.destroy)(own), 0);
         assert_eq!(cudnnDestroy(handle), 0);
     }
 }
