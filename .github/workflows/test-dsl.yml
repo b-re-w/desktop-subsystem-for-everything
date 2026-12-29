@@ -5,7 +5,9 @@
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
-#   boot (Linux on x86_64 and arm64, Windows on x86_64) installs and starts that Ubuntu with dsl:
+#   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
+#   boot (Linux on x86_64 and arm64, Windows on x86_64, and Windows on ARM64 once it has a
+#     hypervisor) installs and starts that Ubuntu with dsl:
 #     systemd comes up as the first process, only what an app needs runs, and it powers off by
 #     itself, twice; then
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
@@ -13,8 +15,8 @@
 #     containers; and a second Ubuntu runs beside it, which starts, ends and is set up by itself
 #
 # On Windows and macOS a distribution's processes run in compartments, which need the computer's
-# hypervisor. GitHub's ARM64 computers of both have none, so ARM64 is started on Linux alone,
-# where a process needs no compartment.
+# hypervisor. GitHub's ARM64 computers have none, so ARM64 is started on Linux, where a process
+# needs no compartment, and on Windows only when the question of the hosts job is answered yes.
 name: DSL test
 
 on:
@@ -353,21 +355,73 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  # A distribution on Windows runs in compartments, which the computer's hypervisor makes. The
+  # computer is asked each run, so that Ubuntu is started on Windows on ARM64 as soon as a runner
+  # of it can, and the log shows why it was not until then.
+  hosts:
+    name: Ask Windows on ARM64 for a hypervisor
+    if: ${{ !inputs.without_boot }}
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    outputs:
+      boot: ${{ steps.ask.outputs.boot }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The ARM64 runner image does not always carry a Rust toolchain.
+      - name: Set up Rust for ARM64 Windows
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Keep the Rust build between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: dsx -> target
+          key: dsl-hosts
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - name: Build the question
+        working-directory: dsx
+        run: cargo build -p dsx-syscall --example hypervisor
+
+      - name: Ask, and say which computers Ubuntu is started on
+        id: ask
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_ComputerSystem | Format-List Manufacturer, Model, HypervisorPresent
+          Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform | Format-List FeatureName, State
+          & ./dsx/target/debug/examples/hypervisor.exe
+          $answer = $LASTEXITCODE
+          # 1 is its "no". Anything else is a fault of the question, which must not pass for a no.
+          if ($answer -ne 0 -and $answer -ne 1) { throw "the question ended with $answer" }
+          $hosts = @(
+            @{ os = 'windows-latest'; arch = 'x86_64' }
+            @{ os = 'ubuntu-latest'; arch = 'x86_64' }
+            @{ os = 'ubuntu-24.04-arm'; arch = 'arm64' }
+          )
+          if ($answer -eq 0) {
+            $hosts += @{ os = 'windows-11-arm'; arch = 'arm64' }
+          } else {
+            Write-Output '::notice title=Ubuntu was not started on Windows on ARM64::This runner has no hypervisor for programs, so no compartment can be made on it.'
+          }
+          "boot=$(ConvertTo-Json -Compress @{ include = $hosts })" >> $env:GITHUB_OUTPUT
+          exit 0
+
   boot:
     name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [kernel, guest]
+    needs: [kernel, guest, hosts]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
     if: ${{ !cancelled() && !inputs.without_boot }}
     strategy:
       fail-fast: false
-      # One line for each host and processor.
-      matrix:
-        include:
-          - { os: windows-latest, arch: x86_64 }
-          - { os: ubuntu-latest, arch: x86_64 }
-          - { os: ubuntu-24.04-arm, arch: arm64 }
+      # One line for each host and processor, as the hosts job said them. Its own failure does not
+      # keep the others from being started.
+      matrix: >-
+        ${{ fromJSON(needs.hosts.outputs.boot || '{"include":[{"os":"windows-latest","arch":"x86_64"},
+        {"os":"ubuntu-latest","arch":"x86_64"},{"os":"ubuntu-24.04-arm","arch":"arm64"}]}') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
@@ -380,6 +434,13 @@ jobs:
         shell: pwsh
         run: (Get-CimInstance Win32_Processor).Name
       - uses: actions/checkout@v4
+
+      # The ARM64 runner image does not always carry a Rust toolchain.
+      - name: Set up Rust for ARM64 Windows
+        if: matrix.os == 'windows-11-arm'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
 
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
