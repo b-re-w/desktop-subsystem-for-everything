@@ -4,10 +4,14 @@
 // Which Vulkan instances can ask what memory a device shares (gfxstream patch 0067). Dozen has the
 // calls from Vulkan 1.1 and lists no extension for them; taken for a driver that shares no memory,
 // it gave the images of a guest's app memory of their own, and the app's window stayed black.
+//
+// And what becomes of the windows' textures, which are shared the other way, where a driver takes
+// them and then loses its device by the copy, as Dozen on WARP does.
 
 #include <cstdio>
 
 #include "dsx_device_match.h"
+#include "dsx_window_import.h"
 
 namespace {
 
@@ -28,6 +32,18 @@ int main() {
     expect(dsx::instanceHasExternalMemory(v1_0, true, true), "Vulkan 1.0 with the extension");
     expect(!dsx::instanceHasExternalMemory(v1_0, true, false), "Vulkan 1.0 without it");
     expect(!dsx::instanceHasExternalMemory(v1_1, false, true), "no call to ask with");
+
+    expect(dsx::is_warp(0x1414, 0x8c), "WARP's numbers");
+    expect(!dsx::is_warp(0x10de, 0x8c), "another vendor's GPU");
+    dsx::ImportFallback first;
+    expect(first.failed() && first.reading_back(), "a first copy that fails is the last");
+    expect(!first.failed(), "it is said once");
+    dsx::ImportFallback later;
+    later.copied();
+    expect(!later.failed() && !later.reading_back(), "a GPU that was reset later goes on");
+    dsx::ImportFallback told;
+    told.read_back_only();
+    expect(told.reading_back(), "one that is told to");
     if (failures == 0) std::puts("shared_memory_test: ok");
     return failures == 0 ? 0 : 1;
 }

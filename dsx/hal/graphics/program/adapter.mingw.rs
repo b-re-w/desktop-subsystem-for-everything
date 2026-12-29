@@ -863,6 +863,25 @@ impl GfxstreamAdapter {
     }
 }
 
+impl GfxstreamAdapter {
+    /// [`present_displays`](DisplayPresenter::present_displays), with every frame read back to
+    /// memory, for a driver that is known not to copy into the windows' textures.
+    pub fn present_read_back(&self, sink: Arc<dyn DisplaySink>) -> Result<(), String> {
+        self.present_displays(None)?;
+        let Some(backend) = &self.backend else {
+            return Err("the graphics backend is not loaded; task windows stay empty".into());
+        };
+        let boxed: SinkBox = Box::new(sink);
+        let context = &*boxed as *const Arc<dyn DisplaySink> as *mut c_void;
+        let mut registered = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: `context` points into `boxed`, which `self.sink` keeps until the callbacks
+        // are replaced or removed.
+        unsafe { backend.set_display_fallback(Some(display_pixels_trampoline), context)? };
+        *registered = Some(boxed);
+        Ok(())
+    }
+}
+
 impl DisplayPresenter for GfxstreamAdapter {
     fn present_displays(&self, sink: Option<Arc<dyn DisplaySink>>) -> Result<(), String> {
         let Some(backend) = &self.backend else {

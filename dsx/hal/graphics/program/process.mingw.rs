@@ -569,8 +569,18 @@ pub fn run(program: &Program, args: &[String]) -> ! {
         }),
     ));
     let frame_path = if adapter.is_available() {
-        match adapter.present_displays(Some(Arc::clone(&sink) as Arc<dyn DisplaySink>)) {
-            Ok(()) => FramePath::Gpu,
+        let sink = Arc::clone(&sink) as Arc<dyn DisplaySink>;
+        let presenting = if start.frames_on_gpu {
+            adapter
+                .present_displays(Some(sink))
+                .map(|()| FramePath::Gpu)
+        } else {
+            adapter
+                .present_read_back(sink)
+                .map(|()| FramePath::ReadBack)
+        };
+        match presenting {
+            Ok(path) => path,
             Err(why) => {
                 started.notes.push(why);
                 FramePath::Nowhere

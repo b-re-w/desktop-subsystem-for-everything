@@ -301,6 +301,12 @@ bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t heig
                    Target* out, std::string* reason) {
     VulkanDispatch* vk = emu.getDeviceDispatch();
     VkDevice device = emu.getDevice();
+    const VkPhysicalDeviceProperties gpu = emu.getPhysicalDeviceProperties();
+    if (dsx::is_warp(gpu.vendorID, gpu.deviceID)) {
+        *reason = dsx::import_failure(dsx::ImportStep::SoftwareDevice, VK_SUCCESS, width, height, 0,
+                                      0);
+        return false;
+    }
     if (!vk->vkGetMemoryWin32HandlePropertiesKHR) {
         *reason = dsx::import_failure(dsx::ImportStep::NoExtension, VK_SUCCESS, width, height,
                                       0, 0);
@@ -544,6 +550,15 @@ enum class Copied {
     ReadBack,
 };
 
+/* A frame could not be copied into a window's texture though the driver took the texture. */
+Copied give_up_copying(Presenter& presenter) {
+    if (presenter.fallback.failed()) {
+        WARN("No frame was ever copied into a task window's texture on this GPU. Task windows show "
+             "their frames read back to memory from now on.");
+    }
+    return presenter.fallback.reading_back() ? Copied::ReadBack : Copied::Done;
+}
+
 /* Copies the part of `frame`'s color buffer the frame fills into the display's texture and
  * tells the embedder. `hold` counts the color buffer as being copied, and is let go once the
  * copy has read it. */
@@ -739,7 +754,15 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
             cmd_barriers(vk, presenter.commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, release_transfers);
         }
-        vk->vkEndCommandBuffer(presenter.commands);
+        const VkResult recorded = vk->vkEndCommandBuffer(presenter.commands);
+        if (recorded != VK_SUCCESS) {
+            /* Such commands are not run: a driver over Direct3D 12 loses the device by them. */
+            ERR("Vulkan refused the commands that copy a frame of display %u into its task window's "
+                "%ux%u texture (%s, %d).",
+                display_id, target.width, target.height, dsx::vk_result_name(recorded),
+                int(recorded));
+            return give_up_copying(presenter);
+        }
 
         VkSubmitInfo submit = {};
         submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -770,6 +793,8 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
                     "band %zu of %zu).",
                     display_id, color_buffer, width, height, content_width, content_height,
                     target.width, target.height, top, bottom, band + 1, bands.size());
+                /* The ColorBuffer went with the device: there is no frame to read back. */
+                give_up_copying(presenter);
                 return Copied::Done;
             case dsx::CopyEnd::Hung:
                 /* The GPU may still run the command buffer: it and its fence are never used
@@ -793,6 +818,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
              display_id, color_buffer, width, height, content_width, content_height,
              target.width, target.height, static_cast<unsigned long long>(took_ns / 1000000ull));
     }
+    presenter.fallback.copied();
     /* The copy has read the color buffer: the guest may compose into it again while the
      * embedder shows the frame. */
     hold.release();
@@ -941,6 +967,12 @@ void run(Presenter* presenter) {
     }
 }
 
+void start_presenter(Presenter* presenter) {
+    presenter->thread = std::thread(run, presenter);
+    std::lock_guard<std::mutex> lock(s_presenter_mutex);
+    s_presenter = presenter;
+}
+
 void stop_presenter() {
     Presenter* presenter = nullptr;
     {
@@ -976,19 +1008,14 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_set_display_callbacks2(dsx_display_target_
     if (!target || !frame) {
         return 0;
     }
-    if (!emulation()) {
-        return -1;
-    }
-    if (!install_hook()) {
+    if (!emulation() || !install_hook()) {
         return -1;
     }
     auto* presenter = new Presenter();
     presenter->target_cb = target;
     presenter->frame_cb = frame;
     presenter->context = context;
-    presenter->thread = std::thread(run, presenter);
-    std::lock_guard<std::mutex> lock(s_presenter_mutex);
-    s_presenter = presenter;
+    start_presenter(presenter);
     return 0;
 }
 
@@ -1065,13 +1092,26 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_get_adapter_luid(uint8_t luid[8]) {
 
 /* On Windows frames go to the window textures on the GPU (dsx_gfx_set_display_callbacks2);
  * this registers where they go instead when the driver refuses those textures, for the
- * presentation running now. */
+ * presentation running now. With none running it starts one that reads every frame back, as on
+ * the other hosts. */
 extern "C" DSX_GFX_EXPORT int dsx_gfx_set_display_pixels_callback(dsx_display_pixels_fn pixels,
                                                                   void* context) {
-    std::lock_guard<std::mutex> lock(s_presenter_mutex);
+    std::unique_lock<std::mutex> lock(s_presenter_mutex);
     Presenter* presenter = s_presenter;
     if (!presenter) {
-        return pixels ? -1 : 0;
+        lock.unlock();
+        if (!pixels) {
+            return 0;
+        }
+        if (!emulation() || !install_hook()) {
+            return -1;
+        }
+        presenter = new Presenter();
+        presenter->pixels_cb = pixels;
+        presenter->pixels_context = context;
+        presenter->fallback.read_back_only();
+        start_presenter(presenter);
+        return 0;
     }
     std::lock_guard<std::mutex> frames(presenter->mutex);
     presenter->pixels_cb = pixels;

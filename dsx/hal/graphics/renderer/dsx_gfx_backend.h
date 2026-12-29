@@ -224,8 +224,9 @@ typedef void (*dsx_display_pixels_fn)(void* context,
                                       uint32_t height,
                                       const uint8_t* rgba);
 /* Registers the read-back presentation; NULL stops it. Returns 0 on success, -1 when the
- * renderer is not initialised or the host presents through dsx_gfx_set_display_callbacks2
- * instead (Windows). */
+ * renderer is not initialised. On Windows, while dsx_gfx_set_display_callbacks2 presents, it
+ * says where the frames go once the driver refuses the windows' textures, and NULL takes that
+ * away; without it, every frame is read back until dsx_gfx_set_display_callbacks2 is called. */
 DSX_GFX_EXPORT int dsx_gfx_set_display_pixels_callback(dsx_display_pixels_fn pixels,
                                                        void* context);
 /* Zero-copy presentation on Linux: each display's frames are copied on the GPU into a ring of

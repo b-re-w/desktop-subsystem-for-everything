@@ -15,6 +15,7 @@
 //! A subsystem gives its names ([`names::use_names`]) and its way of listening for the guest; its
 //! renderer program is a `main` that calls `process::run`.
 
+pub mod copying;
 pub mod held;
 pub mod names;
 pub mod supervise;

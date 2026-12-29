@@ -18,6 +18,7 @@ namespace dsx {
 
 // The step of importing a window's texture that failed.
 enum class ImportStep {
+    SoftwareDevice,
     NoExtension,
     CreateImage,
     HandleProperties,
@@ -53,6 +54,9 @@ inline const char* vk_result_name(int32_t result) {
 
 inline const char* import_step_text(ImportStep step) {
     switch (step) {
+        case ImportStep::SoftwareDevice:
+            return "Windows' own Direct3D 12 on the processor (WARP) draws here, and it loses its "
+                   "device when a frame is copied into such a texture";
         case ImportStep::NoExtension:
             return "the Vulkan driver has no vkGetMemoryWin32HandlePropertiesKHR "
                    "(VK_KHR_external_memory_win32)";
@@ -84,6 +88,12 @@ inline std::string import_failure(ImportStep step, int32_t result, uint32_t widt
     return line;
 }
 
+// Whether a Vulkan device is Dozen on WARP, the Direct3D 12 of Windows that draws on the processor,
+// by the numbers Windows gives that adapter.
+inline bool is_warp(uint32_t vendor_id, uint32_t device_id) {
+    return vendor_id == 0x1414 && device_id == 0x8c;
+}
+
 // Whether the renderer's frames go to the window textures on the GPU or are read back to
 // memory. The first refused import switches to reading back, once, for as long as the renderer
 // runs: the same driver refuses the next texture too, and trying each frame would cost an
@@ -103,8 +113,21 @@ class ImportFallback {
         return true;
     }
 
+    // A frame was copied into a texture: the driver can do it.
+    void copied() { copied_ = true; }
+
+    // The device was lost, or refused the commands, while a frame was copied. Where none was ever
+    // copied the driver is taken for one that cannot, as if it had refused the texture: the next
+    // frame would lose the next device, and every app that draws with it. Returns true when the
+    // switch is made and said.
+    bool failed() { return !copied_ && refused(); }
+
+    // Whoever started the renderer says to read every frame back.
+    void read_back_only() { read_back_ = true; }
+
    private:
     bool read_back_ = false;
+    bool copied_ = false;
 };
 
 }  // namespace dsx

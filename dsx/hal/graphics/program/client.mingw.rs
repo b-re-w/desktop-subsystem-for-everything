@@ -37,6 +37,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::adapter::{DisplayPresenter, DisplaySink};
+use crate::copying::Copying;
 use crate::names::names;
 use crate::supervise::{
     describe_device_state, describe_exit_code, told_kind, Given, GuestStreams, Launched, Pending,
@@ -414,6 +415,8 @@ struct State {
     programs: HashSet<u64>,
     /// Displays whose texture could not be handed over, logged once each.
     refused: HashSet<u32>,
+    /// Whether the renderers' driver copies frames into the windows' textures.
+    copying: Copying,
 }
 
 /// Told what each renderer that starts runs on: the window manager passes it to the service
@@ -694,7 +697,11 @@ impl RendererClient {
         // The display the frame came on also says whether it holds a secure layer, which the
         // router reads; the textures a display was given are its task's whichever it says.
         let display = task_display(request.display_id);
-        let sink = self.lock().sink.clone();
+        let sink = {
+            let mut state = self.lock();
+            state.copying.asked(request.exact);
+            state.sink.clone()
+        };
         // The router makes the texture outside the client's lock: it may wait on the GPU.
         let (handle, set) = sink.map_or((None, 0), |sink| {
             let handle = if request.exact {
@@ -780,7 +787,10 @@ impl RendererWanted for RendererClient {
 
 impl RendererHandler for RendererClient {
     fn start(&self) -> Start {
-        start_with(&self.request, self.vulkan, self.ports)
+        Start {
+            frames_on_gpu: self.lock().copying.may_copy(),
+            ..start_with(&self.request, self.vulkan, self.ports)
+        }
     }
 
     fn connected(&self, started: &Started, link: &RendererLink) {
@@ -845,7 +855,8 @@ impl RendererHandler for RendererClient {
             Body::TargetRequest(request) => self.answer(request, link),
             Body::FrameDone(done) => {
                 let (sink, current) = {
-                    let state = self.lock();
+                    let mut state = self.lock();
+                    state.copying.shown();
                     (state.sink.clone(), state.book.texture_of(done.display_id))
                 };
                 // A frame for a texture the display no longer has is not shown.
@@ -865,6 +876,13 @@ impl RendererHandler for RendererClient {
                 // GPU reset, without waiting for its own device to fail.
                 self.device_changes.fetch_add(1, Ordering::SeqCst);
                 self.log_line(&describe_device_state(&state));
+                if state.losses > state.generation && self.lock().copying.lost() {
+                    self.log_line(
+                        "the graphics renderer lost its GPU device before a frame of any window was \
+                         copied into its texture: renderers read the frames back to memory from now \
+                         on",
+                    );
+                }
                 let told = self
                     .device_told
                     .lock()
