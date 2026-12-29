@@ -440,7 +440,8 @@ impl Distribution<'_> {
             "",
             libc::MS_REC | libc::MS_SHARED,
             "",
-        )
+        )?;
+        crate::live::settle()
     }
 
     /// Where its jobs are asked for, and when each last started.
