@@ -1776,6 +1776,81 @@ fn x_fr23_the_next_child_has_the_kernels_code_in_the_process_of_the_last_one() {
     assert_eq!((counts.kept, counts.used), (5, 4), "{counts:?}");
 }
 
+/// The kernel's code has the processor write the vectors of the program's thread and take them back, as for
+/// a signal's frame, and leaves its compartment for neither.
+#[test]
+fn x_fr33_the_kernels_code_keeps_and_gives_the_programs_vectors_itself() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const RESULTS_AT: u64 = 0x60_0000;
+    const MARK: u64 = 0x7E57_0101_2345_6789;
+    let (text, results) = (2 * PAGE, 3 * PAGE);
+    let (code, data) = (VIEW, 2 * VIEW);
+    let (read, area) = (data + 0x40, data + 0xA000);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    pool.commit(0, 3 * VIEW).unwrap();
+    let base = pool.address(0) as u64;
+    // The call's number is an address to read, so that a call can be one that leaves.
+    // mov rax, [rdi + 120]; mov rax, [rax]; mov r8, area
+    let mut kernel_code = vec![0x48, 0x8B, 0x47, 0x78, 0x48, 0x8B, 0x00, 0x49, 0xB8];
+    kernel_code.extend((base + area).to_le_bytes());
+    // mov eax, -1; mov edx, eax; xsave64 [r8]; xorps xmm0, xmm0; xrstor64 [r8];
+    // mov rax, [r8 + 160] (xmm0); mov [rdi + 80], rax; ret
+    kernel_code.extend([
+        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x89, 0xC2, 0x49, 0x0F, 0xAE, 0x20, 0x0F, 0x57, 0xC0, 0x49,
+        0x0F, 0xAE, 0x28, 0x49, 0x8B, 0x80, 0xA0, 0, 0, 0, 0x48, 0x89, 0x47, 0x50, 0xC3,
+    ]);
+    pool.write(code, &kernel_code).unwrap();
+    // mov rax, MARK; movq xmm0, rax; mov rax, read; syscall
+    let mut program = vec![0x48, 0xB8];
+    program.extend(MARK.to_le_bytes());
+    program.extend([0x66, 0x48, 0x0F, 0x6E, 0xC0, 0x48, 0xB8]);
+    program.extend((base + read).to_le_bytes());
+    // mov [RESULTS_AT], rax; movq [RESULTS_AT + 8], xmm0; mov rax, a word of this process alone; syscall
+    program.extend([0x0F, 0x05, 0x48, 0x89, 0x04, 0x25]);
+    program.extend((RESULTS_AT as u32).to_le_bytes());
+    program.extend([0x66, 0x0F, 0xD6, 0x04, 0x25]);
+    program.extend((RESULTS_AT as u32 + 8).to_le_bytes());
+    program.extend([0x48, 0xB8]);
+    program.extend((&raw const OUTSIDE_ONLY as u64).to_le_bytes());
+    program.extend([0x0F, 0x05]);
+    pool.write(text, &program).unwrap();
+
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: 0..0,
+    }));
+    let space = guests.open(0, 2).unwrap();
+    guests.map(space, CODE_AT, 1, text, Access::READ_EXECUTE);
+    guests.map(space, RESULTS_AT, 1, results, Access::READ_WRITE);
+    let thread = guests.thread_open(space).unwrap();
+    let entrance = Entrance {
+        stack: base + data + 0x2008,
+        door: base + data + 0x9000,
+        enter: base + code,
+    };
+    if !guests.enters(thread, entrance) {
+        eprintln!("skipped: this processor has too few addresses");
+        guests.close(space, false);
+        return;
+    }
+    let mut registers: Registers = [0; REGISTERS];
+    (registers[IP], registers[FLAGS]) = (CODE_AT, 0x202);
+    let left = guests.run(1, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Inside);
+    let mut words = [[0; 8]; 2];
+    pool.read(results, words.as_flattened_mut()).unwrap();
+    // What the kernel's code found in the area, and what the thread has after it.
+    assert_eq!(words.map(u64::from_le_bytes), [MARK; 2]);
+    guests.close(space, false);
+}
+
 /// Whoever is about to end the process has it asked to leave. Its thread is in the kernel's code, which
 /// goes on in the kernel's process with what the thread had.
 #[test]

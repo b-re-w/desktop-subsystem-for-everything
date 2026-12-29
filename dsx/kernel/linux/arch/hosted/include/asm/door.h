@@ -117,6 +117,12 @@ void hosted_guest_syscall(struct pt_regs *regs);
 /* Its touch of `address`, which `detail` says as HOSTED_LEFT_MEMORY does (kernel/guest.c). */
 void hosted_guest_memory(struct pt_regs *regs, unsigned long address, unsigned long detail);
 
+/*
+ * In a compartment, as the thread is about to go back to its program: has a handler of the program's begin for
+ * a signal of the current task's. False, with nothing done, where the kernel's process is to see to it.
+ */
+bool hosted_signals_inside(void);
+
 struct task_struct;
 #ifdef CONFIG_HOSTED_TEST_ONE_PROCESSOR
 /*
@@ -157,6 +163,8 @@ bool hosted_inside_send(unsigned int cpu, unsigned long interrupt);
 struct thread_struct;
 /* Finds out what the processor does with a program's memory (asm/inside.h). */
 void hosted_door_finds(void);
+/* Finds out how the processor lays out the registers of a signal's frame (kernel/signal_x86_64.c). */
+void hosted_signal_finds(void);
 /* What the processor said of a touch, as HOSTED_ACCESS_*. */
 unsigned int hosted_door_access(unsigned long code);
 /* Where the code that left at the first instruction of a function goes on behind it. */

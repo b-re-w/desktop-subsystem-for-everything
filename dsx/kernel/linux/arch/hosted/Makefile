@@ -190,6 +190,11 @@ endif
 # kernel keeps of it goes, in mm/space.c.
 LDFLAGS_vmlinux += --wrap=exit_mmap
 
+ifdef CONFIG_HOSTED_DOOR
+# A program ends in the kernel's process and not in its own compartment, in kernel/door.c.
+LDFLAGS_vmlinux += --wrap=do_group_exit
+endif
+
 ifndef CONFIG_HOSTED_WASM
 # What a process brought of shared memory and nobody used goes as the process lets go of it, in mm/walks.c.
 LDFLAGS_vmlinux += --wrap=unmap_vmas --wrap=zap_page_range_single_batched

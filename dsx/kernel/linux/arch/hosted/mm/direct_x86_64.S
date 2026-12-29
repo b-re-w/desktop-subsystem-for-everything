@@ -193,6 +193,52 @@ SYM_CODE_END(hosted_ring_not)
 .endm
 
 /*
+ * bool hosted_direct_save(void *area)
+ *
+ * The thread's floating point and vector registers, all that its program may have (XCR0), into `area` in
+ * the standard form. False outside of a compartment, where they are another thread's, and where the thread
+ * left before all was written.
+ */
+SYM_FUNC_START(hosted_direct_save)
+.Lsave_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lsave_not
+	movl	$-1, %eax
+	movl	%eax, %edx
+	xsave64	(%rdi)
+.Lsave_end:
+	movl	$1, %eax
+	ret
+.Lsave_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_save)
+	WAY	.Lsave_begin, .Lsave_end, hosted_direct_not
+
+/*
+ * bool hosted_direct_load(const void *area)
+ *
+ * The other way. The processor has to take what is in `area`: ring 0 has no handler for its refusal.
+ */
+SYM_FUNC_START(hosted_direct_load)
+.Lload_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lload_not
+	movl	$-1, %eax
+	movl	%eax, %edx
+	xrstor64 (%rdi)
+.Lload_end:
+	movl	$1, %eax
+	ret
+.Lload_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_load)
+	WAY	.Lload_begin, .Lload_end, hosted_direct_not
+
+/*
  * unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
  *				     unsigned long base)
  *

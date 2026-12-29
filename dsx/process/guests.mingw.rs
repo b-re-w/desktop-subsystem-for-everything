@@ -165,8 +165,8 @@ impl Host for ThisHost {
         }))
     }
 
-    fn processes_empty(&self) {
-        self.empties.store(true, Ordering::Relaxed);
+    fn processes_empty(&self, ready: bool) {
+        self.empties.store(ready, Ordering::Relaxed);
     }
 
     fn leaving(&self) -> bool {

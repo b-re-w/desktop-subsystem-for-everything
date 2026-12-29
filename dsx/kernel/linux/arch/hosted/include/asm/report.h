@@ -50,6 +50,8 @@ static inline void hosted_resident_say(void)
  */
 void hosted_stacks_give_back(bool again);
 unsigned long hosted_stacks_given(void);
+/* How many pages of threads' kernel stacks the host has in memory now. It is asked for each thread. */
+unsigned long hosted_stacks_there(void);
 /* How long the last walk over the threads took, and the longest call to the host for one of them. */
 unsigned long hosted_stacks_us(void);
 unsigned long hosted_stacks_longest_ns(void);
