@@ -108,13 +108,22 @@ impl Desktop {
     }
 }
 
-/// The desktops that the distribution `id` can have on a processor.
+/// Whether the system `id` is a desktop with files of its own, which has its place under a distribution.
+/// `dsl install` can still install it as a distribution.
+pub fn is_desktop(id: &str) -> bool {
+    (DESKTOPS.iter()).any(|one| one.way == Way::OwnFiles && one.id == id)
+}
+
+/// The desktops that the distribution `id` can have on a processor. One that is a desktop itself has none.
 pub fn offered_for(id: &str, processor: Processor) -> Vec<Desktop> {
+    if is_desktop(id) {
+        return Vec::new();
+    }
     // The packages are Ubuntu's. Of a distribution of the user's own nobody knows whether it has them.
     let is_ubuntu = id.starts_with("ubuntu-") && OFFERED.iter().any(|one| one.id == id);
     let fits = |one: &Desktop| match one.way {
         Way::Package(_) => is_ubuntu,
-        Way::OwnFiles => one.id != id && distros::pin(one.id, processor).is_some(),
+        Way::OwnFiles => distros::pin(one.id, processor).is_some(),
     };
     DESKTOPS.iter().copied().filter(fits).collect()
 }
