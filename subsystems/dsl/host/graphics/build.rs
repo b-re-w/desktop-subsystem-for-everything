@@ -5,5 +5,6 @@ include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     dsl_exe_resources::embed("dsl-gfx", &dsl_exe_resources::names::GRAPHICS);
-    link_renderer("dsl-gfx");
+    // The package is the program alone.
+    link_renderer_into("dsl-gfx", false);
 }
