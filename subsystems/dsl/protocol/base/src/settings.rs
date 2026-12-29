@@ -170,9 +170,9 @@ impl Settings {
 }
 
 /// The host name of the distribution `id` with these settings: without one its id names it, whose
-/// dots would part it as a domain's.
+/// dots would part it as a domain's. A desktop's id has a `+`, which no name of a host has.
 pub fn host_name_of(id: &str, settings: &Settings) -> String {
-    (settings.host_name.clone()).unwrap_or_else(|| id.replace('.', "-"))
+    (settings.host_name.clone()).unwrap_or_else(|| id.replace(['.', '+'], "-"))
 }
 
 /// The values a distribution runs with, of what the user chose on the host and what its own file
