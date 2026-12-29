@@ -216,12 +216,14 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
     assert!(task_windows_of(&WINDOW_NAMES).is_empty());
 
-    let server = shell.run(&["sh", "-c", "command -v Xwayland"]);
-    assert!(!server.status.success(), "the distribution has an X server");
+    shell.has_no_x_server();
 
     let mut known: Vec<isize> = Vec::new();
     let mut hosts = Vec::new();
     for app in ["org.codeberg.dnkl.foot.desktop", "debian-xterm.desktop"] {
+        if app.contains("xterm") {
+            shell.has_dsls_x_server();
+        }
         let mut start = Start {
             shell: &shell,
             app,
@@ -275,10 +277,34 @@ impl Shell {
             .spawn();
         shell.unwrap()
     }
+
+    /// Has a shell run the app `command`, whose one window opens and is closed, which ends the app.
+    fn opens_a_window(&self, words: &[&str], command: &[&str]) {
+        assert!(task_windows_of(&WINDOW_NAMES).is_empty());
+        let begin = Instant::now();
+        let mut app = self.begin(words, command);
+        let windows = shown(1);
+        let took = begin.elapsed();
+        println!("== {words:?} {command:?}: a window after {took:.1?}");
+        assert_eq!(app.try_wait().unwrap(), None, "{command:?} does not go on");
+        close(&windows);
+        app.wait().unwrap();
+    }
+
+    fn has_no_x_server(&self) {
+        let server = self.run(&["sh", "-c", "command -v Xwayland"]);
+        assert!(!server.status.success(), "the distribution has one already");
+    }
+
+    /// The server is built apart from the rest of the guest, and the other tests run without it.
+    fn has_dsls_x_server(&self) {
+        let server = self.programs.join("x-server").join("Xwayland");
+        let place = server.display();
+        assert!(server.is_file(), "there is no X server to test: {place}");
+    }
 }
 
-/// The app is typed in a shell, by the default user, another one, root and `sudo`, while another shell stays
-/// open.
+/// The app is typed in a shell, by the default user, another one and root, while another shell stays open.
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
@@ -287,7 +313,7 @@ fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
     let _log = Log(&shell);
     shell.say_faults();
     shell.update();
-    let packages = ["foot", "xterm", "dbus-user-session", "pulseaudio-utils"];
+    let packages = ["foot", "dbus-user-session", "pulseaudio-utils"];
     shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
     shell.script_as_root("useradd --create-home --shell /bin/bash bob");
     shell.script("echo 'export DISPLAY=:77' > ~/.bash_profile");
@@ -323,31 +349,9 @@ fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
     let denied = shell.run(&["sh", "-c", &format!("exec 3<>{device}")]);
     assert!(!denied.status.success(), "a user opened {device}");
 
-    for (words, command) in [
-        (&home[..], &["foot"][..]),
-        (&home, &["xterm"]),
-        (&bob, &["foot"]),
-        (&AS_ROOT, &["xterm"]),
-        (&home, &["sudo", "xterm"]),
-    ] {
-        assert!(task_windows_of(&WINDOW_NAMES).is_empty());
-        let begin = Instant::now();
-        let mut app = shell.begin(words, command);
-        let windows = shown(1);
-        let took = begin.elapsed();
-        println!("== {words:?} {command:?}: a window after {took:.1?}");
-        assert_eq!(app.try_wait().unwrap(), None, "{command:?} does not go on");
-        close(&windows);
-        app.wait().unwrap();
+    for words in [&home[..], &bob, &AS_ROOT] {
+        shell.opens_a_window(words, &["foot"]);
     }
-    // The user may install a server too. That changes no app.
-    let server = ["sh", "-c", "command -v Xwayland"];
-    assert!(!shell.run(&server).status.success(), "there is an X server");
-    shell.must(&["sudo", "apt-get", "install", "--yes", "xwayland"]);
-    shell.must(&server);
-    let mut app = shell.begin(&home, &["xterm"]);
-    close(&shown(1));
-    app.wait().unwrap();
 
     // Two users' at the same time, each with a compositor of their own.
     let mut apps = [&home[..], &bob].map(|words| shell.begin(words, &["foot"]));
@@ -381,4 +385,25 @@ fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
     // What was there before the login is there again.
     shell.must(&ask);
     drop(open);
+}
+
+/// xterm is typed in a shell. The distribution has no X server until the user installs one, which changes no
+/// app.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server() {
+    let shell = shell("x11");
+    shell.has_dsls_x_server();
+    shell.has_a_user();
+    let _log = Log(&shell);
+    shell.say_faults();
+    shell.update();
+    shell.must(&["sudo", "apt-get", "install", "--yes", "xterm"]);
+    shell.has_no_x_server();
+    let home = ["--cd", "~"];
+    shell.opens_a_window(&home, &["xterm"]);
+    shell.opens_a_window(&AS_ROOT, &["xterm"]);
+    shell.opens_a_window(&home, &["sudo", "xterm"]);
+    shell.must(&["sudo", "apt-get", "install", "--yes", "xwayland"]);
+    shell.opens_a_window(&home, &["xterm"]);
 }
