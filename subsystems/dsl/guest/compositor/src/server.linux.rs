@@ -35,7 +35,7 @@ use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{BufferFormats, Monitors};
@@ -94,7 +94,7 @@ use self::frames::{buffer_image, KeptSurfaces, SHM_FORMATS};
 use self::link::{Host, Key, Link, LinkEvent};
 use self::pictures::{Pictures, Screen};
 use self::windows::Window;
-use crate::clock::Clock;
+use crate::clock::{period_of, Clock};
 
 /// A monitor of the host, as the apps see it.
 pub struct Screenful {
@@ -444,8 +444,11 @@ impl State {
             Body::ImeCommit(commit) => self.ime_commit(commit),
             Body::ImeDeleteSurrounding(deletion) => self.ime_delete(deletion),
             Body::DisplayVsync(vsync) => {
-                self.clock
-                    .told(Instant::now(), vsync.since_vblank_ns, vsync.period_ns)
+                let rates = self.monitors.iter().map(|one| one.about.refresh_mhz);
+                let screens: Vec<Duration> =
+                    rates.filter(|rate| *rate > 0).map(period_of).collect();
+                let (since, period) = (vsync.since_vblank_ns, vsync.period_ns);
+                self.clock.told(Instant::now(), since, period, &screens)
             }
             Body::Monitors(monitors) => {
                 self.set_monitors(monitors);
