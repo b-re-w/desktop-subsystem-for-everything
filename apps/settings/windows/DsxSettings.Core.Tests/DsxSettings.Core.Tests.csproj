@@ -16,7 +16,12 @@
 
   <!-- The pages as they are written, for the test of the words that are not in the texts. -->
   <ItemGroup>
-    <EmbeddedResource Include="..\DsxSettings\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
+    <EmbeddedResource Include="..\DsxSettings\**\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
+    <EmbeddedResource Include="..\..\..\..\dsx\settings\window.mingw\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
   </ItemGroup>
 
   <ItemGroup>

@@ -29,6 +29,8 @@ public sealed class UpdateRow : Shown
     /// <summary>The version is known.</summary>
     public bool IsKnown => _version.Length > 0;
 
+    public string Version => _version;
+
     /// <summary>"DSL 0.1.0".</summary>
     public string Title => _kind.Tag.ToUpperInvariant() + " " + _version;
 

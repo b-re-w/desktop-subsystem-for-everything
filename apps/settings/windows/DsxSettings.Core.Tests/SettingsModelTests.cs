@@ -5,46 +5,6 @@ namespace Dsx.Settings.Core.Tests;
 
 public class SettingsModelTests
 {
-    /// <summary>A subsystem's program that says what a test has it say, and keeps what it was
-    /// asked to do.</summary>
-    private sealed class FakeSubsystem : ISubsystem
-    {
-        private Action<string>? _told;
-        private TaskCompletionSource<string?>? _ends;
-
-        public List<string> Asked { get; } = new();
-        public string? Refuses { get; set; }
-        public string Answers { get; set; } = "";
-        public string Version { get; set; } = "0.1.0";
-        public bool Followed => _told is not null;
-
-        public Task<string?> DoAsync(params string[] arguments)
-        {
-            Asked.Add(string.Join(" ", arguments));
-            return Task.FromResult(Refuses);
-        }
-
-        public async Task<(string Printed, string? Why)> AskAsync(params string[] arguments) =>
-            (Answers, await DoAsync(arguments));
-
-        public Task<string?> FollowAsync(Action<string> told, CancellationToken cancel)
-        {
-            _told = told;
-            _ends = new TaskCompletionSource<string?>();
-            cancel.Register(() => End(null));
-            return _ends.Task;
-        }
-
-        public void End(string? why)
-        {
-            _told = null;
-            _ends?.TrySetResult(why);
-        }
-
-        public void Say(bool unreachable, params object[] instances) =>
-            _told!(JsonSerializer.Serialize(new { version = Version, unreachable, instances }));
-    }
-
     private static object Instance(string id, string state = "running", bool sandbox = false, params object[] ports) =>
         Instance("ana", id, state, sandbox, ports);
 
@@ -82,7 +42,7 @@ public class SettingsModelTests
     private static (SettingsModel, FakeSubsystem) Opened()
     {
         var program = new FakeSubsystem();
-        var model = new SettingsModel(new Texts(UiLanguage.English), new[] { (Kind.All[0], (ISubsystem)program) });
+        var model = new SettingsModel(new Texts(UiLanguage.English), new[] { (Kind.All[0], (ISubsystem)program) }, new FakeKernels());
         model.Follow();
         return (model, program);
     }

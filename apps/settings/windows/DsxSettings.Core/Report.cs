@@ -8,11 +8,24 @@ namespace Dsx.Settings.Core;
 public sealed record Report(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("unreachable")] bool Unreachable,
-    [property: JsonPropertyName("instances")] IReadOnlyList<Instance> Instances)
+    [property: JsonPropertyName("instances")] IReadOnlyList<Instance> Instances,
+    [property: JsonPropertyName("offered")] IReadOnlyList<Offered>? Offered = null,
+    [property: JsonPropertyName("guided")] bool Guided = true,
+    [property: JsonPropertyName("offered_user")] string OfferedUser = "")
 {
     public static Report Parse(string line) =>
         JsonSerializer.Deserialize<Report>(line) ?? throw new JsonException("an empty report");
 }
+
+/// <summary>A system that can be installed: how many bytes come to this computer for it, whether the rest of
+/// it comes piece by piece, and what it begins with.</summary>
+public sealed record Offered(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("default")] bool Default,
+    [property: JsonPropertyName("download")] long Download,
+    [property: JsonPropertyName("in_pieces")] bool InPieces,
+    [property: JsonPropertyName("first")] Instance First);
 
 /// <summary>One installed system.</summary>
 public sealed record Instance(
@@ -27,7 +40,10 @@ public sealed record Instance(
     [property: JsonPropertyName("folders")] IReadOnlyList<string> Folders,
     [property: JsonPropertyName("ports")] IReadOnlyList<Port> Ports,
     [property: JsonPropertyName("features")] Features? Features = null,
-    [property: JsonPropertyName("desktops")] IReadOnlyList<Desktop>? Desktops = null);
+    [property: JsonPropertyName("desktops")] IReadOnlyList<Desktop>? Desktops = null,
+    [property: JsonPropertyName("location")] string Location = "",
+    [property: JsonPropertyName("limit")] long? Limit = null,
+    [property: JsonPropertyName("guided")] bool Guided = true);
 
 /// <summary>A desktop that a system has or can have. It shares the system's kernel. One that keeps the
 /// system's programs is a part of it, and any other has files and a state of its own.</summary>

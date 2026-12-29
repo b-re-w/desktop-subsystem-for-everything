@@ -13,7 +13,7 @@ namespace Dsx.Settings;
 /// notification, as WinUI's InfoBar does. A notice bar opens or changes its words without moving
 /// the keyboard focus, so a user who does not see the screen heard nothing when an error or a
 /// result appeared. Every notice bar takes <c>Announce.Changes</c> from its style in
-/// App.xaml: it reads out its title and message when it opens, and again when they change while
+/// Theme.xaml: it reads out its title and message when it opens, and again when they change while
 /// it is open. Bars already open when their page shows are read with the page, not announced.</summary>
 public static class Announce
 {
@@ -130,7 +130,7 @@ public static class Announce
         Say(bar, words, bar.Severity == InfoBarSeverity.Error);
     }
 
-    private static string Words(InfoBar bar) => AccessibleText.Notice(App.Text, bar.Title, bar.Message);
+    private static string Words(InfoBar bar) => AccessibleText.Notice(Look.Text, bar.Title, bar.Message);
 
     /// <summary>Has a screen reader say <paramref name="words"/>, as from
     /// <paramref name="source"/>. An important message (an error) is read at once, in place of
@@ -149,7 +149,7 @@ public static class Announce
         }
         if (peer is not null)
         {
-            UiaNotification.Send(peer, "Other", important ? "ImportantMostRecent" : "MostRecent", words, "DsxSettingsNotice");
+            UiaNotification.Send(peer, "Other", important ? "ImportantMostRecent" : "MostRecent", words, "SettingsNotice");
         }
     }
 }

@@ -24,7 +24,7 @@ public sealed class TextExtension : MarkupExtension
 
     public override object ProvideValue(IServiceProvider serviceProvider)
     {
-        var text = App.Text.Get(Key);
+        var text = Look.Text.Get(Key);
         // What a TextBlock draws keeps Korean words whole when it wraps; its accessible name, and
         // every other use of the text, gets the plain text.
         if (serviceProvider.GetService(typeof(IProvideValueTarget)) is IProvideValueTarget
