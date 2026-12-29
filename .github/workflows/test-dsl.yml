@@ -297,9 +297,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # By name: the compositor is linked with this computer's C library and brings its libxkbcommon,
+        # so they are those of the oldest distribution.
         include: >-
-          ${{ fromJSON(inputs.desktops && '[{"os":"ubuntu-latest","arch":"x86_64","target":"x86_64-unknown-linux-musl"}]'
-          || '[{"os":"ubuntu-latest","arch":"x86_64","target":"x86_64-unknown-linux-musl"},
+          ${{ fromJSON(inputs.desktops && '[{"os":"ubuntu-24.04","arch":"x86_64","target":"x86_64-unknown-linux-musl"}]'
+          || '[{"os":"ubuntu-24.04","arch":"x86_64","target":"x86_64-unknown-linux-musl"},
           {"os":"ubuntu-24.04-arm","arch":"arm64","target":"aarch64-unknown-linux-musl"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -314,6 +316,10 @@ jobs:
 
       - name: Make the first files
         run: bash subsystems/dsl/guest/first-files.sh "$PWD/dsl-first-files.cpio" ${{ matrix.arch }}
+
+      # What apps and the host hear of the compositor, which the windows on Windows are made of too.
+      - name: Test the compositor
+        run: cd subsystems/dsl && cargo test -p dsl-compositor
 
       # The guest's first program runs before there is a C library or a linker for it.
       - name: Check the first files
