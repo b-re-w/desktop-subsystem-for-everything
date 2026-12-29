@@ -202,7 +202,8 @@ impl Drop for Log<'_> {
     }
 }
 
-/// foot draws into shared memory of its own, and xterm through the distribution's X server.
+/// foot draws into shared memory of its own, and xterm through the X server that DSL brings: the distribution
+/// has none.
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
@@ -211,9 +212,12 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     let _log = Log(&shell);
     shell.say_faults();
     shell.update();
-    let packages = ["foot", "xterm", "xwayland"];
+    let packages = ["foot", "xterm"];
     shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
     assert!(task_windows_of(&WINDOW_NAMES).is_empty());
+
+    let server = shell.run(&["sh", "-c", "command -v Xwayland"]);
+    assert!(!server.status.success(), "the distribution has an X server");
 
     let mut known: Vec<isize> = Vec::new();
     let mut hosts = Vec::new();
@@ -283,13 +287,7 @@ fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
     let _log = Log(&shell);
     shell.say_faults();
     shell.update();
-    let packages = [
-        "foot",
-        "xterm",
-        "xwayland",
-        "dbus-user-session",
-        "pulseaudio-utils",
-    ];
+    let packages = ["foot", "xterm", "dbus-user-session", "pulseaudio-utils"];
     shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
     shell.script_as_root("useradd --create-home --shell /bin/bash bob");
     shell.script("echo 'export DISPLAY=:77' > ~/.bash_profile");
@@ -342,6 +340,15 @@ fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
         close(&windows);
         app.wait().unwrap();
     }
+    // The user may install a server too. That changes no app.
+    let server = ["sh", "-c", "command -v Xwayland"];
+    assert!(!shell.run(&server).status.success(), "there is an X server");
+    shell.must(&["sudo", "apt-get", "install", "--yes", "xwayland"]);
+    shell.must(&server);
+    let mut app = shell.begin(&home, &["xterm"]);
+    close(&shown(1));
+    app.wait().unwrap();
+
     // Two users' at the same time, each with a compositor of their own.
     let mut apps = [&home[..], &bob].map(|words| shell.begin(words, &["foot"]));
     let windows = shown(2);

@@ -223,6 +223,7 @@ jobs:
           if grep -q INTERP "$RUNNER_TEMP/program"; then echo "dsl-init is not static"; exit 1; fi
           # What only a host with NVIDIA's driver uses is not in what every host has in memory.
           if [ -e "$RUNNER_TEMP/files/dsl/cuda" ]; then echo "the CUDA libraries are in the first files"; exit 1; fi
+          if [ -e "$RUNNER_TEMP/files/dsl/x11" ]; then echo "the X server is in the first files"; exit 1; fi
 
       # A Windows host with NVIDIA's driver shows the guest their folder.
       - name: Make the guest's CUDA libraries
@@ -245,6 +246,48 @@ jobs:
         with:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: dsl-cuda-libraries
+          if-no-files-found: error
+          retention-days: 3
+
+      # A host that shows windows shows the guest its folder, for a distribution without one of its own.
+      - name: Make the guest's X server
+        run: bash subsystems/dsl/guest/x11/server.sh ${{ matrix.arch }} "$PWD/dsl-x-server"
+
+      # In the place it has in a distribution, on this computer's kernel and a compositor without a
+      # screen. The server brings all it needs, so this computer's own is removed first.
+      - name: Start the guest's X server
+        run: |
+          sudo apt-get remove -y -q xwayland
+          sudo apt-get install -y -q weston x11-utils mesa-utils
+          sudo mkdir -p /run/dsl/parts/x11
+          sudo ln -s "$PWD/dsl-x-server" /run/dsl/parts/x11/x-server
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runs"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          mkfifo "$RUNNER_TEMP/ready"
+          weston --backend=headless --socket=test --log="$RUNNER_TEMP/weston.log" &
+          timeout 30 bash -c 'until [ -S "$XDG_RUNTIME_DIR/test" ]; do sleep 0.1; done'
+          WAYLAND_DISPLAY=test /run/dsl/parts/x11/x-server/Xwayland :7 -ac -displayfd 9 9> "$RUNNER_TEMP/ready" 2> "$RUNNER_TEMP/server.log" &
+          said() { cat "$RUNNER_TEMP/weston.log" "$RUNNER_TEMP/server.log"; }
+          read -r -t 30 display < "$RUNNER_TEMP/ready" || { said; exit 1; }
+          test "$display" = 7
+          xdpyinfo -display :7 > "$RUNNER_TEMP/display" || { said; exit 1; }
+          for extension in GLX MIT-SHM RANDR RENDER XKEYBOARD Composite; do
+            grep -qw "$extension" "$RUNNER_TEMP/display" || { said; echo "the server has no $extension"; exit 1; }
+          done
+          # Its keyboard is made by its own compiler of layouts, and a font of its own is there.
+          if grep -iE 'error compiling|failed to' "$RUNNER_TEMP/server.log"; then exit 1; fi
+          xlsfonts -display :7 fixed | grep -x fixed
+          # An app draws with OpenGL itself, and the server says the formats.
+          glxinfo -display :7 -B | tee "$RUNNER_TEMP/gl"
+          grep -F 'direct rendering: Yes' "$RUNNER_TEMP/gl" || { said; exit 1; }
+          said
+          kill %1
+
+      - name: Upload the guest's X server
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-x-server-${{ matrix.arch }}
+          path: dsl-x-server
           if-no-files-found: error
           retention-days: 3
 
@@ -470,6 +513,12 @@ jobs:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs/cuda
 
+      - name: Download the guest's X server
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-x-server-${{ matrix.arch }}
+          path: .scratch/dsl-boot/programs/x-server
+
       - name: Download the list of Ubuntu's pieces
         uses: actions/download-artifact@v4
         with:
@@ -670,7 +719,7 @@ jobs:
       - name: Open apps from a shell of Ubuntu
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
-        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window 1200
 
       - name: Start the services the user turned on in Ubuntu
         if: ${{ !cancelled() }}

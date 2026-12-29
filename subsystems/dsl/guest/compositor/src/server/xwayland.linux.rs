@@ -1,20 +1,26 @@
-//! X11 apps, through the distribution's own Xwayland without a root window: one window of the
+//! X11 apps, through Xwayland without a root window: one window of the
 //! host for each X window, and the window manager's side of X here.
 //!
 //! The X server runs only while an X11 app does. This program has the display's socket from systemd,
 //! starts the server when an app connects, hands it the socket, and ends it with the last app.
+//!
+//! The server is the distribution's own where that can draw with the GPU, which takes the libraries of the
+//! same distribution. Everywhere else it is DSL's ([`OWN`], `guest/x11/`), so an app opens its window
+//! whether or not the user installed an X server, and none meets one that lacks its libraries.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use dsl_base_protocol::{X_SERVER, X_SERVER_FOLDER};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{window_call::Call, AppDescribed, Edge};
 use smithay::reexports::calloop::generic::Generic;
@@ -42,6 +48,10 @@ use super::State;
 const SERVER: &str = "Xwayland";
 /// Says to the starter which descriptor is the display's socket.
 const SOCKET: &str = "DSL_X11_SOCKET";
+/// Says to the starter that the distribution's own server is not to be used.
+const NOT_THE_DISTRIBUTIONS: &str = "DSL_X11_OWN";
+/// Where the folder of the X server that DSL brings is, which the host shows the guest.
+const OWN: &str = "/run/dsl/parts/x11";
 /// What Xwayland draws with the GPU through, by the names it has them loaded by when it first needs
 /// them, and in place of the second the third. No package of it asks for them, and without them it
 /// aborts at its start.
@@ -58,13 +68,14 @@ pub fn start_as_server() -> Option<io::Error> {
         return None;
     }
     let socket = std::env::var(SOCKET).unwrap_or_default();
-    let Some(server) = real_server() else {
-        return Some(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the distribution has no Xwayland",
-        ));
+    let distributions = match std::env::var_os(NOT_THE_DISTRIBUTIONS) {
+        Some(_) => None,
+        None => distributions_server(),
     };
-    let gpu = draws_with_the_gpu(&server);
+    let own = Some(own_server()).filter(|own| own.is_file());
+    let Some((server, gpu)) = choose(distributions, own, draws_with_the_gpu) else {
+        return Some(io::ErrorKind::NotFound.into());
+    };
     let mut command = Command::new(server);
     command.args(args.filter(|arg| arg != "-verbose"));
     if !gpu {
@@ -76,7 +87,26 @@ pub fn start_as_server() -> Option<io::Error> {
     // The kernel lets only the display's user and root reach its sockets, and `sudo` runs an app as root.
     // By itself the server would turn root away.
     command.arg("-ac");
-    Some(command.env_remove(SOCKET).exec())
+    command.env_remove(SOCKET).env_remove(NOT_THE_DISTRIBUTIONS);
+    Some(command.exec())
+}
+
+/// Which server runs, and whether it may draw with the GPU: the distribution's when it can, then DSL's, and
+/// the distribution's without the GPU where DSL's is not there.
+fn choose(
+    distributions: Option<PathBuf>,
+    own: Option<PathBuf>,
+    draws_with_the_gpu: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, bool)> {
+    if let Some(server) = (distributions.as_ref()).filter(|server| draws_with_the_gpu(server)) {
+        return Some((server.clone(), true));
+    }
+    own.or(distributions).map(|server| (server, false))
+}
+
+/// The X server that DSL brings, for a distribution that has none.
+fn own_server() -> PathBuf {
+    Path::new(OWN).join(X_SERVER_FOLDER).join(X_SERVER)
 }
 
 /// Whether the distribution has what `server` draws with the GPU through. Otherwise it is to draw into
@@ -117,7 +147,7 @@ fn is_loaded(loaded: &str, library: &str) -> bool {
 }
 
 /// The distribution's Xwayland, which is any but this program under that name.
-fn real_server() -> Option<PathBuf> {
+fn distributions_server() -> Option<PathBuf> {
     let own = fs::canonicalize("/proc/self/exe").ok();
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|folder| folder.join(SERVER))
@@ -135,10 +165,50 @@ struct Display {
 }
 
 impl Display {
-    /// Turns away the apps that wait, as there is no server for them.
-    fn refuse(&self) {
-        while self.socket.accept().is_ok() {}
+    /// Turns away the apps that wait, as there is no server for them, and tells each `why`: a library of X11
+    /// writes that where the user started the app.
+    fn refuse(&self, why: &str) {
+        while let Ok((mut app, _)) = self.socket.accept() {
+            if let Err(error) = tell_why(&mut app, why) {
+                eprintln!("dsl-compositor: an X11 app is not told why it cannot connect: {error}");
+            }
+        }
     }
+}
+
+/// How long an app may take to say its first words, which its library writes as it connects.
+const FIRST_WORDS: Duration = Duration::from_secs(1);
+
+/// Answers the first words of an app as an X server does that does not take it.
+fn tell_why(app: &mut UnixStream, why: &str) -> io::Result<()> {
+    app.set_read_timeout(Some(FIRST_WORDS))?;
+    let mut words = [0; 4096];
+    let read = app.read(&mut words)?;
+    match words[..read].first() {
+        Some(order) => app.write_all(&refusal(*order, why)),
+        None => Ok(()),
+    }
+}
+
+/// The answer of an X server to an app that may not connect. `order` is the app's first byte, which says in
+/// which order it reads numbers.
+fn refusal(order: u8, why: &str) -> Vec<u8> {
+    // The length is said in one byte. The library writes the text as it is.
+    let mut text = format!("DSL: {why}\n").into_bytes();
+    text.truncate(usize::from(u8::MAX));
+    let length = text.len() as u8;
+    text.resize(text.len().next_multiple_of(4), 0);
+    let number = |number: u16| match order {
+        b'B' => number.to_be_bytes(),
+        _ => number.to_le_bytes(),
+    };
+    let mut answer = vec![0, length];
+    // The version of the protocol, and how long the text is in units of four bytes.
+    for word in [11, 0, (text.len() / 4) as u16] {
+        answer.extend(number(word));
+    }
+    answer.extend(text);
+    answer
 }
 
 /// This program's own connection to the X server, for what the window manager does not ask.
@@ -275,6 +345,8 @@ pub struct X11 {
     /// An app connected, and the server starts once the host said how its monitors are.
     called: bool,
     server: Option<Server>,
+    /// The distribution's own server ended before it was ready, so DSL's is started from now on.
+    not_the_distributions: bool,
     pub wm: Option<X11Wm>,
     asker: Option<Asker>,
     pub drags: Option<Drags>,
@@ -321,13 +393,17 @@ fn spawn_server(
     display: &DisplayHandle,
     path: &OsStr,
     socket: RawFd,
+    not_the_distributions: bool,
 ) -> io::Result<(XWayland, Client)> {
     let socket = socket.to_string();
+    let own_alone = not_the_distributions.then_some((NOT_THE_DISTRIBUTIONS, OsStr::new("1")));
     let spawn = |own: u32| {
         XWayland::spawn(
             display,
             own,
-            [("PATH", path), (SOCKET, OsStr::new(&socket))],
+            [("PATH", path), (SOCKET, OsStr::new(&socket))]
+                .into_iter()
+                .chain(own_alone),
             false,
             Stdio::null(),
             Stdio::inherit(),
@@ -416,21 +492,25 @@ impl State {
             Ok(server) => self.x11.server = Some(server),
             Err(error) => {
                 eprintln!("dsl-compositor: the X server does not start: {error}");
-                if let Some(display) = &self.x11.display {
-                    display.refuse();
-                }
+                self.refuse_x11(&format!("the X server does not start: {error}"));
                 self.wait_for_x11_app();
             }
         }
     }
 
+    fn refuse_x11(&self, why: &str) {
+        if let Some(display) = &self.x11.display {
+            display.refuse(why);
+        }
+    }
+
     fn spawn_x11(&mut self) -> io::Result<Server> {
-        real_server().ok_or_else(|| {
-            io::Error::new(
+        if !own_server().is_file() && distributions_server().is_none() {
+            return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "the distribution has no Xwayland; its package is usually called xwayland",
-            )
-        })?;
+                "DSL is not completely installed. Repair it, or install the package xwayland here",
+            ));
+        }
         let display = self
             .x11
             .display
@@ -442,7 +522,12 @@ impl State {
             path.push(rest);
         }
         kept_open(&display.socket, true);
-        let started = spawn_server(&self.display, &path, display.socket.as_raw_fd());
+        let started = spawn_server(
+            &self.display,
+            &path,
+            display.socket.as_raw_fd(),
+            self.x11.not_the_distributions,
+        );
         kept_open(&display.socket, false);
         let (process, client) = started?;
         // smithay's own source would turn without end for a server that ended before it was
@@ -472,8 +557,17 @@ impl State {
             Ok(None) | Err(_) => {
                 eprintln!("dsl-compositor: the X server ended before it was ready");
                 server.ready = None;
-                if let Some(display) = &self.x11.display {
-                    display.refuse();
+                let may_be_the_distributions =
+                    !self.x11.not_the_distributions && distributions_server().is_some();
+                if may_be_the_distributions && own_server().is_file() {
+                    // The apps that wait are let in by DSL's own.
+                    self.x11.not_the_distributions = true;
+                } else {
+                    // SAFETY: takes nothing and cannot fail.
+                    let unit = crate::units::compositor(unsafe { libc::getuid() });
+                    self.refuse_x11(&format!(
+                        "the X server ended at its start. `sudo journalctl -u {unit}` says why"
+                    ));
                 }
                 self.end_x11();
                 return PostAction::Remove;
@@ -972,6 +1066,42 @@ mod tests {
             wanted_size((10, 20).into(), Some(0), Some(90_000)),
             (1, 32_767).into()
         );
+    }
+
+    #[test]
+    fn l_fr4_a_distribution_without_an_x_server_uses_dsls() {
+        let place = |name: &str| Some(PathBuf::from(name));
+        let of = |distributions, own, gpu| choose(distributions, own, |_: &Path| gpu);
+        let own = Some((PathBuf::from("own"), false));
+        assert_eq!(of(None, place("own"), true), own);
+        // The distribution's only for what DSL's cannot do.
+        assert_eq!(of(place("theirs"), place("own"), false), own);
+        let theirs = |gpu| Some((PathBuf::from("theirs"), gpu));
+        assert_eq!(of(place("theirs"), place("own"), true), theirs(true));
+        assert_eq!(of(place("theirs"), None, false), theirs(false));
+        assert_eq!(of(None, None, true), None);
+        assert!(own_server().ends_with("x-server/Xwayland"));
+    }
+
+    #[test]
+    fn l_fr4_an_x11_app_that_cannot_connect_is_told_why() {
+        let folder = std::env::temp_dir().join(format!("dsl-refuse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let socket = UnixListener::bind(folder.join("X")).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut app = UnixStream::connect(folder.join("X")).unwrap();
+        app.write_all(b"l\0\x0b\0\0\0\0\0\0\0\0\0").unwrap();
+        Display { number: 9, socket }.refuse("no server");
+        let mut answer = Vec::new();
+        app.read_to_end(&mut answer).unwrap();
+        assert_eq!(answer[..8], [0, 15, 11, 0, 0, 0, 4, 0]);
+        assert_eq!(&answer[8..], b"DSL: no server\n\0");
+        assert_eq!(refusal(b'B', "no server")[2..8], [0, 11, 0, 0, 0, 4]);
+        // One that is longer than can be said is cut.
+        let long = refusal(b'l', &"x".repeat(999));
+        assert_eq!((long[1], long.len()), (255, 8 + 256));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

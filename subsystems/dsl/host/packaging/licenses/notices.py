@@ -19,6 +19,8 @@ For DSL it writes:
                     as the Rust that builds the package comes with them
     guest-libraries.txt
                     the licences of the C libraries in the guest's first files
+    x-server.txt    but on macOS: the licences of the X server for distributions without one, and of its
+                    libraries
     wix-ms-rl.txt   with --windows: the licence of the engine of setup.exe
     winfsp.txt      with --windows: the licence of WinFsp
     lgpl-2.1.txt, glibc.txt
@@ -362,6 +364,14 @@ def notice(windows: bool, glibc: str, target: str, version: str) -> str:
         "musl, LLVM's libunwind and libxkbcommon, in the guest's first files",
         "    guest-libraries.txt has their licences.",
     ]
+    if "apple" not in target:
+        parts += [
+            "",
+            "Xwayland, with its libraries and keyboard layouts, in x-server",
+            "    It shows the X11 apps of a distribution that has no X server. x-server.txt has the",
+            "    licences, and x-server/VERSIONS the versions. It is a program of its own, for the",
+            "    distributions, and no program of DSL's is linked with it.",
+        ]
     if glibc:
         parts += glibc_notice("dsl", glibc, target, commit, version)
     if windows:
@@ -429,6 +439,9 @@ def main():
     if options.of == "dsl":
         for text in ("gpl-2.0.txt", "guest-libraries.txt"):
             shutil.copyfile(HERE / text, options.folder / text)
+        # On macOS the apps have no windows yet, so there is no X server either.
+        if "apple" not in options.host:
+            shutil.copyfile(HERE / "x-server.txt", options.folder / "x-server.txt")
     if options.kernel:
         texts = sorted(options.kernel.iterdir())
         if not texts:

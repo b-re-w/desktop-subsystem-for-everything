@@ -9,6 +9,9 @@ use dsl_integration::session;
 
 use crate::units::{Addition, Scope, HOST_IDLE_JOBS};
 
+/// Where the folder with the X server is for `dsl-init`. A distribution has it below `/run/dsl/parts/x11`.
+const X_SERVERS: &str = "/dsl/x11";
+
 /// What every part adds to every distribution, in the order the parts start.
 pub fn additions() -> Vec<Addition> {
     let mut additions: Vec<Addition> = Vec::new();
@@ -48,6 +51,10 @@ fn windows() -> impl Iterator<Item = Addition> {
     let files = session::files().into_iter();
     let (path, text) = session::KIND;
     let kind = std::path::Path::new(session::windows::HOST).exists();
+    if kind {
+        // The compositor uses it where a distribution has no X server. What was not there is in the log.
+        crate::shown::mounted(X_SERVERS, dsl_base_protocol::X_SERVER_FOLDER);
+    }
     let files = files.chain(kind.then(|| (path, text.to_owned())));
     files.map(|(path, text)| Addition::File {
         path: path.to_owned(),

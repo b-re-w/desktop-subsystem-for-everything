@@ -1,14 +1,14 @@
 # Builds DSL's setup for Windows:
 #
 #   build.ps1 -Version 0.1.0 -Kernel <vmlinux> -FirstFiles <dsl-first-files.cpio> -Cuda <folder>
-#             [-Arch x64|arm64] [-Settings <folder>] [-Certificate <thumbprint>] [-Timestamp <url>]
+#             -XServer <folder> [-Arch x64|arm64] [-Settings <folder>] [-Certificate <thumbprint>] [-Timestamp <url>]
 #             [-Pieces <folder of the lists of system-pieces.sh>]
 #
 # It builds the host's programs and the setup screens, puts everything an installed DSL has in
 # target\installer\stage, checks that nothing is missing, and makes dsl-<version>-<arch>.msi and
-# setup-<version>-<arch>.exe in target\installer. The kernel, the guest's first files and its CUDA
-# libraries are built on Linux (subsystems/dsl/kernel/build.sh, guest/first-files.sh and
-# guest/cuda/libraries.sh); the folder of the settings app is what its own build makes.
+# setup-<version>-<arch>.exe in target\installer. The kernel, the guest's first files, its CUDA
+# libraries and its X server are built on Linux (subsystems/dsl/kernel/build.sh, guest/first-files.sh,
+# guest/cuda/libraries.sh and guest/x11/server.sh); the folder of the settings app is what its own build makes.
 #
 # -Version is a release's (0.1.0) or a development build's (0.1.0-dev.7).
 # -Certificate signs every program, library and package with the certificate of that thumbprint in
@@ -21,6 +21,7 @@ param(
     [Parameter(Mandatory)][string]$Kernel,
     [Parameter(Mandatory)][string]$FirstFiles,
     [Parameter(Mandatory)][string]$Cuda,
+    [Parameter(Mandatory)][string]$XServer,
     [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [string]$Settings,
     [string]$Pieces,
@@ -66,6 +67,7 @@ Copy-Item $FirstFiles "$stage\dsl-first-files.cpio"
 if ($Pieces) { Copy-Item "$Pieces\*.pieces" $stage }
 New-Item -ItemType Directory "$stage\cuda" | Out-Null
 Copy-Item "$Cuda\*" "$stage\cuda"
+Copy-Item -Recurse $XServer "$stage\x-server"
 if ($Settings) { Copy-Item -Recurse $Settings "$stage\settings" }
 
 # --- The licences.
@@ -89,12 +91,17 @@ $parts = @(
     "dsl-first-files.cpio"          # the guest's first program and DSL's parts of it
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by
     "cuda\libnvidia-ml.so.1"        # and NVML
+    "x-server\Xwayland"             # shows the X11 apps of a distribution without an X server
+    "x-server\xkbcomp"              # reads the keyboards' layouts for it
+    "x-server\xkb\rules\evdev"      # which are these
+    "x-server\dri\swrast_dri.so"    # says what an app may draw with OpenGL in
     "licenses\NOTICE.txt"
     "licenses\LICENSE.txt"
     "licenses\gpl-2.0.txt"
     "licenses\crates.txt"
     "licenses\rust-library.html"
     "licenses\guest-libraries.txt"
+    "licenses\x-server.txt"
     "licenses\wix-ms-rl.txt"
     "licenses\winfsp.txt"
 )
