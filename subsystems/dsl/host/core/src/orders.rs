@@ -50,7 +50,7 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_process::orders::Order;
+    use dsx_process::orders::{Order, Quiet};
     use std::io;
     use std::sync::Arc;
 
@@ -86,10 +86,10 @@ mod tests {
         kernel.runs(input.clone());
         assert_eq!(input.orders(), []);
         kernel.let_go();
-        assert_eq!(input.orders(), [Some(Order::LetGo)]);
+        assert_eq!(input.orders(), [Some(Order::LetGo(Quiet::Rests))]);
         kernel.press();
         kernel.let_go();
-        assert_eq!(input.orders(), [Some(Order::LetGo)]);
+        assert_eq!(input.orders(), [Some(Order::LetGo(Quiet::Rests))]);
     }
 
     #[test]

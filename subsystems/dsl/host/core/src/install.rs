@@ -393,7 +393,7 @@ fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
         }
         "iso" => {
             let mut image = image;
-            let (begin, _) = iso::find(&mut image, &["casper", "filesystem.squashfs"])?;
+            let (begin, _) = iso::live_system(&mut image)?;
             let image = Mutex::new(image.into_inner());
             squashfs::read(&image, begin, &mut writer)?;
         }

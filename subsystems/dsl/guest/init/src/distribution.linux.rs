@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use dsl_base_protocol::files::STORES;
-use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
+use dsl_base_protocol::settings::{effective, host_name_of, is_desktop, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
 use dsl_integration::shares::Shares;
 use dsl_integration_protocol::shares::Seen;
@@ -315,6 +315,7 @@ impl Distribution<'_> {
         if self.in_pieces {
             additions.extend(crate::parts::in_pieces());
         }
+        additions.extend(crate::cuda::list_anew(&additions, &user, &system));
         let layers = Layers {
             user: &user,
             image: &system,
@@ -329,6 +330,9 @@ impl Distribution<'_> {
         settings::leave_out(&mut entries, &settings);
         entries.extend(services::kept_down(layers));
         entries.extend(services::moved(&user));
+        if is_desktop(self.id) {
+            entries.extend(services::kernel_settings(&system));
+        }
         for entry in &entries {
             match entry {
                 Entry::Overlaid { path, text, mode } => add(&added, &system, path, text, *mode)?,
@@ -436,7 +440,8 @@ impl Distribution<'_> {
             "",
             libc::MS_REC | libc::MS_SHARED,
             "",
-        )
+        )?;
+        crate::live::settle()
     }
 
     /// Where its jobs are asked for, and when each last started.

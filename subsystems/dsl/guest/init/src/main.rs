@@ -39,6 +39,9 @@ mod export;
 #[path = "init.linux.rs"]
 mod init;
 #[cfg(target_os = "linux")]
+#[path = "live.linux.rs"]
+mod live;
+#[cfg(target_os = "linux")]
 #[path = "programs.linux.rs"]
 mod programs;
 #[cfg(target_os = "linux")]

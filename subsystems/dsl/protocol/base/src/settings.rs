@@ -169,10 +169,18 @@ impl Settings {
     }
 }
 
+/// What joins the names of a distribution and of a desktop of it that has a file system of its own.
+pub const JOINS: char = '+';
+
+/// Whether the system `id` is such a desktop, which runs on the kernel of its distribution.
+pub fn is_desktop(id: &str) -> bool {
+    id.contains(JOINS)
+}
+
 /// The host name of the distribution `id` with these settings: without one its id names it, whose
 /// dots would part it as a domain's. A desktop's id has a `+`, which no name of a host has.
 pub fn host_name_of(id: &str, settings: &Settings) -> String {
-    (settings.host_name.clone()).unwrap_or_else(|| id.replace(['.', '+'], "-"))
+    (settings.host_name.clone()).unwrap_or_else(|| id.replace(['.', JOINS], "-"))
 }
 
 /// The values a distribution runs with, of what the user chose on the host and what its own file

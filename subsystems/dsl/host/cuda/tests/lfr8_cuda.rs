@@ -230,11 +230,45 @@ fn lfr8_an_unknown_call_returns_cudas_error_and_is_said_once_by_name() {
         assert_eq!(find(c"cuNoSuchCall"), (500, false, 1));
         assert_eq!(find(c"cuNoSuchCall"), (500, false, 1));
     }
+    // As NVIDIA's runtime asks. A line about it would name nothing.
+    let mut found = 1u64;
+    // SAFETY: a name and a word to write.
+    let result =
+        unsafe { cuGetProcAddress(c"".as_ptr() as u64, (&raw mut found) as u64, 12060, 0) };
+    assert_eq!((result, found), (500, 0));
     let said = locked(&fake().said);
+    assert!(!said.iter().any(|line| line.starts_with(' ')), "{said:?}");
     for name in ["cuGraphCreate", "cuNoSuchCall"] {
         let lines = said.iter().filter(|line| line.contains(name)).count();
         assert_eq!(lines, 1, "{said:?}");
     }
+}
+
+/// A program whose runtime refuses the driver says "integrity checks failed" at most, and PyTorch
+/// only that there is no GPU.
+#[test]
+fn lfr8_a_person_is_told_why_a_cuda_runtime_may_refuse_the_guests_library() {
+    let _turn = begin();
+    let name = 0xD4082055_BDE6_704B_8D34_BA123C66E1F2u128.to_be_bytes();
+    let mut table = 0u64;
+    let mut answer = [0u8; 16];
+    // SAFETY: a table whose first place after its size takes two numbers and room for 16 bytes.
+    unsafe {
+        let table = (&raw mut table) as u64;
+        assert_eq!(cuGetExportTable(table, name.as_ptr() as u64), 0);
+        let check = *(*(table as *const *const usize)).add(1);
+        let check: unsafe extern "C" fn(u32, u64, *mut u8) -> i32 = std::mem::transmute(check);
+        for _ in 0..2 {
+            // The driver of this test has no such table, and nobody answers in its place.
+            assert_eq!(check(12060, 0, answer.as_mut_ptr()), 801);
+        }
+    }
+    assert_eq!(answer, [0; 16]);
+    let said = locked(&fake().said);
+    let why = said
+        .iter()
+        .filter(|line| line.contains("integrity checks failed"));
+    assert_eq!(why.count(), 1, "{said:?}");
 }
 
 const MIB: usize = 1 << 20;

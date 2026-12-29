@@ -37,7 +37,7 @@ fn given(folders: Vec<(String, PathBuf)>, nodes: Vec<PathBuf>, words: Vec<String
 impl Cuda {
     #[cfg(windows)]
     fn find(&mut self) -> Given {
-        use dsl_host_cuda::service::{has_driver, system_folder, Service};
+        use dsl_host_cuda::service::{has_driver, Service};
         use dsx_process::contain::Container;
         if !has_driver() {
             return Given::default();
@@ -64,16 +64,8 @@ impl Cuda {
                 return Given::default();
             }
         }
-        let mut folders = vec![(driver::OWN_FOLDER.to_owned(), libraries)];
-        let mut words = Vec::new();
-        // The driver installs its own `nvidia-smi` for Linux with the host's, and the guest runs
-        // it from there.
-        let folder = system_folder().map(|system| system.join(r"lxss\lib"));
-        if let Some(folder) = folder.filter(|folder| folder.join(driver::MANAGER).is_file()) {
-            folders.push((driver::TOOLS.to_owned(), folder));
-            words.push(driver::TOOLS_WORD.to_owned());
-        }
-        given(folders, Vec::new(), words)
+        let folders = vec![(driver::OWN_FOLDER.to_owned(), libraries)];
+        given(folders, Vec::new(), Vec::new())
     }
 
     #[cfg(target_os = "linux")]
