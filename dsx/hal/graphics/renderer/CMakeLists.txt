@@ -238,6 +238,9 @@ add_executable(dsx_app_pictures_test EXCLUDE_FROM_ALL
 target_include_directories(dsx_app_pictures_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 find_package(Threads REQUIRED)
 target_link_libraries(dsx_app_pictures_test PRIVATE Threads::Threads)
+add_executable(dsx_shared_memory_test EXCLUDE_FROM_ALL
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared_memory_test.cpp")
+target_include_directories(dsx_shared_memory_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 
 # Suppress warning escalation to error for compiler variations
 set(SUPPRESS_FLAGS -Wno-error -Wno-c++98-compat -Wno-c++98-compat-pedantic)
@@ -411,8 +414,9 @@ add_custom_target(dist_host_gfxstream_tests
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:dsx_missing_function_test>"
         "$<TARGET_FILE:dsx_app_pictures_test>"
+        "$<TARGET_FILE:dsx_shared_memory_test>"
         "${DIST_DIR}/test/"
-    DEPENDS dsx_missing_function_test dsx_app_pictures_test
+    DEPENDS dsx_missing_function_test dsx_app_pictures_test dsx_shared_memory_test
     VERBATIM
 )
 add_dependencies(dist_host_gfxstream_test_library dist_host_gfxstream_tests)

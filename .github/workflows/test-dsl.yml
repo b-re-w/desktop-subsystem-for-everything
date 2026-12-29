@@ -574,7 +574,7 @@ jobs:
         if: matrix.arch == 'x86_64'
         shell: pwsh
         run: |
-          foreach ($test in 'dsx_missing_function_test', 'dsx_app_pictures_test') {
+          foreach ($test in 'dsx_missing_function_test', 'dsx_app_pictures_test', 'dsx_shared_memory_test') {
             & ".scratch/renderer/dist/test/$test.exe"
             if ($LASTEXITCODE -ne 0) { throw "$test ended with $LASTEXITCODE" }
           }

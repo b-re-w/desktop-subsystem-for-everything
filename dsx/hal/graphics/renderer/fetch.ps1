@@ -158,6 +158,8 @@ git -C $GfxstreamDir clean -fdx
 # Without 0065 dsx_gfx_serve_app_stream serves an app as dsx_gfx_serve_stream does.
 # Without 0066 a frame that an app presents as its render pass left it is read as an image without
 # content, which some GPUs' drivers then take from it.
+# Without 0067 the images an app draws into have memory of their own on Dozen, and its windows stay
+# black.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -222,7 +224,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0063-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0064-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0065-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0066-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0066-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0067-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName
