@@ -99,6 +99,16 @@ impl Two {
         guests(&self.shell, true).difference(&self.others).count()
     }
 
+    /// Returns once `is` holds of the guests' processes, and else says which there are.
+    fn until(&self, what: &str, is: impl Fn(&Two) -> bool) {
+        assert!(comes(|| is(self)), "{what}:\n{}", processes());
+    }
+
+    fn has_kernels(&self, count: usize, what: &str) {
+        let kernels = self.kernels();
+        assert_eq!(kernels, count, "{what}:\n{}", processes());
+    }
+
     /// Writes `text` to the file `path` of `id` as its root.
     fn write(&self, id: &str, path: &str, text: &str) {
         let mut dsl = program(&self.shell.programs, "dsl")
@@ -140,19 +150,37 @@ impl Two {
 
 /// The processes on the host of all guests that DSL's programs of the test run, by their numbers. Of
 /// each guest that is its kernel's alone with `kernels`.
+///
+/// `dsl-kernel` is also the program that starts the kernel's process in the container (`--inside`), and on
+/// Linux the container's first process. Neither runs a kernel.
 fn guests(
     #[cfg_attr(windows, allow(unused_variables))] shell: &Shell,
     kernels: bool,
 ) -> BTreeSet<String> {
     #[cfg(windows)]
     {
+        if kernels {
+            // Of the lists that Windows has of processes this one has what each was started with. One that
+            // does not say it counts.
+            const KERNELS: &str = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | \
+                 Where-Object { $_.Name -eq 'dsl-kernel.exe' -and $_.CommandLine -notlike '* --inside *' } | \
+                 ForEach-Object { $_.ProcessId }";
+            let said = Command::new("powershell")
+                .args(["-NoProfile", "-Command", KERNELS])
+                // A newer PowerShell above this program leaves its own modules in it, which this one
+                // cannot load.
+                .env_remove("PSModulePath")
+                .output()
+                .unwrap();
+            assert!(said.status.success(), "{said:?}");
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            return said.split_whitespace().map(str::to_owned).collect();
+        }
         let said = Command::new("tasklist")
             .args(["/FO", "CSV", "/NH"])
             .output();
         let said = String::from_utf8_lossy(&said.unwrap().stdout).into_owned();
-        let is = |line: &&str| {
-            line.contains("dsl-kernel.exe") || (!kernels && line.contains("dsl-process.exe"))
-        };
+        let is = |line: &&str| line.contains("dsl-kernel.exe") || line.contains("dsl-process.exe");
         // "dsl-kernel.exe","1234",...
         let number = |line: &str| line.split('"').nth(3).map(str::to_owned);
         said.lines().filter(is).filter_map(number).collect()
@@ -162,12 +190,48 @@ fn guests(
         let is = |process: &Path| {
             let image = std::fs::read_link(process.join("exe")).unwrap_or_default();
             let name = image.file_name().unwrap_or_default().to_string_lossy();
+            let started_with = std::fs::read(process.join("cmdline")).unwrap_or_default();
+            let mut words = started_with.split(|byte| *byte == 0);
+            let is_beside = words.any(|word| word == b"--inside" || word == b"dsx-container-first");
             image.starts_with(&shell.programs)
-                && (name.starts_with("dsl-kernel") || (!kernels && name.starts_with("dsl-process")))
+                && match kernels {
+                    true => name.starts_with("dsl-kernel") && !is_beside,
+                    false => name.starts_with("dsl-kernel") || name.starts_with("dsl-process"),
+                }
         };
         let all = std::fs::read_dir("/proc").unwrap().flatten();
         let all = all.map(|process| process.path()).filter(|it| is(it));
         all.map(|process| process.display().to_string()).collect()
+    }
+}
+
+/// Every process on the host of DSL's kernels and guests, for whoever reads a failure: its name, its number,
+/// its parent's, its state and what it was started with. One that ended and that nobody waited for has the
+/// state `Z` on Linux.
+fn processes() -> String {
+    #[cfg(windows)]
+    let mut listed = {
+        const LIST: &str =
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'dsl-*' } | \
+             ForEach-Object { '{0} {1} parent {2} threads {3}: {4}' -f \
+             $_.Name, $_.ProcessId, $_.ParentProcessId, $_.ThreadCount, $_.CommandLine }";
+        let mut list = Command::new("powershell");
+        list.args(["-NoProfile", "-Command", LIST]);
+        list.env_remove("PSModulePath");
+        list
+    };
+    #[cfg(not(windows))]
+    let mut listed = {
+        let mut list = Command::new("sh");
+        list.args([
+            "-c",
+            "ps -eo comm,pid,ppid,stat,wchan:20,args -ww | grep -E '^COMMAND|ds[lx]-'",
+        ]);
+        list
+    };
+    match listed.output() {
+        Ok(said) => String::from_utf8_lossy(&said.stdout).into_owned(),
+        Err(why) => format!("the processes are not known: {why}"),
     }
 }
 
@@ -183,13 +247,21 @@ fn answers(port: u16) -> bool {
     reached.read_to_string(&mut said).is_ok() && said == "inside"
 }
 
-/// Returns once `is` holds, which nothing tells the host's programs of.
-fn until(what: &str, is: impl Fn() -> bool) {
+/// Whether `is` holds within [`LIMIT`], which nothing tells the host's programs of.
+fn comes(is: impl Fn() -> bool) -> bool {
     let end = Instant::now() + LIMIT;
     while !is() {
-        assert!(Instant::now() < end, "{what}");
+        if Instant::now() > end {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
+    true
+}
+
+/// Returns once `is` holds.
+fn until(what: &str, is: impl Fn() -> bool) {
+    assert!(comes(is), "{what}");
 }
 
 #[test]
@@ -335,7 +407,7 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     two.serve(first, FIRST);
     until("a server is not reached", || answers(FIRST));
     two.must(&["stop", second]);
-    until("the kernel of one that is off goes on", || {
+    two.until("the kernel of one that is off goes on", |two| {
         two.kernels() == 1
     });
     let alone = two.guests();
@@ -351,11 +423,7 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     two.serve(second, SECOND);
     until("a server is not reached", || answers(SECOND));
     assert!(two.guests() > alone, "the second one has no process");
-    assert_eq!(
-        two.kernels(),
-        2,
-        "each distribution has a kernel of its own"
-    );
+    two.has_kernels(2, "each distribution has a kernel of its own");
 
     let keep = "kept=$(date +%s) && echo $kept > /home/ana/kept && sync /home/ana/kept";
     let words = ["shell", "-d", second, "-u", "root", "--", "sh"];
@@ -378,10 +446,10 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     );
     assert_eq!(how["problem"], "");
     until("a server goes on in one that is off", || !answers(SECOND));
-    until("the processes of one that is off go on", || {
+    two.until("the processes of one that is off go on", |two| {
         two.guests() <= alone
     });
-    assert_eq!(two.kernels(), 1);
+    two.has_kernels(1, "the kernels that run");
     assert_eq!(two.how(first)["state"], "running");
     assert!(answers(FIRST), "the other one's server ended too");
     assert_eq!(two.say(first, "echo on"), "on");
@@ -502,7 +570,7 @@ fn l_fr14_l_fr15_one_is_copied_moved_and_removed_while_the_other_goes_on(
 fn l_fr13_all_end_and_a_question_starts_nothing(two: &Two) {
     assert_eq!(two.status()["state"], "running");
     two.must(&["stop", "--all"]);
-    until("a process of the guest's is left", || two.guests() == 0);
+    two.until("a process of the guest's is left", |two| two.guests() == 0);
     for _ in 0..2 {
         let status = two.status();
         assert_eq!(status["state"], "stopped");
@@ -543,16 +611,16 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     // Both are on, each with files of its own, on one kernel.
     two.must(&["start", &system]);
     assert!(two.guests() > alone, "the desktop has no process");
-    assert_eq!(two.kernels(), 1, "a desktop has a kernel of its own");
+    two.has_kernels(1, "a desktop has a kernel of its own");
     assert_eq!(kept(first).stdout, b"before");
     assert!(!kept(&system).status.success(), "they have the same files");
 
     // One that is off has no process, and what it is added to goes on.
     two.must(&["stop", &system]);
-    until("the processes of one that is off go on", || {
+    two.until("the processes of one that is off go on", |two| {
         two.guests() <= alone
     });
-    assert_eq!(two.kernels(), 1);
+    two.has_kernels(1, "the kernels that run");
     assert_eq!(kept(first).stdout, b"before");
 
     // It takes all of its files with it, and nothing of the distribution's.
@@ -587,5 +655,7 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     ]);
     assert_eq!(kept(first).stdout, b"before");
     two.must(&["stop", first]);
-    until("the kernel goes on without a system", || two.guests() == 0);
+    two.until("the kernel goes on without a system", |two| {
+        two.guests() == 0
+    });
 }
