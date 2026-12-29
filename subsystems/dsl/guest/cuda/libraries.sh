@@ -32,8 +32,36 @@ CARGO_PROFILE_RELEASE_STRIP=symbols \
 built="$workspace/target/$target/release"
 cp "$built/libcuda.so" "$folder/libcuda.so.1"
 cp "$built/libnvidia_ml.so" "$folder/libnvidia-ml.so.1"
+
+# The runtime. Programs ask for its functions by the version NVIDIA's has them in, which is its name,
+# and cargo makes no library with versions. It finds libcuda.so.1 as any library of CUDA does.
+CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+    cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
+    -p dsl-guest-cuda-runtime
+name=libcudart.so.12
+versions="$(mktemp)"
+echo "$name { global: cuda*; __cuda*; local: *; };" > "$versions"
+"${CC:-cc}" -shared -nodefaultlibs -o "$folder/$name" "-Wl,-soname,$name" \
+    "-Wl,--version-script=$versions" -Wl,--gc-sections -Wl,-z,defs -Wl,--strip-all \
+    -Wl,--whole-archive "$built/libcudart.a" -Wl,--no-whole-archive \
+    "$folder/libcuda.so.1" -lgcc_s -lm -lc -lgcc
+rm "$versions"
+
+# What a program's loader asks. It is opened for every program, so it is two pieces that need nothing
+# put right, and no library.
+object="$(mktemp)"
+rustc --edition 2021 --target "$target" --crate-type lib --crate-name dsl_audit -C panic=abort \
+    -C opt-level=2 -C relocation-model=pic --emit "obj=$object" \
+    "$workspace/guest/cuda/audit/src/lib.rs"
+versions="$(mktemp)"
+echo "{ global: la_version; la_objsearch; local: *; };" > "$versions"
+"${CC:-cc}" -shared -nostdlib -o "$folder/dsl-audit.so" "-Wl,--version-script=$versions" \
+    -Wl,-z,defs -Wl,-z,noseparate-code -Wl,-z,norelro -Wl,-z,noexecstack -Wl,--hash-style=gnu \
+    -Wl,--build-id=none -Wl,--gc-sections -Wl,--strip-all "$object"
+rm "$object" "$versions"
 for library in "$folder"/*; do
-    asked="$(grep -aoE 'GLIBC_2\.[0-9]+' "$library" | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+    # One of them needs no C library at all, which is no error.
+    asked="$({ grep -aoE 'GLIBC_2\.[0-9]+' "$library" || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
     if [ "$(printf '%s\n' "$asked" "$oldest" | sort -V | tail -n 1)" != "$oldest" ]; then
         echo "$(basename "$library") needs glibc $asked, and a distribution has $oldest" >&2
         exit 1

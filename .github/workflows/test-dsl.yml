@@ -297,9 +297,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # By name: the compositor is linked with this computer's C library and brings its libxkbcommon,
+        # so they are those of the oldest distribution.
         include: >-
-          ${{ fromJSON(inputs.desktops && '[{"os":"ubuntu-latest","arch":"x86_64","target":"x86_64-unknown-linux-musl"}]'
-          || '[{"os":"ubuntu-latest","arch":"x86_64","target":"x86_64-unknown-linux-musl"},
+          ${{ fromJSON(inputs.desktops && '[{"os":"ubuntu-24.04","arch":"x86_64","target":"x86_64-unknown-linux-musl"}]'
+          || '[{"os":"ubuntu-24.04","arch":"x86_64","target":"x86_64-unknown-linux-musl"},
           {"os":"ubuntu-24.04-arm","arch":"arm64","target":"aarch64-unknown-linux-musl"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -314,6 +316,10 @@ jobs:
 
       - name: Make the first files
         run: bash subsystems/dsl/guest/first-files.sh "$PWD/dsl-first-files.cpio" ${{ matrix.arch }}
+
+      # What apps and the host hear of the compositor, which the windows on Windows are made of too.
+      - name: Test the compositor
+        run: cd subsystems/dsl && cargo test -p dsl-compositor
 
       # The guest's first program runs before there is a C library or a linker for it.
       - name: Check the first files
@@ -334,7 +340,7 @@ jobs:
       - name: Check the guest's CUDA libraries
         run: |
           # The names programs load CUDA and NVML by.
-          for library in libcuda.so.1 libnvidia-ml.so.1; do
+          for library in libcuda.so.1 libnvidia-ml.so.1 libcudart.so.12; do
             llvm-readelf -d "dsl-cuda-libraries/$library" | grep -F "[$library]"
           done
           # The versions the calls are linked by.
@@ -342,6 +348,17 @@ jobs:
           for call in cuInit cuMemAlloc_v2 cuLaunchKernel cuGetProcAddress_v2 cuGetExportTable; do
             grep -qw "$call" "$RUNNER_TEMP/calls" || { echo "libcuda.so.1 has no $call"; exit 1; }
           done
+          # Those of the runtime have its version, or a program says that they have none.
+          llvm-nm -D --defined-only dsl-cuda-libraries/libcudart.so.12 > "$RUNNER_TEMP/calls"
+          for call in cudaMalloc cudaLaunchKernel __cudaRegisterFatBinary; do
+            grep -q " $call@@libcudart.so.12$" "$RUNNER_TEMP/calls" || { echo "libcudart.so.12 has no $call"; exit 1; }
+          done
+          llvm-readelf -d dsl-cuda-libraries/libcudart.so.12 | grep -F "[libcuda.so.1]"
+          # A loader opens this one before any other library, for every program: it needs nothing.
+          llvm-nm -D --undefined-only dsl-cuda-libraries/dsl-audit.so > "$RUNNER_TEMP/needs"
+          if [ -s "$RUNNER_TEMP/needs" ]; then echo "dsl-audit.so needs:"; cat "$RUNNER_TEMP/needs"; exit 1; fi
+          LD_AUDIT="$PWD/dsl-cuda-libraries/dsl-audit.so" /bin/true 2> "$RUNNER_TEMP/said"
+          if [ -s "$RUNNER_TEMP/said" ]; then cat "$RUNNER_TEMP/said"; exit 1; fi
 
       - name: Upload the guest's CUDA libraries
         uses: actions/upload-artifact@v4
