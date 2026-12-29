@@ -11,6 +11,7 @@
 //! - `installed`: tells the host what the user installed.
 //! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
+//! - [`session`]: what the programs of a shell find of a desktop, with nothing of it running before.
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
 pub mod apps;
@@ -26,6 +27,7 @@ pub mod open;
 #[cfg(target_os = "linux")]
 #[path = "root.linux.rs"]
 pub mod root;
+pub mod session;
 #[cfg(target_os = "linux")]
 #[path = "shares.linux.rs"]
 pub mod shares;

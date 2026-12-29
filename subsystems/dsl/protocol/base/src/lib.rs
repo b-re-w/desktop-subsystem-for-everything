@@ -33,6 +33,11 @@ pub const SHELL_LINK: &str = "dsl-shell";
 /// The name the guest's compositor reaches the host's window manager by: `/dev/host-dsl-windows`.
 pub const WINDOWS_LINK: &str = "dsl-windows";
 
+/// The folder of the host with the X server for distributions that have none of their own, as the guest
+/// mounts it, and the server's file in it. A host has it where it shows windows.
+pub const X_SERVER_FOLDER: &str = "x-server";
+pub const X_SERVER: &str = "Xwayland";
+
 /// The name it reaches the link of its buffers by, which only a Linux host serves.
 pub const BUFFERS_LINK: &str = "dsl-buffers";
 

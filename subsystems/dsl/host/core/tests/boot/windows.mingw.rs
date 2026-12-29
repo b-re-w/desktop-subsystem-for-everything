@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use dsl_host_core::layout;
@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 
-use super::{program, shell, Shell};
+use super::{program, shell, Shell, AS_ROOT, USER};
 
 /// How long an app may take to its first picture on a computer that does much else.
 const SHOWN: Duration = Duration::from_secs(120);
@@ -178,6 +178,21 @@ impl Drop for Start<'_> {
     }
 }
 
+/// Closes the windows and waits until nothing of them runs on the host.
+fn close(windows: &[isize]) {
+    let (_, manager) = process_of(window_manager());
+    let hosts: Vec<_> = windows.iter().map(|hwnd| process_of(*hwnd)).collect();
+    for hwnd in windows {
+        // SAFETY: takes no pointers.
+        unsafe { PostMessageW(*hwnd as _, WM_CLOSE, 0, 0) };
+    }
+    for (_, host) in &hosts {
+        ends(host, "the program of a window");
+    }
+    // Nothing of the windows runs while no app does.
+    ends(&manager, "the window manager");
+}
+
 struct Log<'a>(&'a Shell);
 
 impl Drop for Log<'_> {
@@ -187,21 +202,28 @@ impl Drop for Log<'_> {
     }
 }
 
-/// foot draws into shared memory of its own, and xterm through the distribution's X server.
+/// foot draws into shared memory of its own, and xterm through the X server that DSL brings: the distribution
+/// has none.
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     let shell = shell("windows");
+    shell.has_a_user();
     let _log = Log(&shell);
     shell.say_faults();
     shell.update();
-    let packages = ["foot", "xterm", "xwayland"];
-    shell.must(&[&["apt-get", "install", "--yes"][..], &packages].concat());
+    let packages = ["foot", "xterm"];
+    shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
     assert!(task_windows_of(&WINDOW_NAMES).is_empty());
+
+    shell.has_no_x_server();
 
     let mut known: Vec<isize> = Vec::new();
     let mut hosts = Vec::new();
     for app in ["org.codeberg.dnkl.foot.desktop", "debian-xterm.desktop"] {
+        if app.contains("xterm") {
+            shell.has_dsls_x_server();
+        }
         let mut start = Start {
             shell: &shell,
             app,
@@ -233,20 +255,155 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
             GetWindowTextW(new as _, title.as_mut_ptr(), title.len() as i32)
         };
         assert!(length > 0, "the window of {app} has no title");
-        hosts.push((app, process_of(new)));
+        hosts.push(process_of(new).0);
         known = windows;
     }
     // Each app has a program of its own, so one that hangs takes no other's window with it.
-    assert_ne!(hosts[0].1 .0, hosts[1].1 .0);
+    assert_ne!(hosts[0], hosts[1]);
+    close(&known);
+}
 
-    let (_, manager) = process_of(window_manager());
-    for hwnd in known {
-        // SAFETY: takes no pointers.
-        unsafe { PostMessageW(hwnd as _, WM_CLOSE, 0, 0) };
+impl Shell {
+    /// Begins `dsl shell <words> -- <command>`, whose input stays open.
+    fn begin(&self, words: &[&str], command: &[&str]) -> Child {
+        let shell = program(&self.programs, "dsl")
+            .arg("--state")
+            .arg(&self.state)
+            .arg("shell")
+            .args(words)
+            .arg("--")
+            .args(command)
+            .stdin(Stdio::piped())
+            .spawn();
+        shell.unwrap()
     }
-    for (app, (_, host)) in &hosts {
-        ends(host, app);
+
+    /// Has a shell run the app `command`, whose one window opens and is closed, which ends the app.
+    fn opens_a_window(&self, words: &[&str], command: &[&str]) {
+        assert!(task_windows_of(&WINDOW_NAMES).is_empty());
+        let begin = Instant::now();
+        let mut app = self.begin(words, command);
+        let windows = shown(1);
+        let took = begin.elapsed();
+        println!("== {words:?} {command:?}: a window after {took:.1?}");
+        assert_eq!(app.try_wait().unwrap(), None, "{command:?} does not go on");
+        close(&windows);
+        app.wait().unwrap();
     }
-    // Nothing of the windows runs while no app does.
-    ends(&manager, "the window manager");
+
+    fn has_no_x_server(&self) {
+        let server = self.run(&["sh", "-c", "command -v Xwayland"]);
+        assert!(!server.status.success(), "the distribution has one already");
+    }
+
+    /// The server is built apart from the rest of the guest, and the other tests run without it.
+    fn has_dsls_x_server(&self) {
+        let server = self.programs.join("x-server").join("Xwayland");
+        let place = server.display();
+        assert!(server.is_file(), "there is no X server to test: {place}");
+    }
+}
+
+/// The app is typed in a shell, by the default user, another one and root, while another shell stays open.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
+    let shell = shell("shell-windows");
+    shell.has_a_user();
+    let _log = Log(&shell);
+    shell.say_faults();
+    shell.update();
+    let packages = ["foot", "dbus-user-session", "pulseaudio-utils"];
+    shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
+    shell.script_as_root("useradd --create-home --shell /bin/bash bob");
+    shell.script("echo 'export DISPLAY=:77' > ~/.bash_profile");
+    let home = ["--cd", "~"];
+    let bob = ["-u", "bob", "--cd", "~"];
+    let has = |command: &[&str]| shell.must(command).trim().to_owned();
+
+    // Not one of them is there for a shell alone, and what is said of them leads somewhere.
+    let uid = has(&["id", "-u"]);
+    let bobs = shell.must_as(&bob, &["id", "-u"]).trim().to_owned();
+    let services = [
+        format!("dsl-compositor-{uid}.service"),
+        format!("dsl-compositor-{bobs}.service"),
+        format!("dsl-session-{uid}.service"),
+        format!("user@{uid}.service"),
+    ];
+    let services: Vec<&str> = services.iter().map(String::as_str).collect();
+    let open = shell.begin(&home, &["cat"]);
+    assert_eq!(shell.states(&services), ["inactive"; 4]);
+    let runtime = format!("/run/user/{uid}");
+    assert_eq!(has(&["printenv", "XDG_RUNTIME_DIR"]), runtime);
+    let owned = format!("700:{USER}");
+    assert_eq!(has(&["stat", "-c", "%a:%U", &runtime]), owned);
+    for name in ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"] {
+        assert_ne!(has(&["printenv", name]), "", "{name}");
+    }
+    // The user's own profile has the last word.
+    let login = has(&["bash", "--login", "-c", "printenv DISPLAY"]);
+    assert_eq!(login, ":77");
+    assert_eq!(shell.states(&services), ["inactive"; 4]);
+    // The way to the host's window manager is the compositor's, and no program's of a user's.
+    let device = "/dev/host-dsl-windows";
+    let denied = shell.run(&["sh", "-c", &format!("exec 3<>{device}")]);
+    assert!(!denied.status.success(), "a user opened {device}");
+
+    for words in [&home[..], &bob, &AS_ROOT] {
+        shell.opens_a_window(words, &["foot"]);
+    }
+
+    // Two users' at the same time, each with a compositor of their own.
+    let mut apps = [&home[..], &bob].map(|words| shell.begin(words, &["foot"]));
+    let windows = shown(2);
+    assert_eq!(shell.states(&services[..2]), ["active"; 2]);
+    close(&windows);
+    for app in &mut apps {
+        app.wait().unwrap();
+    }
+
+    // The sound server answers the user. This computer may have no speakers, and that is another matter
+    // than a server that may not reach the host.
+    shell.must(&["pactl", "info"]);
+    shell.script(
+        "head -c 96000 /dev/zero > quiet\n\
+         timeout 20 pacat --raw --rate=48000 --channels=2 --format=s16le quiet || true",
+    );
+    let journal = shell.must_as_root(&["journalctl", "--no-pager", "--boot"]);
+    let denied = |line: &&str| line.contains("dsl-") && line.contains("Permission denied");
+    let denied: Vec<&str> = journal.lines().filter(denied).collect();
+    assert!(denied.is_empty(), "{denied:#?}");
+
+    // The first program that uses the user's D-Bus has the user's own systemd start, and reaches it.
+    let ask = ["busctl", "--user", "status", "org.freedesktop.systemd1"];
+    shell.must(&ask);
+    // The compositors and the session went with their last programs. systemd keeps a user's own for ten seconds
+    // after a login. One shell is still open.
+    for service in &services {
+        shell.wait_for_unit(service, "inactive");
+    }
+    // What was there before the login is there again.
+    shell.must(&ask);
+    drop(open);
+}
+
+/// xterm is typed in a shell. The distribution has no X server until the user installs one, which changes no
+/// app.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server() {
+    let shell = shell("x11");
+    shell.has_dsls_x_server();
+    shell.has_a_user();
+    let _log = Log(&shell);
+    shell.say_faults();
+    shell.update();
+    shell.must(&["sudo", "apt-get", "install", "--yes", "xterm"]);
+    shell.has_no_x_server();
+    let home = ["--cd", "~"];
+    shell.opens_a_window(&home, &["xterm"]);
+    shell.opens_a_window(&AS_ROOT, &["xterm"]);
+    shell.opens_a_window(&home, &["sudo", "xterm"]);
+    shell.must(&["sudo", "apt-get", "install", "--yes", "xwayland"]);
+    shell.opens_a_window(&home, &["xterm"]);
 }
