@@ -29,7 +29,7 @@ DSL은 Linux 앱을 돌립니다. DSW와 DSG는 아직 앱을 돌리지 못합�
 
 <table>
   <tr>
-    <td align="center"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux&nbsp;배포판,&nbsp;기본은&nbsp;Ubuntu&nbsp;Server</sub></td>
+    <td align="center"><img src="../../.github/assets/dsl-logo.svg" width="80" height="80" alt="DSL 로고"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux&nbsp;배포판,&nbsp;기본은&nbsp;Ubuntu</sub></td>
     <td align="center"><img src="../../.github/assets/dsw-logo.svg" width="80" height="80" alt="DSW 로고"><br><b>DSW</b><br>Windmill<br><sub>Microsoft&nbsp;Windows용&nbsp;앱&nbsp;실행</sub></td>
     <td align="center"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br>Galápagos<br><sub>macOS와&nbsp;iOS용&nbsp;앱&nbsp;실행</sub></td>
   </tr>
@@ -79,11 +79,11 @@ Android 앱은 형제 프로젝트인
 
 ### DSL
 
-DSL은 커널을 직접 싣고, 그 위에서 배포판의 사용자 영역을 돌립니다. 기본 배포판인 Ubuntu
-Server는 24.04 LTS부터 지원하고, Canonical의 표준 지원이 끝난 LTS는 목록에서 빠집니다.
+DSL은 커널을 직접 싣고, 그 위에서 배포판의 사용자 영역을 돌립니다. 기본 배포판인 Ubuntu는
+24.04 LTS부터 지원하고, Canonical의 표준 지원이 끝난 LTS는 목록에서 빠집니다.
 
 <p align="center">
-  <img src="../../.github/assets/dsl-support.svg" alt="DSL은 Ubuntu Server 24.04 LTS와 26.04 LTS를 지원합니다" width="860">
+  <img src="../../.github/assets/dsl-support.svg" alt="DSL은 Ubuntu 24.04 LTS와 26.04 LTS를 지원합니다" width="860">
 </p>
 
 ### DSW

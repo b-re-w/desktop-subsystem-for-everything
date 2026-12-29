@@ -31,7 +31,7 @@ DSL runs Linux apps. DSW and DSG run no app yet: their installers are there to l
 
 <table>
   <tr>
-    <td align="center"><img src=".github/assets/dsl-logo.svg" width="80" height="80" alt="DSL logo"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux&nbsp;distributions,&nbsp;Ubuntu&nbsp;Server&nbsp;by&nbsp;default</sub></td>
+    <td align="center"><img src=".github/assets/dsl-logo.svg" width="80" height="80" alt="DSL logo"><br><b>DSL</b><br>Desktop Subsystem for Linux<br><sub>Linux&nbsp;distributions,&nbsp;Ubuntu&nbsp;by&nbsp;default</sub></td>
     <td align="center"><img src=".github/assets/dsw-logo.svg" width="80" height="80" alt="DSW logo"><br><b>DSW</b><br>Windmill<br><sub>runs&nbsp;apps&nbsp;built&nbsp;for&nbsp;Microsoft&nbsp;Windows</sub></td>
     <td align="center"><img src=".github/assets/dsg-logo.svg" width="80" height="80" alt="DSG logo"><br><b>DSG</b><br>Galápagos<br><sub>runs&nbsp;apps&nbsp;built&nbsp;for&nbsp;macOS&nbsp;and&nbsp;iOS</sub></td>
   </tr>
@@ -84,11 +84,11 @@ carry ` (Sandbox)` after their names.
 ### DSL
 
 DSL ships its own kernel and runs a distribution's user space on it. The default
-distribution, Ubuntu Server, is supported from 24.04 LTS on; an LTS leaves the list when
+distribution, Ubuntu, is supported from 24.04 LTS on; an LTS leaves the list when
 Canonical ends its standard support.
 
 <p align="center">
-  <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu Server 24.04 LTS and 26.04 LTS" width="860">
+  <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS" width="860">
 </p>
 
 ### DSW

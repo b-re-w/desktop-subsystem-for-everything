@@ -2,7 +2,7 @@
 #
 #   kernel (x86_64, arm64, and arm64 for macOS) builds DSL's kernel, and checks that every option
 #     of dsl.config is in the configuration it was built with
-#   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
+#   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
 #   boot (Linux on x86_64 and arm64, Windows on x86_64) installs and starts that Ubuntu with dsl:
@@ -354,7 +354,7 @@ jobs:
           compression-level: 0
 
   boot:
-    name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
+    name: Start Ubuntu 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [kernel, guest]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input

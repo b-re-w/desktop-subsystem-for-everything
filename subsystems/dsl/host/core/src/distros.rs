@@ -1,6 +1,6 @@
 //! The distributions DSL offers and the ones a user installed.
 //!
-//! Every host installs Ubuntu Server by default, and the list of more distributions recommends
+//! Every host installs Ubuntu by default, and the list of more distributions recommends
 //! Zorin OS Core. Each is a user space only: the kernel is DSL's, one for all of them, and each
 //! distribution is kept apart from the others by namespaces of its own. Any of them, the default
 //! too, can be removed.
@@ -25,18 +25,18 @@ pub struct Offered {
     pub recommended: bool,
 }
 
-/// What DSL offers, the default first. Ubuntu Server's LTS versions are those of
+/// What DSL offers, the default first. Ubuntu's LTS versions are those of
 /// `.github/scripts/readme/dsl-versions.toml`; the newest is the default.
 pub const OFFERED: &[Offered] = &[
     Offered {
         id: "ubuntu-26.04",
-        name: "Ubuntu Server 26.04 LTS",
+        name: "Ubuntu 26.04 LTS",
         default: true,
         recommended: false,
     },
     Offered {
         id: "ubuntu-24.04",
-        name: "Ubuntu Server 24.04 LTS",
+        name: "Ubuntu 24.04 LTS",
         default: false,
         recommended: false,
     },
@@ -253,12 +253,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn l_fr2_ubuntu_server_is_the_default_on_every_processor() {
+    fn l_fr2_ubuntu_is_the_default_on_every_processor() {
         for processor in [Processor::X86_64, Processor::Arm64] {
             let first = Installed::first(processor);
             assert_eq!(first.ids().len(), 1);
             assert!(first.ids()[0].starts_with("ubuntu-"));
         }
+    }
+
+    #[test]
+    fn l_fr2_ubuntu_is_shown_by_its_name_alone() {
+        assert_eq!(display_name("ubuntu-26.04"), "Ubuntu 26.04 LTS");
+        assert_eq!(display_name("ubuntu-24.04"), "Ubuntu 24.04 LTS");
+        assert!(!OFFERED.iter().any(|one| one.name.contains("Server")));
     }
 
     #[test]
