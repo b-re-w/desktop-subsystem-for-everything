@@ -14,6 +14,10 @@
 //! - [`library`]: which version it is;
 //! - [`api`]: the rest.
 
+// What a program has in `libcuda.so.1`, a test has in itself.
+#[cfg(test)]
+use cuda as _;
+
 mod api;
 mod driver;
 mod launch;

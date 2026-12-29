@@ -894,7 +894,8 @@ pub mod runtime {
     pub struct Known {
         /// The code of each part, and whether all of it was registered.
         pub parts: Vec<(u64, bool)>,
-        pub kernels: BTreeMap<u64, String>,
+        /// Each with its part, which it goes with.
+        pub kernels: BTreeMap<u64, (u64, String)>,
         pub variables: BTreeMap<u64, (String, usize)>,
         pub removed: Vec<u64>,
         /// What a thread hears that wants a device.
@@ -950,7 +951,9 @@ pub mod runtime {
         locked(&KNOWN).parts[part as usize - 1].1 = true;
     }
     unsafe extern "C" fn __cudaUnregisterFatBinary(part: u64) {
-        locked(&KNOWN).removed.push(part);
+        let mut known = locked(&KNOWN);
+        known.kernels.retain(|_, (of, _)| *of != part);
+        known.removed.push(part);
     }
     unsafe extern "C" fn __cudaRegisterFunction(
         part: u64,
@@ -967,7 +970,7 @@ pub mod runtime {
         let mut known = locked(&KNOWN);
         assert!(!known.parts[part as usize - 1].1);
         let name = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
-        known.kernels.insert(key, name);
+        known.kernels.insert(key, (part, name));
     }
     unsafe extern "C" fn __cudaRegisterVar(
         _: u64,
@@ -983,7 +986,7 @@ pub mod runtime {
         locked(&KNOWN).variables.insert(key, (name, size));
     }
     unsafe extern "C" fn cudaGetFuncBySymbol(to: *mut u64, key: u64) -> i32 {
-        *to = match locked(&KNOWN).kernels.get(&key).map(String::as_str) {
+        *to = match (locked(&KNOWN).kernels.get(&key)).map(|(_, name)| name.as_str()) {
             Some("add") => driver::ADD,
             Some("hold") => driver::HOLD,
             _ => return 98,

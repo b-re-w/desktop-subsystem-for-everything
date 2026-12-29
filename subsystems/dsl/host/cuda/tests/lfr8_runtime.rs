@@ -162,7 +162,10 @@ fn lfr8_a_compiled_programs_kernels_run_under_the_addresses_it_knows_them_by() {
     assert!(said
         .iter()
         .any(|line| line == "the runtime is fetched first"));
-    assert_eq!(locked(&fake().opened).len(), before + 2);
+    // Once for all of a program, whichever test here came first.
+    let version = || "12.9.79".to_owned();
+    let opened = locked(&fake().opened).clone();
+    assert_eq!(opened, [(version(), false), (version(), true)]);
 
     // One that is loaded later, of no file: its code is copied once.
     *locked(&fake().file) = None;

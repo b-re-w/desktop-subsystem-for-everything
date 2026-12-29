@@ -570,6 +570,7 @@ name = "dsl-guest-cuda-runtime"
 version = "0.1.0"
 dependencies = [
  "dsl-cuda-calls",
+ "dsl-guest-cuda",
 ]
 
 [[package]]

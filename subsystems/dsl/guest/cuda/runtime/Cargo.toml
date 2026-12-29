@@ -18,5 +18,9 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 dsl-cuda-calls = { path = "../calls" }
 
+[dev-dependencies]
+# The library this one stands on, as a program has it: a test is linked with it.
+dsl-guest-cuda = { path = ".." }
+
 [build-dependencies]
 dsl-cuda-calls = { path = "../calls" }
