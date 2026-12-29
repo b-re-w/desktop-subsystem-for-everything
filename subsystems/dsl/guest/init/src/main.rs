@@ -22,6 +22,7 @@ mod driver;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod jobs;
 mod parts;
+mod shown;
 
 #[cfg(target_os = "linux")]
 #[path = "carry.linux.rs"]
