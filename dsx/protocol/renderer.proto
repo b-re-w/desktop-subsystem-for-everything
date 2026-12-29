@@ -320,6 +320,15 @@ message ForgetDisplay {
   uint32 display_id = 1;
 }
 
+// Window manager to renderer: the frames of display `display_id` start `rows` rows below the top
+// of its textures from now on, and those rows are clear: the host's window has a title bar there
+// that the guest does not draw. The sizes in TargetRequest and FrameDone count them. A renderer
+// starts with none, and ForgetDisplay takes them away.
+message DisplayTop {
+  uint32 display_id = 1;
+  uint32 rows = 2;
+}
+
 // Window manager to renderer: how much memory do you hold? With `give_back`, the renderer
 // first gives back the memory it is not using (no task window is shown).
 message MemoryRequest {
@@ -420,5 +429,6 @@ message Envelope {
     GuestStream guest_stream = 20;
     GuestStreamTaken guest_stream_taken = 21;
     GraphicsHolders graphics_holders = 22;
+    DisplayTop display_top = 23;
   }
 }

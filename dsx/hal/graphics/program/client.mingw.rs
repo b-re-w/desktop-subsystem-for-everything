@@ -8,7 +8,7 @@
 //! CPU. When the renderer ends, the window manager and the app windows stay with their last
 //! frame, and the window manager starts the renderer again ([`crate::supervise`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,8 +20,8 @@ use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
 use dsx_hal::graphics_state::GraphicsState;
 use dsx_hal::render_gpu::request::{describe_outcome, GpuRequest};
 use dsx_protocol::renderer::types::{
-    envelope::Body, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest, Start,
-    Started, Target, TargetRequest,
+    envelope::Body, DisplayTop, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest,
+    Start, Started, Target, TargetRequest,
 };
 use dsx_transport::{Closer, Connection, Listener, TransportError};
 use dsx_window::compositor::frame_display::task_display;
@@ -399,6 +399,8 @@ struct State {
     /// How many renderers have started, and how many tries failed before one did.
     starts: u64,
     failures: u64,
+    /// The rows each display's frames start below the top of its textures, where there are any.
+    tops: HashMap<u32, u32>,
     /// The guest whose streams the renderer draws, by the subsystem's name for it.
     guest: Option<String>,
     /// The guest the current renderer was last told of; `None` until it is told.
@@ -627,6 +629,22 @@ impl RendererClient {
         self.lock().streams.guest_ended();
     }
 
+    /// The frames of `display_id` start `rows` rows below the top of the textures the sink gives,
+    /// for a window that has a title bar of the host's there. It holds for every renderer until
+    /// the display is forgotten.
+    pub fn set_display_top(&self, display_id: u32, rows: u32) {
+        let link = {
+            let mut state = self.lock();
+            if state.tops.insert(display_id, rows) == Some(rows) {
+                return;
+            }
+            state.link.clone()
+        };
+        if let Some(link) = link {
+            link.send(Body::DisplayTop(DisplayTop { display_id, rows }));
+        }
+    }
+
     fn ask_memory(&self, give_back: bool) -> Option<RendererProcessMemory> {
         let link = self.lock().link.clone()?;
         let request = self.memory.begin();
@@ -748,6 +766,9 @@ impl RendererHandler for RendererClient {
                     );
                 }
             }
+            for (&display_id, &rows) in &state.tops {
+                link.send(Body::DisplayTop(DisplayTop { display_id, rows }));
+            }
             state.link = Some(link.clone());
             state.started = Some(started.clone());
             state.book.clear();
@@ -854,6 +875,7 @@ impl DisplayPresenter for RendererClient {
         let link = {
             let mut state = self.lock();
             state.book.withdraw(display_id);
+            state.tops.remove(&display_id);
             state.link.clone()
         };
         if let Some(link) = link {

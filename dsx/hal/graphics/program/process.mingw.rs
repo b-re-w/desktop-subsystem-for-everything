@@ -97,6 +97,8 @@ pub struct RemoteSink {
     held: Mutex<HeldTargets<isize>>,
     /// The sections read-back frames go into, by their handle, mapped once while held.
     views: Mutex<HashMap<isize, FrameView>>,
+    /// The rows each display's frames start below the top of its textures, where there are any.
+    tops: Mutex<HashMap<u32, u32>>,
     /// Told of each display's handle just before it is closed: what the renderer imported from
     /// it goes then, and the handle's value may name another texture afterwards.
     let_go: LetGo,
@@ -118,6 +120,7 @@ impl RemoteSink {
             // first of a new set (a resize) closes those before it, once it is open.
             held: Mutex::new(HeldTargets::new()),
             views: Mutex::new(HashMap::new()),
+            tops: Mutex::new(HashMap::new()),
             let_go,
         }
     }
@@ -158,8 +161,15 @@ impl RemoteSink {
             .len()
     }
 
+    /// The frames of `display_id` start `rows` rows below the top of its textures from now on.
+    pub fn set_top(&self, display_id: u32, rows: u32) {
+        let mut tops = self.tops.lock().unwrap_or_else(|e| e.into_inner());
+        tops.insert(display_id, rows);
+    }
+
     /// No window shows `display_id` now: its textures' handles go.
     pub fn forget(&self, display_id: u32) {
+        (self.tops.lock().unwrap_or_else(|e| e.into_inner())).remove(&display_id);
         let released = self
             .held
             .lock()
@@ -220,6 +230,11 @@ impl DisplaySink for RemoteSink {
 
     fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
         let display = task_display(display_id);
+        let above = (self.tops.lock().unwrap_or_else(|e| e.into_inner()))
+            .get(&display)
+            .copied()
+            .unwrap_or(0);
+        let height = height + above;
         let held = self
             .held
             .lock()
@@ -255,7 +270,7 @@ impl DisplaySink for RemoteSink {
                     }
                 },
             };
-            view.write(rgba)
+            view.write_below(above as usize * width as usize * 4, rgba)
         };
         if written {
             self.frame(display_id, (width, height));
@@ -745,6 +760,10 @@ fn serve_window_manager(
                 }
             }
             Body::GuestStream(given) => serve_given(adapter, given, link),
+            Body::DisplayTop(top) => {
+                adapter.set_display_top(top.display_id, top.rows);
+                sink.set_top(top.display_id, top.rows);
+            }
             Body::ForgetDisplay(forget) => {
                 DisplayPresenter::forget_display(&**adapter, forget.display_id);
                 sink.forget(forget.display_id);

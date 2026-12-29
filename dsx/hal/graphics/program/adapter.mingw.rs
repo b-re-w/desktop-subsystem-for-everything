@@ -207,6 +207,9 @@ pub trait GfxBackend: Send + Sync {
     /// Lets go of the textures the renderer copies `display_id`'s frames into.
     fn forget_display(&self, display_id: u32);
 
+    /// `display_id`'s frames start `rows` rows below the top of its textures from now on.
+    fn set_display_top(&self, display_id: u32, rows: u32);
+
     /// `texture`, a handle a sink gave for `display_id`, is about to be closed: the renderer
     /// lets go of what it imported from it.
     fn let_go_texture(&self, display_id: u32, texture: isize);
@@ -472,6 +475,16 @@ impl GfxBackend for NativeBackend {
     fn forget_display(&self, display_id: u32) {
         // SAFETY: the backend takes any display ID; one it does not know is ignored.
         unsafe { (self.entry.forget_display)(display_id) }
+    }
+
+    fn set_display_top(&self, display_id: u32, rows: u32) {
+        // SAFETY: the backend takes any display ID.
+        if unsafe { (self.entry.set_display_top)(display_id, rows) } != 0 {
+            renderer_log(
+                b'W',
+                "a window's frames start at its top: nothing presents them",
+            );
+        }
     }
 
     fn let_go_texture(&self, display_id: u32, texture: isize) {
@@ -828,6 +841,13 @@ impl GfxstreamAdapter {
 }
 
 impl GfxstreamAdapter {
+    /// `display_id`'s frames start `rows` rows below the top of its textures from now on.
+    pub fn set_display_top(&self, display_id: u32, rows: u32) {
+        if let Some(backend) = &self.backend {
+            backend.set_display_top(display_id, rows);
+        }
+    }
+
     /// `texture`, a handle a sink gave for `display_id`, is about to be closed: the renderer
     /// lets go of what it imported from it.
     pub fn let_go_texture(&self, display_id: u32, texture: isize) {
@@ -1100,6 +1120,8 @@ mod tests {
             self.process_destroyed.fetch_add(1, Ordering::Relaxed);
         }
 
+        fn set_display_top(&self, _: u32, _: u32) {}
+
         fn take_memory(&self, _pipe: OwnedHandle) -> Result<(), String> {
             Ok(())
         }
@@ -1247,6 +1269,8 @@ mod tests {
         fn let_go_texture(&self, display_id: u32, texture: isize) {
             self.let_go.lock().unwrap().push((display_id, texture));
         }
+
+        fn set_display_top(&self, _: u32, _: u32) {}
 
         fn take_memory(&self, _pipe: OwnedHandle) -> Result<(), String> {
             Ok(())
@@ -1586,6 +1610,8 @@ mod tests {
         }
 
         fn on_process_destroy(&self, _: u64) {}
+
+        fn set_display_top(&self, _: u32, _: u32) {}
 
         fn take_memory(&self, _pipe: OwnedHandle) -> Result<(), String> {
             Ok(())

@@ -286,6 +286,13 @@ DSX_GFX_EXPORT int dsx_gfx_set_display_iosurface_callbacks(dsx_display_iosurface
  * nothing when there is nothing to let go of. */
 DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id);
 
+/* The display's frames start `rows` rows below the top of the embedder's textures from now on,
+ * which are that much taller than the frame: the embedder's window has a title bar of its own
+ * there, and the guest draws none. The rows above the frame are clear. The sizes the callbacks
+ * are given count them. 0 until this is called, and again after dsx_gfx_forget_display. Returns
+ * 0, or -1 where the presentation does not do it (Linux, macOS): the frames start at the top. */
+DSX_GFX_EXPORT int dsx_gfx_set_display_top(uint32_t display_id, uint32_t rows);
+
 /* The embedder is about to close `texture`, a handle dsx_display_target_fn gave for
  * `display_id` (Windows): the window it belongs to has other textures now. The renderer keeps
  * each texture it was given imported, so that a window's frames can take turns between several

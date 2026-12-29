@@ -260,6 +260,17 @@ pub struct ForgetDisplay {
     #[prost(uint32, tag = "1")]
     pub display_id: u32,
 }
+/// Window manager to renderer: the frames of display `display_id` start `rows` rows below the top
+/// of its textures from now on, and those rows are clear: the host's window has a title bar there
+/// that the guest does not draw. The sizes in TargetRequest and FrameDone count them. A renderer
+/// starts with none, and ForgetDisplay takes them away.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DisplayTop {
+    #[prost(uint32, tag = "1")]
+    pub display_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+}
 /// Window manager to renderer: how much memory do you hold? With `give_back`, the renderer
 /// first gives back the memory it is not using (no task window is shown).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -366,7 +377,7 @@ pub struct GraphicsHolders {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -418,6 +429,8 @@ pub mod envelope {
         GuestStreamTaken(super::GuestStreamTaken),
         #[prost(message, tag = "22")]
         GraphicsHolders(super::GraphicsHolders),
+        #[prost(message, tag = "23")]
+        DisplayTop(super::DisplayTop),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

@@ -82,6 +82,8 @@ struct Presenter {
     /* Handles the embedder let go of, with their displays: their imports go before a handle is
      * looked up again, since the system may give its value to another texture. */
     std::vector<std::pair<uint32_t, void*>> let_go;
+    /* The rows each display's frames start below the top of its textures, where there are any. */
+    std::map<uint32_t, uint32_t> tops;
     bool stopping = false;
     std::thread thread;
 
@@ -574,8 +576,15 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
         log_once("a task window's frame was dropped: its ColorBuffer has no size");
         return Copied::Done;
     }
+    uint32_t above = 0;
+    {
+        std::lock_guard<std::mutex> lock(presenter.mutex);
+        auto top = presenter.tops.find(display_id);
+        above = top == presenter.tops.end() ? 0 : top->second;
+    }
+    const uint32_t texture_height = height + above;
 
-    void* handle = presenter.target_cb(presenter.context, frame.shown_as, width, height);
+    void* handle = presenter.target_cb(presenter.context, frame.shown_as, width, texture_height);
     const auto destroy = [&](Target& each) { destroy_target(*emu, each); };
     /* The answer may have let go of others: the last size's, once the window has a new one. */
     drop_let_go(*emu, presenter);
@@ -586,7 +595,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
         return Copied::Done;
     }
     Target* held = presenter.targets.find(display_id, handle);
-    if (held && (held->width != width || held->height != height)) {
+    if (held && (held->width != width || held->height != texture_height)) {
         /* The embedder's textures keep their size, so this handle names another one now. */
         presenter.targets.let_go(display_id, handle, destroy);
         held = nullptr;
@@ -594,7 +603,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
     if (!held) {
         Target imported;
         std::string reason;
-        if (!import_target(*emu, handle, width, height, &imported, &reason)) {
+        if (!import_target(*emu, handle, width, texture_height, &imported, &reason)) {
             if (!presenter.fallback.refused()) {
                 return Copied::ReadBack;
             }
@@ -610,7 +619,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
         /* Once per texture: a resize that remakes the guest's buffers remakes it, so the log
          * shows each size a window's frames were copied at. */
         WARN("Display %u's frames go to a new %ux%u task window texture (frame %ux%u).",
-             display_id, width, height, frame.width, frame.height);
+             display_id, width, texture_height, frame.width, frame.height);
     }
     const Target& target = *held;
     if (!ensure_commands(*emu, presenter)) {
@@ -697,13 +706,28 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
                                      nullptr);
         }
 
+        if (first && above != 0) {
+            const VkClearColorValue clear = {};
+            const VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vk->vkCmdClearColorImage(presenter.commands, target.image,
+                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &whole);
+            VkMemoryBarrier cleared = {};
+            cleared.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            cleared.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            cleared.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vk->vkCmdPipelineBarrier(presenter.commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &cleared, 0, nullptr,
+                                     0, nullptr);
+        }
+
         VkImageBlit region = {};
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.srcOffsets[0] = {0, top, 0};
         region.srcOffsets[1] = {copy_width, bottom, 1};
         region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.dstOffsets[0] = {0, top, 0};
-        region.dstOffsets[1] = {copy_width, bottom, 1};
+        const int32_t below = static_cast<int32_t>(above);
+        region.dstOffsets[0] = {0, top + below, 0};
+        region.dstOffsets[1] = {copy_width, bottom + below, 1};
         vk->vkCmdBlitImage(presenter.commands, source->image,
                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
@@ -773,7 +797,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
     hold.release();
     report_buffers(presenter, display_id, color_buffer, width, height, target);
     presenter.delivered++;
-    presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height);
+    presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height + above);
     return Copied::Done;
 }
 
@@ -957,8 +981,25 @@ extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
         copy_finished(pending->second.color_buffer);
         presenter->pending.erase(pending);
     }
+    presenter->tops.erase(display_id);
     presenter->forget.push_back(display_id);
     presenter->wake.notify_one();
+}
+
+extern "C" DSX_GFX_EXPORT int dsx_gfx_set_display_top(uint32_t display_id, uint32_t rows) {
+    display_id = DSX_TASK_DISPLAY(display_id);
+    std::lock_guard<std::mutex> lock(s_presenter_mutex);
+    Presenter* presenter = s_presenter;
+    if (!presenter) {
+        return -1;
+    }
+    std::lock_guard<std::mutex> frames(presenter->mutex);
+    if (rows == 0) {
+        presenter->tops.erase(display_id);
+    } else {
+        presenter->tops[display_id] = rows;
+    }
+    return 0;
 }
 
 extern "C" DSX_GFX_EXPORT void dsx_gfx_let_go_texture(uint32_t display_id, void* texture) {
