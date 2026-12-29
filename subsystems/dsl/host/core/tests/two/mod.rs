@@ -538,6 +538,13 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     two.must(&["desktop", first, "add", &desktop]);
     let kept = |id: &str| two.dsl(&["shell", "-d", id, "-u", "root", "--", "cat", "/root/kept"]);
     let alone = two.guests();
+    // One that cannot be taken back while the kernel runs, one of the network's, and one for crashes.
+    let settings = || {
+        let of = "/proc/sys/kernel/yama/ptrace_scope /proc/sys/net/ipv4/icmp_echo_ignore_all \
+                  /proc/sys/kernel/core_pattern /proc/sys/vm/swappiness";
+        two.say(first, &format!("cat {of}"))
+    };
+    let before = settings();
 
     // Both are on, each with files of its own, on one kernel.
     two.must(&["start", &system]);
@@ -545,6 +552,20 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     assert_eq!(two.kernels(), 1, "a desktop has a kernel of its own");
     assert_eq!(kept(first).stdout, b"before");
     assert!(!kept(&system).status.success(), "they have the same files");
+    // Its image leaves the kernel as it was, and nobody is in it who needs no password.
+    assert_eq!(settings(), before);
+    let users = two.must(&[
+        "shell",
+        "-d",
+        &system,
+        "-u",
+        "root",
+        "--",
+        "cat",
+        "/etc/shadow",
+    ]);
+    let is_open = |line: &str| line.split(':').nth(1) == Some("");
+    assert!(!users.lines().any(is_open), "a user has no password");
 
     // One that is off has no process, and what it is added to goes on.
     two.must(&["stop", &system]);
