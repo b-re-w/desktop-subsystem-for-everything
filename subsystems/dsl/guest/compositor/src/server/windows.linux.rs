@@ -522,7 +522,10 @@ impl State {
         let first = window.display != now.display_id;
         if first && window.display != 0 {
             let display = window.display;
-            std::mem::take(&mut window.frames).end(self.pictures.as_mut(), display);
+            let mut before = std::mem::take(&mut window.frames);
+            // The app still waits for them, and draws nothing until they come.
+            window.frames.callbacks = std::mem::take(&mut before.callbacks);
+            before.end(self.pictures.as_mut(), display);
         }
         let shown_again = window.suspended && !now.suspended;
         let activated = !window.activated && now.activated;
