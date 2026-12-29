@@ -10,12 +10,15 @@ public sealed class Texts : ITextSource
 
     public Texts(UiLanguage language)
     {
+        Language = language.Tag;
         _texts = Table(UiLanguage.English);
         foreach (var text in Table(language))
         {
             _texts[text.Key] = text.Value;
         }
     }
+
+    public string Language { get; }
 
     public string Get(string key) => _texts.TryGetValue(key, out var text) ? text : key;
 

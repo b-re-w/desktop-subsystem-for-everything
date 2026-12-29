@@ -159,7 +159,10 @@ public sealed class Guides
             };
             _desktops.AddRange((first.Desktops ?? Array.Empty<Desktop>()).Where(desktop => !desktop.Added)
                 .Select(desktop => ((Desktop?)desktop,
-                    new GuideChoice(desktop.Name, Get(desktop.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart")))));
+                    new GuideChoice(desktop.Name, string.Join("\n", new[]
+                    {
+                        Get(desktop.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart"), desktop.NoticeIn(guides._text.Language),
+                    }.Where(line => line is not null))))));
 
             // As the system's program says it begins: all of it, and of a sandbox nothing.
             var programs = first.Options.FirstOrDefault(option => option.Name == "windows-programs");

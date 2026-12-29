@@ -54,7 +54,14 @@ public sealed record Desktop(
     [property: JsonPropertyName("added")] bool Added,
     [property: JsonPropertyName("keeps_programs")] bool KeepsPrograms,
     [property: JsonPropertyName("state")] string State,
-    [property: JsonPropertyName("problem")] string Problem);
+    [property: JsonPropertyName("problem")] string Problem,
+    [property: JsonPropertyName("notice")] IReadOnlyDictionary<string, string>? Notice = null)
+{
+    /// <summary>What has to be known of it before it is added, as the subsystem's program says it in the
+    /// app's language, or in English; null when there is nothing.</summary>
+    public string? NoticeIn(string language) =>
+        Notice is null ? null : Notice.TryGetValue(language, out var own) || Notice.TryGetValue("en", out own) ? own : null;
+}
 
 /// <summary>What a system comes with, piece by piece: its features, and how they go. A system that was
 /// installed whole says nothing of them.</summary>

@@ -196,6 +196,40 @@ public class InstallTests
         Assert.False(model.FirstGuide(model.Instances[1])!.Current.HasNote);
     }
 
+    [Theory]
+    [InlineData("ko", "\ubca0\ud0c0")]
+    [InlineData("de", "A beta.")]
+    public async Task x_fr39_what_dsl_says_of_a_desktop_is_shown_before_it_is_added(string language, string says)
+    {
+        var program = new FakeSubsystem();
+        var model = new SettingsModel(new Texts(UiLanguage.FromTag(language)!), new[] { (Kind.All[0], (ISubsystem)program) },
+            new FakeKernels());
+        model.Follow();
+        program.Offer(true, new object[]
+        {
+            new
+            {
+                id = "a", name = "A", sandbox = false, @default = true, state = "stopped", problem = "", guided = false,
+                options = None, shares = None, folders = Array.Empty<string>(), ports = None,
+                desktops = new[]
+                {
+                    new
+                    {
+                        id = "wildos-0.1", name = "Wild OS 0.1 Beta", recommended = false, added = false,
+                        keeps_programs = false, state = "", problem = "",
+                        notice = new { en = "A beta.", ko = "\ubca0\ud0c0" },
+                    },
+                },
+            },
+        });
+        var instance = model.Instances[0];
+        Assert.EndsWith("\n" + says, instance.Desktops[0].Detail);
+        var step = model.FirstGuide(instance)!.Steps[0];
+        Assert.EndsWith("\n" + says, step.Choices[1].Text);
+        await instance.Desktops[0].AddAsync();
+        Assert.Equal(new[] { "desktop a add wildos-0.1" }, program.Asked);
+    }
+
     [Fact]
     public void l_fr11_a_user_who_is_there_is_not_asked_for_again()
     {

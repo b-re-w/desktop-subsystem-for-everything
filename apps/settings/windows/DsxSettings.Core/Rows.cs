@@ -330,6 +330,10 @@ public sealed class DesktopRow : Row<Desktop>
                 lines.Add(Value.Problem);
             }
             lines.Add(_text.Get(Value.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart"));
+            if (Value.NoticeIn(_text.Language) is { } notice)
+            {
+                lines.Add(notice);
+            }
             return string.Join("\n", lines);
         }
     }
