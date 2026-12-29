@@ -92,7 +92,6 @@ pub mod kernels;
 pub mod layout;
 pub mod leaving;
 pub mod limit;
-pub mod lock;
 pub mod log;
 pub mod looking;
 pub mod maintenance;

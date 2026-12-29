@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 #[cfg_attr(windows, path = "lock.mingw.rs")]
-#[cfg_attr(not(windows), path = "lock.native.rs")]
+#[cfg_attr(not(windows), path = "lock.posix.rs")]
 mod host;
 
 /// Holds the file until this is dropped.
@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn a_file_is_held_once_at_a_time() {
-        let path = std::env::temp_dir().join(format!("dsl-lock-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dsx-lock-{}", std::process::id()));
         let held = Lock::take(&path).unwrap();
         assert!(held.is_some());
         assert!(Lock::take(&path).unwrap().is_none());
@@ -80,7 +80,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn a_copy_of_the_open_file_holds_it_only_when_it_was_given() {
-        let path = std::env::temp_dir().join(format!("dsl-lock-copy-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dsx-lock-copy-{}", std::process::id()));
         let held = Lock::take(&path).unwrap().unwrap();
         let copy = held.file.try_clone().unwrap();
         drop(held);
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_wait_ends_when_the_holder_lets_go() {
-        let path = std::env::temp_dir().join(format!("dsl-lock-wait-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dsx-lock-wait-{}", std::process::id()));
         let held = Lock::take(&path).unwrap().unwrap();
         let (says, hears) = std::sync::mpsc::channel();
         let place = path.clone();

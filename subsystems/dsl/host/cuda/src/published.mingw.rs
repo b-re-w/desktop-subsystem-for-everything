@@ -8,17 +8,15 @@
 
 use dsl_cuda_calls::{Package, PACKAGES};
 use dsx_api::web::{Policy, Web};
+use dsx_files::lock::Lock;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows_sys::Win32::System::IO::OVERLAPPED;
 
 /// The folder in which packages are until all of them is there.
 const COMING: &str = "coming";
@@ -134,21 +132,6 @@ fn sum(file: &Path) -> io::Result<String> {
     Ok(sum.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Waits until no other process holds `file`, and holds it until it is closed.
-fn hold(file: &fs::File) -> io::Result<()> {
-    // SAFETY: an open file, and a place of the host's for where in it the hold begins, which is over when
-    // the call returns.
-    let held = unsafe {
-        let mut place: OVERLAPPED = std::mem::zeroed();
-        let file = file.as_raw_handle().cast();
-        LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &mut place)
-    };
-    match held {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
-}
-
 /// Fetches a package, and gives its folder. `progress` hears how many bytes are there, and of how many.
 /// One that was begun before goes on where it ended.
 fn fetch(
@@ -165,8 +148,7 @@ fn fetch(
         fs::create_dir_all(&work).map_err(|why| at(&work, why))?;
         // Two programs may want it at once: one fetches it, and the other then finds it there.
         let lock = work.join("lock");
-        let lock = fs::File::create(&lock).map_err(|why| at(&lock, why))?;
-        hold(&lock).map_err(|why| why.to_string())?;
+        let _held = Lock::wait(&lock).map_err(|why| at(&lock, why))?;
         if has(&to, package) {
             return Ok(to.clone());
         }

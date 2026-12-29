@@ -23,12 +23,12 @@ use crate::choosing::default_id;
 use crate::distros::display_name;
 use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
-use crate::lock::Lock;
 use crate::starting::Service;
 use crate::{
     cuda_packages, desktops, features, first_user, install, layout, own_settings, ports,
     system_pieces, versions,
 };
+use dsx_files::lock::Lock;
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]

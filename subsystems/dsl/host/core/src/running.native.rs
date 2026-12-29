@@ -7,7 +7,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 
-use crate::lock::Lock;
+use dsx_files::lock::Lock;
 
 /// The file says so itself.
 pub fn kernel_left(_state: &Path, _wait: bool) -> io::Result<bool> {

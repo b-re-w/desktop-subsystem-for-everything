@@ -101,7 +101,6 @@ use dsl_host_core::commands::{self, ShellWords};
 use dsl_host_core::distros::{self, Processor};
 use dsl_host_core::integration::shares::{Chosen, ALL_DRIVES};
 use dsl_host_core::integration::{self, opener};
-use dsl_host_core::lock::Lock;
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
 use dsl_host_core::systems::desktop_of;
@@ -111,6 +110,7 @@ use dsl_host_core::{
 };
 use dsx_api::guest_ports::Port;
 use dsx_files::file_share::FOLDERS;
+use dsx_files::lock::Lock;
 use dsx_process::terminal::NOT_STARTED;
 use dsx_protocol::host_api::types::SetGuestPort;
 
@@ -391,8 +391,8 @@ mod tests {
     use std::sync::mpsc;
 
     use dsl_host_core::layout;
-    use dsl_host_core::lock::Lock;
     use dsl_host_core::running::Running;
+    use dsx_files::lock::Lock;
 
     use super::{port_words, stop, Port};
 
