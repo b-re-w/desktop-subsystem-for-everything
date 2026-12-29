@@ -32,6 +32,17 @@ impl Guest {
         let _ = self.link.send(body);
     }
 
+    /// One that nobody serves, for tests of who hears it.
+    #[cfg(test)]
+    pub fn named(id: u32, distribution: &str) -> Guest {
+        Guest {
+            id,
+            distribution: distribution.to_owned(),
+            link: channel().0,
+            closer: Closer::new(|| {}),
+        }
+    }
+
     /// Ends the connection; [`GuestEvent::Gone`] follows.
     pub fn close(&self) {
         self.closer.close();

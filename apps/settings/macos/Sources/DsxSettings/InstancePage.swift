@@ -2,7 +2,7 @@ import AppKit
 import DsxSettingsCore
 import SwiftUI
 
-/// The page of one system: its settings, its ports at the host's localhost, its shared folders, and
+/// The page of one system: its desktops, its settings, its ports at the host's localhost, its shared folders, and
 /// its features.
 struct InstancePage: View {
     @EnvironmentObject private var model: SettingsModel
@@ -30,6 +30,13 @@ struct InstancePage: View {
                     }
                     .labelsHidden()
                     .disabled(instance.default)
+                }
+            }
+            if let desktops = instance.desktops, !desktops.isEmpty {
+                Section {
+                    ForEach(desktops, id: \.id) { DesktopRow(item: item, desktop: $0) }
+                } header: {
+                    Heading(title: texts["Desktops_Title"], text: texts["Desktops_Text"])
                 }
             }
             Section {
@@ -93,6 +100,44 @@ private struct OptionRows: View {
                 TextRow(item: item, setting: setting)
             }
         }
+    }
+}
+
+/// A desktop that a system has or can have.
+private struct DesktopRow: View {
+    @EnvironmentObject private var model: SettingsModel
+    let item: Item
+    let desktop: Desktop
+    @State private var busy = false
+    /// The user pressed the button once, and is told that its files are deleted.
+    @State private var asked = false
+
+    var body: some View {
+        let texts = model.texts
+        let asks = asked && desktop.deletesFiles
+        let label = texts[desktop.added ? (asks ? "Desktop_Delete" : "Feature_Remove") : "Feature_Add"]
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: desktop.name)
+                Words(asks ? texts["Desktop_Deletes"] : desktop.text(texts))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(label) {
+                if desktop.deletesFiles && !asked {
+                    asked = true
+                    return
+                }
+                (asked, busy) = (false, true)
+                Task {
+                    await model.desktop(desktop, of: item, adds: !desktop.added)
+                    busy = false
+                }
+            }
+            .accessibilityLabel(texts.fill("Item_Name", label, desktop.name))
+        }
+        // What comes may take a while.
+        .disabled(busy)
     }
 }
 

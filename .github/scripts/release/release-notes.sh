@@ -85,7 +85,7 @@ Each subsystem is installed by itself, and they can be on one computer together.
 | --- | --- |
 $rows
 
-Then \`dsl install\` downloads Ubuntu Server from its publisher, and \`dsl shell\` opens it.
+Then \`dsl install\` downloads Ubuntu from its publisher, and \`dsl shell\` opens it.
 END
 if [[ -n "$dsw_rows" ]]; then
     cat <<END

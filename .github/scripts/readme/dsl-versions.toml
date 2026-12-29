@@ -1,7 +1,7 @@
-# The Ubuntu Server versions DSL supports.
+# The Ubuntu versions DSL supports.
 #
 # DSL ships its own kernel and runs a distribution's user space on it. The default
-# distribution is Ubuntu Server; DSL supports its LTS versions from 24.04 on, and an LTS
+# distribution is Ubuntu; DSL supports its LTS versions from 24.04 on, and an LTS
 # leaves this list when Canonical ends its standard support. After editing, run:
 #
 #   uv run .github/scripts/readme/version-timeline.py dsl

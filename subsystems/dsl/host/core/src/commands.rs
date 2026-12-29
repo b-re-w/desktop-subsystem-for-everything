@@ -18,6 +18,7 @@ use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
+use crate::systems::{desktop_of, kernel_of};
 use crate::{
     command_line, data_files, disk_use, features, first_user, install, layout, terminal_window,
 };
@@ -105,6 +106,11 @@ pub fn shell(state: &Path, asked: &ShellWords<'_>) -> Result<i32, String> {
     run_here(state, &id, &user, command, folder)
 }
 
+/// Has root of the distribution `id` run `command` in this terminal, and gives the code it ends with.
+pub fn run_as_root(state: &Path, id: &str, command: String) -> Result<i32, String> {
+    run_here(state, id, ROOT, command, home())
+}
+
 fn run_here(
     state: &Path,
     id: &str,
@@ -125,11 +131,13 @@ pub fn start(state: &Path, name: Option<&str>) -> Result<(), String> {
     opener::start(state, &id)
 }
 
-/// Ends one distribution, the default one without a name, and returns once it is off. With the
-/// last one DSL ends too.
+/// Ends one distribution and its desktops, the default one without a name, and returns once it is off.
+/// With the last one DSL ends too.
 pub fn stop(state: &Path, name: Option<&str>, force: bool) -> Result<(), String> {
     let id = named(state, name)?;
-    opener::stop(state, &id, force)?;
+    for id in install::read_installed(state).all_of(&id) {
+        opener::stop(state, &id, force)?;
+    }
     wait_if_over(state)
 }
 
@@ -317,10 +325,10 @@ pub fn status(state: &Path, as_json: bool) -> Result<String, String> {
         let folder = layout::distribution(state, id);
         disk_use::taken(&folder).map_err(|why| format!("{}: {why}", folder.display()))
     };
+    let is_desktop = |one: &&How| desktop_of(&one.id).is_some();
     if as_json {
-        let mut distributions = Vec::new();
-        for one in &how {
-            distributions.push(json!({
+        let about = |one: &How| -> Result<Value, String> {
+            Ok(json!({
                 "id": one.id,
                 "name": display_name(&one.id),
                 "state": one.state,
@@ -335,7 +343,15 @@ pub fn status(state: &Path, as_json: bool) -> Result<String, String> {
                     "file_kb": used.file_kb,
                 })),
                 "disk_bytes": disk(&one.id)?,
-            }));
+            }))
+        };
+        let mut distributions = Vec::new();
+        for one in how.iter().filter(|one| !is_desktop(one)) {
+            let its = how.iter().filter(is_desktop);
+            let its = its.filter(|desktop| kernel_of(&desktop.id) == one.id);
+            let mut distribution = about(one)?;
+            distribution["desktops"] = its.map(about).collect::<Result<Vec<_>, _>>()?.into();
+            distributions.push(distribution);
         }
         let all: Value = json!({
             "state": word,
@@ -492,6 +508,14 @@ mod tests {
         assert!(a["disk_bytes"].is_u64());
         let said = status(&state, false).unwrap();
         assert!(said.contains("* b") && said.contains("  a"), "{said}");
+        // A desktop with a file system of its own is one of its distribution's.
+        std::fs::create_dir_all(layout::distribution(&state, "a+zorin-18-core")).unwrap();
+        std::fs::write(layout::installed(&state), "a\nb\na+zorin-18-core\n").unwrap();
+        let said: Value = serde_json::from_str(&status(&state, true).unwrap()).unwrap();
+        assert_eq!(said["distributions"].as_array().unwrap().len(), 2);
+        let desktops = |at: usize| said["distributions"][at]["desktops"].as_array().unwrap();
+        assert_eq!(desktops(0)[0]["id"], "a+zorin-18-core");
+        assert!(desktops(1).is_empty());
         // Ending one that is off does nothing.
         stop(&state, Some("a"), false).unwrap();
         stop_all_by_force(&state).unwrap();

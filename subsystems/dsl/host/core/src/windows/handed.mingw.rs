@@ -6,6 +6,7 @@
 //! nothing said over it. That program says whether a window is open, which keeps the guest from
 //! letting go of what nothing uses.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
@@ -76,28 +77,31 @@ fn give(handle: &OwnedHandle, to: RawHandle) -> io::Result<u64> {
     Ok(there as u64)
 }
 
-/// What the window manager says when its first window opens, and when its last one is gone.
-const OPEN: &[u8] = &[1];
-const NONE_OPEN: &[u8] = &[0];
+/// What the window manager says when the first window of a kernel's distributions opens, and when the
+/// last one is gone. The kernel's name follows.
+const OPEN: u8 = 1;
+const NONE_OPEN: u8 = 0;
 
-/// `is_open` as the window manager says it to the service.
-pub fn windows_open(is_open: bool) -> &'static [u8] {
-    if is_open {
-        OPEN
-    } else {
-        NONE_OPEN
-    }
+/// `is_open` of the distributions of `kernel`, as the window manager says it to the service.
+pub fn windows_open(kernel: &str, is_open: bool) -> Vec<u8> {
+    let first = if is_open { OPEN } else { NONE_OPEN };
+    [&[first], kernel.as_bytes()].concat()
 }
 
-/// Counts the windows of the window manager at `link` as one that looks at the guest, while it has
-/// any. One that crashed has none.
+/// Counts the windows of the window manager at `link` as one that looks at each kernel's distributions,
+/// while it has any of them. One that crashed has none.
 fn follow(mut link: Box<dyn Connection>, looking: &Arc<Looking>) {
-    let mut looks = None;
+    let mut looks = BTreeMap::new();
     while let Ok(frame) = link.recv(None) {
-        if frame != OPEN {
-            looks = None;
-        } else if looks.is_none() {
-            looks = Some(looking.windows());
+        let Some((first, kernel)) = frame.split_first() else {
+            continue;
+        };
+        let kernel = String::from_utf8_lossy(kernel).into_owned();
+        if *first == OPEN {
+            let opened = |kernel: &String| looking.windows(kernel);
+            looks.entry(kernel).or_insert_with_key(opened);
+        } else {
+            looks.remove(&kernel);
         }
     }
 }
@@ -294,7 +298,7 @@ impl Listener for Handed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::looking::tests::{counting, removed, updated, Shows};
+    use crate::looking::tests::{counting, removed, up, updated, Shows};
     use crate::looking::Counted;
     use crate::windows::guests::Hears;
     use dsx_transport::Connector;
@@ -336,30 +340,35 @@ mod tests {
         let (say, said) = std::sync::mpsc::channel();
         let say = Mutex::new(say);
         let windows = Counted {
-            looking: Arc::new(Looking::telling(move |open| {
-                say.lock().unwrap().send(open).unwrap();
+            looking: Arc::new(Looking::telling(move |kernel, open| {
+                say.lock()
+                    .unwrap()
+                    .send(windows_open(kernel, open))
+                    .unwrap();
             })),
             shows: Shows(Mutex::default()),
         };
         let (looking, asked) = counting();
         // The service hears it until the window manager ends.
-        let hears = |said: Vec<bool>| {
+        let hears = |said: Vec<Vec<u8>>| {
             let wait = Duration::from_secs(20);
             let (mut listener, mut connector) = dsx_transport::memory::pair();
             let mut manager = connector.connect(wait).unwrap();
             let service = listener.accept(Some(wait)).unwrap();
             for open in said {
-                manager.send(windows_open(open)).unwrap();
+                manager.send(&open).unwrap();
             }
             drop(manager);
             follow(service, &looking);
         };
 
+        windows.hear(up(1, "a"));
+        windows.hear(up(2, "a"));
         for event in [updated(1, 1), updated(2, 1), removed(1, 1), removed(2, 1)] {
             windows.hear(event);
         }
-        let told: Vec<bool> = said.try_iter().collect();
-        assert_eq!(told, [true, false]);
+        let told: Vec<Vec<u8>> = said.try_iter().collect();
+        assert_eq!(told, [windows_open("a", true), windows_open("a", false)]);
         hears(told);
         assert_eq!(asked.load(Ordering::SeqCst), 1, "the last window is gone");
 
@@ -368,8 +377,8 @@ mod tests {
         hears(said.try_iter().collect());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
 
-        let open = looking.windows();
-        drop(looking.shell());
+        let open = looking.windows("a");
+        drop(looking.shell("a"));
         assert_eq!(asked.load(Ordering::SeqCst), 2, "a window is open");
         drop(open);
         assert_eq!(asked.load(Ordering::SeqCst), 3);

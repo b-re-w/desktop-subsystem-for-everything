@@ -1,4 +1,4 @@
-//! What the service tells the guest's kernel while it runs, over the input of the kernel's
+//! What the service tells a guest's kernel while it runs, over the input of the kernel's
 //! program: each line is an order of the core's, and the end of the input is the guest's power
 //! button.
 
@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dsx_process::orders::KernelOrders;
 
-/// The kernel of this service, before, while and after it runs.
+/// The way to one kernel, before, while and after it runs.
 #[derive(Default)]
 pub struct Kernel {
     orders: KernelOrders,

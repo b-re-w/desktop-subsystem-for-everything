@@ -48,6 +48,8 @@ final class SettingsTests: XCTestCase {
         "taken":false,"changeable":true},\
         {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,\
         "taken":true,"changeable":true}],\
+        "desktops":[{"id":"zorin-18-core","name":"Zorin OS 18 Core","recommended":true,"added":true,"keeps_programs":false,"state":"stopped","problem":""},\
+        {"id":"gnome","name":"GNOME","recommended":false,"added":false,"keeps_programs":true,"state":"","problem":""}],\
         "features":{"always":2097152,"shared":4096,\
         "options":[{"name":"unused-features","switch":true,"value":"on"},{"name":"days-once","switch":false,"value":"7"}],\
         "features":[{"name":"bash","state":"always","chosen":false,"size":0,"frees":0,"comes":0,"last_used":null},\
@@ -76,6 +78,24 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(model.items[0].instance.ports.count, 2)
         XCTAssertTrue(model.items[1].instance.ports.isEmpty)
         XCTAssertNil(model.notice)
+    }
+
+    func test_x_fr39_a_desktop_is_under_its_distribution_and_says_whose_programs_it_has() async throws {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let ubuntu = model.items[0]
+        // One that a program does not speak of has none.
+        XCTAssertNil(model.items[1].instance.desktops)
+        let desktops = try XCTUnwrap(ubuntu.instance.desktops)
+        XCTAssertTrue(desktops[0].text(texts).hasPrefix("Stopped\nIt has its own files."))
+        XCTAssertEqual(desktops[1].text(texts), "The programs you installed in this distribution stay available.")
+        XCTAssertEqual(desktops.map(\.deletesFiles), [true, false])
+        await model.desktop(desktops[1], of: ubuntu, adds: true)
+        await model.desktop(desktops[0], of: ubuntu, adds: false)
+        XCTAssertEqual(subsystem.asked, [
+            ["desktop", "ubuntu-24.04", "add", "gnome"],
+            ["desktop", "ubuntu-24.04", "remove", "zorin-18-core"],
+        ])
     }
 
     func test_x_fr38_features_are_shown_found_added_and_removed() async throws {

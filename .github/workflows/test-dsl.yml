@@ -4,7 +4,7 @@
 #     of dsl.config is in the configuration it was built with
 #   labels (x86_64, arm64) builds that kernel with SELinux beside its AppArmor, and shows that each
 #     refuses what its own policy refuses while the other goes on
-#   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
+#   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
 #   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
@@ -545,7 +545,7 @@ jobs:
           exit 0
 
   boot:
-    name: Start Ubuntu Server 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
+    name: Start Ubuntu 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [kernel, guest, hosts]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input

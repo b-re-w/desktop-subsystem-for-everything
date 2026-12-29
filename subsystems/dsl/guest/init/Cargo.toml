@@ -23,6 +23,8 @@ dsl-run-protocol = { path = "../../protocol/run" }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The names of the devices that join a distribution with the host.
 dsl-integration-protocol = { path = "../../protocol/integration" }
+# A number for a name that is too long for a disk.
+dsx-base = { path = "../../../../dsx/base" }
 # The headers of the tarball that a distribution is exported to.
 dsx-files = { path = "../../../../dsx/files" }
 # Shells for the host's terminal, and what is said of them.
