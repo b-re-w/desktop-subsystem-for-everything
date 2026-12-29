@@ -33,6 +33,18 @@ pub const SHELL_LINK: &str = "dsl-shell";
 /// The name the guest's compositor reaches the host's window manager by: `/dev/host-dsl-windows`.
 pub const WINDOWS_LINK: &str = "dsl-windows";
 
+/// The names the Vulkan driver of an app reaches the host's renderer by, for what a thread draws
+/// and for the process as a whole: `/dev/host-graphics` and `/dev/host-graphics-process`. A host has
+/// them where it has a renderer. The compositor uses them too, for the pictures such apps drew.
+pub const GRAPHICS_LINK: &str = "graphics";
+pub const GRAPHICS_PROCESS_LINK: &str = "graphics-process";
+
+/// The folder of the host with that driver, as the guest mounts it.
+pub const GRAPHICS_FOLDER: &str = "graphics-driver";
+
+/// The driver's file in it.
+pub const GRAPHICS_DRIVER: &str = "libvulkan_dsl.so";
+
 /// The name it reaches the link of its buffers by, which only a Linux host serves.
 pub const BUFFERS_LINK: &str = "dsl-buffers";
 

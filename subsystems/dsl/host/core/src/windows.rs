@@ -5,7 +5,8 @@
 //! ([`guests`]), and this side makes them windows of the host's desktop. On a Linux host the
 //! apps' GPU buffers come beside it as they are ([`buffer_link`]) and go to the host's Wayland. On a
 //! Windows host the service hands the connections to a program of the user's desktop (`dsl-wm`),
-//! which reads the apps' own memory and has a program for each app's windows.
+//! which reads the apps' own memory and has a program for each app's windows, and a renderer for what
+//! the apps draw with the GPU.
 
 #[cfg(windows)]
 #[path = "windows/app_window.mingw.rs"]
@@ -36,6 +37,9 @@ pub mod of_program;
 #[cfg(windows)]
 #[path = "windows/program.mingw.rs"]
 pub mod program;
+#[cfg(windows)]
+#[path = "windows/renderers.mingw.rs"]
+mod renderers;
 #[cfg(windows)]
 #[path = "windows/service.mingw.rs"]
 mod service;
