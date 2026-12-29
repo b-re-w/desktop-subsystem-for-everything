@@ -224,7 +224,7 @@ pub fn let_out(name: &str, root: &Path, below: &Path, is_users: bool) -> Vec<Str
             };
             let done = match &held {
                 Ok(None) => Ok(()),
-                Ok(Some(_)) => container.dismiss(&part),
+                Ok(Some(_)) => container.expel(&part),
                 Err(why) => Err(std::io::Error::new(why.kind(), why.to_string())),
             };
             if let Err(why) = done {

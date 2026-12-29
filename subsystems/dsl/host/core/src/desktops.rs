@@ -360,6 +360,7 @@ mod tests {
     fn state(name: &str, ids: &[&str]) -> PathBuf {
         let state = std::env::temp_dir().join(format!("dsl-de-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
         for id in ids {
             std::fs::create_dir_all(layout::distribution(&state, id)).unwrap();
         }
@@ -416,7 +417,11 @@ mod tests {
             (&json!(true), &json!(""))
         );
         assert_eq!(of("gnome")["added"], false);
-        assert_eq!(shown(&state, UBUNTU, None)[0]["state"], "stopped");
+        // Nothing is known of it while DSL does not run. The list has it elsewhere on arm64, which has
+        // no image of it.
+        let all = shown(&state, UBUNTU, None);
+        let zorin = all.iter().find(|one| one["id"] == "zorin-18-core");
+        assert_eq!(zorin.unwrap()["state"], "stopped");
         std::fs::remove_dir_all(state).unwrap();
     }
 
