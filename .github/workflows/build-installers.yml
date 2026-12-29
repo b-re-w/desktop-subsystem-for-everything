@@ -22,8 +22,9 @@
 # until the project has a certificate: one that nobody can check would only look like a signature.
 # The packages for Linux and macOS are not signed.
 #
-# No build here knows a key that signs lists of releases, but for the test of an update, whose key
-# is made for it. So what this builds does not update itself, and `dsl update` says so.
+# No build here has a key that signs lists of releases. The Release gives it the public half of the
+# owner's key and the address of the lists, when there is one, and the test of an update a key made
+# for it. Without either what this builds does not update itself, and `dsl update` says so.
 name: Installer build
 
 on:
@@ -45,6 +46,20 @@ on:
         type: boolean
         required: false
         default: false
+      # For a release that has lists of releases: whose DSL takes, where they are, and the
+      # channel it is published on. Public values, all three.
+      update_keys:
+        type: string
+        required: false
+        default: ""
+      update_lists:
+        type: string
+        required: false
+        default: ""
+      update_channel:
+        type: string
+        required: false
+        default: ""
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -84,6 +99,16 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+
+      # A release with the key has its DSL take that key's lists (release.yml).
+      - name: Trust the lists of releases
+        if: inputs.update_keys != ''
+        shell: bash
+        env:
+          KEYS: ${{ inputs.update_keys }}
+          LISTS: ${{ inputs.update_lists }}
+          CHANNEL: ${{ inputs.update_channel }}
+        run: printf 'DSL_UPDATE_KEYS=%s\nDSL_UPDATE_LISTS=%s\nDSL_UPDATE_CHANNEL=%s\n' "$KEYS" "$LISTS" "$CHANNEL" >> "$GITHUB_ENV"
 
       - name: Add the ARM64 Rust target
         if: matrix.arch == 'arm64'
@@ -297,6 +322,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A release with the key has its DSL take that key's lists (release.yml).
+      - name: Trust the lists of releases
+        if: inputs.update_keys != ''
+        shell: bash
+        env:
+          KEYS: ${{ inputs.update_keys }}
+          LISTS: ${{ inputs.update_lists }}
+          CHANNEL: ${{ inputs.update_channel }}
+        run: printf 'DSL_UPDATE_KEYS=%s\nDSL_UPDATE_LISTS=%s\nDSL_UPDATE_CHANNEL=%s\n' "$KEYS" "$LISTS" "$CHANNEL" >> "$GITHUB_ENV"
+
       - name: Install the tools
         run: |
           bash .github/scripts/ci/apt-update.sh -q
@@ -425,6 +460,16 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v4
+
+      # A release with the key has its DSL take that key's lists (release.yml).
+      - name: Trust the lists of releases
+        if: inputs.update_keys != ''
+        shell: bash
+        env:
+          KEYS: ${{ inputs.update_keys }}
+          LISTS: ${{ inputs.update_lists }}
+          CHANNEL: ${{ inputs.update_channel }}
+        run: printf 'DSL_UPDATE_KEYS=%s\nDSL_UPDATE_LISTS=%s\nDSL_UPDATE_CHANNEL=%s\n' "$KEYS" "$LISTS" "$CHANNEL" >> "$GITHUB_ENV"
 
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
