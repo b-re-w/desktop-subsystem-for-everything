@@ -5,6 +5,9 @@
 # -TestLibrary also builds the shared library the renderer's own tests load
 # (dist/test/gfxstream_backend.dll). Nothing ships it.
 #
+# -StaticRuntime builds the library for a program that has Visual C++'s runtime inside it (Rust's
+# target feature crt-static) and does not ask the computer for one.
+#
 # -Platform is the machine the library is for: x64 or ARM64. Without it the library is for the
 # machine that builds it. An ARM64 build on an ARM64 machine is native; on an x64 machine
 # it is a cross build with Visual Studio's x64-to-ARM64 tools. On ARM64 the renderer uses
@@ -17,7 +20,8 @@ param(
     [ValidateSet("x64", "ARM64")]
     [string]$Platform = "",
     [string]$Toolset = "ClangCL",
-    [switch]$TestLibrary
+    [switch]$TestLibrary,
+    [switch]$StaticRuntime
 )
 
 $ErrorActionPreference = "Stop"
@@ -97,6 +101,11 @@ $ConfigureArgs = @(
     "-DSCRATCH_DIR=$ScratchPath",
     "-DDIST_DIR=$DistDir"
 )
+
+if ($StaticRuntime) {
+    # Projects written for an older CMake take the setting too.
+    $ConfigureArgs += @("-DCMAKE_POLICY_DEFAULT_CMP0091=NEW", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded")
+}
 
 $HasNinja = [bool](Get-Command ninja.exe -ErrorAction SilentlyContinue)
 # Visual Studio's own clang-cl comes first. Its C++ library checks the compiler's version,
