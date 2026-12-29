@@ -25,9 +25,9 @@ use serde_json::json;
 
 use crate::install::{installed_now, size};
 use crate::integration::opener;
-use crate::lock::Lock;
 use crate::running::Running;
 use crate::{fetch, layout, maintenance, system_pieces};
+use dsx_files::lock::Lock;
 
 /// A distribution, for who looks after its features.
 pub struct Distribution {

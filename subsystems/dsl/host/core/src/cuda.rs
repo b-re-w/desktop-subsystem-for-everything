@@ -62,7 +62,7 @@ impl Cuda {
             Service::start(
                 &Container::kernel_of(&container)?,
                 &worker,
-                &state.join("cuda"),
+                &crate::cuda_packages::store(state),
             )
         });
         match started {

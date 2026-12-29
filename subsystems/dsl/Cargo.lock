@@ -539,6 +539,13 @@ name = "dsl-cuda-calls"
 version = "0.1.0"
 
 [[package]]
+name = "dsl-cuda-joined"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+]
+
+[[package]]
 name = "dsl-cuda-link"
 version = "0.1.0"
 dependencies = [
@@ -580,10 +587,20 @@ name = "dsl-guest-cuda-audit"
 version = "0.1.0"
 
 [[package]]
+name = "dsl-guest-cuda-blas"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-joined",
+ "dsl-guest-cuda",
+]
+
+[[package]]
 name = "dsl-guest-cuda-runtime"
 version = "0.1.0"
 dependencies = [
  "dsl-cuda-calls",
+ "dsl-cuda-joined",
  "dsl-guest-cuda",
 ]
 
@@ -639,6 +656,7 @@ dependencies = [
  "dsl-cuda-link",
  "dsl-exe-resources",
  "dsl-guest-cuda",
+ "dsl-guest-cuda-blas",
  "dsl-guest-cuda-runtime",
  "dsl-guest-nvml",
  "dsx-api",

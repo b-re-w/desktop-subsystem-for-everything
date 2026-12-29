@@ -69,6 +69,7 @@ pub mod container;
 pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;
+pub mod cuda_packages;
 pub mod data_files;
 pub mod desktops;
 pub mod disk_use;
@@ -91,7 +92,6 @@ pub mod kernels;
 pub mod layout;
 pub mod leaving;
 pub mod limit;
-pub mod lock;
 pub mod log;
 pub mod looking;
 pub mod maintenance;

@@ -5,7 +5,8 @@
 //! them at once with the program's first call that works on a device. The code itself is not sent:
 //! the host maps the file it is in.
 
-use crate::{driver, error, wire, WAITING};
+use crate::{error, wire, WAITING};
+use dsl_cuda_joined::lend_file;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -142,18 +143,12 @@ fn lend(codes: &[(u64, u64)]) -> Result<Vec<[u64; 3]>, i32> {
         }
     }
     let lend = |(from, end): (u64, u64)| {
-        // SAFETY: addresses, which the kernel looks at itself.
-        unsafe {
-            if driver::dsl_cuda_lend_file(from, end - from) {
-                return Ok([from, end - from, 1]);
-            }
-            // Of no file, or of one the host cannot open: it copies the code once.
-            let whole = end.next_multiple_of(PAGE) - from;
-            match driver::dsl_cuda_lend(from, whole) {
-                0 => Ok([from, whole, 0]),
-                error => Err(error),
-            }
+        if lend_file(from, end - from) {
+            return Ok([from, end - from, 1]);
         }
+        // Of no file, or of one the host cannot open: it copies the code once.
+        let whole = end.next_multiple_of(PAGE) - from;
+        dsl_cuda_joined::lend(from, whole).map(|()| [from, whole, 0])
     };
     ranges.into_iter().map(lend).collect()
 }

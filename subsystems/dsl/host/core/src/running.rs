@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 
 use crate::layout;
-use crate::lock::Lock;
+use dsx_files::lock::Lock;
 
 #[cfg(windows)]
 #[path = "running.mingw.rs"]

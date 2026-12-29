@@ -7,10 +7,10 @@
 
 use crate::handles::Handles;
 use crate::serve::Library;
-use crate::{half_at, put_word, word_at, Bytes, Memory, Program, WHOLE};
+use crate::{half_at, put_word, word_at, Bytes, Memory, Opened, Program, WHOLE};
 use dsl_cuda_calls::generate::EACH;
 use dsl_cuda_calls::wire::{Malformed, Pointed, Reader, Writer};
-use dsl_cuda_calls::Shared;
+use dsl_cuda_calls::{Shared, COMING, LATER, LOOK, NONE, OF_BLAS, OF_RUNTIME, PACKAGES};
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CStr;
@@ -33,6 +33,8 @@ mod calls {
 use calls::{name, HANDLE, INVALID, UNSUPPORTED};
 pub use calls::{Api, Kind, HASH};
 
+#[path = "blas.rs"]
+mod blas;
 #[path = "runtime.rs"]
 mod runtime;
 
@@ -57,6 +59,7 @@ pub struct Process {
     proof: Mutex<Proof>,
     names: Mutex<Names>,
     runtime: runtime::Runtime,
+    blas: blas::Blas,
 }
 
 /// What the program shared, by what it is and its address or handle: the context it was in, and
@@ -227,6 +230,7 @@ impl Process {
             proof: Mutex::default(),
             names: Mutex::default(),
             runtime: runtime::Runtime::default(),
+            blas: blas::Blas::default(),
         })
     }
 
@@ -313,6 +317,7 @@ impl Library for State {
             match call / EACH {
                 0 => calls::run(self, call, from, to),
                 1 => runtime::calls::run(self, call, from, to),
+                2 => blas::calls::run(self, call, from, to),
                 _ => Err(Malformed),
             }
         }?;
@@ -348,7 +353,8 @@ impl Library for State {
 fn called(call: u32) -> &'static str {
     match call / EACH {
         0 => name(call),
-        _ => runtime::calls::name(call),
+        1 => runtime::calls::name(call),
+        _ => blas::calls::name(call),
     }
 }
 
@@ -1960,6 +1966,50 @@ mod own {
         let create: unsafe extern "C" fn(*mut u8, u32, i32) -> i32 =
             std::mem::transmute(table.add(1).read() as usize);
         create(pctx.as_ptr(), flags, device)
+    }
+
+    pub unsafe fn package(
+        state: &mut State,
+        which: u32,
+        version: &mut Pointed,
+        step: u32,
+        said: &mut Pointed,
+        _room: usize,
+        size: &mut Pointed,
+    ) -> i32 {
+        let process = Arc::clone(&state.process);
+        let Some(package) = PACKAGES.get(which as usize) else {
+            return INVALID;
+        };
+        let is_open = match which {
+            OF_RUNTIME => process.runtime.is_open(),
+            OF_BLAS => process.blas.is_open(),
+            _ => return INVALID,
+        };
+        if is_open {
+            return 0;
+        }
+        let version = version
+            .bytes()
+            .and_then(|text| CStr::from_bytes_until_nul(text).ok());
+        let version = version.map(CStr::to_string_lossy).unwrap_or_default();
+        let opened = process
+            .program
+            .open_package(package, &version, step != LOOK);
+        let (result, line) = match opened {
+            Opened::Here(mut find) => {
+                match which {
+                    OF_RUNTIME => process.runtime.open(&mut *find),
+                    _ => process.blas.open(&mut *find),
+                }
+                (0, String::new())
+            }
+            Opened::Later(line) => (LATER, line),
+            Opened::Coming(percent) => (COMING, percent.to_string()),
+            Opened::None(line) => (NONE, line),
+        };
+        copy_bytes(line.as_bytes(), said, size);
+        result
     }
 
     /// The bytes of a name, which are as many as they say.

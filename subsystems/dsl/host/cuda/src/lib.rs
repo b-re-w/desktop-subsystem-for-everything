@@ -30,7 +30,7 @@ const ROOM: u32 = 4096;
 
 #[cfg(windows)]
 #[path = "published.mingw.rs"]
-mod published;
+pub mod published;
 #[cfg(windows)]
 #[path = "service.mingw.rs"]
 pub mod service;
@@ -41,7 +41,7 @@ mod shares;
 #[path = "worker.mingw.rs"]
 pub mod worker;
 
-use dsl_cuda_calls::{Shared, HANDLE};
+use dsl_cuda_calls::{Package, Shared, HANDLE};
 use std::io;
 use std::sync::Arc;
 
@@ -112,6 +112,8 @@ pub enum Opened {
     Here(Find),
     /// It has to be fetched first, which the line says with what there is to know.
     Later(String),
+    /// So many percent of it are there.
+    Coming(u64),
     None(String),
 }
 
@@ -144,8 +146,9 @@ pub trait Program: Send + Sync {
     /// Waits for the part of a file the program lent from `address` on, to have it in memory as the
     /// file is. `None` when it will not come, or cannot be had so.
     fn lent_view(&self, address: u64, len: u64) -> Option<Arc<dyn Memory>>;
-    /// Opens NVIDIA's CUDA runtime of a version on the host, and fetches it before if it may.
-    fn open_runtime(&self, version: &str, fetch: bool) -> Opened;
+    /// Opens a package of NVIDIA's of a version on the host. With `fetch` one that is not there is
+    /// fetched: the first call begins that, and each waits until it is further by a percent, or done.
+    fn open_package(&self, package: &'static Package, version: &str, fetch: bool) -> Opened;
     /// Whether the driver printed something for the program (what its kernels print), as
     /// `OUTPUT` and `ERRORS` of the calls.
     fn printed(&self) -> u64;
