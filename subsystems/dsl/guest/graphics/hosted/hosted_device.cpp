@@ -5,10 +5,13 @@
  * The buffers the driver shares with other programs of the guest, where there is no virtio-gpu.
  *
  * A picture an app draws is a ColorBuffer of the host's renderer. What the guest's programs hand
- * each other for it is a dma-buf, which only names it: it has one page, and nothing is ever
- * written there. Its inode is the same in every process and never used again while the guest runs,
+ * each other for it is a dma-buf, which only names it. Its inode is the same in every process and never used again while the guest runs,
  * so the ColorBuffer is called by it (dsx_shared_color_buffer.h), and the compositor finds the
  * picture by the descriptor it is handed.
+ *
+ * Anyone can count inodes, so the renderer has another app use the picture only with the key that is
+ * in the dma-buf's one page, which only a program that was handed the descriptor can read
+ * (dsx_app_pictures.h).
  */
 
 #include <errno.h>
@@ -17,6 +20,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -27,6 +31,7 @@
 #include "GfxStreamConnectionManager.h"
 #include "GfxStreamRenderControl.h"
 #include "VirtGpu.h"
+#include "dsx_app_pictures.h"
 #include "dsx_shared_color_buffer.h"
 #include "util/log.h"
 
@@ -65,8 +70,8 @@ uint32_t glFormat(uint32_t virglFormat) {
     }
 }
 
-// A new dma-buf of one page, or -1.
-int makeName() {
+// A new dma-buf of one page with `key` at its start, or -1.
+int makeName(const dsx::PictureKey& key) {
     const long page = sysconf(_SC_PAGESIZE);
     const int memory = memfd_create("dsl-gpu-buffer", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (memory < 0) {
@@ -74,7 +79,9 @@ int makeName() {
     }
     int name = -1;
     // The device takes only memory that cannot become shorter.
-    if (ftruncate(memory, page) == 0 && fcntl(memory, F_ADD_SEALS, F_SEAL_SHRINK) == 0) {
+    if (ftruncate(memory, page) == 0 &&
+        pwrite(memory, key.data(), key.size(), 0) == static_cast<ssize_t>(key.size()) &&
+        fcntl(memory, F_ADD_SEALS, F_SEAL_SHRINK) == 0) {
         const int device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
         if (device >= 0) {
             struct udmabuf_create create = {};
@@ -91,6 +98,25 @@ int makeName() {
     close(memory);
     errno = error;
     return name;
+}
+
+// The key of the picture that `name` was made for. A dma-buf of another kind has something else there,
+// which is no key of any.
+bool readKey(int name, dsx::PictureKey* key) {
+    const long page = sysconf(_SC_PAGESIZE);
+    void* there = mmap(nullptr, page, PROT_READ, MAP_SHARED, name, 0);
+    if (there == MAP_FAILED) {
+        return false;
+    }
+    memcpy(key->data(), there, key->size());
+    munmap(there, page);
+    return true;
+}
+
+void sayKey(ExtendedRCEncoderContext* rcEnc, uint32_t handle, const dsx::PictureKey& key) {
+    auto bytes = dsx::PictureOffer{handle, key}.bytes();
+    rcEnc->rcSetProcessMetadata(rcEnc, const_cast<char*>(dsx::kPictureOffer),
+                                reinterpret_cast<RenderControlByte*>(bytes.data()), bytes.size());
 }
 
 uint32_t handleOf(int name) {
@@ -160,7 +186,9 @@ class HostedDevice : public VirtGpuDevice {
         if (!rcEnc) {
             return nullptr;
         }
-        const int name = makeName();
+        dsx::PictureKey key;
+        const bool drawn = getrandom(key.data(), key.size(), 0) == static_cast<ssize_t>(key.size());
+        const int name = drawn ? makeName(key) : -1;
         if (name < 0) {
             mesa_loge("no dma-buf can be made for a buffer: %s", strerror(errno));
             return nullptr;
@@ -168,6 +196,7 @@ class HostedDevice : public VirtGpuDevice {
         const uint32_t handle = handleOf(name);
         if (handle) {
             rcEnc->rcCreateColorBufferWithHandle(rcEnc, width, height, format, handle);
+            sayKey(rcEnc, handle, key);
         }
         if (!handle || rcEnc->rcOpenColorBuffer2(rcEnc, handle) != 0) {
             mesa_loge("the host made no buffer of %ux%u", width, height);
@@ -182,9 +211,19 @@ class HostedDevice : public VirtGpuDevice {
         const int name = static_cast<int>(imported.osHandle);
         const uint32_t handle = handleOf(name);
         ExtendedRCEncoderContext* rcEnc = renderControl();
-        if (!handle || !rcEnc || rcEnc->rcOpenColorBuffer2(rcEnc, handle) != 0) {
-            // It is memory of the guest's own, or another program's that is gone.
+        if (!handle || !rcEnc) {
             return nullptr;
+        }
+        if (rcEnc->rcOpenColorBuffer2(rcEnc, handle) != 0) {
+            // Another app's, unless it is memory of the guest's own or of a program that is gone.
+            dsx::PictureKey key;
+            if (!readKey(name, &key)) {
+                return nullptr;
+            }
+            sayKey(rcEnc, handle, key);
+            if (rcEnc->rcOpenColorBuffer2(rcEnc, handle) != 0) {
+                return nullptr;
+            }
         }
         return std::make_shared<HostedResource>(name, handle, 0);
     }
