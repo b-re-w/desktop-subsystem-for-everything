@@ -140,19 +140,37 @@ impl Two {
 
 /// The processes on the host of all guests that DSL's programs of the test run, by their numbers. Of
 /// each guest that is its kernel's alone with `kernels`.
+///
+/// `dsl-kernel` is also the program that starts the kernel's process in the container (`--inside`), and on
+/// Linux the container's first process. Neither runs a kernel.
 fn guests(
     #[cfg_attr(windows, allow(unused_variables))] shell: &Shell,
     kernels: bool,
 ) -> BTreeSet<String> {
     #[cfg(windows)]
     {
+        if kernels {
+            // Of the lists that Windows has of processes this one has what each was started with. One that
+            // does not say it counts.
+            const KERNELS: &str = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | \
+                 Where-Object { $_.Name -eq 'dsl-kernel.exe' -and $_.CommandLine -notlike '* --inside *' } | \
+                 ForEach-Object { $_.ProcessId }";
+            let said = Command::new("powershell")
+                .args(["-NoProfile", "-Command", KERNELS])
+                // A newer PowerShell above this program leaves its own modules in it, which this one
+                // cannot load.
+                .env_remove("PSModulePath")
+                .output()
+                .unwrap();
+            assert!(said.status.success(), "{said:?}");
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            return said.split_whitespace().map(str::to_owned).collect();
+        }
         let said = Command::new("tasklist")
             .args(["/FO", "CSV", "/NH"])
             .output();
         let said = String::from_utf8_lossy(&said.unwrap().stdout).into_owned();
-        let is = |line: &&str| {
-            line.contains("dsl-kernel.exe") || (!kernels && line.contains("dsl-process.exe"))
-        };
+        let is = |line: &&str| line.contains("dsl-kernel.exe") || line.contains("dsl-process.exe");
         // "dsl-kernel.exe","1234",...
         let number = |line: &str| line.split('"').nth(3).map(str::to_owned);
         said.lines().filter(is).filter_map(number).collect()
@@ -162,8 +180,14 @@ fn guests(
         let is = |process: &Path| {
             let image = std::fs::read_link(process.join("exe")).unwrap_or_default();
             let name = image.file_name().unwrap_or_default().to_string_lossy();
+            let started_with = std::fs::read(process.join("cmdline")).unwrap_or_default();
+            let mut words = started_with.split(|byte| *byte == 0);
+            let is_beside = words.any(|word| word == b"--inside" || word == b"dsx-container-first");
             image.starts_with(&shell.programs)
-                && (name.starts_with("dsl-kernel") || (!kernels && name.starts_with("dsl-process")))
+                && match kernels {
+                    true => name.starts_with("dsl-kernel") && !is_beside,
+                    false => name.starts_with("dsl-kernel") || name.starts_with("dsl-process"),
+                }
         };
         let all = std::fs::read_dir("/proc").unwrap().flatten();
         let all = all.map(|process| process.path()).filter(|it| is(it));
