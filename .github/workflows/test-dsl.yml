@@ -7,6 +7,7 @@
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
+#   x-server (x86_64, arm64) builds the X server for distributions that have none, and starts it
 #   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
 #   boot (Linux on x86_64 and arm64, Windows on x86_64, and Windows on ARM64 once it has a
 #     hypervisor) installs and starts that Ubuntu with dsl:
@@ -332,6 +333,7 @@ jobs:
           if grep -q INTERP "$RUNNER_TEMP/program"; then echo "dsl-init is not static"; exit 1; fi
           # What only a host with NVIDIA's driver uses is not in what every host has in memory.
           if [ -e "$RUNNER_TEMP/files/dsl/cuda" ]; then echo "the CUDA libraries are in the first files"; exit 1; fi
+          if [ -e "$RUNNER_TEMP/files/dsl/x11" ]; then echo "the X server is in the first files"; exit 1; fi
 
       # A Windows host with NVIDIA's driver shows the guest their folder.
       - name: Make the guest's CUDA libraries
@@ -475,6 +477,63 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  # A host that shows windows shows the guest its folder, for a distribution without one of its own. It is made
+  # in a container, so this computer's system is none of it.
+  x-server:
+    name: Build the guest's X server (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make the guest's X server
+        run: bash subsystems/dsl/guest/x11/server.sh ${{ matrix.arch }} "$PWD/dsl-x-server"
+
+      # In the place it has in a distribution, on this computer's kernel and a compositor without a
+      # screen. The server brings all it needs, so this computer's own is removed first.
+      - name: Start the guest's X server
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get remove -y -q xwayland
+          sudo apt-get install -y -q weston x11-utils mesa-utils
+          sudo mkdir -p /run/dsl/parts/x11
+          sudo ln -s "$PWD/dsl-x-server" /run/dsl/parts/x11/x-server
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runs"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          mkfifo "$RUNNER_TEMP/ready"
+          weston --backend=headless --socket=test --log="$RUNNER_TEMP/weston.log" &
+          timeout 30 bash -c 'until [ -S "$XDG_RUNTIME_DIR/test" ]; do sleep 0.1; done'
+          WAYLAND_DISPLAY=test /run/dsl/parts/x11/x-server/Xwayland :7 -ac -displayfd 9 9> "$RUNNER_TEMP/ready" 2> "$RUNNER_TEMP/server.log" &
+          said() { cat "$RUNNER_TEMP/weston.log" "$RUNNER_TEMP/server.log"; }
+          read -r -t 30 display < "$RUNNER_TEMP/ready" || { said; exit 1; }
+          test "$display" = 7
+          xdpyinfo -display :7 > "$RUNNER_TEMP/display" || { said; exit 1; }
+          for extension in GLX MIT-SHM RANDR RENDER XKEYBOARD Composite; do
+            grep -qw "$extension" "$RUNNER_TEMP/display" || { said; echo "the server has no $extension"; exit 1; }
+          done
+          # Its keyboard is made by its own compiler of layouts, and a font of its own is there.
+          if grep -iE 'error compiling keymap|failed to (load|compile|activate)' "$RUNNER_TEMP/server.log"; then exit 1; fi
+          xlsfonts -display :7 fixed | grep -x fixed
+          # An app draws with OpenGL itself, and the server says the formats.
+          glxinfo -display :7 -B | tee "$RUNNER_TEMP/gl"
+          grep -F 'direct rendering: Yes' "$RUNNER_TEMP/gl" || { said; exit 1; }
+          said
+          kill %1
+
+      - name: Upload the guest's X server
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-x-server-${{ matrix.arch }}
+          path: dsl-x-server
+          if-no-files-found: error
+          retention-days: 3
+
   # A distribution on Windows runs in compartments, which the computer's hypervisor makes. The
   # computer is asked each run, so that Ubuntu is started on Windows on ARM64 as soon as a runner
   # of it can, and the log shows why it was not until then.
@@ -565,7 +624,7 @@ jobs:
     name: >-
       ${{ matrix.desktop && format('Add {0} to Ubuntu 24.04', matrix.desktop) || 'Start Ubuntu 24.04' }}
       on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [kernel, guest, hosts, desktops]
+    needs: [kernel, guest, x-server, hosts, desktops]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
@@ -624,6 +683,15 @@ jobs:
         with:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs/cuda
+
+      # The test of X11 apps says when it is not there. The others go on.
+      - name: Download the guest's X server
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-x-server-${{ matrix.arch }}
+          path: .scratch/dsl-boot/programs/x-server
 
       - name: Download the list of Ubuntu's pieces
         uses: actions/download-artifact@v4
@@ -823,6 +891,16 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
+
+      - name: Open apps from a shell of Ubuntu
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window
+
+      - name: Open X11 apps in Ubuntu without an X server
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server
 
       - name: Start the services the user turned on in Ubuntu
         if: ${{ !cancelled() }}

@@ -670,7 +670,9 @@ fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn Fra
                 }
                 Body::UseDefaultUser(asked) => {
                     distributions.give_to(&id, &asked.user);
-                    one.shares.give_to(one.systemd, &asked.user)
+                    let given = one.shares.give_to(one.systemd, &asked.user);
+                    // The displays too, before the user's first shell opens.
+                    given.and(ask(&one, Body::UseDefaultUser(asked)))
                 }
                 Body::ServeFiles(_) => serve_files(&one, &body),
                 body => ask(&one, body),

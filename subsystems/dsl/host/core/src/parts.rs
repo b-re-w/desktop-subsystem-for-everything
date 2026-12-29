@@ -5,6 +5,7 @@
 //!
 //! - `windows` (`src/windows/`): one host window for each app window, with input, the clipboard
 //!   and the input method;
+//! - `x-server` (`src/x_server.rs`): the X server for distributions that have none;
 //! - `integration` (`src/integration/`): the start menu, sound and file sharing;
 //! - `ports` (`src/ports.rs`): the distributions' ports at the host's `localhost`;
 //! - `programs` (`src/programs.rs`, Windows): the host's programs that the distributions run;
@@ -137,6 +138,8 @@ pub fn parts() -> Vec<Box<dyn Part>> {
     vec![
         #[cfg(any(windows, target_os = "linux"))]
         Box::new(crate::windows::Windows::default()),
+        #[cfg(any(windows, target_os = "linux"))]
+        Box::new(crate::x_server::XServer),
         Box::new(crate::integration::Integration::default()),
         Box::new(crate::ports::Channels::default()),
         #[cfg(windows)]
