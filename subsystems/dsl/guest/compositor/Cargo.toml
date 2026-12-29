@@ -30,3 +30,8 @@ libc = "0.2"
 smithay = { version = "0.7", default-features = false, features = ["desktop", "wayland_frontend", "xwayland", "renderer_gl"] }
 # What the window manager side does not ask the X server: who is still connected, and shapes.
 x11rb = { version = "0.13", features = ["res", "shape"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# An app, as the tests play it.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
