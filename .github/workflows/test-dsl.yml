@@ -596,6 +596,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # It asks a Vulkan driver, which this runner has none of.
+      - name: Upload what asks a driver how it copies frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-renderer-probe-${{ matrix.arch }}
+          path: .scratch/renderer/dist/test/dsx_window_copy_probe.exe
+          if-no-files-found: error
+          retention-days: 3
+
   # A host that shows windows shows the guest its folder, for a distribution without one of its own. It is made
   # in a container, so this computer's system is none of it.
   x-server:
@@ -856,6 +865,27 @@ jobs:
           New-ItemProperty -Path $key -Name $manifest -Value 0 -PropertyType DWord -Force | Out-Null
           "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
           "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+
+      - name: Download what asks the driver how it copies frames
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-renderer-probe-${{ matrix.arch }}
+          path: .scratch/probe
+
+      # It says which ways of copying a frame into a window's texture this driver survives, and why it
+      # does not survive the others. The answers are for whoever reads them: no test depends on them.
+      # Windows' own tools for graphics have Direct3D 12's messages; without them only those are missing.
+      - name: Ask the driver how it copies frames into windows
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          try { Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0' -ErrorAction Stop | Out-Null }
+          catch { Write-Host "Direct3D 12's messages cannot be had: $_" }
+          & .scratch/probe/dsx_window_copy_probe.exe
 
       # Here alone: what a program had in memory may be the user's own on anybody's computer.
       - name: Have Windows keep what a renderer that crashes had in memory
