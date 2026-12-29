@@ -46,7 +46,7 @@
             <l:PaneItem Content="{l:Text Folders_Title}" TargetPageType="{x:Type pages:FoldersPage}" Icon="{ui:SymbolIcon Folder24}" />
             <l:PaneItem Content="{l:Text Page_Network}" TargetPageType="{x:Type pages:NetworkPage}" Icon="{ui:SymbolIcon Globe24}" />
             <l:PaneItem x:Name="FeaturesItem" Content="{l:Text Features_Title}" TargetPageType="{x:Type pages:FeaturesPage}" Icon="{ui:SymbolIcon Apps24}" />
-            <l:PaneItem Content="{l:Text Page_Storage}" TargetPageType="{x:Type pages:StoragePage}" Icon="{ui:SymbolIcon HardDrive24}" />
+            <l:PaneItem Content="{l:Text Page_Storage}" TargetPageType="{x:Type pages:StoragePage}" Icon="{ui:SymbolIcon HardDrive20}" />
             <l:PaneItem Content="{l:Text Page_Memory}" TargetPageType="{x:Type pages:MemoryPage}" Icon="{ui:SymbolIcon DataUsage24}" />
             <l:PaneItem Content="{l:Text Page_Updates}" TargetPageType="{x:Type pages:UpdatesPage}" Icon="{ui:SymbolIcon ArrowSync24}" />
         </ui:NavigationView.MenuItems>

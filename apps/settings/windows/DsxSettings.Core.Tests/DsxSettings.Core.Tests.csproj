@@ -25,6 +25,9 @@
     <EmbeddedResource Include="..\..\..\..\dsx\settings\window.mingw\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
   </ItemGroup>
 
+  <!-- The tests of the window that every settings app shares. -->
+  <Import Project="..\..\..\..\dsx\settings\window.mingw\tests\Tests.props" />
+
   <ItemGroup>
     <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
   </ItemGroup>
