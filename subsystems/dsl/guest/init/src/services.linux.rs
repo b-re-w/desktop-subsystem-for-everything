@@ -60,6 +60,11 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "open-iscsi.service",
             // The files a computer shuts down from, which systemd uses only outside a container.
             "finalrd.service",
+            // The picture that a computer shows on its screen as it starts.
+            "plymouth-start.service",
+            "plymouth-read-write.service",
+            "plymouth-quit.service",
+            "plymouth-quit-wait.service",
             // Consoles nobody types on: `dsl shell` opens its own terminal.
             "console-setup.service",
             "keyboard-setup.service",
@@ -124,6 +129,27 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "wildos-shutdown-guard.service",
         ],
     ),
+];
+
+/// Programs that systemd runs before it knows its units, to make more of them, and waits for. These make
+/// units for what a computer has and DSL has not, or for a target that DSL does not start ([`STARTS`]), so
+/// whatever they find changes nothing here. One is a script that runs many programs of its own.
+const GENERATORS_LEFT_OUT: [&str; 10] = [
+    // Which cloud this computer is rented from, for services of `multi-user.target`.
+    "cloud-init-generator",
+    // A virtual machine's guard, a repair from the boot menu, and an update that a restart waits for.
+    "open-vm-tools-apparmor-generator",
+    "friendly-recovery",
+    "systemd-system-update-generator",
+    // Consoles nobody types on.
+    "systemd-getty-generator",
+    // Disks and memory of a computer: partitions to mount and to put together, a picture of the memory to
+    // go on from, memory that is packed, and room for a copy of a kernel that crashed.
+    "systemd-gpt-auto-generator",
+    "lvm2-activation-generator",
+    "systemd-hibernate-resume-generator",
+    "zram-generator",
+    "kdump-dependency-generator.sh",
 ];
 
 /// The unit that a display manager is turned on as, in place of a link in a target's folder:
@@ -288,11 +314,27 @@ pub fn kept_down(layers: Layers) -> Vec<Entry> {
         }
         entries.extend(not_called(layers, scope, units));
     }
+    entries.extend(generators_left_out(layers));
     let hidden = hidden.into_iter().map(|path| Entry::Hidden {
         path: format!("/{path}"),
     });
     entries.extend(hidden);
     entries
+}
+
+/// Has systemd pass over [`GENERATORS_LEFT_OUT`], as far as the distribution has them. One that the user put
+/// in their own folder is theirs, and runs.
+fn generators_left_out(layers: Layers<'_>) -> impl Iterator<Item = Entry> + '_ {
+    let folder = |base: &str, name: &str| format!("{base}/systemd/system-generators/{name}");
+    let names = GENERATORS_LEFT_OUT.iter().filter(move |name| {
+        layers.has(&folder("usr/lib", name))
+            && !["etc", "usr/local/lib"]
+                .iter()
+                .any(|base| fs::symlink_metadata(layers.user.join(folder(base, name))).is_ok())
+    });
+    names.map(move |name| Entry::Mask {
+        path: format!("/{}", folder("run", name)),
+    })
 }
 
 /// Leaves the settings of the kernel to the distribution that has it, for a desktop on the same kernel whose
@@ -641,6 +683,33 @@ mod tests {
         );
         assert_eq!(others, []);
         assert!(disks.turned_on().is_empty());
+    }
+
+    #[test]
+    fn l_fr3_systemd_waits_for_no_program_that_looks_for_what_dsl_has_not() {
+        let has = |name: &str| format!("usr/lib/systemd/system-generators/{name}");
+        let image = [
+            "cloud-init-generator",
+            "systemd-getty-generator",
+            "netplan",
+            "snapd-generator",
+        ]
+        .map(has);
+        let image: Vec<&str> = image.iter().map(String::as_str).collect();
+        // One of a package's that the user installed, and one that the user has their own of.
+        let user = [
+            has("zram-generator"),
+            "etc/systemd/system-generators/systemd-getty-generator".to_owned(),
+        ];
+        let user: Vec<&str> = user.iter().map(String::as_str).collect();
+        let disks = Disks::new("generators", &image, &user);
+        let mask = |name: &str| Entry::Mask {
+            path: format!("/run/systemd/system-generators/{name}"),
+        };
+        assert_eq!(
+            disks.kept_down().1,
+            [mask("cloud-init-generator"), mask("zram-generator")]
+        );
     }
 
     #[test]
