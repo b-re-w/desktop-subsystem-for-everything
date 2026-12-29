@@ -57,6 +57,9 @@ namespace Dsl.Setup
         private bool applied;
         private bool installed;
         private bool newerInstalled;
+
+        /// <summary>A version of DSL is there that this one takes the place of.</summary>
+        private bool updates;
         private bool autoClose;
         private bool restartRequired;
         private bool restartAccepted;
@@ -81,6 +84,12 @@ namespace Dsl.Setup
         /// <summary>Where DSL's programs are: one copy for every user of the computer.</summary>
         internal static string ProgramFolder =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DSL");
+
+        /// <summary>DSX's settings app, which some packages do not have.</summary>
+        private static string SettingsProgram => Path.Combine(ProgramFolder, "settings", "DsxSettings.exe");
+
+        /// <summary>The settings app opens as setup's window closes.</summary>
+        internal bool OpensSettings { get; private set; }
 
         /// <summary>The folder of this user's distributions.</summary>
         internal static string DistributionsFolder =>
@@ -172,6 +181,11 @@ namespace Dsl.Setup
             if (exitCode == ErrorSuccess && this.restartRequired)
             {
                 exitCode = this.restartAccepted ? ErrorSuccessRebootInitiated : ErrorSuccessRebootRequired;
+            }
+
+            if (this.OpensSettings && exitCode == ErrorSuccess)
+            {
+                this.OpenSettings();
             }
 
             this.hiddenWindow?.Dispose();
@@ -468,9 +482,10 @@ namespace Dsl.Setup
 
         protected override void OnDetectRelatedBundle(DetectRelatedBundleEventArgs args)
         {
-            if (args.RelationType == RelationType.Upgrade && this.engine.CompareVersions(args.Version, this.Version) > 0)
+            if (args.RelationType == RelationType.Upgrade)
             {
-                this.newerInstalled = true;
+                this.updates = true;
+                this.newerInstalled |= this.engine.CompareVersions(args.Version, this.Version) > 0;
             }
 
             base.OnDetectRelatedBundle(args);
@@ -812,7 +827,14 @@ namespace Dsl.Setup
 
             if (status >= 0)
             {
-                if (this.PlannedAction == LaunchAction.Install && !this.HasDistribution())
+                this.OpensSettings = Dsx.Setup.SettingsApp.Opens(
+                    this.command.Display == Display.Full,
+                    this.PlannedAction == LaunchAction.Install,
+                    this.updates,
+                    this.restartRequired,
+                    Dsx.Setup.SettingsApp.IsPerson()) && File.Exists(SettingsProgram);
+                // The settings app asks which distribution to have. Without it, setup installs the default one.
+                if (this.PlannedAction == LaunchAction.Install && !this.OpensSettings && !this.HasDistribution())
                 {
                     this.InstallUbuntu(promptRestart);
                     return;
@@ -914,6 +936,19 @@ namespace Dsl.Setup
             }
 
             return true;
+        }
+
+        private void OpenSettings()
+        {
+            try
+            {
+                Dsx.Setup.SettingsApp.Open(SettingsProgram);
+                this.Log("opened the settings app");
+            }
+            catch (Exception e)
+            {
+                this.Log("could not open the settings app: " + e.Message);
+            }
         }
 
         /// <summary>Opens a shell in Ubuntu, in a window of the user's terminal.</summary>
