@@ -35,9 +35,13 @@ pub const WINDOWS_LINK: &str = "dsl-windows";
 
 /// The names the Vulkan driver of an app reaches the host's renderer by, for what a thread draws
 /// and for the process as a whole: `/dev/host-graphics` and `/dev/host-graphics-process`. A host has
-/// them where it has a renderer. The compositor uses them too, for the pictures such apps drew.
+/// them where it has a renderer. Over these an app reaches its own pictures alone.
 pub const GRAPHICS_LINK: &str = "graphics";
 pub const GRAPHICS_PROCESS_LINK: &str = "graphics-process";
+
+/// The compositor's way to the renderer: it shows the pictures of every app, in the windows. So the
+/// device is root's.
+pub const GRAPHICS_WINDOWS_LINK: &str = "graphics-windows";
 
 /// The folder of the host with that driver, as the guest mounts it.
 pub const GRAPHICS_FOLDER: &str = "graphics-driver";

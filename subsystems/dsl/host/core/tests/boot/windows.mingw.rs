@@ -548,6 +548,10 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
     let log = String::from_utf8_lossy(&log);
     assert!(!log.contains("dsl-gfx"), "a renderer ran: {log}");
 
+    // An app's driver opens the renderer, and the compositor's way to it is root's.
+    shell.script("test -w /dev/host-graphics && test ! -r /dev/host-graphics-windows");
+    shell.script_as_root("test -c /dev/host-graphics-windows");
+
     let about = shell.must(&["vulkaninfo", "--summary"]);
     println!("== the Vulkan of the guest\n{about}");
     assert!(about.contains("deviceName"), "no GPU: {about}");

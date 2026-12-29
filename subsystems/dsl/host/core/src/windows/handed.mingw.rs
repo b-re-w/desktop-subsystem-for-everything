@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_PROCESS_LINK};
+use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK};
 use dsx_base::background_process::{spawn, Background, BackgroundChild};
 use dsx_hal::graphics_link::LINK_NAME;
 use dsx_process::link_listener::{accept_any, handed, Carries, LinkListener};
@@ -45,23 +45,25 @@ const HANDLES: usize = 16;
 pub enum Calls {
     /// Its compositor, to have its windows shown.
     Windows,
-    /// An app that draws with the GPU, its thread's commands or its process as a whole; or the
-    /// kernel, to lend memory for them.
+    /// An app that draws with the GPU, its thread's commands or its process as a whole; its
+    /// compositor, to show what apps drew; or the kernel, to lend memory for them.
     Graphics(GraphicsStreamKind),
 }
 
 impl Calls {
-    const ALL: [Calls; 4] = [
+    const ALL: [Calls; 5] = [
         Calls::Windows,
         Calls::Graphics(GraphicsStreamKind::Command),
         Calls::Graphics(GraphicsStreamKind::ProcessPipe),
         Calls::Graphics(GraphicsStreamKind::Memory),
+        Calls::Graphics(GraphicsStreamKind::App),
     ];
 }
 
 /// The places of one kernel that lead to the renderer, by the name the guest knows each by.
-pub const GRAPHICS: [(&str, GraphicsStreamKind); 3] = [
-    (GRAPHICS_LINK, GraphicsStreamKind::Command),
+pub const GRAPHICS: [(&str, GraphicsStreamKind); 4] = [
+    (GRAPHICS_LINK, GraphicsStreamKind::App),
+    (GRAPHICS_WINDOWS_LINK, GraphicsStreamKind::Command),
     (GRAPHICS_PROCESS_LINK, GraphicsStreamKind::ProcessPipe),
     (LINK_NAME, GraphicsStreamKind::Memory),
 ];
@@ -445,6 +447,17 @@ mod tests {
         assert_eq!(here.recv(None).unwrap(), b"window");
         here.send(b"shown").unwrap();
         assert_eq!(guest.recv(None).unwrap(), b"shown");
+    }
+
+    #[test]
+    fn l_fr4_only_the_way_that_is_no_apps_shows_pictures() {
+        let of = |link: &str| GRAPHICS.iter().find(|(name, _)| *name == link).unwrap().1;
+        assert_eq!(of(GRAPHICS_LINK), GraphicsStreamKind::App);
+        assert_eq!(of(GRAPHICS_WINDOWS_LINK), GraphicsStreamKind::Command);
+        for (_, kind) in GRAPHICS {
+            let what = Calls::Graphics(kind);
+            assert_eq!(Calls::ALL[usize::from(frame_of(what, [0; 2], "")[0])], what);
+        }
     }
 
     #[test]
