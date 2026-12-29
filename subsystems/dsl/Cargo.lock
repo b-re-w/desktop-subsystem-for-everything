@@ -554,6 +554,16 @@ name = "dsl-first-files"
 version = "0.1.0"
 
 [[package]]
+name = "dsl-gfx"
+version = "0.1.0"
+dependencies = [
+ "dsl-exe-resources",
+ "dsx-gfx-sys",
+ "dsx-process",
+ "dsx-renderer",
+]
+
+[[package]]
 name = "dsl-guest-cuda"
 version = "0.1.0"
 dependencies = [
@@ -587,6 +597,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-renderer",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
@@ -755,6 +766,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-gfx-sys"
+version = "0.1.0"
+dependencies = [
+ "dsx-hal",
+]
+
+[[package]]
 name = "dsx-guest-windows"
 version = "0.1.0"
 dependencies = [
@@ -866,6 +884,23 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-renderer"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-gfx-sys",
+ "dsx-hal",
+ "dsx-kernel",
+ "dsx-memory",
+ "dsx-process",
+ "dsx-protocol",
+ "dsx-transport",
+ "dsx-window",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

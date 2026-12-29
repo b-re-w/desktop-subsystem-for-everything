@@ -16,6 +16,7 @@ members = [
     "guest/run",
     "host/core",
     "host/cuda",
+    "host/graphics",
     "host/kernel",
     "host/packaging/windows/actions",
     "host/packaging/windows/resources",
