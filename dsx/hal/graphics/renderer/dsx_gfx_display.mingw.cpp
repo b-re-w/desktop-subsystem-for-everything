@@ -777,6 +777,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
             if (submitted == VK_ERROR_DEVICE_LOST) {
                 /* The device is made again, and a frame after that finds the new one. */
                 emu->noteDeviceLost();
+                give_up_copying(presenter);
             }
             log_once("submitting the copy of a frame into a task window failed");
             return Copied::Done;
