@@ -37,6 +37,51 @@ pub struct Instance {
     /// None for a system that was installed whole.
     #[serde(default)]
     pub features: Option<Features>,
+    /// Those it has, and those it can have.
+    #[serde(default)]
+    pub desktops: Vec<Desktop>,
+}
+
+/// A desktop of a system, whose kernel it shares. One that keeps the system's programs is a part of it, and
+/// any other has files and a state of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Desktop {
+    pub id: String,
+    pub name: String,
+    pub recommended: bool,
+    pub added: bool,
+    pub keeps_programs: bool,
+    /// Empty for one that is a part of its system or is not added.
+    pub state: String,
+    pub problem: String,
+}
+
+impl Desktop {
+    /// How it is, and whether the programs that are installed in the system are in it: that is known
+    /// before it is added.
+    pub fn text(&self, texts: &Texts) -> String {
+        let mut lines = Vec::new();
+        if self.added && self.state.is_empty() {
+            lines.push(texts.get("Desktop_Added"));
+        } else if self.added {
+            lines.push(texts.get(&format!("State_{}", self.state)));
+        } else if self.recommended {
+            lines.push(texts.get("Desktop_Recommended"));
+        }
+        if !self.problem.is_empty() {
+            lines.push(self.problem.clone());
+        }
+        lines.push(texts.get(match self.keeps_programs {
+            true => "Desktop_Same",
+            false => "Desktop_Apart",
+        }));
+        lines.join("\n")
+    }
+
+    /// Whether its files are deleted with it, which the user is told before.
+    pub fn deletes_files(&self) -> bool {
+        self.added && !self.keeps_programs
+    }
 }
 
 /// What a system comes with, piece by piece: its features, and how they go.
@@ -168,6 +213,11 @@ impl Instance {
             if adds { "add" } else { "remove" },
             name,
         ])
+    }
+
+    /// The words that add a desktop, or remove it.
+    pub fn desktop(&self, id: &str, adds: bool) -> Vec<String> {
+        words(&["desktop", &self.id, if adds { "add" } else { "remove" }, id])
     }
 
     /// The words that remove every feature that came by itself.

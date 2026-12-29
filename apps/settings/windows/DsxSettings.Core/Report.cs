@@ -26,7 +26,19 @@ public sealed record Instance(
     [property: JsonPropertyName("shares")] IReadOnlyList<Share> Shares,
     [property: JsonPropertyName("folders")] IReadOnlyList<string> Folders,
     [property: JsonPropertyName("ports")] IReadOnlyList<Port> Ports,
-    [property: JsonPropertyName("features")] Features? Features = null);
+    [property: JsonPropertyName("features")] Features? Features = null,
+    [property: JsonPropertyName("desktops")] IReadOnlyList<Desktop>? Desktops = null);
+
+/// <summary>A desktop that a system has or can have. It shares the system's kernel. One that keeps the
+/// system's programs is a part of it, and any other has files and a state of its own.</summary>
+public sealed record Desktop(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("recommended")] bool Recommended,
+    [property: JsonPropertyName("added")] bool Added,
+    [property: JsonPropertyName("keeps_programs")] bool KeepsPrograms,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("problem")] string Problem);
 
 /// <summary>What a system comes with, piece by piece: its features, and how they go. A system that was
 /// installed whole says nothing of them.</summary>

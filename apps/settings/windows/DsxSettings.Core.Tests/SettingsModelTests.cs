@@ -156,6 +156,58 @@ public class SettingsModelTests
         },
     };
 
+    private static object WithDesktops(params object[] desktops) => new
+    {
+        id = "ubuntu",
+        name = "UBUNTU",
+        sandbox = false,
+        @default = true,
+        state = "running",
+        problem = "",
+        options = Array.Empty<object>(),
+        shares = Array.Empty<object>(),
+        folders = Array.Empty<string>(),
+        ports = Array.Empty<object>(),
+        desktops,
+    };
+
+    private static object Desktop(string id, bool keeps, bool added, string state, bool recommended = false) => new
+    {
+        id, name = id.ToUpperInvariant(), recommended, added, keeps_programs = keeps, state, problem = "",
+    };
+
+    [Fact]
+    public async Task x_fr39_a_desktop_is_under_its_distribution_and_says_whose_programs_it_has()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("zorin"),
+            WithDesktops(Desktop("zorin", false, false, "", true), Desktop("gnome", true, false, "")));
+        Assert.Equal(2, model.Instances.Count);
+        Assert.False(model.Instances[0].HasDesktops);
+        var desktops = model.Instances[1].Desktops;
+        Assert.StartsWith("Recommended\nIt has its own files.", desktops[0].Detail);
+        Assert.Equal("The programs you installed in this distribution stay available.", desktops[1].Detail);
+        await desktops[0].AddAsync();
+        await desktops[1].AddAsync();
+
+        program.Say(false, Instance("zorin"),
+            WithDesktops(Desktop("zorin", false, true, "stopped", true), Desktop("gnome", true, true, "")));
+        Assert.StartsWith("Stopped\n", desktops[0].Detail);
+        Assert.StartsWith("Added\n", desktops[1].Detail);
+        await desktops[1].RemoveAsync();
+        // Its files go with the second press, after it was said.
+        await desktops[0].RemoveAsync();
+        Assert.Equal(("Its programs and its files on this computer will be deleted.", "Delete its files"),
+            (desktops[0].Detail, desktops[0].RemoveText));
+        Assert.Equal(3, program.Asked.Count);
+        await desktops[0].RemoveAsync();
+        Assert.Equal(new[]
+        {
+            "desktop ubuntu add zorin", "desktop ubuntu add gnome", "desktop ubuntu remove gnome",
+            "desktop ubuntu remove zorin",
+        }, program.Asked);
+    }
+
     [Fact]
     public async Task x_fr38_features_are_shown_found_added_and_removed()
     {

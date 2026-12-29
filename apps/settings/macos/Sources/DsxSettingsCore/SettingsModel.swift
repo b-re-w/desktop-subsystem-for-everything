@@ -146,6 +146,10 @@ public final class SettingsModel: ObservableObject {
         await change(item, item.instance.feature(name, adds: adds))
     }
 
+    public func desktop(_ desktop: Desktop, of item: Item, adds: Bool) async {
+        await change(item, item.instance.desktop(desktop, adds: adds))
+    }
+
     public func useOffline(_ on: Bool, of item: Item) async {
         await change(item, item.instance.useOffline(on))
     }

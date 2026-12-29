@@ -13,6 +13,8 @@ const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
            {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}],
+  "desktops":[{"id":"zorin-18-core","name":"Zorin OS 18 Core","recommended":true,"added":true,"keeps_programs":false,"state":"stopped","problem":""},
+   {"id":"gnome","name":"GNOME","recommended":false,"added":false,"keeps_programs":true,"state":"","problem":""}],
   "features":{"always":2097152,"shared":4096,"options":[{"name":"unused-features","switch":true,"value":"on"},{"name":"days-once","switch":false,"value":"7"}],
    "features":[{"name":"bash","state":"always","chosen":false,"size":0,"frees":0,"comes":0,"last_used":null},
    {"name":"less","state":"as used","chosen":false,"size":65536,"frees":65536,"comes":131072,"last_used":"2026-12-27"},
@@ -35,6 +37,31 @@ fn x_fr20_two_distributions_are_two_entries_with_values_of_their_own() {
     assert_eq!(ubuntu.ports.len(), 2);
     assert!(zorin.ports.is_empty());
     assert!(Report::parse("no report").is_none());
+}
+
+#[test]
+fn x_fr39_a_desktop_is_under_its_distribution_and_says_whose_programs_it_has() {
+    let (ubuntu, zorin, texts) = two();
+    assert!(zorin.desktops.is_empty());
+    let [apart, same] = &ubuntu.desktops[..] else {
+        panic!("{:?}", ubuntu.desktops);
+    };
+    assert!(apart
+        .text(&texts)
+        .starts_with("Stopped\nIt has its own files."));
+    assert!(apart.deletes_files() && !same.deletes_files());
+    let stay = "The programs you installed in this distribution stay available.";
+    assert_eq!(same.text(&texts), stay);
+    let mut other = apart.clone();
+    (other.added, other.state) = (false, String::new());
+    assert!(other.text(&texts).starts_with("Recommended\n"));
+    let id = "ubuntu-24.04";
+    assert_eq!(
+        ubuntu.desktop("gnome", true),
+        ["desktop", id, "add", "gnome"]
+    );
+    let removed = ubuntu.desktop("zorin-18-core", false);
+    assert_eq!(removed, ["desktop", id, "remove", "zorin-18-core"]);
 }
 
 #[test]

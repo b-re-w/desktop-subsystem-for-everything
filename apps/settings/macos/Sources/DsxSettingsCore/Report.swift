@@ -28,6 +28,43 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var ports: [GuestPort]
     /// Nil for a system that was installed whole.
     public var features: Features?
+    /// Those it has, and those it can have.
+    public var desktops: [Desktop]?
+}
+
+/// A desktop of a system, whose kernel it shares. One that keeps the system's programs is a part of it, and
+/// any other has files and a state of its own.
+public struct Desktop: Decodable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var recommended: Bool
+    public var added: Bool
+    public var keepsPrograms: Bool
+    /// Empty for one that is a part of its system or is not added.
+    public var state: String
+    public var problem: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, recommended, added, state, problem
+        case keepsPrograms = "keeps_programs"
+    }
+
+    /// How it is, and whether the programs that are installed in the system are in it: that is known
+    /// before it is added.
+    public func text(_ texts: Texts) -> String {
+        var lines: [String] = []
+        if added {
+            lines.append(texts[state.isEmpty ? "Desktop_Added" : "State_\(state)"])
+        } else if recommended {
+            lines.append(texts["Desktop_Recommended"])
+        }
+        if !problem.isEmpty { lines.append(problem) }
+        lines.append(texts[keepsPrograms ? "Desktop_Same" : "Desktop_Apart"])
+        return lines.joined(separator: "\n")
+    }
+
+    /// Whether its files are deleted with it, which the user is told before.
+    public var deletesFiles: Bool { added && !keepsPrograms }
 }
 
 /// What a system comes with, piece by piece: its features, and how they go.
@@ -190,6 +227,11 @@ extension Instance {
     /// The words that add a feature, or remove it.
     public func feature(_ name: String, adds: Bool) -> [String] {
         ["features", id, adds ? "add" : "remove", name]
+    }
+
+    /// The words that add a desktop, or remove it.
+    public func desktop(_ desktop: Desktop, adds: Bool) -> [String] {
+        ["desktop", id, adds ? "add" : "remove", desktop.id]
     }
 
     /// The words that remove every feature that came by itself.
