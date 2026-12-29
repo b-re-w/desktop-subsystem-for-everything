@@ -348,6 +348,8 @@ pub struct X11 {
     /// The distribution's own server ended before it was ready, so DSL's is started from now on.
     not_the_distributions: bool,
     pub wm: Option<X11Wm>,
+    /// Those of the servers before, until each has heard that its connection ended.
+    ended: Vec<X11Wm>,
     asker: Option<Asker>,
     pub drags: Option<Drags>,
     drag_events: Option<RegistrationToken>,
@@ -641,6 +643,11 @@ impl State {
         }
     }
 
+    /// Whether `xwm` manages the windows of the X server that runs, and not of one before it.
+    fn manages_x11(&self, xwm: XwmId) -> bool {
+        self.x11.wm.as_ref().is_some_and(|one| one.id() == xwm)
+    }
+
     pub fn passes_input(&self, window: &X11Surface) -> bool {
         self.x11.through.contains(&window.window_id())
     }
@@ -697,7 +704,9 @@ impl State {
             self.handle.remove(token);
         }
         self.x11.asker = None;
-        self.x11.wm = None;
+        // It may be called from what it was told of just now, and what it still hears before its
+        // connection is seen to end asks for it.
+        self.x11.ended.extend(self.x11.wm.take());
         self.x11.through.clear();
         if let Some(server) = self.x11.server.take() {
             if let Some(token) = server.ready {
@@ -860,18 +869,21 @@ impl XWaylandShellHandler for State {
 }
 
 impl XwmHandler for State {
-    fn xwm_state(&mut self, _: XwmId) -> &mut X11Wm {
-        self.x11
-            .wm
-            .as_mut()
-            .expect("only the window manager calls this")
+    fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm {
+        (self.x11.wm.iter_mut())
+            .chain(&mut self.x11.ended)
+            .find(|one| one.id() == xwm)
+            .expect("only a window manager whose connection is open calls this")
     }
 
     fn new_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
-    fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
+    fn map_window_request(&mut self, xwm: XwmId, window: X11Surface) {
+        if !self.manages_x11(xwm) {
+            return;
+        }
         if let Err(error) = window.set_mapped(true) {
             eprintln!("dsl-compositor: an X11 window is not shown: {error}");
             return;
@@ -881,8 +893,10 @@ impl XwmHandler for State {
         self.x11_shown(window);
     }
 
-    fn mapped_override_redirect_window(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_shown(window);
+    fn mapped_override_redirect_window(&mut self, xwm: XwmId, window: X11Surface) {
+        if self.manages_x11(xwm) {
+            self.x11_shown(window);
+        }
     }
 
     fn unmapped_window(&mut self, _: XwmId, window: X11Surface) {
@@ -1024,9 +1038,14 @@ impl XwmHandler for State {
         self.x11_cleared(target);
     }
 
-    fn disconnected(&mut self, _: XwmId) {
+    fn disconnected(&mut self, xwm: XwmId) {
         // The window manager that calls this is not dropped under itself.
-        self.handle.insert_idle(State::end_x11);
+        self.handle.insert_idle(move |state| {
+            if state.manages_x11(xwm) {
+                state.end_x11();
+            }
+            state.x11.ended.retain(|one| one.id() != xwm);
+        });
     }
 }
 
