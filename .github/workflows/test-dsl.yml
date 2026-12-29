@@ -305,6 +305,10 @@ jobs:
       - name: Make the first files
         run: bash subsystems/dsl/guest/first-files.sh "$PWD/dsl-first-files.cpio" ${{ matrix.arch }}
 
+      # What apps and the host hear of the compositor, which the windows on Windows are made of too.
+      - name: Test the compositor
+        run: cd subsystems/dsl && cargo test -p dsl-compositor
+
       # The guest's first program runs before there is a C library or a linker for it.
       - name: Check the first files
         run: |
