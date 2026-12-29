@@ -524,6 +524,9 @@ fn renderers(folder: &std::path::Path) -> Vec<OwnedHandle> {
 #[ignore = "needs DSL's kernel, a distribution's image, dsl-gfx and the guest's graphics driver"]
 fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture() {
     let shell = shell("gpu");
+    shell.has_dsls_x_server();
+    // The driver opens the renderer's devices as the user an app runs as.
+    shell.has_a_user();
     let _log = Log(&shell);
     for file in ["dsl-gfx.exe", "graphics/libvulkan_dsl.so"] {
         assert!(shell.programs.join(file).is_file(), "there is no {file}");
@@ -532,15 +535,10 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
     shell.update();
     // Without what they recommend, which has drivers of Mesa's own that draw with the CPU in the
     // guest: a picture here is the host's.
-    let packages = [
-        "vulkan-tools",
-        "mesa-utils",
-        "xwayland",
-        "foot",
-        "fonts-dejavu-core",
-    ];
+    let packages = ["vulkan-tools", "mesa-utils", "foot", "fonts-dejavu-core"];
     let install = ["apt-get", "install", "--yes", "--no-install-recommends"];
-    shell.must(&[&install[..], &packages].concat());
+    shell.must_as_root(&[&install[..], &packages].concat());
+    shell.has_no_x_server();
 
     // An app that draws with the CPU calls no renderer.
     open(&shell, "org.codeberg.dnkl.foot.desktop");
@@ -566,7 +564,7 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
         ("dsl-test-glx", format!("{asks}glxgears")),
     ];
     for (name, command) in &apps {
-        shell.script(&format!(
+        shell.script_as_root(&format!(
             "cat > /usr/share/applications/{name}.desktop <<'END'\n[Desktop Entry]\n\
              Type=Application\nName={name}\nExec={command}\nEND"
         ));
