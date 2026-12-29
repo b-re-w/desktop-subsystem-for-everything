@@ -31,6 +31,7 @@ message Envelope {
     PowerOff power_off = 25;
     RemoveDisks remove_disks = 26;
     HostTimeZone host_time_zone = 27;
+    HostName host_name = 28;
   }
 }
 
@@ -52,6 +53,12 @@ message HostTimeZone {
   // As the IANA database has it, such as `Asia/Seoul`: the name of today, and behind it one from before that an older
   // database may have instead.
   repeated string names = 1;
+}
+
+// The host's name, sent before anything starts and when it changes. A distribution that was given none has it.
+message HostName {
+  // As Linux takes it. Empty for a host without one that Linux can have.
+  string name = 1;
 }
 
 // All that a distribution is told to start is up.
@@ -138,6 +145,9 @@ message StartDistribution {
   // Its system comes to the host in pieces, and the host hears what its user installs
   // (packages.rs of the integration).
   bool in_pieces = 7;
+  // Of a desktop with files of its own: the name that was set for its distribution, which it has
+  // when none was set for it.
+  optional string distribution_host_name = 8;
 }
 
 message WindowsPrograms {

@@ -596,7 +596,7 @@ jobs:
             dsl install --image /test/next/image '"$DISTRIBUTION"'
             cp -r /test/next /tmp/dsl-update
             dsl update
-            dsl --version | grep -Fx "DSL $(sed "s/.*\"version\":\"\([^\"]*\)\".*/\1/" /tmp/dsl-update/program-prerelease-linux-x64-rpm.json)"
+            dsl --version | grep -Fx "DSL $(. /test/.github/scripts/installer/installed.sh && listed_version /tmp/dsl-update)"
             test ! -e /var/run/dsl-updating
             dsl list | grep "^\* '"$DISTRIBUTION"'"
             dnf remove -y desktop-subsystem-for-linux

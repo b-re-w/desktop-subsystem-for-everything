@@ -184,14 +184,28 @@ pub fn is_desktop(id: &str) -> bool {
     id.contains(JOINS)
 }
 
-/// The host name of the distribution `id` with these settings: without one its id names it, whose
-/// dots would part it as a domain's. A desktop's id has a `+`, which no name of a host has.
-pub fn host_name_of(id: &str, settings: &Settings) -> String {
-    (settings.host_name.clone()).unwrap_or_else(|| id.replace(['.', JOINS], "-"))
+/// The host name of the distribution `id` with these settings: without one the computer it runs on
+/// names it, as `host` says, which every distribution there then has, as in WSL. Where `host` says
+/// none that can be one, its id names it, whose dots would part it as a domain's. A desktop's id
+/// has a `+`, which no name of a host has.
+pub fn host_name_of(id: &str, settings: &Settings, host: Option<&str>) -> String {
+    let host = || host.and_then(|name| host_name(name).ok());
+    (settings.host_name.clone())
+        .or_else(host)
+        .unwrap_or_else(|| id.replace(['.', JOINS], "-"))
+}
+
+/// `settings` of a desktop with files of its own, which is added to a distribution: one that was
+/// given no name has `distribution`, the name that was set for that one, if one was.
+pub fn with_name_of(mut settings: Settings, distribution: Option<&str>) -> Settings {
+    let named = || distribution.and_then(|name| host_name(name).ok());
+    settings.host_name = settings.host_name.take().or_else(named);
+    settings
 }
 
 /// The values a distribution runs with, of what the user chose on the host and what its own file
-/// says. Every one but `host_name` has a value: without one the distribution's id names it.
+/// says. Every one but `host_name` has a value: without one the computer names it
+/// ([`host_name_of`]).
 pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings {
     let text = |chosen: &Option<String>, first: &Option<String>| {
         let set = |text: &&String| !text.is_empty();
@@ -399,6 +413,32 @@ mod tests {
         }
         assert_eq!(wrong.len(), 6);
         assert!(wrong.iter().all(|line| !line.contains(char::is_control)));
+    }
+
+    #[test]
+    fn l_fr19_a_distribution_is_called_as_the_computer_unless_a_name_was_chosen() {
+        let none = Settings::default();
+        for id in ["ubuntu-26.04", "zorin+18"] {
+            assert_eq!(host_name_of(id, &none, Some("ANA-PC")), "ANA-PC");
+        }
+        let chosen = of(&[(HostName, "work")]);
+        assert_eq!(host_name_of("a-1.2", &chosen, Some("ANA-PC")), "work");
+        // Without a name of the computer's that can be one, the id names it.
+        for host in [None, Some(""), Some("a b")] {
+            assert_eq!(host_name_of("a+1.2", &none, host), "a-1-2");
+        }
+    }
+
+    #[test]
+    fn l_fr19_a_desktop_has_the_name_of_its_distribution_unless_it_was_given_one() {
+        let named = |own: Settings, of| with_name_of(own, of).host_name;
+        let none = Settings::default;
+        assert_eq!(named(none(), Some("work")).as_deref(), Some("work"));
+        let own = of(&[(HostName, "play")]);
+        assert_eq!(named(own, Some("work")).as_deref(), Some("play"));
+        // Without one there, the computer's names both.
+        assert_eq!(named(none(), None), None);
+        assert_eq!(named(none(), Some("a b")), None);
     }
 
     #[test]

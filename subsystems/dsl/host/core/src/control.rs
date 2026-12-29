@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use dsl_base_protocol::types::HostTimeZone;
+use dsl_base_protocol::types::{HostName, HostTimeZone};
 use dsl_base_protocol::{check, decode, Body, LINK};
-use dsx_hal::time_zone;
+use dsx_hal::{host_name, time_zone};
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_transport::{Closer, Listener};
 
@@ -21,6 +21,15 @@ fn tell_time_zone(shells: &Arc<Shells>, kernel: &str) -> time_zone::Follow {
     time_zone::Follow::new(move |name| {
         let names = time_zone::names(name);
         shells.tell_guest(&kernel, Body::HostTimeZone(HostTimeZone { names }));
+    })
+}
+
+/// Tells the guest of `kernel` the host's name, now and when it changes, until this is dropped.
+fn tell_host_name(shells: &Arc<Shells>, kernel: &str) -> host_name::Follow {
+    let (shells, kernel) = (Arc::clone(shells), kernel.to_owned());
+    host_name::Follow::new(move |name| {
+        let name = name.unwrap_or_default().to_owned();
+        shells.tell_guest(&kernel, Body::HostName(HostName { name }));
     })
 }
 
@@ -74,6 +83,7 @@ impl Control {
             };
             // Before any distribution starts, whose programs may read it once and keep it.
             let _time_zone = hello.is_ok().then(|| tell_time_zone(&shells, kernel));
+            let _host_name = hello.is_ok().then(|| tell_host_name(&shells, kernel));
             match hello {
                 Ok(()) => power.guest_is_there(&guest),
                 Err(why) => {
@@ -108,6 +118,7 @@ impl Control {
                         | Body::OpenShell(_)
                         | Body::HostIdle(_)
                         | Body::HostTimeZone(_)
+                        | Body::HostName(_)
                         | Body::StartDistribution(_)
                         | Body::StopDistribution(_)
                         | Body::AskMemory(_)

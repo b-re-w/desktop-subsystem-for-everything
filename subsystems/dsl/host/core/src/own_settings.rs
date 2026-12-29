@@ -17,12 +17,13 @@ use std::io;
 use std::path::Path;
 
 pub use dsl_base_protocol::settings::Setting;
-use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
+use dsl_base_protocol::settings::{effective, host_name_of, with_name_of, ROOT};
 pub use dsl_base_protocol::types::Settings;
 
 use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, shares};
 use crate::layout;
+use crate::systems::kernel_of;
 
 /// What the name of a file ends with until it takes the place of the one before.
 const NEW: &str = "new";
@@ -87,10 +88,23 @@ pub fn first(state: &Path, id: &str) -> Settings {
     parse(&text_of(&layout::first_values(state, id)))
 }
 
+/// The name that was set for the distribution of `id`, a desktop with files of its own: on the host,
+/// or in that one's own file at its last start. `None` for a distribution.
+pub fn distribution_host_name(state: &Path, id: &str) -> Option<String> {
+    let distribution = kernel_of(id);
+    if distribution == id {
+        return None;
+    }
+    let (chosen, first) = (chosen(state, distribution), first(state, distribution));
+    effective(&chosen, &first, is_sandbox()).host_name
+}
+
 /// The value each setting of the distribution `id` has.
 pub fn now(state: &Path, id: &str) -> Settings {
-    let mut now = effective(&chosen(state, id), &first(state, id), is_sandbox());
-    now.host_name = Some(host_name_of(id, &now));
+    let own = effective(&chosen(state, id), &first(state, id), is_sandbox());
+    let mut now = with_name_of(own, distribution_host_name(state, id).as_deref());
+    let host = dsx_hal::host_name::now();
+    now.host_name = Some(host_name_of(id, &now, host.as_deref()));
     now
 }
 
@@ -159,6 +173,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
         std::fs::create_dir_all(&state).unwrap();
         state
+    }
+
+    /// What the distribution `id` is called without a name that was chosen.
+    fn called(id: &str) -> String {
+        dsx_hal::host_name::now().unwrap_or_else(|| id.to_owned())
+    }
+
+    #[test]
+    fn l_fr19_the_name_that_is_shown_is_the_computers_until_one_is_chosen() {
+        let state = state("name");
+        assert_eq!(now(&state, "a").host_name, Some(called("a")));
+        // It is nobody's choice: the distribution takes another name of the computer's.
+        assert_eq!(chosen(&state, "a").host_name, None);
+        // One that was chosen stays, as an installation of an earlier build wrote it too.
+        std::fs::create_dir_all(layout::distribution(&state, "a")).unwrap();
+        std::fs::write(layout::options(&state, "a"), "host-name=a\n").unwrap();
+        assert_eq!(now(&state, "a").host_name.as_deref(), Some("a"));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr19_a_desktop_with_files_of_its_own_has_the_name_of_its_distribution() {
+        let state = state("desktop");
+        let desktop = crate::systems::system_of("a", "d");
+        for id in ["a", &desktop] {
+            std::fs::create_dir_all(layout::distribution(&state, id)).unwrap();
+        }
+        let shown = || now(&state, &desktop).host_name.unwrap();
+        // Without a name for either, the computer's names both.
+        assert_eq!(distribution_host_name(&state, &desktop), None);
+        assert_eq!(shown(), called(&desktop.replace('+', "-")));
+        // As the distribution's own file had it at its last start.
+        let read = Settings {
+            host_name: Some("of-the-file".into()),
+            ..Settings::default()
+        };
+        keep_first(&state, "a", &read).unwrap();
+        assert_eq!(shown(), "of-the-file");
+        choose(&state, "a", Setting::HostName, Some("work")).unwrap();
+        assert_eq!(shown(), "work");
+        assert_eq!(distribution_host_name(&state, "a"), None);
+        // It stays the distribution's choice, and one of the desktop's own comes first.
+        assert_eq!(chosen(&state, &desktop).host_name, None);
+        choose(&state, &desktop, Setting::HostName, Some("play")).unwrap();
+        assert_eq!(shown(), "play");
+        assert_eq!(now(&state, "a").host_name.as_deref(), Some("work"));
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]
@@ -254,8 +315,8 @@ mod tests {
         keep_first(&state, "a", &read).unwrap();
         let now_ = now(&state, "a");
         assert_eq!(now_.default_user.as_deref(), Some("ana"));
-        // A name that no host can have is as none: the distribution's id names it.
-        assert_eq!(now_.host_name.as_deref(), Some("a"));
+        // A name that no host can have is as none: the computer's names it.
+        assert_eq!(now_.host_name, Some(called("a")));
         assert_eq!(now_.hosts_file, Some(false));
         assert_eq!(now_.drives, Some(false));
         choose(&state, "a", Setting::DefaultUser, Some("root")).unwrap();

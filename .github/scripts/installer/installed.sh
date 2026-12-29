@@ -68,8 +68,10 @@ at_a_terminal() {
     python3 -B -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$@"
 }
 
-# The version of the list of releases in a folder.
-listed_version() { sed 's/.*"version":"\([^"]*\)".*/\1/' "$(ls "$1"/program-*.json | head -n 1)"; }
+# The version of the list of releases in a folder. A list is JSON, over one line or many.
+listed_version() {
+    sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$(ls "$1"/program-*.json | head -n 1)"
+}
 
 # check_offered <folder>: puts a newer DSL and its list where the installed one looks for them. DSL
 # finds it, and takes no list that the project did not sign.
