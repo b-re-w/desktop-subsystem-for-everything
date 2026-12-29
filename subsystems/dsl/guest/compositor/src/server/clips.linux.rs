@@ -1141,7 +1141,9 @@ impl State {
 
     fn under_drag(&self, over: &dsx_guest_windows::types::DragOver) -> Option<super::input::Under> {
         self.windows.get(&over.window_id)?;
-        Some(self.under(over.window_id, f64::from(over.x), f64::from(over.y)))
+        let at = (over.window_id, f64::from(over.x), f64::from(over.y));
+        let (id, x, y) = self.window_under(at, false);
+        Some(self.under(id, x, y))
     }
 
     fn drag_nowhere(&mut self) {

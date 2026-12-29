@@ -299,17 +299,19 @@ fn place_of(popup: &Popup) -> PopupPlace {
         Edge::TopRight => PopupSide::TopRight,
         Edge::BottomRight => PopupSide::BottomRight,
     };
+    let bounds = |rect: control::Rect| Bounds {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
     PopupPlace {
-        beside: Bounds {
-            left: beside.left,
-            top: beside.top,
-            right: beside.right,
-            bottom: beside.bottom,
-        },
+        beside: bounds(beside),
         anchor: side(popup.anchor),
         gravity: side(popup.gravity),
         offset: (popup.offset_x, popup.offset_y),
         adjust: popup.adjust,
+        body: popup.body.map(bounds),
     }
 }
 
@@ -1498,6 +1500,12 @@ mod tests {
                 offset_x: 5,
                 offset_y: 6,
                 adjust: 9,
+                body: Some(control::Rect {
+                    left: 7,
+                    top: 8,
+                    right: 190,
+                    bottom: 280,
+                }),
                 ..Default::default()
             }
             .into(),
@@ -1514,6 +1522,12 @@ mod tests {
             gravity: PopupSide::BottomRight,
             offset: (5, 6),
             adjust: 9,
+            body: Some(Bounds {
+                left: 7,
+                top: 8,
+                right: 190,
+                bottom: 280,
+            }),
         };
         assert_eq!(place(&done), wanted);
     }
