@@ -62,6 +62,12 @@ pub const DESKTOPS: &[Desktop] = &[
         recommended: false,
         way: Way::Package("kde-plasma-desktop"),
     },
+    Desktop {
+        id: "wildos-0.1",
+        name: "Wild OS 0.1 Beta",
+        recommended: false,
+        way: Way::OwnFiles,
+    },
 ];
 
 impl Desktop {
@@ -73,6 +79,15 @@ impl Desktop {
     /// What somebody has to know before it is added to `distribution`.
     fn notice(&self, distribution: &str) -> String {
         let (name, distribution) = (self.name, display_name(distribution));
+        let more = match self.id {
+            "wildos-0.1" => {
+                ". It is a beta, of which its publisher makes a new version every few days. Its Windows mode \
+                 needs a virtual machine and does not work here, and neither do its encryption of the disk, \
+                 its restore points and its settings of the kernel and of the USB ports, which are this \
+                 computer's"
+            }
+            _ => "",
+        };
         if self.keeps_programs() {
             format!(
                 "the programs, the users and the files of {distribution} stay as they are with {name}"
@@ -81,7 +96,7 @@ impl Desktop {
             format!(
                 "{name} has a file system of its own: the programs that you installed in {distribution} are \
                  not in it, and have to be installed there again. Both see the shared folders of this \
-                 computer"
+                 computer{more}"
             )
         }
     }
@@ -386,7 +401,11 @@ mod tests {
         assert!(of("gnome").keeps_programs() && of("kde").keeps_programs());
         assert!(!of("zorin-18-core").keeps_programs());
         assert!(of("zorin-18-core").notice(UBUNTU).contains("again"));
-        // Zorin OS has no arm64 image.
+        let wild = of("wildos-0.1");
+        assert!(!wild.keeps_programs() && !wild.recommended);
+        assert!(wild.name.contains("Beta") && wild.notice(UBUNTU).contains("is a beta"));
+        assert!(!of("zorin-18-core").notice(UBUNTU).contains("beta"));
+        // Zorin OS and Wild OS have no arm64 image.
         let arm = offered_for(UBUNTU, Processor::Arm64);
         assert!(!arm.is_empty() && arm.iter().all(Desktop::keeps_programs));
         // Nobody knows the packages of a distribution that was imported, and none is its own desktop.

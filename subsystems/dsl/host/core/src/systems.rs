@@ -6,8 +6,7 @@
 //! that its name says which kernel is its own: a distribution's name has no [`JOINS`] in it
 //! ([`crate::import::check_name`]).
 
-/// What joins the names of a distribution and of a desktop of it that has a file system of its own.
-pub const JOINS: char = '+';
+pub use dsl_base_protocol::settings::JOINS;
 
 /// The kernel that the system `id` runs on, by the name of the distribution that has it.
 pub fn kernel_of(id: &str) -> &str {
