@@ -11,7 +11,6 @@
 //!
 //! - [`parts`]: the program's kernels and variables;
 //! - [`launch`]: running them;
-//! - [`library`]: which version it is;
 //! - [`api`]: the rest.
 
 // What a program has in `libcuda.so.1`, a test has in itself.
@@ -21,111 +20,19 @@ use cuda as _;
 mod api;
 mod driver;
 mod launch;
-mod library;
 mod parts;
 
-use dsl_cuda_calls::wire::{Malformed, Reader, Writer};
+use dsl_cuda_calls::wire::{Reader, Writer};
+use dsl_cuda_calls::OF_RUNTIME;
+use dsl_cuda_joined::{give, Bytes, Export, Lines};
 use std::cell::Cell;
-use std::ffi::CString;
 use std::sync::atomic::AtomicBool;
 
-/// This thread's part in the lines of `libcuda.so.1`, as the generated code uses them.
-struct Lines;
-static LINES: Lines = Lines;
+/// The library's calls. The numbers of its errors are the driver's.
+static LINES: Lines = Lines::new(OF_RUNTIME, |error| error);
 
 /// The program registered kernels the host does not know yet.
 static WAITING: AtomicBool = AtomicBool::new(false);
-
-impl Lines {
-    fn call(
-        &self,
-        number: u32,
-        waits: bool,
-        forget: u32,
-        put: &mut dyn FnMut(&mut Writer),
-        take: &mut dyn FnMut(&mut Reader<'_>) -> Result<(), Malformed>,
-    ) -> i32 {
-        if number != wire::LIBRARY {
-            if let Err(error) = library::open() {
-                return error;
-            }
-        }
-        /// The host is not this library's other half.
-        const UNKNOWN: i32 = 999;
-        let mut to_host = Writer::default();
-        put(&mut to_host);
-        let (mut at, mut len) = (std::ptr::null(), 0);
-        // SAFETY: the bytes, and two places to write.
-        let result = unsafe {
-            let bytes = &to_host.bytes;
-            driver::dsl_cuda_call(
-                number,
-                waits,
-                forget,
-                bytes.as_ptr(),
-                bytes.len(),
-                &mut at,
-                &mut len,
-            )
-        };
-        if len == 0 {
-            // A call that did not come through, or gives nothing back.
-            return result;
-        }
-        // SAFETY: what the call gave back stays until this thread's next one.
-        let answer = unsafe { std::slice::from_raw_parts(at, len) };
-        match take(&mut Reader::new(answer)) {
-            Ok(()) => result,
-            Err(Malformed) => UNKNOWN,
-        }
-    }
-
-    fn unsupported(&self, name: &str) -> i32 {
-        let name = CString::new(name).unwrap_or_default();
-        // SAFETY: a text.
-        unsafe { driver::dsl_cuda_unsupported(name.as_ptr()) }
-    }
-}
-
-/// An exported function by its name, for who looks for one.
-#[derive(Clone, Copy)]
-pub struct Export(pub *const ());
-
-// SAFETY: the address of a function.
-unsafe impl Send for Export {}
-unsafe impl Sync for Export {}
-
-/// An argument of some bytes that goes by value.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Bytes<const N: usize>(pub [u8; N]);
-
-/// The number at `at`, and 0 for null. The generated code asks for it where a call says so.
-///
-/// # Safety
-///
-/// `at` is null or can be read.
-#[allow(dead_code)]
-unsafe fn told<T: Copy + Default>(at: *const T) -> T {
-    if at.is_null() {
-        T::default()
-    } else {
-        // SAFETY: the caller's contract.
-        unsafe { at.read_unaligned() }
-    }
-}
-
-/// Gives `value` back through a pointer that may be null.
-///
-/// # Safety
-///
-/// `to` is null or can be written.
-unsafe fn give<T>(to: u64, value: T) {
-    if to != 0 {
-        // SAFETY: the caller's contract.
-        unsafe { (to as *mut T).write_unaligned(value) };
-    }
-}
 
 /// The exported functions, and in `wire` what goes to the host for each.
 #[allow(

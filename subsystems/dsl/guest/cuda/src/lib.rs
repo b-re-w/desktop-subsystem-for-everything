@@ -16,6 +16,7 @@
 //! - [`launch`]: kernels and their arguments;
 //! - [`graph`]: nodes of graphs, and streams that are being captured;
 //! - [`sharing`]: memory and events another program of the guest opens;
+//! - [`packages`]: NVIDIA's libraries on the host, for those;
 //! - [`joined`]: what the runtime and the libraries on it, files of their own, ask of this one;
 //! - [`callback`]: functions of the program that the driver calls;
 //! - [`tables`]: `cuGetProcAddress` and `cuGetExportTable`.
@@ -28,6 +29,7 @@ mod image;
 mod joined;
 mod launch;
 mod memory;
+mod packages;
 mod sharing;
 mod tables;
 

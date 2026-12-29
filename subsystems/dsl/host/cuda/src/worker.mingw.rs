@@ -9,6 +9,7 @@
 //! that waited for the kernel ([`Program::printed`]). This process's own lines go to the standard
 //! error it was started with.
 
+use crate::published::{Came, Fetching};
 use crate::serve::{serve, Library as Calls, Order};
 use crate::service::{
     ANSWER, CUDA_LIBRARY, DONE, FILE, FIND, HEAD, LINE, NVML_LIBRARY, SHARE, UNSHARE,
@@ -18,7 +19,8 @@ use crate::{cuda, nvml, published, word_at, Contents, Memory, Opened, Program};
 use dsl_cuda_calls::generate::{ERRORS, OUTPUT};
 use dsl_cuda_calls::ring::{Bell, Region, REGION};
 use dsl_cuda_calls::{
-    variables, Ask, Hello, Library, LineKind, Shared, HANDLE as NAME, LONGEST_ENVIRONMENT, TAKEN,
+    variables, Ask, Hello, Library, LineKind, Package, Shared, HANDLE as NAME, LONGEST_ENVIRONMENT,
+    TAKEN,
 };
 use dsx_files::lent_file::{BorrowedFile, LentFile, MappedFile};
 use dsx_memory::{Borrowed, Lent};
@@ -223,6 +225,8 @@ struct This {
     file_came: Condvar,
     /// Where NVIDIA's libraries are that were fetched.
     store: PathBuf,
+    /// Those that are on their way, by name, and how far each was the last time.
+    fetching: Mutex<BTreeMap<&'static str, (Arc<Fetching>, u64)>>,
     /// The program's line, and the answers that come over it, one question at a time.
     line: OnceLock<Pipe>,
     answers: Mutex<Receiver<u64>>,
@@ -286,9 +290,9 @@ impl Program for This {
         }
     }
 
-    fn open_runtime(&self, version: &str, fetch: bool) -> Opened {
-        let package = &published::RUNTIME;
+    fn open_package(&self, package: &'static Package, version: &str, fetch: bool) -> Opened {
         let found = match published::find(&self.store, package, version) {
+            Some(folder) => Ok(folder),
             None if !fetch => {
                 return match published::offer(&self.store, package, version) {
                     Ok(line) => Opened::Later(line),
@@ -299,16 +303,44 @@ impl Program for This {
                     )),
                 }
             }
-            None => published::fetch(&self.store, package, version),
-            Some(file) => Ok(file),
+            None => {
+                let (fetching, told) = {
+                    let mut fetching = locked(&self.fetching);
+                    let begin = || (Fetching::begin(&self.store, package, version), 0);
+                    let one = fetching.entry(package.name).or_insert_with(begin);
+                    (Arc::clone(&one.0), one.1)
+                };
+                match fetching.wait(told) {
+                    Came::Percent(percent) => {
+                        if let Some(one) = locked(&self.fetching).get_mut(package.name) {
+                            one.1 = percent;
+                        }
+                        return Opened::Coming(percent);
+                    }
+                    Came::Done(done) => {
+                        locked(&self.fetching).remove(package.name);
+                        done
+                    }
+                }
+            }
         };
-        let opened = found.and_then(|file| {
-            let module = load_file(&file).map_err(|why| format!("{}: {why}", file.display()))?;
-            self.say(&format!("a program uses {}", file.display()));
-            Ok(module as usize)
+        let opened = found.and_then(|folder| {
+            let mut modules = Vec::new();
+            for name in package.files {
+                let file = folder.join(name);
+                let module =
+                    load_file(&file).map_err(|why| format!("{}: {why}", file.display()))?;
+                modules.push(module as usize);
+            }
+            self.say(&format!("a program uses {}", folder.display()));
+            Ok(modules)
         });
         match opened {
-            Ok(module) => Opened::Here(Box::new(move |name| find(module as HMODULE, name))),
+            Ok(modules) => Opened::Here(Box::new(move |name| {
+                let mut found = modules.iter().map(|&module| find(module as HMODULE, name));
+                let found = found.find(|found| !found.is_null());
+                found.unwrap_or(std::ptr::null())
+            })),
             Err(why) => Opened::None(why),
         }
     }
@@ -415,6 +447,7 @@ fn run() -> io::Result<()> {
         files: Mutex::default(),
         file_came: Condvar::new(),
         store: store.into(),
+        fetching: Mutex::default(),
         line: OnceLock::new(),
         answers: Mutex::new(answers),
         order: Order::default(),

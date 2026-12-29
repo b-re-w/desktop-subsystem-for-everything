@@ -1,26 +1,10 @@
-//! The driver API of `libcuda.so.1`, as far as the runtime does something by it, and what that
-//! library has for this one (`joined.rs` there).
+//! The driver API of `libcuda.so.1`, as far as the runtime does something by it.
 
 #![allow(non_snake_case)]
 
 use crate::Bytes;
-use std::ffi::c_char;
 
 extern "C" {
-    pub fn dsl_cuda_call(
-        number: u32,
-        waits: bool,
-        forget: u32,
-        from: *const u8,
-        len: usize,
-        to: *mut *const u8,
-        to_len: *mut usize,
-    ) -> i32;
-    pub fn dsl_cuda_lend(address: u64, len: u64) -> i32;
-    pub fn dsl_cuda_lend_file(address: u64, len: u64) -> bool;
-    pub fn dsl_cuda_unsupported(name: *const c_char) -> i32;
-    pub fn dsl_cuda_say(line: *const c_char);
-
     pub fn cuCtxGetCurrent(context: *mut u64) -> i32;
     pub fn cuCtxSynchronize() -> i32;
     pub fn cuCtxGetStreamPriorityRange(least: u64, greatest: u64) -> i32;

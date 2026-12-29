@@ -33,18 +33,25 @@ built="$workspace/target/$target/release"
 cp "$built/libcuda.so" "$folder/libcuda.so.1"
 cp "$built/libnvidia_ml.so" "$folder/libnvidia-ml.so.1"
 
-# The runtime. Programs ask for its functions by the version NVIDIA's has them in, which is its name,
-# and cargo makes no library with versions. It finds libcuda.so.1 as any library of CUDA does.
+# The libraries that stand on libcuda.so.1. Programs ask for their functions by the version NVIDIA's
+# have them in, which is the library's name, and cargo makes no library with versions. Each finds
+# libcuda.so.1 as any library of CUDA does.
 CARGO_PROFILE_RELEASE_STRIP=debuginfo \
     cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
-    -p dsl-guest-cuda-runtime
-name=libcudart.so.12
+    -p dsl-guest-cuda-runtime -p dsl-guest-cuda-blas
 versions="$(mktemp)"
-echo "$name { global: cuda*; __cuda*; local: *; };" > "$versions"
-"${CC:-cc}" -shared -nodefaultlibs -o "$folder/$name" "-Wl,-soname,$name" \
-    "-Wl,--version-script=$versions" -Wl,--gc-sections -Wl,-z,defs -Wl,--strip-all \
-    -Wl,--whole-archive "$built/libcudart.a" -Wl,--no-whole-archive \
-    "$folder/libcuda.so.1" -lgcc_s -lm -lc -lgcc
+# joined <name> <what cargo made> <its functions>
+joined() {
+    echo "$1 { global: $3 local: *; };" > "$versions"
+    "${CC:-cc}" -shared -nodefaultlibs -o "$folder/$1" "-Wl,-soname,$1" \
+        "-Wl,--version-script=$versions" -Wl,--gc-sections -Wl,-z,defs -Wl,--strip-all \
+        -Wl,--whole-archive "$built/$2" -Wl,--no-whole-archive \
+        "$folder/libcuda.so.1" -lgcc_s -lm -lc -lgcc
+}
+joined libcudart.so.12 libcudart.a 'cuda*; __cuda*;'
+# One is a part of the other for this subsystem, and two libraries for programs.
+joined libcublas.so.12 libcublas.a 'cublas[!L]*;'
+joined libcublasLt.so.12 libcublas.a 'cublasLt*;'
 rm "$versions"
 
 # What a program's loader asks. It is opened for every program, so it is two pieces that need nothing

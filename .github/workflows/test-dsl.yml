@@ -340,7 +340,7 @@ jobs:
       - name: Check the guest's CUDA libraries
         run: |
           # The names programs load CUDA and NVML by.
-          for library in libcuda.so.1 libnvidia-ml.so.1 libcudart.so.12; do
+          for library in libcuda.so.1 libnvidia-ml.so.1 libcudart.so.12 libcublas.so.12 libcublasLt.so.12; do
             llvm-readelf -d "dsl-cuda-libraries/$library" | grep -F "[$library]"
           done
           # The versions the calls are linked by.
@@ -349,11 +349,16 @@ jobs:
             grep -qw "$call" "$RUNNER_TEMP/calls" || { echo "libcuda.so.1 has no $call"; exit 1; }
           done
           # Those of the runtime have its version, or a program says that they have none.
-          llvm-nm -D --defined-only dsl-cuda-libraries/libcudart.so.12 > "$RUNNER_TEMP/calls"
-          for call in cudaMalloc cudaLaunchKernel __cudaRegisterFatBinary; do
-            grep -q " $call@@libcudart.so.12$" "$RUNNER_TEMP/calls" || { echo "libcudart.so.12 has no $call"; exit 1; }
-          done
-          llvm-readelf -d dsl-cuda-libraries/libcudart.so.12 | grep -F "[libcuda.so.1]"
+          has() {
+            llvm-nm -D --defined-only "dsl-cuda-libraries/$1" > "$RUNNER_TEMP/calls"
+            for call in "${@:2}"; do
+              grep -q " $call@@$1$" "$RUNNER_TEMP/calls" || { echo "$1 has no $call"; exit 1; }
+            done
+            llvm-readelf -d "dsl-cuda-libraries/$1" | grep -F "[libcuda.so.1]"
+          }
+          has libcudart.so.12 cudaMalloc cudaLaunchKernel __cudaRegisterFatBinary
+          has libcublas.so.12 cublasCreate_v2 cublasSgemm_v2 cublasGemmStridedBatchedEx
+          has libcublasLt.so.12 cublasLtMatmul cublasLtMatmulDescCreate
           # A loader opens this one before any other library, for every program: it needs nothing.
           llvm-nm -D --undefined-only dsl-cuda-libraries/dsl-audit.so > "$RUNNER_TEMP/needs"
           if [ -s "$RUNNER_TEMP/needs" ]; then echo "dsl-audit.so needs:"; cat "$RUNNER_TEMP/needs"; exit 1; fi

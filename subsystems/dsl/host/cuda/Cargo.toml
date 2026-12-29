@@ -38,6 +38,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -50,6 +51,7 @@ dsl-cuda-calls = { path = "../../guest/cuda/calls" }
 [dev-dependencies]
 # The guest's libraries themselves, so that a test goes the whole way.
 dsl-guest-cuda = { path = "../../guest/cuda" }
+dsl-guest-cuda-blas = { path = "../../guest/cuda/blas" }
 dsl-guest-cuda-runtime = { path = "../../guest/cuda/runtime" }
 dsl-guest-nvml = { path = "../../guest/cuda/nvml" }
 dsl-cuda-link = { path = "../../guest/cuda/link" }

@@ -68,7 +68,7 @@ pub const OWN: [&str; 2] = ["libcuda.so.1", "libnvidia-ml.so.1"];
 
 /// Those a program comes with itself, which are this subsystem's in their place, and what has a
 /// program's loader take them.
-pub const INSTEAD: [&str; 1] = ["libcudart.so.12"];
+pub const INSTEAD: [&str; 3] = ["libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"];
 pub const AUDIT: &str = "dsl-audit.so";
 
 /// `nvidia-smi`, by which a user sees the device.
