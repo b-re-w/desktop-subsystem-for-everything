@@ -15,6 +15,10 @@ DSA's patches to Mesa's gfxstream Vulkan driver, the guest's Vulkan driver (`vul
   the render node of the guest that is the host's GPU, and images of a swapchain laid out as the host's
   ColorBuffers are, on a driver that shares memory.
 
+- `codegen/`: for the generator of gfxstream's sources, which is in Mesa. No build applies it: it
+  makes the tables that `../gfxstream/0064-*.patch` holds the result of, for whoever generates
+  them again (`src/gfxstream/codegen/generate-gfxstream-vulkan.sh`).
+
 In the repository of Desktop Subsystem for Android `subsystems/dsa/graphics/fetch.sh` fetches the
 revision above into `.scratch/` and applies the patches but `linux/`, and the tests beside it check
 what each patch must hold. Here `subsystems/dsl/guest/graphics/driver.sh` does so with all of them.
