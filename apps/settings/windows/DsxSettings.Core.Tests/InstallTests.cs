@@ -179,6 +179,24 @@ public class InstallTests
     }
 
     [Fact]
+    public void x_fr21_a_sandbox_says_so_first_and_begins_with_nothing_of_the_computer()
+    {
+        var (model, program, _) = Opened();
+        var closed = new
+        {
+            id = "a", name = "A", sandbox = true, @default = true, state = "stopped", problem = "", guided = false,
+            options = new[] { new { name = "default-user", @switch = false, value = "bo" } },
+            shares = new[] { new { name = "drives", on = false }, new { name = "Documents", on = false } },
+            folders = Array.Empty<string>(), ports = Array.Empty<object>(),
+        };
+        program.Offer(true, new object[] { closed, First("b") });
+        var guide = model.FirstGuide(model.Instances[0])!;
+        Assert.StartsWith("This is the same operating system as this computer's", guide.Current.Note);
+        Assert.Empty(Step(guide, "Use it with this computer").Chosen);
+        Assert.False(model.FirstGuide(model.Instances[1])!.Current.HasNote);
+    }
+
+    [Fact]
     public void l_fr11_a_user_who_is_there_is_not_asked_for_again()
     {
         var (model, program, _) = Opened();

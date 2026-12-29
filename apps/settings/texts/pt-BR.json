@@ -239,5 +239,6 @@
   "Task_Page": "Abrir a página do instalador do {0}",
   "Task_User": "Criar o usuário {0}",
   "Task_Desktop": "Adicionar {0}",
-  "Task_Terminal": "Abrir um terminal"
+  "Task_Terminal": "Abrir um terminal",
+  "Sandbox_Text": "É o mesmo sistema operacional deste computador e, por isso, funciona como uma área restrita: os aplicativos dele não podem alterar este computador. As pastas e unidades deste computador ficam desativadas até você escolhê-las."
 }

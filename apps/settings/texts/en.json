@@ -239,5 +239,6 @@
   "Task_Page": "Open the page with the installer of {0}",
   "Task_User": "Set up the user {0}",
   "Task_Desktop": "Add {0}",
-  "Task_Terminal": "Open a terminal"
+  "Task_Terminal": "Open a terminal",
+  "Sandbox_Text": "This is the same operating system as this computer's, so it is a sandbox: its apps cannot change this computer. The folders and drives of this computer are off until you choose them."
 }

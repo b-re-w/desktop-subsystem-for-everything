@@ -239,5 +239,6 @@
   "Task_Page": "{0} yükleyicisinin sayfasını aç",
   "Task_User": "{0} kullanıcısını oluştur",
   "Task_Desktop": "{0} ekle",
-  "Task_Terminal": "Terminal aç"
+  "Task_Terminal": "Terminal aç",
+  "Sandbox_Text": "Bu bilgisayarla aynı işletim sistemi olduğundan korumalı alan olarak çalışır: uygulamaları bu bilgisayarı değiştiremez. Bu bilgisayarın klasörleri ve sürücüleri siz seçene kadar kapalıdır."
 }

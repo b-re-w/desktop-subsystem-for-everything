@@ -86,6 +86,7 @@ public sealed class Guides
         {
             IsSingle = true,
             Choices = systems.Select(one => one.Choice).ToList(),
+            Note = NoteOf(offers[0].Value.First),
         };
         // Each system has questions of its own.
         var asked = systems.ToDictionary(one => one.Offer, one => new Questions(this, one.Offer.Value.First,
@@ -116,10 +117,16 @@ public sealed class Guides
     internal SetupGuide OfInstance(InstanceRow instance, string suggested)
     {
         var asked = new Questions(this, instance.Value, instance.Value.Features is not null, suggested, () => true);
-        return new SetupGuide(_text, Format("Guide_Title", instance.Name), asked.Steps.Append(Last()).ToList(), Get("Start"),
+        var steps = asked.Steps.Append(Last()).ToList();
+        steps.First(step => step.IsNeeded()).Note = NoteOf(instance.Value);
+        return new SetupGuide(_text, Format("Guide_Title", instance.Name), steps, Get("Start"),
             () => asked.Tasks(instance.Program, null, false),
             () => _ = instance.Program.DoAsync("guided", instance.Value.Id));
     }
+
+    /// <summary>That a system is a sandbox. Its own program says so, as it says what a sandbox begins with: which
+    /// systems are, and what of the computer they see at first, is written there alone.</summary>
+    private string NoteOf(Instance system) => system.Sandbox ? Get("Sandbox_Text") : "";
 
     private GuideStep Last() => new(Get("Guide_Check"), Get("Check_Dsl"));
 
@@ -154,7 +161,7 @@ public sealed class Guides
                 .Select(desktop => ((Desktop?)desktop,
                     new GuideChoice(desktop.Name, Get(desktop.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart")))));
 
-            // Where a system sees nothing of the computer until the user says so, as a sandbox, it begins so.
+            // As the system's program says it begins: all of it, and of a sandbox nothing.
             var programs = first.Options.FirstOrDefault(option => option.Name == "windows-programs");
             _shared = first.Shares.Select(share => (new[] { "share", share.Name }, share.On,
                 new GuideChoice(Get("Share_" + share.Name), share.Name == "drives" && programs is not null ? Get("Pc_Drives") : "")

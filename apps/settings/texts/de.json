@@ -239,5 +239,6 @@
   "Task_Page": "Seite mit dem Installationsprogramm von {0} öffnen",
   "Task_User": "Benutzer {0} einrichten",
   "Task_Desktop": "{0} hinzufügen",
-  "Task_Terminal": "Terminal öffnen"
+  "Task_Terminal": "Terminal öffnen",
+  "Sandbox_Text": "Es ist dasselbe Betriebssystem wie das dieses Computers und läuft deshalb als Sandbox: Seine Apps können diesen Computer nicht verändern. Die Ordner und Laufwerke dieses Computers sind aus, bis Sie sie auswählen."
 }
