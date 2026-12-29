@@ -200,11 +200,27 @@ fn product(a: &[f32], b: &[f32], [m, n, k]: [usize; 3]) -> Vec<f32> {
     c.into_iter().map(|one| one as f32).collect()
 }
 
+fn apart_by(one: &[f32], other: &[f32]) -> f32 {
+    assert_eq!(one.len(), other.len());
+    let apart = one
+        .iter()
+        .zip(other)
+        .map(|(one, other)| (one - other).abs());
+    apart.fold(0f32, f32::max)
+}
+
+/// What there is of some numbers, for a line that says why they are not those that are wanted.
+fn range(numbers: &[f32]) -> String {
+    let least = numbers.iter().copied().fold(f32::INFINITY, f32::min);
+    let most = numbers.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    format!("{least:.4} to {most:.4}")
+}
+
 fn near(got: &[f32], want: &[f32], what: &str) {
-    let most = got.iter().zip(want).map(|(got, want)| (got - want).abs());
-    let most = most.fold(0f32, f32::max);
-    println!("{what}: at most {most:.2e} from the processor's");
-    assert!(got.len() == want.len() && most < 2e-4, "{what}: {most}");
+    let most = apart_by(got, want);
+    let (of_got, of_want) = (range(got), range(want));
+    println!("{what}: at most {most:.2e} from the processor's ({of_got}, and {of_want})");
+    assert!(most < 2e-4, "{what}: {most}");
 }
 
 /// Says a step before it is done, so that it is known which one a library of the host's did not survive.
@@ -545,23 +561,26 @@ impl Graphs {
 }
 
 /// The convolution as a graph, with the plan that the library finds for it. What comes back runs it once
-/// more, as PyTorch does with a plan that it kept: the addresses are said anew each time.
+/// more, as PyTorch does with a plan that it kept: the addresses are said anew each time. Before that is
+/// where the result is.
 unsafe fn graph<'a>(
     by: &'a Graphs,
     handle: u64,
     [at_x, at_w]: [u64; 2],
     with_handle: bool,
-    want: &[f32],
-) -> Result<impl Fn() -> Result<(), String> + use<'a>, String> {
-    /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic and a descriptor.
+    count: usize,
+) -> Result<(u64, impl Fn() -> Result<(), String> + use<'a>), String> {
+    /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic, a double and a
+    /// descriptor.
     const HANDLE: u32 = 0;
     const TYPE: u32 = 1;
     const WIDE: u32 = 3;
     const ADDRESS: u32 = 6;
     const MODE: u32 = 7;
     const HEURISTIC: u32 = 8;
+    const DOUBLE: u32 = 5;
     const PART: u32 = 15;
-    let result = there(&vec![9.; want.len()]);
+    let result = there(&vec![9.; count]);
     let node = |step: &str, shape: [usize; 4], number: u64, at: u64| {
         // As PyTorch says it: what the address is a multiple of, up to 32.
         let alignment = 1u64 << at.trailing_zeros().min(5);
@@ -596,7 +615,11 @@ unsafe fn graph<'a>(
             (106, WIDE, &[2]),
         ],
     )?;
-    let parts: [(u32, u32, &[u64]); 4] = [
+    // What the result is multiplied with is no 1 by itself: without it every result is 0.
+    let (one, zero) = (1f64.to_bits(), 0f64.to_bits());
+    let parts: [(u32, u32, &[u64]); 6] = [
+        (700, DOUBLE, &[one]),
+        (701, DOUBLE, &[zero]),
         (702, PART, &[layer]),
         (704, PART, &[x]),
         (703, PART, &[w]),
@@ -655,8 +678,7 @@ unsafe fn graph<'a>(
     assert_eq!(cudaDeviceSynchronize(), 0);
     run()?;
     assert_eq!(cudaDeviceSynchronize(), 0);
-    near(&here(result, want.len()), want, "a convolution as a graph");
-    Ok(run)
+    Ok((result, run))
 }
 
 /// The host's library itself, as a program of the host calls it.
@@ -886,14 +908,21 @@ fn small_convolution() {
         // As a graph, whose plan is kept.
         let (of_the_guest, own) = (of_the_guest(), word(|to| (native.create)(to)));
         let memory = [at_x, at_w];
-        let guest = graph(&of_the_guest, handle, memory, true, &y)
-            .or_else(|_| graph(&of_the_guest, handle, memory, false, &y))
+        let (by_guest, guest) = graph(&of_the_guest, handle, memory, true, y.len())
+            .or_else(|_| graph(&of_the_guest, handle, memory, false, y.len()))
             .unwrap();
-        let host = graph(&native.graph, own, memory, true, &y)
-            .or_else(|_| graph(&native.graph, own, memory, false, &y))
+        let (by_host, host) = graph(&native.graph, own, memory, true, y.len())
+            .or_else(|_| graph(&native.graph, own, memory, false, y.len()))
             .unwrap();
         of_the_guest.quiet.set(true);
         native.graph.quiet.set(true);
+        // Whatever the test described, both have made the same of it.
+        let (by_guest, by_host) = (here(by_guest, y.len()), here(by_host, y.len()));
+        let apart = apart_by(&by_guest, &by_host);
+        let (of_guest, of_host) = (range(&by_guest), range(&by_host));
+        println!("GRAPH, the guest's result and the host's: {apart:.2e} apart at most ({of_guest}, and {of_host})");
+        assert_eq!(by_guest, by_host, "the guest's graph is another one");
+        near(&by_guest, &y, "a convolution as a graph");
         side_by_side("SMALL GRAPH", &mut || guest().unwrap(), &mut || {
             host().unwrap();
         });
@@ -944,11 +973,16 @@ unsafe fn graphs(who: &str, by: &Graphs, handle: u64) {
     let memory = [there(&x), there(&w)];
     let went = [true, false].map(|with_handle| {
         println!("GRAPH by the {who}, its handle said: {with_handle}");
-        let went = graph(by, handle, memory, with_handle, &y).map(|_| ());
-        println!("GRAPH by the {who}, its handle said: {with_handle}: {went:?}");
+        let went = graph(by, handle, memory, with_handle, y.len());
+        let went = went.map(|(result, _)| here(result, y.len()));
+        let said = went.as_ref().map(|_| "it ran");
+        println!("GRAPH by the {who}, its handle said: {with_handle}: {said:?}");
         went
     });
     assert!(went.iter().any(Result::is_ok), "no graph was run");
+    for got in went.iter().flatten() {
+        near(got, &y, "a convolution as a graph");
+    }
 }
 
 #[test]
