@@ -5,6 +5,7 @@
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
+#   renderer (Windows on x64 and arm64) builds gfxstream's renderer, which dsl-gfx.exe has inside it
 #   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
 #   boot (Linux on x86_64 and arm64, Windows on x86_64, and Windows on ARM64 once it has a
 #     hypervisor) installs and starts that Ubuntu with dsl:
@@ -248,6 +249,31 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # A Windows host with a Vulkan shows the guest its folder. Programs of a distribution load it.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Make the guest's graphics driver
+        run: |
+          sudo apt-get install -y -q ninja-build pkg-config flex bison glslang-tools libwayland-dev libwayland-bin libxcb1-dev libx11-dev
+          bash subsystems/dsl/guest/graphics/driver.sh ${{ matrix.arch }} "$PWD/dsl-graphics-driver"
+
+      - name: Check the guest's graphics driver
+        run: |
+          # What the Vulkan loader asks a driver for.
+          llvm-nm -D --defined-only dsl-graphics-driver/libvulkan_dsl.so > "$RUNNER_TEMP/driver"
+          for call in vk_icdGetInstanceProcAddr vk_icdNegotiateLoaderICDInterfaceVersion; do
+            grep -qw "$call" "$RUNNER_TEMP/driver" || { echo "libvulkan_dsl.so has no $call"; exit 1; }
+          done
+
+      - name: Upload the guest's graphics driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-graphics-driver-${{ matrix.arch }}
+          path: dsl-graphics-driver
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Take the publisher's image from the cache
         uses: actions/cache@v4
         with:
@@ -355,6 +381,67 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  renderer:
+    name: Build the graphics renderer (Windows, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, platform: x64 }
+          - { arch: arm64, platform: ARM64 }
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.scratch\ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v4
+
+      # CMake compiles through it, and a pinned renderer is seldom another.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $version = '4.14.2'
+          $name = "ccache-$version-windows-x86_64"
+          Invoke-WebRequest -Uri "https://github.com/ccache/ccache/releases/download/v$version/$name.zip" -OutFile "$env:RUNNER_TEMP\ccache.zip"
+          Expand-Archive -Force "$env:RUNNER_TEMP\ccache.zip" -DestinationPath "$env:RUNNER_TEMP\ccache"
+          $ccache = (Get-ChildItem -Recurse -File "$env:RUNNER_TEMP\ccache" -Filter ccache.exe | Select-Object -First 1).FullName
+          if (-not $ccache) { throw "the ccache $version archive has no ccache.exe" }
+          $launcher = $ccache -replace '\\', '/'
+          "CMAKE_C_COMPILER_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+          "CMAKE_CXX_COMPILER_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/ccache
+          key: dsl-renderer-ccache-${{ matrix.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'dsx/hal/graphics/include/**', 'patches/gfxstream/*.patch', 'patches/aemu/*.patch') }}
+          restore-keys: dsl-renderer-ccache-${{ matrix.arch }}-
+
+      - name: Build the renderer
+        shell: pwsh
+        run: |
+          & dsx/hal/graphics/renderer/fetch.ps1 -ScratchDir .scratch
+          & dsx/hal/graphics/renderer/build.ps1 -ScratchDir .scratch -OutDir .scratch/renderer -Platform ${{ matrix.platform }} -StaticRuntime
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Upload the renderer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-renderer-${{ matrix.arch }}
+          path: .scratch/renderer/dist/lib
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
   # A distribution on Windows runs in compartments, which the computer's hypervisor makes. The
   # computer is asked each run, so that Ubuntu is started on Windows on ARM64 as soon as a runner
   # of it can, and the log shows why it was not until then.
@@ -410,7 +497,7 @@ jobs:
 
   boot:
     name: Start Ubuntu 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [kernel, guest, hosts]
+    needs: [kernel, guest, renderer, hosts]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
@@ -470,6 +557,44 @@ jobs:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs/cuda
 
+      - name: Download the guest's graphics driver
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-graphics-driver-${{ matrix.arch }}
+          path: .scratch/dsl-boot/programs/graphics
+
+      - name: Download the graphics renderer
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-renderer-${{ matrix.arch }}
+          path: .scratch/dsl-boot/renderer
+
+      # The runner has a Vulkan loader and no GPU, so what draws is Mesa's lavapipe, on the
+      # processor. Its programs are elevated, and the loader then takes drivers from the registry and
+      # not from the environment. The renderer takes the driver the environment names, once it finds
+      # it registered.
+      - name: Register a Vulkan driver that draws with the processor
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) { throw 'this runner has no Vulkan loader' }
+          $name = "mesa-lavapipe-${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}-26.2.5"
+          Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.2.5/$name.7z" -OutFile "$env:RUNNER_TEMP\lavapipe.7z"
+          New-Item -ItemType Directory -Force .scratch/lavapipe | Out-Null
+          & "$env:ProgramFiles\7-Zip\7z.exe" x "$env:RUNNER_TEMP\lavapipe.7z" -o.scratch/lavapipe -y
+          if ($LASTEXITCODE -ne 0) { throw 'unpacking lavapipe failed' }
+          $folder = (Resolve-Path .scratch/lavapipe).Path
+          $manifest = "$folder\dsl_lvp_icd.json"
+          @{ file_format_version = '1.0.1'; ICD = @{ api_version = '1.4.354'; library_path = "$folder\vulkan_lvp.dll" } } |
+            ConvertTo-Json | Set-Content -Path $manifest -Encoding utf8
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name $manifest -Value 0 -PropertyType DWord -Force | Out-Null
+          "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+
       - name: Download the list of Ubuntu's pieces
         uses: actions/download-artifact@v4
         with:
@@ -507,6 +632,11 @@ jobs:
           cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
           if [ "$RUNNER_OS" = Windows ]; then
             cp subsystems/dsl/target/release/{dsl-open,dsl-wm,dsl-app-window}.exe "$programs"
+            # The renderer has Visual C++'s runtime inside it, as every program of an installed DSL.
+            (cd subsystems/dsl
+             DSX_GFX_BACKEND_DIR="$(cygpath -w "$PWD/../../.scratch/dsl-boot/renderer")" \
+               RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
+            cp subsystems/dsl/target/renderer/release/dsl-gfx.exe "$programs"
             # The names of the functions, which a debugger looks for beside the programs.
             cp subsystems/dsl/target/release/{dsl_kernel,dsl_process}.pdb "$programs"
           fi
@@ -666,6 +796,11 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
+
+      - name: Open apps of Ubuntu that draw with Vulkan and OpenGL
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture 900
 
       - name: Start the services the user turned on in Ubuntu
         if: ${{ !cancelled() }}

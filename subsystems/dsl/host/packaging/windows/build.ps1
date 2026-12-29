@@ -1,6 +1,7 @@
 # Builds DSL's setup for Windows:
 #
 #   build.ps1 -Version 0.1.0 -Kernel <vmlinux> -FirstFiles <dsl-first-files.cpio> -Cuda <folder>
+#             -Graphics <folder> -Renderer <folder>
 #             [-Arch x64|arm64] [-Settings <folder>] [-Certificate <thumbprint>] [-Timestamp <url>]
 #             [-Pieces <folder of the lists of system-pieces.sh>]
 #
@@ -8,7 +9,9 @@
 # target\installer\stage, checks that nothing is missing, and makes dsl-<version>-<arch>.msi and
 # setup-<version>-<arch>.exe in target\installer. The kernel, the guest's first files and its CUDA
 # libraries are built on Linux (subsystems/dsl/kernel/build.sh, guest/first-files.sh and
-# guest/cuda/libraries.sh); the folder of the settings app is what its own build makes.
+# guest/cuda/libraries.sh), and so is the guest's graphics driver (guest/graphics/driver.sh). The
+# renderer is the folder dist\lib that dsx/hal/graphics/renderer/build.ps1 -StaticRuntime makes for
+# the same processor. The folder of the settings app is what its own build makes.
 #
 # -Version is a release's (0.1.0) or a development build's (0.1.0-dev.7).
 # -Certificate signs every program, library and package with the certificate of that thumbprint in
@@ -21,6 +24,8 @@ param(
     [Parameter(Mandatory)][string]$Kernel,
     [Parameter(Mandatory)][string]$FirstFiles,
     [Parameter(Mandatory)][string]$Cuda,
+    [Parameter(Mandatory)][string]$Graphics,
+    [Parameter(Mandatory)][string]$Renderer,
     [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [string]$Settings,
     [string]$Pieces,
@@ -48,14 +53,19 @@ $env:RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
 try {
     cargo build --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-host-core -p dsl-host-cuda -p dsl-host-kernel --bins
     Assert-Success "building DSL's programs"
+    # Only the program that draws has the renderer in it.
+    $env:DSX_GFX_BACKEND_DIR = (Resolve-Path $Renderer).Path
+    cargo build --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-gfx --features gfxstream
+    Assert-Success "building dsl-gfx"
     cargo build --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-setup-actions --lib
     Assert-Success "building setup's actions"
 } finally {
     $env:RUSTFLAGS = $flags
     Remove-Item Env:DSL_VERSION
+    Remove-Item Env:DSX_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
 }
 $own = "$dsl\target\$target\release"
-Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-cuda.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe" $stage
+Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-cuda.exe", "$own\dsl-gfx.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe" $stage
 $actions = Join-Path $out "dsl_setup_actions.dll"
 Copy-Item "$own\dsl_setup_actions.dll" $actions
 
@@ -66,6 +76,8 @@ Copy-Item $FirstFiles "$stage\dsl-first-files.cpio"
 if ($Pieces) { Copy-Item "$Pieces\*.pieces" $stage }
 New-Item -ItemType Directory "$stage\cuda" | Out-Null
 Copy-Item "$Cuda\*" "$stage\cuda"
+New-Item -ItemType Directory "$stage\graphics" | Out-Null
+Copy-Item "$Graphics\*" "$stage\graphics"
 if ($Settings) { Copy-Item -Recurse $Settings "$stage\settings" }
 
 # --- The licences.
@@ -82,6 +94,7 @@ $parts = @(
     "dsl-wm.exe"                    # places the windows of the distributions' apps
     "dsl-app-window.exe"            # has the windows of one app
     "dsl-cuda.exe"                  # calls the NVIDIA driver for the distributions
+    "dsl-gfx.exe"                   # draws for the apps that use the GPU
     "dsl-kernel.exe"                # runs the guest's kernel
     "dsl-process.exe"               # each process of a distribution
     "dsl-notice.exe"                # is started before one of those is ended from outside
@@ -89,6 +102,7 @@ $parts = @(
     "dsl-first-files.cpio"          # the guest's first program and DSL's parts of it
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by
     "cuda\libnvidia-ml.so.1"        # and NVML
+    "graphics\libvulkan_dsl.so"     # the Vulkan driver of a distribution's programs
     "licenses\NOTICE.txt"
     "licenses\LICENSE.txt"
     "licenses\gpl-2.0.txt"
@@ -97,6 +111,7 @@ $parts = @(
     "licenses\guest-libraries.txt"
     "licenses\wix-ms-rl.txt"
     "licenses\winfsp.txt"
+    "licenses\graphics.txt"
 )
 if ($Settings) {
     $parts += "settings\DsxSettings.exe", "settings\DsxSettings.exe.config", "settings\NOTICE.txt"
