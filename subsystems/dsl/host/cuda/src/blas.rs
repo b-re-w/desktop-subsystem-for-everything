@@ -5,7 +5,6 @@
 //! the program's own: a thread here is one thread there.
 
 use super::*;
-use std::sync::OnceLock;
 
 /// What the definition of the calls makes.
 #[allow(
@@ -23,32 +22,10 @@ pub(super) mod calls {
 
 pub use calls::Api;
 
-/// The library of a program, once it asked for one.
-#[derive(Default)]
-pub(super) struct Blas {
-    api: OnceLock<Api>,
-    none: Api,
-}
-
-impl Blas {
-    pub fn is_open(&self) -> bool {
-        self.api.get().is_some()
-    }
-
-    /// # Safety
-    ///
-    /// `find` gives the functions of the library.
-    pub unsafe fn open(&self, find: &mut dyn FnMut(&'static str) -> *const ()) {
-        // SAFETY: the caller's contract.
-        let _ = self.api.set(unsafe { Api::load(find) });
-    }
-}
-
 impl State {
     /// The library's functions: none before the program asked for it.
     pub(super) fn blas(&self) -> &Api {
-        let blas = &self.process.blas;
-        blas.api.get().unwrap_or(&blas.none)
+        self.process.blas.api()
     }
 }
 

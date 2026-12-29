@@ -596,6 +596,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-guest-cuda-dnn"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-joined",
+ "dsl-guest-cuda",
+]
+
+[[package]]
 name = "dsl-guest-cuda-runtime"
 version = "0.1.0"
 dependencies = [
@@ -657,6 +666,7 @@ dependencies = [
  "dsl-exe-resources",
  "dsl-guest-cuda",
  "dsl-guest-cuda-blas",
+ "dsl-guest-cuda-dnn",
  "dsl-guest-cuda-runtime",
  "dsl-guest-nvml",
  "dsx-api",

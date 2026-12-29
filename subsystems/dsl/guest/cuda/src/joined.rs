@@ -4,6 +4,7 @@
 //! these functions. The calls of all of them go through the same rings, in the order the program
 //! made them.
 
+use crate::memory::{whose, Whose};
 use crate::LINES;
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -72,6 +73,37 @@ pub extern "C" fn dsl_cuda_lend(address: u64, len: u64) -> i32 {
 #[no_mangle]
 pub extern "C" fn dsl_cuda_lend_file(address: u64, len: u64) -> bool {
     matches!(LINES.lend_file(address, len, len), Some((alike, true)) if alike == len)
+}
+
+/// The first three numbers of the version of package `which` that this program came with.
+///
+/// # Safety
+///
+/// `to` can be written.
+#[no_mangle]
+pub unsafe extern "C" fn dsl_cuda_version(which: u32, to: *mut [u32; 3]) {
+    let version = crate::packages::version_of(which);
+    // SAFETY: the caller's place.
+    unsafe { to.write(version) };
+}
+
+/// Whose memory `at` is: 0 for the device's, 1 for the program's alone, and 2 for the program's that
+/// the host has at `*there`.
+///
+/// # Safety
+///
+/// `there` can be written.
+#[no_mangle]
+pub unsafe extern "C" fn dsl_cuda_whose(at: u64, there: *mut u64) -> u32 {
+    match whose(at, 1) {
+        Whose::Device => 0,
+        Whose::Program => 1,
+        Whose::Lent(at) => {
+            // SAFETY: the caller's place.
+            unsafe { there.write(at) };
+            2
+        }
+    }
 }
 
 /// Says that this subsystem has no `name`, once, and gives the error for it.

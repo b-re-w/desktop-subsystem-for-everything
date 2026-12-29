@@ -218,6 +218,7 @@ impl Program for Fake {
         }
         Opened::Here(match package.what {
             "cuBLAS" => Box::new(blas::find),
+            "cuDNN" => Box::new(dnn::find),
             _ => Box::new(runtime::find),
         })
     }
@@ -277,9 +278,13 @@ impl Bell for Wire {
     }
 
     fn wait(&self) -> io::Result<()> {
+        SLEPT.fetch_add(1, Ordering::Relaxed);
         self.0.wait()
     }
 }
+
+/// How often the guest's side slept until the host's woke it.
+pub static SLEPT: AtomicU64 = AtomicU64::new(0);
 
 impl Connection for Wire {
     fn lend(&self, address: u64, len: u64, _: [u64; 2], _: bool) -> io::Result<()> {
@@ -1280,6 +1285,312 @@ pub mod blas {
             cublasSgemm_v2 cublasGemmEx cublasSdot_v2 cublasLtMatmulDescCreate
             cublasLtMatmulDescDestroy cublasLtMatmulDescSetAttribute cublasLtMatrixLayoutCreate
             cublasLtMatmul
+        )
+    }
+}
+
+/// cuDNN, as far as the tests go: a convolution with one number for a filter, a graph that multiplies by
+/// a number it has by its value, and what looks at how a tensor, a loss and a network are described.
+pub mod dnn {
+    use super::*;
+
+    /// What was said of a descriptor: which function said it, and the numbers.
+    type Said = BTreeMap<&'static str, Vec<i64>>;
+
+    /// The descriptors that are there.
+    static THERE: Mutex<BTreeMap<u64, Said>> = Mutex::new(BTreeMap::new());
+    /// The streams that handles were given, one after the other.
+    pub static STREAMS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    /// What the last convolution was told.
+    pub static LAST: Mutex<Vec<Said>> = Mutex::new(Vec::new());
+
+    /// How many descriptors there are.
+    pub fn there() -> usize {
+        locked(&THERE).len()
+    }
+
+    unsafe extern "C" fn create(to: *mut u64) -> i32 {
+        static NEXT: AtomicU64 = AtomicU64::new(0x7_0000);
+        let one = NEXT.fetch_add(0x10, Ordering::SeqCst);
+        locked(&THERE).insert(one, Said::new());
+        *to = one;
+        0
+    }
+    unsafe extern "C" fn destroy(one: u64) -> i32 {
+        locked(&THERE).remove(&one).map_or(2000, |_| 0)
+    }
+    fn said(one: u64) -> Said {
+        locked(&THERE).get(&one).cloned().unwrap_or_default()
+    }
+    fn say(one: u64, what: &'static str, numbers: Vec<i64>) -> i32 {
+        match locked(&THERE).get_mut(&one) {
+            Some(said) => said.insert(what, numbers).map_or(0, |_| 0),
+            None => 2000,
+        }
+    }
+    unsafe fn list(from: *const i32, count: i32) -> Vec<i64> {
+        let list = std::slice::from_raw_parts(from, count as usize);
+        list.iter().map(|&one| i64::from(one)).collect()
+    }
+
+    unsafe extern "C" fn cudnnSetStream(_: u64, stream: u64) -> i32 {
+        locked(&STREAMS).push(stream);
+        0
+    }
+    unsafe extern "C" fn cudnnSetTensorNdDescriptor(
+        one: u64,
+        kind: u32,
+        count: i32,
+        sizes: *const i32,
+        strides: *const i32,
+    ) -> i32 {
+        if kind > 16 {
+            return 2000;
+        }
+        let numbers = [list(sizes, count), list(strides, count)].concat();
+        say(one, "tensor", [vec![i64::from(kind)], numbers].concat())
+    }
+    unsafe extern "C" fn cudnnGetTensorNdDescriptor(
+        one: u64,
+        room: i32,
+        kind: *mut i32,
+        count: *mut i32,
+        sizes: *mut i32,
+        strides: *mut i32,
+    ) -> i32 {
+        let said = said(one).remove("tensor").unwrap();
+        let dimensions = (said.len() - 1) / 2;
+        assert!(dimensions <= room as usize);
+        (*kind, *count) = (said[0] as i32, dimensions as i32);
+        for at in 0..dimensions {
+            *sizes.add(at) = said[1 + at] as i32;
+            *strides.add(at) = said[1 + dimensions + at] as i32;
+        }
+        0
+    }
+    unsafe extern "C" fn cudnnSetFilterNdDescriptor(
+        one: u64,
+        kind: u32,
+        format: u32,
+        count: i32,
+        sizes: *const i32,
+    ) -> i32 {
+        let numbers = vec![i64::from(kind), i64::from(format)];
+        say(one, "filter", [numbers, list(sizes, count)].concat())
+    }
+    unsafe extern "C" fn cudnnSetConvolutionNdDescriptor(
+        one: u64,
+        count: i32,
+        padding: *const i32,
+        strides: *const i32,
+        dilation: *const i32,
+        mode: u32,
+        kind: u32,
+    ) -> i32 {
+        let mut numbers = vec![i64::from(mode), i64::from(kind)];
+        for from in [padding, strides, dilation] {
+            numbers.extend(list(from, count));
+        }
+        say(one, "convolution", numbers)
+    }
+    unsafe extern "C" fn cudnnSetConvolutionGroupCount(one: u64, count: i32) -> i32 {
+        say(one, "groups", vec![i64::from(count)])
+    }
+    unsafe extern "C" fn cudnnSetConvolutionMathType(one: u64, kind: u32) -> i32 {
+        say(one, "math", vec![i64::from(kind)])
+    }
+    unsafe extern "C" fn cudnnSetActivationDescriptor(
+        one: u64,
+        mode: u32,
+        no_number: u32,
+        coefficient: f64,
+    ) -> i32 {
+        let numbers = vec![i64::from(mode), i64::from(no_number), coefficient as i64];
+        say(one, "activation", numbers)
+    }
+
+    /// The device has `y[..count] = alpha * x[..count] * w[0] + beta * y[..count]`.
+    unsafe fn scale([x, w, y]: [u64; 3], count: usize, alpha: f32, beta: f32) -> i32 {
+        for (at, count) in [(x, count), (w, 1), (y, count)] {
+            assert!(driver::reaches(at, count as u64 * 4));
+        }
+        driver::give(Box::new(move || unsafe {
+            let [x, w, y] = [x, w, y].map(|at| at as *mut f32);
+            for at in 0..count {
+                let one = alpha * x.add(at).read() * w.read() + beta * y.add(at).read();
+                y.add(at).write(one);
+            }
+        }))
+    }
+
+    unsafe extern "C" fn cudnnConvolutionForward(
+        _: u64,
+        alpha: *const f32,
+        of_x: u64,
+        x: u64,
+        of_w: u64,
+        w: u64,
+        of_convolution: u64,
+        _: u32,
+        _: u64,
+        _: usize,
+        beta: *const f32,
+        of_y: u64,
+        y: u64,
+    ) -> i32 {
+        let told = [of_x, of_w, of_convolution, of_y].map(said);
+        let count = told[0]["tensor"][1..5].iter().product::<i64>();
+        *locked(&LAST) = told.to_vec();
+        scale([x, w, y], count as usize, *alpha, *beta)
+    }
+    unsafe extern "C" fn cudnnBatchNormalizationForwardInference(
+        _: u64,
+        _: u32,
+        alpha: *const f64,
+        beta: *const f64,
+        _: u64,
+        _: u64,
+        of_y: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        epsilon: f64,
+    ) -> i32 {
+        // Doubles, and nothing said of the result.
+        assert_eq!(
+            (*alpha, beta.is_null(), of_y, epsilon),
+            (0.1, true, 0, 1e-5)
+        );
+        3003
+    }
+    unsafe extern "C" fn cudnnCTCLoss(
+        _: u64,
+        _: u64,
+        _: u64,
+        labels: *const i32,
+        label_lengths: *const i32,
+        input_lengths: *const i32,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u32,
+        _: u64,
+        _: u64,
+        _: usize,
+    ) -> i32 {
+        assert_eq!(list(labels, 5), [5, 6, 7, 8, 9]);
+        assert_eq!(list(label_lengths, 2), [2, 3]);
+        assert_eq!(list(input_lengths, 2), [10, 11]);
+        0
+    }
+    unsafe extern "C" fn cudnnGetRNNWeightParams(
+        _: u64,
+        _: u64,
+        layer: i32,
+        size: usize,
+        space: u64,
+        linear: i32,
+        matrix: u64,
+        matrix_at: *mut u64,
+        bias: u64,
+        bias_at: *mut u64,
+    ) -> i32 {
+        assert_eq!((layer, size, linear), (1, 64, 2));
+        (*matrix_at, *bias_at) = (space + 16, space + 48);
+        say(matrix, "tensor", vec![0, 1, 3, 4, 12, 4, 1]);
+        say(bias, "tensor", vec![0, 4, 1])
+    }
+
+    unsafe extern "C" fn cudnnBackendCreateDescriptor(kind: u32, to: *mut u64) -> i32 {
+        create(to);
+        say(*to, "kind", vec![i64::from(kind)])
+    }
+    unsafe extern "C" fn cudnnBackendFinalize(one: u64) -> i32 {
+        say(one, "whole", Vec::new())
+    }
+    unsafe extern "C" fn cudnnBackendSetAttribute(
+        one: u64,
+        attribute: u32,
+        kind: u32,
+        count: i64,
+        values: *const i64,
+    ) -> i32 {
+        let what = match (attribute, kind) {
+            (1000, 3) => "ids",
+            (1001, 6) => "pointers",
+            (1003, 6) => "workspace",
+            (400, 0) => "handle",
+            (401, 15) => "engine",
+            _ => return 2010,
+        };
+        let values = std::slice::from_raw_parts(values, count as usize);
+        say(one, what, values.to_vec())
+    }
+    unsafe extern "C" fn cudnnBackendGetAttribute(
+        one: u64,
+        attribute: u32,
+        _: u32,
+        room: i64,
+        count: *mut i64,
+        values: *mut u64,
+    ) -> i32 {
+        assert_eq!(attribute, 202, "the results of the heuristics");
+        *count = 1;
+        // The library fills in the descriptor it is given.
+        match (room, said(one).is_empty()) {
+            (0, _) => 0,
+            (_, true) => 2004,
+            _ => say(*values, "whole", Vec::new()),
+        }
+    }
+    unsafe extern "C" fn cudnnBackendExecute(_: u64, plan: u64, pack: u64) -> i32 {
+        let (plan, pack) = (said(plan), said(pack));
+        assert!(plan.contains_key("whole") && pack.contains_key("whole"));
+        let at = |id: i64| {
+            let place = pack["ids"].iter().position(|&one| one == id).unwrap();
+            pack["pointers"][place] as u64
+        };
+        let number = at(9);
+        assert!(!driver::reaches(number, 4), "the number is the program's");
+        assert_eq!(pack["workspace"].len(), 1);
+        scale([at(5), at(6), at(7)], 4, *(number as *const f32), 0.)
+    }
+    unsafe extern "C" fn cudnnGetCudartVersion() -> usize {
+        120_800
+    }
+    unsafe extern "C" fn cudnnGetLastErrorString(to: *mut u8, room: usize) {
+        let text = b"a shape that is none\0";
+        assert!(room >= text.len());
+        std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+    }
+
+    pub fn find(name: &'static str) -> *const () {
+        let create = create as *const ();
+        let destroy = destroy as *const ();
+        macro_rules! among {
+            ($($known:ident)*) => {
+                match name {
+                    "cudnnCreate" => create,
+                    "cudnnDestroy" | "cudnnBackendDestroyDescriptor" => destroy,
+                    _ if name.starts_with("cudnnCreate") => create,
+                    _ if name.starts_with("cudnnDestroy") => destroy,
+                    $(stringify!($known) => $known as *const (),)*
+                    _ => std::ptr::null(),
+                }
+            };
+        }
+        among!(
+            cudnnSetStream cudnnSetTensorNdDescriptor cudnnGetTensorNdDescriptor
+            cudnnSetFilterNdDescriptor cudnnSetConvolutionNdDescriptor
+            cudnnSetConvolutionGroupCount cudnnSetConvolutionMathType
+            cudnnSetActivationDescriptor cudnnConvolutionForward
+            cudnnBatchNormalizationForwardInference cudnnCTCLoss cudnnGetRNNWeightParams
+            cudnnBackendCreateDescriptor cudnnBackendFinalize cudnnBackendSetAttribute
+            cudnnBackendGetAttribute cudnnBackendExecute cudnnGetCudartVersion
+            cudnnGetLastErrorString
         )
     }
 }

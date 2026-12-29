@@ -80,6 +80,24 @@ impl Writer {
         }
     }
 
+    /// One number whose kind only the library knows, of at most 8 bytes: as many as may be read where
+    /// it is. A number is aligned to its size, so all of it is among them.
+    ///
+    /// # Safety
+    ///
+    /// `from` is null or has a number, aligned as its kind is.
+    pub unsafe fn number(&mut self, from: *const u8) {
+        if from.is_null() {
+            return self.word(0);
+        }
+        let mut whole = [0; 8];
+        let len = 1 << (from as usize).trailing_zeros().min(3);
+        // SAFETY: as many bytes as the address is aligned to are on one page, which has the number.
+        unsafe { std::ptr::copy_nonoverlapping(from, whole.as_mut_ptr(), len) };
+        self.word(whole.len() as u64 + 1);
+        self.put(&whole);
+    }
+
     /// A string with the zero at its end.
     ///
     /// # Safety
@@ -160,6 +178,13 @@ impl<'a> Reader<'a> {
             None => self.word()?,
         };
         Ok(Scalar { here, there })
+    }
+
+    /// What [`Writer::number`] wrote.
+    pub fn number(&mut self) -> Result<Pointed, Malformed> {
+        let number = self.pointed(1)?;
+        number.holds(8)?;
+        Ok(number)
     }
 
     /// What [`Writer::text`] wrote, which has its end.
@@ -320,6 +345,29 @@ mod tests {
         // SAFETY: room for three.
         unsafe { Reader::new(&back.bytes).give(got.as_mut_ptr().cast(), 3, 4) }.unwrap();
         assert_eq!(got, [1, 20, 3]);
+    }
+
+    #[test]
+    fn lfr8_a_number_of_an_unknown_kind_goes_over_whole() {
+        #[repr(align(8))]
+        struct Numbers([f32; 2]);
+        let numbers = Numbers([1.5, 2.5]);
+        let double = 0.1f64;
+        let mut writer = Writer::default();
+        // SAFETY: numbers, and none.
+        unsafe {
+            writer.number((&raw const numbers.0[0]).cast());
+            writer.number((&raw const numbers.0[1]).cast());
+            writer.number((&raw const double).cast());
+            writer.number(std::ptr::null());
+        }
+        let mut reader = Reader::new(&writer.bytes);
+        let mut next = || reader.number().unwrap().bytes().map(<[u8]>::to_vec);
+        assert_eq!(next().unwrap()[..4], 1.5f32.to_le_bytes());
+        // Only what is its own: the next bytes may be on a page that is not there.
+        assert_eq!(next().unwrap(), [2.5f32.to_le_bytes(), [0; 4]].concat());
+        assert_eq!(next().unwrap(), double.to_le_bytes());
+        assert_eq!(next(), None);
     }
 
     #[test]
