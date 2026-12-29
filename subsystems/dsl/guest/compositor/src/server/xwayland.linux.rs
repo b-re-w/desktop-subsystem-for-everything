@@ -566,6 +566,8 @@ impl State {
         }
         self.scale_x11();
         self.clips_for_x11();
+        // An app that never opens a window has the server end too.
+        self.end_x11_unless_used();
         PostAction::Remove
     }
 
