@@ -98,7 +98,7 @@ NotifyAccess=main
 ExecStart={PROGRAM} {uid}
 UMask=0077
 Sockets={}
-Environment=XDG_RUNTIME_DIR=/run/user/{uid} DISPLAY=:{number} DSL_DISTRIBUTION=%H
+Environment=XDG_RUNTIME_DIR=/run/user/{uid} DISPLAY=:{number}
 ",
                 sockets(uid).join(" ")
             ),
@@ -125,7 +125,7 @@ mod tests {
         }
         // It becomes the user itself, once it has the devices that only root may open.
         assert!(service.contains("dsl-compositor 1000\n") && !service.contains("User="));
-        assert!(service.contains("DISPLAY=:1100 "));
+        assert!(service.contains("DISPLAY=:1100\n"));
     }
 
     #[test]

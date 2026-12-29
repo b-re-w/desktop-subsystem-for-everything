@@ -193,9 +193,11 @@ impl ClientData for AppClient {
     }
 }
 
-/// The distribution this program runs in, as the host named it.
+/// The distribution this program runs in, by its id: the host knows the apps of its start menu by that.
+/// Its host name may be another's too. The guest's first program writes the file.
 fn distribution() -> String {
-    std::env::var("DSL_DISTRIBUTION").unwrap_or_default()
+    let id = std::fs::read_to_string("/run/dsl/id").unwrap_or_default();
+    id.trim().to_owned()
 }
 
 /// The Wayland display and the X display that apps connect to. systemd listens there for as long as the
