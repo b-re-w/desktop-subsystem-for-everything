@@ -695,15 +695,19 @@ jobs:
       # it registered.
       - name: Register a Vulkan driver that draws with the processor
         if: runner.os == 'Windows'
+        # Only the test of apps that draw with the GPU needs it.
+        continue-on-error: true
         shell: pwsh
         run: |
+          # A program that fails ends the step at its line, with its name and its exit code.
+          $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) { throw 'this runner has no Vulkan loader' }
           $name = "mesa-lavapipe-${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}-26.2.5"
           Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.2.5/$name.7z" -OutFile "$env:RUNNER_TEMP\lavapipe.7z"
-          New-Item -ItemType Directory -Force .scratch/lavapipe | Out-Null
-          & "$env:ProgramFiles\7-Zip\7z.exe" x "$env:RUNNER_TEMP\lavapipe.7z" -o.scratch/lavapipe -y
-          if ($LASTEXITCODE -ne 0) { throw 'unpacking lavapipe failed' }
-          $folder = (Resolve-Path .scratch/lavapipe).Path
+          $folder = (New-Item -ItemType Directory -Force .scratch/lavapipe).FullName
+          # In quotes: PowerShell takes an -o with a dot after it for two words.
+          & "$env:ProgramFiles\7-Zip\7z.exe" x "$env:RUNNER_TEMP\lavapipe.7z" "-o$folder" -y
+          if (-not (Test-Path "$folder\vulkan_lvp.dll")) { throw "there is no vulkan_lvp.dll in $name.7z: $((Get-ChildItem $folder).Name -join ', ')" }
           $manifest = "$folder\dsl_lvp_icd.json"
           @{ file_format_version = '1.0.1'; ICD = @{ api_version = '1.4.354'; library_path = "$folder\vulkan_lvp.dll" } } |
             ConvertTo-Json | Set-Content -Path $manifest -Encoding utf8
@@ -750,17 +754,21 @@ jobs:
           cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
           if [ "$RUNNER_OS" = Windows ]; then
             cp subsystems/dsl/target/release/{dsl-open,dsl-wm,dsl-app-window}.exe "$programs"
-            if [ -e .scratch/dsl-boot/renderer/dsx_gfx_backend.lib ]; then
-              # The renderer has Visual C++'s runtime inside it, as every program of an installed DSL.
-              (cd subsystems/dsl
-               DSX_GFX_BACKEND_DIR="$(cygpath -w "$PWD/../../.scratch/dsl-boot/renderer")" \
-                 RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
-              cp subsystems/dsl/target/renderer/release/dsl-gfx.exe "$programs"
-            fi
             # The names of the functions, which a debugger looks for beside the programs.
             cp subsystems/dsl/target/release/{dsl_kernel,dsl_process}.pdb "$programs"
           fi
           ls -l "$programs"
+
+      # Apart from the others, which run without it.
+      - name: Build the graphics renderer's program
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          # It has Visual C++'s runtime inside it, as every program of an installed DSL.
+          export DSX_GFX_BACKEND_DIR="$(cygpath -w "$PWD/.scratch/dsl-boot/renderer")"
+          export RUSTFLAGS="-C target-feature=+crt-static"
+          (cd subsystems/dsl && cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
+          cp subsystems/dsl/target/renderer/release/dsl-gfx.exe .scratch/dsl-boot/programs
 
       - name: Let the container make its user namespace
         if: runner.os == 'Linux'
