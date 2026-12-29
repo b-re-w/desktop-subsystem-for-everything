@@ -140,6 +140,16 @@ pub fn scale_of(scale_120: u32) -> f64 {
     f64::from(scale_120.clamp(60, 1200)) / 120.0
 }
 
+/// What a window always is. The host's window has the frame's edges, its round corners and its shadow,
+/// so an app that draws its own title bar is to fill its window to the corners and to draw no shadow
+/// around it: what an app leaves clear at a corner is black on the host.
+const FRAMED: [TopState; 4] = [
+    TopState::TiledLeft,
+    TopState::TiledRight,
+    TopState::TiledTop,
+    TopState::TiledBottom,
+];
+
 /// A side or a corner as an app's menu names it (xdg_positioner's numbers).
 fn side(positioner: u32) -> Edge {
     match positioner {
@@ -522,7 +532,10 @@ impl State {
         let first = window.display != now.display_id;
         if first && window.display != 0 {
             let display = window.display;
-            std::mem::take(&mut window.frames).end(self.pictures.as_mut(), display);
+            let mut before = std::mem::take(&mut window.frames);
+            // The app still waits for them, and draws nothing until they come.
+            window.frames.callbacks = std::mem::take(&mut before.callbacks);
+            before.end(self.pictures.as_mut(), display);
         }
         let shown_again = window.suspended && !now.suspended;
         let activated = !window.activated && now.activated;
@@ -556,12 +569,6 @@ impl State {
                         (TopState::Activated, now.activated),
                         (TopState::Resizing, now.resizing),
                         (TopState::Suspended, now.suspended),
-                        // The host's window has the frame's edges and its shadow, so an app
-                        // that draws its own title bar draws no shadow around it.
-                        (TopState::TiledLeft, true),
-                        (TopState::TiledRight, true),
-                        (TopState::TiledTop, true),
-                        (TopState::TiledBottom, true),
                     ] {
                         if on {
                             state.states.set(state_of);
@@ -781,6 +788,12 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Before its first frame, which stays for as long as the app draws no other.
+        surface.with_pending_state(|state| {
+            for side in FRAMED {
+                state.states.set(side);
+            }
+        });
         let window = Window::new(Role::Toplevel(surface), self.main_scale());
         self.add_window(window);
     }

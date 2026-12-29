@@ -91,6 +91,8 @@ $parts = @(
     "dsl-first-files.cpio"          # the guest's first program and DSL's parts of it
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by
     "cuda\libnvidia-ml.so.1"        # and NVML
+    "cuda\libcudart.so.12"          # and the CUDA runtime
+    "cuda\dsl-audit.so"             # what has them take it instead of one they come with
     "x-server\Xwayland"             # shows the X11 apps of a distribution without an X server
     "x-server\xkbcomp"              # reads the keyboards' layouts for it
     "x-server\xkb\rules\evdev"      # which are these

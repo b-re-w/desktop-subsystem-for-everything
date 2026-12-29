@@ -12,7 +12,7 @@
 use dsl_cuda_calls::generate::{ERRORS, MORE, OUTPUT, PART, PRINTED};
 use dsl_cuda_calls::ring::{Bell, Producer, Region, Tickets, LONGEST, REGION, REPLY};
 use dsl_cuda_calls::wire::{Malformed, Reader, Writer};
-use dsl_cuda_calls::{environment, Ask, Hello, Library, LineKind};
+use dsl_cuda_calls::{environment, Ask, Hello, Library, LineKind, HANDLE};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io;
@@ -43,6 +43,11 @@ pub trait Host: Send + Sync {
     fn keep(&self, at: u64, len: usize) -> bool;
     /// Gives back what [`Host::keep`] kept.
     fn release(&self, at: u64, len: usize);
+    /// Makes a connection that stands for memory of the GPU, as a file of this process
+    /// ([`LineKind::Shared`]), on which `hello` and `name` were said.
+    fn hand_over(&self, hello: &[u8; Hello::LEN], name: &[u8; HANDLE]) -> io::Result<i32>;
+    /// The name in such a file, which stays there.
+    fn handed(&self, file: i32) -> io::Result<[u8; HANDLE]>;
     /// Two words nobody can guess.
     fn chance(&self) -> io::Result<[u64; 2]>;
     /// Has `gone` called in a process that was copied from this one.
@@ -350,6 +355,20 @@ impl Lines {
             .connection
             .lend(address, len, process.key, read_only);
         lent.map_err(|_| self.errors.lost)
+    }
+
+    /// A file that stands for memory of the GPU the host knows by `name`.
+    pub fn hand_over(&self, name: &[u8; HANDLE]) -> Result<i32, i32> {
+        let process = self.process()?;
+        let hello = self.hello(LineKind::Shared, process.key, HANDLE as u64);
+        let made = process.host.hand_over(&hello, name);
+        made.map_err(|_| self.errors.lost)
+    }
+
+    /// The name in such a file, whoever made it.
+    pub fn handed(&self, file: i32) -> io::Result<[u8; HANDLE]> {
+        let host = host().ok_or(io::ErrorKind::NotFound)?;
+        host.handed(file)
     }
 
     /// Lends the host what this process has of a file ([`Connection::lend_file`]). `None` when no file can be

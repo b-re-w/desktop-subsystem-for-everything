@@ -23,6 +23,7 @@
 //! - `guest`: the guest exports it, and the library itself has its code (`own`);
 //! - `bent`: as `guest`, and that code has the plain call as well (`wire`);
 //! - `host`: the guest's own code uses it (`wire`), and the host's side has its code (`own`);
+//! - `library`: a function of the host's library that only the host's side calls. No program does;
 //! - `absent`: the host is never asked. The guest exports it, and it says that it is not
 //!   supported.
 //!
@@ -38,9 +39,17 @@
 //! (a handle that is none after the call), `device` (an address CUDA knows), `lent[n]` (an address
 //! of memory the guest lent, for `n` bytes) and `ptr` (an address that means nothing to this
 //! table).
+//!
+//! NVIDIA's other libraries stand on the driver's: their calls go through the same rings, so that
+//! what a program does with both stays in order, and streams, events and memory are the same ones.
+//! Such a definition is read as more of the driver's ([`Table::joined`]). It uses what that says of
+//! types, and says only what is its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+
+/// How many numbers the calls of one library have ([`Table::joined`]).
+pub const EACH: u32 = 1 << 16;
 
 /// Numbers below this one are not functions ([`PART`], [`MORE`], [`PRINTED`]).
 pub const FIRST: u32 = 3;
@@ -63,6 +72,18 @@ enum Whose {
     Guest,
     Bent,
     Host,
+    Library,
+}
+
+impl Whose {
+    fn is_exported(self) -> bool {
+        !matches!(self, Self::Host | Self::Library)
+    }
+
+    /// Whether the guest's side asks the host's for it.
+    fn has_number(self) -> bool {
+        !matches!(self, Self::Guest | Self::Library)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +154,9 @@ pub struct Table {
     functions: Vec<Function>,
     absent: BTreeSet<String>,
     hash: u64,
+    /// For a library that stands on the driver's: how the host's side has its functions, and what
+    /// its calls are numbered from.
+    joined: Option<(&'static str, u32)>,
 }
 
 const NUMBERS: [&str; 9] = [
@@ -231,7 +255,27 @@ impl Way {
 impl Table {
     /// Reads a definition. The error says which line is wrong and how.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut this = Self {
+        Self::empty().read(text)
+    }
+
+    /// Reads the definition of a library that stands on the driver's, whose own is this. The calls
+    /// of each such library have numbers of their own, by its `place` (from 1). The host's side has
+    /// its functions as `state.<name>()`.
+    pub fn joined(&self, name: &'static str, place: u32, text: &str) -> Result<Self, String> {
+        Self {
+            errors: self.errors.clone(),
+            handles: self.handles.clone(),
+            values: self.values.clone(),
+            structs: self.structs.clone(),
+            hash: self.hash,
+            joined: Some((name, place * EACH)),
+            ..Self::empty()
+        }
+        .read(text)
+    }
+
+    fn empty() -> Self {
+        Self {
             errors: BTreeMap::new(),
             handles: BTreeMap::new(),
             values: BTreeMap::new(),
@@ -240,19 +284,23 @@ impl Table {
             absent: BTreeSet::new(),
             // FNV-1a, over the definition without its comments and empty lines.
             hash: 0xcbf2_9ce4_8422_2325,
-        };
+            joined: None,
+        }
+    }
+
+    fn read(mut self, text: &str) -> Result<Self, String> {
         for (number, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             for byte in line.bytes().chain(*b"\n") {
-                this.hash = (this.hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                self.hash = (self.hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
             }
-            this.line(line)
+            self.line(line)
                 .map_err(|error| format!("line {}: {error}: {line}", number + 1))?;
         }
-        Ok(this)
+        Ok(self)
     }
 
     fn line(&mut self, line: &str) -> Result<(), String> {
@@ -308,6 +356,7 @@ impl Table {
             "bent" => self.function(Whose::Bent, rest)?,
             "guest" => self.function(Whose::Guest, rest)?,
             "host" => self.function(Whose::Host, rest)?,
+            "library" => self.function(Whose::Library, rest)?,
             _ => return Err("not known".into()),
         }
         Ok(())
@@ -322,7 +371,8 @@ impl Table {
         let arguments = arguments.strip_suffix(')').ok_or("no end")?;
         let mut head = head.split_whitespace();
         let names = head.next().ok_or("no name")?;
-        let (mut waits, mut forget, mut told) = (true, 0, whose == Whose::Guest);
+        let (mut waits, mut forget, mut told) =
+            (true, 0, matches!(whose, Whose::Guest | Whose::Library));
         for word in head {
             match word {
                 "sync" => told = true,
@@ -445,7 +495,7 @@ impl Table {
     /// Whether the guest's library exports it.
     pub fn exports(&self, name: &str) -> bool {
         self.absent.contains(name)
-            || (self.functions.iter()).any(|f| f.name == name && f.whose != Whose::Host)
+            || (self.functions.iter()).any(|f| f.name == name && f.whose.is_exported())
     }
 
     /// What tells one definition from another.
@@ -454,7 +504,8 @@ impl Table {
     }
 
     fn numbered(&self) -> impl Iterator<Item = (u32, &Function)> {
-        (FIRST..).zip(self.functions.iter().filter(|f| f.whose != Whose::Guest))
+        let from = self.joined.map_or(0, |(_, from)| from);
+        (from + FIRST..).zip(self.functions.iter().filter(|f| f.whose.has_number()))
     }
 
     fn constants(&self, out: &mut String) {
@@ -471,7 +522,7 @@ impl Table {
     pub fn guest(&self) -> String {
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
-        for function in self.functions.iter().filter(|f| f.whose != Whose::Host) {
+        for function in self.functions.iter().filter(|f| f.whose.is_exported()) {
             let module = match function.whose {
                 Whose::Guest | Whose::Bent => "own",
                 _ => "wire",
@@ -506,7 +557,7 @@ impl Table {
             .numbered()
             .map(|(number, function)| (function.name.as_str(), number))
             .collect();
-        let functions = self.functions.iter().filter(|f| f.whose != Whose::Host);
+        let functions = self.functions.iter().filter(|f| f.whose.is_exported());
         let absent = self.absent.iter().map(String::as_str);
         for name in functions.map(|f| f.name.as_str()).chain(absent) {
             let number = numbers.get(name).unwrap_or(&0);
@@ -517,6 +568,11 @@ impl Table {
         }
         out.push_str("];\npub mod wire {\nuse super::*;\n");
         for (number, function) in self.numbered() {
+            // For the guest's own code, which has to know some of them from the others.
+            if function.whose == Whose::Host {
+                let name = function.name.to_uppercase();
+                let _ = writeln!(out, "pub const {name}: u32 = {number};");
+            }
             function.guest(number, &mut out);
         }
         out.push_str("}\n");
@@ -530,15 +586,19 @@ impl Table {
     pub fn host(&self) -> String {
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
-        out.push_str("#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\npub enum Kind {\n");
-        for name in self.handles.keys() {
-            let _ = writeln!(out, "{name},");
+        // A library that stands on the driver's has the driver's kinds.
+        if self.joined.is_none() {
+            out.push_str("#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\npub enum Kind {\n");
+            for name in self.handles.keys() {
+                let _ = writeln!(out, "{name},");
+            }
+            out.push_str("}\nimpl Kind {\npub fn always(self) -> &'static [u64] {\nmatch self {\n");
+            for (name, always) in &self.handles {
+                let _ = writeln!(out, "Self::{name} => &{always:?},");
+            }
+            out.push_str("}\n}\n}\n");
         }
-        out.push_str("}\nimpl Kind {\npub fn always(self) -> &'static [u64] {\nmatch self {\n");
-        for (name, always) in &self.handles {
-            let _ = writeln!(out, "Self::{name} => &{always:?},");
-        }
-        out.push_str("}\n}\n}\n#[derive(Default)]\npub struct Api {\n");
+        out.push_str("#[derive(Default)]\npub struct Api {\n");
         let library = |f: &&Function| f.whose != Whose::Host;
         let calls = || self.functions.iter().filter(library);
         for function in calls() {
@@ -576,8 +636,12 @@ impl Table {
              functions is true.\npub unsafe fn run(state: &mut State, call: u32, from: &mut \
              Reader<'_>, to: &mut Writer) -> Result<i32, Malformed> {\nmatch call {\n",
         );
+        let library = match self.joined {
+            Some((name, _)) => format!("{name}()"),
+            None => "api".to_owned(),
+        };
         for (number, function) in self.numbered() {
-            function.host(number, &mut out);
+            function.host(number, &library, &mut out);
         }
         out.push_str("_ => Err(Malformed),\n}\n}\n");
         out
@@ -660,7 +724,7 @@ impl Function {
         out.push_str("let _ = from_host;\nOk(())\n})\n}\n");
     }
 
-    fn host(&self, number: u32, out: &mut String) {
+    fn host(&self, number: u32, library: &str, out: &mut String) {
         let name = &self.name;
         let _ = writeln!(out, "// {name}\n{number} => {{");
         let argument = |at: usize| format!("a{at}");
@@ -750,7 +814,7 @@ impl Function {
         } else {
             let _ = writeln!(
                 out,
-                "let Some(function) = state.api.{name} else {{\n\
+                "let Some(function) = state.{library}.{name} else {{\n\
                  return Ok(state.unsupported(\"{name}\"));\n}};"
             );
             let _ = writeln!(out, "let result = function({});", given.join(", "));
@@ -870,6 +934,20 @@ absent gone
         assert_eq!(Table::parse(&commented).unwrap().hash(), hash);
         let more = format!("{SMALL}absent another\n");
         assert_ne!(Table::parse(&more).unwrap().hash(), hash);
+    }
+
+    #[test]
+    fn lfr8_a_library_on_the_drivers_has_its_types_and_numbers_of_its_own() {
+        let driver = Table::parse(SMALL).unwrap();
+        let more = "call wait sync (s: Stream, d: in Desc)\nlibrary found (id: ptr) -> text";
+        let table = driver.joined("runtime", 1, more).unwrap();
+        let (guest, host) = (table.guest(), table.host());
+        assert!(guest.contains("LINES.call(65539,") && host.contains("65539 =>"));
+        assert!(host.contains("state.runtime().wait") && !host.contains("state.api"));
+        assert!(host.contains("Kind::Stream") && !host.contains("enum Kind"));
+        assert!(table.knows("wait") && !table.knows("query") && !table.exports("found"));
+        assert!(!guest.contains("found") && host.contains("pub found: Option<"));
+        assert_ne!(table.hash(), driver.hash());
     }
 
     #[test]

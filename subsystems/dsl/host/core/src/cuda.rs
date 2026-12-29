@@ -10,7 +10,7 @@
 
 use crate::parts::{Given, Part, Running};
 use dsl_host_cuda::driver;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The part, with the service it answers the guest by.
 #[derive(Default)]
@@ -36,7 +36,7 @@ fn given(folders: Vec<(String, PathBuf)>, nodes: Vec<PathBuf>, words: Vec<String
 
 impl Cuda {
     #[cfg(windows)]
-    fn find(&mut self) -> Given {
+    fn find(&mut self, state: &Path) -> Given {
         use dsl_host_cuda::service::{has_driver, Service};
         use dsx_process::contain::Container;
         if !has_driver() {
@@ -45,7 +45,11 @@ impl Cuda {
         let libraries = std::env::current_exe()
             .map(|own| own.with_file_name("cuda"))
             .unwrap_or_default();
-        if let Some(missing) = (driver::OWN.iter()).find(|name| !libraries.join(name).is_file()) {
+        if let Some(missing) = (driver::OWN.iter())
+            .chain(&driver::INSTEAD)
+            .chain([&driver::AUDIT])
+            .find(|name| !libraries.join(name).is_file())
+        {
             eprintln!(
                 "dsl-hostd: programs of the guest have no CUDA: {} is not there",
                 libraries.join(missing).display()
@@ -55,7 +59,11 @@ impl Cuda {
         let started = std::env::current_exe().and_then(|own| {
             let worker = own.with_file_name(format!("dsl-cuda{}", std::env::consts::EXE_SUFFIX));
             let container = Container::identity(&crate::container::name()?)?;
-            Service::start(&Container::kernel_of(&container)?, &worker)
+            Service::start(
+                &Container::kernel_of(&container)?,
+                &worker,
+                &state.join("cuda"),
+            )
         });
         match started {
             Ok(service) => self.service = Some(service),
@@ -69,7 +77,7 @@ impl Cuda {
     }
 
     #[cfg(target_os = "linux")]
-    fn find(&mut self) -> Given {
+    fn find(&mut self, _state: &Path) -> Given {
         let root = std::path::Path::new("/");
         let nodes = driver::nodes(root);
         match driver::find(root).filter(|_| !nodes.is_empty()) {
@@ -85,8 +93,8 @@ impl Part for Cuda {
     }
 
     /// Without CUDA the guest starts all the same.
-    fn prepare(&mut self, _running: &Running<'_>) -> Result<Given, String> {
-        Ok(self.find())
+    fn prepare(&mut self, running: &Running<'_>) -> Result<Given, String> {
+        Ok(self.find(running.state))
     }
 
     #[cfg(windows)]

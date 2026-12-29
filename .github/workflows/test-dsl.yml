@@ -16,6 +16,8 @@
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
 #     services the user turned on start again with it; Docker from Ubuntu's own packages runs
 #     containers; and a second Ubuntu runs beside it, which starts, ends and is set up by itself
+#   desktops, for a run that is asked for some, has the boot job add each to that Ubuntu instead of
+#     all of this, on Linux and Windows on x86_64
 #
 # On Windows and macOS a distribution's processes run in compartments, which need the computer's
 # hypervisor. GitHub's ARM64 computers have none, so ARM64 is started on Linux, where a process
@@ -37,6 +39,11 @@ on:
         default: false
       only:
         description: "Of the tests on a started Ubuntu, run those with this in their name"
+        type: string
+        required: false
+        default: ""
+      desktops:
+        description: "Instead of all tests on a started Ubuntu, add these desktops to it, such as: zorin-18-core wildos-0.1"
         type: string
         required: false
         default: ""
@@ -83,10 +90,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: x86_64, os: ubuntu-latest, arch: x86_64, host: "" }
-          - { name: arm64, os: ubuntu-24.04-arm, arch: arm64, host: "" }
-          - { name: "arm64, macOS", os: ubuntu-24.04-arm, arch: arm64, host: macos }
+        # Desktops are started on x86_64 alone.
+        include: >-
+          ${{ fromJSON(inputs.desktops && '[{"name":"x86_64","os":"ubuntu-latest","arch":"x86_64","host":""}]'
+          || '[{"name":"x86_64","os":"ubuntu-latest","arch":"x86_64","host":""},
+          {"name":"arm64","os":"ubuntu-24.04-arm","arch":"arm64","host":""},
+          {"name":"arm64, macOS","os":"ubuntu-24.04-arm","arch":"arm64","host":"macos"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -204,7 +213,7 @@ jobs:
     name: Have SELinux and AppArmor at work together (${{ matrix.arch }})
     needs: kernel
     # The kernel for macOS that fails to build keeps this from nothing.
-    if: ${{ !cancelled() && !inputs.without_boot }}
+    if: ${{ !cancelled() && !inputs.without_boot && !inputs.desktops }}
     strategy:
       fail-fast: false
       matrix:
@@ -289,11 +298,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # By name: the compositor is linked with this computer's C library and brings its libxkbcommon,
-          # so they are those of the oldest distribution.
-          - { os: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, arch: arm64, target: aarch64-unknown-linux-musl }
+        # By name: the compositor is linked with this computer's C library and brings its libxkbcommon,
+        # so they are those of the oldest distribution.
+        include: >-
+          ${{ fromJSON(inputs.desktops && '[{"os":"ubuntu-24.04","arch":"x86_64","target":"x86_64-unknown-linux-musl"}]'
+          || '[{"os":"ubuntu-24.04","arch":"x86_64","target":"x86_64-unknown-linux-musl"},
+          {"os":"ubuntu-24.04-arm","arch":"arm64","target":"aarch64-unknown-linux-musl"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -307,6 +317,10 @@ jobs:
 
       - name: Make the first files
         run: bash subsystems/dsl/guest/first-files.sh "$PWD/dsl-first-files.cpio" ${{ matrix.arch }}
+
+      # What apps and the host hear of the compositor, which the windows on Windows are made of too.
+      - name: Test the compositor
+        run: cd subsystems/dsl && cargo test -p dsl-compositor
 
       # The guest's first program runs before there is a C library or a linker for it.
       - name: Check the first files
@@ -328,7 +342,7 @@ jobs:
       - name: Check the guest's CUDA libraries
         run: |
           # The names programs load CUDA and NVML by.
-          for library in libcuda.so.1 libnvidia-ml.so.1; do
+          for library in libcuda.so.1 libnvidia-ml.so.1 libcudart.so.12; do
             llvm-readelf -d "dsl-cuda-libraries/$library" | grep -F "[$library]"
           done
           # The versions the calls are linked by.
@@ -336,6 +350,17 @@ jobs:
           for call in cuInit cuMemAlloc_v2 cuLaunchKernel cuGetProcAddress_v2 cuGetExportTable; do
             grep -qw "$call" "$RUNNER_TEMP/calls" || { echo "libcuda.so.1 has no $call"; exit 1; }
           done
+          # Those of the runtime have its version, or a program says that they have none.
+          llvm-nm -D --defined-only dsl-cuda-libraries/libcudart.so.12 > "$RUNNER_TEMP/calls"
+          for call in cudaMalloc cudaLaunchKernel __cudaRegisterFatBinary; do
+            grep -q " $call@@libcudart.so.12$" "$RUNNER_TEMP/calls" || { echo "libcudart.so.12 has no $call"; exit 1; }
+          done
+          llvm-readelf -d dsl-cuda-libraries/libcudart.so.12 | grep -F "[libcuda.so.1]"
+          # A loader opens this one before any other library, for every program: it needs nothing.
+          llvm-nm -D --undefined-only dsl-cuda-libraries/dsl-audit.so > "$RUNNER_TEMP/needs"
+          if [ -s "$RUNNER_TEMP/needs" ]; then echo "dsl-audit.so needs:"; cat "$RUNNER_TEMP/needs"; exit 1; fi
+          LD_AUDIT="$PWD/dsl-cuda-libraries/dsl-audit.so" /bin/true 2> "$RUNNER_TEMP/said"
+          if [ -s "$RUNNER_TEMP/said" ]; then cat "$RUNNER_TEMP/said"; exit 1; fi
 
       - name: Upload the guest's CUDA libraries
         uses: actions/upload-artifact@v4
@@ -514,7 +539,7 @@ jobs:
   # of it can, and the log shows why it was not until then.
   hosts:
     name: Ask Windows on ARM64 for a hypervisor
-    if: ${{ !inputs.without_boot }}
+    if: ${{ !inputs.without_boot && !inputs.desktops }}
     runs-on: windows-11-arm
     timeout-minutes: 20
     outputs:
@@ -562,19 +587,54 @@ jobs:
           "boot=$(ConvertTo-Json -Compress @{ include = $hosts })" >> $env:GITHUB_OUTPUT
           exit 0
 
+  desktops:
+    name: Say where each desktop is added
+    if: ${{ inputs.desktops && !inputs.without_boot }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      boot: ${{ steps.say.outputs.boot }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # One that DSL does not have is told here, and not after the kernel was built. `room` is the most
+      # bytes that its image and its disk take.
+      - name: Say where each desktop is added
+        id: say
+        env:
+          DESKTOPS: ${{ inputs.desktops }}
+        run: |
+          read -ra all <<< "$DESKTOPS"
+          hosts=()
+          while read -r desktop; do
+            case "$desktop" in
+              gnome | kde) room=6000000000 ;;
+              *) room="$(awk -v id="$desktop" '$1 == id && $2 == "x86_64" && $3 == "iso" { printf "%.0f", $5 + $6 }' subsystems/dsl/distros/pins)" ;;
+            esac
+            if [ -z "$room" ]; then echo "::error::DSL has no desktop called '$desktop' for x86_64"; exit 1; fi
+            for os in ubuntu-latest windows-latest; do
+              hosts+=("{\"os\":\"$os\",\"arch\":\"x86_64\",\"desktop\":\"$desktop\",\"room\":\"$room\"}")
+            done
+          done < <(printf '%s\n' "${all[@]}" | sort -u)
+          boot="{\"include\":[$(IFS=,; echo "${hosts[*]}")]}"
+          echo "$boot"
+          echo "boot=$boot" >> "$GITHUB_OUTPUT"
+
   boot:
-    name: Start Ubuntu 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [kernel, guest, x-server, hosts]
+    name: >-
+      ${{ matrix.desktop && format('Add {0} to Ubuntu 24.04', matrix.desktop) || 'Start Ubuntu 24.04' }}
+      on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
+    needs: [kernel, guest, x-server, hosts, desktops]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
-    if: ${{ !cancelled() && !inputs.without_boot && !inputs.only_labels }}
+    if: ${{ !cancelled() && !inputs.without_boot && !inputs.only_labels && (!inputs.desktops || needs.desktops.result == 'success') }}
     strategy:
       fail-fast: false
       # One line for each host and processor, as the hosts job said them. Its own failure does not
       # keep the others from being started.
       matrix: >-
-        ${{ fromJSON(needs.hosts.outputs.boot || '{"include":[{"os":"windows-latest","arch":"x86_64"},
+        ${{ fromJSON(needs.desktops.outputs.boot || needs.hosts.outputs.boot || '{"include":[{"os":"windows-latest","arch":"x86_64"},
         {"os":"ubuntu-latest","arch":"x86_64"},{"os":"ubuntu-24.04-arm","arch":"arm64"}]}') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
@@ -652,7 +712,7 @@ jobs:
       # cost of the counting in it.
       - name: Put DSL's programs together
         env:
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ matrix.desktop && 'two::x_fr39_' || inputs.only }}
         run: |
           programs="$PWD/.scratch/dsl-boot/programs"
           mv .scratch/dsl-boot/kernel/vmlinux "$programs/vmlinux"
@@ -712,7 +772,8 @@ jobs:
       # seconds the step names, is stopped, and on Windows says first where each of its threads is.
       - name: Say how a test on Ubuntu runs
         env:
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ matrix.desktop && 'two::x_fr39_' || inputs.only }}
+          DESKTOP: ${{ matrix.desktop }}
         run: |
           root="$GITHUB_WORKSPACE" state="$HOME/dsl-test"
           if [ "$RUNNER_OS" = Windows ]; then
@@ -723,6 +784,7 @@ jobs:
             echo "DSL_TEST_IMAGE=$root/.scratch/dsl-boot/image/image"
             echo "DSL_TEST_DISTRIBUTION=$DISTRIBUTION"
             echo "DSL_TEST_SECOND=$SECOND"
+            echo "DSL_TEST_DESKTOP=$DESKTOP"
             echo "DSL_TEST_STATE=$state"
             echo "DSL_TEST_ONLY=$ONLY"
           } >> "$GITHUB_ENV"
@@ -863,7 +925,7 @@ jobs:
       # What the same computer needs for it without DSL, beside what the test above measured.
       - name: Time a container of the runner's own Docker
         if: >-
-          ${{ !cancelled() && runner.os == 'Linux' && contains(
+          ${{ !cancelled() && runner.os == 'Linux' && !matrix.desktop && contains(
           'docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl', inputs.only) }}
         continue-on-error: true
         run: |
@@ -900,7 +962,7 @@ jobs:
 
       # With what a first start reads in it, as a release has it.
       - name: Keep the list of Ubuntu's pieces
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !matrix.desktop }}
         uses: actions/upload-artifact@v4
         with:
           name: dsl-pieces-recorded-${{ matrix.os }}
@@ -914,10 +976,38 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh two::l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way 1800
 
+      # Its image is downloaded by DSL, as for a user, and goes with this computer: no cache has room for it.
+      # Beside it are Ubuntu, a copy of its image and what the test writes.
+      - name: Look whether there is room for the desktop
+        if: ${{ matrix.desktop }}
+        env:
+          ROOM: ${{ matrix.room }}
+        run: |
+          mkdir -p "$DSL_TEST_STATE"
+          needed=$((ROOM + 4000000000))
+          free() { echo $(($(df -k --output=avail "$DSL_TEST_STATE" | tail -n 1) * 1024)); }
+          echo "needed: $needed, free: $(free)"
+          if [ "$(free)" -lt "$needed" ] && [ "$RUNNER_OS" = Linux ]; then
+            # What the runner has for other projects.
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+            echo "free now: $(free)"
+          fi
+          [ "$(free)" -ge "$needed" ] || { echo "::error::there is no room for this desktop"; exit 1; }
+
+      - name: Add a desktop that has files of its own
+        if: ${{ matrix.desktop && matrix.desktop != 'gnome' && matrix.desktop != 'kde' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh two::x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace 3000
+
+      - name: Add a desktop that is packages of Ubuntu
+        if: ${{ matrix.desktop == 'gnome' || matrix.desktop == 'kde' }}
+        working-directory: subsystems/dsl
+        run: bash ../../.scratch/dsl-boot/test.sh two::x_fr39_a_desktop_of_packages_comes_and_goes_among_the_same_files 3000
+
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.
       - name: Run a program in place of another
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && !matrix.desktop }}
         working-directory: dsx
         run: |
           export DSX_TEST_KERNEL_IMAGE="$GITHUB_WORKSPACE/.scratch/dsl-boot/programs/vmlinux"
@@ -931,7 +1021,7 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: dsl-programs-${{ matrix.os }}
+          name: dsl-programs-${{ matrix.os }}${{ matrix.desktop && format('-{0}', matrix.desktop) }}
           path: |
             .scratch/dsl-boot/programs/dsl*
             .scratch/dsl-boot/programs/dsx-*

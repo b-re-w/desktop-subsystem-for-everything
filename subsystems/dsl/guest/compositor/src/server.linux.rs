@@ -34,7 +34,7 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{BufferFormats, Monitors};
@@ -91,7 +91,7 @@ use self::frames::{buffer_image, KeptSurfaces, SHM_FORMATS};
 use self::link::{Host, Key, Link, LinkEvent};
 use self::pictures::{Pictures, Screen};
 use self::windows::Window;
-use crate::clock::Clock;
+use crate::clock::{period_of, Clock};
 use crate::units::X11_FOLDER;
 
 /// A monitor of the host, as the apps see it.
@@ -228,8 +228,101 @@ fn refuse(displays: [&UnixListener; 2]) {
     }
 }
 
-/// Runs as the user `uid` until the last app has gone. systemd has the displays then, and starts this program again for the
-/// next app, also for one that connected meanwhile.
+impl State {
+    /// What apps find, with a monitor of its own until the host says which there are.
+    fn new(
+        events: &EventLoop<'static, State>,
+        display: &Display<State>,
+        link: link::Link,
+    ) -> Result<State, Box<dyn Error>> {
+        let dh = display.handle();
+        let mut seats = SeatState::new();
+        let mut seat: Seat<State> = seats.new_wl_seat(&dh, "host");
+        // The host says which keys there are; until then they are a plain keyboard's.
+        let keyboard = seat.add_keyboard(XkbConfig::default(), 500, 30)?;
+        let pointer = seat.add_pointer();
+        let touch = seat.add_touch();
+
+        let globals = Globals {
+            activation: XdgActivationState::new::<State>(&dh),
+            dialogs: XdgDialogState::new::<State>(&dh),
+            decoration: XdgDecorationState::new::<State>(&dh),
+            viewporter: ViewporterState::new::<State>(&dh),
+            fractional_scale: FractionalScaleManagerState::new::<State>(&dh),
+            single_pixel: SinglePixelBufferState::new::<State>(&dh),
+            content_type: ContentTypeState::new::<State>(&dh),
+            presentation: PresentationState::new::<State>(&dh, libc::CLOCK_MONOTONIC as u32),
+            relative_pointer: RelativePointerManagerState::new::<State>(&dh),
+            pointer_constraints: PointerConstraintsState::new::<State>(&dh),
+            cursor_shape: CursorShapeManagerState::new::<State>(&dh),
+            tablets: TabletManagerState::new::<State>(&dh),
+            icons: XdgToplevelIconManager::new::<State>(&dh),
+            text_input: text_input::global(&dh),
+        };
+        let mut state = State {
+            handle: events.handle(),
+            signal: events.get_signal(),
+            display: dh.clone(),
+            host: None,
+            link,
+            linked: false,
+            has_served: false,
+            answered: false,
+            apps_connected: Arc::default(),
+            apps_waiting: Vec::new(),
+            loans: None,
+            pictures: None,
+            kept: HashMap::new(),
+            buffers: HashMap::new(),
+            clock: Clock::new(Instant::now()),
+            ticking: false,
+            refreshes: 0,
+            windows: BTreeMap::new(),
+            next_window: 1,
+            monitors: Vec::new(),
+            host_places_popups: false,
+            apps: crate::apps::Apps::of_this_system(),
+            compositor: CompositorState::new_v6::<State>(&dh),
+            shm: ShmState::new::<State>(&dh, SHM_FORMATS),
+            dmabuf: DmabufState::new(),
+            dmabuf_global: None,
+            _outputs: OutputManagerState::new_with_xdg_output::<State>(&dh),
+            xdg_shell: XdgShellState::new::<State>(&dh),
+            kde_decoration: KdeDecorationState::new::<State>(&dh, KdeDefault::Server),
+            data_device: DataDeviceState::new::<State>(&dh),
+            primary: PrimarySelectionState::new::<State>(&dh),
+            xwayland_shell: XWaylandShellState::new::<State>(&dh),
+            globals,
+            seats,
+            seat,
+            keyboard,
+            pointer,
+            touch,
+            input: input::Input::default(),
+            text: text_input::TextInputs::default(),
+            clips: clips::Clips::default(),
+            pen: pen::Pen::default(),
+            x11: xwayland::X11::default(),
+        };
+        state.set_layout(crate::keymap::plain_layout());
+        // An app that starts before the host said what monitors it has finds one all the same.
+        state.set_monitors(Monitors {
+            host_places_popups: false,
+            monitors: vec![dsx_guest_windows::types::Monitor {
+                name: "host".to_owned(),
+                area: Some(windows::rect(0, 0, 1920, 1080)),
+                work_area: Some(windows::rect(0, 0, 1920, 1080)),
+                scale_120: 120,
+                refresh_mhz: 60_000,
+                main: true,
+            }],
+        });
+        Ok(state)
+    }
+}
+
+/// Runs as the user `uid` until the last app has gone. systemd has the displays then, and starts this
+/// program again for the next app, also for one that connected meanwhile.
 pub fn run(uid: u32) -> Result<(), Box<dyn Error>> {
     let (wayland, x11) = displays()?;
     let ready = devices::hold().and_then(|()| devices::become_user(uid));
@@ -237,91 +330,9 @@ pub fn run(uid: u32) -> Result<(), Box<dyn Error>> {
     let mut events: EventLoop<'static, State> = EventLoop::try_new()?;
     let handle = events.handle();
     let display: Display<State> = Display::new()?;
-    let dh = display.handle();
-
-    let mut seats = SeatState::new();
-    let mut seat: Seat<State> = seats.new_wl_seat(&dh, "host");
-    // The host says which keys there are; until then they are a plain keyboard's.
-    let keyboard = seat.add_keyboard(XkbConfig::default(), 500, 30)?;
-    let pointer = seat.add_pointer();
-    let touch = seat.add_touch();
-
-    let globals = Globals {
-        activation: XdgActivationState::new::<State>(&dh),
-        dialogs: XdgDialogState::new::<State>(&dh),
-        decoration: XdgDecorationState::new::<State>(&dh),
-        viewporter: ViewporterState::new::<State>(&dh),
-        fractional_scale: FractionalScaleManagerState::new::<State>(&dh),
-        single_pixel: SinglePixelBufferState::new::<State>(&dh),
-        content_type: ContentTypeState::new::<State>(&dh),
-        presentation: PresentationState::new::<State>(&dh, libc::CLOCK_MONOTONIC as u32),
-        relative_pointer: RelativePointerManagerState::new::<State>(&dh),
-        pointer_constraints: PointerConstraintsState::new::<State>(&dh),
-        cursor_shape: CursorShapeManagerState::new::<State>(&dh),
-        tablets: TabletManagerState::new::<State>(&dh),
-        icons: XdgToplevelIconManager::new::<State>(&dh),
-        text_input: text_input::global(&dh),
-    };
     let (sender, receiver) = channel::channel();
     let link = link::start(distribution(), sender)?;
-    let mut state = State {
-        handle: handle.clone(),
-        signal: events.get_signal(),
-        display: dh.clone(),
-        host: None,
-        link,
-        linked: false,
-        has_served: false,
-        answered: false,
-        apps_connected: Arc::default(),
-        apps_waiting: Vec::new(),
-        loans: None,
-        pictures: None,
-        kept: HashMap::new(),
-        buffers: HashMap::new(),
-        clock: Clock::new(Instant::now()),
-        ticking: false,
-        refreshes: 0,
-        windows: BTreeMap::new(),
-        next_window: 1,
-        monitors: Vec::new(),
-        host_places_popups: false,
-        apps: crate::apps::Apps::of_this_system(),
-        compositor: CompositorState::new_v6::<State>(&dh),
-        shm: ShmState::new::<State>(&dh, SHM_FORMATS),
-        dmabuf: DmabufState::new(),
-        dmabuf_global: None,
-        _outputs: OutputManagerState::new_with_xdg_output::<State>(&dh),
-        xdg_shell: XdgShellState::new::<State>(&dh),
-        kde_decoration: KdeDecorationState::new::<State>(&dh, KdeDefault::Server),
-        data_device: DataDeviceState::new::<State>(&dh),
-        primary: PrimarySelectionState::new::<State>(&dh),
-        xwayland_shell: XWaylandShellState::new::<State>(&dh),
-        globals,
-        seats,
-        seat,
-        keyboard,
-        pointer,
-        touch,
-        input: input::Input::default(),
-        text: text_input::TextInputs::default(),
-        clips: clips::Clips::default(),
-        pen: pen::Pen::default(),
-        x11: xwayland::X11::default(),
-    };
-    state.set_layout(crate::keymap::plain_layout());
-    // An app that starts before the host said what monitors it has finds one all the same.
-    state.set_monitors(Monitors {
-        host_places_popups: false,
-        monitors: vec![dsx_guest_windows::types::Monitor {
-            name: "host".to_owned(),
-            area: Some(windows::rect(0, 0, 1920, 1080)),
-            work_area: Some(windows::rect(0, 0, 1920, 1080)),
-            scale_120: 120,
-            refresh_mhz: 60_000,
-            main: true,
-        }],
-    });
+    let mut state = State::new(&events, &display, link)?;
 
     handle.insert_source(
         Generic::new(
@@ -481,8 +492,11 @@ impl State {
             Body::ImeCommit(commit) => self.ime_commit(commit),
             Body::ImeDeleteSurrounding(deletion) => self.ime_delete(deletion),
             Body::DisplayVsync(vsync) => {
-                self.clock
-                    .told(Instant::now(), vsync.since_vblank_ns, vsync.period_ns)
+                let rates = self.monitors.iter().map(|one| one.about.refresh_mhz);
+                let screens: Vec<Duration> =
+                    rates.filter(|rate| *rate > 0).map(period_of).collect();
+                let (since, period) = (vsync.since_vblank_ns, vsync.period_ns);
+                self.clock.told(Instant::now(), since, period, &screens)
             }
             Body::Monitors(monitors) => {
                 self.set_monitors(monitors);
@@ -762,3 +776,7 @@ smithay::delegate_cursor_shape!(State);
 smithay::delegate_data_device!(State);
 smithay::delegate_primary_selection!(State);
 smithay::delegate_xwayland_shell!(State);
+
+#[cfg(test)]
+#[path = "server/tests.linux.rs"]
+mod tests;

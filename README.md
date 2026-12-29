@@ -89,8 +89,8 @@ Canonical ends its standard support.
 
 Each installed distribution runs on a kernel process of its own. Desktops are added to a
 distribution and share its kernel: `dsl desktop <distribution>` lists them. GNOME and KDE
-Plasma are packages of Ubuntu, so your programs stay available. Zorin OS Core has a file system
-of its own, so programs are installed there again.
+Plasma are packages of Ubuntu, so your programs stay available. Zorin OS Core and Wild OS (a
+beta) are for x86_64 and have a file system of their own, so programs are installed there again.
 
 <p align="center">
   <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS" width="860">
