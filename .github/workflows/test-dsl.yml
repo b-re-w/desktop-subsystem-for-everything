@@ -734,10 +734,11 @@ jobs:
           name: dsl-renderer-${{ matrix.arch }}
           path: .scratch/dsl-boot/renderer
 
-      # The runner has a Vulkan loader and no GPU, so what draws is Mesa's lavapipe, on the
-      # processor. Its programs are elevated, and the loader then takes drivers from the registry and
-      # not from the environment. The renderer takes the driver the environment names, once it finds
-      # it registered.
+      # The runner has a Vulkan loader and no GPU, so what draws is Mesa's Dozen, Vulkan on Direct3D 12, on
+      # the processor. Not its lavapipe, which on Windows shares no memory with another device, as every
+      # GPU's driver does: an app's picture would never be the window's. The programs here are elevated,
+      # and the loader then takes drivers from the registry and not from the environment. The renderer
+      # takes the driver the environment names, once it finds it registered.
       - name: Register a Vulkan driver that draws with the processor
         if: runner.os == 'Windows'
         # Only the test of apps that draw with the GPU needs it.
@@ -747,20 +748,40 @@ jobs:
           # A program that fails ends the step at its line, with its name and its exit code.
           $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) { throw 'this runner has no Vulkan loader' }
-          $name = "mesa-lavapipe-${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}-26.2.5"
-          Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.2.5/$name.7z" -OutFile "$env:RUNNER_TEMP\lavapipe.7z"
-          $folder = (New-Item -ItemType Directory -Force .scratch/lavapipe).FullName
+          $arch = '${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}'
+          $name = "mesa-dzn-$arch-26.2.5"
+          Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.2.5/$name.7z" -OutFile "$env:RUNNER_TEMP\dzn.7z"
+          $folder = (New-Item -ItemType Directory -Force .scratch/dzn).FullName
           # In quotes: PowerShell takes an -o with a dot after it for two words.
-          & "$env:ProgramFiles\7-Zip\7z.exe" x "$env:RUNNER_TEMP\lavapipe.7z" "-o$folder" -y
-          if (-not (Test-Path "$folder\vulkan_lvp.dll")) { throw "there is no vulkan_lvp.dll in $name.7z: $((Get-ChildItem $folder).Name -join ', ')" }
-          $manifest = "$folder\dsl_lvp_icd.json"
-          @{ file_format_version = '1.0.1'; ICD = @{ api_version = '1.4.354'; library_path = "$folder\vulkan_lvp.dll" } } |
+          & "$env:ProgramFiles\7-Zip\7z.exe" x "$env:RUNNER_TEMP\dzn.7z" "-o$folder" -y
+          if (-not (Test-Path "$folder\vulkan_dzn.dll")) { throw "there is no vulkan_dzn.dll in $name.7z: $((Get-ChildItem $folder).Name -join ', ')" }
+          # It does not start without the validator of shaders, which the runner's Windows SDK has.
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $dxil = Get-ChildItem -Recurse "$kits\Redist\D3D\$arch", "$kits\bin" -Filter dxil.dll -ErrorAction SilentlyContinue |
+            Where-Object FullName -match "\\$arch\\" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dxil) { throw "no $arch dxil.dll in the runner's Windows SDK" }
+          Copy-Item $dxil.FullName $folder -Force
+          Copy-Item $dxil.FullName "$env:SystemRoot\System32\dxil.dll" -Force
+          $manifest = "$folder\dsl_dzn_icd.json"
+          @{ file_format_version = '1.0.1'; ICD = @{ api_version = '1.2.0'; library_path = "$folder\vulkan_dzn.dll" } } |
             ConvertTo-Json | Set-Content -Path $manifest -Encoding utf8
           $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
           New-Item -Path $key -Force | Out-Null
           New-ItemProperty -Path $key -Name $manifest -Value 0 -PropertyType DWord -Force | Out-Null
           "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
           "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+
+      # Here alone: what a program had in memory may be the user's own on anybody's computer.
+      - name: Have Windows keep what a renderer that crashes had in memory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\dsl-gfx.exe'
+          $folder = (New-Item -ItemType Directory -Force .scratch/dsl-boot/crashes).FullName
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value $folder -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -Value 5 -PropertyType DWord -Force | Out-Null
 
       - name: Download the list of Ubuntu's pieces
         uses: actions/download-artifact@v4
@@ -814,6 +835,7 @@ jobs:
           export RUSTFLAGS="-C target-feature=+crt-static"
           (cd subsystems/dsl && cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
           cp subsystems/dsl/target/renderer/release/dsl-gfx.exe .scratch/dsl-boot/programs
+          cp subsystems/dsl/target/renderer/release/dsl_gfx.pdb .scratch/dsl-boot/programs
 
       - name: Let the container make its user namespace
         if: runner.os == 'Linux'
@@ -1091,6 +1113,19 @@ jobs:
             timeout 300 cargo test -p dsx-process --test exec_linux -- --ignored --exact --nocapture \
             x_fr4_a_program_runs_in_place_of_another_wherever_the_kernel_puts_it
 
+      - name: Say where the graphics renderer crashed
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $arch = '${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}'
+          $debugger = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\$arch\cdb.exe"
+          $symbols = "$PWD\.scratch\dsl-boot\programs;srv*"
+          foreach ($dump in Get-ChildItem .scratch/dsl-boot/crashes -Filter *.dmp) {
+            "== $($dump.Name)"
+            & $debugger -z $dump.FullName -y $symbols -c '.lines; .ecxr; k 40; .echo == the other threads; ~*k 12; q'
+          }
+          exit 0
+
       # What a program says of where it ended is read with the program itself.
       - name: Keep DSL's programs of a failed run
         if: ${{ failure() }}
@@ -1100,4 +1135,5 @@ jobs:
           path: |
             .scratch/dsl-boot/programs/dsl*
             .scratch/dsl-boot/programs/dsx-*
+            .scratch/dsl-boot/crashes
           retention-days: 7
