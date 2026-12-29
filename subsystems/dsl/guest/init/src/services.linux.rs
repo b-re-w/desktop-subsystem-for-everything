@@ -84,6 +84,22 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "bluetooth.service",
             // A server on a port, which the user has to ask for.
             "avahi-daemon.service",
+            // A guard of the USB ports, and a switch between two graphics cards.
+            "usbguard.service",
+            "usbguard-dbus.service",
+            "switcheroo-control.service",
+            // They wait for a computer's own disks: to take them apart, and to turn the computer off once
+            // the one it started from is pulled out.
+            "blk-availability.service",
+            "emerg-shutdown.service",
+            // What a system does only while it runs from its installer's medium.
+            "live-hardener.service",
+            "live-mode-apparmor.service",
+            // The files of a kernel that is not used, and the power of a virtual machine.
+            "remove-system-map.service",
+            "suppress-power-management-in-vms.service",
+            // A door to root's work for each user that logs in.
+            "leapctl@.service",
         ],
     ),
     (
@@ -95,12 +111,17 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "tracker-miner-rss-3.service",
             "localsearch-3.service",
             "localsearch-control-3.service",
+            "kde-baloo.service",
             // The servers of a desktop's calendar and contacts.
             "evolution-source-registry.service",
             "evolution-calendar-factory.service",
             "evolution-addressbook-factory.service",
             // It waits for a telephone.
             "zorin-connect.service",
+            // They wait for USB and Bluetooth devices and for the power button, all of which are the host's.
+            "usbguard-notifier.service",
+            "mpris-proxy.service",
+            "wildos-shutdown-guard.service",
         ],
     ),
 ];
@@ -644,6 +665,23 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn x_fr39_what_waits_for_a_computers_own_disks_stays_down() {
+        let early = "etc/systemd/system/sysinit.target.wants";
+        let wild = [
+            "blk-availability",
+            "emerg-shutdown",
+            "live-hardener",
+            "live-mode-apparmor",
+            "remove-system-map",
+            "suppress-power-management-in-vms",
+        ]
+        .map(|unit| format!("{early}/{unit}.service"));
+        let disks = Disks::new("wild", &wild.each_ref().map(String::as_str), &[]);
+        let hidden = wild.map(|path| format!("/{path}"));
+        assert_eq!(disks.kept_down(), (hidden.to_vec(), vec![]));
     }
 
     #[test]
