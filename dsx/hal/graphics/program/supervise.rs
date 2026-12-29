@@ -1183,14 +1183,21 @@ impl<H> Default for GuestStreams<H> {
 }
 
 impl<H> GuestStreams<H> {
-    /// A program of the guest connected.
-    pub fn came(&mut self, kind: GraphicsStreamKind, handle: H) {
+    /// A program of the guest connected. The number the connection goes by.
+    pub fn came(&mut self, kind: GraphicsStreamKind, handle: H) -> u64 {
+        let stream = self.next;
         self.waiting.push_back(GuestStreamHeld {
-            stream: self.next,
+            stream,
             kind,
             handle,
         });
         self.next += 1;
+        stream
+    }
+
+    /// Whether `stream` waits for a renderer.
+    pub fn waits(&self, stream: u64) -> bool {
+        self.waiting.iter().any(|held| held.stream == stream)
     }
 
     /// Gives what waits to the renderer through `give`, in the order it came, until `give` says

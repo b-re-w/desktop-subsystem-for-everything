@@ -31,7 +31,8 @@ use dsx_gfx_sys::EntryPoints;
 use dsx_hal::render_gpu::request::GpuRequest;
 use dsx_process::link_listener::{handed, Carries};
 use dsx_protocol::renderer::types::{
-    envelope::Body, FrameDone, FramePath, GuestStream, GuestStreamTaken, Note, Start, Started,
+    envelope::Body, FrameDone, FramePath, GuestStream, GuestStreamEnded, GuestStreamTaken, Note,
+    Start, Started,
 };
 use dsx_protocol::renderer::{decode_body, send};
 use dsx_transport::{Connection, Listener, TransportError};
@@ -387,7 +388,7 @@ fn serve_given(
     }
     // SAFETY: the window manager duplicated the handle into this process for it to own.
     let pipe = unsafe { OwnedHandle::from_raw_handle(given.handle as usize as _) };
-    let kind = kind_told(given.kind());
+    let (kind, stream) = (kind_told(given.kind()), given.stream);
     let (renderer, noting) = (Arc::clone(renderer), Arc::clone(link));
     let serve = move || match kind {
         GraphicsStreamKind::Memory => renderer.take_memory(pipe),
@@ -402,6 +403,7 @@ fn serve_given(
             if let Err(why) = serve() {
                 noting.note(&format!("a stream of the guest's ended: {why}"));
             }
+            noting.send(Body::GuestStreamEnded(GuestStreamEnded { stream }));
         });
     match served {
         Ok(_) => {

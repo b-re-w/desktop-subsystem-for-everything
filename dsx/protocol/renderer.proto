@@ -230,6 +230,13 @@ message GuestStreamTaken {
   uint64 stream = 1;
 }
 
+// Renderer to window manager: a connection it had taken ended. The pipe a program keeps for as
+// long as it lives (GUEST_STREAM_KIND_PROCESS) says so that the program is done with the renderer,
+// which may end once none is left.
+message GuestStreamEnded {
+  uint64 stream = 1;
+}
+
 // Renderer to window manager: display `display_id` has a new frame in a color buffer of
 // `width` x `height` pixels; where does it go? The renderer waits for the Target with the
 // same `request`.
@@ -430,5 +437,6 @@ message Envelope {
     GuestStreamTaken guest_stream_taken = 21;
     GraphicsHolders graphics_holders = 22;
     DisplayTop display_top = 23;
+    GuestStreamEnded guest_stream_ended = 24;
   }
 }

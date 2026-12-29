@@ -19,6 +19,7 @@ use dsx_base::background_process::{Background, BackgroundChild};
 use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
 use dsx_hal::graphics_state::GraphicsState;
 use dsx_hal::render_gpu::request::{describe_outcome, GpuRequest};
+use dsx_protocol::queue::{Bell, Bells};
 use dsx_protocol::renderer::types::{
     envelope::Body, DisplayTop, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest,
     Start, Started, Target, TargetRequest,
@@ -40,7 +41,8 @@ use crate::names::names;
 use crate::supervise::{
     describe_device_state, describe_exit_code, told_kind, Given, GuestStreams, Launched, Pending,
     RendererChild, RendererHandler, RendererLauncher, RendererLink, RendererProcessMemory,
-    TextureBook, ADDRESS_VARIABLE, HELLO_TIMEOUT, QUESTION_TIMEOUT, WINDOW_MANAGER_ARGUMENT,
+    RendererWanted, TextureBook, ADDRESS_VARIABLE, HELLO_TIMEOUT, QUESTION_TIMEOUT,
+    WINDOW_MANAGER_ARGUMENT,
 };
 use crate::vulkan_driver::VulkanDriverSetting;
 use crate::words::{
@@ -407,6 +409,9 @@ struct State {
     told: Option<Option<String>>,
     /// The guest's connections the renderer has not taken yet, where this process takes them.
     streams: GuestStreams<OwnedHandle>,
+    /// The connections that programs of the guest keep open for as long as they live: those that
+    /// are open here or in the renderer.
+    programs: HashSet<u64>,
     /// Displays whose texture could not be handed over, logged once each.
     refused: HashSet<u32>,
 }
@@ -433,6 +438,8 @@ pub struct RendererClient {
     device_told: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     /// Told when a renderer ended: the guest's connections went with it.
     ended: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Rung when the first program of the guest came, and when the last is gone.
+    used: Bells,
 }
 
 impl RendererClient {
@@ -478,6 +485,7 @@ impl RendererClient {
             device_changes: AtomicU64::new(0),
             device_told: Mutex::new(Vec::new()),
             ended: Mutex::new(None),
+            used: Bells::default(),
         })
     }
 
@@ -553,8 +561,8 @@ impl RendererClient {
                 return;
             }
             state.guest = guest;
-            state.streams.guest_ended();
         }
+        self.forget_streams();
         self.tell_guest();
     }
 
@@ -583,7 +591,12 @@ impl RendererClient {
     /// A program of the guest, or its kernel, connected for `kind`. The connection waits here
     /// while no renderer runs.
     pub fn stream_came(&self, kind: GraphicsStreamKind, pipe: OwnedHandle) {
-        self.lock().streams.came(kind, pipe);
+        self.programs(|state| {
+            let stream = state.streams.came(kind, pipe);
+            if kind == GraphicsStreamKind::ProcessPipe {
+                state.programs.insert(stream);
+            }
+        });
         self.give_streams();
     }
 
@@ -626,7 +639,24 @@ impl RendererClient {
     /// Lets go of the guest's connections that wait for a renderer: none can run, and whoever
     /// waits for an answer on one hears of it by its end.
     pub fn forget_streams(&self) {
-        self.lock().streams.guest_ended();
+        self.programs(|state| {
+            state.streams.guest_ended();
+            state.programs.clear();
+        });
+    }
+
+    /// Changes which programs of the guest there are, and says so when there are some now and were
+    /// none, or the other way.
+    fn programs(&self, change: impl FnOnce(&mut State)) {
+        let changed = {
+            let mut state = self.lock();
+            let before = state.programs.is_empty();
+            change(&mut state);
+            before != state.programs.is_empty()
+        };
+        if changed {
+            self.used.ring();
+        }
     }
 
     /// The frames of `display_id` start `rows` rows below the top of the textures the sink gives,
@@ -731,6 +761,23 @@ impl RendererClient {
     }
 }
 
+/// The renderer runs while a program of the guest is connected to it, and no longer.
+impl RendererWanted for RendererClient {
+    fn wanted(&self) -> bool {
+        !self.lock().programs.is_empty()
+    }
+
+    fn changes_at(&self) -> Option<Instant> {
+        None
+    }
+
+    fn ring_on_want_change(&self, bell: &Bell) {
+        self.used.add(bell.clone());
+    }
+
+    fn settle(&self) {}
+}
+
 impl RendererHandler for RendererClient {
     fn start(&self) -> Start {
         start_with(&self.request, self.vulkan, self.ports)
@@ -809,6 +856,9 @@ impl RendererHandler for RendererClient {
                 }
             }
             Body::GuestStreamTaken(taken) => self.lock().streams.taken(taken.stream),
+            Body::GuestStreamEnded(ended) => self.programs(|state| {
+                state.programs.remove(&ended.stream);
+            }),
             Body::MemoryReport(report) => self.memory.complete(report.request, report),
             Body::DeviceState(state) => {
                 // The window manager's thread is told, looks at this and takes the change as a
@@ -836,13 +886,15 @@ impl RendererHandler for RendererClient {
     }
 
     fn disconnected(&self) {
-        {
-            let mut state = self.lock();
+        self.programs(|state| {
             state.link = None;
             state.told = None;
             state.streams.renderer_ended();
+            // Those the renderer had are gone with it: their programs call again.
+            let streams = &state.streams;
+            state.programs.retain(|stream| streams.waits(*stream));
             *self.process.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
+        });
         if let Some(ended) = &*self.ended.lock().unwrap_or_else(|e| e.into_inner()) {
             ended();
         }
@@ -906,7 +958,7 @@ impl DisplayPresenter for RendererClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_protocol::renderer::types::DeviceState;
+    use dsx_protocol::renderer::types::{DeviceState, GuestStreamEnded, GuestStreamTaken};
 
     fn client() -> Arc<RendererClient> {
         RendererClient::new(GpuRequest::Ranking, (0, 0), Arc::default(), None)
@@ -993,5 +1045,49 @@ mod tests {
             made.contains("made its GPU device again (number 2"),
             "{made}"
         );
+    }
+
+    /// A connection as the window manager is given one, which nobody writes to.
+    fn pipe() -> OwnedHandle {
+        std::fs::File::open("NUL").unwrap().into()
+    }
+
+    #[test]
+    fn l_fr4_a_renderer_is_wanted_while_a_program_of_the_guest_is_connected() {
+        let client = client();
+        let link = RendererLink::detached();
+        let bell = Bell::new();
+        client.ring_on_want_change(&bell);
+        assert!(!client.wanted());
+        // The commands of a program do not keep it: they end with the program.
+        client.stream_came(GraphicsStreamKind::Command, pipe());
+        assert!(!client.wanted());
+        client.stream_came(GraphicsStreamKind::ProcessPipe, pipe());
+        assert!(client.wanted());
+        let ended = |stream| Body::GuestStreamEnded(GuestStreamEnded { stream });
+        client.message(ended(1), &link);
+        assert!(client.wanted());
+        client.message(ended(2), &link);
+        assert!(!client.wanted());
+        let mut seen = 0;
+        assert!(bell.wait(&mut seen), "nobody was told");
+    }
+
+    #[test]
+    fn l_fr4_programs_that_wait_have_the_next_renderer_and_those_of_the_last_do_not() {
+        let client = client();
+        for _ in 0..2 {
+            client.stream_came(GraphicsStreamKind::ProcessPipe, pipe());
+        }
+        // The renderer took the first and has not said so of the second.
+        client.lock().streams.give(|_| true);
+        client.message(
+            Body::GuestStreamTaken(GuestStreamTaken { stream: 1 }),
+            &RendererLink::detached(),
+        );
+        client.disconnected();
+        assert_eq!(client.lock().programs, HashSet::from([2]));
+        client.forget_streams();
+        assert!(!client.wanted());
     }
 }

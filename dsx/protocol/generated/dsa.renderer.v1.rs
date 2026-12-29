@@ -133,6 +133,14 @@ pub struct GuestStreamTaken {
     #[prost(uint64, tag = "1")]
     pub stream: u64,
 }
+/// Renderer to window manager: a connection it had taken ended. The pipe a program keeps for as
+/// long as it lives (GUEST_STREAM_KIND_PROCESS) says so that the program is done with the renderer,
+/// which may end once none is left.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestStreamEnded {
+    #[prost(uint64, tag = "1")]
+    pub stream: u64,
+}
 /// Renderer to window manager: display `display_id` has a new frame in a color buffer of
 /// `width` x `height` pixels; where does it go? The renderer waits for the Target with the
 /// same `request`.
@@ -377,7 +385,7 @@ pub struct GraphicsHolders {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -431,6 +439,8 @@ pub mod envelope {
         GraphicsHolders(super::GraphicsHolders),
         #[prost(message, tag = "23")]
         DisplayTop(super::DisplayTop),
+        #[prost(message, tag = "24")]
+        GuestStreamEnded(super::GuestStreamEnded),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
