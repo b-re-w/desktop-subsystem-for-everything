@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 
-use super::{program, shell, Shell};
+use super::{program, shell, Shell, AS_ROOT, USER};
 
 /// How long an app may take to its first picture on a computer that does much else.
 const SHOWN: Duration = Duration::from_secs(120);
@@ -207,11 +207,12 @@ impl Drop for Log<'_> {
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
     let shell = shell("windows");
+    shell.has_a_user();
     let _log = Log(&shell);
     shell.say_faults();
     shell.update();
     let packages = ["foot", "xterm", "xwayland"];
-    shell.must(&[&["apt-get", "install", "--yes"][..], &packages].concat());
+    shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
     assert!(task_windows_of(&WINDOW_NAMES).is_empty());
 
     let mut known: Vec<isize> = Vec::new();
@@ -272,78 +273,105 @@ impl Shell {
     }
 }
 
-/// The app is typed in a shell, as the user, as root and by `sudo`, while another shell stays open.
+/// The app is typed in a shell, by the default user, another one, root and `sudo`, while another shell stays
+/// open.
 #[test]
 #[ignore = "needs DSL's kernel and a distribution's image"]
 fn l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window() {
     let shell = shell("shell-windows");
+    shell.has_a_user();
     let _log = Log(&shell);
     shell.say_faults();
     shell.update();
-    let packages = ["foot", "xterm", "xwayland", "sudo", "dbus-user-session"];
-    shell.must(&[&["apt-get", "install", "--yes"][..], &packages].concat());
-    shell.script(
-        "useradd --create-home --shell /bin/bash ana
-         echo 'ana ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/ana
-         echo 'export DISPLAY=:77' > /home/ana/.bash_profile",
-    );
-    let ana = ["-u", "ana", "--cd", "~"];
-    let root = ["-u", "root", "--cd", "~"];
-    let has = |words: &[&str], command: &[&str]| {
-        let done = shell.run_as(None, words, command);
-        String::from_utf8_lossy(&done.stdout).trim().to_owned()
-    };
+    let packages = [
+        "foot",
+        "xterm",
+        "xwayland",
+        "dbus-user-session",
+        "pulseaudio-utils",
+    ];
+    shell.must_as_root(&[&["apt-get", "install", "--yes"][..], &packages].concat());
+    shell.script_as_root("useradd --create-home --shell /bin/bash bob");
+    shell.script("echo 'export DISPLAY=:77' > ~/.bash_profile");
+    let home = ["--cd", "~"];
+    let bob = ["-u", "bob", "--cd", "~"];
+    let has = |command: &[&str]| shell.must(command).trim().to_owned();
 
     // Not one of them is there for a shell alone, and what is said of them leads somewhere.
-    let uid = has(&ana, &["id", "-u"]);
+    let uid = has(&["id", "-u"]);
+    let bobs = shell.must_as(&bob, &["id", "-u"]).trim().to_owned();
     let services = [
-        "dsl-compositor-0.service".to_owned(),
         format!("dsl-compositor-{uid}.service"),
+        format!("dsl-compositor-{bobs}.service"),
         format!("dsl-session-{uid}.service"),
         format!("user@{uid}.service"),
     ];
     let services: Vec<&str> = services.iter().map(String::as_str).collect();
-    let open = shell.begin(&ana, &["cat"]);
+    let open = shell.begin(&home, &["cat"]);
     assert_eq!(shell.states(&services), ["inactive"; 4]);
     let runtime = format!("/run/user/{uid}");
-    assert_eq!(has(&ana, &["printenv", "XDG_RUNTIME_DIR"]), runtime);
-    assert_eq!(has(&ana, &["stat", "-c", "%a:%U", &runtime]), "700:ana");
+    assert_eq!(has(&["printenv", "XDG_RUNTIME_DIR"]), runtime);
+    let owned = format!("700:{USER}");
+    assert_eq!(has(&["stat", "-c", "%a:%U", &runtime]), owned);
     for name in ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"] {
-        assert_ne!(has(&ana, &["printenv", name]), "", "{name}");
+        assert_ne!(has(&["printenv", name]), "", "{name}");
     }
     // The user's own profile has the last word.
-    let login = has(&ana, &["bash", "--login", "-c", "printenv DISPLAY"]);
+    let login = has(&["bash", "--login", "-c", "printenv DISPLAY"]);
     assert_eq!(login, ":77");
     assert_eq!(shell.states(&services), ["inactive"; 4]);
+    // The way to the host's window manager is the compositor's, and no program's of a user's.
+    let device = "/dev/host-dsl-windows";
+    let denied = shell.run(&["sh", "-c", &format!("exec 3<>{device}")]);
+    assert!(!denied.status.success(), "a user opened {device}");
 
     for (words, command) in [
-        (&root, &["foot"][..]),
-        (&root, &["xterm"]),
-        (&ana, &["foot"]),
-        (&ana, &["xterm"]),
-        (&ana, &["sudo", "xterm"]),
+        (&home[..], &["foot"][..]),
+        (&home, &["xterm"]),
+        (&bob, &["foot"]),
+        (&AS_ROOT, &["xterm"]),
+        (&home, &["sudo", "xterm"]),
     ] {
         assert!(task_windows_of(&WINDOW_NAMES).is_empty());
         let begin = Instant::now();
         let mut app = shell.begin(words, command);
         let windows = shown(1);
-        println!(
-            "== {words:?} {command:?}: a window after {:.1?}",
-            begin.elapsed()
-        );
+        let took = begin.elapsed();
+        println!("== {words:?} {command:?}: a window after {took:.1?}");
         assert_eq!(app.try_wait().unwrap(), None, "{command:?} does not go on");
         close(&windows);
         app.wait().unwrap();
     }
+    // Two users' at the same time, each with a compositor of their own.
+    let mut apps = [&home[..], &bob].map(|words| shell.begin(words, &["foot"]));
+    let windows = shown(2);
+    assert_eq!(shell.states(&services[..2]), ["active"; 2]);
+    close(&windows);
+    for app in &mut apps {
+        app.wait().unwrap();
+    }
+
+    // The sound server answers the user. This computer may have no speakers, and that is another matter
+    // than a server that may not reach the host.
+    shell.must(&["pactl", "info"]);
+    shell.script(
+        "head -c 96000 /dev/zero > quiet\n\
+         timeout 20 pacat --raw --rate=48000 --channels=2 --format=s16le quiet || true",
+    );
+    let journal = shell.must_as_root(&["journalctl", "--no-pager", "--boot"]);
+    let denied = |line: &&str| line.contains("dsl-") && line.contains("Permission denied");
+    let denied: Vec<&str> = journal.lines().filter(denied).collect();
+    assert!(denied.is_empty(), "{denied:#?}");
+
     // The first program that uses the user's D-Bus has the user's own systemd start, and reaches it.
     let ask = ["busctl", "--user", "status", "org.freedesktop.systemd1"];
-    assert!(shell.run_as(None, &ana, &ask).status.success());
+    shell.must(&ask);
     // The compositors and the session went with their last programs. systemd keeps a user's own for ten seconds
     // after a login. One shell is still open.
     for service in &services {
         shell.wait_for_unit(service, "inactive");
     }
     // What was there before the login is there again.
-    assert!(shell.run_as(None, &ana, &ask).status.success());
+    shell.must(&ask);
     drop(open);
 }
