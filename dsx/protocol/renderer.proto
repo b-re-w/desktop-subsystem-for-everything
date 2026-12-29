@@ -208,6 +208,9 @@ enum GuestStreamKind {
   GUEST_STREAM_KIND_COMMANDS = 0;
   // The pipe it keeps open for as long as it lives.
   GUEST_STREAM_KIND_PROCESS = 1;
+  // Not a program but the guest's kernel itself, which lends the renderer memory on it: the
+  // kernel's own pieces of the graphics memory the guest's programs map.
+  GUEST_STREAM_KIND_MEMORY = 2;
 }
 
 // Window manager to renderer: a program of the guest connected, and the renderer serves it

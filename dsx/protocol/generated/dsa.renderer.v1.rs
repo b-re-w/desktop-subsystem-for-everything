@@ -709,6 +709,9 @@ pub enum GuestStreamKind {
     Commands = 0,
     /// The pipe it keeps open for as long as it lives.
     Process = 1,
+    /// Not a program but the guest's kernel itself, which lends the renderer memory on it: the
+    /// kernel's own pieces of the graphics memory the guest's programs map.
+    Memory = 2,
 }
 impl GuestStreamKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -719,6 +722,7 @@ impl GuestStreamKind {
         match self {
             Self::Commands => "GUEST_STREAM_KIND_COMMANDS",
             Self::Process => "GUEST_STREAM_KIND_PROCESS",
+            Self::Memory => "GUEST_STREAM_KIND_MEMORY",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -726,6 +730,7 @@ impl GuestStreamKind {
         match value {
             "GUEST_STREAM_KIND_COMMANDS" => Some(Self::Commands),
             "GUEST_STREAM_KIND_PROCESS" => Some(Self::Process),
+            "GUEST_STREAM_KIND_MEMORY" => Some(Self::Memory),
             _ => None,
         }
     }
