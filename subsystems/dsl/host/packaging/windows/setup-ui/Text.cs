@@ -851,6 +851,23 @@ namespace Dsl.Setup
             "DSL siap digunakan. Ketik dsl shell di terminal untuk membuka Linux Anda.",
             "DSL hazır. Linux'unuzu açmak için bir terminalde dsl shell yazın.");
 
+        /// <summary>After an installation that the settings app follows once the computer has restarted.</summary>
+        public static string SettingsAfterRestart => Pick(
+            "DSX Settings opens when you sign in after the restart. You install and set up your systems there.",
+            "다시 시작한 뒤 로그인하면 DSX 설정이 열립니다. 시스템은 거기에서 설치하고 설정합니다.",
+            "再起動後にサインインすると DSX Settings が開きます。システムのインストールと設定はそこで行います。",
+            "重启并登录后会打开 DSX Settings。请在其中安装和设置系统。",
+            "重新啟動並登入後會開啟 DSX Settings。請在其中安裝和設定系統。",
+            "DSX Settings se abre al iniciar sesión después del reinicio. Allí se instalan y se configuran los sistemas.",
+            "DSX Settings s'ouvre lorsque vous vous connectez après le redémarrage. C'est là que vous installez et réglez vos systèmes.",
+            "Nach dem Neustart öffnet sich DSX Settings, sobald Sie sich anmelden. Dort installieren und konfigurieren Sie Ihre Systeme.",
+            "O DSX Settings é aberto quando você entra após a reinicialização. É nele que você instala e configura seus sistemas.",
+            "DSX Settings откроется, когда вы войдёте в систему после перезагрузки. Там устанавливают и настраивают системы.",
+            "DSX Settings si apre quando accedi dopo il riavvio. Lì si installano e si configurano i sistemi.",
+            "DSX Settings sẽ mở ra khi bạn đăng nhập sau khi khởi động lại. Bạn cài đặt và thiết lập các hệ thống tại đó.",
+            "DSX Settings terbuka saat Anda masuk setelah komputer dimulai ulang. Di sana Anda memasang dan mengatur sistem.",
+            "Yeniden başlattıktan sonra oturum açtığınızda DSX Settings açılır. Sistemlerinizi orada yükler ve ayarlarsınız.");
+
         /// <summary>After an installation that the settings app follows.</summary>
         public static string SettingsNext => Pick(
             "DSX Settings opens when you close this window. You install and set up your systems there.",

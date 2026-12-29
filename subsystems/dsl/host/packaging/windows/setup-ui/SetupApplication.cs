@@ -9,6 +9,7 @@ namespace Dsl.Setup
     using System.Windows;
     using System.Windows.Interop;
     using System.Windows.Threading;
+    using Dsx.Setup;
     using WixToolset.BootstrapperApplicationApi;
     using ErrorEventArgs = WixToolset.BootstrapperApplicationApi.ErrorEventArgs;
     using StartupEventArgs = WixToolset.BootstrapperApplicationApi.StartupEventArgs;
@@ -88,8 +89,8 @@ namespace Dsl.Setup
         /// <summary>DSX's settings app, which some packages do not have.</summary>
         private static string SettingsProgram => Path.Combine(ProgramFolder, "settings", "DsxSettings.exe");
 
-        /// <summary>The settings app opens as setup's window closes.</summary>
-        internal bool OpensSettings { get; private set; }
+        /// <summary>When the settings app opens after this run.</summary>
+        internal SettingsOpening SettingsOpening { get; private set; }
 
         /// <summary>The folder of this user's distributions.</summary>
         internal static string DistributionsFolder =>
@@ -183,7 +184,7 @@ namespace Dsl.Setup
                 exitCode = this.restartAccepted ? ErrorSuccessRebootInitiated : ErrorSuccessRebootRequired;
             }
 
-            if (this.OpensSettings && exitCode == ErrorSuccess)
+            if (this.SettingsOpening == SettingsOpening.Now)
             {
                 this.OpenSettings();
             }
@@ -805,6 +806,21 @@ namespace Dsl.Setup
                 return;
             }
 
+            if (status >= 0)
+            {
+                this.SettingsOpening = !File.Exists(SettingsProgram)
+                    ? SettingsOpening.Never
+                    : SettingsAfterSetup.Decide(
+                        this.command.Display == Display.Full,
+                        this.PlannedAction == LaunchAction.Install,
+                        this.updates,
+                        this.restartRequired);
+                if (this.SettingsOpening == SettingsOpening.AfterRestart)
+                {
+                    this.OpenSettingsAtSignIn();
+                }
+            }
+
             // A stop that came too late is said on the screen, even when the window was to close
             // by itself: closing in silence would leave the user believing it was cancelled.
             if (tooLate && this.command.Display == Display.Full && !this.restartAccepted)
@@ -827,14 +843,8 @@ namespace Dsl.Setup
 
             if (status >= 0)
             {
-                this.OpensSettings = Dsx.Setup.SettingsApp.Opens(
-                    this.command.Display == Display.Full,
-                    this.PlannedAction == LaunchAction.Install,
-                    this.updates,
-                    this.restartRequired,
-                    Dsx.Setup.SettingsApp.IsPerson()) && File.Exists(SettingsProgram);
                 // The settings app asks which distribution to have. Without it, setup installs the default one.
-                if (this.PlannedAction == LaunchAction.Install && !this.OpensSettings && !this.HasDistribution())
+                if (this.PlannedAction == LaunchAction.Install && this.SettingsOpening == SettingsOpening.Never && !this.HasDistribution())
                 {
                     this.InstallUbuntu(promptRestart);
                     return;
@@ -942,12 +952,24 @@ namespace Dsl.Setup
         {
             try
             {
-                Dsx.Setup.SettingsApp.Open(SettingsProgram);
+                SettingsOpener.Open(SettingsProgram);
                 this.Log("opened the settings app");
             }
             catch (Exception e)
             {
                 this.Log("could not open the settings app: " + e.Message);
+            }
+        }
+
+        private void OpenSettingsAtSignIn()
+        {
+            try
+            {
+                SettingsOpener.OpenAtSignIn(SettingsProgram, "DslSetupSettings");
+            }
+            catch (Exception e)
+            {
+                this.Log("could not have the settings app open after the restart: " + e.Message);
             }
         }
 

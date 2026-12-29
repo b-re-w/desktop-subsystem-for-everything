@@ -16,7 +16,8 @@
 
   <!-- What setup does about this app, which is a program that no test can take apart. -->
   <ItemGroup>
-    <Compile Include="..\..\..\..\dsx\setup\window.mingw\SettingsApp.cs" Link="Setup\SettingsApp.cs" />
+    <Compile Include="..\..\..\..\dsx\setup\window.mingw\SettingsAfterSetup.cs" Link="Setup\SettingsAfterSetup.cs" />
+    <Compile Include="..\..\..\..\dsx\setup\window.mingw\tests\Fr1SetupSettingsOpeningTests.cs" Link="Setup\Fr1SetupSettingsOpeningTests.cs" />
   </ItemGroup>
 
   <!-- The pages as they are written, for the test of the words that are not in the texts. -->
