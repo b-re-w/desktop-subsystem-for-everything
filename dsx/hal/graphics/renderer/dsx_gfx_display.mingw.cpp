@@ -18,6 +18,7 @@
 
 #include "dsx_frame_damage.h"
 #include "dsx_gfx_display_common.h"
+#include "dsx_say_pictures.h"
 #include "dsx_window_import.h"
 #include "dsx_window_textures.h"
 
@@ -830,6 +831,26 @@ void present_read_back(Presenter& presenter, uint32_t display_id, const PendingF
     pixels(context, frame.shown_as, shown.width, shown.height, presenter.read_buffer.data());
 }
 
+/* For a test: says what the frame of `display_id` has before it leaves the renderer. */
+void say_picture(uint32_t display_id, const PendingFrame& frame) {
+    static std::map<uint32_t, uint64_t> numbers;
+    const uint64_t number = ++numbers[display_id];
+    if (!dsx::says_frame(number)) {
+        return;
+    }
+    std::vector<uint8_t> pixels;
+    dsx::FrameSize shown;
+    if (!read_frame(frame.color_buffer, frame.width, frame.height, pixels, &shown)) {
+        WARN("Frame %llu of display %u, ColorBuffer %u, could not be read.",
+             static_cast<unsigned long long>(number), display_id, frame.color_buffer);
+        return;
+    }
+    WARN("Frame %llu of display %u, ColorBuffer %u, has %s (%ux%u).",
+         static_cast<unsigned long long>(number), display_id, frame.color_buffer,
+         dsx::points_of(pixels.data(), shown.width, shown.height).c_str(), shown.width,
+         shown.height);
+}
+
 void run(Presenter* presenter) {
     for (;;) {
         std::map<uint32_t, PendingFrame> frames;
@@ -887,6 +908,9 @@ void run(Presenter* presenter) {
             if (missed != presenter->undelivered.end()) {
                 damage.unite(missed->second);
                 presenter->undelivered.erase(missed);
+            }
+            if (dsx::says_pictures()) {
+                say_picture(display_id, frame);
             }
             const uint64_t before = presenter->delivered;
             {

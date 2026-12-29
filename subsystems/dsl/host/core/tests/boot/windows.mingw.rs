@@ -610,6 +610,14 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
         let picture = Picture::of(new);
         let corner = picture.at(24, 24);
         println!("{name}: {:?}, {corner:?} at its corner", picture.size);
+        // The app draws on, so a picture that comes only with a later frame shows as that.
+        for _ in 0..60 {
+            // SAFETY: takes no pointers.
+            unsafe { DwmFlush() };
+        }
+        let later = Picture::of(new).at(24, 24);
+        println!("{name}: {later:?} at its corner after 60 more of the desktop's frames");
+        assert_eq!(corner, later, "{name}'s first picture is not its later one");
         if name.starts_with("dsl-test-vulkan") {
             // The cube is before a fifth of white.
             let is_it = corner.iter().all(|part| part.abs_diff(51) <= 3);

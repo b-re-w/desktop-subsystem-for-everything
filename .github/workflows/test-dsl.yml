@@ -1091,6 +1091,10 @@ jobs:
       - name: Open apps of Ubuntu that draw with Vulkan and OpenGL
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
+        # The renderer and the window manager each say what a frame has at a few points, so a window
+        # without its picture shows where it was lost.
+        env:
+          DSX_SAY_PICTURES: "1"
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture 900
 
       - name: Open apps from a shell of Ubuntu
