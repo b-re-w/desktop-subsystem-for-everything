@@ -26,9 +26,6 @@ bent cudaOccupancyMaxActiveBlocksPerMultiprocessor sync (numBlocks: out i32, fun
 bent cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags sync (numBlocks: out i32, func: ptr, blockSize: i32, dynamicSMemSize: usize, flags: u32)
 
 # What the guest's own code asks the host's side for.
-# Opens the host's runtime of a version. The answer says what there is to say to the person: that it
-# has to be fetched first (LATER of src/lib.rs), and with `fetch` why it could not be.
-host library sync (version: text, fetch: u32, said: out u8[room], room: usize, size: out usize)
 # Has the runtime use a device on this thread: this one, or for -1 the one it would.
 host begin sync forget (device: i32)
 host runtime_text sync (which: u32, error: i32, text: out u8[room], room: usize, size: out usize)

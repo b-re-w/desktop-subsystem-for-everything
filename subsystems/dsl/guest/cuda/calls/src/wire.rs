@@ -62,6 +62,24 @@ impl Writer {
         unsafe { self.put_raw(from, count.saturating_mul(size)) };
     }
 
+    /// `size` bytes at `from`, or for a number that the device has (`there`) its address alone.
+    ///
+    /// # Safety
+    ///
+    /// `from` is null, or can be read for that many when it is not the device's.
+    pub unsafe fn scalar(&mut self, from: *const u8, there: bool, size: usize) {
+        if there {
+            self.word(0);
+            self.word(from as u64);
+        } else {
+            // SAFETY: the caller's contract.
+            unsafe { self.pointed(from, 1, size) };
+            if from.is_null() {
+                self.word(0);
+            }
+        }
+    }
+
     /// A string with the zero at its end.
     ///
     /// # Safety
@@ -133,6 +151,17 @@ impl<'a> Reader<'a> {
         Ok(Pointed(Some(There { words, len, count })))
     }
 
+    /// What [`Writer::scalar`] wrote.
+    pub fn scalar(&mut self, size: usize) -> Result<Scalar, Malformed> {
+        let here = self.pointed(size)?;
+        here.holds(1)?;
+        let there = match here.0 {
+            Some(_) => 0,
+            None => self.word()?,
+        };
+        Ok(Scalar { here, there })
+    }
+
     /// What [`Writer::text`] wrote, which has its end.
     pub fn text(&mut self) -> Result<Pointed, Malformed> {
         let text = self.pointed(1)?;
@@ -164,6 +193,28 @@ impl<'a> Reader<'a> {
     /// What is left to read.
     pub fn rest(&self) -> &'a [u8] {
         self.bytes
+    }
+}
+
+/// Numbers that a function takes by a pointer: the program's, in this process, or the device's.
+#[derive(Debug)]
+pub struct Scalar {
+    here: Pointed,
+    there: u64,
+}
+
+impl Scalar {
+    /// The pointer to give the function.
+    pub fn as_ptr<T>(&mut self) -> *mut T {
+        match self.here.0 {
+            Some(_) => self.here.as_ptr(),
+            None => self.there as usize as *mut T,
+        }
+    }
+
+    /// Writes the program's back. The device has its own.
+    pub fn give(&self, to: &mut Writer) {
+        self.here.give(to);
     }
 }
 

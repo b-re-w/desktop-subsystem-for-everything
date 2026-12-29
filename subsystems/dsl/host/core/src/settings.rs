@@ -23,11 +23,12 @@ use crate::choosing::default_id;
 use crate::distros::display_name;
 use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
-use crate::lock::Lock;
 use crate::starting::Service;
 use crate::{
-    desktops, features, first_user, install, layout, own_settings, ports, system_pieces, versions,
+    cuda_packages, desktops, features, first_user, install, layout, own_settings, ports,
+    system_pieces, versions,
 };
+use dsx_files::lock::Lock;
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -121,6 +122,7 @@ fn all(state: &Path, now: &Now) -> Value {
     json!({
         "version": versions::DSL,
         "unreachable": now.unreachable,
+        "cuda": cuda_packages::shown(state),
         "instances": installed.distributions().map(one).collect::<Vec<_>>(),
     })
 }
@@ -205,6 +207,7 @@ fn tell_changes(
         let folders: Vec<PathBuf> = std::iter::once(state.to_owned())
             .chain(own)
             .chain(systems)
+            .chain(cuda_packages::watched(state))
             .collect();
         if watched
             .as_ref()

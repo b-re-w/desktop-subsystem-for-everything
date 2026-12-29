@@ -37,7 +37,9 @@
 //! that is read and written), `out T[n]`, `in T[n]` (as many as argument `n` says, or `n-1`),
 //! `out T[*n]` (as many as what `n` points at says before the call), `text` (a string), `drop T`
 //! (a handle that is none after the call), `device` (an address CUDA knows), `lent[n]` (an address
-//! of memory the guest lent, for `n` bytes) and `ptr` (an address that means nothing to this
+//! of memory the guest lent, for `n` bytes), `scalar T`, `scalar out T`, `scalar io T`, each also
+//! `T[5]` (numbers of the program's, or the address of ones of the device's, as the guest's own code
+//! says of the first argument: `crate::on_device`) and `ptr` (an address that means nothing to this
 //! table).
 //!
 //! NVIDIA's other libraries stand on the driver's: their calls go through the same rings, so that
@@ -121,6 +123,8 @@ enum Way {
     Address,
     Device,
     Lent(usize),
+    /// How many, and whether they are read and written.
+    Scalar(Type, usize, [bool; 2]),
 }
 
 #[derive(Clone, Debug)]
@@ -246,8 +250,8 @@ impl Way {
         match self {
             Self::Value(kind) => kind.rust(),
             Self::Drop(_) | Self::Address | Self::Device | Self::Lent(_) => "u64".to_owned(),
-            Self::Out(..) => "*mut u8".to_owned(),
-            Self::In(..) | Self::Text => "*const u8".to_owned(),
+            Self::Out(..) | Self::Scalar(_, _, [_, true]) => "*mut u8".to_owned(),
+            Self::In(..) | Self::Text | Self::Scalar(..) => "*const u8".to_owned(),
         }
     }
 }
@@ -396,7 +400,12 @@ impl Table {
         for (name, way) in &given {
             parsed.push(((*name).to_owned(), self.way(way.trim(), &place)?));
         }
-        let gives = |way: &Way| matches!(way, Way::Out(..) | Way::Drop(_));
+        let gives = |way: &Way| {
+            matches!(
+                way,
+                Way::Out(..) | Way::Drop(_) | Way::Scalar(_, _, [_, true])
+            )
+        };
         if !waits && parsed.iter().any(|(_, way)| gives(way)) {
             return Err("a call that does not wait gives nothing back".into());
         }
@@ -433,6 +442,19 @@ impl Table {
             _ if way.starts_with("lent[") => {
                 let count = way[5..].strip_suffix(']').ok_or("no end")?;
                 Way::Lent(place(count).ok_or(format!("{count} is no argument"))?)
+            }
+            "scalar" => {
+                let (ways, rest) = match rest.split_once(' ') {
+                    None => ([true, false], rest),
+                    Some(("out", rest)) => ([false, true], rest),
+                    Some(("io", rest)) => ([true, true], rest),
+                    Some((other, _)) => return Err(format!("{other} is not known")),
+                };
+                let (kind, count) = match rest.strip_suffix(']').and_then(|r| r.split_once('[')) {
+                    None => (rest, 1),
+                    Some((kind, count)) => (kind, count.parse().map_err(|_| "no number")?),
+                };
+                Way::Scalar(self.kind(kind)?, count, ways)
             }
             "drop" if self.handles.contains_key(rest) => Way::Drop(rest.into()),
             "in" | "out" | "io" => {
@@ -659,6 +681,11 @@ impl Function {
         names.collect::<Vec<_>>().join(", ")
     }
 
+    fn has_scalars(&self) -> bool {
+        let scalar = |(_, way): &(String, Way)| matches!(way, Way::Scalar(..));
+        self.arguments.iter().any(scalar)
+    }
+
     /// How many elements, as the guest's code says it.
     fn count(&self, count: &Count) -> String {
         match count {
@@ -693,6 +720,10 @@ impl Function {
                 let _ = writeln!(out, "let count{at} = {};", self.count(count));
             }
         }
+        if self.has_scalars() {
+            let first = &self.arguments[0].0;
+            let _ = writeln!(out, "let there = crate::on_device({first});");
+        }
         let _ = writeln!(
             out,
             "crate::LINES.call({number}, {}, {}, &mut |to_host: &mut Writer| {{",
@@ -713,13 +744,27 @@ impl Function {
                     writeln!(out, "to_host.pointed({name}, count{at}, {});", kind.size())
                 }
                 Way::Text => writeln!(out, "to_host.text({name});"),
+                Way::Scalar(kind, count, _) => {
+                    writeln!(
+                        out,
+                        "to_host.scalar({name}, there, {});",
+                        kind.size() * count
+                    )
+                }
             };
         }
         out.push_str("let _ = to_host;\n}, &mut |from_host: &mut Reader<'_>| {\n");
         for (at, (name, way)) in self.arguments.iter().enumerate() {
-            if let Way::Out(kind, ..) = way {
-                let _ = writeln!(out, "from_host.give({name}, count{at}, {})?;", kind.size());
-            }
+            let _ = match way {
+                Way::Out(kind, ..) => {
+                    writeln!(out, "from_host.give({name}, count{at}, {})?;", kind.size())
+                }
+                Way::Scalar(kind, count, [_, true]) => {
+                    let size = kind.size() * count;
+                    writeln!(out, "if !there {{ from_host.give({name}, 1, {size})?; }}")
+                }
+                _ => Ok(()),
+            };
         }
         out.push_str("let _ = from_host;\nOk(())\n})\n}\n");
     }
@@ -750,6 +795,9 @@ impl Function {
                     writeln!(out, "let mut {a} = from.pointed({})?;", kind.size())
                 }
                 Way::Text => writeln!(out, "let mut {a} = from.text()?;"),
+                Way::Scalar(kind, count, _) => {
+                    writeln!(out, "let mut {a} = from.scalar({})?;", kind.size() * count)
+                }
             };
         }
         // Whether what came holds together.
@@ -795,7 +843,9 @@ impl Function {
         }
         let given: Vec<_> = (self.arguments.iter().enumerate())
             .map(|(at, (_, way))| match way {
-                Way::Out(..) | Way::In(..) | Way::Text => format!("{}.as_ptr()", argument(at)),
+                Way::Out(..) | Way::In(..) | Way::Text | Way::Scalar(..) => {
+                    format!("{}.as_ptr()", argument(at))
+                }
                 _ => argument(at),
             })
             .collect();
@@ -815,7 +865,7 @@ impl Function {
             let _ = writeln!(
                 out,
                 "let Some(function) = state.{library}.{name} else {{\n\
-                 return Ok(state.unsupported(\"{name}\"));\n}};"
+                 state.unsupported(\"{name}\");\nreturn Ok(UNSUPPORTED);\n}};"
             );
             let _ = writeln!(out, "let result = function({});", given.join(", "));
         }
@@ -878,7 +928,7 @@ impl Function {
             let _ = writeln!(out, "if result == 0 {{\n{done}}}");
         }
         for (at, (_, way)) in self.arguments.iter().enumerate() {
-            if matches!(way, Way::Out(..)) {
+            if matches!(way, Way::Out(..) | Way::Scalar(_, _, [_, true])) {
                 let _ = writeln!(out, "{}.give(to);", argument(at));
             }
         }
@@ -939,15 +989,24 @@ absent gone
     #[test]
     fn lfr8_a_library_on_the_drivers_has_its_types_and_numbers_of_its_own() {
         let driver = Table::parse(SMALL).unwrap();
-        let more = "call wait sync (s: Stream, d: in Desc)\nlibrary found (id: ptr) -> text";
-        let table = driver.joined("runtime", 1, more).unwrap();
+        let scaled = "call scale sync (s: Stream, by: scalar f32, sum: scalar out f64[5])";
+        let more = format!(
+            "{scaled}\n{}",
+            "call wait sync (s: Stream, d: in Desc)\nlibrary found (id: ptr) -> text"
+        );
+        let table = driver.joined("runtime", 1, &more).unwrap();
         let (guest, host) = (table.guest(), table.host());
-        assert!(guest.contains("LINES.call(65539,") && host.contains("65539 =>"));
+        assert!(guest.contains("LINES.call(65540,") && host.contains("65540 =>"));
         assert!(host.contains("state.runtime().wait") && !host.contains("state.api"));
         assert!(host.contains("Kind::Stream") && !host.contains("enum Kind"));
         assert!(table.knows("wait") && !table.knows("query") && !table.exports("found"));
         assert!(!guest.contains("found") && host.contains("pub found: Option<"));
         assert_ne!(table.hash(), driver.hash());
+        // Numbers that the device may have in the program's place.
+        assert!(guest.contains("let there = crate::on_device(s)"));
+        assert!(guest.contains("to_host.scalar(by, there, 4)"));
+        assert!(guest.contains("if !there { from_host.give(sum, 1, 40)?; }"));
+        assert!(host.contains("from.scalar(40)?") && !host.contains("a1.give(to)"));
     }
 
     #[test]

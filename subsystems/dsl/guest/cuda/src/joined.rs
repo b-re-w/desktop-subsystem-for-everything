@@ -84,14 +84,3 @@ pub unsafe extern "C" fn dsl_cuda_unsupported(name: *const std::ffi::c_char) -> 
     // SAFETY: the caller's contract.
     LINES.unsupported(&unsafe { CStr::from_ptr(name) }.to_string_lossy())
 }
-
-/// Says a line to the person.
-///
-/// # Safety
-///
-/// `line` is a text.
-#[no_mangle]
-pub unsafe extern "C" fn dsl_cuda_say(line: *const std::ffi::c_char) {
-    // SAFETY: the caller's contract.
-    dsl_cuda_link::say(&unsafe { CStr::from_ptr(line) }.to_string_lossy());
-}

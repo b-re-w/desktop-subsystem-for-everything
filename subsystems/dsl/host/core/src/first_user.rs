@@ -14,9 +14,9 @@ use dsx_files::file_write::replace_on_disk;
 
 use crate::distros::display_name;
 use crate::integration::opener;
-use crate::lock::Lock;
 use crate::own_settings::{self, Setting, Settings};
 use crate::{commands, layout};
+use dsx_files::lock::Lock;
 
 /// The codes `dsl add-user` ends with when the distribution did not take the name, and when the
 /// user gave up before there was a password. There is no new user then.

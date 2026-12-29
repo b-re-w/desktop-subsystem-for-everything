@@ -30,7 +30,13 @@ macro_rules! places {
     };
 }
 
-places!["libcuda.so.1", "libcudart.so.12", "libnvidia-ml.so.1"];
+places![
+    "libcuda.so.1",
+    "libcudart.so.12",
+    "libcublas.so.12",
+    "libcublasLt.so.12",
+    "libnvidia-ml.so.1",
+];
 
 /// Whether the text at `at` is `name`, both with their zeros.
 ///
@@ -111,6 +117,11 @@ mod tests {
     fn lfr8_a_wheels_own_runtime_is_the_guests_and_every_other_library_is_as_it_was() {
         let ours = c"/run/dsl/cuda/libcudart.so.12";
         assert_eq!(asked(c"libcudart.so.12", 1), ours);
+        // One name is the beginning of the other.
+        for name in [c"libcublas.so.12", c"libcublasLt.so.12"] {
+            let ours = asked(name, 1).to_str().unwrap();
+            assert_eq!(ours.strip_prefix("/run/dsl/cuda/"), name.to_str().ok());
+        }
         assert_eq!(
             asked(
                 c"/v/site-packages/nvidia/cuda_runtime/lib/libcudart.so.12",
@@ -120,6 +131,8 @@ mod tests {
         );
         for other in [
             c"libcudart.so.1",
+            c"libcublas.so.1",
+            c"libcublasLt.so",
             c"libcudart.so.12.6.77",
             c"xlibcudart.so.12",
             c"libcudart.so.12/x.so",
