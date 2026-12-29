@@ -660,12 +660,17 @@ impl Bytes for Made {
     }
 }
 
-/// How much of the host's disk an install needs that comes this way.
-pub fn room(way: &Way) -> u64 {
+/// How many bytes an install gets that comes this way.
+pub fn download(way: &Way) -> u64 {
     let first = way
         .first()
         .map_or(way.list.first.len(), |first| first.len());
-    first as u64 * PIECE + BESIDE
+    first as u64 * PIECE
+}
+
+/// How much of the host's disk it needs.
+pub fn room(way: &Way) -> u64 {
+    download(way) + BESIDE
 }
 
 /// Makes the folder `system`, or goes on with one that an install which was cut off left, and gets what a

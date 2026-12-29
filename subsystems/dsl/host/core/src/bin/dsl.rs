@@ -3,6 +3,9 @@
 //! ```text
 //! dsl list                 the installed distributions, and the ones that can be added
 //! dsl install [<id>]       adds a distribution, or the default one
+//! dsl install --json [<id>]
+//!                          says how much of the download has come as lines of JSON, and stops when
+//!                          its input ends. What has come is kept for the next try
 //! dsl install --from-file <file> [<id>]
 //!                          adds it from its publisher's image, which was downloaded already
 //! dsl install --location <folder> [<id>]
@@ -29,13 +32,20 @@
 //!                          shuts one down, or the default one, and ends once it is off; the
 //!                          others go on. With `--force` nothing in it is asked to end first
 //! dsl stop --all [--force] shuts every distribution down, and ends once DSL is gone
-//! dsl status [--json]      how DSL and each distribution are: on or off, the default one (`*`),
-//!                          its user, the memory and the disk it takes. It starts nothing
+//! dsl status [<id>] [--json]
+//!                          how DSL and each distribution, or that one, are: on or off, the default
+//!                          one (`*`), its user, the memory and the disk it takes. It starts nothing
 //! dsl set-default <id>     makes that one the default: the one that is opened when none is named
 //! dsl set-default-user <id> <user>
 //!                          whose shells and apps open in that distribution
 //! dsl add-user <id> <user> makes a user in a distribution and asks for their password there
 //! dsl set-up-user <id>     opens a terminal window that asks for the distribution's default user
+//! dsl set-up-user <id> <user>
+//!                          makes that user the first default one, with the password that is the first
+//!                          line of this program's input; does nothing when there is a default user
+//! dsl open-terminal <id>   opens a terminal window with a shell in that distribution
+//! dsl guided [<id>]        has the settings app not open the first settings of that distribution, or of
+//!                          DSL itself, by itself again
 //! dsl option <id> [<name> [<value>|--reset]]
 //!                          the settings of a distribution, or changes one. They hold from its
 //!                          next start on, and count before those of its `/etc/wsl.conf`
@@ -88,6 +98,7 @@
 //!
 //! `dsl --state <folder> ...` uses another folder than the user's own for DSL's state, for tests.
 
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
@@ -100,8 +111,8 @@ use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
 use dsl_host_core::systems::desktop_of;
 use dsl_host_core::{
-    choosing, desktops, features, file_commands, install, layout, places, ports, settings, update,
-    versions,
+    choosing, desktops, features, file_commands, first_user, install, layout, places, ports,
+    settings, update, versions,
 };
 use dsx_api::guest_ports::Port;
 use dsx_files::file_share::FOLDERS;
@@ -138,8 +149,10 @@ fn main() -> ExitCode {
         (Some(state), ["stop", "--force"]) => commands::stop(&state, None, true),
         (Some(state), ["stop", id]) => commands::stop(&state, Some(id), false),
         (Some(state), ["stop", id, "--force"]) => commands::stop(&state, Some(id), true),
-        (Some(state), ["status"]) => say(commands::status(&state, false)),
-        (Some(state), ["status", "--json"]) => say(commands::status(&state, true)),
+        (Some(state), ["status"]) => say(commands::status(&state, None, false)),
+        (Some(state), ["status", "--json"]) => say(commands::status(&state, None, true)),
+        (Some(state), ["status", id]) => say(commands::status(&state, Some(id), false)),
+        (Some(state), ["status", id, "--json"]) => say(commands::status(&state, Some(id), true)),
         (Some(state), ["set-default", id]) => choosing::set_default(&state, id),
         (Some(state), ["set-default-user", id, user]) => {
             commands::set_default_user(&state, id, user)
@@ -147,7 +160,11 @@ fn main() -> ExitCode {
         (Some(state), ["add-user", id, user]) => {
             return ended(commands::add_user(&state, id, user));
         }
-        (Some(state), ["set-up-user", id]) => commands::set_up_user(&state, id),
+        (Some(state), ["set-up-user", id]) => commands::open_terminal(&state, id),
+        (Some(state), ["set-up-user", id, user]) => set_up_user(&state, id, user),
+        (Some(state), ["open-terminal", id]) => commands::open_terminal(&state, id),
+        (Some(state), ["guided"]) => commands::guided(&state, None),
+        (Some(state), ["guided", id]) => commands::guided(&state, Some(id)),
         (Some(state), ["option", id]) => say(commands::options(&state, id)),
         (Some(state), ["option", id, name, "--reset"]) => {
             commands::set_option(&state, id, name, None)
@@ -186,10 +203,10 @@ fn main() -> ExitCode {
         (Some(state), words) => file_commands::run(&state, words).unwrap_or_else(|| {
             Err(format!(
                 "usage: {} | dsl list | dsl remove <id> | \
-             dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [--json] | \
+             dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [<id>] [--json] | \
              dsl shell [-d <id>] [-u <user>] [--cd <folder>] [-- <command>] | \
              dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | \
-             dsl set-up-user <id> | \
+             dsl set-up-user <id> [<user>] | dsl open-terminal <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
              dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {}",
@@ -206,6 +223,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Sets up the first default user with the password on this program's input, which no other program can see
+/// as it could the words this one was started with.
+fn set_up_user(state: &Path, id: &str, user: &str) -> Result<(), String> {
+    let id = choosing::named(state, Some(id))?;
+    let mut password = String::new();
+    let read = std::io::stdin().lock().read_line(&mut password);
+    read.map_err(|why| format!("the password: {why}"))?;
+    let password = password.trim_end_matches(['\r', '\n']);
+    first_user::set_up_with(state, &id, user, password)
 }
 
 /// Opens DSX's settings app, which asks this program for everything it shows.
