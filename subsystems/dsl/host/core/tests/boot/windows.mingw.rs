@@ -361,7 +361,8 @@ fn renderers(folder: &std::path::Path) -> Vec<OwnedHandle> {
 
 /// The cube of the Vulkan tools and the gears of Mesa's demos, one of Wayland and one of X11. The
 /// host's Vulkan is the computer's own: on one without a GPU, as CI's, the test needs a driver that
-/// draws with the CPU, and says which it was.
+/// draws with the CPU, and says which it was. It has to share memory as a GPU's does, or the guest is
+/// offered no device: Mesa's Dozen does, and its lavapipe on Windows does not.
 #[test]
 #[ignore = "needs DSL's kernel, a distribution's image, dsl-gfx and the guest's graphics driver"]
 fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture() {
@@ -388,6 +389,9 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
     open(&shell, "org.codeberg.dnkl.foot.desktop");
     let foot = shown(1);
     assert_eq!(renderers(&shell.programs).len(), 0, "a renderer runs");
+    let log = std::fs::read(layout::windows_log(&shell.state)).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
+    assert!(!log.contains("dsl-gfx"), "a renderer ran: {log}");
 
     let about = shell.must(&["vulkaninfo", "--summary"]);
     println!("== the Vulkan of the guest\n{about}");

@@ -10,8 +10,7 @@ use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 
-use super::link::Graphics;
-use crate::gfx::{compose_request, image_format, ComposeLayer, Composed, Rect, FORMATS, GL_RGBA};
+use crate::gfx::{image_format, ComposeLayer, Composed, Rect, FORMATS};
 
 /// Writes the rows of a picture's part where it is told.
 pub type Rows<'a> = dyn FnMut(&mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> + 'a;
@@ -92,83 +91,6 @@ pub fn renderer_formats() -> Vec<Format> {
 /// Whether `buffer` is of those.
 pub fn renderer_takes(buffer: &Dmabuf) -> bool {
     buffer.num_planes() == 1 && image_format(buffer.format().code as u32).is_some()
-}
-
-/// The host's renderer.
-impl Screen for Graphics {
-    fn formats(&self) -> Vec<Format> {
-        renderer_formats()
-    }
-
-    fn device(&self) -> Option<libc::dev_t> {
-        None
-    }
-
-    fn create(&mut self, size: (u32, u32), drm: Option<u32>) -> io::Result<u32> {
-        let format = drm.and_then(image_format).unwrap_or(GL_RGBA);
-        self.renderer.create_image(size.0, size.1, format)
-    }
-
-    fn takes(&mut self, buffer: &Dmabuf) -> bool {
-        renderer_takes(buffer)
-    }
-
-    fn open(&mut self, image: u32, buffer: &Dmabuf) -> io::Result<()> {
-        let size = buffer.size();
-        let format = image_format(buffer.format().code as u32).unwrap_or(GL_RGBA);
-        self.renderer
-            .open_shared(image, (size.w.max(1) as u32, size.h.max(1) as u32), format)
-    }
-
-    fn reads(&mut self, _buffer: &WlBuffer) -> Option<u32> {
-        None
-    }
-
-    // The host's renderer reads nothing of the apps', so none of these is about it.
-    fn buffer_gone(&mut self, _buffer: &ObjectId) {}
-    fn lent(&mut self, _image: u32) {}
-    fn read(&mut self, _display: u32, _frame: u64) {}
-
-    fn close(&mut self, image: u32) -> io::Result<()> {
-        self.renderer.close_image(image)
-    }
-
-    fn update(&mut self, image: u32, rect: Rect, drm: u32, rows: &mut Rows) -> io::Result<()> {
-        self.renderer
-            .update_image(image, rect, drm, |put| rows(put))
-    }
-
-    fn compose(
-        &mut self,
-        target: u32,
-        layers: &[ComposeLayer],
-        changed: Rect,
-    ) -> io::Result<Composed> {
-        self.renderer
-            .compose(&compose_request(target, layers, Some(changed)))
-    }
-
-    fn size_display(&mut self, display: u32, size: (u32, u32), first: bool) -> io::Result<()> {
-        if first {
-            self.renderer.create_display(display, size)
-        } else {
-            self.renderer.size_display(display, size)
-        }
-    }
-
-    fn destroy_display(&mut self, display: u32) -> io::Result<()> {
-        self.renderer.destroy_display(display)
-    }
-
-    fn post(
-        &mut self,
-        display: u32,
-        image: u32,
-        _size: (u32, u32),
-        _changed: Option<Rect>,
-    ) -> io::Result<()> {
-        self.renderer.post(display, image)
-    }
 }
 
 /// The images that are open, whoever draws them.

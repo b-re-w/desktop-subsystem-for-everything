@@ -40,7 +40,6 @@ use smithay::wayland::shm::with_buffer_contents;
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::direct::Direct;
-use super::link::Graphics;
 use super::memory::Memory;
 use super::mixed::{has_renderer, Mixed};
 use super::pictures::{Pictures, Screen};
@@ -732,17 +731,16 @@ impl State {
         let direct = std::path::Path::new("/dev")
             .join(format!("host-{}", dsl_base_protocol::BUFFERS_LINK))
             .exists();
-        let there = has_renderer();
         let opened: io::Result<Box<dyn Screen>> =
             if let (Some(key), Some(host)) = (self.loans, self.host.as_ref()) {
-                Ok(Box::new(Mixed::new(Memory::new(host.clone(), key), there)))
-            } else if !direct && !there {
-                // The host says next whether it reads the apps' memory.
-                return;
+                let memory = Memory::new(host.clone(), key);
+                Ok(Box::new(Mixed::new(memory, has_renderer())))
             } else if direct {
                 Direct::open().map(|direct| Box::new(direct) as Box<dyn Screen>)
             } else {
-                Graphics::open().map(|graphics| Box::new(graphics) as Box<dyn Screen>)
+                // The host says next that it reads the apps' memory. Its renderer is not called before
+                // an app draws with the GPU.
+                return;
             };
         let mut pictures = match opened {
             Ok(screen) => Pictures::new(screen),
