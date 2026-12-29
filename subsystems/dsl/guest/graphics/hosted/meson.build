@@ -17,6 +17,7 @@ files_hosted = files(
   'gfxstream/HvSocketStream.cpp',
   'gfxstream/Process.cpp',
   'gfxstream/Tracing.cpp',
+  'gfxstream/glUtils.cpp',
   'gfxstream/renderControl_client_context.cpp',
   'gfxstream/renderControl_enc.cpp',
 )

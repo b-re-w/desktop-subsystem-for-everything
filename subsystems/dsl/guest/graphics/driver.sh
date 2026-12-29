@@ -34,6 +34,13 @@ mkdir -p "$folder"
 folder="$(cd "$folder" && pwd)"
 # The C library of the oldest distribution DSL offers, Ubuntu 24.04.
 oldest=2.39
+# What is built here takes the newest functions this computer's libraries have, the C library's and
+# Wayland's, so a newer computer is said to be wrong now and not after the build.
+here="$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)"
+if [ "$(printf '%s\n' "$here" "$oldest" | sort -V | tail -n 1)" != "$oldest" ]; then
+    echo "the graphics driver is built where the oldest distribution's glibc $oldest is, not $here" >&2
+    exit 1
+fi
 own="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$own/../../../.." && pwd)"
 scratch="${DSL_GRAPHICS_SCRATCH:-$root/.scratch/dsl-graphics}"
@@ -81,7 +88,7 @@ cp -r "$root/dsx/hal/graphics/include" "$hosted/dsx"
 guest="$gfxstream/guest"
 mkdir -p "$hosted/gfxstream/include/aemu/base"
 cp "$guest"/renderControl_enc/*.{h,cpp} "$guest"/OpenglSystemCommon/HvSocketStream.{h,cpp} \
-    "$guest"/OpenglCodecCommon/{ChecksumCalculator.cpp,EncoderDebug.h,glUtils.h,gl_base_types.h} \
+    "$guest"/OpenglCodecCommon/{ChecksumCalculator.cpp,EncoderDebug.h,glUtils.{h,cpp},gl_base_types.h} \
     "$guest"/android-emu/aemu/base/{Process,Tracing}.cpp "$hosted/gfxstream/"
 cp -r "$guest"/OpenglCodecCommon/include/. "$hosted/gfxstream/include/"
 cp "$guest"/android-emu/aemu/base/{Process,Tracing}.h "$hosted/gfxstream/include/aemu/base/"
