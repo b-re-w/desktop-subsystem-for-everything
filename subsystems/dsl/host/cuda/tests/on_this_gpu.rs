@@ -15,13 +15,14 @@ use cudart::calls::*;
 use cudnn::calls::*;
 use dsl_cuda_calls::{Package, OF_BLAS, OF_DNN, PACKAGES};
 use dsl_host_cuda::{published, Opened};
-use fake::{Here, Real, REAL};
+use fake::{Here, Real, REAL, SLEPT};
 use std::cell::Cell;
 use std::ffi::CString;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HMODULE;
@@ -81,10 +82,49 @@ fn real_package(package: &'static Package) -> Opened {
     }))
 }
 
-/// Microseconds of one 4x4 product when a program of the host calls cuBLAS itself, as the measure.
-unsafe fn by_the_host_alone(a: u64, b: u64, c: u64) -> f64 {
+/// Says how long a call takes until it returns, by the guest's library and by a program of the host that
+/// calls NVIDIA's itself. The two take turns, so that what else the computer does then is in both.
+fn side_by_side<'a>(what: &str, guest: &'a mut dyn FnMut(), host: &'a mut dyn FnMut()) {
+    /// So few that the device's queue does not fill up, which a call waits for.
+    const CALLS: u32 = 100;
+    const TURNS: usize = 21;
+    let settled = || {
+        // SAFETY: it takes nothing.
+        assert_eq!(unsafe { cudaDeviceSynchronize() }, 0);
+    };
+    let mut took = [const { Vec::new() }; 2];
+    let mut slept = 0;
+    // The first turn is not counted.
+    for turn in 0..=TURNS {
+        for (took, run) in took.iter_mut().zip([&mut *guest, &mut *host]) {
+            settled();
+            let before = SLEPT.load(Ordering::Relaxed);
+            let began = Instant::now();
+            (0..CALLS).for_each(|_| run());
+            let each = began.elapsed().as_secs_f64() * 1e6 / f64::from(CALLS);
+            if turn > 0 {
+                took.push(each);
+                slept += SLEPT.load(Ordering::Relaxed) - before;
+            }
+        }
+    }
+    settled();
+    let said = took.map(|mut took| {
+        took.sort_by(f64::total_cmp);
+        let (least, most) = (took[0], took[TURNS - 1]);
+        format!("{:.1} ({least:.1} to {most:.1})", took[TURNS / 2])
+    });
+    let [guest, host] = said;
+    println!(
+        "{what}, us until the call returns, the middle of {TURNS} turns (least to most): \
+         {guest} by the guest, {host} by the host; the guest slept {slept} times in {} calls",
+        CALLS * TURNS as u32
+    );
+}
+
+/// A 4x4 product by a program of the host that calls cuBLAS itself.
+unsafe fn by_the_host_alone(a: u64, b: u64, c: u64) -> impl Fn() {
     type Create = unsafe extern "C" fn(*mut u64) -> i32;
-    type Destroy = unsafe extern "C" fn(u64) -> i32;
     type Numbers = *const f32;
     type Product = unsafe extern "C" fn(
         u64,
@@ -106,21 +146,15 @@ unsafe fn by_the_host_alone(a: u64, b: u64, c: u64) -> f64 {
         unreachable!("it was opened above")
     };
     let create: Create = std::mem::transmute(find("cublasCreate_v2"));
-    let destroy: Destroy = std::mem::transmute(find("cublasDestroy_v2"));
     let product: Product = std::mem::transmute(find("cublasSgemm_v2"));
-    let (mut handle, one) = (0, 1f32);
+    let mut handle = 0;
     assert_eq!(create(&mut handle), 0);
-    let run = || {
-        let result = product(handle, 0, 0, 4, 4, 4, &one, a, 4, b, 4, &one, c, 4);
+    move || {
+        let one = 1f32;
+        // SAFETY: the library's function, its handle, and memory of the device.
+        let result = unsafe { product(handle, 0, 0, 4, 4, 4, &one, a, 4, b, 4, &one, c, 4) };
         assert_eq!(result, 0);
-    };
-    run();
-    let began = Instant::now();
-    (0..2000).for_each(|_| run());
-    let took = began.elapsed().as_secs_f64() * 1e6 / 2000.;
-    // It waits for what the handle was asked for.
-    assert_eq!(destroy(handle), 0);
-    took
+    }
 }
 
 fn word(give: impl FnOnce(u64) -> i32) -> u64 {
@@ -341,14 +375,8 @@ fn products() {
             );
             assert_eq!(result, 0);
         };
-        small(4);
-        assert_eq!(cudaDeviceSynchronize(), 0);
-        let began = Instant::now();
-        (0..2000).for_each(|_| small(4));
-        let through = began.elapsed().as_secs_f64() * 1e6 / 2000.;
-        assert_eq!(cudaDeviceSynchronize(), 0);
         let alone = by_the_host_alone(at_a, at_b, at_c);
-        println!("SMALL PRODUCT 4x4, us until the call returns: {through:.1} by the guest, {alone:.1} by the host");
+        side_by_side("SMALL PRODUCT 4x4", &mut || small(4), &mut || alone());
         const LARGE: usize = 4096;
         let memory = word(|to| cudaMalloc(to, LARGE * LARGE * 12));
         assert_eq!(cudaMemset(memory, 0, LARGE * LARGE * 12), 0);
@@ -516,15 +544,15 @@ impl Graphs {
     }
 }
 
-/// The convolution as a graph, with the plan that the library finds for it: microseconds until its
-/// addresses are said and it is begun.
-unsafe fn graph(
-    by: &Graphs,
+/// The convolution as a graph, with the plan that the library finds for it. What comes back runs it once
+/// more, as PyTorch does with a plan that it kept: the addresses are said anew each time.
+unsafe fn graph<'a>(
+    by: &'a Graphs,
     handle: u64,
     [at_x, at_w]: [u64; 2],
     with_handle: bool,
     want: &[f32],
-) -> Result<f64, String> {
+) -> Result<impl Fn() -> Result<(), String> + use<'a>, String> {
     /// Kinds of elements: a handle, a type, 64 bits, an address, a mode, a heuristic and a descriptor.
     const HANDLE: u32 = 0;
     const TYPE: u32 = 1;
@@ -533,7 +561,10 @@ unsafe fn graph(
     const MODE: u32 = 7;
     const HEURISTIC: u32 = 8;
     const PART: u32 = 15;
-    let node = |step: &str, shape: [usize; 4], number: u64| {
+    let result = there(&vec![9.; want.len()]);
+    let node = |step: &str, shape: [usize; 4], number: u64, at: u64| {
+        // As PyTorch says it: what the address is a multiple of, up to 32.
+        let alignment = 1u64 << at.trailing_zeros().min(5);
         let sizes = numbers_of::<u64>(shape);
         let [_, b, c, d] = sizes;
         let strides = [b * c * d, c * d, d, 1];
@@ -544,13 +575,14 @@ unsafe fn graph(
                 (901, TYPE, &[0]),
                 (902, WIDE, &sizes),
                 (903, WIDE, &strides),
+                (900, WIDE, &[alignment]),
                 (906, WIDE, &[number]),
             ],
         )
     };
-    let x = node("the images", IMAGES, 1)?;
-    let w = node("the filters", FILTERS, 2)?;
-    let y = node("the results", RESULTS, 3)?;
+    let x = node("the images", IMAGES, 1, at_x)?;
+    let w = node("the filters", FILTERS, 2, at_w)?;
+    let y = node("the results", RESULTS, 3, result)?;
     let layer = by.whole(
         "the convolution",
         1,
@@ -605,31 +637,26 @@ unsafe fn graph(
     by.step("its room");
     by.went("its room", (by.get)(plan, 402, WIDE, 1, to_got, to_size))?;
     let work = word(|to| cudaMalloc(to, (size as usize).max(1)));
-    let result = there(&vec![9.; want.len()]);
-    let run = || {
+    let run = move || {
         let addresses: [(u32, u32, &[u64]); 3] = [
             (1001, ADDRESS, &[at_x, at_w, result]),
             (1000, WIDE, &[1, 2, 3]),
             (1003, ADDRESS, &[work]),
         ];
-        let pack = by.whole("the addresses", 16, &addresses)?;
+        // SAFETY: as below.
+        let pack = unsafe { by.whole("the addresses", 16, &addresses) }?;
         by.step("the run");
-        by.went("the run", (by.execute)(handle, plan, pack))?;
-        by.went("the end", (by.destroy)(pack))
+        // SAFETY: what the library made, and has whole.
+        unsafe {
+            by.went("the run", (by.execute)(handle, plan, pack))?;
+            by.went("the end", (by.destroy)(pack))
+        }
     };
     assert_eq!(cudaDeviceSynchronize(), 0);
     run()?;
     assert_eq!(cudaDeviceSynchronize(), 0);
     near(&here(result, want.len()), want, "a convolution as a graph");
-    by.quiet.set(true);
-    let began = Instant::now();
-    for _ in 0..500 {
-        run()?;
-    }
-    let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
-    by.quiet.set(false);
-    assert_eq!(cudaDeviceSynchronize(), 0);
-    Ok(took)
+    Ok(run)
 }
 
 /// The host's library itself, as a program of the host calls it.
@@ -677,14 +704,14 @@ impl Native {
         }
     }
 
-    /// Microseconds of the convolution by the older functions, described anew each time as a program
-    /// does it: the guest's side has it so too.
+    /// The convolution by the older functions, described anew each time as a program does it: the
+    /// guest's side has it so too. It says its steps the first time.
     unsafe fn convolution(
         &mut self,
         [x, w, y]: [u64; 3],
         algorithm: u32,
         (work, size): (u64, usize),
-    ) -> f64 {
+    ) -> impl Fn() {
         type Make = unsafe extern "C" fn(u64) -> i32;
         type Tensor = unsafe extern "C" fn(u64, u32, i32, *const i32, *const i32) -> i32;
         type Filter = unsafe extern "C" fn(u64, u32, u32, i32, *const i32) -> i32;
@@ -729,13 +756,15 @@ impl Native {
         let beside = |[_, b, c, d]: [i32; 4]| [b * c * d, c * d, d, 1];
         let (images_beside, results_beside) = (beside(images), beside(results));
         let (edge, twos) = ([1, 1], [2, 2]);
-        let say = Cell::new(true);
-        let step = |what: &str| {
-            if say.get() {
-                step(what);
-            }
-        };
-        let run = || {
+        let said = Cell::new(false);
+        // SAFETY: the library's functions, what they made, and numbers that are here for each call.
+        move || unsafe {
+            let first = !said.replace(true);
+            let step = |what: &str| {
+                if first {
+                    step(what);
+                }
+            };
             step("the host's: the descriptors");
             let of_x = word(|to| makes[0](to));
             let of_y = word(|to| makes[0](to));
@@ -760,16 +789,7 @@ impl Native {
             for (end, made) in [(0, of_x), (0, of_y), (1, of_w), (2, of_layer)] {
                 assert_eq!(ends[end](made), 0);
             }
-        };
-        run();
-        assert_eq!(cudaDeviceSynchronize(), 0);
-        say.set(false);
-        let began = Instant::now();
-        (0..500).for_each(|_| run());
-        let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
-        assert_eq!(cudaDeviceSynchronize(), 0);
-        assert_eq!((self.destroy)(handle), 0);
-        took
+        }
     }
 }
 
@@ -856,16 +876,28 @@ fn small_convolution() {
         };
         forward();
         near(&here(result, y.len()), &y, "a convolution by the guest");
-        assert_eq!(cudaDeviceSynchronize(), 0);
-        let began = Instant::now();
-        (0..500).for_each(|_| forward());
-        let took = began.elapsed().as_secs_f64() * 1e6 / 500.;
-        assert_eq!(cudaDeviceSynchronize(), 0);
-        println!("SMALL CONVOLUTION, us until the call returns: {took:.1} by the guest");
         let mut native = Native::open();
         let alone = native.convolution([at_x, at_w, result], algorithm, (work, size));
+        assert_eq!(cudaDeviceSynchronize(), 0);
+        alone();
         near(&here(result, y.len()), &y, "a convolution by the host");
-        println!("SMALL CONVOLUTION, us until the call returns: {alone:.1} by the host");
+        side_by_side("SMALL CONVOLUTION", &mut || forward(), &mut || alone());
+
+        // As a graph, whose plan is kept.
+        let (of_the_guest, own) = (of_the_guest(), word(|to| (native.create)(to)));
+        let memory = [at_x, at_w];
+        let guest = graph(&of_the_guest, handle, memory, true, &y)
+            .or_else(|_| graph(&of_the_guest, handle, memory, false, &y))
+            .unwrap();
+        let host = graph(&native.graph, own, memory, true, &y)
+            .or_else(|_| graph(&native.graph, own, memory, false, &y))
+            .unwrap();
+        of_the_guest.quiet.set(true);
+        native.graph.quiet.set(true);
+        side_by_side("SMALL GRAPH", &mut || guest().unwrap(), &mut || {
+            host().unwrap();
+        });
+        assert_eq!((native.destroy)(own), 0);
         assert_eq!(cudnnDestroy(handle), 0);
     }
 }
@@ -912,7 +944,7 @@ unsafe fn graphs(who: &str, by: &Graphs, handle: u64) {
     let memory = [there(&x), there(&w)];
     let went = [true, false].map(|with_handle| {
         println!("GRAPH by the {who}, its handle said: {with_handle}");
-        let went = graph(by, handle, memory, with_handle, &y);
+        let went = graph(by, handle, memory, with_handle, &y).map(|_| ());
         println!("GRAPH by the {who}, its handle said: {with_handle}: {went:?}");
         went
     });

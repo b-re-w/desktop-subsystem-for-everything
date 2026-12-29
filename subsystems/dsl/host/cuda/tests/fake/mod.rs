@@ -278,9 +278,13 @@ impl Bell for Wire {
     }
 
     fn wait(&self) -> io::Result<()> {
+        SLEPT.fetch_add(1, Ordering::Relaxed);
         self.0.wait()
     }
 }
+
+/// How often the guest's side slept until the host's woke it.
+pub static SLEPT: AtomicU64 = AtomicU64::new(0);
 
 impl Connection for Wire {
     fn lend(&self, address: u64, len: u64, _: [u64; 2], _: bool) -> io::Result<()> {
