@@ -1,5 +1,6 @@
 //! The host's pointer, touch and keyboard for the apps, and the apps' cursors for the host.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -137,6 +138,10 @@ pub struct Input {
     pub focus: Option<i32>,
     /// The window the pointer is in.
     over: Option<i32>,
+    /// The window the buttons that are down were pressed in, or the pointer was in last.
+    pressed: Option<i32>,
+    /// The window each finger was put down in.
+    touched: HashMap<u32, i32>,
     /// The buttons down, as the host says them.
     pub buttons: u32,
     /// The cursor an app draws itself.
@@ -239,10 +244,15 @@ pub type Under = (
     Point<f64, Logical>,
 );
 
+/// A place in a window, in the pixels of what the host shows of it.
+type At = (i32, f64, f64);
+
 impl State {
-    /// Where a window is on the host's desktop, in the host's pixels.
+    /// Where the corner of what the host shows of a window is on its desktop, in its pixels.
     fn corner(&self, id: i32) -> (f64, f64) {
-        let mut corner = (0.0, 0.0);
+        let around = self.around(id);
+        let scale = self.windows.get(&id).map_or(1.0, |window| window.scale);
+        let mut corner = (f64::from(around.x) * scale, f64::from(around.y) * scale);
         let mut at = Some(id);
         while let Some(window) = at.and_then(|id| self.windows.get(&id)) {
             match &window.role {
@@ -268,27 +278,54 @@ impl State {
         corner
     }
 
-    /// The window the pointer is in, for a place (in pixels) in the window the host says. While
-    /// a button is down the host goes on naming the window it was pressed in, though the
-    /// pointer may be in a menu that opened from it.
-    fn window_under(&self, id: i32, x: f64, y: f64) -> (i32, f64, f64) {
-        if self.input.buttons == 0 {
-            return (id, x, y);
+    /// The same place of the host's desktop, in the window `to`.
+    fn seen_from(&self, (id, x, y): At, to: i32) -> At {
+        let (from, into) = (self.corner(id), self.corner(to));
+        (to, x + from.0 - into.0, y + from.1 - into.1)
+    }
+
+    /// Whether an app takes the pointer there: not in the shadow around its menu.
+    fn takes(&self, (id, x, y): At) -> bool {
+        self.under(id, x, y).0.is_some()
+    }
+
+    /// The window the pointer is in, for a place in the window the host says. While a button is
+    /// down (`held`) the host goes on naming the window it was pressed in, though the pointer may
+    /// be in a menu that opened from it. And the host's window of a menu has the menu's shadow:
+    /// there the pointer is in what lies below.
+    pub fn window_under(&self, at: At, held: bool) -> At {
+        let is_popup = (self.windows.get(&at.0)).is_some_and(|window| window.is_popup());
+        if !held && (!is_popup || self.takes(at)) {
+            return at;
         }
-        let from = self.corner(id);
-        let (left, top) = (from.0 + x, from.1 + y);
-        self.windows
-            .iter()
-            .rev()
-            .filter(|(_, window)| window.is_popup())
-            .find_map(|(other, window)| {
-                let (width, height) = window.frames.size?;
-                let corner = self.corner(*other);
-                let (x, y) = (left - corner.0, top - corner.1);
-                ((0.0..f64::from(width)).contains(&x) && (0.0..f64::from(height)).contains(&y))
-                    .then_some((*other, x, y))
-            })
-            .unwrap_or((id, x, y))
+        let menu = (self.windows.iter().rev())
+            .filter(|(_, window)| window.is_popup() && window.frames.size.is_some())
+            .map(|(id, _)| self.seen_from(at, *id))
+            .find(|at| self.takes(*at));
+        if let Some(menu) = menu {
+            return menu;
+        }
+        if held {
+            return self.where_pressed(at, self.input.pressed);
+        }
+        let mut below = at.0;
+        while let Some(window) = self.windows.get(&below).filter(|window| window.is_popup()) {
+            below = window.parent;
+        }
+        let below = self.seen_from(at, below);
+        if self.takes(below) {
+            below
+        } else {
+            at
+        }
+    }
+
+    /// A place in the window a press began in (`pressed`), which hears of it until it ends.
+    fn where_pressed(&self, at: At, pressed: Option<i32>) -> At {
+        match pressed.filter(|id| self.windows.contains_key(id)) {
+            Some(id) if id != at.0 => self.seen_from(at, id),
+            _ => at,
+        }
     }
 
     pub fn under(&self, id: i32, x: f64, y: f64) -> Under {
@@ -296,11 +333,11 @@ impl State {
         let Some(window) = self.windows.get(&id) else {
             return none;
         };
-        let (Some(surface), Some(geometry)) = (window.surface(), self.geometry(id)) else {
+        let (Some(surface), Some(picture)) = (window.surface(), self.picture(id)) else {
             return none;
         };
         let at = Point::<f64, Logical>::from((x / window.scale, y / window.scale))
-            + geometry.loc.to_f64();
+            + picture.loc.to_f64();
         let found = under_from_surface_tree(&surface, at, (0, 0), WindowSurfaceType::ALL)
             .map(|(surface, place)| (surface, place.to_f64()));
         (found, at)
@@ -318,14 +355,19 @@ impl State {
             return self.touched(&event, action);
         }
         if matches!(tool, PointerTool::Pen | PointerTool::Eraser) {
-            let (x, y) = (f64::from(event.x), f64::from(event.y));
-            let (id, x, y) = self.window_under(event.task_id, x, y);
-            if action == PointerAction::Down {
-                self.dismiss_popups_unless(Some(id));
-            }
+            let at = (event.task_id, f64::from(event.x), f64::from(event.y));
+            let (id, x, y) = if matches!(action, PointerAction::Move | PointerAction::Up) {
+                self.where_pressed(at, self.input.pressed)
+            } else {
+                self.window_under(at, false)
+            };
+            self.input.pressed = Some(id);
             let under = self.under(id, x, y);
-            // The cursor the app asks for is this window's.
-            self.input.over = Some(id);
+            if action == PointerAction::Down {
+                self.dismiss_popups_unless(under.0.is_some().then_some(id));
+            }
+            // The cursor the app asks for is shown in the window the host's pointer is in.
+            self.input.over = Some(event.task_id);
             if self.pen_event(&event, tool, action, under) {
                 return;
             }
@@ -363,12 +405,22 @@ impl State {
             PointerAction::Unspecified => return,
             _ => {}
         }
-        let (id, x, y) = self.window_under(event.task_id, x, y);
-        let came = self.input.over.replace(id) != Some(id);
+        let held = self.input.buttons != 0;
+        let (id, x, y) = self.window_under((event.task_id, x, y), held);
+        if !held {
+            self.input.pressed = Some(id);
+        }
+        // The cursor is shown in the window the host's pointer is in, also over a menu's shadow.
+        let over = if self.input.pressed == Some(id) {
+            event.task_id
+        } else {
+            id
+        };
+        let came = self.input.over.replace(over) != Some(over);
         let (focus, location) = self.under(id, x, y);
         if action == PointerAction::Down {
-            // A press outside a menu closes it, as on every desktop.
-            self.dismiss_popups_unless(Some(id));
+            // A press outside a menu closes it, as on every desktop: its shadow is outside.
+            self.dismiss_popups_unless(focus.is_some().then_some(id));
         }
         pointer.motion(
             self,
@@ -458,11 +510,23 @@ impl State {
         let slot = TouchSlot::from(Some(event.pointer_id));
         let touch = self.touch.clone();
         let time = now();
-        let (focus, location) = self.under(event.task_id, f64::from(event.x), f64::from(event.y));
+        let at = (event.task_id, f64::from(event.x), f64::from(event.y));
+        let (id, x, y) = if action == PointerAction::Down {
+            let at = self.window_under(at, false);
+            self.input.touched.insert(event.pointer_id, at.0);
+            at
+        } else {
+            let pressed = match action {
+                PointerAction::Move => self.input.touched.get(&event.pointer_id).copied(),
+                _ => self.input.touched.remove(&event.pointer_id),
+            };
+            self.where_pressed(at, pressed)
+        };
+        let (focus, location) = self.under(id, x, y);
         let serial = SERIAL_COUNTER.next_serial();
         match action {
             PointerAction::Down => {
-                self.dismiss_popups_unless(Some(event.task_id));
+                self.dismiss_popups_unless(focus.is_some().then_some(id));
                 touch.down(
                     self,
                     focus,
@@ -708,6 +772,10 @@ impl State {
         if self.input.over == Some(id) {
             self.input.over = None;
         }
+        if self.input.pressed == Some(id) {
+            self.input.pressed = None;
+        }
+        self.input.touched.retain(|_, window| *window != id);
         if self.input.locked == Some(id) {
             self.unlock_pointer();
         }

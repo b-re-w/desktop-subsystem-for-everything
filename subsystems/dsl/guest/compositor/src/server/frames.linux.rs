@@ -459,7 +459,7 @@ impl State {
 
     /// Sends the window's frame. `false` when there is nothing to send, or nowhere yet.
     fn try_frame(&mut self, id: i32) -> io::Result<bool> {
-        let Some(geometry) = self.geometry(id) else {
+        let Some(picture) = self.picture(id) else {
             return Ok(false);
         };
         let (Some(pictures), Some(window)) = (self.pictures.as_mut(), self.windows.get_mut(&id))
@@ -474,7 +474,7 @@ impl State {
         let mut seen: Vec<Seen> = Vec::new();
         with_surface_tree_upward(
             &surface,
-            Point::<i32, Logical>::from((0, 0)) - geometry.loc,
+            Point::<i32, Logical>::from((0, 0)) - picture.loc,
             |_, states, at| {
                 let view = states
                     .data_map
@@ -505,7 +505,7 @@ impl State {
             return Ok(false);
         }
         let scale = window.scale;
-        let drawn = (geometry.size.w, geometry.size.h);
+        let drawn = (picture.size.w, picture.size.h);
         let size = frame_size(drawn, window.asked, scale);
         let alone = seen.len() == 1;
         for one in &mut seen {
