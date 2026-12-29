@@ -84,6 +84,22 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "bluetooth.service",
             // A server on a port, which the user has to ask for.
             "avahi-daemon.service",
+            // A guard of the USB ports, and a switch between two graphics cards.
+            "usbguard.service",
+            "usbguard-dbus.service",
+            "switcheroo-control.service",
+            // They wait for a computer's own disks: to take them apart, and to turn the computer off once
+            // the one it started from is pulled out.
+            "blk-availability.service",
+            "emerg-shutdown.service",
+            // What a system does only while it runs from its installer's medium.
+            "live-hardener.service",
+            "live-mode-apparmor.service",
+            // The files of a kernel that is not used, and the power of a virtual machine.
+            "remove-system-map.service",
+            "suppress-power-management-in-vms.service",
+            // A door to root's work for each user that logs in.
+            "leapctl@.service",
         ],
     ),
     (
@@ -95,12 +111,17 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "tracker-miner-rss-3.service",
             "localsearch-3.service",
             "localsearch-control-3.service",
+            "kde-baloo.service",
             // The servers of a desktop's calendar and contacts.
             "evolution-source-registry.service",
             "evolution-calendar-factory.service",
             "evolution-addressbook-factory.service",
             // It waits for a telephone.
             "zorin-connect.service",
+            // They wait for USB and Bluetooth devices and for the power button, all of which are the host's.
+            "usbguard-notifier.service",
+            "mpris-proxy.service",
+            "wildos-shutdown-guard.service",
         ],
     ),
 ];
@@ -271,6 +292,33 @@ pub fn kept_down(layers: Layers) -> Vec<Entry> {
         path: format!("/{path}"),
     });
     entries.extend(hidden);
+    entries
+}
+
+/// Leaves the settings of the kernel to the distribution that has it, for a desktop on the same kernel whose
+/// publisher's files are at `image`: the kernel has one value of each for all, and some cannot be taken back
+/// while it runs. Those that the image brings are not read, also after an update of their packages. What the
+/// user writes to `/etc/sysctl.d` is, as on any computer.
+pub fn kernel_settings(image: &Path) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for folder in ["usr/lib/sysctl.d", "usr/local/lib/sysctl.d", "etc/sysctl.d"] {
+        let files = fs::read_dir(image.join(folder)).into_iter().flatten();
+        let names = files.flatten().map(|file| file.file_name().into_string());
+        let mut names: Vec<_> = names
+            .flatten()
+            .filter(|name| name.ends_with(".conf"))
+            .collect();
+        names.sort();
+        entries.extend(names.into_iter().map(|name| match folder {
+            "etc/sysctl.d" => Entry::Hidden {
+                path: format!("/{folder}/{name}"),
+            },
+            // It is read in place of one of the same name in the packages' folders.
+            _ => Entry::Mask {
+                path: format!("/run/sysctl.d/{name}"),
+            },
+        }));
+    }
     entries
 }
 
@@ -593,6 +641,47 @@ mod tests {
         );
         assert_eq!(others, []);
         assert!(disks.turned_on().is_empty());
+    }
+
+    #[test]
+    fn x_fr39_a_desktops_image_changes_no_setting_of_the_kernel_it_shares() {
+        let disks = Disks::new(
+            "kernel",
+            &[
+                "usr/lib/sysctl.d/990-security-misc.conf",
+                "etc/sysctl.d/30-brave.conf",
+                "etc/sysctl.d/README.sysctl",
+            ],
+            &["etc/sysctl.d/90-mine.conf"],
+        );
+        assert_eq!(
+            kernel_settings(&disks.0.join("image")),
+            [
+                Entry::Mask {
+                    path: "/run/sysctl.d/990-security-misc.conf".into()
+                },
+                Entry::Hidden {
+                    path: "/etc/sysctl.d/30-brave.conf".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn x_fr39_what_waits_for_a_computers_own_disks_stays_down() {
+        let early = "etc/systemd/system/sysinit.target.wants";
+        let wild = [
+            "blk-availability",
+            "emerg-shutdown",
+            "live-hardener",
+            "live-mode-apparmor",
+            "remove-system-map",
+            "suppress-power-management-in-vms",
+        ]
+        .map(|unit| format!("{early}/{unit}.service"));
+        let disks = Disks::new("wild", &wild.each_ref().map(String::as_str), &[]);
+        let hidden = wild.map(|path| format!("/{path}"));
+        assert_eq!(disks.kept_down(), (hidden.to_vec(), vec![]));
     }
 
     #[test]

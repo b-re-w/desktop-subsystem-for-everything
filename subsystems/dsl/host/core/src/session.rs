@@ -956,6 +956,9 @@ mod tests {
         session.up("a");
         assert_eq!(heard(), two(Running, Starting, ""));
         session.ended("b", "no disk");
+        // It is off once its kernel is gone.
+        assert_eq!(heard(), two(Running, Stopping, "no disk"));
+        assert_eq!(gone(&session, "b"), Left::Others);
         assert_eq!(heard(), two(Running, Stopped, "no disk"));
         session.stopping();
         assert_eq!(heard(), two(Stopping, Stopped, "no disk"));
