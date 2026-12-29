@@ -1,13 +1,15 @@
 //! The distributions DSL offers and the ones a user installed.
 //!
-//! Every host installs Ubuntu by default, and the list of more distributions recommends
-//! Zorin OS Core. Each is a user space only, and runs on a kernel process of its own,
+//! Every host installs Ubuntu by default. Each distribution is a user space only, and runs on a kernel process of its own,
 //! which is DSL's kernel for all of them. Any of them, the default
 //! too, can be removed.
 //!
 //! Which image each distribution comes from, and its SHA-256, is `distros/pins`.
 
 use std::fmt;
+
+use crate::desktops::DESKTOPS;
+use crate::systems::{desktop_of, kernel_of};
 
 /// The pinned images, one per line: `<id> <processor> <kind> <sha256> <download> <disk> <url>`.
 pub const PINS: &str = include_str!("../../../distros/pins");
@@ -21,8 +23,6 @@ pub struct Offered {
     pub name: &'static str,
     /// Whether a new install has it.
     pub default: bool,
-    /// Whether the list of more distributions recommends it.
-    pub recommended: bool,
 }
 
 /// What DSL offers, the default first. Ubuntu's LTS versions are those of
@@ -32,19 +32,16 @@ pub const OFFERED: &[Offered] = &[
         id: "ubuntu-26.04",
         name: "Ubuntu 26.04 LTS",
         default: true,
-        recommended: false,
     },
     Offered {
         id: "ubuntu-24.04",
         name: "Ubuntu 24.04 LTS",
         default: false,
-        recommended: false,
     },
     Offered {
         id: "zorin-18-core",
         name: "Zorin OS 18 Core",
         default: false,
-        recommended: true,
     },
 ];
 
@@ -192,8 +189,22 @@ impl Installed {
         self.ids.iter().map(|id| format!("{id}\n")).collect()
     }
 
+    /// All of them, with the desktops that have a file system of their own.
     pub fn ids(&self) -> &[String] {
         &self.ids
+    }
+
+    /// The distributions alone.
+    pub fn distributions(&self) -> impl Iterator<Item = &String> {
+        self.ids.iter().filter(|id| desktop_of(id).is_none())
+    }
+
+    /// The system `id`, and before it, of a distribution, those of its desktops: what has to end or go so
+    /// that nothing of it is left.
+    pub fn all_of(&self, id: &str) -> Vec<String> {
+        let is_its = |one: &&String| *one != id && kernel_of(one) == id;
+        let desktops = self.ids.iter().filter(is_its);
+        desktops.cloned().chain([id.to_owned()]).collect()
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -201,15 +212,10 @@ impl Installed {
     }
 
     pub fn add(&mut self, id: &str, processor: Processor) -> Result<(), Refused> {
-        self.add_pinned(&offered_pin(id, processor)?)
+        self.add_own(&offered_pin(id, processor)?.id)
     }
 
-    /// Adds the distribution of an image.
-    pub fn add_pinned(&mut self, pin: &Pin) -> Result<(), Refused> {
-        self.add_own(&pin.id)
-    }
-
-    /// Adds a distribution of the user's own. Names that differ only in large and small letters are one,
+    /// Adds a distribution or a desktop of one by its name. Names that differ only in large and small letters are one,
     /// as they are one folder on most hosts.
     pub fn add_own(&mut self, name: &str) -> Result<(), Refused> {
         if self
@@ -218,6 +224,10 @@ impl Installed {
             .any(|known| known.eq_ignore_ascii_case(name))
         {
             return Err(Refused::AlreadyInstalled(name.to_owned()));
+        }
+        let distribution = kernel_of(name);
+        if distribution != name && !self.contains(distribution) {
+            return Err(Refused::NotInstalled(distribution.to_owned()));
         }
         self.ids.push(name.to_owned());
         Ok(())
@@ -235,12 +245,17 @@ impl Installed {
 
     /// The distribution a command goes to when it names none: the first installed.
     pub fn default_target(&self) -> Option<&str> {
-        self.ids.first().map(String::as_str)
+        self.distributions().next().map(String::as_str)
     }
 }
 
-/// The name a distribution is shown by.
+/// The name a distribution is shown by, or a desktop of one that has a file system of its own.
 pub fn display_name(id: &str) -> String {
+    if let Some(desktop) = desktop_of(id) {
+        let desktop = DESKTOPS.iter().find(|one| one.id == desktop);
+        let name = desktop.map_or(id, |one| one.name);
+        return format!("{name} ({})", display_name(kernel_of(id)));
+    }
     OFFERED
         .iter()
         .find(|offered| offered.id == id)
@@ -269,12 +284,16 @@ mod tests {
     }
 
     #[test]
-    fn l_fr2_zorin_os_core_is_recommended_and_pro_is_not_offered() {
-        let zorin = OFFERED.iter().find(|o| o.id.starts_with("zorin")).unwrap();
-        assert!(zorin.recommended && !zorin.default);
-        assert!(!pins()
-            .iter()
-            .any(|pin| pin.id.contains("pro") || pin.url.to_lowercase().contains("-pro")));
+    fn x_fr39_a_desktop_belongs_to_a_distribution_that_is_there() {
+        let mut installed = Installed::first(Processor::X86_64);
+        let first = installed.ids()[0].clone();
+        assert!(installed.add_own("other+zorin-18-core").is_err());
+        let zorin = format!("{first}+zorin-18-core");
+        installed.add_own(&zorin).unwrap();
+        assert_eq!(installed.distributions().collect::<Vec<_>>(), [&first]);
+        assert_eq!(installed.all_of(&first), [zorin.clone(), first.clone()]);
+        assert_eq!(installed.all_of(&zorin).len(), 1);
+        assert_eq!(display_name(&zorin), "Zorin OS 18 Core (Ubuntu 26.04 LTS)");
     }
 
     #[test]

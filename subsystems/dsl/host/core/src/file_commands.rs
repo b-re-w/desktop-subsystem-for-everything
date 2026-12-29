@@ -78,6 +78,7 @@ fn add(state: &Path, asked: &InstallWords<'_>) -> Result<(), String> {
     let source = Source {
         image: asked.file.map(Path::new),
         location: asked.location.map(Path::new),
+        id: None,
     };
     let pin = match (asked.id, source.image) {
         (None, Some(file)) => {

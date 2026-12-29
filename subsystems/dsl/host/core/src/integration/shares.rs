@@ -348,6 +348,14 @@ impl Sharing {
         shares?.told(path)
     }
 
+    /// The other systems on the kernel of `distribution`, which see the same folders.
+    pub fn others(&self, distribution: &str) -> Vec<String> {
+        let seen = lock(&self.seen);
+        let is_other =
+            |id: &&String| *id != distribution && kernel_of(id) == kernel_of(distribution);
+        seen.keys().filter(is_other).cloned().collect()
+    }
+
     pub fn has(&self, distribution: &str) -> bool {
         lock(&self.seen).contains_key(distribution)
     }

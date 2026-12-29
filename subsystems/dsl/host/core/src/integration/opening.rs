@@ -356,13 +356,18 @@ impl Opening {
         self.ask(&kernel, |_| (Body::ServeFiles(asked), None))
     }
 
-    /// Turns something of the host's on or off for a distribution, which has it so when this
-    /// returns.
+    /// Turns something of the host's on or off for a distribution and its desktops, which have it so
+    /// when this returns.
     fn share(&self, asked: ShareFolder) -> Result<(), String> {
         let id = &asked.distribution;
         (self.shares).switch(id, &asked.what, asked.on, |removed, added| {
             self.change_shares(id, removed, added)
-        })
+        })?;
+        for id in &self.shares.others(id) {
+            (self.shares)
+                .read_again(id, |removed, added| self.change_shares(id, removed, added))?;
+        }
+        Ok(())
     }
 
     /// A distribution that starts said what its own file has: it may turn the drives off.

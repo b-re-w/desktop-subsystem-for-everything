@@ -7,7 +7,15 @@
 //!                          adds it from its publisher's image, which was downloaded already
 //! dsl install --location <folder> [<id>]
 //!                          keeps it in that folder, a new or an empty one, on any drive
-//! dsl remove <id>          removes a distribution and its disks, the default one too. As for an
+//! dsl desktop <id>         the desktops that can be added to a distribution, and those it has. They share
+//!                          its kernel, and each app has a window of its own as before
+//! dsl desktop <id> add [--location <folder>] <name>
+//!                          adds one, and says first whether the programs that are installed are in it. One
+//!                          that they are not in is a system of its own, which `dsl shell -d`, `dsl start`
+//!                          and the other commands know as `<id>+<name>`
+//! dsl desktop <id> remove <name>
+//!                          takes it away. The distribution and its other desktops stay as they are
+//! dsl remove <id>          removes a distribution, its desktops and its disks, the default one too. As for an
 //!                          export and a move, one that runs is shut down for it, and the others go on
 //! dsl export <id> <file>|- [--gzip|--xz]
 //!                          writes all of its files to a tarball, or to this program's output
@@ -90,8 +98,10 @@ use dsl_host_core::integration::{self, opener};
 use dsl_host_core::lock::Lock;
 use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
+use dsl_host_core::systems::desktop_of;
 use dsl_host_core::{
-    choosing, features, file_commands, install, layout, places, ports, settings, update, versions,
+    choosing, desktops, features, file_commands, install, layout, places, ports, settings, update,
+    versions,
 };
 use dsx_api::guest_ports::Port;
 use dsx_files::file_share::FOLDERS;
@@ -160,6 +170,9 @@ fn main() -> ExitCode {
         (Some(state), ["features", rest @ ..]) => {
             features::run(&state, rest).unwrap_or_else(|| Err(format!("usage: {}", features::USAGE)))
         }
+        (Some(state), ["desktop", rest @ ..]) => {
+            desktops::run(&state, rest).unwrap_or_else(|| Err(format!("usage: {}", desktops::USAGE)))
+        }
         (Some(state), ["update", rest @ ..]) => update::run(&state, rest),
         (Some(state), ["--version"]) => versions::print(&state),
         (Some(state), ["settings"]) => open_settings(&state, is_named),
@@ -179,8 +192,9 @@ fn main() -> ExitCode {
              dsl set-up-user <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
-             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {}",
+             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {}",
                 file_commands::USAGE,
+                desktops::USAGE,
                 features::USAGE
             ))
         }),
@@ -220,15 +234,12 @@ fn list(state: &Path) -> Result<(), String> {
         } else {
             " "
         };
-        let note = if offered.recommended {
-            " (recommended)"
-        } else {
-            ""
-        };
-        println!("{mark} {:<16} {}{note}", offered.id, offered.name);
+        println!("{mark} {:<16} {}", offered.id, offered.name);
     }
     for id in installed.ids() {
-        if !distros::OFFERED.iter().any(|offered| offered.id == id) {
+        if desktop_of(id).is_some() {
+            println!("* {id:<16} {}", distros::display_name(id));
+        } else if !distros::OFFERED.iter().any(|offered| offered.id == id) {
             println!("* {id:<16} yours");
         }
     }
