@@ -108,6 +108,8 @@ pub struct Source<'a> {
     pub image: Option<&'a Path>,
     /// The folder the user chose for it.
     pub location: Option<&'a Path>,
+    /// What it is installed as, when that is not the image's own id: a desktop of a distribution.
+    pub id: Option<&'a str>,
 }
 
 /// Installs the distribution of `pin`.
@@ -119,10 +121,11 @@ pub fn install(
 ) -> Result<(), String> {
     let _change = change(state)?;
     let mut installed = installed_now(state)?;
-    installed.add_pinned(pin).map_err(|why| why.to_string())?;
+    let id = from.id.unwrap_or(&pin.id);
+    installed.add_own(id).map_err(|why| why.to_string())?;
     let location = from.location.map(|folder| place::chosen(state, folder));
     let location = location.transpose()?;
-    let work = layout::installing(state, &pin.id);
+    let work = layout::installing(state, id);
     let at = |path: &Path, why: io::Error| format!("{}: {why}", path.display());
     layout::make_folder(&work).map_err(|why| at(&work, why))?;
 
@@ -130,8 +133,7 @@ pub fn install(
         let room = host.room(folder).map_err(|why| at(folder, why))?;
         match room < needed {
             true => Err(format!(
-                "{} needs {} of free space where {} is, and there is {}",
-                pin.id,
+                "{id} needs {} of free space where {} is, and there is {}",
                 size(needed),
                 folder.display(),
                 size(room)
@@ -150,18 +152,18 @@ pub fn install(
         if let Some(location) = &location {
             has_room(host, there(location), needed)?;
         }
-        host.say(&format!("getting what {} starts with", pin.id));
+        host.say(&format!("getting what {id} starts with"));
         // In the folder that stays when this is cut off, so that the next try goes on.
         let system = work.join(layout::SYSTEM);
         let mut progress = fetch::Progress::new();
         system_pieces::make(&way, &system, &mut |came, all| progress.at(came, all))
-            .map_err(|why| format!("{} could not be had: {why}", pin.id))?;
+            .map_err(|why| format!("{id} could not be had: {why}"))?;
         drop(progress);
         let fill = |new: &Path| {
             take_system(&system, &new.join(layout::SYSTEM), host)?;
             data_files::make(&new.join(layout::FILES))
         };
-        return add(state, &installed, &pin.id, location.as_deref(), fill);
+        return add(state, &installed, id, location.as_deref(), fill);
     }
 
     let downloaded = work.join("image");
@@ -178,7 +180,7 @@ pub fn install(
         None => has_room(host, &work, pin.disk + missing)?,
     }
     if from.image.is_none() {
-        host.say(&format!("downloading {} ({})", pin.id, size(pin.download)));
+        host.say(&format!("downloading {id} ({})", size(pin.download)));
         host.fetch(pin, &downloaded)?;
     }
     let image = from.image.unwrap_or(&downloaded);
@@ -194,9 +196,9 @@ pub fn install(
         ));
     }
 
-    host.say(&format!("making the disk of {}", pin.id));
+    host.say(&format!("making the disk of {id}"));
     let fill = |new: &Path| make(pin, image, new);
-    add(state, &installed, &pin.id, location.as_deref(), fill)
+    add(state, &installed, id, location.as_deref(), fill)
 }
 
 /// Has the folder `system`, which was made elsewhere, at `to`, which may be on another drive.
@@ -310,9 +312,14 @@ fn again(state: &Path, released: Option<Box<dyn Connection>>) -> Result<bool, St
     opener::read_installed(state)
 }
 
-/// Removes a distribution and its disks. One that runs ends for it, and the others go on.
+/// Removes a distribution and its disks, with its desktops. One that runs ends for it, and the others go on.
 pub fn remove(state: &Path, id: &str) -> Result<(), String> {
     let _change = change(state)?;
+    let all = installed_now(state)?.all_of(id);
+    all.iter().try_for_each(|id| remove_one(state, id))
+}
+
+fn remove_one(state: &Path, id: &str) -> Result<(), String> {
     let mut installed = installed_now(state)?;
     installed.remove(id).map_err(|why| why.to_string())?;
     let folder = layout::distribution(state, id);
@@ -483,7 +490,7 @@ mod tests {
         std::fs::write(&own, &image).unwrap();
         let from = Source {
             image: Some(&own),
-            location: None,
+            ..Source::default()
         };
         install(&state, &super::tests::pin(&image), from, &mut host).unwrap();
         let system = layout::system(&state, &pin.id);
@@ -633,8 +640,8 @@ mod tests {
         let image = image();
         let pin = pin(&image);
         let from = Source {
-            image: None,
             location: Some(&there),
+            ..Source::default()
         };
         let mut host = Fake {
             image: b"broken".to_vec(),

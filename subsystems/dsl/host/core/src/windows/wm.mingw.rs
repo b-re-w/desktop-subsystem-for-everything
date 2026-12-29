@@ -99,8 +99,8 @@ enum Event {
     /// The service handed a connection over, or will hand none over any more.
     Handed,
     ServiceGone,
-    /// The first window opened, or the last one is gone.
-    Open(bool),
+    /// The first window of a kernel's distributions opened, or the last one is gone.
+    Open(String, bool),
     Guest(GuestEvent),
     Lent(u32, Loan),
     /// The window manager's list of windows changed.
@@ -345,9 +345,9 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
         let (door, stop) = (door.clone(), stop.clone());
         move || {
             let opens = Mutex::new(door.clone());
-            let looking = Looking::telling(move |open| {
+            let looking = Looking::telling(move |kernel, open| {
                 let door = opens.lock().unwrap_or_else(PoisonError::into_inner);
-                door.tell(Event::Open(open));
+                door.tell(Event::Open(kernel.to_owned(), open));
             });
             let hears: Arc<dyn Hears> = Arc::new(Counted {
                 looking: Arc::new(looking),
@@ -703,15 +703,15 @@ impl Manager {
                 self.waiting += 1;
             }
             Event::ServiceGone => {
-                // The kernel ends with the service, and every distribution in it.
+                // The kernels end with the service, and every distribution on them.
                 self.service_gone = true;
                 for peer in self.peers.values() {
                     peer.guest.close();
                 }
             }
-            Event::Open(is_open) => {
+            Event::Open(kernel, is_open) => {
                 // A service that is gone has no guest left to keep.
-                let _ = self.service.send(windows_open(is_open));
+                let _ = self.service.send(&windows_open(&kernel, is_open));
             }
             Event::Guest(GuestEvent::Refused) => self.waiting = self.waiting.saturating_sub(1),
             Event::Guest(GuestEvent::Up(guest)) => {

@@ -734,20 +734,20 @@ namespace Dsl.Setup
 
         /// <summary>What setup installs, and what it downloads after that.</summary>
         public static string InstallText => Pick(
-            "Run Linux and its apps in windows of your own desktop. Setup installs DSL, then downloads Ubuntu Server from Canonical (about 250 MB) for you.",
-            "Linux와 Linux 앱을 내 데스크톱의 창으로 실행합니다. 설치 프로그램이 DSL을 설치한 다음 Canonical에서 Ubuntu Server(약 250MB)를 내려받습니다.",
-            "Linux とそのアプリを、お使いのデスクトップのウィンドウで実行します。DSL をインストールしたあと、Canonical から Ubuntu Server (約 250 MB) をダウンロードします。",
-            "在你自己的桌面窗口中运行 Linux 及其应用。安装程序会先安装 DSL，然后从 Canonical 下载 Ubuntu Server（约 250 MB）。",
-            "在您自己的桌面視窗中執行 Linux 及其應用程式。安裝程式會先安裝 DSL，然後從 Canonical 下載 Ubuntu Server（約 250 MB）。",
-            "Ejecute Linux y sus aplicaciones en ventanas de su propio escritorio. El programa instala DSL y después descarga Ubuntu Server de Canonical (unos 250 MB).",
-            "Exécutez Linux et ses applications dans des fenêtres de votre bureau. Le programme installe DSL, puis télécharge Ubuntu Server depuis Canonical (environ 250 Mo).",
-            "Führen Sie Linux und seine Apps in Fenstern Ihres eigenen Desktops aus. Setup installiert DSL und lädt danach Ubuntu Server von Canonical herunter (etwa 250 MB).",
-            "Execute o Linux e seus aplicativos em janelas da sua própria área de trabalho. O programa instala o DSL e depois baixa o Ubuntu Server da Canonical (cerca de 250 MB).",
-            "Запускайте Linux и его приложения в окнах своего рабочего стола. Программа установит DSL, а затем загрузит Ubuntu Server с сайта Canonical (около 250 МБ).",
-            "Esegui Linux e le sue app in finestre del tuo desktop. Il programma installa DSL, poi scarica Ubuntu Server da Canonical (circa 250 MB).",
-            "Chạy Linux và các ứng dụng của nó trong cửa sổ trên màn hình của bạn. Trình cài đặt sẽ cài DSL, sau đó tải Ubuntu Server từ Canonical (khoảng 250 MB).",
-            "Jalankan Linux dan aplikasinya dalam jendela di desktop Anda sendiri. Penyiapan memasang DSL, lalu mengunduh Ubuntu Server dari Canonical (sekitar 250 MB).",
-            "Linux'u ve uygulamalarını kendi masaüstünüzün pencerelerinde çalıştırın. Kurulum DSL'i yükler, ardından Canonical'dan Ubuntu Server'ı indirir (yaklaşık 250 MB).");
+            "Run Linux and its apps in windows of your own desktop. Setup installs DSL, then downloads Ubuntu from Canonical (about 250 MB) for you.",
+            "Linux와 Linux 앱을 내 데스크톱의 창으로 실행합니다. 설치 프로그램이 DSL을 설치한 다음 Canonical에서 Ubuntu(약 250MB)를 내려받습니다.",
+            "Linux とそのアプリを、お使いのデスクトップのウィンドウで実行します。DSL をインストールしたあと、Canonical から Ubuntu (約 250 MB) をダウンロードします。",
+            "在你自己的桌面窗口中运行 Linux 及其应用。安装程序会先安装 DSL，然后从 Canonical 下载 Ubuntu（约 250 MB）。",
+            "在您自己的桌面視窗中執行 Linux 及其應用程式。安裝程式會先安裝 DSL，然後從 Canonical 下載 Ubuntu（約 250 MB）。",
+            "Ejecute Linux y sus aplicaciones en ventanas de su propio escritorio. El programa instala DSL y después descarga Ubuntu de Canonical (unos 250 MB).",
+            "Exécutez Linux et ses applications dans des fenêtres de votre bureau. Le programme installe DSL, puis télécharge Ubuntu depuis Canonical (environ 250 Mo).",
+            "Führen Sie Linux und seine Apps in Fenstern Ihres eigenen Desktops aus. Setup installiert DSL und lädt danach Ubuntu von Canonical herunter (etwa 250 MB).",
+            "Execute o Linux e seus aplicativos em janelas da sua própria área de trabalho. O programa instala o DSL e depois baixa o Ubuntu da Canonical (cerca de 250 MB).",
+            "Запускайте Linux и его приложения в окнах своего рабочего стола. Программа установит DSL, а затем загрузит Ubuntu с сайта Canonical (около 250 МБ).",
+            "Esegui Linux e le sue app in finestre del tuo desktop. Il programma installa DSL, poi scarica Ubuntu da Canonical (circa 250 MB).",
+            "Chạy Linux và các ứng dụng của nó trong cửa sổ trên màn hình của bạn. Trình cài đặt sẽ cài DSL, sau đó tải Ubuntu từ Canonical (khoảng 250 MB).",
+            "Jalankan Linux dan aplikasinya dalam jendela di desktop Anda sendiri. Penyiapan memasang DSL, lalu mengunduh Ubuntu dari Canonical (sekitar 250 MB).",
+            "Linux'u ve uygulamalarını kendi masaüstünüzün pencerelerinde çalıştırın. Kurulum DSL'i yükler, ardından Canonical'dan Ubuntu'yu indirir (yaklaşık 250 MB).");
 
         /// <summary>After the name of the licence.</summary>
         public static string LegalAfter => Pick(

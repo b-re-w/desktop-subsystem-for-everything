@@ -114,6 +114,22 @@ public partial class InstanceView : UserControl
         }
     }
 
+    private async void OnDesktopAdded(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<DesktopRow>(sender) is { } desktop)
+        {
+            await desktop.AddAsync();
+        }
+    }
+
+    private async void OnDesktopRemoved(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<DesktopRow>(sender) is { } desktop)
+        {
+            await desktop.RemoveAsync();
+        }
+    }
+
     private async void OnFeatureAdded(object sender, RoutedEventArgs e)
     {
         if (RowOf<FeatureRow>(sender) is { } feature)

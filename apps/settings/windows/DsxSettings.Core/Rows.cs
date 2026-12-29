@@ -118,6 +118,8 @@ public sealed class InstanceRow : Row<Instance>
     public bool HasNoPorts => Ports.Count == 0;
     public ObservableCollection<ShareRow> Shares { get; } = new();
     public ObservableCollection<FolderRow> Folders { get; } = new();
+    public ObservableCollection<DesktopRow> Desktops { get; } = new();
+    public bool HasDesktops => Desktops.Count > 0;
     public FeatureList Features { get; }
 
     // The lists of two equal reports are two lists.
@@ -129,6 +131,8 @@ public sealed class InstanceRow : Row<Instance>
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));
+        Desktops.Show(Value.Desktops ?? Array.Empty<Desktop>(), desktop => desktop.Id,
+            desktop => new DesktopRow(this, _text, desktop));
         Features.Value = Value.Features;
     }
 
@@ -157,6 +161,84 @@ public sealed class InstanceRow : Row<Instance>
 
     /// <summary>Shares one of the host's folders with this system.</summary>
     public Task AddFolderAsync(string folder) => DoAsync("share", folder, "on");
+}
+
+/// <summary>A desktop that a system has or can have.</summary>
+public sealed class DesktopRow : Row<Desktop>
+{
+    private readonly InstanceRow _owner;
+    private readonly ITextSource _text;
+    private bool _busy;
+    private bool _asks;
+
+    public DesktopRow(InstanceRow owner, ITextSource text, Desktop value) : base(value)
+    {
+        _owner = owner;
+        _text = text;
+    }
+
+    public string Title => Value.Name;
+
+    /// <summary>How it is, and whether the programs that are installed in the system are in it: that is
+    /// known before it is added.</summary>
+    public string Detail
+    {
+        get
+        {
+            if (_asks)
+            {
+                return _text.Get("Desktop_Deletes");
+            }
+            var lines = new List<string>();
+            if (Value.Added)
+            {
+                lines.Add(_text.Get(Value.State.Length > 0 ? "State_" + Value.State : "Desktop_Added"));
+            }
+            else if (Value.Recommended)
+            {
+                lines.Add(_text.Get("Desktop_Recommended"));
+            }
+            if (Value.Problem.Length > 0)
+            {
+                lines.Add(Value.Problem);
+            }
+            lines.Add(_text.Get(Value.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart"));
+            return string.Join("\n", lines);
+        }
+    }
+
+    public bool CanPress => !_busy;
+    public bool OffersAdd => !Value.Added;
+    public bool OffersRemove => Value.Added;
+    public string RemoveText => _text.Get(_asks ? "Desktop_Delete" : "Feature_Remove");
+    public string AddName => AccessibleText.ItemName(_text, _text.Get("Feature_Add"), Title);
+    public string RemoveName => AccessibleText.ItemName(_text, RemoveText, Title);
+
+    public Task AddAsync() => ChangeAsync("add");
+
+    /// <summary>Removes it. One with files of its own says first that they are deleted, and goes with the
+    /// next press.</summary>
+    public Task RemoveAsync()
+    {
+        if (!Value.KeepsPrograms && !_asks)
+        {
+            _asks = true;
+            Changed();
+            return Task.CompletedTask;
+        }
+        return ChangeAsync("remove");
+    }
+
+    private async Task ChangeAsync(string what)
+    {
+        // What comes may take a while: the buttons wait for it.
+        _busy = true;
+        _asks = false;
+        Changed();
+        await _owner.DoAsync("desktop", what, Value.Id);
+        _busy = false;
+        Changed();
+    }
 }
 
 /// <summary>The features of a system: those that are on this computer, or every one that a search

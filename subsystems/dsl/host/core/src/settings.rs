@@ -3,7 +3,7 @@
 //! and with `--watch` again at each change, one line of JSON each time.
 //!
 //! The app changes something with a command (`dsl share`, `dsl port`, `dsl option`,
-//! `dsl set-default`, `dsl features`), and hears of it here like of any other change. Nothing here starts DSL or looks on a timer: the host says when a file of
+//! `dsl set-default`, `dsl features`, `dsl desktop`), and hears of it here like of any other change. Nothing here starts DSL or looks on a timer: the host says when a file of
 //! the state is replaced ([`FolderWatch`]), and the service when a distribution or a port changed.
 //! The kernel's disks are in folders below the ones watched, so what a distribution writes wakes
 //! nobody.
@@ -25,7 +25,9 @@ use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::lock::Lock;
 use crate::starting::Service;
-use crate::{features, first_user, install, layout, own_settings, ports, system_pieces, versions};
+use crate::{
+    desktops, features, first_user, install, layout, own_settings, ports, system_pieces, versions,
+};
 
 /// What DSL says of itself, beside what is kept in the state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -51,10 +53,10 @@ pub(crate) fn word(state: DistributionState) -> &'static str {
 
 /// Everything, as one JSON object.
 fn all(state: &Path, now: &Now) -> Value {
-    let ids = install::read_installed(state).ids().to_vec();
+    let installed = install::read_installed(state);
     let ports = match &now.ports {
         Some(ports) => ports.clone(),
-        None => ports::at_rest(state, &ids),
+        None => ports::at_rest(state, installed.ids()),
     };
     let default = default_id(state);
     let one = |id: &String| {
@@ -113,12 +115,13 @@ fn all(state: &Path, now: &Now) -> Value {
             "folders": folders,
             "ports": ports,
             "features": features::shown(state, id),
+            "desktops": desktops::shown(state, id, now.distributions.as_deref()),
         })
     };
     json!({
         "version": versions::DSL,
         "unreachable": now.unreachable,
-        "instances": ids.iter().map(one).collect::<Vec<_>>(),
+        "instances": installed.distributions().map(one).collect::<Vec<_>>(),
     })
 }
 
@@ -391,6 +394,27 @@ mod tests {
         let after = all(&state, &Now::default());
         assert_eq!(is_shared(&after, UBUNTU, "Documents"), !documents);
         assert_eq!(instance(&after, ZORIN), instance(&before, ZORIN));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn x_fr39_a_desktop_is_no_entry_of_its_own_and_sees_the_same_folders() {
+        let state = two("desktops");
+        let system = format!("{UBUNTU}+zorin-18-core");
+        std::fs::create_dir_all(layout::distribution(&state, &system)).unwrap();
+        let ids = format!("{UBUNTU}\n{ZORIN}\n{system}\n");
+        std::fs::write(layout::installed(&state), ids).unwrap();
+        let after = all(&state, &Now::default());
+        assert_eq!(after["instances"].as_array().unwrap().len(), 2);
+        let desktops = instance(&after, UBUNTU)["desktops"].as_array().unwrap();
+        assert!(desktops
+            .iter()
+            .any(|one| one["system"] == system && one["added"] == true));
+        let mut chosen = Chosen::read(&state, UBUNTU);
+        chosen.set("Documents", false).unwrap();
+        chosen.write(&state, UBUNTU).unwrap();
+        assert!(!Chosen::read(&state, &system).is_on("Documents", false));
+        assert!(Chosen::read(&state, ZORIN).is_on("Documents", false));
         std::fs::remove_dir_all(state).unwrap();
     }
 

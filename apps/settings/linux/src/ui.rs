@@ -9,7 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::report::{Feature, Features, Instance, Port, Report, Setting};
+use crate::report::{Desktop, Feature, Features, Instance, Port, Report, Setting};
 use crate::subsystem::{Following, Program, KINDS};
 use crate::texts::{markup, resolve, Texts};
 use crate::update::Update;
@@ -493,6 +493,8 @@ struct Page {
     folders: adw::PreferencesGroup,
     share_rows: RefCell<BTreeMap<String, Rc<SwitchRow>>>,
     folder_rows: RefCell<BTreeMap<String, adw::ActionRow>>,
+    desktops: adw::PreferencesGroup,
+    desktop_rows: RefCell<BTreeMap<String, Rc<DesktopRow>>>,
     features: FeatureList,
 }
 
@@ -505,6 +507,10 @@ impl Page {
         });
         (default.row).set_subtitle(&markup(&texts.get("Default_Text")));
         state.add(&default.row);
+        let desktops = adw::PreferencesGroup::builder()
+            .title(markup(&texts.get("Desktops_Title")))
+            .description(markup(&texts.get("Desktops_Text")))
+            .build();
         let options = adw::PreferencesGroup::builder()
             .title(markup(&texts.get("Options_Title")))
             .description(markup(&texts.get("Options_Text")))
@@ -537,6 +543,7 @@ impl Page {
         }
         let content = adw::PreferencesPage::new();
         content.add(&state);
+        content.add(&desktops);
         content.add(&options);
         content.add(&ports);
         content.add(&folders);
@@ -560,6 +567,8 @@ impl Page {
             folders,
             share_rows: RefCell::default(),
             folder_rows: RefCell::default(),
+            desktops,
+            desktop_rows: RefCell::default(),
             features,
         }
     }
@@ -573,9 +582,30 @@ impl Page {
         self.default.switch.set_sensitive(!instance.default);
         let mut rows = self.option_rows.borrow_mut();
         show_options(app, &self.key, &self.options, &mut rows, &instance.options);
+        self.show_desktops(app, instance);
         self.show_ports(app, instance);
         self.show_folders(app, instance);
         (self.features).show(app, &self.key, instance.features.as_ref());
+    }
+
+    fn show_desktops(&self, app: &Rc<App>, instance: &Instance) {
+        self.desktops.set_visible(!instance.desktops.is_empty());
+        let mut rows = self.desktop_rows.borrow_mut();
+        rows.retain(|id, row| {
+            let stays = instance.desktops.iter().any(|one| one.id == *id);
+            if !stays {
+                self.desktops.remove(&row.row);
+            }
+            stays
+        });
+        for desktop in &instance.desktops {
+            let row = rows.entry(desktop.id.clone()).or_insert_with(|| {
+                let row = DesktopRow::new(app, &self.key, desktop);
+                self.desktops.add(&row.row);
+                row
+            });
+            row.show(app, desktop);
+        }
     }
 
     fn show_ports(&self, app: &Rc<App>, instance: &Instance) {
@@ -661,6 +691,83 @@ fn show_options(
             rows.insert(setting.name.clone(), row);
         }
         rows[&setting.name].show(setting);
+    }
+}
+
+/// A desktop that a system has or can have.
+struct DesktopRow {
+    row: adw::ActionRow,
+    add: gtk::Button,
+    remove: gtk::Button,
+    /// The user pressed the button once, and was told that its files are deleted.
+    asks: Cell<bool>,
+}
+
+impl DesktopRow {
+    fn new(app: &Rc<App>, key: &Key, desktop: &Desktop) -> Rc<DesktopRow> {
+        let row = adw::ActionRow::builder()
+            .title(markup(&desktop.name))
+            .build();
+        let button = |label: &str| {
+            let label = app.texts.get(label);
+            let button = gtk::Button::builder()
+                .label(&label)
+                .valign(gtk::Align::Center)
+                .build();
+            name(
+                &button,
+                &app.texts.fill("Item_Name", &[&label, &desktop.name]),
+            );
+            row.add_suffix(&button);
+            button
+        };
+        let (add, remove) = (button("Feature_Add"), button("Feature_Remove"));
+        let own = Rc::new(DesktopRow {
+            row,
+            add,
+            remove,
+            asks: Cell::new(false),
+        });
+        for (button, adds) in [(&own.add, true), (&own.remove, false)] {
+            let (weak, key, id) = (Rc::downgrade(app), key.clone(), desktop.id.clone());
+            let row = Rc::downgrade(&own);
+            button.connect_clicked(move |button| {
+                let (Some(app), Some(row)) = (weak.upgrade(), row.upgrade()) else {
+                    return;
+                };
+                let Some(instance) = now(&app, &key) else {
+                    return;
+                };
+                let desktop = instance.desktops.iter().find(|one| one.id == id);
+                let Some(desktop) = desktop else { return };
+                let asks = !adds && desktop.deletes_files() && !row.asks.get();
+                row.asks.set(asks);
+                if !asks {
+                    change_by(&app, &key, button, instance.desktop(&id, adds));
+                }
+                row.show(&app, desktop);
+            });
+        }
+        own
+    }
+
+    fn show(&self, app: &App, desktop: &Desktop) {
+        let texts = &app.texts;
+        let asks = self.asks.get() && desktop.deletes_files();
+        self.asks.set(asks);
+        let (text, label) = match asks {
+            true => (texts.get("Desktop_Deletes"), "Desktop_Delete"),
+            false => (desktop.text(texts), "Feature_Remove"),
+        };
+        self.row.set_subtitle(&markup(&text));
+        let label = texts.get(label);
+        self.remove.set_label(&label);
+        name(
+            &self.remove,
+            &texts.fill("Item_Name", &[&label, &desktop.name]),
+        );
+        self.add.set_visible(!desktop.added);
+        self.remove.set_visible(desktop.added);
     }
 }
 

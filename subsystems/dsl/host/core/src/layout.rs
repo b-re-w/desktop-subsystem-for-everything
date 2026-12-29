@@ -25,6 +25,9 @@
 //! distros/<id>/settings              which folders and drives of the host it sees
 //! distros/<id>/options               its other settings that the user chose
 //! distros/<id>/first-values          what its own `/etc/wsl.conf` said when it last started
+//! distros/<id>/desktops               the desktops that are packages of it, one id per line
+//! distros/<id>+<desktop>/            the same of a desktop with a file system of its own, except for the
+//!                                    settings, which are the distribution's
 //! distros/<id>/features-after        after how many days what nobody uses of its system goes
 //! distros/<id>/imported              there when it came with users of its own
 //! distros/<id>/asking                held by the window that asks for its default user
@@ -45,6 +48,7 @@ use std::path::{Path, PathBuf};
 
 use crate::kernel::{NAMES_FILE, SYSTEM_FILE};
 use crate::place;
+use crate::systems::kernel_of;
 
 /// The folders of the publisher's files and of what changed, in a distribution's own.
 pub const SYSTEM: &str = "system";
@@ -53,7 +57,7 @@ pub const FILES: &str = "files";
 pub const OLD_DATA: &str = "data";
 
 /// All that DSL keeps in a distribution's folder, which may be one that the user chose.
-pub const OF_A_DISTRIBUTION: [&str; 11] = [
+pub const OF_A_DISTRIBUTION: [&str; 12] = [
     SYSTEM,
     FILES,
     OLD_DATA,
@@ -63,6 +67,7 @@ pub const OF_A_DISTRIBUTION: [&str; 11] = [
     "options",
     "first-values",
     "features-after",
+    "desktops",
     IMPORTED,
     "asking",
 ];
@@ -97,7 +102,7 @@ pub fn starting(state: &Path) -> PathBuf {
     state.join("starting")
 }
 
-/// Which process of the host is the service's kernel.
+/// Which processes of the host are the service's kernels.
 pub fn kernel_process(state: &Path) -> PathBuf {
     state.join("kernel")
 }
@@ -213,9 +218,14 @@ pub fn app_windows(state: &Path) -> PathBuf {
     state.join("app-windows")
 }
 
-/// What the user chose for one distribution: gone with it.
+/// Which folders of the host a distribution sees, and every desktop of it: gone with it.
 pub fn settings(state: &Path, id: &str) -> PathBuf {
-    distribution(state, id).join("settings")
+    distribution(state, kernel_of(id)).join("settings")
+}
+
+/// The desktops of that distribution that are packages of it ([`crate::desktops`]).
+pub fn desktops(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("desktops")
 }
 
 /// The distribution the user made the default one, by its id.

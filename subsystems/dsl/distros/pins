@@ -7,7 +7,7 @@
 # DSL uses: the kernel is DSL's own. The images are never changed; what DSL adds to a running
 # distribution lives under /run, which the guest makes at each start.
 #
-# Ubuntu Server: Canonical's cloud image user space, from cloud-images.ubuntu.com, the release
+# Ubuntu: Canonical's cloud image user space, from cloud-images.ubuntu.com, the release
 # folder named in the URL, checked against that folder's SHA256SUMS. Zorin OS Core: Zorin's ISO
 # from the mirror its download page links to, checked against the sums on Zorin's help page.
 ubuntu-24.04 x86_64 rootfs 3dc5a4acd5a90cbe98ce189c799ecde7e91bbf00ea4953192cc7f2ae9b4c9bf7 219321260 1130000000 https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64-root.tar.xz

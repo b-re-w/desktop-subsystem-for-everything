@@ -30,7 +30,7 @@
             </ui:CardControl>
         </DataTemplate>
     </UserControl.Resources>
-    <!-- One system: its settings, its ports at the host's localhost, the host's folders it sees, and its
+    <!-- One system: its desktops, its settings, its ports at the host's localhost, the host's folders it sees, and its
          features. -->
     <StackPanel>
         <TextBlock l:Words.Text="{Binding StateText, Mode=OneWay}" Style="{StaticResource Note}" Margin="1,0,0,12" />
@@ -48,6 +48,38 @@
             <l:SettingSwitch IsChecked="{Binding IsDefault, Mode=OneWay}" IsEnabled="{Binding IsNotDefault, Mode=OneWay}"
                              Click="OnMadeDefault" AutomationProperties.Name="{l:Text Default_Title}" />
         </ui:CardControl>
+
+        <!-- What shares its kernel is a part of its page, and no entry of the list. -->
+        <StackPanel Visibility="{Binding HasDesktops, Converter={StaticResource Visible}}">
+            <TextBlock Text="{l:Text Desktops_Title}" Style="{StaticResource SectionHeader}" Margin="1,30,0,2" />
+            <TextBlock Text="{l:Text Desktops_Text}" Style="{StaticResource Note}" Margin="1,0,0,10" />
+            <l:RowList ItemsSource="{Binding Desktops, Mode=OneWay}">
+                <l:RowList.ItemTemplate>
+                    <DataTemplate>
+                        <ui:CardControl Icon="{ui:SymbolIcon Desktop24}">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                                    <TextBlock l:Words.Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <StackPanel Style="{StaticResource CardControls}">
+                                <ui:Button Content="{l:Text Feature_Add}" Click="OnDesktopAdded" Margin="8,0,0,0"
+                                           IsEnabled="{Binding CanPress, Mode=OneWay}"
+                                           Visibility="{Binding OffersAdd, Mode=OneWay, Converter={StaticResource Visible}}"
+                                           AutomationProperties.Name="{Binding AddName}"
+                                           AutomationProperties.HelpText="{Binding Detail}" />
+                                <ui:Button Content="{Binding RemoveText, Mode=OneWay}" Click="OnDesktopRemoved" Margin="8,0,0,0"
+                                           IsEnabled="{Binding CanPress, Mode=OneWay}"
+                                           Visibility="{Binding OffersRemove, Mode=OneWay, Converter={StaticResource Visible}}"
+                                           AutomationProperties.Name="{Binding RemoveName}"
+                                           AutomationProperties.HelpText="{Binding Detail}" />
+                            </StackPanel>
+                        </ui:CardControl>
+                    </DataTemplate>
+                </l:RowList.ItemTemplate>
+            </l:RowList>
+        </StackPanel>
 
         <TextBlock Text="{l:Text Options_Title}" Style="{StaticResource SectionHeader}" Margin="1,30,0,2" />
         <TextBlock Text="{l:Text Options_Text}" Style="{StaticResource Note}" Margin="1,0,0,10" />
