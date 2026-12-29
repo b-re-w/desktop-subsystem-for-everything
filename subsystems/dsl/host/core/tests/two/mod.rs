@@ -2,7 +2,8 @@
 //! the other goes on, and settings of its own for each.
 //!
 //! Beside what the other tests need, `DSL_TEST_SECOND` is the id of a second distribution, whose
-//! image is downloaded from its publisher as for a user.
+//! image is downloaded from its publisher as for a user. `DSL_TEST_DESKTOP` is the id of a desktop
+//! with files of its own, which is downloaded too.
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -516,4 +517,74 @@ fn l_fr13_all_end_and_a_question_starts_nothing(two: &Two) {
         let service = starting::Service::connect(&two.shell.state);
         assert!(matches!(service, Ok(None)), "a question started DSL");
     }
+}
+
+#[test]
+#[ignore = "needs DSL's kernel, a distribution's image and a desktop's"]
+fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
+    let shell = super::shell("desktops");
+    let desktop = std::env::var("DSL_TEST_DESKTOP").expect("DSL_TEST_DESKTOP is not set");
+    let others = guests(&shell, false);
+    let first = shell.id.clone();
+    let system = format!("{first}+{desktop}");
+    let two = Two {
+        shell,
+        second: system.clone(),
+        others,
+    };
+    let first = first.as_str();
+    two.must(&["start", first]);
+    two.write(first, "/root/kept", "before");
+    two.must(&["desktop", first, "add", &desktop]);
+    let kept = |id: &str| two.dsl(&["shell", "-d", id, "-u", "root", "--", "cat", "/root/kept"]);
+    let alone = two.guests();
+
+    // Both are on, each with files of its own, on one kernel.
+    two.must(&["start", &system]);
+    assert!(two.guests() > alone, "the desktop has no process");
+    assert_eq!(two.kernels(), 1, "a desktop has a kernel of its own");
+    assert_eq!(kept(first).stdout, b"before");
+    assert!(!kept(&system).status.success(), "they have the same files");
+
+    // One that is off has no process, and what it is added to goes on.
+    two.must(&["stop", &system]);
+    until("the processes of one that is off go on", || {
+        two.guests() <= alone
+    });
+    assert_eq!(two.kernels(), 1);
+    assert_eq!(kept(first).stdout, b"before");
+
+    // It takes all of its files with it, and nothing of the distribution's.
+    let place = layout::own_place(&two.shell.state, &system);
+    assert!(place.exists());
+    two.must(&["desktop", first, "remove", &desktop]);
+    assert!(!place.exists(), "its files are left");
+    two.fails(&["start", &system]);
+    assert_eq!(kept(first).stdout, b"before");
+
+    // One of packages is in the same files.
+    two.must(&["desktop", first, "add", "gnome"]);
+    assert_eq!(kept(first).stdout, b"before");
+    two.must(&[
+        "shell",
+        "-d",
+        first,
+        "--",
+        "test",
+        "-x",
+        "/usr/bin/gnome-shell",
+    ]);
+    two.must(&["desktop", first, "remove", "gnome"]);
+    two.fails(&[
+        "shell",
+        "-d",
+        first,
+        "--",
+        "test",
+        "-e",
+        "/usr/bin/gnome-shell",
+    ]);
+    assert_eq!(kept(first).stdout, b"before");
+    two.must(&["stop", first]);
+    until("the kernel goes on without a system", || two.guests() == 0);
 }
