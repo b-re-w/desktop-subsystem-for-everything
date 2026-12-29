@@ -251,7 +251,14 @@ mod tests {
     }
 
     fn try_import(state: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-        import(state, name, &mut &bytes[..], None, None, &mut Computer)
+        import(
+            state,
+            name,
+            &mut &bytes[..],
+            None,
+            None,
+            &mut Computer::default(),
+        )
     }
 
     #[test]
@@ -392,7 +399,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&chosen);
         for (name, at) in [("here", None), ("there", Some(chosen.as_path()))] {
             let from = &mut &whole[..];
-            import(&state, name, from, None, at, &mut Computer).unwrap();
+            import(&state, name, from, None, at, &mut Computer::default()).unwrap();
             assert!(!first_user::is_needed(&state, name), "{name}");
             // Its own file names nobody yet, so it is root's.
             let shown = first_user::shown_settings(&state, name).default_user;

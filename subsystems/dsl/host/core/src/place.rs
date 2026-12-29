@@ -381,6 +381,9 @@ mod tests {
             Ok(u64::MAX)
         }
         fn say(&mut self, _: &str) {}
+        fn progress(&self) -> crate::fetch::Progress {
+            unreachable!("nothing is downloaded")
+        }
     }
 
     #[test]

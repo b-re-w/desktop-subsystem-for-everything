@@ -162,7 +162,7 @@ pub fn add(state: &Path, id: &str, name: &str, location: Option<&Path>) -> Resul
     if added(state, id).contains(&desktop) {
         return Err(format!("{id} has {} already", desktop.name));
     }
-    let mut host = Computer;
+    let mut host = Computer::default();
     host.say(&desktop.notice(id));
     match desktop.way {
         Way::OwnFiles => {
