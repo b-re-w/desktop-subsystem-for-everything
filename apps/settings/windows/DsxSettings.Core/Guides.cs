@@ -198,7 +198,7 @@ public sealed class Guides
                     IsSingle = true,
                     Choices = _desktops.Select(one => one.Choice).ToList(),
                 },
-                new GuideStep(Get("Pc_Title"), Get("Pc_Text"))
+                new GuideStep(Get("Pc_Title"), Get(programs is null ? "Pc_FoldersText" : "Pc_Text"))
                 {
                     IsNeeded = () => isAsked() && _shared.Count > 0,
                     Choices = _shared.Select(one => one.Choice).ToList(),

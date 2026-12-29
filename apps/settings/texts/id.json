@@ -240,5 +240,6 @@
   "Task_User": "Buat pengguna {0}",
   "Task_Desktop": "Tambahkan {0}",
   "Task_Terminal": "Buka terminal",
-  "Sandbox_Text": "Ini sistem operasi yang sama dengan komputer ini, jadi berjalan sebagai sandbox: aplikasinya tidak dapat mengubah komputer ini. Folder dan drive komputer ini nonaktif sampai Anda memilihnya."
+  "Sandbox_Text": "Ini sistem operasi yang sama dengan komputer ini, jadi berjalan sebagai sandbox: aplikasinya tidak dapat mengubah komputer ini. Folder dan drive komputer ini nonaktif sampai Anda memilihnya.",
+  "Pc_FoldersText": "Pilih folder komputer ini yang terlihat oleh sistem."
 }

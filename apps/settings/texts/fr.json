@@ -240,5 +240,6 @@
   "Task_User": "Créer l’utilisateur {0}",
   "Task_Desktop": "Ajouter {0}",
   "Task_Terminal": "Ouvrir un terminal",
-  "Sandbox_Text": "C’est le même système d’exploitation que celui de cet ordinateur ; il s’exécute donc dans un bac à sable : ses applications ne peuvent pas modifier cet ordinateur. Les dossiers et les lecteurs de cet ordinateur restent désactivés tant que vous ne les choisissez pas."
+  "Sandbox_Text": "C’est le même système d’exploitation que celui de cet ordinateur ; il s’exécute donc dans un bac à sable : ses applications ne peuvent pas modifier cet ordinateur. Les dossiers et les lecteurs de cet ordinateur restent désactivés tant que vous ne les choisissez pas.",
+  "Pc_FoldersText": "Choisissez les dossiers de cet ordinateur que le système voit."
 }

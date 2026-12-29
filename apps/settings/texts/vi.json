@@ -240,5 +240,6 @@
   "Task_User": "Tạo người dùng {0}",
   "Task_Desktop": "Thêm {0}",
   "Task_Terminal": "Mở terminal",
-  "Sandbox_Text": "Đây là cùng hệ điều hành với máy tính này nên chạy như một sandbox: các ứng dụng trong đó không thể thay đổi máy tính này. Các thư mục và ổ đĩa của máy tính này đều tắt cho đến khi bạn chọn."
+  "Sandbox_Text": "Đây là cùng hệ điều hành với máy tính này nên chạy như một sandbox: các ứng dụng trong đó không thể thay đổi máy tính này. Các thư mục và ổ đĩa của máy tính này đều tắt cho đến khi bạn chọn.",
+  "Pc_FoldersText": "Chọn những thư mục của máy tính này mà hệ thống nhìn thấy."
 }

@@ -240,5 +240,6 @@
   "Task_User": "Crear el usuario {0}",
   "Task_Desktop": "Agregar {0}",
   "Task_Terminal": "Abrir un terminal",
-  "Sandbox_Text": "Es el mismo sistema operativo que el de este equipo, así que funciona como espacio aislado: sus aplicaciones no pueden cambiar este equipo. Las carpetas y unidades de este equipo están desactivadas hasta que las elija."
+  "Sandbox_Text": "Es el mismo sistema operativo que el de este equipo, así que funciona como espacio aislado: sus aplicaciones no pueden cambiar este equipo. Las carpetas y unidades de este equipo están desactivadas hasta que las elija.",
+  "Pc_FoldersText": "Elija qué carpetas de este equipo ve el sistema."
 }

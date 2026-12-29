@@ -240,5 +240,6 @@
   "Task_User": "Crea l’utente {0}",
   "Task_Desktop": "Aggiungi {0}",
   "Task_Terminal": "Apri un terminale",
-  "Sandbox_Text": "È lo stesso sistema operativo di questo computer, quindi funziona come sandbox: le sue app non possono modificare questo computer. Le cartelle e le unità di questo computer restano disattivate finché non vengono scelte."
+  "Sandbox_Text": "È lo stesso sistema operativo di questo computer, quindi funziona come sandbox: le sue app non possono modificare questo computer. Le cartelle e le unità di questo computer restano disattivate finché non vengono scelte.",
+  "Pc_FoldersText": "Scegliere quali cartelle di questo computer vede il sistema."
 }

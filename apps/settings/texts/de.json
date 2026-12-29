@@ -240,5 +240,6 @@
   "Task_User": "Benutzer {0} einrichten",
   "Task_Desktop": "{0} hinzufügen",
   "Task_Terminal": "Terminal öffnen",
-  "Sandbox_Text": "Es ist dasselbe Betriebssystem wie das dieses Computers und läuft deshalb als Sandbox: Seine Apps können diesen Computer nicht verändern. Die Ordner und Laufwerke dieses Computers sind aus, bis Sie sie auswählen."
+  "Sandbox_Text": "Es ist dasselbe Betriebssystem wie das dieses Computers und läuft deshalb als Sandbox: Seine Apps können diesen Computer nicht verändern. Die Ordner und Laufwerke dieses Computers sind aus, bis Sie sie auswählen.",
+  "Pc_FoldersText": "Wählen Sie, welche Ordner dieses Computers das System sieht."
 }
