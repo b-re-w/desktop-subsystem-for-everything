@@ -26,7 +26,7 @@ impl Two {
     fn new() -> Two {
         let shell = super::shell("two");
         let second = std::env::var("DSL_TEST_SECOND").expect("DSL_TEST_SECOND is not set");
-        let others = guests(&shell);
+        let others = guests(&shell, false);
         let two = Two {
             shell,
             second,
@@ -90,7 +90,12 @@ impl Two {
 
     /// The programs of the guest's that run on the host: its kernel's, and one for each process.
     fn guests(&self) -> usize {
-        guests(&self.shell).difference(&self.others).count()
+        guests(&self.shell, false).difference(&self.others).count()
+    }
+
+    /// Only the kernels of them.
+    fn kernels(&self) -> usize {
+        guests(&self.shell, true).difference(&self.others).count()
     }
 
     /// Writes `text` to the file `path` of `id` as its root.
@@ -132,15 +137,21 @@ impl Two {
     }
 }
 
-/// The processes on the host of all guests that DSL's programs of the test run, by their numbers.
-fn guests(#[cfg_attr(windows, allow(unused_variables))] shell: &Shell) -> BTreeSet<String> {
+/// The processes on the host of all guests that DSL's programs of the test run, by their numbers. Of
+/// each guest that is its kernel's alone with `kernels`.
+fn guests(
+    #[cfg_attr(windows, allow(unused_variables))] shell: &Shell,
+    kernels: bool,
+) -> BTreeSet<String> {
     #[cfg(windows)]
     {
         let said = Command::new("tasklist")
             .args(["/FO", "CSV", "/NH"])
             .output();
         let said = String::from_utf8_lossy(&said.unwrap().stdout).into_owned();
-        let is = |line: &&str| line.contains("dsl-kernel.exe") || line.contains("dsl-process.exe");
+        let is = |line: &&str| {
+            line.contains("dsl-kernel.exe") || (!kernels && line.contains("dsl-process.exe"))
+        };
         // "dsl-kernel.exe","1234",...
         let number = |line: &str| line.split('"').nth(3).map(str::to_owned);
         said.lines().filter(is).filter_map(number).collect()
@@ -151,7 +162,7 @@ fn guests(#[cfg_attr(windows, allow(unused_variables))] shell: &Shell) -> BTreeS
             let image = std::fs::read_link(process.join("exe")).unwrap_or_default();
             let name = image.file_name().unwrap_or_default().to_string_lossy();
             image.starts_with(&shell.programs)
-                && (name.starts_with("dsl-kernel") || name.starts_with("dsl-process"))
+                && (name.starts_with("dsl-kernel") || (!kernels && name.starts_with("dsl-process")))
         };
         let all = std::fs::read_dir("/proc").unwrap().flatten();
         let all = all.map(|process| process.path()).filter(|it| is(it));
@@ -323,6 +334,9 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     two.serve(first, FIRST);
     until("a server is not reached", || answers(FIRST));
     two.must(&["stop", second]);
+    until("the kernel of one that is off goes on", || {
+        two.kernels() == 1
+    });
     let alone = two.guests();
     for id in [first, second] {
         two.must(&["start", id]);
@@ -336,6 +350,11 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     two.serve(second, SECOND);
     until("a server is not reached", || answers(SECOND));
     assert!(two.guests() > alone, "the second one has no process");
+    assert_eq!(
+        two.kernels(),
+        2,
+        "each distribution has a kernel of its own"
+    );
 
     let keep = "kept=$(date +%s) && echo $kept > /home/ana/kept && sync /home/ana/kept";
     let words = ["shell", "-d", second, "-u", "root", "--", "sh"];
@@ -361,6 +380,7 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     until("the processes of one that is off go on", || {
         two.guests() <= alone
     });
+    assert_eq!(two.kernels(), 1);
     assert_eq!(two.how(first)["state"], "running");
     assert!(answers(FIRST), "the other one's server ended too");
     assert_eq!(two.say(first, "echo on"), "on");

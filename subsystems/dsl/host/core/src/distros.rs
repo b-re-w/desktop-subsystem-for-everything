@@ -1,8 +1,8 @@
 //! The distributions DSL offers and the ones a user installed.
 //!
 //! Every host installs Ubuntu by default, and the list of more distributions recommends
-//! Zorin OS Core. Each is a user space only: the kernel is DSL's, one for all of them, and each
-//! distribution is kept apart from the others by namespaces of its own. Any of them, the default
+//! Zorin OS Core. Each is a user space only, and runs on a kernel process of its own,
+//! which is DSL's kernel for all of them. Any of them, the default
 //! too, can be removed.
 //!
 //! Which image each distribution comes from, and its SHA-256, is `distros/pins`.

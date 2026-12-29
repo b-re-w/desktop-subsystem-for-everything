@@ -1,7 +1,7 @@
 [package]
 name = "dsl-host-core"
 version = "0.1.0"
-description = "DSL's host side: its distributions, its one kernel process, and the service that runs them"
+description = "DSL's host side: its distributions, the kernel process of each, and the service that runs them"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

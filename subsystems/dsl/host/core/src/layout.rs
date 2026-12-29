@@ -97,7 +97,7 @@ pub fn starting(state: &Path) -> PathBuf {
     state.join("starting")
 }
 
-/// Which process of the host is the service's kernel.
+/// Which processes of the host are the service's kernels.
 pub fn kernel_process(state: &Path) -> PathBuf {
     state.join("kernel")
 }
