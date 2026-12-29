@@ -158,9 +158,11 @@ VM과 다른 점: 지금은 커널을 뚫어도 VM 안에 갇히지만, 이 구�
 | 게스트 | 이름 | 호스트 |
 | --- | --- | --- |
 | Android | DSA | Windows, macOS, Linux, Android, WASM |
-| Windows | DSW (풀네임 없음, 내부 이름 Windmill) | Windows, macOS, Linux |
-| Linux | DSL | Windows, macOS, Linux, Android |
-| XNU (Darwin 커널 기반) | DSG (풀네임 없음, 내부 이름 Galápagos) | Windows, macOS, Linux |
+| Windows | DSW (풀네임 없음, 내부 이름 Windmill) | Windows, macOS, Linux, Android |
+| Linux | DSL | Windows, macOS, Linux, Android, WASM |
+| XNU (Darwin 커널 기반) | DSG (풀네임 없음, 내부 이름 Galápagos) | Windows, macOS, Linux, Android, WASM |
+
+DSL의 WASM과 DSW, DSG의 Android는 2026-12-30 소유자 결정이다. DSG의 WASM은 같은 날 소유자가 시킨 검토에서 가능해 보여 넣었고, DSW의 WASM은 넣지 않았다(R32).
 
 DSW와 DSG는 약칭만 쓰고 풀네임을 두지 않는다. "Windows"는 Microsoft 상표라 제품 이름에 넣을 수 없고, "Darwin"은 소프트웨어 분야에 다른 회사의 등록 상표가 많기 때문이다. 설명 문장에서는 "runs apps built for Microsoft Windows"처럼 호환을 밝히고 상표 각주를 단다. 로고는 제품마다 따로 만든다.
 
@@ -201,7 +203,7 @@ iOS 앱은 XNU 게스트를 통해 간접적으로 지원한다.
 
 ### D11. DSL
 
-호스트: Windows, macOS, Linux, Android. 자세한 내용은 아래 DSL 절.
+호스트: Windows, macOS, Linux, Android, WASM. 자세한 내용은 아래 DSL 절.
 
 | 층 | 구조 |
 | --- | --- |
@@ -285,7 +287,7 @@ Windows의 그래픽과 연산이 모두 API 원격 하나의 방식으로 맞�
 
 ### D12. DSW (Windmill)
 
-호스트: Windows, macOS, Linux.
+호스트: Windows, macOS, Linux, Android.
 
 지원 판(2026-12-13 소유자): 26H2 하나다(W-FR-3).
 
@@ -373,7 +375,7 @@ Windows 호스트에서도 같은 자리에 DSW 드라이버를 두고, 실제 �
 
 ### D14. DSG (Galápagos)
 
-호스트: Windows, macOS, Linux. iOS 앱도 DSG로 돈다.
+호스트: Windows, macOS, Linux, Android, WASM. iOS 앱도 DSG로 돈다.
 
 **macOS, iPadOS, iOS는 DSG의 DE다(2026-12-29 소유자).** 셋은 커널이 같으므로 운영체제를 따로 두지 않는다. 처음 설치할 때 하나를 고르고, 나머지는 나중에 더한다(D26). 앱 런처 셋은 모두 GalapagOS가 만든다.
 

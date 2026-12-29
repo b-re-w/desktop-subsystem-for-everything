@@ -36,11 +36,14 @@ DSL runs Linux apps. DSW and DSG run no app yet: their installers are there to l
     <td align="center"><img src=".github/assets/dsg-logo.svg" width="80" height="80" alt="DSG logo"><br><b>DSG</b><br>Galápagos<br><sub>runs&nbsp;apps&nbsp;built&nbsp;for&nbsp;macOS&nbsp;and&nbsp;iOS</sub></td>
   </tr>
   <tr>
+    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
     <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android</sub></td>
-    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
-    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
+    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
   </tr>
 </table>
+
+Today's builds are for Windows, macOS and Linux. Android and WASM (a web browser) are planned
+hosts, and no build for them exists yet.
 
 - **Windmill**: a windmill's sails are shaped like window frames, and they turn: Windows
   apps running on another system.
