@@ -56,7 +56,8 @@ pub(crate) fn word(state: DistributionState) -> &'static str {
 }
 
 /// What DSL offers for this computer, how many bytes the install of each gets, and whether the rest comes
-/// piece by piece. It is the same for as long as this program runs.
+/// piece by piece. One that is a desktop is chosen among the desktops, not among the operating systems.
+/// It is the same for as long as this program runs.
 fn offered() -> &'static [(distros::Offered, u64, bool)] {
     static OFFERED: OnceLock<Vec<(distros::Offered, u64, bool)>> = OnceLock::new();
     OFFERED.get_or_init(|| {
@@ -68,7 +69,9 @@ fn offered() -> &'static [(distros::Offered, u64, bool)] {
             Some((one, download, in_pieces))
         };
         let all = distros::offered_on(Processor::host()).into_iter();
-        all.filter_map(with_size).collect()
+        all.filter(|one| !desktops::is_desktop(one.id))
+            .filter_map(with_size)
+            .collect()
     })
 }
 
@@ -463,6 +466,25 @@ mod tests {
         let after = ids(&all(&state, &Now::default()));
         assert!(after.contains(&UBUNTU.to_owned()) && !after.contains(&newest));
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn x_fr39_a_desktop_is_not_among_the_operating_systems_to_choose_from() {
+        let state = std::env::temp_dir().join(format!("dsl-app-{}-systems", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let offered = all(&state, &Now::default())["offered"].clone();
+        let offered = offered.as_array().unwrap();
+        let ids: Vec<_> = (offered.iter())
+            .map(|one| one["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["ubuntu-26.04", "ubuntu-24.04"]);
+        // It is under each of them instead.
+        #[cfg(target_arch = "x86_64")]
+        for one in offered {
+            let desktops = one["first"]["desktops"].as_array().unwrap();
+            assert!(desktops.iter().any(|desktop| desktop["id"] == ZORIN));
+        }
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
