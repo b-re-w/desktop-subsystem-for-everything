@@ -3,7 +3,8 @@
 # the system libraries it needs. Nothing beside the program is loaded at run time.
 #
 # -TestLibrary also builds the shared library the renderer's own tests load
-# (dist/test/gfxstream_backend.dll). Nothing ships it.
+# (dist/test/gfxstream_backend.dll). Nothing ships it. -Tests builds only the tests that need no
+# renderer to run (dist/test/dsx_missing_function_test.exe), which -TestLibrary builds as well.
 #
 # -StaticRuntime builds the library for a program that has Visual C++'s runtime inside it (Rust's
 # target feature crt-static) and does not ask the computer for one.
@@ -21,7 +22,8 @@ param(
     [string]$Platform = "",
     [string]$Toolset = "ClangCL",
     [switch]$TestLibrary,
-    [switch]$StaticRuntime
+    [switch]$StaticRuntime,
+    [switch]$Tests
 )
 
 $ErrorActionPreference = "Stop"
@@ -171,6 +173,13 @@ if ($TestLibrary) {
     & $CMakeBin --build $OutDir --config $Config --target dist_host_gfxstream_test_library
     if ($LASTEXITCODE -ne 0) {
         throw "CMake build of the test library failed with exit code $LASTEXITCODE."
+    }
+}
+if ($Tests) {
+    Write-Host "Building the tests that need no renderer ($Config)..."
+    & $CMakeBin --build $OutDir --config $Config --target dist_host_gfxstream_tests
+    if ($LASTEXITCODE -ne 0) {
+        throw "CMake build of the tests failed with exit code $LASTEXITCODE."
     }
 }
 
