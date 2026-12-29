@@ -903,9 +903,10 @@ impl XwmHandler for State {
         &mut self,
         _: XwmId,
         window: X11Surface,
-        _: Rectangle<i32, Logical>,
+        now: Rectangle<i32, Logical>,
         _: Option<u32>,
     ) {
+        self.overs.sized(window.window_id(), now.size);
         if window.is_override_redirect() {
             if let Some(id) = self.x11_window(&window) {
                 self.announce(id);

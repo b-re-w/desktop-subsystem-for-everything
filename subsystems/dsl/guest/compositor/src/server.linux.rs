@@ -13,6 +13,8 @@ pub mod input;
 pub mod link;
 #[path = "server/memory.linux.rs"]
 pub mod memory;
+#[path = "server/mixed.linux.rs"]
+pub mod mixed;
 #[path = "server/pen.linux.rs"]
 pub mod pen;
 #[path = "server/pictures.linux.rs"]
@@ -21,6 +23,8 @@ pub mod pictures;
 pub mod text_input;
 #[path = "server/windows.linux.rs"]
 pub mod windows;
+#[path = "server/x11_over.linux.rs"]
+pub mod x11_over;
 #[path = "server/xdnd.linux.rs"]
 pub mod xdnd;
 #[path = "server/xwayland.linux.rs"]
@@ -55,12 +59,13 @@ use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resourc
 use smithay::utils::Transform;
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    get_parent, with_states, CompositorClientState, CompositorHandler, CompositorState,
+    add_blocker, add_pre_commit_hook, get_parent, with_states, BufferAssignment,
+    CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
 };
 use smithay::wayland::content_type::ContentTypeState;
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{
-    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+    get_dmabuf, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
 };
 use smithay::wayland::fractional_scale::{
     with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState,
@@ -115,6 +120,7 @@ struct Globals {
     tablets: TabletManagerState,
     icons: XdgToplevelIconManager,
     text_input: GlobalId,
+    x11_over: GlobalId,
 }
 
 pub struct State {
@@ -172,6 +178,8 @@ pub struct State {
     pub clips: clips::Clips,
     pub pen: pen::Pen,
     pub x11: xwayland::X11,
+    /// What apps of X11 draw with the GPU.
+    pub overs: x11_over::Overs,
 }
 
 /// What this program keeps of an app's connection.
@@ -225,6 +233,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         tablets: TabletManagerState::new::<State>(&dh),
         icons: XdgToplevelIconManager::new::<State>(&dh),
         text_input: text_input::global(&dh),
+        x11_over: x11_over::global(&dh),
     };
     let (sender, receiver) = channel::channel();
     let link = link::start(distribution(), sender)?;
@@ -271,6 +280,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         clips: clips::Clips::default(),
         pen: pen::Pen::default(),
         x11: xwayland::X11::default(),
+        overs: x11_over::Overs::default(),
     };
     state.set_layout(crate::keymap::plain_layout());
     // An app that starts before the host said what monitors it has finds one all the same.
@@ -589,6 +599,10 @@ impl State {
         if let Some((image, _)) = self.buffers.remove(&buffer.id()) {
             if let Some(pictures) = self.pictures.as_mut() {
                 pictures.close(image);
+                // The last one's end ends the renderer, so it does not wait for a next frame.
+                if let Err(error) = pictures.close_unused() {
+                    eprintln!("dsl-compositor: an app's buffer is not let go of: {error}");
+                }
             }
         }
     }
@@ -607,6 +621,33 @@ impl CompositorHandler for State {
             .get_data::<XWaylandClientData>()
             .expect("every connection is an app's or the X server's")
             .compositor_state
+    }
+
+    /// A buffer that the GPU still draws in is the surface's once the GPU is done, which the buffer
+    /// itself says: the app's driver put the fence of its work into it.
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<State, _>(surface, |state, _, surface| {
+            let buffer = with_states(surface, |states| {
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                match &attributes.pending().buffer {
+                    Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
+                    _ => None,
+                }
+            });
+            let waits = buffer.and_then(|buffer| buffer.generate_blocker(Interest::READ).ok());
+            let (Some((blocker, ready)), Some(client)) = (waits, surface.client()) else {
+                return;
+            };
+            let waited = state.handle.insert_source(ready, move |_, _, state| {
+                let display = state.display.clone();
+                let client = state.client_compositor_state(&client);
+                client.blocker_cleared(state, &display);
+                Ok(())
+            });
+            if waited.is_ok() {
+                add_blocker(surface, blocker);
+            }
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {

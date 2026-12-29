@@ -22,6 +22,9 @@ pub trait Screen {
     fn formats(&self) -> Vec<Format>;
     /// The GPU the apps draw with, when they are to be told (its device number).
     fn device(&self) -> Option<libc::dev_t>;
+    /// The number the renderer has for a window's display, where it draws beside what the host reads
+    /// itself.
+    fn numbered(&mut self, _display: u32, _own: u32) {}
     /// Makes an image for pixels of the format `drm`, or to lay others over each other in.
     fn create(&mut self, size: (u32, u32), drm: Option<u32>) -> io::Result<u32>;
     /// Whether an app's GPU buffer can be shown. What it says no to is the app's mistake, not
@@ -74,18 +77,27 @@ pub trait Screen {
     }
 }
 
+/// The formats of the buffers the renderer shows. The guest's Vulkan driver makes them as the host's
+/// images and lays nothing out itself.
+pub fn renderer_formats() -> Vec<Format> {
+    FORMATS
+        .iter()
+        .filter_map(|format| Fourcc::try_from(*format).ok())
+        .flat_map(|code| {
+            [Modifier::Linear, Modifier::Invalid].map(|modifier| Format { code, modifier })
+        })
+        .collect()
+}
+
+/// Whether `buffer` is of those.
+pub fn renderer_takes(buffer: &Dmabuf) -> bool {
+    buffer.num_planes() == 1 && image_format(buffer.format().code as u32).is_some()
+}
+
 /// The host's renderer.
 impl Screen for Graphics {
     fn formats(&self) -> Vec<Format> {
-        // The guest's Vulkan driver makes the buffers as the host's images and lays nothing out
-        // itself.
-        FORMATS
-            .iter()
-            .filter_map(|format| Fourcc::try_from(*format).ok())
-            .flat_map(|code| {
-                [Modifier::Linear, Modifier::Invalid].map(|modifier| Format { code, modifier })
-            })
-            .collect()
+        renderer_formats()
     }
 
     fn device(&self) -> Option<libc::dev_t> {
@@ -98,7 +110,7 @@ impl Screen for Graphics {
     }
 
     fn takes(&mut self, buffer: &Dmabuf) -> bool {
-        buffer.num_planes() == 1 && image_format(buffer.format().code as u32).is_some()
+        renderer_takes(buffer)
     }
 
     fn open(&mut self, image: u32, buffer: &Dmabuf) -> io::Result<()> {

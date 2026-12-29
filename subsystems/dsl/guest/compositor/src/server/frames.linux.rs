@@ -42,7 +42,10 @@ use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 use super::direct::Direct;
 use super::link::Graphics;
 use super::memory::Memory;
+use super::mixed::{has_renderer, Mixed};
 use super::pictures::{Pictures, Screen};
+use super::windows::Role;
+use super::x11_over::Overs;
 use super::State;
 use crate::frame::{frame_size, History, Layer, Plan};
 use crate::gfx::{
@@ -173,7 +176,7 @@ fn turn(transform: Transform) -> Turn {
 }
 
 /// Copies `rect` of what an app drew with the CPU out in rows, a bounded piece at a time.
-fn rows(
+pub fn rows(
     buffer: &WlBuffer,
     rect: Rect,
     pixel: usize,
@@ -322,6 +325,53 @@ fn see(
     })
 }
 
+/// The surfaces over a window of X11, back to front, and where each lies in it.
+fn over<'a>(
+    overs: &'a Overs,
+    role: &Role,
+) -> impl Iterator<Item = (&'a WlSurface, (i32, i32))> + 'a {
+    let window = match role {
+        Role::X11(window) => Some(window.window_id()),
+        _ => None,
+    };
+    (window.into_iter()).flat_map(|window| overs.of(window))
+}
+
+/// `surface` and those below it, back to front, with its corner at `place`.
+fn see_all(surface: &WlSurface, place: Point<i32, Logical>, kept: &KeptSurfaces) -> Vec<Seen> {
+    let mut seen: Vec<Seen> = Vec::new();
+    with_surface_tree_upward(
+        surface,
+        place,
+        |_, states, at| {
+            let view = states
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .and_then(|state| state.lock().ok()?.view());
+            match view {
+                Some(view) => TraversalAction::DoChildren(*at + view.offset),
+                None => TraversalAction::SkipChildren,
+            }
+        },
+        |surface, states, at| {
+            let Some(state) = states.data_map.get::<RendererSurfaceStateUserData>() else {
+                return;
+            };
+            let Ok(state) = state.lock() else { return };
+            let Some(view) = state.view() else { return };
+            seen.extend(see(
+                surface,
+                &state,
+                &view,
+                *at + view.offset,
+                kept.get(&surface.id()),
+            ));
+        },
+        |_, _, _| true,
+    );
+    seen
+}
+
 /// Brings an image up to what the app drew in a surface. `alone`: the image is the window's
 /// whole frame, so the one the host shows is not drawn over.
 fn upload(pictures: &mut Pictures, kept: &mut Kept, one: &mut Seen, alone: bool) -> io::Result<()> {
@@ -407,37 +457,46 @@ impl State {
         self.follow_screen();
     }
 
+    /// [`State::draw`], when what the window is made of is other than before.
+    pub fn draw_whole(&mut self, id: i32) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.frames.history.forget();
+        }
+        self.draw(id);
+    }
+
     /// Takes the callbacks the window's surfaces asked for since the last commit.
     fn collect(&mut self, id: i32) {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        let Some(surface) = window.surface() else {
-            return;
-        };
+        let own = window.surface();
+        let over = over(&self.overs, &window.role).map(|(surface, _)| surface.clone());
         let frames = &mut window.frames;
-        with_surface_tree_downward(
-            &surface,
-            (),
-            |_, _, _| TraversalAction::DoChildren(()),
-            |_, states, _| {
-                frames.callbacks.append(
-                    &mut states
-                        .cached_state
-                        .get::<SurfaceAttributes>()
-                        .current()
-                        .frame_callbacks,
-                );
-                frames.feedback.append(
-                    &mut states
-                        .cached_state
-                        .get::<PresentationFeedbackCachedState>()
-                        .current()
-                        .callbacks,
-                );
-            },
-            |_, _, _| true,
-        );
+        for surface in own.into_iter().chain(over) {
+            with_surface_tree_downward(
+                &surface,
+                (),
+                |_, _, _| TraversalAction::DoChildren(()),
+                |_, states, _| {
+                    frames.callbacks.append(
+                        &mut states
+                            .cached_state
+                            .get::<SurfaceAttributes>()
+                            .current()
+                            .frame_callbacks,
+                    );
+                    frames.feedback.append(
+                        &mut states
+                            .cached_state
+                            .get::<PresentationFeedbackCachedState>()
+                            .current()
+                            .callbacks,
+                    );
+                },
+                |_, _, _| true,
+            );
+        }
     }
 
     fn send_frame(&mut self, id: i32) {
@@ -470,36 +529,15 @@ impl State {
             return Ok(false);
         };
         let kept = &mut self.kept;
-        let mut seen: Vec<Seen> = Vec::new();
-        with_surface_tree_upward(
-            &surface,
-            Point::<i32, Logical>::from((0, 0)) - geometry.loc,
-            |_, states, at| {
-                let view = states
-                    .data_map
-                    .get::<RendererSurfaceStateUserData>()
-                    .and_then(|state| state.lock().ok()?.view());
-                match view {
-                    Some(view) => TraversalAction::DoChildren(*at + view.offset),
-                    None => TraversalAction::SkipChildren,
-                }
-            },
-            |surface, states, at| {
-                let Some(state) = states.data_map.get::<RendererSurfaceStateUserData>() else {
-                    return;
-                };
-                let Ok(state) = state.lock() else { return };
-                let Some(view) = state.view() else { return };
-                seen.extend(see(
-                    surface,
-                    &state,
-                    &view,
-                    *at + view.offset,
-                    kept.get(&surface.id()),
-                ));
-            },
-            |_, _, _| true,
-        );
+        let mut seen = see_all(&surface, Point::from((0, 0)) - geometry.loc, kept);
+        for (surface, (x, y)) in over(&self.overs, &window.role) {
+            let units = 1.0 / window.scale;
+            for mut one in see_all(surface, Point::from((x, y)), kept) {
+                // Its app draws in the X server's pixels, whatever units the window has.
+                one.layer.place = one.layer.place.map(|side| side * units);
+                seen.push(one);
+            }
+        }
         if seen.is_empty() {
             return Ok(false);
         }
@@ -693,10 +731,10 @@ impl State {
         let direct = std::path::Path::new("/dev")
             .join(format!("host-{}", dsl_base_protocol::BUFFERS_LINK))
             .exists();
-        let there = std::path::Path::new("/dev/host-graphics").exists();
+        let there = has_renderer();
         let opened: io::Result<Box<dyn Screen>> =
             if let (Some(key), Some(host)) = (self.loans, self.host.as_ref()) {
-                Ok(Box::new(Memory::new(host.clone(), key)))
+                Ok(Box::new(Mixed::new(Memory::new(host.clone(), key), there)))
             } else if !direct && !there {
                 // The host says next whether it reads the apps' memory.
                 return;
@@ -712,6 +750,9 @@ impl State {
                 return;
             }
         };
+        for window in self.windows.values() {
+            (pictures.screen).numbered(window.display, window.renderer_display);
+        }
         for (image, buffer) in self.buffers.values() {
             if let Err(error) = pictures.open(*image, buffer) {
                 eprintln!("dsl-compositor: an app's buffer is not shown: {error}");

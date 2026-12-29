@@ -527,6 +527,8 @@ dependencies = [
  "dsx-transport",
  "libc",
  "smithay",
+ "wayland-backend",
+ "wayland-scanner",
  "x11rb",
 ]
 
