@@ -542,7 +542,7 @@ jobs:
             fi
             bash subsystems/dsl/host/packaging/macos/build-package.sh --version "$version" ${settings[@]+"${settings[@]}"} \
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
-              --first-files .scratch/guest/dsl-first-files.cpio --x-server .scratch/guest/x-server --licenses .scratch/licenses
+              --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses
           done
 
       - name: Write the list of the update's test
