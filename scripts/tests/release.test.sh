@@ -176,17 +176,53 @@ nothing_but_a_hand_starts_a_release() {
     [[ "$on" == "  workflow_dispatch:" ]] || fail "a release is started by: $on"
     # No other workflow makes one.
     [[ "$(grep -l 'gh release create' .github/workflows/*.yml)" == "$workflow" ]] || fail "another workflow makes a release"
-    grep -q 'needs: channel$' "$workflow" || fail "the build does not wait for the check of the branch"
+    grep -q 'needs: \[channel, updates\]$' "$workflow" || fail "the build does not wait for the check of the branch"
 }
 
-# Without the key of the owner a build knows no list of releases, says that it does not update
-# itself, and is not signed as if somebody could be asked for it.
-l_fr17_a_release_without_a_key_does_not_look_as_if_it_had_one() {
-    if grep -nE 'secrets\.|DSL_UPDATE_(KEYS|LISTS): |publish-program-list' "$workflow" .github/workflows/build-installers.yml; then
-        fail "a build takes a key, and this test and the notes have to say how it is tested"
-    fi
+# The key of the lists of releases is the owner's secret. Without it a release has no list, says so,
+# and its builds take none; with it each setup file of DSL has a list of the name DSL asks for.
+l_fr17_without_a_key_no_list_is_written_and_it_is_said() {
+    local lists=$scripts/program-lists.sh tool="$work/bin/dsx-release" out="$work/lists" said kind
+    # It stands for the core's program, whose own tests say what it writes.
+    printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = public-key ]; then echo "public-of-$DSX_RELEASE_SIGNING_KEY"; exit; fi' \
+        'echo "{\"version\": \"$2\", \"url\": \"$3\"}" > "$5"; echo signed > "$5.sig"' > "$tool"
+    chmod +x "$tool"
+
+    said="$(env -u DSX_RELEASE_SIGNING_KEY GITHUB_OUTPUT="$work/outputs" bash $lists keys "$tool")"
+    [[ "$said" == *"does not update itself"* && "$said" == *DSX_RELEASE_SIGNING_KEY* ]] \
+        || fail "a release without the key does not say so: $said"
+    [[ "$(cat "$work/outputs")" == $'keys=\nlists=' ]] || fail "a release without the key has: $(cat "$work/outputs")"
+    refused env -u DSX_RELEASE_SIGNING_KEY bash $lists write "$tool" 0.0.1 prerelease "$work/out" "$out"
+    [[ "$said" == *DSX_RELEASE_SIGNING_KEY* && ! -e "$out" ]] || fail "a list is written without the key: $said"
+    refused env DSX_RELEASE_SIGNING_KEY=k DSL_UPDATE_KEYS=public-of-another \
+        bash $lists write "$tool" 0.0.1 prerelease "$work/out" "$out"
+
+    rm "$work/outputs"
+    DSX_RELEASE_SIGNING_KEY=k GITHUB_OUTPUT="$work/outputs" bash $lists keys "$tool"
+    grep -qx 'keys=public-of-k' "$work/outputs" && grep -qx 'lists=https://github.com/.*/releases/download/dsl-updates/' "$work/outputs" \
+        || fail "a release with the key has: $(cat "$work/outputs")"
+
+    rm -rf "$work/whole"
+    bash $scripts/assets.sh gather --version 0.0.1 "$work/artifacts" "$work/whole"
+    DSX_RELEASE_SIGNING_KEY=k DSL_UPDATE_KEYS=public-of-k bash $lists write "$tool" 0.0.1 prerelease "$work/whole" "$out" > /dev/null
+    for kind in windows-x64 windows-arm64 linux-x64-deb linux-x64-rpm linux-arm64-deb linux-arm64-rpm macos-arm64; do
+        [[ -f "$out/program-prerelease-$kind.json" && -f "$out/program-prerelease-$kind.json.sig" ]] \
+            || fail "there is no list for $kind"
+        grep -qF "\"$kind\"" subsystems/dsl/host/core/src/update.*.rs || fail "DSL does not ask for $kind"
+    done
+    [[ "$(ls "$out" | wc -l)" == 14 ]] || fail "there are other lists: $(ls "$out")"
+    grep -qF '/releases/download/v0.0.1/DSL-v0.0.1-linux-arm64.rpm' "$out/program-prerelease-linux-arm64-rpm.json" \
+        || fail "a list does not name its file"
+
+    # Only the job that reads the public half and the one that signs see the secret, and no build does.
+    [[ "$(grep -c 'DSX_RELEASE_SIGNING_KEY: ' "$workflow")" == 2 ]] || fail "the key is given to other steps"
+    if grep -n 'secrets\.' .github/workflows/build-installers.yml; then fail "a build takes a secret"; fi
+
     grep -q 'names no list of releases' subsystems/dsl/host/core/src/update.rs || fail "the notes quote dsl update wrongly"
     grep -q 'names no list of releases' $scripts/release-notes.sh || fail "the notes do not say what dsl update says"
+    said="$(bash $scripts/release-notes.sh notes 0.0.1 "$work/CHANGELOG.md" "$work/out" --updates)"
+    [[ "$said" == *"DSL updates itself"* && "$said" != *"does not update itself"* && "$said" == *"## Sources"* ]] \
+        || fail "the notes of a release with lists: $said"
     [[ "$(grep -cF "if (\$env:VERSION -match '-dev\\.') {" .github/workflows/build-installers.yml)" \
         == "$(grep -c New-SelfSignedCertificate .github/workflows/build-installers.yml)" ]] \
         || fail "a release is signed with the certificate of a test"
@@ -195,7 +231,7 @@ l_fr17_a_release_without_a_key_does_not_look_as_if_it_had_one() {
 readers
 for test in the_branch_decides the_version_follows_the_last_one only_the_official_repository_publishes \
     a_release_has_every_file_and_no_other every_artifact_is_downloaded the_notes_are_the_changelogs the_changelog_has_a_section \
-    nothing_but_a_hand_starts_a_release l_fr17_a_release_without_a_key_does_not_look_as_if_it_had_one; do
+    nothing_but_a_hand_starts_a_release l_fr17_without_a_key_no_list_is_written_and_it_is_said; do
     "$test"
     echo "ok    $test"
 done
