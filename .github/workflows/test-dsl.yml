@@ -291,7 +291,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, arch: x86_64, target: x86_64-unknown-linux-musl }
+          # By name: the compositor is linked with this computer's C library and brings its libxkbcommon,
+          # so they are those of the oldest distribution.
+          - { os: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, arch: arm64, target: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
