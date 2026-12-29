@@ -76,6 +76,12 @@
 //! dsl features <id> after [<days> <days>|never]
 //!                          after how many days without a use goes what was used on one day, and
 //!                          what was used on several. What the user chose never does
+//! dsl cuda-packages [--json]
+//!                          NVIDIA's libraries that were fetched because a program needed them, and how
+//!                          much of the disk each takes
+//! dsl cuda-packages remove <name> <version>|--all
+//!                          has the disk have their room back. The next program that needs one has it
+//!                          fetched again
 //! dsl update               installs the newest DSL. Distributions that run are shut down only once
 //!                          you said so, here or with `--stop`
 //! dsl update --check       only says whether there is a newer one; with `--json`, as JSON
@@ -100,8 +106,8 @@ use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
 use dsl_host_core::systems::desktop_of;
 use dsl_host_core::{
-    choosing, desktops, features, file_commands, install, layout, places, ports, settings, update,
-    versions,
+    choosing, cuda_packages, desktops, features, file_commands, install, layout, places, ports,
+    settings, update, versions,
 };
 use dsx_api::guest_ports::Port;
 use dsx_files::file_share::FOLDERS;
@@ -173,6 +179,8 @@ fn main() -> ExitCode {
         (Some(state), ["desktop", rest @ ..]) => {
             desktops::run(&state, rest).unwrap_or_else(|| Err(format!("usage: {}", desktops::USAGE)))
         }
+        (Some(state), ["cuda-packages", rest @ ..]) => cuda_packages::run(&state, rest)
+            .unwrap_or_else(|| Err(format!("usage: {}", cuda_packages::USAGE))),
         (Some(state), ["update", rest @ ..]) => update::run(&state, rest),
         (Some(state), ["--version"]) => versions::print(&state),
         (Some(state), ["settings"]) => open_settings(&state, is_named),
@@ -192,8 +200,9 @@ fn main() -> ExitCode {
              dsl set-up-user <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
-             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {}",
+             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {} | {}",
                 file_commands::USAGE,
+                cuda_packages::USAGE,
                 desktops::USAGE,
                 features::USAGE
             ))
