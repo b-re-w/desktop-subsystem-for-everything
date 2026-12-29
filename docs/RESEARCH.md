@@ -910,3 +910,49 @@ Windows의 그래픽과 연산이 모두 API 원격 하나의 방식으로 맞�
 **Android 호스트의 DSW와 DSG.** 게스트의 커널이 Linux가 아니므로 DSL처럼 통과(D3)로 가지 못하고 프로세스마다 시스템 콜을 잡는 칸이 필요하다. Linux 호스트에서는 KVM을 쓰지만 보통의 Android 앱은 KVM을 열 수 없으므로, 무엇으로 잡을지를 먼저 정해야 한다.
 
 **결정.** README와 D9의 표에 DSL과 DSG의 WASM, DSW와 DSG의 Android를 넣고 계획 단계임을 적는다. DSW의 WASM은 넣지 않는다.
+
+## R33. kido: XNU를 작은 VM과 웹 브라우저에서 돌리는 프로젝트 (2026-12-30)
+
+**질문.** 소유자가 kido와, macOS를 Chrome 탭에서 켠 화면을 올린 트윗을 보고 어떻게 한 것이고 우리와 구조가 어떻게 다른지 물었다.
+
+**방법.** 공개 저장소 넷의 문서와, `kido-wasm`의 번역기와 장치 소스를 읽었다. 돌려 보지 않았다.
+
+| 저장소 | 하는 일 | 라이선스 |
+|---|---|---|
+| [kido](https://github.com/kido-sh/kido) | Apple Silicon Mac(Virtualization.framework)과 ARM64 Linux(KVM)에서 컨테이너마다 작은 VM 하나. 터미널 프로그램만 돌고 GUI 앱과 x86_64 앱은 돌지 않는다 | Apache-2.0 |
+| [darwin](https://github.com/kido-sh/darwin) (KidoDarwin) | 그 안의 시스템. 공개된 XNU(macOS 26.5), dyld, libSystem, launchd를 소스에서 짓고 드라이버를 더했다. PureDarwin에서 시작했다 | 파일마다 APSL-2.0, BSD, Apache-2.0. corecrypto는 NeoDarwin의 것에서 온 MPL-2.0이고, 감사를 받지 않았다고 스스로 적는다 |
+| [kido-wasm](https://github.com/kido-sh/kido-wasm) | 브라우저 안의 ARM64 컴퓨터 전체 흉내. CPU, MMU, GIC, 타이머, PCIe, virtio 장치를 소프트웨어로 만들고, 게스트의 ARM64 코드를 쪽 단위로 WebAssembly로 번역한다(`crates/kirito`). Metal의 계산과 그리기는 WebGPU로 보낸다 | Apache-2.0 |
+| [air2](https://github.com/kido-sh/air2) | Metal의 AIR을 SPIR-V, WGSL, MSL로 바꾸는 컴파일러 | Apache-2.0 |
+
+**트윗의 화면.** Apple의 macOS 27.2.1(26B131)이 Chrome 탭에서 셸까지 켜졌다. 커널 이름(`RELEASE_ARM64_VMAPPLE`)과 기종(`VirtualMac2,1`)이 Apple이 VM용으로 내는 것이다. 만든 이가 적은 값은 가상 CPU 하나로 처음 켜기 8.10초, 스냅숏에서 513 ms이고, 화면의 최고 속도는 초당 2억 3,800만 명령이다. 데스크톱 화면은 다음 단계라고 적었다. 공개된 코드에서 Apple의 macOS를 켜는 부분은 찾지 못했다.
+
+**구조의 차이.** kido는 VM이다. 웹에서는 하드웨어의 도움 없이 커널까지 모든 명령을 번역한다. DSG는 VM이 없고, XNU가 호스트의 프로그램 하나이며 앱마다 호스트 프로세스와 격리 칸이 있다. kido-wasm은 XNU를 wasm으로 지은 것이 아니므로 R32에서 찾지 못한 선례는 여전히 없다.
+
+**쓸 만한 것(라이선스를 파일마다 확인한 뒤).** (1) `kirito`: DSA와 DSG의 웹 호스트에 필요한 ARM64에서 wasm으로의 번역기. (2) `air2`: `indium`, Iridium과 견줄 Metal 변환기. (3) KidoDarwin: launchd와 libSystem을 소스에서 지은 방법과 드라이버. DSG가 직접 만들기로 한 launchd에 참고가 된다.
+
+## R34. Apple의 macOS, iPadOS, iOS를 DE로 끼우는 것과 App Store (2026-12-30)
+
+**질문.** 소유자는 GalapagOS를 기본으로 두고, 그 구성 요소마다 Apple의 정식 것으로 바꿀 수 있게 하고, 데스크톱도 고르게 하고, Google Play처럼 App Store도 설치할 수 있게 하기로 했다. 무엇이 되고 무엇이 막히는지 묻는다.
+
+**방법.** 2026-12-30에 웹에서 읽었다. 대부분 2차 자료이고, 우리가 돌려 본 것은 없다.
+
+**Apple 기기가 아닌 곳의 macOS 27.** 하는 사람들이 있다.
+- Snapintosh: Snapdragon X2 노트북 한 기종. 고치지 않은 커널을 EL2의 얇은 층 위에서 켜고 GPU 가속 데스크톱까지 간다. 켤 때마다 다른 Mac이 필요하고 소리와 잠자기는 되지 않는다(https://onarm.net/guides/arm-hackintosh-snapintosh).
+- Ampere Altra Max 워크스테이션과 Raspberry Pi 5. 자작 Metal 드라이버로 AMD GPU를 쓴다(https://shattered.io/arm-hackintosh-macos-27-128-core-ampere-amd-metal-driver-dec-25/).
+
+**약관.** Apple의 macOS 사용권은 Apple 상표가 붙은 컴퓨터에서만 설치하고 돌리게 한다. 위의 글들도 이 점을 적고, 공개된 프로젝트들은 Apple의 이미지를 나눠 주지 않는다. kido는 상용이나 실제 운영에 쓰기에는 위험이 크다고 보고 공개 판에 Apple의 파일을 쓰지 않는다.
+
+**App Store.** 지금 되는 곳을 찾지 못했다.
+- Raspberry Pi 5(macOS 27.2.1): 시스템 설정과 App Store의 Apple 계정 로그인이 실패한다는 2026-12-27의 보고(https://github.com/Cosmo/pectin/issues/72).
+- Ampere: 계정을 쓰기 전에 기기를 Apple에 등록하는 데서 실패한다는 보고(https://github.com/geerlingguy/macos-on-ampere/issues/167).
+- Apple 기기 위의 macOS VM: iCloud 로그인은 되지만 App Store는 되지 않는다는 시험(https://scaleninja.com/blog/apple-account-app-store-macos-vm/).
+- [추론] Google Play는 등록하지 않은 기기도 계정으로 로그인할 수 있어 DSA에서 되지만, App Store는 Apple이 만든 기기임을 확인하는 단계가 먼저 있다. App Store에서 받은 앱의 암호도 등록된 기기에서만 풀린다.
+
+**우리 구조에서 남는 문제.** [추론]
+1. Apple의 프레임워크는 같은 판의 커널과 짝이다. DSG의 커널은 공개된 XNU로 짓는데 macOS 27의 XNU 소스는 아직 없다. 공개 판과 Apple이 싣는 커널 사이의 차이(비공개 확장, 코드 서명과 신뢰 검사, SPTM/TXM)를 어떻게 메우는지가 첫 물음이다.
+2. 화면은 Apple의 WindowServer와 Metal 드라이버가 만든다. 호스트의 GPU로 잇는 드라이버를 우리가 만들어야 하고, 앱마다 호스트 창으로 나누는 길도 새로 찾아야 한다.
+3. macOS 27은 arm64뿐이라 x86 호스트에서는 시스템 전체를 번역한다.
+4. 구성 요소를 하나만 Apple의 것으로 바꾸는 것은 경계에 달려 있다. Apple의 프레임워크는 서로 공개되지 않은 기호와 메시지로 이어져 있고(AppKit과 WindowServer 등), 모두 dyld의 공유 캐시 하나에 묶여 배포된다. 그래서 공개 API만으로 이어지는 자리에서 나누고, 그러지 못하는 것은 한 계층으로 묶어 함께 바꾼다. 어디서 나뉘는지는 만들어 보기 전에는 모른다.
+5. iPadOS와 iOS는 VM용으로 나온 판이 없고 실제 기기의 칩에 묶여 있어 macOS보다 훨씬 어렵다.
+
+**결정.** INTENT D14와 D26에 적는다. 순서는 macOS를 먼저, iPadOS와 iOS는 그 뒤로 한다.
