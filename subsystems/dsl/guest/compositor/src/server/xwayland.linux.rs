@@ -35,6 +35,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::mixed::has_renderer;
 use super::windows::{scale_of, Role, Window};
 use super::xdnd::Drags;
 use super::State;
@@ -65,7 +66,9 @@ pub fn start_as_server() -> Option<io::Error> {
             "the distribution has no Xwayland",
         ));
     };
-    let gpu = draws_with_the_gpu(&server);
+    // Where the host draws, the apps' own driver shows what they draw with the GPU (`x11_over`). The
+    // server then never starts the host's renderer for windows that apps draw with the CPU.
+    let gpu = !has_renderer() && draws_with_the_gpu(&server);
     let mut command = Command::new(server);
     command.args(args.filter(|arg| arg != "-verbose"));
     if !gpu {

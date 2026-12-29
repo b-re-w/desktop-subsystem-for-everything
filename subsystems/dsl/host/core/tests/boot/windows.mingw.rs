@@ -8,14 +8,24 @@ use std::time::{Duration, Instant, SystemTime};
 use dsl_host_core::layout;
 use dsl_host_core::windows::names::WINDOW_NAMES;
 use dsx_window::compositor::window_marks::{read_time, task_windows_of, MarksChanged};
-use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{FILETIME, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::Graphics::Gdi::{
+    BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SRCCOPY,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    FindWindowW, GetClientRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CLOSE,
 };
 
 use super::{program, shell, Shell};
@@ -248,5 +258,198 @@ fn l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window() {
         ends(host, app);
     }
     // Nothing of the windows runs while no app does.
+    ends(&manager, "the window manager");
+}
+
+/// What the screen shows of a window's inside, a pixel after the other from the top left: blue,
+/// green, red and one byte of nothing.
+struct Picture {
+    size: (i32, i32),
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Picture {
+    /// Of the window `hwnd`, which is brought before the others and not to the keyboard.
+    fn of(hwnd: isize) -> Picture {
+        let (mut inside, mut corner) = (RECT::default(), POINT::default());
+        // SAFETY: a window of the desktop and this function's own locals and objects, each let go
+        // of below; the bits are read while their bitmap is there, and have the size asked for.
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let stays = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, 0, 0, stays);
+            // The desktop is drawn with it there.
+            DwmFlush();
+            assert_ne!(GetClientRect(hwnd as _, &mut inside), 0);
+            assert_ne!(ClientToScreen(hwnd as _, &mut corner), 0);
+            let size = (inside.right, inside.bottom);
+            let screen = GetDC(std::ptr::null_mut());
+            let memory = CreateCompatibleDC(screen);
+            let mut about: BITMAPINFO = std::mem::zeroed();
+            about.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            // From the top.
+            (about.bmiHeader.biWidth, about.bmiHeader.biHeight) = (size.0, -size.1);
+            (about.bmiHeader.biPlanes, about.bmiHeader.biBitCount) = (1, 32);
+            let mut bits = std::ptr::null_mut();
+            let none = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(memory, &about, DIB_RGB_COLORS, &mut bits, none, 0);
+            assert!(!bitmap.is_null() && !bits.is_null());
+            let before = SelectObject(memory, bitmap);
+            let (x, y) = (corner.x, corner.y);
+            assert_ne!(
+                BitBlt(memory, 0, 0, size.0, size.1, screen, x, y, SRCCOPY),
+                0
+            );
+            let count = (size.0 * size.1) as usize;
+            let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), count).to_vec();
+            SelectObject(memory, before);
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            Picture { size, pixels }
+        }
+    }
+
+    /// The color at `x` from the left and `y` from the bottom: red, green and blue.
+    fn at(&self, x: i32, y: i32) -> [u8; 3] {
+        let row = self.size.1 - 1 - y;
+        let [blue, green, red, _] = self.pixels[(row * self.size.0 + x) as usize];
+        [red, green, blue]
+    }
+
+    /// How many pixels are of a red that nothing of a desktop has by itself.
+    fn reds(&self) -> usize {
+        let red = |[blue, green, red, _]: &&[u8; 4]| *red > 100 && *green < 60 && *blue < 60;
+        self.pixels.iter().filter(red).count()
+    }
+}
+
+/// The renderers of `folder` that run, each held.
+fn renderers(folder: &std::path::Path) -> Vec<OwnedHandle> {
+    let mut numbers = vec![0u32; 16384];
+    let mut bytes = 0;
+    let room = (numbers.len() * size_of::<u32>()) as u32;
+    // SAFETY: room of the length given.
+    assert_ne!(
+        unsafe { K32EnumProcesses(numbers.as_mut_ptr(), room, &mut bytes) },
+        0
+    );
+    numbers.truncate(bytes as usize / size_of::<u32>());
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    let own = folder.canonicalize().unwrap().join("dsl-gfx.exe");
+    let is_own = |process: &OwnedHandle| {
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let handle = process.as_raw_handle();
+        // SAFETY: an open handle, and room of the length given.
+        let read = unsafe { QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut length) };
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        read != 0
+            && std::path::Path::new(&path)
+                .canonicalize()
+                .is_ok_and(|path| path == own)
+    };
+    (numbers.into_iter())
+        .filter_map(|number| {
+            // SAFETY: no pointers; a handle that is not null is this function's own.
+            let handle = unsafe { OpenProcess(access, 0, number) };
+            (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+        })
+        .filter(is_own)
+        .collect()
+}
+
+/// The cube of the Vulkan tools and the gears of Mesa's demos, one of Wayland and one of X11. The
+/// host's Vulkan is the computer's own: on one without a GPU, as CI's, the test needs a driver that
+/// draws with the CPU, and says which it was.
+#[test]
+#[ignore = "needs DSL's kernel, a distribution's image, dsl-gfx and the guest's graphics driver"]
+fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture() {
+    let shell = shell("gpu");
+    let _log = Log(&shell);
+    for file in ["dsl-gfx.exe", "graphics/libvulkan_dsl.so"] {
+        assert!(shell.programs.join(file).is_file(), "there is no {file}");
+    }
+    shell.say_faults();
+    shell.update();
+    // Without what they recommend, which has drivers of Mesa's own that draw with the CPU in the
+    // guest: a picture here is the host's.
+    let packages = [
+        "vulkan-tools",
+        "mesa-utils",
+        "xwayland",
+        "foot",
+        "fonts-dejavu-core",
+    ];
+    let install = ["apt-get", "install", "--yes", "--no-install-recommends"];
+    shell.must(&[&install[..], &packages].concat());
+
+    // An app that draws with the CPU calls no renderer.
+    open(&shell, "org.codeberg.dnkl.foot.desktop");
+    let foot = shown(1);
+    assert_eq!(renderers(&shell.programs).len(), 0, "a renderer runs");
+
+    let about = shell.must(&["vulkaninfo", "--summary"]);
+    println!("== the Vulkan of the guest\n{about}");
+    assert!(about.contains("deviceName"), "no GPU: {about}");
+    // Mesa draws OpenGL with a Vulkan of the CPU's only when it is asked to.
+    let on_cpu = about.contains("PHYSICAL_DEVICE_TYPE_CPU");
+    let asks = if on_cpu {
+        "env MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_ALWAYS_SOFTWARE=1 "
+    } else {
+        ""
+    };
+    let apps = [
+        ("dsl-test-vulkan", "vkcube-wayland".to_owned()),
+        ("dsl-test-gles", format!("{asks}es2gears_wayland")),
+        ("dsl-test-glx", format!("{asks}glxgears")),
+    ];
+    for (name, command) in &apps {
+        shell.script(&format!(
+            "cat > /usr/share/applications/{name}.desktop <<'END'\n[Desktop Entry]\n\
+             Type=Application\nName={name}\nExec={command}\nEND"
+        ));
+    }
+
+    let mut known = foot.clone();
+    for (name, _) in &apps {
+        let app = format!("{name}.desktop");
+        let start = Start {
+            shell: &shell,
+            app: &app,
+            asked: SystemTime::now(),
+            opened: None,
+        };
+        open(&shell, &app);
+        let windows = shown(known.len() + 1);
+        drop(start);
+        let new = (windows.iter().copied())
+            .find(|hwnd| !known.contains(hwnd))
+            .unwrap();
+        let picture = Picture::of(new);
+        let corner = picture.at(24, 24);
+        println!("{name}: {:?}, {corner:?} at its corner", picture.size);
+        if *name == "dsl-test-vulkan" {
+            // The cube is before a fifth of white.
+            let is_it = corner.iter().all(|part| part.abs_diff(51) <= 3);
+            assert!(is_it, "{name} shows {corner:?}");
+        } else {
+            // The gears are before black, and one of them is red.
+            let reds = picture.reds();
+            assert!(corner.iter().all(|part| *part <= 3), "{name}: {corner:?}");
+            assert!(reds > 200, "{name} shows {reds} red pixels");
+        }
+        known = windows;
+    }
+    // One for all of them.
+    let running = renderers(&shell.programs);
+    assert_eq!(running.len(), 1, "{} renderers run", running.len());
+
+    let (_, manager) = process_of(window_manager());
+    // Demos do not listen to a window's close button.
+    shell.script("pkill -f 'gears|vkcube'");
+    // SAFETY: takes no pointers.
+    unsafe { PostMessageW(foot[0] as _, WM_CLOSE, 0, 0) };
+    ends(&running[0], "the renderer");
     ends(&manager, "the window manager");
 }
