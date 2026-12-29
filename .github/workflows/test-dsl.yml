@@ -7,6 +7,7 @@
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
+#   driver (x86_64, arm64) builds the Vulkan driver of the guest, which draws on the host's GPU
 #   renderer (Windows on x64 and arm64) builds gfxstream's renderer, which dsl-gfx.exe has inside it
 #   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
 #   boot (Linux on x86_64 and arm64, Windows on x86_64, and Windows on ARM64 once it has a
@@ -346,31 +347,6 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # A Windows host with a Vulkan shows the guest its folder. Programs of a distribution load it.
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Make the guest's graphics driver
-        run: |
-          sudo apt-get install -y -q ninja-build pkg-config flex bison glslang-tools libwayland-dev libwayland-bin libxcb1-dev libx11-dev
-          bash subsystems/dsl/guest/graphics/driver.sh ${{ matrix.arch }} "$PWD/dsl-graphics-driver"
-
-      - name: Check the guest's graphics driver
-        run: |
-          # What the Vulkan loader asks a driver for.
-          llvm-nm -D --defined-only dsl-graphics-driver/libvulkan_dsl.so > "$RUNNER_TEMP/driver"
-          for call in vk_icdGetInstanceProcAddr vk_icdNegotiateLoaderICDInterfaceVersion; do
-            grep -qw "$call" "$RUNNER_TEMP/driver" || { echo "libvulkan_dsl.so has no $call"; exit 1; }
-          done
-
-      - name: Upload the guest's graphics driver
-        uses: actions/upload-artifact@v4
-        with:
-          name: dsl-graphics-driver-${{ matrix.arch }}
-          path: dsl-graphics-driver
-          if-no-files-found: error
-          retention-days: 3
-
       - name: Take the publisher's image from the cache
         uses: actions/cache@v4
         with:
@@ -477,6 +453,46 @@ jobs:
           include-hidden-files: true
           retention-days: 1
           compression-level: 0
+
+  # A Windows host with a Vulkan shows the guest its folder. The programs of a distribution load it into
+  # their own processes, so it is built on the oldest one, by name: a newer runner has a newer C library.
+  driver:
+    name: Build the guest's graphics driver (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Make the guest's graphics driver
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q llvm ninja-build pkg-config flex bison glslang-tools libwayland-dev libwayland-bin libxcb1-dev libx11-dev
+          bash subsystems/dsl/guest/graphics/driver.sh ${{ matrix.arch }} "$PWD/dsl-graphics-driver"
+
+      - name: Check the guest's graphics driver
+        run: |
+          # What the Vulkan loader asks a driver for.
+          llvm-nm -D --defined-only dsl-graphics-driver/libvulkan_dsl.so > "$RUNNER_TEMP/driver"
+          for call in vk_icdGetInstanceProcAddr vk_icdNegotiateLoaderICDInterfaceVersion; do
+            grep -qw "$call" "$RUNNER_TEMP/driver" || { echo "libvulkan_dsl.so has no $call"; exit 1; }
+          done
+
+      - name: Upload the guest's graphics driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-graphics-driver-${{ matrix.arch }}
+          path: dsl-graphics-driver
+          if-no-files-found: error
+          retention-days: 3
 
   renderer:
     name: Build the graphics renderer (Windows, ${{ matrix.arch }})
@@ -594,7 +610,7 @@ jobs:
 
   boot:
     name: Start Ubuntu 24.04 on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [kernel, guest, renderer, hosts]
+    needs: [kernel, guest, driver, renderer, hosts]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
@@ -654,8 +670,10 @@ jobs:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs/cuda
 
+      # The test of apps that draw with the GPU says when one of these is not there. The others go on.
       - name: Download the guest's graphics driver
         if: runner.os == 'Windows'
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: dsl-graphics-driver-${{ matrix.arch }}
@@ -663,6 +681,7 @@ jobs:
 
       - name: Download the graphics renderer
         if: runner.os == 'Windows'
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: dsl-renderer-${{ matrix.arch }}
@@ -729,11 +748,13 @@ jobs:
           cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
           if [ "$RUNNER_OS" = Windows ]; then
             cp subsystems/dsl/target/release/{dsl-open,dsl-wm,dsl-app-window}.exe "$programs"
-            # The renderer has Visual C++'s runtime inside it, as every program of an installed DSL.
-            (cd subsystems/dsl
-             DSX_GFX_BACKEND_DIR="$(cygpath -w "$PWD/../../.scratch/dsl-boot/renderer")" \
-               RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
-            cp subsystems/dsl/target/renderer/release/dsl-gfx.exe "$programs"
+            if [ -e .scratch/dsl-boot/renderer/dsx_gfx_backend.lib ]; then
+              # The renderer has Visual C++'s runtime inside it, as every program of an installed DSL.
+              (cd subsystems/dsl
+               DSX_GFX_BACKEND_DIR="$(cygpath -w "$PWD/../../.scratch/dsl-boot/renderer")" \
+                 RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
+              cp subsystems/dsl/target/renderer/release/dsl-gfx.exe "$programs"
+            fi
             # The names of the functions, which a debugger looks for beside the programs.
             cp subsystems/dsl/target/release/{dsl_kernel,dsl_process}.pdb "$programs"
           fi
