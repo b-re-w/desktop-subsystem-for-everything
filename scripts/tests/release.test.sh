@@ -239,11 +239,27 @@ l_fr17_the_installer_test_reads_the_version_of_a_list_as_it_is_written() {
     [[ "$said" == 0.1.1-dev.31 ]] || fail "the Installer test reads this as the version: $said"
 }
 
+# A script that makes a package ends at an option it does not know, which for macOS shows only when a
+# runner with macOS is there. So the options of each call are looked up in the script it calls.
+x_fr11_a_package_script_knows_every_option_it_is_called_with() {
+    local script option calls
+    for script in subsystems/dsl/host/packaging/{macos/build-package,linux/build-packages}.sh; do
+        # A call is the line with the script's name and those after it, as long as a line ends in "\\".
+        calls="$(awk -v name="${script##*/packaging/}" 'index($0, name) { on = 1 } on { print } !/\\$/ { on = 0 }' \
+            .github/workflows/build-installers.yml)"
+        [[ "$calls" == *--first-files* ]] || fail "no call of $script was found"
+        for option in $(grep -oE -- ' --[a-z-]+' <<< "$calls" | sort -u); do
+            grep -qE -- "^ *$option\)" "$script" || fail "$script is called with $option, which it does not know"
+        done
+    done
+}
+
 readers
 for test in the_branch_decides the_version_follows_the_last_one only_the_official_repository_publishes \
     a_release_has_every_file_and_no_other every_artifact_is_downloaded the_notes_are_the_changelogs the_changelog_has_a_section \
     nothing_but_a_hand_starts_a_release l_fr17_without_a_key_no_list_is_written_and_it_is_said \
-    l_fr17_the_installer_test_reads_the_version_of_a_list_as_it_is_written; do
+    l_fr17_the_installer_test_reads_the_version_of_a_list_as_it_is_written \
+    x_fr11_a_package_script_knows_every_option_it_is_called_with; do
     "$test"
     echo "ok    $test"
 done
