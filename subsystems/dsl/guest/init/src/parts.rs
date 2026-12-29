@@ -5,10 +5,12 @@
 //! `/dsl/<part>/`, which every distribution sees at `/run/dsl/parts/<part>/`: a unit names them
 //! there. Nothing is written to a distribution's own disk.
 
+use dsl_integration::session;
+
 use crate::units::{Addition, Scope, HOST_IDLE_JOBS};
 
-#[path = "../../compositor/src/units.rs"]
-mod windows;
+/// Where the folder with the X server is for `dsl-init`. A distribution has it below `/run/dsl/parts/x11`.
+const X_SERVERS: &str = "/dsl/x11";
 
 /// What every part adds to every distribution, in the order the parts start.
 pub fn additions() -> Vec<Addition> {
@@ -45,21 +47,32 @@ pub fn in_pieces() -> impl Iterator<Item = Addition> {
     }))
 }
 
-/// The apps' windows on the host.
-fn windows() -> [Addition; 2] {
-    [
-        Addition::Unit {
-            scope: Scope::User,
-            name: windows::UNIT.to_owned(),
-            text: windows::unit(),
-            started: true,
-        },
-        Addition::File {
-            path: windows::ENVIRONMENT.to_owned(),
-            bytes: windows::environment().into_bytes(),
-            mode: 0o644,
-        },
-    ]
+/// The apps' windows on the host, and what else a program finds of its user's session.
+fn windows() -> impl Iterator<Item = Addition> {
+    let files = session::files().into_iter();
+    let (path, text) = session::KIND;
+    let kind = std::path::Path::new(session::windows::HOST).exists();
+    if kind {
+        // The compositor uses it where a distribution has no X server. What was not there is in the log.
+        crate::shown::mounted(X_SERVERS, dsl_base_protocol::X_SERVER_FOLDER);
+    }
+    let files = files.chain(kind.then(|| (path, text.to_owned())));
+    files.map(|(path, text)| Addition::File {
+        path: path.to_owned(),
+        bytes: text.into_bytes(),
+        mode: 0o644,
+    })
+}
+
+/// The displays and the session of the user `uid`, for which nothing runs before a program connects.
+pub fn of_user(uid: u32, is_main: bool) -> impl Iterator<Item = Addition> {
+    let units = session::units(uid, is_main).into_iter();
+    units.map(|(name, text)| Addition::Unit {
+        scope: Scope::System,
+        started: name.ends_with(".socket"),
+        name,
+        text,
+    })
 }
 
 /// Whether the host has programs of Windows, which the distributions then run.

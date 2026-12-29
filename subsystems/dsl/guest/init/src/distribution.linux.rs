@@ -14,16 +14,20 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use dsl_base_protocol::files::STORES;
-use dsl_base_protocol::settings::{effective, host_name_of, is_desktop, ROOT};
+use dsl_base_protocol::settings::{effective, host_name_of, is_desktop, with_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
+use dsl_integration::root::Root;
+use dsl_integration::session::prepare::make_folders;
 use dsl_integration::shares::Shares;
+use dsl_integration::tree::Tree;
+use dsl_integration::user::{self, User};
 use dsl_integration_protocol::shares::Seen;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
@@ -70,6 +74,10 @@ pub struct Distribution<'a> {
     pub programs: Option<&'a WindowsPrograms>,
     /// The host's time zone, by each of its names.
     pub time_zone: &'a [String],
+    /// The host's name, empty without one.
+    pub host_name: &'a str,
+    /// The name that was set for the distribution of a desktop with files of its own.
+    pub distribution_host_name: Option<&'a str>,
     /// The distributions that run already, or whose disks are being mounted.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
@@ -90,6 +98,8 @@ pub struct Started {
     pub first: Settings,
     /// Whether it has the host's time zone, also when that changes.
     pub follows_time_zone: bool,
+    /// Its settings when it is called as the host is, also when that changes.
+    pub follows_host_name: Option<Settings>,
     /// Its default user as it starts.
     pub user: String,
 }
@@ -172,6 +182,33 @@ fn mount_disks(id: &str, place: &Path) -> io::Result<()> {
     fs::create_dir_all(data.join(WORK))
 }
 
+fn set_host_name(name: &str) -> io::Result<()> {
+    // SAFETY: a name of this length.
+    match unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } {
+        0 => Ok(()),
+        _ => Err(fail("naming the distribution")),
+    }
+}
+
+/// Has the distribution that runs, whose first process is `systemd`, be called `name`. What already
+/// read the name before keeps it.
+pub fn rename(systemd: libc::pid_t, name: &str) -> io::Result<()> {
+    let process = sys::open_process(systemd)?;
+    let name = name.to_owned();
+    // A thread has its namespace of names for itself, and this one ends here.
+    let run = move || {
+        // SAFETY: an open descriptor of a process, whose namespace of names this thread enters.
+        if unsafe { libc::setns(process.as_raw_fd(), libc::CLONE_NEWUTS) } != 0 {
+            return Err(fail("entering the distribution's names"));
+        }
+        set_host_name(&name)
+    };
+    let thread = std::thread::Builder::new().spawn(run)?;
+    thread
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("its thread ended")))
+}
+
 /// Takes all that is mounted for the distribution `id` out of this namespace.
 fn unmount_all(id: &str) {
     let place = Path::new(DISTRIBUTIONS).join(id);
@@ -181,6 +218,17 @@ fn unmount_all(id: &str) {
 }
 
 impl Distribution<'_> {
+    /// The settings it runs with, of what the user chose and what its own file says.
+    fn settings(&self, first: &Settings) -> Settings {
+        let own = effective(self.chosen, first, self.sandbox);
+        with_name_of(own, self.distribution_host_name)
+    }
+
+    /// What it is called with these settings.
+    fn name(&self, settings: &Settings) -> String {
+        host_name_of(self.id, settings, Some(self.host_name))
+    }
+
     /// Starts it, once its disks are mounted.
     pub fn start(&self, signals: &sys::Signals) -> io::Result<Started> {
         let place = Path::new(DISTRIBUTIONS).join(self.id);
@@ -205,7 +253,7 @@ impl Distribution<'_> {
         first: Settings,
         signals: &sys::Signals,
     ) -> io::Result<Started> {
-        let settings = effective(self.chosen, &first, self.sandbox);
+        let settings = self.settings(&first);
         let run = root.join("run");
         fs::create_dir_all(run.join("dsl"))?;
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
@@ -239,6 +287,7 @@ impl Distribution<'_> {
                 programs,
                 first,
                 follows_time_zone: settings.time_zone != Some(false),
+                follows_host_name: settings.host_name.is_none().then(|| settings.clone()),
                 user: user.to_owned(),
             });
         }
@@ -247,7 +296,7 @@ impl Distribution<'_> {
             Ok(()) => {
                 signals.restore();
                 let mut arguments = units::systemd_arguments(self.shown);
-                arguments.extend(settings::host_name_word(&settings));
+                arguments.push(settings::host_name_word(&self.name(&settings)));
                 sys::exec(
                     &arguments,
                     &[
@@ -323,8 +372,13 @@ impl Distribution<'_> {
         let turned_on = services::turned_on(layers);
         additions.extend(units::services(turned_on.iter().map(String::as_str)));
         let first = settings::read(self.id, layers);
-        let settings = effective(self.chosen, &first, self.sandbox);
-        additions.extend(settings::additions(self.id, &settings));
+        let settings = self.settings(&first);
+        let name = self.name(&settings);
+        additions.extend(settings::additions(self.id, &settings, &name));
+        let users = users_of(layers, &settings);
+        for (user, is_main) in &users {
+            additions.extend(crate::parts::of_user(user.uid, *is_main));
+        }
         // The host says which DNS servers it has once the guest runs.
         let mut entries = units::entries(&[], &additions);
         settings::leave_out(&mut entries, &settings);
@@ -367,7 +421,7 @@ impl Distribution<'_> {
             }
         }
 
-        settings::write_files(self.id, &root, &settings);
+        settings::write_files(self.id, &root, &settings, &name);
         if settings.time_zone != Some(false) {
             settings::follow_time_zone(self.id, &root, self.time_zone);
         }
@@ -388,6 +442,15 @@ impl Distribution<'_> {
                 Entry::Mask { path } => link(&below(&root, path)?, "/dev/null")?,
                 Entry::Link { path, target } => link(&below(&root, path)?, target)?,
                 Entry::Overlaid { .. } | Entry::OverlaidLink { .. } | Entry::Hidden { .. } => {}
+            }
+        }
+        for (user, is_main) in &users {
+            // The distribution starts without it, and its shells open.
+            if let Err(why) = make_folders(&root, user, *is_main) {
+                eprintln!(
+                    "dsl-init: {} in {} has no session: {why}",
+                    user.name, self.id
+                );
             }
         }
         Ok((root, first))
@@ -422,11 +485,7 @@ impl Distribution<'_> {
         let sys = root.join("sys");
         mount("sysfs", &sys, "sysfs", quiet | libc::MS_RDONLY, "")?;
         mount("cgroup2", &sys.join("fs/cgroup"), "cgroup2", quiet, "")?;
-        let name = host_name_of(self.id, settings);
-        // SAFETY: a name of this length.
-        if unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } != 0 {
-            return Err(fail("naming the distribution"));
-        }
+        set_host_name(&self.name(settings))?;
         for other in self.others {
             unmount_all(other);
         }
@@ -458,6 +517,24 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// The users whose sessions are there from the start, with whether the host opens that user's apps: the
+/// default user first, and root.
+fn users_of(layers: Layers, settings: &Settings) -> Vec<(User, bool)> {
+    let default = settings.default_user.as_deref().unwrap_or(ROOT);
+    let users = [layers.user, layers.image].into_iter().find_map(|layer| {
+        let layer = Root::open(layer).ok()?;
+        layer.text("/etc/passwd", user::MOST)
+    });
+    let users = users.unwrap_or_default();
+    let default = user::or_root(&users, default);
+    let root = user::or_root(&users, ROOT);
+    let mut all = vec![(default, true)];
+    if all[0].0.uid != root.uid {
+        all.push((root, false));
+    }
+    all
 }
 
 /// The files of a distribution that does not run.

@@ -78,6 +78,7 @@ fn main() {
 #[cfg(not(target_os = "linux"))]
 fn main() {
     let _ = (parts::additions, parts::in_pieces);
+    let _ = parts::of_user(0, true);
     eprintln!("dsl-init is the first program of DSL's Linux guest, and runs only there");
     std::process::exit(1);
 }

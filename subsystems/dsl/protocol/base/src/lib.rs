@@ -48,6 +48,11 @@ pub const GRAPHICS_DRIVER: &str = "libvulkan_dsl.so";
 /// renderer.
 pub const GRAPHICS_NODE: &str = "/dev/dri/renderD128";
 
+/// The folder of the host with the X server for distributions that have none of their own, as the guest
+/// mounts it, and the server's file in it. A host has it where it shows windows.
+pub const X_SERVER_FOLDER: &str = "x-server";
+pub const X_SERVER: &str = "Xwayland";
+
 /// The name it reaches the link of its buffers by, which only a Linux host serves.
 pub const BUFFERS_LINK: &str = "dsl-buffers";
 

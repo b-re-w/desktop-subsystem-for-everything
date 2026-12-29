@@ -1,15 +1,15 @@
 # Builds DSL's setup for Windows:
 #
 #   build.ps1 -Version 0.1.0 -Kernel <vmlinux> -FirstFiles <dsl-first-files.cpio> -Cuda <folder>
-#             -Graphics <folder> -Renderer <folder>
+#             -Graphics <folder> -Renderer <folder> -XServer <folder>
 #             [-Arch x64|arm64] [-Settings <folder>] [-Certificate <thumbprint>] [-Timestamp <url>]
 #             [-Pieces <folder of the lists of system-pieces.sh>]
 #
 # It builds the host's programs and the setup screens, puts everything an installed DSL has in
 # target\installer\stage, checks that nothing is missing, and makes dsl-<version>-<arch>.msi and
-# setup-<version>-<arch>.exe in target\installer. The kernel, the guest's first files and its CUDA
-# libraries are built on Linux (subsystems/dsl/kernel/build.sh, guest/first-files.sh and
-# guest/cuda/libraries.sh), and so is the guest's graphics driver (guest/graphics/driver.sh). The
+# setup-<version>-<arch>.exe in target\installer. The kernel, the guest's first files, its CUDA
+# libraries, its graphics driver and its X server are built on Linux (subsystems/dsl/kernel/build.sh,
+# guest/first-files.sh, guest/cuda/libraries.sh, guest/graphics/driver.sh and guest/x11/server.sh). The
 # renderer is the folder dist\lib that dsx/hal/graphics/renderer/build.ps1 -StaticRuntime makes for
 # the same processor. The folder of the settings app is what its own build makes.
 #
@@ -26,6 +26,7 @@ param(
     [Parameter(Mandatory)][string]$Cuda,
     [Parameter(Mandatory)][string]$Graphics,
     [Parameter(Mandatory)][string]$Renderer,
+    [Parameter(Mandatory)][string]$XServer,
     [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [string]$Settings,
     [string]$Pieces,
@@ -78,6 +79,7 @@ New-Item -ItemType Directory "$stage\cuda" | Out-Null
 Copy-Item "$Cuda\*" "$stage\cuda"
 New-Item -ItemType Directory "$stage\graphics" | Out-Null
 Copy-Item "$Graphics\*" "$stage\graphics"
+Copy-Item -Recurse $XServer "$stage\x-server"
 if ($Settings) { Copy-Item -Recurse $Settings "$stage\settings" }
 
 # --- The licences.
@@ -102,13 +104,20 @@ $parts = @(
     "dsl-first-files.cpio"          # the guest's first program and DSL's parts of it
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by
     "cuda\libnvidia-ml.so.1"        # and NVML
+    "cuda\libcudart.so.12"          # and the CUDA runtime
+    "cuda\dsl-audit.so"             # what has them take it instead of one they come with
     "graphics\libvulkan_dsl.so"     # the Vulkan driver of a distribution's programs
+    "x-server\Xwayland"             # shows the X11 apps of a distribution without an X server
+    "x-server\xkbcomp"              # reads the keyboards' layouts for it
+    "x-server\xkb\rules\evdev"      # which are these
+    "x-server\dri\swrast_dri.so"    # says what an app may draw with OpenGL in
     "licenses\NOTICE.txt"
     "licenses\LICENSE.txt"
     "licenses\gpl-2.0.txt"
     "licenses\crates.txt"
     "licenses\rust-library.html"
     "licenses\guest-libraries.txt"
+    "licenses\x-server.txt"
     "licenses\wix-ms-rl.txt"
     "licenses\winfsp.txt"
     "licenses\graphics.txt"

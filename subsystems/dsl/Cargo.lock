@@ -576,6 +576,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-guest-cuda-audit"
+version = "0.1.0"
+
+[[package]]
+name = "dsl-guest-cuda-runtime"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-guest-cuda",
+]
+
+[[package]]
 name = "dsl-guest-nvml"
 version = "0.1.0"
 dependencies = [
@@ -627,11 +639,15 @@ dependencies = [
  "dsl-cuda-link",
  "dsl-exe-resources",
  "dsl-guest-cuda",
+ "dsl-guest-cuda-runtime",
  "dsl-guest-nvml",
+ "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-memory",
  "dsx-process",
+ "serde_json",
+ "sha2 0.11.3",
  "windows-sys 0.61.2",
 ]
 

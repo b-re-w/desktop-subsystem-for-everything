@@ -7,9 +7,11 @@ resolver = "2"
 members = [
     "guest/compositor",
     "guest/cuda",
+    "guest/cuda/audit",
     "guest/cuda/calls",
     "guest/cuda/link",
     "guest/cuda/nvml",
+    "guest/cuda/runtime",
     "guest/first-files",
     "guest/init",
     "guest/integration",

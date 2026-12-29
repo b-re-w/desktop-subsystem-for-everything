@@ -3,6 +3,8 @@
 
 #[path = "server/clips.linux.rs"]
 pub mod clips;
+#[path = "server/devices.linux.rs"]
+pub mod devices;
 #[path = "server/direct.linux.rs"]
 pub mod direct;
 #[path = "server/frames.linux.rs"]
@@ -32,7 +34,8 @@ pub mod xwayland;
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
-use std::os::unix::net::UnixStream;
+use std::os::fd::{FromRawFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -82,7 +85,6 @@ use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
-use smithay::wayland::socket::ListeningSocketSource;
 use smithay::wayland::tablet_manager::TabletManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
@@ -95,6 +97,7 @@ use self::link::{Host, Key, Link, LinkEvent};
 use self::pictures::{Pictures, Screen};
 use self::windows::Window;
 use crate::clock::{period_of, Clock};
+use crate::units::X11_FOLDER;
 
 /// A monitor of the host, as the apps see it.
 pub struct Screenful {
@@ -133,6 +136,8 @@ pub struct State {
     /// Keeps the connection to it while there are apps.
     link: Link,
     linked: bool,
+    /// An app was there, so this program ends when none is.
+    has_served: bool,
     /// The host said how its monitors are, or has nobody to say it.
     answered: bool,
     /// How many apps are connected, and those that wait to be until the host answered: an app
@@ -196,9 +201,41 @@ impl ClientData for AppClient {
     }
 }
 
-/// The distribution this program runs in, as the host named it.
+/// The distribution this program runs in, by its id: the host knows the apps of its start menu by that.
+/// Its host name may be another's too. The guest's first program writes the file.
 fn distribution() -> String {
-    std::env::var("DSL_DISTRIBUTION").unwrap_or_default()
+    let id = std::fs::read_to_string("/run/dsl/id").unwrap_or_default();
+    id.trim().to_owned()
+}
+
+/// The Wayland display and the X display that apps connect to. systemd listens there for as long as the
+/// distribution runs, and hands over both sockets when an app connects.
+fn displays() -> Result<(UnixListener, UnixListener), Box<dyn Error>> {
+    let count = std::env::var("LISTEN_FDS").unwrap_or_default();
+    let count: RawFd = (count.parse()).map_err(|_| "systemd gave no display to serve")?;
+    let (mut wayland, mut x11) = (None, None);
+    // The first descriptor that systemd passes is 3.
+    for fd in 3..3 + count {
+        // SAFETY: a descriptor that systemd passed, which nothing else in this program has.
+        let socket = unsafe { UnixListener::from_raw_fd(fd) };
+        // The X server is given the one that is its own, and no program any other.
+        // SAFETY: a plain call on an open descriptor.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        socket.set_nonblocking(true)?;
+        let place = socket.local_addr()?;
+        let is_x11 = (place.as_pathname()).is_some_and(|path| path.starts_with(X11_FOLDER));
+        *(if is_x11 { &mut x11 } else { &mut wayland }) = Some(socket);
+    }
+    let missing = "systemd gave only one of the two displays";
+    Ok((wayland.ok_or(missing)?, x11.ok_or(missing)?))
+}
+
+/// Turns away the apps that wait, whom nobody will serve. Otherwise systemd would start this program for
+/// them again and again.
+fn refuse(displays: [&UnixListener; 2]) {
+    for display in displays {
+        while display.accept().is_ok() {}
+    }
 }
 
 impl State {
@@ -240,6 +277,7 @@ impl State {
             host: None,
             link,
             linked: false,
+            has_served: false,
             answered: false,
             apps_connected: Arc::default(),
             apps_waiting: Vec::new(),
@@ -295,22 +333,33 @@ impl State {
     }
 }
 
-/// Runs until it is told to end.
-pub fn run() -> Result<(), Box<dyn Error>> {
+/// Runs as the user `uid` until the last app has gone. systemd has the displays then, and starts this
+/// program again for the next app, also for one that connected meanwhile.
+pub fn run(uid: u32) -> Result<(), Box<dyn Error>> {
+    let (wayland, x11) = displays()?;
+    let ready = devices::hold().and_then(|()| devices::become_user(uid));
+    ready.inspect_err(|_| refuse([&wayland, &x11]))?;
     let mut events: EventLoop<'static, State> = EventLoop::try_new()?;
     let handle = events.handle();
     let display: Display<State> = Display::new()?;
-    let socket = ListeningSocketSource::with_name(
-        &std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_owned()),
-    )?;
     let (sender, receiver) = channel::channel();
     let link = link::start(distribution(), sender)?;
     let mut state = State::new(&events, &display, link)?;
 
-    handle.insert_source(socket, |stream, _, state| {
-        state.apps_waiting.push(stream);
-        state.let_apps_in();
-    })?;
+    handle.insert_source(
+        Generic::new(
+            wayland,
+            Interest::READ,
+            smithay::reexports::calloop::Mode::Level,
+        ),
+        |_, socket, state| {
+            while let Ok((stream, _)) = socket.accept() {
+                state.apps_waiting.push(stream);
+            }
+            state.let_apps_in();
+            Ok(PostAction::Continue)
+        },
+    )?;
     handle.insert_source(
         Generic::new(
             display,
@@ -328,7 +377,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             state.link_event(event);
         }
     })?;
-    state.listen_for_x11();
+    state.listen_for_x11(x11);
     systemd_ready();
 
     events.run(None, &mut state, |state| {
@@ -336,6 +385,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         state.follow_apps();
         if let Err(error) = state.display.flush_clients() {
             eprintln!("dsl-compositor: {error}");
+        }
+        // Here every app that connected this time is counted.
+        if state.has_served && !state.linked {
+            state.signal.stop();
         }
     })?;
     Ok(())
@@ -396,9 +449,9 @@ impl State {
             || self.x11.is_used();
         if wanted != self.linked {
             self.linked = wanted;
-            // The next app finds the monitors as they are then.
             self.answered = false;
             self.link.want(wanted);
+            self.has_served |= wanted;
         }
     }
 
@@ -408,10 +461,6 @@ impl State {
             self.answered = true;
             self.let_apps_in();
         }
-    }
-
-    pub fn stop(&self) {
-        self.signal.stop();
     }
 
     fn link_event(&mut self, event: LinkEvent) {
