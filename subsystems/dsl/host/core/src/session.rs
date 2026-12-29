@@ -81,6 +81,8 @@ struct Now {
     /// only once it is gone.
     kernels: BTreeSet<String>,
     closing: BTreeMap<String, BTreeSet<String>>,
+    /// How often each one went off.
+    offs: BTreeMap<String, u64>,
     /// Why each one that ended by itself did.
     failures: BTreeMap<String, String>,
     watches: Vec<Box<dyn FrameSender>>,
@@ -143,6 +145,16 @@ pub struct KernelEnd {
     pub again: bool,
 }
 
+/// The end of a distribution that somebody asked for ([`Session::begin_end`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End {
+    id: String,
+    /// Whether its guest is to be told. It is not when it is off or ending already.
+    pub begins: bool,
+    /// How often it had gone off before.
+    offs: u64,
+}
+
 /// What a kernel leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Left {
@@ -174,6 +186,7 @@ impl Session {
             kept_off: BTreeMap::new(),
             kernels: first.iter().map(|id| kernel_of(id).to_owned()).collect(),
             closing: BTreeMap::new(),
+            offs: BTreeMap::new(),
             failures: BTreeMap::new(),
             watches: Vec::new(),
             distribution_watches: BTreeMap::new(),
@@ -191,7 +204,12 @@ impl Session {
     fn change(&self, change: impl FnOnce(&mut Now)) {
         let mut now = self.now();
         let before = (now.status.clone(), now.distributions());
+        let ran = now.not_off();
         change(&mut now);
+        let runs = now.not_off();
+        for id in ran.into_iter().filter(|id| !runs.contains(id)) {
+            *now.offs.entry(id).or_default() += 1;
+        }
         if now.status != before.0 {
             let frame = now.status.change();
             now.watches.retain_mut(|watch| watch.send(&frame).is_ok());
@@ -310,7 +328,6 @@ impl Session {
     }
 
     /// Whether the distribution `id` is told to end, and did not yet.
-    #[cfg(test)]
     pub fn is_ending(&self, id: &str) -> bool {
         self.now().ending.iter().any(|one| one == id)
     }
@@ -361,26 +378,32 @@ impl Session {
         done
     }
 
-    /// The distribution `id` is to end. False when it is off or ending already. One that starts is
-    /// waited for first, unless it is to end by force: its systemd hears nobody before it is up.
-    pub fn begin_end(&self, id: &str, force: bool) -> bool {
+    /// The distribution `id` is to end. One that starts is waited for first, unless it is to end by force:
+    /// its systemd hears nobody before it is up.
+    pub fn begin_end(&self, id: &str, force: bool) -> End {
         let starts = |now: &mut Now| !force && now.starts(id);
         drop(self.1.wait_while(self.now(), starts));
-        let mut begins = false;
+        let (mut begins, mut offs) = (false, 0);
         self.change(|now| {
+            offs = now.went_off(id);
             let ends = now.ending.iter().any(|one| one == id);
             begins = !now.is_over() && now.is_on(id) && (force || !ends);
             if begins && !ends {
                 now.ending.push(id.to_owned());
             }
         });
-        begins
+        let id = id.to_owned();
+        End { id, begins, offs }
     }
 
-    /// Sleeps until the distribution `id` is off, and its kernel gone when nothing else runs on that.
-    pub fn wait_until_off(&self, id: &str) {
+    /// Sleeps until the distribution whose `end` was asked for is off, and its kernel gone when nothing
+    /// else runs on that. Somebody else may have it start again before this wakes: that it went off is what
+    /// counts, and not whether it is off now.
+    pub fn wait_until_off(&self, end: &End) {
         let on = |now: &mut Now| {
-            now.status.state != SessionState::Stopped && (now.is_on(id) || now.goes(id))
+            now.status.state != SessionState::Stopped
+                && now.went_off(&end.id) == end.offs
+                && (now.is_on(&end.id) || now.goes(&end.id))
         };
         drop(self.1.wait_while(self.now(), on));
     }
@@ -440,6 +463,11 @@ impl Session {
             let is_its = |id: &String| kernel_of(id) == kernel;
             let on: Vec<String> = now.awaited.iter().chain(&now.up).cloned().collect();
             let on: Vec<String> = on.into_iter().filter(is_its).collect();
+            // One that somebody ends, or needs the files of, is off now as it was to be.
+            let is_to_be_off =
+                |id: &String| now.ending.contains(id) || now.kept_off.contains_key(id);
+            let comes_or_failed = |id: &String| !(end.again && is_to_be_off(id));
+            let on: Vec<String> = on.into_iter().filter(comes_or_failed).collect();
             for gone in [
                 &mut now.awaited,
                 &mut now.up,
@@ -532,6 +560,16 @@ impl Now {
 
     fn is_on(&self, id: &str) -> bool {
         self.awaited.iter().chain(&self.up).any(|one| one == id)
+    }
+
+    /// Every one that is on, or goes with its kernel.
+    fn not_off(&self) -> BTreeSet<String> {
+        let on = self.awaited.iter().chain(&self.up);
+        on.chain(self.closing.values().flatten()).cloned().collect()
+    }
+
+    fn went_off(&self, id: &str) -> u64 {
+        self.offs.get(id).copied().unwrap_or_default()
     }
 
     /// `id` is asked for, and with it its kernel.
@@ -667,8 +705,23 @@ pub fn why_ended(status: Option<i32>, how: &str, asked: bool, said: &str) -> Str
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    /// What `thread` gives. One that sleeps for good fails its test, which says `what` did not come.
+    pub fn ends<T>(what: &str, thread: JoinHandle<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !thread.is_finished() {
+            assert!(Instant::now() < end, "it did not come in 20 s: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        match thread.join() {
+            Ok(done) => done,
+            Err(why) => std::panic::resume_unwind(why),
+        }
+    }
 
     /// The kernel of `id` powered off as it was told to.
     fn gone(session: &Session, id: &str) -> Left {
@@ -710,7 +763,7 @@ mod tests {
             std::thread::spawn(move || session.wait_until_up("a"))
         };
         session.up("a");
-        assert_eq!(waiting.join().unwrap(), Ok(()));
+        assert_eq!(ends("that a is up", waiting), Ok(()));
         session.ended("b", "no disk");
         assert_eq!(session.wait_until_up("b"), Err("b: no disk".to_owned()));
         // With the last kernel DSL stops, and is started anew when it is needed.
@@ -756,7 +809,7 @@ mod tests {
         assert!(session.ended("later", ""));
         assert_eq!(gone(&session, "later"), Left::Others);
         // One that is off, or ends already, is not asked again.
-        assert!(!session.begin_end("c", false));
+        assert!(!session.begin_end("c", false).begins);
         let ending = {
             let session = std::sync::Arc::clone(&session);
             // It waits for `b` to be up, which can be told only then.
@@ -765,9 +818,10 @@ mod tests {
         session.there("b");
         assert_eq!(session.wait_until_there("b"), Ok(()));
         session.up("b");
-        assert!(ending.join().unwrap());
-        assert!(!session.begin_end("b", false));
-        assert!(session.begin_end("b", true), "force needs no answer");
+        assert!(ends("the end of one that came up", ending).begins);
+        assert!(!session.begin_end("b", false).begins);
+        let end = session.begin_end("b", true);
+        assert!(end.begins, "force needs no answer");
         assert_eq!(session.on(), ["a", "b"]);
         assert!(session.ended("b", ""), "nothing else is on its kernel");
         assert!(!session.ended("b", ""), "it is told to power off once");
@@ -775,15 +829,16 @@ mod tests {
         let (off, starting) = {
             let (one, other) = (session.clone(), session.clone());
             (
-                std::thread::spawn(move || one.wait_until_off("b")),
+                std::thread::spawn(move || one.wait_until_off(&end)),
                 std::thread::spawn(move || other.begin("b")),
             )
         };
         assert_eq!(session.on(), ["a"]);
         assert!(!off.is_finished() && !starting.is_finished());
         assert_eq!(gone(&session, "b"), Left::Others);
-        off.join().unwrap();
-        assert_eq!(starting.join().unwrap(), Ok(true));
+        // Whichever of the two wakes first.
+        ends("that b is off", off);
+        assert_eq!(ends("the start of b after its end", starting), Ok(true));
         assert!(session.ended("b", ""));
         assert_eq!(gone(&session, "b"), Left::Others);
         assert_eq!(session.wait_until_up("a"), Ok(()));
@@ -804,6 +859,61 @@ mod tests {
         assert_eq!(gone(&session, "b"), Left::Nothing);
         assert!(matches!(session.begin("a"), Err(NoStart::Ends(_))));
         session.wait_until_empty();
+    }
+
+    #[test]
+    fn l_fr13_an_end_is_heard_of_also_when_the_distribution_is_on_again() {
+        let session = std::sync::Arc::new(Session::new(&["a".into(), "b".into()], &["a".into()]));
+        session.up("a");
+        assert_eq!(session.begin("b"), Ok(true));
+        session.up("b");
+        let end = session.begin_end("b", false);
+        assert!(end.begins);
+        assert!(session.ended("b", ""));
+        assert_eq!(gone(&session, "b"), Left::Others);
+        // Somebody else has it before whoever ended it looks.
+        assert_eq!(session.begin("b"), Ok(true));
+        let wait = |end: End| {
+            let session = std::sync::Arc::clone(&session);
+            std::thread::spawn(move || session.wait_until_off(&end))
+        };
+        ends("that b went off, although it is on again", wait(end));
+        // The next end is another one.
+        session.up("b");
+        let next = wait(session.begin_end("b", false));
+        std::thread::yield_now();
+        assert!(!next.is_finished());
+        assert!(session.ended("b", ""));
+        assert_eq!(gone(&session, "b"), Left::Others);
+        ends("the second end of b", next);
+    }
+
+    #[test]
+    fn l_fr13_x_fr35_a_kernel_that_is_cut_brings_back_nobody_who_was_to_end() {
+        let session = Session::new(
+            &["a".into(), "a+z".into(), "b".into()],
+            &["a".into(), "a+z".into(), "b".into()],
+        );
+        for id in ["a", "a+z", "b"] {
+            session.up(id);
+        }
+        let cut = KernelEnd {
+            why: "cut; it starts again".into(),
+            failed: true,
+            again: true,
+        };
+        let end = session.begin_end("a+z", false);
+        assert_eq!(
+            session.kernel_ended("a", &cut),
+            Left::Again(vec!["a".into()])
+        );
+        assert!(!session.is_on("a+z"));
+        session.wait_until_off(&end);
+        // One whose files are needed stays off as well, and nothing is wrong with it.
+        session.keep_off("b", KeptOff::Released).unwrap();
+        assert_eq!(session.kernel_ended("b", &cut), Left::Others);
+        assert_eq!(session.on(), ["a"]);
+        assert_eq!(session.status().problem, "");
     }
 
     #[test]
@@ -838,7 +948,7 @@ mod tests {
         session.up("a+zorin");
         // One of them ends, and the kernel goes on for the other.
         assert!(!session.ended("a+zorin", ""));
-        session.wait_until_off("a+zorin");
+        session.wait_until_off(&session.begin_end("a+zorin", false));
         assert_eq!(session.begin("a+zorin"), Ok(true));
         assert!(!session.ended("a", ""));
         assert!(session.ended("a+zorin", ""));
