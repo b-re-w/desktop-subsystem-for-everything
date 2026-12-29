@@ -392,7 +392,7 @@ fn serve_given(
     let (renderer, noting) = (Arc::clone(renderer), Arc::clone(link));
     let serve = move || match kind {
         GraphicsStreamKind::Memory => renderer.take_memory(pipe),
-        GraphicsStreamKind::Command | GraphicsStreamKind::ProcessPipe => {
+        GraphicsStreamKind::Command | GraphicsStreamKind::App | GraphicsStreamKind::ProcessPipe => {
             let stream = handed(pipe, Carries::Bytes).map_err(|why| why.to_string())?;
             renderer.serve_stream(kind, stream)
         }

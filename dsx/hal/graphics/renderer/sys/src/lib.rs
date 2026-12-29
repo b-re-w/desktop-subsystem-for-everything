@@ -230,6 +230,7 @@ pub struct EntryPoints {
     pub init: unsafe extern "C" fn(u32, u32) -> c_int,
     pub teardown: unsafe extern "C" fn(),
     pub serve_stream: unsafe extern "C" fn(StreamReadFn, StreamWriteFn, *mut c_void) -> c_int,
+    pub serve_app_stream: unsafe extern "C" fn(StreamReadFn, StreamWriteFn, *mut c_void) -> c_int,
     pub process_pipe: unsafe extern "C" fn(StreamReadFn, StreamWriteFn, *mut c_void) -> c_int,
     pub on_process_create: unsafe extern "C" fn() -> u64,
     pub on_process_destroy: unsafe extern "C" fn(u64),
@@ -405,6 +406,11 @@ macro_rules! linked {
                 write: $crate::StreamWriteFn,
                 user: *mut c_void,
             ) -> c_int;
+            fn dsx_gfx_serve_app_stream(
+                read: $crate::StreamReadFn,
+                write: $crate::StreamWriteFn,
+                user: *mut c_void,
+            ) -> c_int;
             fn dsx_gfx_process_pipe(
                 read: $crate::StreamReadFn,
                 write: $crate::StreamWriteFn,
@@ -488,6 +494,7 @@ macro_rules! linked {
             init: dsx_gfx_init,
             teardown: dsx_gfx_teardown,
             serve_stream: dsx_gfx_serve_stream,
+            serve_app_stream: dsx_gfx_serve_app_stream,
             process_pipe: dsx_gfx_process_pipe,
             on_process_create: dsx_gfx_on_process_create,
             on_process_destroy: dsx_gfx_on_process_destroy,

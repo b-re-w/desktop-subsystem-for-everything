@@ -4,7 +4,7 @@
 #
 # -TestLibrary also builds the shared library the renderer's own tests load
 # (dist/test/gfxstream_backend.dll). Nothing ships it. -Tests builds only the tests that need no
-# renderer to run (dist/test/dsx_missing_function_test.exe), which -TestLibrary builds as well.
+# renderer to run (dist/test/dsx_*_test.exe), which -TestLibrary builds as well.
 #
 # -StaticRuntime builds the library for a program that has Visual C++'s runtime inside it (Rust's
 # target feature crt-static) and does not ask the computer for one.

@@ -132,8 +132,16 @@ DSX_GFX_EXPORT int dsx_gfx_serve_stream(dsx_stream_read_fn read_cb,
                                        dsx_stream_write_fn write_cb,
                                        void* user_data);
 
+/* The same for the stream of an app, where the embedder can tell it from one of the guest's own
+ * system. The app may use the pictures its process made and those it has the key of
+ * (dsx_app_pictures.h), and no display. */
+DSX_GFX_EXPORT int dsx_gfx_serve_app_stream(dsx_stream_read_fn read_cb,
+                                            dsx_stream_write_fn write_cb,
+                                            void* user_data);
+
 /* Serves a process pipe connection (port 5567) by performing the puid
- * handshake (expecting confirm code 100, replying with a unique 64-bit puid)
+ * handshake (expecting confirm code 100, replying with a unique 64-bit puid,
+ * drawn at random: a stream that says it is of that process)
  * and waiting for client disconnect before destroying process objects.
  * A connection that starts with 101 instead is the guest kernel's: each
  * "DSR1" word on it says it let go of graphics memory the renderer revoked,

@@ -1137,6 +1137,7 @@ pub fn spawn_supervisor(
 pub fn told_kind(kind: GraphicsStreamKind) -> GuestStreamKind {
     match kind {
         GraphicsStreamKind::Command => GuestStreamKind::Commands,
+        GraphicsStreamKind::App => GuestStreamKind::App,
         GraphicsStreamKind::ProcessPipe => GuestStreamKind::Process,
         GraphicsStreamKind::Memory => GuestStreamKind::Memory,
     }
@@ -1146,6 +1147,7 @@ pub fn told_kind(kind: GraphicsStreamKind) -> GuestStreamKind {
 pub fn kind_told(kind: GuestStreamKind) -> GraphicsStreamKind {
     match kind {
         GuestStreamKind::Commands => GraphicsStreamKind::Command,
+        GuestStreamKind::App => GraphicsStreamKind::App,
         GuestStreamKind::Process => GraphicsStreamKind::ProcessPipe,
         GuestStreamKind::Memory => GraphicsStreamKind::Memory,
     }

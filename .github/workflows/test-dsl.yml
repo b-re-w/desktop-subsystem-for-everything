@@ -565,12 +565,14 @@ jobs:
           & dsx/hal/graphics/renderer/build.ps1 -ScratchDir .scratch -OutDir .scratch/renderer -Platform ${{ matrix.platform }} -StaticRuntime -Tests
 
       # The other processor's programs do not run here.
-      - name: Call functions that the GPU's driver lacks
+      - name: Test the renderer without a guest
         if: matrix.arch == 'x86_64'
         shell: pwsh
         run: |
-          & .scratch/renderer/dist/test/dsx_missing_function_test.exe
-          if ($LASTEXITCODE -ne 0) { throw "the test ended with $LASTEXITCODE" }
+          foreach ($test in 'dsx_missing_function_test', 'dsx_app_pictures_test') {
+            & ".scratch/renderer/dist/test/$test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "$test ended with $LASTEXITCODE" }
+          }
 
       - name: Keep the compiler's cache
         if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}

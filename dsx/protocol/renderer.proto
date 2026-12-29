@@ -211,6 +211,9 @@ enum GuestStreamKind {
   // Not a program but the guest's kernel itself, which lends the renderer memory on it: the
   // kernel's own pieces of the graphics memory the guest's programs map.
   GUEST_STREAM_KIND_MEMORY = 2;
+  // The graphics commands of an app, which may use its own pictures alone and shows none. Those of
+  // GUEST_STREAM_KIND_COMMANDS are of the guest's own system.
+  GUEST_STREAM_KIND_APP = 3;
 }
 
 // Window manager to renderer: a program of the guest connected, and the renderer serves it

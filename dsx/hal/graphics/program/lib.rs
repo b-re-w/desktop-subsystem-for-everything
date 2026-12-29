@@ -45,8 +45,11 @@ use dsx_transport::Connection;
 /// What the guest connected for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GraphicsStreamKind {
-    /// A thread's graphics commands, and their answers.
+    /// A thread's graphics commands, and their answers. The thread is of the guest's own system,
+    /// which shows the pictures of every app, or of an app where nothing tells the two apart.
     Command,
+    /// The same of an app: it may use the pictures its process made or was handed, and shows none.
+    App,
     /// What a process keeps open for as long as it lives, and is given its number on.
     ProcessPipe,
     /// The guest's kernel lends the renderer memory of its own on it.

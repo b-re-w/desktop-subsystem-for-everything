@@ -148,12 +148,13 @@ pub trait GfxBackend: Send + Sync {
     /// Serves a connection the guest's kernel lends the renderer memory on, until it ends.
     fn take_memory(&self, pipe: OwnedHandle) -> Result<(), String>;
 
-    /// Serves an accepted command stream (port 5566).
+    /// Serves an accepted command stream (port 5566), an app's where `of_app` says so.
     ///
     /// # Safety
     /// `user_data` must remain valid for the duration of the call.
     unsafe fn serve_stream(
         &self,
+        of_app: bool,
         read_cb: StreamReadFn,
         write_cb: StreamWriteFn,
         user_data: *mut c_void,
@@ -394,11 +395,16 @@ impl GfxBackend for NativeBackend {
 
     unsafe fn serve_stream(
         &self,
+        of_app: bool,
         read_cb: StreamReadFn,
         write_cb: StreamWriteFn,
         user_data: *mut c_void,
     ) -> Result<(), String> {
-        let ret = (self.entry.serve_stream)(read_cb, write_cb, user_data);
+        let serve = match of_app {
+            true => self.entry.serve_app_stream,
+            false => self.entry.serve_stream,
+        };
+        let ret = serve(read_cb, write_cb, user_data);
         if ret == 0 {
             Ok(())
         } else {
@@ -989,7 +995,7 @@ impl GraphicsRenderer for GfxstreamAdapter {
                 GraphicsStreamKind::Memory => {
                     Err("the guest's memory is taken as a pipe, not as a stream".into())
                 }
-                GraphicsStreamKind::Command => {
+                GraphicsStreamKind::Command | GraphicsStreamKind::App => {
                     let mut ctx = StreamContext::new(&mut *connection);
                     if let Some(why) = ctx.cannot_serve_replies() {
                         return Err(format!("a guest's command stream cannot be served: {why}"));
@@ -998,6 +1004,7 @@ impl GraphicsRenderer for GfxstreamAdapter {
                     // SAFETY: user_data points to a valid StreamContext on the current stack frame.
                     unsafe {
                         backend.serve_stream(
+                            kind == GraphicsStreamKind::App,
                             stream_read_trampoline,
                             stream_write_trampoline,
                             user_data,
@@ -1034,6 +1041,7 @@ mod tests {
         process_created: AtomicU64,
         process_destroyed: AtomicU64,
         serve_stream_calls: AtomicUsize,
+        app_streams: AtomicUsize,
     }
 
     impl TestFakeBackend {
@@ -1042,6 +1050,7 @@ mod tests {
                 process_created: AtomicU64::new(0),
                 process_destroyed: AtomicU64::new(0),
                 serve_stream_calls: AtomicUsize::new(0),
+                app_streams: AtomicUsize::new(0),
             }
         }
     }
@@ -1053,11 +1062,13 @@ mod tests {
 
         unsafe fn serve_stream(
             &self,
+            of_app: bool,
             read_cb: StreamReadFn,
             write_cb: StreamWriteFn,
             user_data: *mut c_void,
         ) -> Result<(), String> {
             self.serve_stream_calls.fetch_add(1, Ordering::Relaxed);
+            self.app_streams.fetch_add(of_app.into(), Ordering::Relaxed);
             let mut buf = [0u8; 64];
             let n = read_cb(user_data, buf.as_mut_ptr() as *mut c_void, buf.len());
             if n > 0 {
@@ -1233,6 +1244,7 @@ mod tests {
     impl GfxBackend for PresentingBackend {
         unsafe fn serve_stream(
             &self,
+            _: bool,
             _: StreamReadFn,
             _: StreamWriteFn,
             _: *mut c_void,
@@ -1548,6 +1560,27 @@ mod tests {
 
         client_thread.join().expect("client thread join");
         assert_eq!(fake.serve_stream_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(fake.app_streams.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn xfr8_the_renderer_is_told_which_stream_is_an_apps() {
+        let fake = Arc::new(TestFakeBackend::new());
+        let adapter = GfxstreamAdapter::with_backend(fake.clone());
+        for (kind, apps) in [
+            (GraphicsStreamKind::App, 1),
+            (GraphicsStreamKind::Command, 1),
+        ] {
+            let (mut server, mut client) = memory::pair();
+            // It ends before it says anything.
+            let gone = std::thread::spawn(move || {
+                client.connect(Duration::from_secs(1)).unwrap().close();
+            });
+            let conn = server.accept(Some(Duration::from_secs(1))).unwrap();
+            gone.join().unwrap();
+            adapter.serve_stream(kind, conn).unwrap();
+            assert_eq!(fake.app_streams.load(Ordering::Relaxed), apps);
+        }
     }
 
     /// A backend whose command stream counts every read it makes and what each returned,
@@ -1566,6 +1599,7 @@ mod tests {
 
         unsafe fn serve_stream(
             &self,
+            _: bool,
             read_cb: StreamReadFn,
             write_cb: StreamWriteFn,
             user_data: *mut c_void,

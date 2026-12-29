@@ -233,6 +233,11 @@ target_include_directories(dsx_missing_function_test PRIVATE
     "${GFXSTREAM_DIR}/host"
     "${GFXSTREAM_DIR}/include")
 target_link_libraries(dsx_missing_function_test PRIVATE OpenglRender_vulkan_cereal)
+add_executable(dsx_app_pictures_test EXCLUDE_FROM_ALL
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_pictures_test.cpp")
+target_include_directories(dsx_app_pictures_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+find_package(Threads REQUIRED)
+target_link_libraries(dsx_app_pictures_test PRIVATE Threads::Threads)
 
 # Suppress warning escalation to error for compiler variations
 set(SUPPRESS_FLAGS -Wno-error -Wno-c++98-compat -Wno-c++98-compat-pedantic)
@@ -405,8 +410,9 @@ add_custom_target(dist_host_gfxstream_tests
     COMMAND ${CMAKE_COMMAND} -E make_directory "${DIST_DIR}/test"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:dsx_missing_function_test>"
+        "$<TARGET_FILE:dsx_app_pictures_test>"
         "${DIST_DIR}/test/"
-    DEPENDS dsx_missing_function_test
+    DEPENDS dsx_missing_function_test dsx_app_pictures_test
     VERBATIM
 )
 add_dependencies(dist_host_gfxstream_test_library dist_host_gfxstream_tests)

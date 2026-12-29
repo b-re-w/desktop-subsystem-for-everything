@@ -735,6 +735,9 @@ pub enum GuestStreamKind {
     /// Not a program but the guest's kernel itself, which lends the renderer memory on it: the
     /// kernel's own pieces of the graphics memory the guest's programs map.
     Memory = 2,
+    /// The graphics commands of an app, which may use its own pictures alone and shows none. Those of
+    /// GUEST_STREAM_KIND_COMMANDS are of the guest's own system.
+    App = 3,
 }
 impl GuestStreamKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -746,6 +749,7 @@ impl GuestStreamKind {
             Self::Commands => "GUEST_STREAM_KIND_COMMANDS",
             Self::Process => "GUEST_STREAM_KIND_PROCESS",
             Self::Memory => "GUEST_STREAM_KIND_MEMORY",
+            Self::App => "GUEST_STREAM_KIND_APP",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -754,6 +758,7 @@ impl GuestStreamKind {
             "GUEST_STREAM_KIND_COMMANDS" => Some(Self::Commands),
             "GUEST_STREAM_KIND_PROCESS" => Some(Self::Process),
             "GUEST_STREAM_KIND_MEMORY" => Some(Self::Memory),
+            "GUEST_STREAM_KIND_APP" => Some(Self::App),
             _ => None,
         }
     }
