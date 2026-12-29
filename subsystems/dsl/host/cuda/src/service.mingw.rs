@@ -11,10 +11,15 @@
 //! pipes and not the worker: the driver may have the device write into the memory until the
 //! worker's process is gone altogether, and only then does the guest's kernel hear that nobody
 //! uses it any more.
+//!
+//! The service also knows what programs share of the GPU among each other ([`crate::shares`]). A
+//! connection can stand for shared memory, as a file of the guest's: the memory is there until
+//! that connection ends, which it does when nobody in the guest has the file any more.
 
+use crate::shares::{Name, Shares};
 use crate::ROOM;
 use dsl_cuda_calls::generate::Table;
-use dsl_cuda_calls::{Hello, Library, LineKind, CUDA, NVML};
+use dsl_cuda_calls::{Hello, Library, LineKind, Shared as What, CUDA, HANDLE as NAME, NVML, TAKEN};
 use dsx_files::lent_file::LentFile;
 use dsx_memory::Lent;
 use dsx_process::pipe::{event, first_of, raw, set, Allowed, Pipe, Under};
@@ -45,10 +50,24 @@ pub const NVML_LIBRARY: &str = "nvml.dll";
 ///   are the [`Lent`].
 /// - [`FILE`]: a part of a file that it lent, in the same way: a [`LentFile`] follows.
 ///
-/// A worker says one word: the number of a loan it is done with.
+/// - [`ANSWER`]: to what the worker asked. How many bytes follow is the last word, and there are
+///   none when there is nothing to answer with.
+///
+/// What a worker says begins the same way:
+///
+/// - [`DONE`]: the number of a loan it is done with;
+/// - [`SHARE`]: something others may open: what it is ([`What`]), and the driver's name for it
+///   follows. The answer is the name for the guest;
+/// - [`FIND`]: the same the other way round;
+/// - [`UNSHARE`]: that name leads nowhere any more. There is no answer.
 pub(crate) const LINE: u64 = 0;
 pub(crate) const LOAN: u64 = 1;
 pub(crate) const FILE: u64 = 2;
+pub(crate) const ANSWER: u64 = 3;
+pub(crate) const DONE: u64 = 0;
+pub(crate) const SHARE: u64 = 1;
+pub(crate) const FIND: u64 = 2;
+pub(crate) const UNSHARE: u64 = 3;
 pub(crate) const HEAD: usize = 24;
 
 /// The folder the host has its own libraries in.
@@ -78,10 +97,12 @@ struct Shared {
     worker: PathBuf,
     /// The workers by what the programs of the guest are known by.
     workers: Mutex<HashMap<[u64; 2], Arc<Worker>>>,
+    shares: Mutex<Shares>,
     hashes: [u64; 2],
 }
 
 struct Worker {
+    key: [u64; 2],
     library: Library,
     /// The process that has the other end: only its loans are taken.
     lender: u32,
@@ -112,6 +133,7 @@ impl Service {
             allowed,
             worker: worker.to_owned(),
             workers: Mutex::default(),
+            shares: Mutex::default(),
             hashes: [hash(CUDA).map_err(wrong)?, hash(NVML).map_err(wrong)?],
         });
         let first = Pipe::listen(&place, Some(&shared.allowed), true, ROOM)?;
@@ -149,6 +171,10 @@ fn say(line: &str) {
 impl Shared {
     fn workers(&self) -> MutexGuard<'_, HashMap<[u64; 2], Arc<Worker>>> {
         self.workers.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn shares(&self) -> MutexGuard<'_, Shares> {
+        self.shares.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     fn listen(self: Arc<Self>, mut pipe: Pipe, stop: &OwnedHandle) {
@@ -209,7 +235,32 @@ impl Shared {
                 worker.give(pipe, &hello)
             }
             LineKind::Process => self.work(said, lender, pipe, &hello),
+            LineKind::Shared => {
+                let known = self.workers().get(&said.key).cloned();
+                known
+                    .filter(|worker| worker.lender == lender)
+                    .ok_or_else(|| io::Error::other("its process is not known, or is gone"))?;
+                self.stand(said.key, &pipe)
+            }
         }
+    }
+
+    /// Has the connection stand for memory that the program `key` shares, until it ends.
+    fn stand(&self, key: [u64; 2], mut pipe: &Pipe) -> io::Result<()> {
+        let mut name = [0; NAME];
+        pipe.read_exact(&mut name)?;
+        if !self.shares().held(&name, key) {
+            return Err(io::Error::other("no memory of its is known by that name"));
+        }
+        // In one piece: the guest looks at the name without waiting for it.
+        let mut said = [TAKEN; NAME + 1];
+        said[1..].copy_from_slice(&name);
+        if pipe.write_all(&said).is_ok() {
+            // Nobody writes to it, so this is its end.
+            let _ = pipe.read(&mut [0]);
+        }
+        self.shares().remove(&name);
+        Ok(())
     }
 
     /// Starts a worker, and stays with it until it ends.
@@ -236,6 +287,7 @@ impl Shared {
             })?;
         let input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let worker = Arc::new(Worker {
+            key: said.key,
             library: said.library,
             lender,
             process: copy(child.as_raw_handle().cast(), current())?,
@@ -244,9 +296,9 @@ impl Shared {
         self.workers().insert(said.key, Arc::clone(&worker));
         let given = worker.give(pipe, hello);
         let mut lent = HashMap::new();
-        let stayed =
-            given.and_then(|()| worker.stay(loans, &place, &self.allowed, &output, &mut lent));
+        let stayed = given.and_then(|()| worker.stay(loans, &place, self, &output, &mut lent));
         self.workers().remove(&said.key);
+        self.shares().over(said.key);
         // Its input ends with the last of these, and it with its input.
         drop(worker);
         ended(&mut child);
@@ -310,7 +362,45 @@ fn loan(mut pipe: &Pipe) -> io::Result<(u64, Vec<u8>)> {
     Ok((LOAN, Lent::read(&mut all)?.to_bytes()))
 }
 
+/// The first whole message a worker said, which is taken out of `said`.
+fn message(said: &mut Vec<u8>) -> Option<(u64, u64, Vec<u8>)> {
+    if said.len() < HEAD {
+        return None;
+    }
+    let [kind, number, len] = [0, 8, 16].map(|at| crate::word_at(said, at));
+    let end = HEAD + len as usize;
+    if said.len() < end {
+        return None;
+    }
+    let mut whole: Vec<u8> = said.drain(..end).collect();
+    Some((kind, number, whole.split_off(HEAD)))
+}
+
 impl Worker {
+    /// Does what the worker asks of the shares.
+    fn share(&self, shares: &mut Shares, kind: u64, what: u64, bytes: &[u8]) -> io::Result<()> {
+        let what = What::from_word(what);
+        let name = <&Name>::try_from(bytes).ok();
+        let process = raw(&self.process);
+        let answer = match (kind, what, name) {
+            (UNSHARE, _, Some(name)) => {
+                shares.unshare(name, self.key);
+                return Ok(());
+            }
+            (SHARE, Some(what), Some(known)) => {
+                let made = shares.add(what, known, self.key, process);
+                if let Err(error) = &made {
+                    say(&format!("memory of the GPU cannot be shared: {error}"));
+                }
+                made.ok()
+            }
+            (FIND, Some(what), Some(name)) => shares.find(what, name, process),
+            _ => None,
+        };
+        let answer = answer.as_ref().map_or(&[][..], |name| &name[..]);
+        self.send([ANSWER, 0, answer.len() as u64], answer)
+    }
+
     fn send(&self, head: [u64; 3], rest: &[u8]) -> io::Result<()> {
         let mut message = Vec::with_capacity(HEAD + rest.len());
         for word in head {
@@ -334,7 +424,7 @@ impl Worker {
         &self,
         mut next: Pipe,
         place: &str,
-        allowed: &Allowed,
+        shared: &Shared,
         output: &Pipe,
         lent: &mut HashMap<u64, Pipe>,
     ) -> io::Result<()> {
@@ -353,9 +443,12 @@ impl Worker {
                         // The worker has ended, or is about to.
                         _ => return Ok(()),
                     }
-                    let whole = done.len() / 8 * 8;
-                    for loan in done.drain(..whole).collect::<Vec<_>>().chunks_exact(8) {
-                        lent.remove(&crate::word_at(loan, 0));
+                    while let Some((kind, number, bytes)) = message(&mut done) {
+                        if kind == DONE {
+                            lent.remove(&number);
+                        } else {
+                            self.share(&mut shared.shares(), kind, number, &bytes)?;
+                        }
                     }
                     released = match Under::read(output, 512) {
                         Ok(released) => released,
@@ -363,8 +456,10 @@ impl Worker {
                     };
                 }
             };
-            let pipe =
-                std::mem::replace(&mut next, Pipe::listen(place, Some(allowed), false, ROOM)?);
+            let pipe = std::mem::replace(
+                &mut next,
+                Pipe::listen(place, Some(&shared.allowed), false, ROOM)?,
+            );
             if !came || pipe.client()? != self.lender {
                 continue;
             }
@@ -425,6 +520,23 @@ mod tests {
             LocalFree(descriptor);
             rules.trim_end_matches('\0').to_owned()
         }
+    }
+
+    #[test]
+    fn lfr8_what_a_worker_says_is_heard_one_whole_message_at_a_time() {
+        let mut said = Vec::new();
+        for (kind, number, bytes) in [(DONE, 7u64, &[][..]), (SHARE, 1, &[9; NAME][..])] {
+            for word in [kind, number, bytes.len() as u64] {
+                said.extend_from_slice(&word.to_le_bytes());
+            }
+            said.extend_from_slice(bytes);
+        }
+        let last = said.pop().unwrap();
+        assert_eq!(message(&mut said), Some((DONE, 7, Vec::new())));
+        assert_eq!(message(&mut said), None);
+        said.push(last);
+        assert_eq!(message(&mut said), Some((SHARE, 1, vec![9; NAME])));
+        assert!(said.is_empty());
     }
 
     #[test]

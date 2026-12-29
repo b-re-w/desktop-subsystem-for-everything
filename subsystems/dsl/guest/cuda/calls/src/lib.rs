@@ -52,6 +52,35 @@ pub enum LineKind {
     Process = 0,
     /// One thread's calls. Its ring is the memory the guest lends right after, at this address.
     Thread = 1,
+    /// Memory of the GPU as a file. The [`HANDLE`] bytes of a [`Shared::Allocation`] follow. The
+    /// host sends them back, after [`TAKEN`], for everyone who gets the file to read and leave
+    /// there, and has the memory for as long as anyone has the file.
+    Shared = 2,
+}
+
+/// How many bytes a program gives another for it to open memory or an event of the GPU.
+pub const HANDLE: usize = 64;
+
+/// What such bytes lead to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shared {
+    /// Memory, by its address (`cuIpcGetMemHandle`).
+    Memory = 0,
+    /// An event (`cuIpcGetEventHandle`).
+    Event = 1,
+    /// Memory that no address has yet (`cuMemExportToShareableHandle`).
+    Allocation = 2,
+}
+
+impl Shared {
+    pub fn from_word(word: u64) -> Option<Self> {
+        Some(match word {
+            0 => Self::Memory,
+            1 => Self::Event,
+            2 => Self::Allocation,
+            _ => return None,
+        })
+    }
 }
 
 /// `DSLcuda1` as bytes: what every [`Hello`] begins with.
@@ -93,6 +122,7 @@ impl Hello {
         let line = match word(1) >> 8 {
             0 => LineKind::Process,
             1 => LineKind::Thread,
+            2 => LineKind::Shared,
             _ => return None,
         };
         (word(0) == MAGIC).then_some((

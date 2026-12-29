@@ -10,12 +10,16 @@
 //! error it was started with.
 
 use crate::serve::{serve, Library as Calls, Order};
-use crate::service::{CUDA_LIBRARY, FILE, HEAD, LINE, NVML_LIBRARY};
+use crate::service::{
+    ANSWER, CUDA_LIBRARY, DONE, FILE, FIND, HEAD, LINE, NVML_LIBRARY, SHARE, UNSHARE,
+};
 use crate::ROOM;
 use crate::{cuda, nvml, word_at, Contents, Memory, Program};
 use dsl_cuda_calls::generate::{ERRORS, OUTPUT};
 use dsl_cuda_calls::ring::{Bell, Region, REGION};
-use dsl_cuda_calls::{variables, Ask, Hello, Library, LineKind, LONGEST_ENVIRONMENT, TAKEN};
+use dsl_cuda_calls::{
+    variables, Ask, Hello, Library, LineKind, Shared, HANDLE as NAME, LONGEST_ENVIRONMENT, TAKEN,
+};
 use dsx_files::lent_file::{BorrowedFile, LentFile};
 use dsx_memory::{Borrowed, Lent};
 use dsx_process::pipe::{first_of, wide, Pipe, Under};
@@ -128,7 +132,7 @@ impl Memory for Loan {
 impl Drop for Loan {
     fn drop(&mut self) {
         self.memory = None;
-        let _ = locked(&self.this.done).write_all(&self.number.to_le_bytes());
+        self.this.done(self.number);
     }
 }
 
@@ -147,7 +151,7 @@ struct FileDone {
 
 impl Drop for FileDone {
     fn drop(&mut self) {
-        let _ = locked(&self.this.done).write_all(&self.number.to_le_bytes());
+        self.this.done(self.number);
     }
 }
 
@@ -184,8 +188,10 @@ type Loans = BTreeMap<(u64, u64), Vec<Option<Loan>>>;
 
 /// This process.
 struct This {
-    /// Where the service hears of loans that are over.
-    done: Mutex<File>,
+    /// Where the service hears of loans that are over, and is asked about what programs share.
+    service: Mutex<File>,
+    /// What it answers, one question at a time.
+    told: Mutex<Receiver<Vec<u8>>>,
     /// Where this process's own lines go.
     log: Mutex<File>,
     output: Printed,
@@ -272,6 +278,23 @@ impl Program for This {
         }
     }
 
+    fn share(&self, what: Shared, known: &[u8; NAME]) -> Option<[u8; NAME]> {
+        self.ask_service(SHARE, what, known)
+    }
+
+    fn shared(&self, what: Shared, name: &[u8; NAME]) -> Option<[u8; NAME]> {
+        self.ask_service(FIND, what, name)
+    }
+
+    fn unshare(&self, name: &[u8; NAME]) {
+        let _ = self.tell(UNSHARE, 0, name);
+    }
+
+    fn close(&self, handle: u64) {
+        // SAFETY: the service made it for this process, and says so once.
+        drop(unsafe { OwnedHandle::from_raw_handle(handle as usize as _) });
+    }
+
     fn say(&self, line: &str) {
         let _ = writeln!(locked(&self.log), "cuda: {line}");
     }
@@ -327,11 +350,13 @@ fn standard(file: impl AsHandle) -> io::Result<File> {
 
 fn run() -> io::Result<()> {
     let mut input = standard(io::stdin())?;
-    let done = Mutex::new(standard(io::stdout())?);
+    let service = Mutex::new(standard(io::stdout())?);
     let log = Mutex::new(standard(io::stderr())?);
     let (says, answers) = channel();
+    let (tells, told) = channel();
     let this = Arc::new(This {
-        done,
+        service,
+        told: Mutex::new(told),
         log,
         output: Printed::new(1)?,
         errors: Printed::new(2)?,
@@ -380,7 +405,13 @@ fn run() -> io::Result<()> {
                         .name("calls".into())
                         .spawn(move || this.serve(&pipe, more))?;
                 }
+                // The service has those itself.
+                LineKind::Shared => {}
             }
+        } else if kind == ANSWER {
+            let mut bytes = vec![0; second as usize];
+            input.read_exact(&mut bytes)?;
+            let _ = tells.send(bytes);
         } else if kind == FILE {
             let mut bytes = vec![0; second as usize];
             input.read_exact(&mut bytes)?;
@@ -436,6 +467,27 @@ fn opened(process: u32) -> io::Result<OwnedHandle> {
 }
 
 impl This {
+    fn tell(&self, kind: u64, number: u64, bytes: &[u8]) -> io::Result<()> {
+        let mut message = Vec::with_capacity(HEAD + bytes.len());
+        for word in [kind, number, bytes.len() as u64] {
+            message.extend_from_slice(&word.to_le_bytes());
+        }
+        message.extend_from_slice(bytes);
+        locked(&self.service).write_all(&message)
+    }
+
+    /// The service is told that a loan is over.
+    fn done(&self, number: u64) {
+        let _ = self.tell(DONE, number, &[]);
+    }
+
+    fn ask_service(&self, kind: u64, what: Shared, bytes: &[u8; NAME]) -> Option<[u8; NAME]> {
+        // One at a time: the answers do not say to what.
+        let told = locked(&self.told);
+        self.tell(kind, what as u64, bytes).ok()?;
+        told.recv().ok()?.try_into().ok()
+    }
+
     /// Takes in what is printed as it comes.
     fn gather_all(&self) {
         let both = [&self.output, &self.errors];

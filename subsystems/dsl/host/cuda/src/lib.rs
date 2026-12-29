@@ -32,9 +32,13 @@ const ROOM: u32 = 4096;
 #[path = "service.mingw.rs"]
 pub mod service;
 #[cfg(windows)]
+#[path = "shares.mingw.rs"]
+mod shares;
+#[cfg(windows)]
 #[path = "worker.mingw.rs"]
 pub mod worker;
 
+use dsl_cuda_calls::{Shared, HANDLE};
 use std::io;
 use std::sync::Arc;
 
@@ -110,6 +114,17 @@ pub trait Program: Send + Sync {
     /// Has the program run its function `id`, and gives what it returned, or 0 when the program is
     /// gone.
     fn ask(&self, id: u64, given: [u64; 2]) -> u64;
+    /// Has other programs find what the driver knows by `known`, by the bytes given back, until
+    /// [`Program::unshare`]. What an [`Shared::Allocation`] is known by, a handle of this process,
+    /// is not this process's any more. `None` when nobody could find it.
+    fn share(&self, what: Shared, known: &[u8; HANDLE]) -> Option<[u8; HANDLE]>;
+    /// What a program shared by that name, as the driver takes it here. The handle of an
+    /// [`Shared::Allocation`] is this process's, for [`Program::close`].
+    fn shared(&self, what: Shared, name: &[u8; HANDLE]) -> Option<[u8; HANDLE]>;
+    /// Nobody finds it from now on.
+    fn unshare(&self, name: &[u8; HANDLE]);
+    /// Closes a handle that [`Program::shared`] gave.
+    fn close(&self, handle: u64);
     /// Where a line for the log goes.
     fn say(&self, line: &str);
     /// Whether the driver printed something for the program (what its kernels print), as

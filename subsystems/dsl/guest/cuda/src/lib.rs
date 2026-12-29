@@ -15,6 +15,7 @@
 //! - [`image`]: modules, libraries and the linker;
 //! - [`launch`]: kernels and their arguments;
 //! - [`graph`]: nodes of graphs, and streams that are being captured;
+//! - [`sharing`]: memory and events another program of the guest opens;
 //! - [`callback`]: functions of the program that the driver calls;
 //! - [`tables`]: `cuGetProcAddress` and `cuGetExportTable`.
 
@@ -25,6 +26,7 @@ mod graph;
 mod image;
 mod launch;
 mod memory;
+mod sharing;
 mod tables;
 
 use dsl_cuda_calls::wire::Reader;
@@ -76,6 +78,7 @@ mod own {
     pub use crate::image::exports::*;
     pub use crate::launch::exports::*;
     pub use crate::memory::exports::*;
+    pub use crate::sharing::exports::*;
     pub use crate::tables::exports::*;
 }
 
