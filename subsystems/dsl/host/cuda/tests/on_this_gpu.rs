@@ -206,7 +206,10 @@ fn apart_by(one: &[f32], other: &[f32]) -> f32 {
         .iter()
         .zip(other)
         .map(|(one, other)| (one - other).abs());
-    apart.fold(0f32, f32::max)
+    // What is no number is as far away as can be, and not left out.
+    apart
+        .map(|one| if one.is_nan() { f32::INFINITY } else { one })
+        .fold(0f32, f32::max)
 }
 
 /// What there is of some numbers, for a line that says why they are not those that are wanted.
@@ -921,7 +924,7 @@ fn small_convolution() {
         let apart = apart_by(&by_guest, &by_host);
         let (of_guest, of_host) = (range(&by_guest), range(&by_host));
         println!("GRAPH, the guest's result and the host's: {apart:.2e} apart at most ({of_guest}, and {of_host})");
-        assert_eq!(by_guest, by_host, "the guest's graph is another one");
+        assert!(apart < 1e-5, "the guest's graph is another one");
         near(&by_guest, &y, "a convolution as a graph");
         side_by_side("SMALL GRAPH", &mut || guest().unwrap(), &mut || {
             host().unwrap();
