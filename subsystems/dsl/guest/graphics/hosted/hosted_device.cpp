@@ -5,22 +5,18 @@
  * The buffers the driver shares with other programs of the guest, where there is no virtio-gpu.
  *
  * A picture an app draws is a ColorBuffer of the host's renderer. What the guest's programs hand
- * each other for it is a dma-buf, which only names it. Its inode is the same in every process and never used again while the guest runs,
- * so the ColorBuffer is called by it (dsx_shared_color_buffer.h), and the compositor finds the
- * picture by the descriptor it is handed.
+ * each other for it is a dma-buf, which only names it (asm/hosted_picture.h). Its inode is the same
+ * in every process and never used again while the guest runs, so the ColorBuffer is called by it
+ * (dsx_shared_color_buffer.h), and the compositor finds the picture by the descriptor it is handed.
  *
- * Anyone can count inodes, so the renderer has another app use the picture only with the key that is
- * in the dma-buf's one page, which only a program that was handed the descriptor can read
- * (dsx_app_pictures.h).
+ * Anyone can count inodes, so the renderer has another app use the picture only with its key
+ * (dsx_app_pictures.h), which the guest's kernel tells whoever was handed the descriptor.
  */
 
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/udmabuf.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -70,46 +66,45 @@ uint32_t glFormat(uint32_t virglFormat) {
     }
 }
 
-// A new dma-buf of one page with `key` at its start, or -1.
-int makeName(const dsx::PictureKey& key) {
-    const long page = sysconf(_SC_PAGESIZE);
-    const int memory = memfd_create("dsl-gpu-buffer", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    if (memory < 0) {
-        return -1;
-    }
-    int name = -1;
-    // The device takes only memory that cannot become shorter.
-    if (ftruncate(memory, page) == 0 &&
-        pwrite(memory, key.data(), key.size(), 0) == static_cast<ssize_t>(key.size()) &&
-        fcntl(memory, F_ADD_SEALS, F_SEAL_SHRINK) == 0) {
-        const int device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
-        if (device >= 0) {
-            struct udmabuf_create create = {};
-            create.memfd = memory;
-            create.flags = UDMABUF_FLAGS_CLOEXEC;
-            create.size = page;
-            name = ioctl(device, UDMABUF_CREATE, &create);
-            const int error = errno;
-            close(device);
-            errno = error;
-        }
-    }
-    const int error = errno;
-    close(memory);
-    errno = error;
-    return name;
+// asm/hosted_picture.h of the guest's kernel.
+struct hosted_picture {
+    uint64_t size;
+    int32_t fd;
+    uint32_t flags;
+    uint8_t key[16];
+};
+constexpr unsigned long kMakePicture = _IOWR('d', 0x40, struct hosted_picture);
+constexpr unsigned long kLookAtPicture = _IOWR('d', 0x41, struct hosted_picture);
+
+// Asks the render node that stands for the host's GPU.
+int askNode(unsigned long request, struct hosted_picture* picture) {
+    static const int node = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    int done;
+    do {
+        done = ioctl(node, request, picture);
+    } while (done < 0 && (errno == EINTR || errno == EAGAIN));
+    return done;
 }
 
-// The key of the picture that `name` was made for. A dma-buf of another kind has something else there,
-// which is no key of any.
+// A new dma-buf of `size` bytes that names a picture, and its key; or -1.
+int makeName(uint64_t size, dsx::PictureKey* key) {
+    struct hosted_picture made = {};
+    made.size = size;
+    if (askNode(kMakePicture, &made) < 0) {
+        return -1;
+    }
+    memcpy(key->data(), made.key, key->size());
+    return made.fd;
+}
+
+// The key of the picture that `name` was made for. A dma-buf of another kind has none.
 bool readKey(int name, dsx::PictureKey* key) {
-    const long page = sysconf(_SC_PAGESIZE);
-    void* there = mmap(nullptr, page, PROT_READ, MAP_SHARED, name, 0);
-    if (there == MAP_FAILED) {
+    struct hosted_picture picture = {};
+    picture.fd = name;
+    if (askNode(kLookAtPicture, &picture) < 0) {
         return false;
     }
-    memcpy(key->data(), there, key->size());
-    munmap(there, page);
+    memcpy(key->data(), picture.key, key->size());
     return true;
 }
 
@@ -187,8 +182,7 @@ class HostedDevice : public VirtGpuDevice {
             return nullptr;
         }
         dsx::PictureKey key;
-        const bool drawn = getrandom(key.data(), key.size(), 0) == static_cast<ssize_t>(key.size());
-        const int name = drawn ? makeName(key) : -1;
+        const int name = makeName(size, &key);
         if (name < 0) {
             mesa_loge("no dma-buf can be made for a buffer: %s", strerror(errno));
             return nullptr;

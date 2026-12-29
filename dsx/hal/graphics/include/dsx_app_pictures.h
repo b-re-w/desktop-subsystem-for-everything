@@ -6,8 +6,8 @@
 // The renderer has the pictures (ColorBuffers) of every program of a guest, and calls each by a
 // number. A program of the guest's own system, such as its compositor, may use them all. An app's
 // stream may use only the pictures its process made, and those another process handed it. That
-// process keeps a key in the memory of the descriptor it hands over, and tells the renderer the
-// key; whoever has the descriptor reads the key there and says it here.
+// process tells the renderer a key, which the descriptor it hands over leads to; whoever has the
+// descriptor knows the key by it and says it here.
 //
 // A stream is an app's where the embedder says so (DirectStream::ofApp). Where it says so of none,
 // nothing here refuses anything.

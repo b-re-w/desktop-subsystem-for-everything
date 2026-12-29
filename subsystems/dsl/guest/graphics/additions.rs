@@ -15,8 +15,6 @@ use dsl_base_protocol::{
 /// Where the driver's folder is for `dsl-init`, and for a distribution.
 const HERE: &str = "/dsl/graphics";
 const THERE: &str = "/run/dsl/parts/graphics";
-/// What gives an app's driver the names of the buffers it hands to the compositor.
-const BUFFERS: &str = "/dev/udmabuf";
 /// What every program the user's systemd starts is told.
 const ENVIRONMENT: &str = "/run/environment.d/61-dsl-graphics.conf";
 /// The Vulkan the driver has at most, which the loader gives to the programs that ask.
@@ -28,11 +26,7 @@ pub fn additions() -> Vec<Addition> {
         return Vec::new();
     }
     let links = [device(GRAPHICS_LINK), device(GRAPHICS_PROCESS_LINK)];
-    for node in links
-        .iter()
-        .map(String::as_str)
-        .chain([GRAPHICS_NODE, BUFFERS])
-    {
+    for node in links.iter().map(String::as_str).chain([GRAPHICS_NODE]) {
         open_to_all(node);
     }
     files()
