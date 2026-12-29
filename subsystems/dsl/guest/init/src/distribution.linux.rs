@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use dsl_base_protocol::files::STORES;
-use dsl_base_protocol::settings::{effective, host_name_of, ROOT};
+use dsl_base_protocol::settings::{effective, host_name_of, with_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
 use dsl_integration::shares::Shares;
 use dsl_integration_protocol::shares::Seen;
@@ -72,6 +72,8 @@ pub struct Distribution<'a> {
     pub time_zone: &'a [String],
     /// The host's name, empty without one.
     pub host_name: &'a str,
+    /// The name that was set for the distribution of a desktop with files of its own.
+    pub distribution_host_name: Option<&'a str>,
     /// The distributions that run already, or whose disks are being mounted.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
@@ -212,6 +214,12 @@ fn unmount_all(id: &str) {
 }
 
 impl Distribution<'_> {
+    /// The settings it runs with, of what the user chose and what its own file says.
+    fn settings(&self, first: &Settings) -> Settings {
+        let own = effective(self.chosen, first, self.sandbox);
+        with_name_of(own, self.distribution_host_name)
+    }
+
     /// What it is called with these settings.
     fn name(&self, settings: &Settings) -> String {
         host_name_of(self.id, settings, Some(self.host_name))
@@ -241,7 +249,7 @@ impl Distribution<'_> {
         first: Settings,
         signals: &sys::Signals,
     ) -> io::Result<Started> {
-        let settings = effective(self.chosen, &first, self.sandbox);
+        let settings = self.settings(&first);
         let run = root.join("run");
         fs::create_dir_all(run.join("dsl"))?;
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
@@ -360,7 +368,7 @@ impl Distribution<'_> {
         let turned_on = services::turned_on(layers);
         additions.extend(units::services(turned_on.iter().map(String::as_str)));
         let first = settings::read(self.id, layers);
-        let settings = effective(self.chosen, &first, self.sandbox);
+        let settings = self.settings(&first);
         let name = self.name(&settings);
         additions.extend(settings::additions(self.id, &settings, &name));
         // The host says which DNS servers it has once the guest runs.

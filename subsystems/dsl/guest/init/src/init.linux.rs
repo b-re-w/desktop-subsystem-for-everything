@@ -538,6 +538,7 @@ impl Guest {
             programs: start.windows_programs.as_ref(),
             time_zone: &self.time_zone,
             host_name: &self.host_name,
+            distribution_host_name: start.distribution_host_name.as_deref(),
             others: &others,
             shown: self.line.report,
         }

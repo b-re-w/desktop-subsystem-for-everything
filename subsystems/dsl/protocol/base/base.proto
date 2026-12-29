@@ -143,6 +143,9 @@ message StartDistribution {
   // Its system comes to the host in pieces, and the host hears what its user installs
   // (packages.rs of the integration).
   bool in_pieces = 7;
+  // Of a desktop with files of its own: the name that was set for its distribution, which it has
+  // when none was set for it.
+  optional string distribution_host_name = 8;
 }
 
 message WindowsPrograms {

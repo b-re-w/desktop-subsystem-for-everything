@@ -180,6 +180,14 @@ pub fn host_name_of(id: &str, settings: &Settings, host: Option<&str>) -> String
         .unwrap_or_else(|| id.replace(['.', '+'], "-"))
 }
 
+/// `settings` of a desktop with files of its own, which is added to a distribution: one that was
+/// given no name has `distribution`, the name that was set for that one, if one was.
+pub fn with_name_of(mut settings: Settings, distribution: Option<&str>) -> Settings {
+    let named = || distribution.and_then(|name| host_name(name).ok());
+    settings.host_name = settings.host_name.take().or_else(named);
+    settings
+}
+
 /// The values a distribution runs with, of what the user chose on the host and what its own file
 /// says. Every one but `host_name` has a value: without one the computer names it
 /// ([`host_name_of`]).
@@ -391,6 +399,18 @@ mod tests {
         for host in [None, Some(""), Some("a b")] {
             assert_eq!(host_name_of("a+1.2", &none, host), "a-1-2");
         }
+    }
+
+    #[test]
+    fn l_fr19_a_desktop_has_the_name_of_its_distribution_unless_it_was_given_one() {
+        let named = |own: Settings, of| with_name_of(own, of).host_name;
+        let none = Settings::default;
+        assert_eq!(named(none(), Some("work")).as_deref(), Some("work"));
+        let own = of(&[(HostName, "play")]);
+        assert_eq!(named(own, Some("work")).as_deref(), Some("play"));
+        // Without one there, the computer's names both.
+        assert_eq!(named(none(), None), None);
+        assert_eq!(named(none(), Some("a b")), None);
     }
 
     #[test]
