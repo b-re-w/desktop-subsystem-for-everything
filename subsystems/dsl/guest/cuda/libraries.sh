@@ -50,7 +50,7 @@ joined() {
 }
 joined libcudart.so.12 libcudart.a 'cuda*; __cuda*;'
 # One is a part of the other for this subsystem, and two libraries for programs.
-joined libcublas.so.12 libcublas.a 'cublas[!L]*;'
+joined libcublas.so.12 libcublas.a 'cublas[!L]*; cublasLogger*;'
 joined libcublasLt.so.12 libcublas.a 'cublasLt*;'
 rm "$versions"
 
