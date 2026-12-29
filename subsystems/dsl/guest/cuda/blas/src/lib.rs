@@ -48,11 +48,14 @@ struct Said {
     there: BTreeMap<u64, ()>,
     /// Descriptions of products: what kind the numbers are, and who has them.
     products: BTreeMap<u64, (u32, u32)>,
+    /// The stream each handle was given. A program gives the same one again before every product.
+    streams: BTreeMap<u64, u64>,
 }
 
 static SAID: RwLock<Said> = RwLock::new(Said {
     there: BTreeMap::new(),
     products: BTreeMap::new(),
+    streams: BTreeMap::new(),
 });
 /// Some handle has its numbers on the device. Most programs never have one.
 static ANY: AtomicBool = AtomicBool::new(false);

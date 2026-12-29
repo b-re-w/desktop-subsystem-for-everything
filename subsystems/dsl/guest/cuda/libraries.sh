@@ -38,7 +38,7 @@ cp "$built/libnvidia_ml.so" "$folder/libnvidia-ml.so.1"
 # libcuda.so.1 as any library of CUDA does.
 CARGO_PROFILE_RELEASE_STRIP=debuginfo \
     cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
-    -p dsl-guest-cuda-runtime -p dsl-guest-cuda-blas
+    -p dsl-guest-cuda-runtime -p dsl-guest-cuda-blas -p dsl-guest-cuda-dnn
 versions="$(mktemp)"
 # joined <name> <what cargo made> <its functions>
 joined() {
@@ -52,6 +52,7 @@ joined libcudart.so.12 libcudart.a 'cuda*; __cuda*;'
 # One is a part of the other for this subsystem, and two libraries for programs.
 joined libcublas.so.12 libcublas.a 'cublas[!L]*; cublasLogger*;'
 joined libcublasLt.so.12 libcublas.a 'cublasLt*;'
+joined libcudnn.so.9 libcudnn.a 'cudnn*;'
 rm "$versions"
 
 # What a program's loader asks. It is opened for every program, so it is two pieces that need nothing

@@ -13,6 +13,7 @@
 //! call cuEventRecord+ptsz async (hEvent: CUevent, hStream: CUstream)
 //! struct nvmlTemperature_t 12 sized       one that begins with a version, which says its size
 //! guest nvmlErrorString (result: i32) -> text
+//! guest cudnnGetVersion () -> size
 //! guest cuGetExportTable (table: ptr, id: ptr)
 //! bent cuMemFree_v2 sync forget (dptr: CUdeviceptr)
 //! host borrow sync (address: u64)
@@ -39,7 +40,9 @@
 //! (a handle that is none after the call), `device` (an address CUDA knows), `lent[n]` (an address
 //! of memory the guest lent, for `n` bytes), `scalar T`, `scalar out T`, `scalar io T`, each also
 //! `T[5]` (numbers of the program's, or the address of ones of the device's, as the guest's own code
-//! says of the first argument: `crate::on_device`) and `ptr` (an address that means nothing to this
+//! says of the first argument: `crate::on_device`), `number` (one of the program's, whose kind only the
+//! library knows), `described` (what the guest's own code has of it goes over: `crate::described`, and
+//! the host's side makes the library's own of it for the call: `state.<library>_made`) and `ptr` (an address that means nothing to this
 //! table).
 //!
 //! NVIDIA's other libraries stand on the driver's: their calls go through the same rings, so that
@@ -125,6 +128,8 @@ enum Way {
     Lent(usize),
     /// How many, and whether they are read and written.
     Scalar(Type, usize, [bool; 2]),
+    Number,
+    Described,
 }
 
 #[derive(Clone, Debug)]
@@ -137,8 +142,8 @@ struct Function {
     arguments: Vec<(String, Way)>,
     /// Whether it is the one for a thread's own default stream, for a function that has one.
     own_stream: Option<bool>,
-    /// Whether it returns a string and not a number.
-    text: bool,
+    /// What it returns.
+    returns: &'static str,
 }
 
 #[derive(Clone, Default)]
@@ -249,9 +254,11 @@ impl Way {
     fn rust(&self) -> String {
         match self {
             Self::Value(kind) => kind.rust(),
-            Self::Drop(_) | Self::Address | Self::Device | Self::Lent(_) => "u64".to_owned(),
+            Self::Drop(_) | Self::Address | Self::Device | Self::Lent(_) | Self::Described => {
+                "u64".to_owned()
+            }
             Self::Out(..) | Self::Scalar(_, _, [_, true]) => "*mut u8".to_owned(),
-            Self::In(..) | Self::Text | Self::Scalar(..) => "*const u8".to_owned(),
+            Self::In(..) | Self::Text | Self::Scalar(..) | Self::Number => "*const u8".to_owned(),
         }
     }
 }
@@ -368,9 +375,11 @@ impl Table {
 
     fn function(&mut self, whose: Whose, rest: &str) -> Result<(), String> {
         let (head, arguments) = rest.split_once('(').ok_or("no arguments")?;
-        let (arguments, text) = match arguments.strip_suffix(" -> text") {
-            Some(arguments) => (arguments, true),
-            None => (arguments, false),
+        let (arguments, returns) = match arguments.split_once(" -> ") {
+            Some((arguments, "text")) => (arguments, "*const u8"),
+            Some((arguments, "size")) => (arguments, "usize"),
+            Some((_, other)) => return Err(format!("nothing returns {other}")),
+            None => (arguments, "i32"),
         };
         let arguments = arguments.strip_suffix(')').ok_or("no end")?;
         let mut head = head.split_whitespace();
@@ -427,7 +436,7 @@ impl Table {
                 forget,
                 arguments: parsed.clone(),
                 own_stream,
-                text,
+                returns,
             });
         }
         Ok(())
@@ -438,6 +447,8 @@ impl Table {
         Ok(match word {
             "text" => Way::Text,
             "ptr" => Way::Address,
+            "number" => Way::Number,
+            "described" => Way::Described,
             "device" => Way::Device,
             _ if way.starts_with("lent[") => {
                 let count = way[5..].strip_suffix(']').ok_or("no end")?;
@@ -560,7 +571,7 @@ impl Table {
                     _ => &function.name,
                 },
                 typed = function.typed(),
-                returned = if function.text { "*const u8" } else { "i32" },
+                returned = function.returns,
                 given = match (module, function.own_stream) {
                     ("own", Some(own)) => format!("{}, {own}", function.given()),
                     _ => function.given(),
@@ -630,7 +641,7 @@ impl Table {
                 "pub {}: Option<unsafe extern \"C\" fn({}) -> {}>,",
                 function.name,
                 types.join(", "),
-                if function.text { "*const u8" } else { "i32" }
+                function.returns
             );
         }
         out.push_str(
@@ -744,6 +755,8 @@ impl Function {
                     writeln!(out, "to_host.pointed({name}, count{at}, {});", kind.size())
                 }
                 Way::Text => writeln!(out, "to_host.text({name});"),
+                Way::Number => writeln!(out, "to_host.number({name});"),
+                Way::Described => writeln!(out, "to_host.sized(&crate::described({name}));"),
                 Way::Scalar(kind, count, _) => {
                     writeln!(
                         out,
@@ -795,6 +808,13 @@ impl Function {
                     writeln!(out, "let mut {a} = from.pointed({})?;", kind.size())
                 }
                 Way::Text => writeln!(out, "let mut {a} = from.text()?;"),
+                Way::Number => writeln!(out, "let mut {a} = from.number()?;"),
+                Way::Described => writeln!(
+                    out,
+                    "let {a} = match state.{}_made(from.sized()?)? {{ Ok(made) => made, \
+                     Err(error) => return Ok(error) }};",
+                    library.trim_end_matches("()")
+                ),
                 Way::Scalar(kind, count, _) => {
                     writeln!(out, "let mut {a} = from.scalar({})?;", kind.size() * count)
                 }
@@ -843,9 +863,10 @@ impl Function {
         }
         let given: Vec<_> = (self.arguments.iter().enumerate())
             .map(|(at, (_, way))| match way {
-                Way::Out(..) | Way::In(..) | Way::Text | Way::Scalar(..) => {
+                Way::Out(..) | Way::In(..) | Way::Text | Way::Scalar(..) | Way::Number => {
                     format!("{}.as_ptr()", argument(at))
                 }
+                Way::Described => format!("{}.handle()", argument(at)),
                 _ => argument(at),
             })
             .collect();
@@ -853,6 +874,7 @@ impl Function {
             let given: Vec<_> = (self.arguments.iter().enumerate())
                 .map(|(at, (_, way))| match way {
                     Way::Out(..) | Way::In(..) | Way::Text => format!("&mut {}", argument(at)),
+                    Way::Described => format!("{}.handle()", argument(at)),
                     _ => argument(at),
                 })
                 .collect();
@@ -975,6 +997,22 @@ absent gone
         assert!(!guest.contains("extern \"C\" fn lend("));
         assert!(host.contains("checks::Desc(state, one)"));
         assert!(table.knows("gone") && !table.exports("lend") && !table.knows("other"));
+    }
+
+    #[test]
+    fn lfr8_what_is_described_is_made_for_the_call_and_a_number_goes_along() {
+        let text = "errors unsupported=3000\n\
+                    call norm sync (s: Stream, t: described, alpha: number)\n\
+                    guest version () -> size";
+        let small = Table::parse(SMALL).unwrap();
+        let table = small.joined("dnn", 3, text).unwrap();
+        let (guest, host) = (table.guest(), table.host());
+        assert!(guest.contains("to_host.sized(&crate::described(t));"));
+        assert!(guest.contains("to_host.number(alpha);"));
+        assert!(guest.contains("extern \"C\" fn version() -> usize"));
+        assert!(host.contains("let a1 = match state.dnn_made(from.sized()?)?"));
+        assert!(host.contains("function(a0, a1.handle(), a2.as_ptr())"));
+        assert!(small.joined("dnn", 3, "guest version () -> word").is_err());
     }
 
     #[test]

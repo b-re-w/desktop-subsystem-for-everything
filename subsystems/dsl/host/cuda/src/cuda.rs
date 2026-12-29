@@ -10,11 +10,11 @@ use crate::serve::Library;
 use crate::{half_at, put_word, word_at, Bytes, Memory, Opened, Program, WHOLE};
 use dsl_cuda_calls::generate::EACH;
 use dsl_cuda_calls::wire::{Malformed, Pointed, Reader, Writer};
-use dsl_cuda_calls::{Shared, COMING, LATER, LOOK, NONE, OF_BLAS, OF_RUNTIME, PACKAGES};
+use dsl_cuda_calls::{Shared, COMING, LATER, LOOK, NONE, OF_BLAS, OF_DNN, OF_RUNTIME, PACKAGES};
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CStr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// What the definition of the calls makes.
 #[allow(
@@ -35,8 +35,28 @@ pub use calls::{Api, Kind, HASH};
 
 #[path = "blas.rs"]
 mod blas;
+#[path = "dnn.rs"]
+mod dnn;
 #[path = "runtime.rs"]
 mod runtime;
+
+/// A library that stands on the driver's, once the program asked for it.
+#[derive(Default)]
+struct Joined<A> {
+    api: OnceLock<A>,
+    none: A,
+}
+
+impl<A> Joined<A> {
+    /// Its functions: none before the program asked for it.
+    fn api(&self) -> &A {
+        self.api.get().unwrap_or(&self.none)
+    }
+
+    fn is_open(&self) -> bool {
+        self.api.get().is_some()
+    }
+}
 
 /// `CUresult`, those this code says or looks for.
 const OUT_OF_MEMORY: i32 = 2;
@@ -59,7 +79,8 @@ pub struct Process {
     proof: Mutex<Proof>,
     names: Mutex<Names>,
     runtime: runtime::Runtime,
-    blas: blas::Blas,
+    blas: Joined<blas::Api>,
+    dnn: Joined<dnn::Api>,
 }
 
 /// What the program shared, by what it is and its address or handle: the context it was in, and
@@ -230,7 +251,8 @@ impl Process {
             proof: Mutex::default(),
             names: Mutex::default(),
             runtime: runtime::Runtime::default(),
-            blas: blas::Blas::default(),
+            blas: Joined::default(),
+            dnn: Joined::default(),
         })
     }
 
@@ -318,6 +340,7 @@ impl Library for State {
                 0 => calls::run(self, call, from, to),
                 1 => runtime::calls::run(self, call, from, to),
                 2 => blas::calls::run(self, call, from, to),
+                3 => dnn::calls::run(self, call, from, to),
                 _ => Err(Malformed),
             }
         }?;
@@ -354,7 +377,8 @@ fn called(call: u32) -> &'static str {
     match call / EACH {
         0 => name(call),
         1 => runtime::calls::name(call),
-        _ => blas::calls::name(call),
+        2 => blas::calls::name(call),
+        _ => dnn::calls::name(call),
     }
 }
 
@@ -1984,6 +2008,7 @@ mod own {
         let is_open = match which {
             OF_RUNTIME => process.runtime.is_open(),
             OF_BLAS => process.blas.is_open(),
+            OF_DNN => process.dnn.is_open(),
             _ => return INVALID,
         };
         if is_open {
@@ -2000,7 +2025,8 @@ mod own {
             Opened::Here(mut find) => {
                 match which {
                     OF_RUNTIME => process.runtime.open(&mut *find),
-                    _ => process.blas.open(&mut *find),
+                    OF_BLAS => drop(process.blas.api.set(blas::Api::load(&mut *find))),
+                    _ => drop(process.dnn.api.set(dnn::Api::load(&mut *find))),
                 }
                 (0, String::new())
             }
