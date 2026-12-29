@@ -18,6 +18,7 @@
 //! the smaller number, and the host runs a call only after every such call of other threads that
 //! did not wait for its end ([`Producer::push`] with `waits` false).
 
+use crate::generate::EACH;
 use std::io;
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -36,6 +37,22 @@ pub const LONGEST: usize = 64 << 10;
 
 /// How long a side looks before it sleeps, as a system call's channel does.
 pub const SPIN: Duration = Duration::from_micros(20);
+
+/// How long the guest's side looks for the end of a call of a library that computes for the program
+/// (cuBLAS, cuDNN). Such a call prepares work for the device and never waits for it, and takes a few tens
+/// of microseconds: longer than [`SPIN`], and shorter than to sleep and be woken.
+pub const WORK: Duration = Duration::from_micros(100);
+
+/// How long to look for the end of call `number`.
+pub fn look(number: u32) -> Duration {
+    /// The first library that computes, by its place. The driver and the runtime are before it.
+    const FIRST: u32 = 2;
+    if number / EACH >= FIRST {
+        WORK
+    } else {
+        SPIN
+    }
+}
 
 /// What wakes the other side, and is slept on.
 pub trait Bell {
@@ -154,12 +171,12 @@ impl Region {
     }
 }
 
-/// Looks for `ready` for [`SPIN`].
-fn soon(ready: impl Fn() -> bool) -> bool {
+/// Looks for `ready` for as long as `look`.
+fn soon(look: Duration, ready: impl Fn() -> bool) -> bool {
     if ready() {
         return true;
     }
-    let until = Instant::now() + SPIN;
+    let until = Instant::now() + look;
     loop {
         for _ in 0..32 {
             std::hint::spin_loop();
@@ -252,16 +269,16 @@ impl Producer {
     fn make_room(&self, bell: &impl Bell, size: usize) -> io::Result<()> {
         let end = self.head + size as u64;
         if end > RING as u64 {
-            self.reach(bell, end - RING as u64)?;
+            self.reach(bell, SPIN, end - RING as u64)?;
         }
         Ok(())
     }
 
-    /// Waits until the host is done with everything before `place`.
-    pub fn reach(&self, bell: &impl Bell, place: u64) -> io::Result<()> {
+    /// Waits until the host is done with everything before `place`, looking for `look` first.
+    pub fn reach(&self, bell: &impl Bell, look: Duration, place: u64) -> io::Result<()> {
         let words = self.region.words();
         let there = || words.tail.0.load(Ordering::Acquire) >= place;
-        if soon(there) {
+        if soon(look, there) {
             return Ok(());
         }
         loop {
@@ -282,8 +299,8 @@ impl Producer {
     }
 
     /// Waits for everything written, and gives what the last call answered.
-    pub fn finish(&self, bell: &impl Bell) -> io::Result<&[u8]> {
-        self.reach(bell, self.head)?;
+    pub fn finish(&self, bell: &impl Bell, look: Duration) -> io::Result<&[u8]> {
+        self.reach(bell, look, self.head)?;
         // SAFETY: the answer's part of the memory, which the host writes only during a call that
         // waits, and there is none now.
         let reply = unsafe { std::slice::from_raw_parts(self.region.reply(), REPLY) };
@@ -358,7 +375,7 @@ impl Consumer {
     fn waiting(&self, bell: &impl Bell) -> io::Result<Option<u64>> {
         let words = self.region.words();
         let waiting = || words.head.0.load(Ordering::Acquire).wrapping_sub(self.tail);
-        if !soon(|| waiting() != 0) {
+        if !soon(SPIN, || waiting() != 0) {
             loop {
                 words.asleep.0.store(1, Ordering::SeqCst);
                 fence(Ordering::SeqCst);
@@ -514,11 +531,11 @@ mod tests {
             let data = vec![count as u8; (count as usize * 977) % LONGEST];
             producer.push(&ours, &tickets, 5, waits, &data).unwrap();
             if waits {
-                let reply = producer.finish(&ours).unwrap();
+                let reply = producer.finish(&ours, SPIN).unwrap();
                 assert_eq!(reply[..8], (count * 2).to_le_bytes());
             }
         }
-        producer.reach(&ours, producer.place()).unwrap();
+        producer.reach(&ours, SPIN, producer.place()).unwrap();
         drop(ours);
         assert_eq!(host.join().unwrap(), 2000);
     }
@@ -550,6 +567,13 @@ mod tests {
             assert_eq!(entry.ticket, ticket);
             consumer.finished(&entry, &Never).unwrap();
         }
+    }
+
+    #[test]
+    fn lnfr2_a_call_that_computes_is_looked_for_longer_than_one_that_may_wait() {
+        // The driver's, the runtime's, cuBLAS's and cuDNN's.
+        let looks = [0, 1, 2, 3].map(|place| look(place * EACH + 5));
+        assert_eq!(looks, [SPIN, SPIN, WORK, WORK]);
     }
 
     #[test]

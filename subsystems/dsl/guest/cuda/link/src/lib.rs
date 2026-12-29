@@ -10,7 +10,7 @@
 //! the other half itself in a test.
 
 use dsl_cuda_calls::generate::{ERRORS, MORE, OUTPUT, PART, PRINTED};
-use dsl_cuda_calls::ring::{Bell, Producer, Region, Tickets, LONGEST, REGION, REPLY};
+use dsl_cuda_calls::ring::{look, Bell, Producer, Region, Tickets, LONGEST, REGION, REPLY, SPIN};
 use dsl_cuda_calls::wire::{Malformed, Reader, Writer};
 use dsl_cuda_calls::{environment, Ask, Hello, Library, LineKind, HANDLE};
 use std::cell::RefCell;
@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 #[path = "host.linux.rs"]
@@ -139,7 +140,9 @@ struct Line {
 impl Drop for Line {
     fn drop(&mut self) {
         // What was written still has to run; then the host has no use for the ring.
-        let _ = self.producer.reach(&self.connection, self.producer.place());
+        let _ = self
+            .producer
+            .reach(&self.connection, SPIN, self.producer.place());
         // SAFETY: this line's own memory, which only it uses. The host, which may have it a
         // little longer, has pages that stay until it lets go.
         unsafe { self.process.host.unmap(self.memory, REGION) };
@@ -462,7 +465,7 @@ impl Line {
             return Ok(self.producer.failed());
         }
         let malformed = |Malformed| io::Error::from(io::ErrorKind::InvalidData);
-        let said = self.answered(&mut |bytes| {
+        let said = self.answered(look(number), &mut |bytes| {
             if bytes.is_empty() {
                 return Ok(());
             }
@@ -479,7 +482,7 @@ impl Line {
                     true,
                     &which.to_le_bytes(),
                 )?;
-                self.answered(&mut |text| {
+                self.answered(SPIN, &mut |text| {
                     host.print(which == ERRORS, text);
                     Ok(())
                 })?;
@@ -497,11 +500,15 @@ impl Line {
 
 impl Line {
     /// Waits for the answer of the call that was just written, has `take` read it, and gives its
-    /// first word.
-    fn answered(&mut self, take: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<u64> {
+    /// first word. It looks for as long as `look` before it sleeps.
+    fn answered(
+        &mut self,
+        look: Duration,
+        take: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<u64> {
         let malformed = |Malformed| io::Error::from(io::ErrorKind::InvalidData);
         let bell = &self.connection;
-        let reply = self.producer.finish(bell)?;
+        let reply = self.producer.finish(bell, look)?;
         let mut head = Reader::new(&reply[..16]);
         let said = head.word().map_err(malformed)?;
         let len = head.word().map_err(malformed)? as usize;
@@ -513,7 +520,7 @@ impl Line {
         while whole.len() < len {
             let from = (whole.len() as u64).to_le_bytes();
             (self.producer).push(bell, &self.process.tickets, MORE, true, &from)?;
-            let reply = self.producer.finish(bell)?;
+            let reply = self.producer.finish(bell, look)?;
             let more = (len - whole.len()).min(REPLY);
             whole.extend_from_slice(&reply[..more]);
         }
