@@ -68,10 +68,6 @@ pub const OWN: [&str; 2] = ["libcuda.so.1", "libnvidia-ml.so.1"];
 
 /// `nvidia-smi`, by which a user sees the device.
 pub const MANAGER: &str = PROGRAMS[1];
-/// The name the guest's kernel has the folder by where a Windows host's driver has the program
-/// for Linux, and the word that says there is one.
-pub const TOOLS: &str = "nvidia-tools";
-pub const TOOLS_WORD: &str = "dsl.nvidia-tools";
 
 /// The files of the driver that runs.
 #[derive(Debug, PartialEq, Eq)]
@@ -149,11 +145,6 @@ impl Driver {
     pub fn word(&self) -> String {
         format!("{WORD}{}:{}", self.version, self.folders.len())
     }
-}
-
-/// Whether the guest was told, by its kernel's command line, that it has the folder [`TOOLS`].
-pub fn has_tools(line: &str) -> bool {
-    line.split_whitespace().any(|word| word == TOOLS_WORD)
 }
 
 /// The nodes the driver's library opens, of the computer whose files begin at `root`: the control
