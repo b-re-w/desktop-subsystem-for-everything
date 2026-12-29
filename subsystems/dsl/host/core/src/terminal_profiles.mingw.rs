@@ -6,7 +6,7 @@ use std::path::Path;
 use dsx_base::user_folders::{own_folder, UserFolder};
 use dsx_files::file_write::replace_if_changed;
 use dsx_process::terminal::host::{fragment_folder_in, remove_in, write_in, FRAGMENT_FILE};
-use dsx_process::terminal::{fragment_json, profile, NameBegins, TerminalProfile};
+use dsx_process::terminal::{fragment_json, profile, TerminalProfile};
 
 use crate::distros::display_name;
 
@@ -43,7 +43,6 @@ fn follow_in(folder: &Path, dsl: &Path, ids: &[String]) -> Result<(), String> {
 fn of(dsl: &Path, id: &str) -> TerminalProfile {
     let command = [&*dsl.to_string_lossy(), "shell", "-d", id, "--cd", "~"];
     profile(
-        NameBegins::Label,
         PRODUCT,
         &display_name(id),
         command.map(str::to_owned).into(),
