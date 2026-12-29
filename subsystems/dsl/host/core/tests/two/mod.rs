@@ -109,6 +109,16 @@ impl Two {
         guests(&self.shell, true).difference(&self.others).count()
     }
 
+    /// Returns once `is` holds of the guests' processes, and else says which there are.
+    fn until(&self, what: &str, is: impl Fn(&Two) -> bool) {
+        assert!(comes(|| is(self)), "{what}:\n{}", processes());
+    }
+
+    fn has_kernels(&self, count: usize, what: &str) {
+        let kernels = self.kernels();
+        assert_eq!(kernels, count, "{what}:\n{}", processes());
+    }
+
     /// Writes `text` to the file `path` of `id` as its root.
     fn write(&self, id: &str, path: &str, text: &str) {
         let mut dsl = program(&self.shell.programs, "dsl")
@@ -205,6 +215,36 @@ fn guests(
     }
 }
 
+/// Every process on the host of DSL's kernels and guests, for whoever reads a failure: its name, its number,
+/// its parent's, its state and what it was started with. One that ended and that nobody waited for has the
+/// state `Z` on Linux.
+fn processes() -> String {
+    #[cfg(windows)]
+    let mut listed = {
+        const LIST: &str =
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'dsl-*' } | \
+             ForEach-Object { '{0} {1} parent {2} threads {3}: {4}' -f \
+             $_.Name, $_.ProcessId, $_.ParentProcessId, $_.ThreadCount, $_.CommandLine }";
+        let mut list = Command::new("powershell");
+        list.args(["-NoProfile", "-Command", LIST]);
+        list.env_remove("PSModulePath");
+        list
+    };
+    #[cfg(not(windows))]
+    let mut listed = {
+        let mut list = Command::new("sh");
+        list.args([
+            "-c",
+            "ps -eo comm,pid,ppid,stat,wchan:20,args -ww | grep -E '^COMMAND|ds[lx]-'",
+        ]);
+        list
+    };
+    match listed.output() {
+        Ok(said) => String::from_utf8_lossy(&said.stdout).into_owned(),
+        Err(why) => format!("the processes are not known: {why}"),
+    }
+}
+
 /// Whether somebody answers at `port` of the host's localhost.
 fn answers(port: u16) -> bool {
     use std::io::Read;
@@ -217,13 +257,21 @@ fn answers(port: u16) -> bool {
     reached.read_to_string(&mut said).is_ok() && said == "inside"
 }
 
-/// Returns once `is` holds, which nothing tells the host's programs of.
-fn until(what: &str, is: impl Fn() -> bool) {
+/// Whether `is` holds within [`LIMIT`], which nothing tells the host's programs of.
+fn comes(is: impl Fn() -> bool) -> bool {
     let end = Instant::now() + LIMIT;
     while !is() {
-        assert!(Instant::now() < end, "{what}");
+        if Instant::now() > end {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
+    true
+}
+
+/// Returns once `is` holds.
+fn until(what: &str, is: impl Fn() -> bool) {
+    assert!(comes(is), "{what}");
 }
 
 #[test]
@@ -362,7 +410,7 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     two.serve(first, FIRST);
     until("a server is not reached", || answers(FIRST));
     two.must(&["stop", second]);
-    until("the kernel of one that is off goes on", || {
+    two.until("the kernel of one that is off goes on", |two| {
         two.kernels() == 1
     });
     let alone = two.guests();
@@ -378,11 +426,7 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     two.serve(second, SECOND);
     until("a server is not reached", || answers(SECOND));
     assert!(two.guests() > alone, "the second one has no process");
-    assert_eq!(
-        two.kernels(),
-        2,
-        "each distribution has a kernel of its own"
-    );
+    two.has_kernels(2, "each distribution has a kernel of its own");
 
     let keep = "kept=$(date +%s) && echo $kept > /home/ana/kept && sync /home/ana/kept";
     let words = ["shell", "-d", second, "-u", "root", "--", "sh"];
@@ -405,10 +449,10 @@ fn l_fr13_one_ends_and_the_other_goes_on(two: &Two, first: &str, second: &str) {
     );
     assert_eq!(how["problem"], "");
     until("a server goes on in one that is off", || !answers(SECOND));
-    until("the processes of one that is off go on", || {
+    two.until("the processes of one that is off go on", |two| {
         two.guests() <= alone
     });
-    assert_eq!(two.kernels(), 1);
+    two.has_kernels(1, "the kernels that run");
     assert_eq!(two.how(first)["state"], "running");
     assert!(answers(FIRST), "the other one's server ended too");
     assert_eq!(two.say(first, "echo on"), "on");
@@ -528,7 +572,7 @@ fn l_fr14_l_fr15_one_is_copied_moved_and_removed_while_the_other_goes_on(
 fn l_fr13_all_end_and_a_question_starts_nothing(two: &Two) {
     assert_eq!(two.status()["state"], "running");
     two.must(&["stop", "--all"]);
-    until("a process of the guest's is left", || two.guests() == 0);
+    two.until("a process of the guest's is left", |two| two.guests() == 0);
     for _ in 0..2 {
         let status = two.status();
         assert_eq!(status["state"], "stopped");
@@ -564,7 +608,6 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     two.write(first, "/root/kept", "before");
     two.must(&["desktop", first, "add", &desktop]);
     let kept = |id: &str| two.dsl(&["shell", "-d", id, "-u", "root", "--", "cat", "/root/kept"]);
-    let alone = two.guests();
     // One that cannot be taken back while the kernel runs, one of the network's, and one for crashes.
     let settings = || {
         let of = "/proc/sys/kernel/yama/ptrace_scope /proc/sys/net/ipv4/icmp_echo_ignore_all \
@@ -572,11 +615,13 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
         two.say(first, &format!("cat {of}"))
     };
     let before = settings();
+    // What the distribution has alone, after it was asked all that it is asked again below.
+    let alone = two.guests();
 
     // Both are on, each with files of its own, on one kernel.
     two.must(&["start", &system]);
     assert!(two.guests() > alone, "the desktop has no process");
-    assert_eq!(two.kernels(), 1, "a desktop has a kernel of its own");
+    two.has_kernels(1, "a desktop has a kernel of its own");
     assert_eq!(kept(first).stdout, b"before");
     assert!(!kept(&system).status.success(), "they have the same files");
     // Its image leaves the kernel as it was, and nobody is in it who needs no password.
@@ -601,22 +646,26 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
         opened.until("password:", LIMIT);
         opened.type_in(PASSWORD);
     }
-    // `passwd` throws away what was typed before it is done, and says that it is.
+    // The password is asked for in a terminal of its own, which has every key until it closes. The user's
+    // shell is there once it shows where to type.
     opened.until("password updated", LIMIT);
+    opened.until("$ ", LIMIT);
     opened.type_in("sudo sh -c 'echo now-$(id -un)-$((40 + 3))'; exit\r");
+    // Its question, and not a word that is said before it: what is typed until then is thrown away.
+    opened.until("[sudo", LIMIT);
     opened.until("assword", LIMIT);
     opened.type_in(PASSWORD);
     opened.until("now-root-43", LIMIT);
-    opened.end();
+    assert_eq!(opened.end(), 0, "the first shell");
     assert_eq!(two.say(&system, "id -un"), "ana");
     two.fails(&["shell", "-d", &system, "--", "sudo", "-n", "true"]);
 
     // One that is off has no process, and what it is added to goes on.
     two.must(&["stop", &system]);
-    until("the processes of one that is off go on", || {
+    two.until("the processes of one that is off go on", |two| {
         two.guests() <= alone
     });
-    assert_eq!(two.kernels(), 1);
+    two.has_kernels(1, "the kernels that run");
     assert_eq!(kept(first).stdout, b"before");
 
     // It takes all of its files with it, and nothing of the distribution's.
@@ -628,7 +677,9 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     assert_eq!(kept(first).stdout, b"before");
 
     two.must(&["stop", first]);
-    until("the kernel goes on without a system", || two.guests() == 0);
+    two.until("the kernel goes on without a system", |two| {
+        two.guests() == 0
+    });
 }
 
 /// `DSL_TEST_DESKTOP` is one here that is packages of the distribution.
@@ -656,8 +707,10 @@ fn x_fr39_a_desktop_of_packages_comes_and_goes_among_the_same_files() {
         two.must(&["desktop", first, what, &desktop]);
         assert_eq!(two.dsl(&is_there).status.success(), has, "{what}");
         assert_eq!(two.say(first, "cat /root/kept"), "before");
-        assert_eq!(two.kernels(), 1);
+        two.has_kernels(1, "the kernels that run");
     }
     two.must(&["stop", first]);
-    until("the kernel goes on without a system", || two.guests() == 0);
+    two.until("the kernel goes on without a system", |two| {
+        two.guests() == 0
+    });
 }
