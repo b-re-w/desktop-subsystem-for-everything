@@ -28,12 +28,13 @@ pub enum Setting {
     Drives,
     WindowsPrograms,
     WindowsPath,
+    CudaRuntime,
 }
 
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Setting; 9] = [
+    pub const ALL: [Setting; 10] = [
         DefaultUser,
         BootCommand,
         HostName,
@@ -43,6 +44,7 @@ impl Setting {
         Drives,
         WindowsPrograms,
         WindowsPath,
+        CudaRuntime,
     ];
 
     /// What the `dsl` command, the settings app and the file on the host call it.
@@ -57,6 +59,7 @@ impl Setting {
             Drives => "drives",
             WindowsPrograms => "windows-programs",
             WindowsPath => "windows-path",
+            CudaRuntime => "cuda-runtime",
         }
     }
 
@@ -76,6 +79,8 @@ impl Setting {
             Drives => ("automount", "enabled"),
             WindowsPrograms => ("interop", "enabled"),
             WindowsPath => ("interop", "appendWindowsPath"),
+            // WSL has the section, and nothing like it in there.
+            CudaRuntime => ("gpu", "cudaRuntime"),
         }
     }
 
@@ -137,6 +142,7 @@ impl Settings {
             Drives => self.drives = Some(switch(value)?),
             WindowsPrograms => self.windows_programs = Some(switch(value)?),
             WindowsPath => self.windows_path = Some(switch(value)?),
+            CudaRuntime => self.cuda_runtime = Some(switch(value)?),
         }
         Ok(())
     }
@@ -154,6 +160,7 @@ impl Settings {
             Drives => word(self.drives),
             WindowsPrograms => word(self.windows_programs),
             WindowsPath => word(self.windows_path),
+            CudaRuntime => word(self.cuda_runtime),
         }
     }
 
@@ -202,6 +209,7 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
         drives: Some(opens(chosen.drives, first.drives)),
         windows_programs: Some(programs),
         windows_path: Some(programs && opens(chosen.windows_path, first.windows_path)),
+        cuda_runtime: own(chosen.cuda_runtime, first.cuda_runtime),
     }
 }
 
@@ -328,6 +336,18 @@ mod tests {
         let (first, wrong) = read("[time]\nuseWindowsTimezone=false\n");
         assert_eq!((wrong.len(), runs(&nothing, &first)), (0, Some(false)));
         assert_eq!(runs(&of(&[(TimeZone, "on")]), &first), Some(true));
+    }
+
+    #[test]
+    fn lfr8_the_hosts_cuda_runtime_is_a_programs_unless_someone_says_otherwise() {
+        let runs = |chosen: &Settings, first: &Settings| effective(chosen, first, false);
+        let nothing = Settings::default();
+        assert_eq!(runs(&nothing, &nothing).cuda_runtime, Some(true));
+        let (first, wrong) = read("[gpu]\ncudaRuntime=false\n");
+        assert_eq!(wrong.len(), 0);
+        assert_eq!(runs(&nothing, &first).cuda_runtime, Some(false));
+        let chosen = of(&[(CudaRuntime, "on")]);
+        assert_eq!(runs(&chosen, &first).cuda_runtime, Some(true));
     }
 
     #[test]

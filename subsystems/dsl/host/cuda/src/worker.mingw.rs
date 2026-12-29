@@ -14,26 +14,28 @@ use crate::service::{
     ANSWER, CUDA_LIBRARY, DONE, FILE, FIND, HEAD, LINE, NVML_LIBRARY, SHARE, UNSHARE,
 };
 use crate::ROOM;
-use crate::{cuda, nvml, word_at, Contents, Memory, Program};
+use crate::{cuda, nvml, published, word_at, Contents, Memory, Opened, Program};
 use dsl_cuda_calls::generate::{ERRORS, OUTPUT};
 use dsl_cuda_calls::ring::{Bell, Region, REGION};
 use dsl_cuda_calls::{
     variables, Ask, Hello, Library, LineKind, Shared, HANDLE as NAME, LONGEST_ENVIRONMENT, TAKEN,
 };
-use dsx_files::lent_file::{BorrowedFile, LentFile};
+use dsx_files::lent_file::{BorrowedFile, LentFile, MappedFile};
 use dsx_memory::{Borrowed, Lent};
 use dsx_process::pipe::{first_of, wide, Pipe, Under};
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{HANDLE, HMODULE};
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, TerminateProcess, PROCESS_DUP_HANDLE,
@@ -162,6 +164,23 @@ struct FileCame {
     done: FileDone,
 }
 
+/// A part of a file the program lent, as memory of this process.
+struct View {
+    /// Unmapped before the service is told.
+    view: MappedFile,
+    _done: FileDone,
+}
+
+impl Memory for View {
+    fn at(&self) -> u64 {
+        self.view.as_ptr() as u64
+    }
+
+    fn len(&self) -> u64 {
+        self.view.len()
+    }
+}
+
 impl Contents for FileLoan {
     fn before(&self, at: u64) -> usize {
         self.file.before(at)
@@ -202,6 +221,8 @@ struct This {
     /// The files, in the same way.
     files: Mutex<BTreeMap<(u64, u64), Vec<FileCame>>>,
     file_came: Condvar,
+    /// Where NVIDIA's libraries are that were fetched.
+    store: PathBuf,
     /// The program's line, and the answers that come over it, one question at a time.
     line: OnceLock<Pipe>,
     answers: Mutex<Receiver<u64>>,
@@ -236,23 +257,7 @@ impl Program for This {
     }
 
     fn lent_file(&self, address: u64, len: u64, pieces: usize) -> Option<Box<dyn Contents>> {
-        let mut files = locked(&self.files);
-        let came = loop {
-            if let Some(these) = files.get_mut(&(address, len)) {
-                let came = these.pop();
-                if these.is_empty() {
-                    files.remove(&(address, len));
-                }
-                break came?;
-            }
-            // As with memory.
-            files = self
-                .file_came
-                .wait(files)
-                .unwrap_or_else(|held| held.into_inner());
-        };
-        drop(files);
-        let FileCame { lent, lender, done } = came;
+        let FileCame { lent, lender, done } = self.file(address, len)?;
         let file = match &lender {
             Some(lender) => BorrowedFile::new(&lent, lender.as_handle(), pieces),
             None => Err(io::ErrorKind::NotConnected.into()),
@@ -263,6 +268,48 @@ impl Program for This {
                 self.say(&format!("a file a program lent cannot be read: {error}"));
                 None
             }
+        }
+    }
+
+    fn lent_view(&self, address: u64, len: u64) -> Option<Arc<dyn Memory>> {
+        let FileCame { lent, lender, done } = self.file(address, len)?;
+        let view = match &lender {
+            Some(lender) => MappedFile::new(&lent, lender.as_handle()),
+            None => Err(io::ErrorKind::NotConnected.into()),
+        };
+        match view {
+            Ok(view) => Some(Arc::new(View { view, _done: done })),
+            Err(error) => {
+                self.say(&format!("a file a program lent cannot be mapped: {error}"));
+                None
+            }
+        }
+    }
+
+    fn open_runtime(&self, version: &str, fetch: bool) -> Opened {
+        let package = &published::RUNTIME;
+        let found = match published::find(&self.store, package, version) {
+            None if !fetch => {
+                return match published::offer(&self.store, package, version) {
+                    Ok(line) => Opened::Later(line),
+                    Err(why) => Opened::None(format!(
+                        "this program needs NVIDIA's {} {version}, which this computer cannot \
+                         fetch: {why}",
+                        package.what
+                    )),
+                }
+            }
+            None => published::fetch(&self.store, package, version),
+            Some(file) => Ok(file),
+        };
+        let opened = found.and_then(|file| {
+            let module = load_file(&file).map_err(|why| format!("{}: {why}", file.display()))?;
+            self.say(&format!("a program uses {}", file.display()));
+            Ok(module as usize)
+        });
+        match opened {
+            Ok(module) => Opened::Here(Box::new(move |name| find(module as HMODULE, name))),
+            Err(why) => Opened::None(why),
         }
     }
 
@@ -349,6 +396,9 @@ fn standard(file: impl AsHandle) -> io::Result<File> {
 }
 
 fn run() -> io::Result<()> {
+    let store = std::env::args_os()
+        .nth(1)
+        .ok_or(io::ErrorKind::InvalidInput)?;
     let mut input = standard(io::stdin())?;
     let service = Mutex::new(standard(io::stdout())?);
     let log = Mutex::new(standard(io::stderr())?);
@@ -364,6 +414,7 @@ fn run() -> io::Result<()> {
         came: Condvar::new(),
         files: Mutex::default(),
         file_came: Condvar::new(),
+        store: store.into(),
         line: OnceLock::new(),
         answers: Mutex::new(answers),
         order: Order::default(),
@@ -467,6 +518,25 @@ fn opened(process: u32) -> io::Result<OwnedHandle> {
 }
 
 impl This {
+    /// Waits for a file the program lent.
+    fn file(&self, address: u64, len: u64) -> Option<FileCame> {
+        let mut files = locked(&self.files);
+        loop {
+            if let Some(these) = files.get_mut(&(address, len)) {
+                let came = these.pop();
+                if these.is_empty() {
+                    files.remove(&(address, len));
+                }
+                return came;
+            }
+            // As with memory.
+            files = self
+                .file_came
+                .wait(files)
+                .unwrap_or_else(|held| held.into_inner());
+        }
+    }
+
     fn tell(&self, kind: u64, number: u64, bytes: &[u8]) -> io::Result<()> {
         let mut message = Vec::with_capacity(HEAD + bytes.len());
         for word in [kind, number, bytes.len() as u64] {
@@ -616,6 +686,24 @@ fn load(name: &str) -> io::Result<HMODULE> {
     if module.is_null() {
         let error = io::Error::last_os_error();
         return Err(io::Error::other(format!("loading {name}: {error}")));
+    }
+    Ok(module)
+}
+
+/// Opens one of NVIDIA's libraries by its whole path, and those it needs from its own folder and the
+/// host's.
+fn load_file(file: &Path) -> io::Result<HMODULE> {
+    let name: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a path that ends with a zero.
+    let module = unsafe {
+        LoadLibraryExW(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(io::Error::last_os_error());
     }
     Ok(module)
 }

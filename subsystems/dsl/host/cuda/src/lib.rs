@@ -29,6 +29,9 @@ pub mod serve;
 const ROOM: u32 = 4096;
 
 #[cfg(windows)]
+#[path = "published.mingw.rs"]
+mod published;
+#[cfg(windows)]
 #[path = "service.mingw.rs"]
 pub mod service;
 #[cfg(windows)]
@@ -101,6 +104,17 @@ pub trait Contents {
     fn end(&mut self, piece: usize, at: u64) -> io::Result<usize>;
 }
 
+/// What gives a library's function of a name, or null.
+pub type Find = Box<dyn FnMut(&'static str) -> *const ()>;
+
+/// What became of asking for one of NVIDIA's libraries. Lines are for the person at the program.
+pub enum Opened {
+    Here(Find),
+    /// It has to be fetched first, which the line says with what there is to know.
+    Later(String),
+    None(String),
+}
+
 /// What the memory for [`Contents`] is multiples of.
 pub const WHOLE: usize = 4096;
 
@@ -127,6 +141,11 @@ pub trait Program: Send + Sync {
     fn close(&self, handle: u64);
     /// Where a line for the log goes.
     fn say(&self, line: &str);
+    /// Waits for the part of a file the program lent from `address` on, to have it in memory as the
+    /// file is. `None` when it will not come, or cannot be had so.
+    fn lent_view(&self, address: u64, len: u64) -> Option<Arc<dyn Memory>>;
+    /// Opens NVIDIA's CUDA runtime of a version on the host, and fetches it before if it may.
+    fn open_runtime(&self, version: &str, fetch: bool) -> Opened;
     /// Whether the driver printed something for the program (what its kernels print), as
     /// `OUTPUT` and `ERRORS` of the calls.
     fn printed(&self) -> u64;

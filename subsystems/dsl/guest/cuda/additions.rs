@@ -40,6 +40,13 @@ const FIRST: &str = "/run/dsl/cuda";
 const ORDER: &str = "/etc/ld.so.conf.d/00-dsl-cuda.conf";
 /// The loader's list, as `ldconfig` makes it.
 const LIST: &str = "etc/ld.so.cache";
+/// What a program's loader asks (`audit/`), in the distribution's memory: every program opens it.
+const AUDIT: &str = "/usr/lib/dsl-cuda/audit.so";
+/// Tells the user's own systemd of it, and so whatever that starts.
+const ENVIRONMENT: &str = "/usr/lib/environment.d/60-dsl-cuda.conf";
+/// The variable that names it to a loader.
+const VARIABLE: &str = "LD_AUDIT";
+
 /// What makes the list anew at a start that finds one without [`FIRST`].
 const LIST_UNIT: &str = "dsl-cuda-libraries.service";
 
@@ -57,6 +64,10 @@ pub fn additions() -> Vec<Addition> {
         open_to_all(SERVICE);
         if mounted(driver::OWN_FOLDER) {
             links.extend(own(TRIPLET));
+            let place = Path::new(HERE).join(driver::OWN_FOLDER);
+            if let Ok(audit) = std::fs::read(place.join(driver::AUDIT)) {
+                additions.extend(instead(audit));
+            }
             if crate::parts::host_has_programs() {
                 additions.extend(manager());
             }
@@ -108,6 +119,44 @@ fn firsts(additions: &[Addition]) -> impl Iterator<Item = &str> {
         Addition::Link { path, .. } => path.strip_prefix(FIRST)?.strip_prefix('/'),
         _ => None,
     })
+}
+
+/// What gives a program that comes with a CUDA runtime of its own this subsystem's: the libraries, and
+/// what has its loader take them. That is told to the shells and the services of a user, and to
+/// nothing of the system's.
+fn instead(audit: Vec<u8>) -> Vec<Addition> {
+    let links = driver::INSTEAD.iter().map(|name| Addition::Link {
+        path: format!("{FIRST}/{name}"),
+        target: format!("{THERE}/{}/{name}", driver::OWN_FOLDER),
+    });
+    let file = |path: &str, bytes| Addition::File {
+        path: path.to_owned(),
+        bytes,
+        mode: 0o644,
+    };
+    // One that the user has already goes on, before this.
+    let text = format!("{VARIABLE}=${{{VARIABLE}:+${VARIABLE}:}}{AUDIT}\n");
+    links
+        .chain([file(AUDIT, audit), file(ENVIRONMENT, text.into_bytes())])
+        .collect()
+}
+
+/// Whether an entry at `path` is of what [`instead`] adds, which the user can turn off.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn is_instead(path: &str) -> bool {
+    let name = path
+        .strip_prefix(FIRST)
+        .and_then(|rest| rest.strip_prefix('/'));
+    [AUDIT, ENVIRONMENT].contains(&path) || name.is_some_and(|name| driver::INSTEAD.contains(&name))
+}
+
+/// What a shell starts with for it, in the distribution it runs in.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn environment() -> Option<(&'static str, &'static str)> {
+    let on = [AUDIT, ENVIRONMENT]
+        .iter()
+        .all(|path| Path::new(path).is_file());
+    on.then_some((VARIABLE, AUDIT))
 }
 
 /// `nvidia-smi` of a Windows host. The one that its driver has for Linux speaks only with
@@ -327,6 +376,36 @@ mod tests {
         assert!(target(&additions, "/usr/bin/nvidia-smi").is_some());
         assert!(file(&additions, ORDER).is_some());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn lfr8_a_program_with_a_runtime_of_its_own_has_the_guests_and_nothing_does_when_it_is_off() {
+        let additions = instead(vec![1, 2]);
+        assert_eq!(
+            target(&additions, "/run/dsl/cuda/libcudart.so.12"),
+            Some("/run/dsl/parts/cuda/cuda-libraries/libcudart.so.12")
+        );
+        let environment = file(&additions, ENVIRONMENT).unwrap();
+        let line = "LD_AUDIT=${LD_AUDIT:+$LD_AUDIT:}/usr/lib/dsl-cuda/audit.so\n";
+        assert_eq!(environment, (line, 0o644));
+        // The same places as in the library itself.
+        let audit = include_str!("audit/src/lib.rs");
+        assert!(audit.contains(&format!("concat!(\"{FIRST}/\", $name")));
+        for name in driver::INSTEAD.iter().chain(&driver::OWN) {
+            assert!(audit.contains(&format!("\"{name}\"")), "{name}");
+        }
+        for addition in &additions {
+            let (Addition::File { path, .. } | Addition::Link { path, .. }) = addition else {
+                panic!("nothing starts for it");
+            };
+            assert!(is_instead(path), "{path}");
+        }
+        for addition in placed(own(TRIPLET), TRIPLET) {
+            let (Addition::File { path, .. } | Addition::Link { path, .. }) = addition else {
+                panic!();
+            };
+            assert!(!is_instead(&path), "{path}");
+        }
     }
 
     #[test]

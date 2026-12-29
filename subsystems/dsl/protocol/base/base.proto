@@ -115,6 +115,8 @@ message Settings {
   optional bool windows_path = 8;
   // Whether the distribution has the host's time zone.
   optional bool time_zone = 9;
+  // Whether a program that comes with a CUDA runtime of its own has the host's in its place.
+  optional bool cuda_runtime = 10;
 }
 
 // The guest is to start a distribution that does not run. It answers with SettingsRead, and then

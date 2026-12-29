@@ -20,8 +20,23 @@ pub mod wire;
 pub const CUDA: &str = include_str!("../cuda.calls");
 /// Which function `cuGetProcAddress` gives for a name, by the version asked for.
 pub const CUDA_ADDRESSES: &str = include_str!("../cuda.addresses");
+/// The CUDA runtime, which stands on the driver API.
+pub const RUNTIME: &str = include_str!("../runtime.calls");
 /// The management library.
 pub const NVML: &str = include_str!("../nvml.calls");
+
+/// The definition of the runtime's calls, which have numbers of their own beside the driver's.
+pub fn runtime() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("runtime", 1, RUNTIME)
+}
+
+/// What both sides compare when they meet: the definitions of all that goes over one connection.
+pub fn hash(library: Library) -> Result<u64, String> {
+    Ok(match library {
+        Library::Cuda => runtime()?.hash(),
+        Library::Nvml => generate::Table::parse(NVML)?.hash(),
+    })
+}
 
 /// Which library a connection is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +72,11 @@ pub enum LineKind {
     /// there, and has the memory for as long as anyone has the file.
     Shared = 2,
 }
+
+/// What the guest hears when it asks for one of NVIDIA's libraries on the host: it has to be fetched
+/// first, or cannot be had. What there is to say to the person comes with both.
+pub const LATER: i32 = -1;
+pub const NONE: i32 = -2;
 
 /// How many bytes a program gives another for it to open memory or an event of the GPU.
 pub const HANDLE: usize = 64;

@@ -16,6 +16,7 @@
 //! - [`launch`]: kernels and their arguments;
 //! - [`graph`]: nodes of graphs, and streams that are being captured;
 //! - [`sharing`]: memory and events another program of the guest opens;
+//! - [`joined`]: what the runtime and the libraries on it, files of their own, ask of this one;
 //! - [`callback`]: functions of the program that the driver calls;
 //! - [`tables`]: `cuGetProcAddress` and `cuGetExportTable`.
 
@@ -24,6 +25,7 @@ mod context;
 mod copy;
 mod graph;
 mod image;
+mod joined;
 mod launch;
 mod memory;
 mod sharing;
@@ -38,7 +40,7 @@ use dsl_cuda_link::{told, Bytes, Errors, Lines};
 /// This process's lines to the host.
 pub static LINES: Lines = Lines::new(
     Library::Cuda,
-    calls::HASH,
+    calls::TOGETHER,
     Errors {
         unsupported: calls::UNSUPPORTED,
         lost: calls::LOST,

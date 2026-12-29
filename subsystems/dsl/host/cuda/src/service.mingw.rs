@@ -18,8 +18,7 @@
 
 use crate::shares::{Name, Shares};
 use crate::ROOM;
-use dsl_cuda_calls::generate::Table;
-use dsl_cuda_calls::{Hello, Library, LineKind, Shared as What, CUDA, HANDLE as NAME, NVML, TAKEN};
+use dsl_cuda_calls::{hash, Hello, Library, LineKind, Shared as What, HANDLE as NAME, TAKEN};
 use dsx_files::lent_file::LentFile;
 use dsx_memory::Lent;
 use dsx_process::pipe::{event, first_of, raw, set, Allowed, Pipe, Under};
@@ -95,6 +94,8 @@ struct Shared {
     place: String,
     allowed: Allowed,
     worker: PathBuf,
+    /// Where the workers keep what they fetched of NVIDIA's libraries.
+    store: PathBuf,
     /// The workers by what the programs of the guest are known by.
     workers: Mutex<HashMap<[u64; 2], Arc<Worker>>>,
     shares: Mutex<Shares>,
@@ -113,8 +114,8 @@ struct Worker {
 impl Service {
     /// Begins to listen for programs of the guest, whose kernel's process the host calls `kernel`
     /// (`Container::kernel_of` of the core): that one connects for each of them. `worker` is the
-    /// program that is started for each.
-    pub fn start(kernel: &str, worker: &Path) -> io::Result<Self> {
+    /// program that is started for each, and `store` the folder it has NVIDIA's libraries in.
+    pub fn start(kernel: &str, worker: &Path, store: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let place = format!(
             r"\\.\pipe\dsl-cuda-{}-{}",
@@ -126,15 +127,18 @@ impl Service {
         let allowed = Allowed::new(&format!(
             "D:P(A;;GA;;;{user})(A;;GRGW;;;{kernel})S:(ML;;NW;;;LW)"
         ))?;
-        let hash = |calls| Table::parse(calls).map(|table| table.hash());
         let wrong = |error| io::Error::other(format!("the definition of the calls: {error}"));
         let shared = Arc::new(Shared {
             place: place.clone(),
             allowed,
             worker: worker.to_owned(),
+            store: store.to_owned(),
             workers: Mutex::default(),
             shares: Mutex::default(),
-            hashes: [hash(CUDA).map_err(wrong)?, hash(NVML).map_err(wrong)?],
+            hashes: [
+                hash(Library::Cuda).map_err(wrong)?,
+                hash(Library::Nvml).map_err(wrong)?,
+            ],
         });
         let first = Pipe::listen(&place, Some(&shared.allowed), true, ROOM)?;
         let stop = Arc::new(event()?);
@@ -278,6 +282,7 @@ impl Shared {
         let loans = Pipe::listen(&place, Some(&self.allowed), true, ROOM)?;
         let (output, theirs) = Pipe::pair(&format!("{place}.done"), ROOM)?;
         let mut child = Command::new(&self.worker)
+            .arg(&self.store)
             .stdin(Stdio::piped())
             .stdout(Stdio::from(theirs))
             .creation_flags(CREATE_NO_WINDOW)
@@ -543,7 +548,7 @@ mod tests {
     fn l_fr8_only_this_user_and_the_kernels_process_connect() {
         // As the core names a kernel's process.
         let kernel = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
-        let service = Service::start(kernel, Path::new("none")).unwrap();
+        let service = Service::start(kernel, Path::new("none"), Path::new("none")).unwrap();
         let pipe = std::fs::File::options()
             .read(true)
             .write(true)

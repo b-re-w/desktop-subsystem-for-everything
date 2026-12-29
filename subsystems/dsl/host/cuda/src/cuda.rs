@@ -8,6 +8,7 @@
 use crate::handles::Handles;
 use crate::serve::Library;
 use crate::{half_at, put_word, word_at, Bytes, Memory, Program, WHOLE};
+use dsl_cuda_calls::generate::EACH;
 use dsl_cuda_calls::wire::{Malformed, Pointed, Reader, Writer};
 use dsl_cuda_calls::Shared;
 use std::alloc::{alloc, dealloc, Layout};
@@ -32,6 +33,9 @@ mod calls {
 use calls::{name, HANDLE, INVALID, UNSUPPORTED};
 pub use calls::{Api, Kind, HASH};
 
+#[path = "runtime.rs"]
+mod runtime;
+
 /// `CUresult`, those this code says or looks for.
 const OUT_OF_MEMORY: i32 = 2;
 const CONTEXT_DESTROYED: i32 = 709;
@@ -52,6 +56,7 @@ pub struct Process {
     said: Mutex<BTreeSet<String>>,
     proof: Mutex<Proof>,
     names: Mutex<Names>,
+    runtime: runtime::Runtime,
 }
 
 /// What the program shared, by what it is and its address or handle: the context it was in, and
@@ -221,6 +226,7 @@ impl Process {
             said: Mutex::new(BTreeSet::new()),
             proof: Mutex::default(),
             names: Mutex::default(),
+            runtime: runtime::Runtime::default(),
         })
     }
 
@@ -303,15 +309,21 @@ impl Library for State {
         let device = half_at(from.rest(), 0) as i32;
         let first = word_at(from.rest(), 0);
         // SAFETY: the library's functions are what their names say, as who loaded it said.
-        let result = unsafe { calls::run(self, call, from, to) }?;
-        let line = locked(&self.process.proof).after(name(call), device as u32, result);
+        let result = unsafe {
+            match call / EACH {
+                0 => calls::run(self, call, from, to),
+                1 => runtime::calls::run(self, call, from, to),
+                _ => Err(Malformed),
+            }
+        }?;
+        let line = locked(&self.process.proof).after(called(call), device as u32, result);
         if let Some(line) = line {
             self.process.program.say(&line);
         }
         if result == 0 {
-            self.process.ended(name(call), first);
+            self.process.ended(called(call), first);
         }
-        if result == 0 && LAST.iter().any(|last| name(call).starts_with(last)) {
+        if result == 0 && LAST.iter().any(|last| called(call).starts_with(last)) {
             self.context_may_be_gone(device);
         }
         Ok(result)
@@ -327,8 +339,16 @@ impl Library for State {
             "Release",
             "Unload",
         ];
-        let name = name(call);
+        let name = called(call);
         name == "reach" || WAITS.iter().any(|waits| name.contains(waits))
+    }
+}
+
+/// The name of a call of any of the libraries.
+fn called(call: u32) -> &'static str {
+    match call / EACH {
+        0 => name(call),
+        _ => runtime::calls::name(call),
     }
 }
 
