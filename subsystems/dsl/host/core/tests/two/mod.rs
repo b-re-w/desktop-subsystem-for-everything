@@ -608,7 +608,6 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     two.write(first, "/root/kept", "before");
     two.must(&["desktop", first, "add", &desktop]);
     let kept = |id: &str| two.dsl(&["shell", "-d", id, "-u", "root", "--", "cat", "/root/kept"]);
-    let alone = two.guests();
     // One that cannot be taken back while the kernel runs, one of the network's, and one for crashes.
     let settings = || {
         let of = "/proc/sys/kernel/yama/ptrace_scope /proc/sys/net/ipv4/icmp_echo_ignore_all \
@@ -616,6 +615,8 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
         two.say(first, &format!("cat {of}"))
     };
     let before = settings();
+    // What the distribution has alone, after it was asked all that it is asked again below.
+    let alone = two.guests();
 
     // Both are on, each with files of its own, on one kernel.
     two.must(&["start", &system]);
@@ -645,13 +646,17 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
         opened.until("password:", LIMIT);
         opened.type_in(PASSWORD);
     }
-    // `passwd` throws away what was typed before it is done, and says that it is.
+    // The password is asked for in a terminal of its own, which has every key until it closes. The user's
+    // shell is there once it shows where to type.
     opened.until("password updated", LIMIT);
+    opened.until("$ ", LIMIT);
     opened.type_in("sudo sh -c 'echo now-$(id -un)-$((40 + 3))'; exit\r");
+    // Its question, and not a word that is said before it: what is typed until then is thrown away.
+    opened.until("[sudo", LIMIT);
     opened.until("assword", LIMIT);
     opened.type_in(PASSWORD);
     opened.until("now-root-43", LIMIT);
-    opened.end();
+    assert_eq!(opened.end(), 0, "the first shell");
     assert_eq!(two.say(&system, "id -un"), "ana");
     two.fails(&["shell", "-d", &system, "--", "sudo", "-n", "true"]);
 
@@ -672,7 +677,9 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     assert_eq!(kept(first).stdout, b"before");
 
     two.must(&["stop", first]);
-    until("the kernel goes on without a system", || two.guests() == 0);
+    two.until("the kernel goes on without a system", |two| {
+        two.guests() == 0
+    });
 }
 
 /// `DSL_TEST_DESKTOP` is one here that is packages of the distribution.
