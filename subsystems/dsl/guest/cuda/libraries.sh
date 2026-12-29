@@ -60,7 +60,8 @@ echo "{ global: la_version; la_objsearch; local: *; };" > "$versions"
     -Wl,--build-id=none -Wl,--gc-sections -Wl,--strip-all "$object"
 rm "$object" "$versions"
 for library in "$folder"/*; do
-    asked="$(grep -aoE 'GLIBC_2\.[0-9]+' "$library" | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+    # One of them needs no C library at all, which is no error.
+    asked="$({ grep -aoE 'GLIBC_2\.[0-9]+' "$library" || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
     if [ "$(printf '%s\n' "$asked" "$oldest" | sort -V | tail -n 1)" != "$oldest" ]; then
         echo "$(basename "$library") needs glibc $asked, and a distribution has $oldest" >&2
         exit 1
