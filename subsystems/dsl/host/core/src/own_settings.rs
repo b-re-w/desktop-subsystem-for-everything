@@ -40,6 +40,27 @@ pub fn shown() -> impl Iterator<Item = Setting> {
     })
 }
 
+/// Those the settings app shows on this computer.
+pub fn in_app() -> impl Iterator<Item = Setting> {
+    in_app_with(has_cuda())
+}
+
+/// Without NVIDIA's driver no program uses CUDA, so a switch of its runtime would do nothing. `dsl option`
+/// still sets it, for a computer that gets the driver later.
+fn in_app_with(cuda: bool) -> impl Iterator<Item = Setting> {
+    shown().filter(move |setting| cuda || *setting != Setting::CudaRuntime)
+}
+
+#[cfg(windows)]
+fn has_cuda() -> bool {
+    dsl_host_cuda::service::has_driver()
+}
+
+#[cfg(not(windows))]
+fn has_cuda() -> bool {
+    false
+}
+
 fn parse(text: &str) -> Settings {
     let mut settings = Settings::default();
     for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
@@ -199,6 +220,18 @@ mod tests {
         assert_eq!(shown(), "play");
         assert_eq!(now(&state, "a").host_name.as_deref(), Some("work"));
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr8_the_app_shows_the_cuda_runtime_only_where_nvidias_driver_is() {
+        let runtime = |mut all: Box<dyn Iterator<Item = Setting>>| {
+            all.any(|setting| setting == Setting::CudaRuntime)
+        };
+        assert!(!runtime(Box::new(in_app_with(false))));
+        assert_eq!(runtime(Box::new(in_app_with(true))), cfg!(windows));
+        // Nothing else goes with it.
+        let others = |cuda| in_app_with(cuda).filter(|one| *one != Setting::CudaRuntime);
+        assert!(others(false).eq(others(true)));
     }
 
     #[test]

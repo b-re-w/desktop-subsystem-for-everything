@@ -188,7 +188,8 @@ class Bundles(unittest.TestCase):
 
     def test_x_nfr6_every_dotnet_package_is_known(self):
         projects = [*(PACKAGING / "windows").rglob("*.csproj"), *(ROOT / "dsx/setup").rglob("*.csproj"), *(ROOT / "apps/settings/windows").rglob("*.csproj"),
-                    *(ROOT / "apps/settings/windows").rglob("*.props")]
+                    *(ROOT / "apps/settings/windows").rglob("*.props"), *(ROOT / "dsx/settings").rglob("*.csproj"),
+                    *(ROOT / "dsx/settings").rglob("*.props")]
         found = set()
         for project in projects:
             if ".Tests" not in project.name:

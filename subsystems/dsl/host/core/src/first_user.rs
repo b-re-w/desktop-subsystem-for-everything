@@ -92,6 +92,75 @@ pub fn set_up(state: &Path, id: &str) -> Result<(), String> {
     settle(state, id, &mut Here { state, id })
 }
 
+/// Sets up the default user of the distribution `id` with a name and a password that were asked for
+/// elsewhere, as the settings app does. As at the first opening, nothing is done when there is one already, and
+/// a person that the distribution has is taken.
+pub fn set_up_with(state: &Path, id: &str, user: &str, password: &str) -> Result<(), String> {
+    if !is_new_name(user) {
+        return Err(NO_NAME.to_owned());
+    }
+    if !is_needed(state, id) {
+        return Ok(());
+    }
+    opener::start(state, id)?;
+    let mut given = Given {
+        here: Here { state, id },
+        user,
+        password,
+        asked: false,
+    };
+    settle(state, id, &mut given)
+}
+
+/// What the name of a new user is.
+const NO_NAME: &str = "A username starts with a lowercase letter or an underscore, and has only \
+                       lowercase letters, digits, underscores and dashes, 32 at most.";
+
+/// The answers that were given before.
+struct Given<'a> {
+    here: Here<'a>,
+    user: &'a str,
+    password: &'a str,
+    asked: bool,
+}
+
+impl Asks for Given<'_> {
+    fn users(&mut self) -> Result<String, String> {
+        self.here.users()
+    }
+
+    fn make(&mut self, user: &str) -> Result<i32, String> {
+        let code = commands::add_user_with(self.here.state, self.here.id, user, self.password)?;
+        match code {
+            NAME_NOT_TAKEN => Err(format!("{} does not take the name {user}", self.here.id)),
+            GIVEN_UP => Err(format!("{} did not take the password", self.here.id)),
+            code => Ok(code),
+        }
+    }
+
+    fn host_user(&self) -> String {
+        String::new()
+    }
+
+    fn say(&mut self, _: &str) {}
+
+    fn ask(&mut self, _: &str) -> Result<Option<String>, String> {
+        // It is answered once: nobody is there to be asked for another.
+        let first = !std::mem::replace(&mut self.asked, true);
+        Ok(first.then(|| self.user.to_owned()))
+    }
+}
+
+/// The name that is offered for the first user on this computer.
+pub fn offered_name() -> String {
+    suggestion(&host_name())
+}
+
+fn host_name() -> String {
+    let named = ["USERNAME", "USER"].map(|name| std::env::var(name).ok());
+    named.into_iter().flatten().next().unwrap_or_default()
+}
+
 /// What setting up a user asks of the distribution, and of the user.
 trait Asks {
     /// The distribution's `/etc/passwd`.
@@ -137,10 +206,7 @@ fn new_user(id: &str, asks: &mut impl Asks) -> Result<String, String> {
             typed => typed,
         };
         if !is_new_name(user) {
-            asks.say(
-                "A username starts with a lowercase letter or an underscore, and has only \
-                 lowercase letters, digits, underscores and dashes, 32 at most.",
-            );
+            asks.say(NO_NAME);
             continue;
         }
         match asks.make(user)? {
@@ -215,8 +281,7 @@ impl Asks for Here<'_> {
     }
 
     fn host_user(&self) -> String {
-        let named = ["USERNAME", "USER"].map(|name| std::env::var(name).ok());
-        named.into_iter().flatten().next().unwrap_or_default()
+        host_name()
     }
 
     fn say(&mut self, line: &str) {

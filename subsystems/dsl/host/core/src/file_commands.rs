@@ -10,7 +10,7 @@ use crate::export::{self, Compress};
 use crate::install::{self, size, Computer, Source};
 use crate::{import, layout, limit};
 
-pub const USAGE: &str = "dsl install [--from-file <file>] [--location <folder>] [<id>] | \
+pub const USAGE: &str = "dsl install [--json] [--from-file <file>] [--location <folder>] [<id>] | \
      dsl export <id> <file>|- [--gzip|--xz] | dsl import [--location <folder>] <name> <file>|- | \
      dsl move <id> <folder> | dsl limit <id> [<size>|none]";
 
@@ -32,7 +32,9 @@ pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
             };
             give_out(state, id, file, compress)
         }
-        ["move", id, folder] => install::relocate(state, id, Path::new(folder), &mut Computer),
+        ["move", id, folder] => {
+            install::relocate(state, id, Path::new(folder), &mut Computer::default())
+        }
         ["limit", id] => show_limit(state, id),
         ["limit", id, most] => set_limit(state, id, most),
         _ => return None,
@@ -44,12 +46,21 @@ struct InstallWords<'a> {
     id: Option<&'a str>,
     file: Option<&'a str>,
     location: Option<&'a str>,
+    /// Says how far it is as lines of JSON, and stops when its input ends.
+    as_json: bool,
 }
 
 impl<'a> InstallWords<'a> {
     fn parse(mut words: &[&'a str]) -> Option<InstallWords<'a>> {
         let mut asked = InstallWords::default();
         while let [first, rest @ ..] = words {
+            if *first == "--json" {
+                if std::mem::replace(&mut asked.as_json, true) {
+                    return None;
+                }
+                words = rest;
+                continue;
+            }
             let (given, value, rest) = match (*first, rest) {
                 ("--from-file" | "--image", [file, rest @ ..]) => (&mut asked.file, *file, rest),
                 ("--location", [folder, rest @ ..]) => (&mut asked.location, *folder, rest),
@@ -99,7 +110,25 @@ fn add(state: &Path, asked: &InstallWords<'_>) -> Result<(), String> {
             distros::offered_pin(id, Processor::host()).map_err(|why| why.to_string())?
         }
     };
-    install::install(state, &pin, source, &mut Computer)
+    let as_json = asked.as_json;
+    if as_json {
+        end_with_input()?;
+    }
+    install::install(state, &pin, source, &mut Computer { as_json })
+}
+
+/// Has this program end once its input does: whoever reads its lines stopped it, or is gone however that
+/// ended. What was downloaded until then is kept for the next try, as after any other end.
+fn end_with_input() -> Result<(), String> {
+    let wait = || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(1);
+    };
+    std::thread::Builder::new()
+        .name("input".into())
+        .spawn(wait)
+        .map(drop)
+        .map_err(|why| why.to_string())
 }
 
 fn check_installed(state: &Path, id: &str) -> Result<(), String> {
@@ -111,7 +140,14 @@ fn check_installed(state: &Path, id: &str) -> Result<(), String> {
 
 fn take_in(state: &Path, name: &str, file: &str, location: Option<&Path>) -> Result<(), String> {
     let take = |from: &mut dyn Read, length| {
-        import::import(state, name, from, length, location, &mut Computer)
+        import::import(
+            state,
+            name,
+            from,
+            length,
+            location,
+            &mut Computer::default(),
+        )
     };
     if file == "-" {
         return take(&mut std::io::stdin().lock(), None);
@@ -165,6 +201,7 @@ mod tests {
             id: Some("ubuntu-26.04"),
             file: Some("image.xz"),
             location: Some("D:/linux"),
+            as_json: false,
         };
         for words in [
             [
@@ -185,7 +222,20 @@ mod tests {
             assert_eq!(InstallWords::parse(&words).as_ref(), Some(&whole));
         }
         assert_eq!(InstallWords::parse(&[]), Some(InstallWords::default()));
-        for words in [&["--location"][..], &["a", "b"], &["--new"]] {
+        let told = InstallWords {
+            id: Some("ubuntu-26.04"),
+            as_json: true,
+            ..InstallWords::default()
+        };
+        for words in [["--json", "ubuntu-26.04"], ["ubuntu-26.04", "--json"]] {
+            assert_eq!(InstallWords::parse(&words).as_ref(), Some(&told));
+        }
+        for words in [
+            &["--location"][..],
+            &["a", "b"],
+            &["--new"],
+            &["--json", "--json"],
+        ] {
             assert_eq!(InstallWords::parse(words), None);
         }
     }
