@@ -42,7 +42,7 @@ use protocol::dsl_x11_window_v1::{self, DslX11WindowV1};
 struct Over {
     object: DslX11WindowV1,
     surface: WlSurface,
-    /// The window, as the X server numbers it.
+    /// The app's window, as the X server numbers it.
     window: u32,
     /// Where it lies in the window, in the X server's pixels.
     place: (i32, i32),
@@ -136,6 +136,14 @@ impl Dispatch<DslX11WindowManagerV1, ()> for State {
             y,
         } = request
         {
+            // The window manager put the app's window into one of its own when it was shown.
+            let of_the_app = state.windows.values().find_map(|shown| match &shown.role {
+                Role::X11(shown) if shown.mapped_window_id() == Some(window) => {
+                    Some(shown.window_id())
+                }
+                _ => None,
+            });
+            let window = of_the_app.unwrap_or(window);
             state.overs.0.push(Over {
                 object: init.init(id, ()),
                 surface,
