@@ -188,6 +188,17 @@ impl Mixed {
             }
         }
     }
+
+    /// The renderer shows this window no longer, if it did.
+    fn leave_renderer(&mut self, display: u32) {
+        let Some(own) = self.own.get(&display).copied() else {
+            return;
+        };
+        self.renderer(|gpu, _| match gpu.displays.remove(&own) {
+            Some(_) => gpu.link.renderer.destroy_display(own | NO_SECURE_LAYER),
+            None => Ok(()),
+        });
+    }
 }
 
 impl Screen for Mixed {
@@ -312,12 +323,8 @@ impl Screen for Mixed {
     }
 
     fn destroy_display(&mut self, display: u32) -> io::Result<()> {
-        if let Some(own) = self.own.remove(&display) {
-            self.renderer(|gpu, _| match gpu.displays.remove(&own) {
-                Some(_) => gpu.link.renderer.destroy_display(own | NO_SECURE_LAYER),
-                None => Ok(()),
-            });
-        }
+        self.leave_renderer(display);
+        self.own.remove(&display);
         self.memory.destroy_display(display)
     }
 
@@ -329,6 +336,8 @@ impl Screen for Mixed {
         changed: Option<Rect>,
     ) -> io::Result<()> {
         if !is_shared(image) && !self.drawn.contains(&image) {
+            // The renderer's last frame of it would keep its textures.
+            self.leave_renderer(display);
             return self.memory.post(display, image, size, changed);
         }
         let Some(own) = self.own.get(&display).copied() else {
