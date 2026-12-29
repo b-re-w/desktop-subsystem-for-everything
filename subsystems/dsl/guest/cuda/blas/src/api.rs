@@ -152,8 +152,19 @@ pub mod exports {
 
     pub unsafe fn cublasDestroy_v2(handle: u64) -> i32 {
         let result = wire::cublasDestroy_v2(handle);
-        if ANY.load(Ordering::Acquire) {
-            said_mut().there.remove(&handle);
+        let mut said = said_mut();
+        said.there.remove(&handle);
+        said.streams.remove(&handle);
+        result
+    }
+
+    pub unsafe fn cublasSetStream_v2(handle: u64, stream: u64) -> i32 {
+        if said().streams.get(&handle) == Some(&stream) {
+            return 0;
+        }
+        let result = wire::cublasSetStream_v2(handle, stream);
+        if result == 0 {
+            said_mut().streams.insert(handle, stream);
         }
         result
     }
