@@ -12,9 +12,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use dsl_base_protocol::settings::host_name_of;
 use dsl_base_protocol::types::{
-    DisksRemoved, DistributionEnded, DistributionUp, MemoryUse, SettingsRead, ShellNotOpened,
-    StartDistribution,
+    DisksRemoved, DistributionEnded, DistributionUp, MemoryUse, Settings, SettingsRead,
+    ShellNotOpened, StartDistribution,
 };
 use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
 use dsl_integration::watch;
@@ -72,6 +73,8 @@ struct Running {
     programs: Option<Programs>,
     /// Whether it has the host's time zone.
     follows_time_zone: bool,
+    /// Its settings when it is called as the host is.
+    follows_host_name: Option<Settings>,
     /// Whether it was asked to end.
     asked: bool,
 }
@@ -235,6 +238,7 @@ fn run() -> io::Result<()> {
         leaving: Vec::new(),
         is_idle: false,
         time_zone: Vec::new(),
+        host_name: String::new(),
         next_job: None,
         is_ending: false,
     };
@@ -275,6 +279,8 @@ struct Guest {
     is_idle: bool,
     /// The host's time zone, by each of its names. None is known without that host.
     time_zone: Vec<String>,
+    /// The host's name, as it last said; empty without one.
+    host_name: String,
     /// When the next job of a distribution is due, while the host is idle.
     next_job: Option<Instant>,
     /// Whether the guest powers off, so nothing starts any more.
@@ -432,6 +438,21 @@ impl Guest {
                     settings::follow_time_zone(&one.id, &root, &self.time_zone);
                 }
             }
+            Body::HostName(host) => {
+                self.host_name = host.name;
+                for (systemd, one) in &self.running {
+                    let Some(settings) = &one.follows_host_name else {
+                        continue;
+                    };
+                    let name = host_name_of(&one.id, settings, Some(&self.host_name));
+                    let root = Distribution::root(&one.id);
+                    let done = distribution::rename(*systemd, &name)
+                        .and_then(|()| settings::write_name(&one.id, &root, settings, &name));
+                    if let Err(why) = done {
+                        eprintln!("dsl-init: {} does not have the host's name: {why}", one.id);
+                    }
+                }
+            }
             Body::AskMemory(asked) => {
                 let distributions = (self.running.iter())
                     .map(|(systemd, one)| distribution::memory(&one.id, *systemd))
@@ -516,6 +537,7 @@ impl Guest {
             shares: &start.shares,
             programs: start.windows_programs.as_ref(),
             time_zone: &self.time_zone,
+            host_name: &self.host_name,
             others: &others,
             shown: self.line.report,
         }
@@ -539,6 +561,7 @@ impl Guest {
             up: false,
             programs: started.programs,
             follows_time_zone: started.follows_time_zone,
+            follows_host_name: started.follows_host_name,
             asked: false,
         };
         // A job that waited too long for the host to be idle starts now.
@@ -663,6 +686,7 @@ mod tests {
             leaving: Vec::new(),
             is_idle: false,
             time_zone: Vec::new(),
+            host_name: String::new(),
             next_job: None,
             is_ending: false,
         };

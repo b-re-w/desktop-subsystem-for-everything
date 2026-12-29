@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
@@ -70,6 +70,8 @@ pub struct Distribution<'a> {
     pub programs: Option<&'a WindowsPrograms>,
     /// The host's time zone, by each of its names.
     pub time_zone: &'a [String],
+    /// The host's name, empty without one.
+    pub host_name: &'a str,
     /// The distributions that run already, or whose disks are being mounted.
     pub others: &'a [String],
     /// Whether its systemd says on the console what it starts.
@@ -90,6 +92,8 @@ pub struct Started {
     pub first: Settings,
     /// Whether it has the host's time zone, also when that changes.
     pub follows_time_zone: bool,
+    /// Its settings when it is called as the host is, also when that changes.
+    pub follows_host_name: Option<Settings>,
     /// Its default user as it starts.
     pub user: String,
 }
@@ -172,6 +176,33 @@ fn mount_disks(id: &str, place: &Path) -> io::Result<()> {
     fs::create_dir_all(data.join(WORK))
 }
 
+fn set_host_name(name: &str) -> io::Result<()> {
+    // SAFETY: a name of this length.
+    match unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } {
+        0 => Ok(()),
+        _ => Err(fail("naming the distribution")),
+    }
+}
+
+/// Has the distribution that runs, whose first process is `systemd`, be called `name`. What already
+/// read the name before keeps it.
+pub fn rename(systemd: libc::pid_t, name: &str) -> io::Result<()> {
+    let process = sys::open_process(systemd)?;
+    let name = name.to_owned();
+    // A thread has its namespace of names for itself, and this one ends here.
+    let run = move || {
+        // SAFETY: an open descriptor of a process, whose namespace of names this thread enters.
+        if unsafe { libc::setns(process.as_raw_fd(), libc::CLONE_NEWUTS) } != 0 {
+            return Err(fail("entering the distribution's names"));
+        }
+        set_host_name(&name)
+    };
+    let thread = std::thread::Builder::new().spawn(run)?;
+    thread
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("its thread ended")))
+}
+
 /// Takes all that is mounted for the distribution `id` out of this namespace.
 fn unmount_all(id: &str) {
     let place = Path::new(DISTRIBUTIONS).join(id);
@@ -181,6 +212,11 @@ fn unmount_all(id: &str) {
 }
 
 impl Distribution<'_> {
+    /// What it is called with these settings.
+    fn name(&self, settings: &Settings) -> String {
+        host_name_of(self.id, settings, Some(self.host_name))
+    }
+
     /// Starts it, once its disks are mounted.
     pub fn start(&self, signals: &sys::Signals) -> io::Result<Started> {
         let place = Path::new(DISTRIBUTIONS).join(self.id);
@@ -239,6 +275,7 @@ impl Distribution<'_> {
                 programs,
                 first,
                 follows_time_zone: settings.time_zone != Some(false),
+                follows_host_name: settings.host_name.is_none().then(|| settings.clone()),
                 user: user.to_owned(),
             });
         }
@@ -247,7 +284,7 @@ impl Distribution<'_> {
             Ok(()) => {
                 signals.restore();
                 let mut arguments = units::systemd_arguments(self.shown);
-                arguments.extend(settings::host_name_word(&settings));
+                arguments.push(settings::host_name_word(&self.name(&settings)));
                 sys::exec(
                     &arguments,
                     &[
@@ -323,7 +360,8 @@ impl Distribution<'_> {
         additions.extend(units::services(turned_on.iter().map(String::as_str)));
         let first = settings::read(self.id, layers);
         let settings = effective(self.chosen, &first, self.sandbox);
-        additions.extend(settings::additions(self.id, &settings));
+        let name = self.name(&settings);
+        additions.extend(settings::additions(self.id, &settings, &name));
         // The host says which DNS servers it has once the guest runs.
         let mut entries = units::entries(&[], &additions);
         settings::leave_out(&mut entries, &settings);
@@ -363,7 +401,7 @@ impl Distribution<'_> {
             }
         }
 
-        settings::write_files(self.id, &root, &settings);
+        settings::write_files(self.id, &root, &settings, &name);
         if settings.time_zone != Some(false) {
             settings::follow_time_zone(self.id, &root, self.time_zone);
         }
@@ -418,11 +456,7 @@ impl Distribution<'_> {
         let sys = root.join("sys");
         mount("sysfs", &sys, "sysfs", quiet | libc::MS_RDONLY, "")?;
         mount("cgroup2", &sys.join("fs/cgroup"), "cgroup2", quiet, "")?;
-        let name = host_name_of(self.id, settings);
-        // SAFETY: a name of this length.
-        if unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } != 0 {
-            return Err(fail("naming the distribution"));
-        }
+        set_host_name(&self.name(settings))?;
         for other in self.others {
             unmount_all(other);
         }

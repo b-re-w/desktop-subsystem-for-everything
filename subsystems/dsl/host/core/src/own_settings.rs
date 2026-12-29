@@ -67,7 +67,8 @@ pub fn first(state: &Path, id: &str) -> Settings {
 /// The value each setting of the distribution `id` has.
 pub fn now(state: &Path, id: &str) -> Settings {
     let mut now = effective(&chosen(state, id), &first(state, id), is_sandbox());
-    now.host_name = Some(host_name_of(id, &now));
+    let host = dsx_hal::host_name::now();
+    now.host_name = Some(host_name_of(id, &now, host.as_deref()));
     now
 }
 
@@ -136,6 +137,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
         std::fs::create_dir_all(&state).unwrap();
         state
+    }
+
+    /// What the distribution `id` is called without a name that was chosen.
+    fn called(id: &str) -> String {
+        dsx_hal::host_name::now().unwrap_or_else(|| id.to_owned())
+    }
+
+    #[test]
+    fn l_fr19_the_name_that_is_shown_is_the_computers_until_one_is_chosen() {
+        let state = state("name");
+        assert_eq!(now(&state, "a").host_name, Some(called("a")));
+        // It is nobody's choice: the distribution takes another name of the computer's.
+        assert_eq!(chosen(&state, "a").host_name, None);
+        // One that was chosen stays, as an installation of an earlier build wrote it too.
+        std::fs::create_dir_all(layout::distribution(&state, "a")).unwrap();
+        std::fs::write(layout::options(&state, "a"), "host-name=a\n").unwrap();
+        assert_eq!(now(&state, "a").host_name.as_deref(), Some("a"));
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]
@@ -219,8 +238,8 @@ mod tests {
         keep_first(&state, "a", &read).unwrap();
         let now_ = now(&state, "a");
         assert_eq!(now_.default_user.as_deref(), Some("ana"));
-        // A name that no host can have is as none: the distribution's id names it.
-        assert_eq!(now_.host_name.as_deref(), Some("a"));
+        // A name that no host can have is as none: the computer's names it.
+        assert_eq!(now_.host_name, Some(called("a")));
         assert_eq!(now_.hosts_file, Some(false));
         assert_eq!(now_.drives, Some(false));
         choose(&state, "a", Setting::DefaultUser, Some("root")).unwrap();

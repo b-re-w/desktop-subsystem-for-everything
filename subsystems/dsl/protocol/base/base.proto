@@ -31,6 +31,7 @@ message Envelope {
     PowerOff power_off = 25;
     RemoveDisks remove_disks = 26;
     HostTimeZone host_time_zone = 27;
+    HostName host_name = 28;
   }
 }
 
@@ -52,6 +53,12 @@ message HostTimeZone {
   // As the IANA database has it, such as `Asia/Seoul`: the name of today, and behind it one from before that an older
   // database may have instead.
   repeated string names = 1;
+}
+
+// The host's name, sent before anything starts and when it changes. A distribution that was given none has it.
+message HostName {
+  // As Linux takes it. Empty for a host without one that Linux can have.
+  string name = 1;
 }
 
 // All that a distribution is told to start is up.
