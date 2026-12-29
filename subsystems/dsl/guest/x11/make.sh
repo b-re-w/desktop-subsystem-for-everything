@@ -14,7 +14,7 @@ place=/run/dsl/parts/x11/x-server
 apk update --quiet
 apk add --quiet --no-progress build-base meson pkgconf patchelf \
     wayland-dev wayland-protocols libxcvt-dev libxfont2-dev libxkbfile-dev libx11-dev libxau-dev \
-    libmd-dev libdrm-dev pixman-dev xorgproto xtrans xkbcomp xkeyboard-config
+    libmd-dev libdrm-dev libxshmfence-dev pixman-dev xorgproto xtrans xkbcomp xkeyboard-config
 
 work=/work
 mkdir -p "$work/gl" "$work/mesa"
@@ -26,7 +26,11 @@ tar xJf "xwayland-$version.tar.xz"
 # --- What an app that draws with OpenGL asks the server for is which formats it has. Mesa's own answer
 # for X servers is a small file (dril), which is taken without the rest of Mesa.
 for package in mesa-dev mesa-dri-gallium; do
-    apk fetch --quiet --stdout "$package" | tar xz -C "$work/mesa" 2>/dev/null
+    apk fetch --quiet --stdout "$package" > "$work/$package.apk"
+    tar xzf "$work/$package.apk" -C "$work/mesa"
+done
+for file in include/GL/gl.h include/GL/internal/dri_interface.h lib/dri/swrast_dri.so; do
+    [ -e "$work/mesa/usr/$file" ] || { echo "Mesa's packages have no $file any more" >&2; exit 1; }
 done
 cat > "$work/gl/dri.pc" <<PC
 dridriverdir=$place/dri
@@ -56,10 +60,13 @@ meson setup "$work/build" "$work/xwayland-$version" --prefix=/usr --buildtype=re
 
 # --- The server has code that draws for an app with OpenGL itself (indirect GLX), which is off unless it
 # is started for that, and DSL does not. Its calls end the server, in place of a whole Mesa.
-ninja -C "$work/build" glx/libxserver_glx.a
-nm "$work/build/glx/libxserver_glx.a" | awk '$1 == "U" && $2 ~ /^gl[A-Z]/ { print $2 }' | sort -u > calls
-nm "$work/build/glx/libxserver_glx.a" | awk '$2 == "T" && $3 ~ /^gl[A-Z]/ { print $3 }' | sort -u > own
-grep -vxFf own calls > missing || cp calls missing
+# Targets are asked for by the names that meson.build gives them: the file of a library is called otherwise.
+meson compile -C "$work/build" libxserver_glx
+archive="$(find "$work/build/glx" -name '*xserver_glx.a')"
+[ -f "$archive" ] || { echo "the server's OpenGL is not where it was: $archive" >&2; exit 1; }
+nm "$archive" | awk '$1 == "U" && $2 ~ /^gl[A-Z]/ { print $2 }' | sort -u > calls
+nm "$archive" | awk '$2 == "T" && $3 ~ /^gl[A-Z]/ { print $3 }' | sort -u > own
+comm -23 calls own > missing
 [ -s missing ] || { echo "the server calls no OpenGL, so gl.pc is not needed any more" >&2; exit 1; }
 {
     echo '#include <stdlib.h>'
@@ -67,7 +74,7 @@ grep -vxFf own calls > missing || cp calls missing
 } > "$work/gl/calls.c"
 cc -O2 -c -o "$work/gl/calls.o" "$work/gl/calls.c"
 ar rcs "$work/gl/libGL.a" "$work/gl/calls.o"
-ninja -C "$work/build" hw/xwayland/Xwayland
+meson compile -C "$work/build" Xwayland
 
 # --- What goes into the folder.
 made=/made
@@ -86,7 +93,7 @@ while read -r name file; do
         # Whose licences x-server.txt has (host/packaging/licenses).
         libpixman-1.so.0 | libXfont2.so.2 | libfontenc.so.1 | libfreetype.so.6 | libz.so.1 | libbz2.so.1 | \
             libpng16.so.16 | libbrotlidec.so.1 | libbrotlicommon.so.1 | libwayland-client.so.0 | libffi.so.8 | \
-            libxcvt.so.0 | libdrm.so.2 | libmd.so.0 | libbsd.so.0 | libXau.so.6 | libXdmcp.so.6 | libX11.so.6 | \
+            libxcvt.so.0 | libdrm.so.2 | libxshmfence.so.1 | libmd.so.0 | libbsd.so.0 | libXau.so.6 | libXdmcp.so.6 | libX11.so.6 | \
             libxcb.so.1 | libxkbfile.so.1)
             install -m 644 "$file" "$made/$name"
             ;;
@@ -122,10 +129,10 @@ find "$made/xkb" -name 'README*' -delete
 {
     echo "Xwayland $version, built for DSL"
     echo "As Alpine Linux $(cat /etc/alpine-release) has them:"
-    apk info --quiet -e -v musl xkbcomp xkeyboard-config libx11 libxcb libxau libxdmcp libxkbfile libxfont2 \
+    apk list --installed musl xkbcomp xkeyboard-config libx11 libxcb libxau libxdmcp libxkbfile libxfont2 \
         libfontenc freetype libpng zlib libbz2 brotli-libs pixman wayland-libs-client libffi libxcvt libdrm \
-        libmd libbsd | sort
-    apk search --exact mesa-dri-gallium
+        libxshmfence libmd libbsd | sort
+    apk list mesa-dri-gallium
 } > "$made/VERSIONS"
 
 # --- It starts from its place, as in a distribution.
