@@ -23,13 +23,13 @@ use super::link::{Host, Key};
 use super::pictures::{Rows, Screen};
 use super::windows::rect;
 use crate::gfx::{upload_format, Blend, ComposeLayer, Composed, Rect};
-use crate::loans::{pages, Loans};
+use crate::loans::{pages, Gone, Loans, Next};
 
 pub struct Memory {
     host: Host,
     key: Key,
     page: u64,
-    loans: Loans<WlBuffer>,
+    loans: Loans<WlBuffer, MemoryFrame>,
     /// The images the apps' buffers are.
     buffers: HashMap<ObjectId, u32>,
     /// The images of one color, which need no memory.
@@ -91,8 +91,25 @@ impl Memory {
         }
     }
 
-    /// Lends the next buffer, when the host has the one before.
+    /// Lends the next buffer, when the host has the one before, and sends the frames that waited for it.
     fn lend_next(&mut self) {
+        self.lend_one();
+        self.send_ready();
+    }
+
+    fn send_ready(&mut self) {
+        for next in self.loans.ready() {
+            self.host.send(match next {
+                Next::Frame(frame) => Body::MemoryFrame(frame),
+                Next::Gone(image) => Body::LentBufferGone(LentBufferGone {
+                    image,
+                    never_lent: false,
+                }),
+            });
+        }
+    }
+
+    fn lend_one(&mut self) {
         while let Some((image, buffer)) = self.loans.take_next() {
             // Where it is mapped is asked now: an app that made its memory larger since may have
             // had it moved.
@@ -159,7 +176,7 @@ impl Screen for Memory {
         let Some(image) = self.buffers.remove(buffer) else {
             return;
         };
-        if self.colors.remove(&image).is_none() && self.loans.gone(image) {
+        if self.colors.remove(&image).is_none() && self.loans.gone(image) == Gone::Now {
             self.host.send(Body::LentBufferGone(LentBufferGone {
                 image,
                 never_lent: false,
@@ -194,6 +211,7 @@ impl Screen for Memory {
     fn destroy_display(&mut self, display: u32) -> io::Result<()> {
         self.known.remove(&display);
         self.loans.ended(display);
+        self.send_ready();
         Ok(())
     }
 
@@ -232,15 +250,15 @@ impl Screen for Memory {
                 }
             })
             .collect();
-        let frame = self.loans.sent(display, read);
-        self.host.send(Body::MemoryFrame(MemoryFrame {
+        self.loans.send(display, read, |frame| MemoryFrame {
             display_id: display,
             frame,
             width: size.0,
             height: size.1,
             layers,
             changed: changed.map(told),
-        }));
+        });
+        self.send_ready();
         Ok(())
     }
 

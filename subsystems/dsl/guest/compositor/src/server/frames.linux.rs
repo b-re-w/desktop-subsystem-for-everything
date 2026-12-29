@@ -87,7 +87,8 @@ pub struct Frames {
     out: bool,
     /// Something changed since that frame.
     waiting: bool,
-    callbacks: Vec<WlCallback>,
+    /// What the app hears at the next refresh, so that it draws on.
+    pub callbacks: Vec<WlCallback>,
     feedback: Vec<PresentationFeedbackCallback>,
     /// The size of the last frame.
     pub size: Option<(u32, u32)>,
