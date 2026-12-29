@@ -46,12 +46,15 @@ pub const WORK: Duration = Duration::from_micros(100);
 
 /// How long a thread's last calls of each function took, which says how long to look for the next one.
 ///
-/// A call is looked for longer than [`SPIN`] only when the last two of its function ended within
-/// [`WORK`], and at most twice as long as those took. So one that takes long, as the first of a kind or
+/// A call is looked for up to [`WORK`] only while most of the last calls of its function ended within
+/// that, so that one which took long now and then changes nothing. A function whose calls take longer, as
 /// the making of a plan does, is slept for. So is every one while the computer has more to do than
 /// processors, for a call that has to wait for one takes longer too.
 #[derive(Debug, Default)]
-pub struct Looks(BTreeMap<u32, [Duration; 2]>);
+pub struct Looks(BTreeMap<u32, [Duration; LAST]>);
+
+/// How many calls of a function are remembered: an odd number, which has a middle.
+const LAST: usize = 5;
 
 impl Looks {
     /// Whether a call is of a library that computes. The driver's and the runtime's may wait for the
@@ -64,18 +67,22 @@ impl Looks {
 
     /// How long to look for the end of call `number`.
     pub fn before(&self, number: u32) -> Duration {
-        let last = self.0.get(&number).map(|[one, other]| *one.max(other));
-        match last {
-            Some(took) if took <= WORK => (took * 2).clamp(SPIN, WORK),
-            _ => SPIN,
+        let short =
+            |last: &[Duration; LAST]| last.iter().filter(|&&took| took <= WORK).count() > LAST / 2;
+        if self.0.get(&number).is_some_and(short) {
+            WORK
+        } else {
+            SPIN
         }
     }
 
     /// Call `number` was over after `took`.
     pub fn after(&mut self, number: u32, took: Duration) {
         if Self::computes(number) {
-            let last = self.0.entry(number).or_insert([Duration::MAX; 2]);
-            *last = [last[1], took];
+            // Those that were not there yet are as long as can be.
+            let last = self.0.entry(number).or_insert([Duration::MAX; LAST]);
+            last.rotate_left(1);
+            last[LAST - 1] = took;
         }
     }
 }
@@ -596,9 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn lnfr2_a_call_is_looked_for_as_long_as_the_last_ones_took_and_a_long_one_is_slept_for() {
-        let short = Duration::from_micros(40);
-        let long = Duration::from_millis(3);
+    fn lnfr2_a_function_is_looked_for_while_most_of_its_calls_are_short() {
+        let (short, long) = (Duration::from_micros(40), Duration::from_millis(3));
         let mut looks = Looks::default();
         let mut next = |number, took| {
             let look = looks.before(number);
@@ -606,25 +612,22 @@ mod tests {
             look
         };
         let layer = 3 * EACH + 5;
-        // The first makes a plan, and nothing is known of how long the next will take.
-        assert_eq!(next(layer, long), SPIN);
-        assert_eq!(next(layer, short), SPIN);
-        assert_eq!(next(layer, short), SPIN);
-        assert_eq!(next(layer, short), short * 2);
-        assert_eq!(next(layer, WORK), short * 2);
-        assert_eq!(next(layer, long), WORK);
-        // Those that are long again and again are never looked for longer.
-        for _ in 0..10 {
-            assert_eq!(next(layer, long), SPIN);
+        // The first makes a plan. How long the next ones take is known after some.
+        let first = [long, short, short, short, short].map(|took| next(layer, took));
+        assert_eq!(first, [SPIN, SPIN, SPIN, SPIN, WORK]);
+        // One that takes long now and then changes nothing.
+        for took in [long, short, short, long, short, WORK] {
+            assert_eq!(next(layer, took), WORK);
         }
-        // Each function by itself, and never less than any other call.
-        let product = 2 * EACH + 5;
-        next(product, Duration::ZERO);
-        next(product, Duration::ZERO);
-        assert_eq!(next(product, Duration::ZERO), SPIN);
+        // Those that are long again and again are not looked for longer.
+        let more = [long; 5].map(|took| next(layer, took));
+        assert_eq!(more[3..], [SPIN; 2]);
+        assert!((0..100).all(|_| next(layer, long) == SPIN));
+        // Each function by itself.
+        assert_eq!(next(2 * EACH + 5, short), SPIN);
         // The driver's and the runtime's may wait for the device.
         for number in [5, EACH + 5] {
-            assert!((0..5).all(|_| next(number, short) == SPIN));
+            assert!((0..10).all(|_| next(number, short) == SPIN));
         }
     }
 
