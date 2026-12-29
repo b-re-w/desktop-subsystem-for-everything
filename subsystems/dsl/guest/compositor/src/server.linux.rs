@@ -3,6 +3,8 @@
 
 #[path = "server/clips.linux.rs"]
 pub mod clips;
+#[path = "server/devices.linux.rs"]
+pub mod devices;
 #[path = "server/direct.linux.rs"]
 pub mod direct;
 #[path = "server/frames.linux.rs"]
@@ -218,9 +220,20 @@ fn displays() -> Result<(UnixListener, UnixListener), Box<dyn Error>> {
     Ok((wayland.ok_or(missing)?, x11.ok_or(missing)?))
 }
 
-/// Runs until the last app has gone. systemd has the displays then, and starts this program again for the
+/// Turns away the apps that wait, whom nobody will serve. Otherwise systemd would start this program for
+/// them again and again.
+fn refuse(displays: [&UnixListener; 2]) {
+    for display in displays {
+        while display.accept().is_ok() {}
+    }
+}
+
+/// Runs as the user `uid` until the last app has gone. systemd has the displays then, and starts this program again for the
 /// next app, also for one that connected meanwhile.
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(uid: u32) -> Result<(), Box<dyn Error>> {
+    let (wayland, x11) = displays()?;
+    let ready = devices::hold().and_then(|()| devices::become_user(uid));
+    ready.inspect_err(|_| refuse([&wayland, &x11]))?;
     let mut events: EventLoop<'static, State> = EventLoop::try_new()?;
     let handle = events.handle();
     let display: Display<State> = Display::new()?;
@@ -233,7 +246,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let pointer = seat.add_pointer();
     let touch = seat.add_touch();
 
-    let (wayland, x11) = displays()?;
     let globals = Globals {
         activation: XdgActivationState::new::<State>(&dh),
         dialogs: XdgDialogState::new::<State>(&dh),

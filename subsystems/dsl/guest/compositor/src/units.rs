@@ -1,7 +1,9 @@
 //! How a distribution starts the compositor, and how its apps find it.
 //!
 //! systemd listens for it: a user's displays are there from the start, and no program is behind them
-//! until an app connects. The compositor serves one user, and ends with that user's last app.
+//! until an app connects. The compositor serves one user, and ends with that user's last app. It starts as
+//! root, for the host's devices, and becomes the user (`server/devices.linux.rs`). After a crash the next
+//! app starts it, as after any other end.
 
 /// Where a distribution finds the compositor.
 const PROGRAM: &str = "/run/dsl/parts/compositor/dsl-compositor";
@@ -93,12 +95,10 @@ StartLimitIntervalSec=0
 [Service]
 Type=notify
 NotifyAccess=main
-ExecStart={PROGRAM}
-User={uid}
+ExecStart={PROGRAM} {uid}
 UMask=0077
 Sockets={}
 Environment=XDG_RUNTIME_DIR=/run/user/{uid} DISPLAY=:{number} DSL_DISTRIBUTION=%H
-Restart=on-failure
 ",
                 sockets(uid).join(" ")
             ),
@@ -123,7 +123,9 @@ mod tests {
         for socket in sockets(1000) {
             assert!(service.contains(&socket));
         }
-        assert!(service.contains("User=1000\n") && service.contains("DISPLAY=:1100 "));
+        // It becomes the user itself, once it has the devices that only root may open.
+        assert!(service.contains("dsl-compositor 1000\n") && !service.contains("User="));
+        assert!(service.contains("DISPLAY=:1100 "));
     }
 
     #[test]
