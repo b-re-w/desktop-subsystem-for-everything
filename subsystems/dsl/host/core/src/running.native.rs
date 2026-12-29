@@ -16,7 +16,7 @@ pub fn kernel_left(_state: &Path, _wait: bool) -> io::Result<bool> {
 
 /// The host itself knows which ones run.
 #[derive(Debug, Default)]
-pub struct Kernels;
+pub struct Kernels {}
 
 impl Kernels {
     pub fn start(&self, lock: &Lock, _state: &Path, kernel: &mut Command) -> io::Result<Child> {
