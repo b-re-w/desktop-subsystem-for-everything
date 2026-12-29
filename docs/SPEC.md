@@ -1100,7 +1100,7 @@ DSX의 게스트 가운데 DSG가 가장 나중이다(INTENT D15).
 - 근거: INTENT D14
 
 ### G-FR-2 호스트별 프레임워크 (`Draft`)
-macOS 호스트에서는 Apple의 진짜 프레임워크를 쓴다. Windows와 Linux 호스트에서는 Apple 코드를 쓰지 않고, 앱이 기대하는 시스템을 다시 구현한다. Apple이 만든 코드는 사용자가 가져온 앱뿐이다. 앱은 Apple 프레임워크의 기호와 클래스 배치에 바로 묶여 있으므로, 다시 구현한 것은 API뿐 아니라 바이너리 수준에서 같아야 한다.
+macOS 호스트에서는 Apple의 진짜 프레임워크를 쓴다. 그 밖의 호스트에서 GalapagOS는 Apple 코드를 쓰지 않고, 앱이 기대하는 시스템을 다시 구현한다. 거기서 Apple이 만든 코드는 사용자가 가져온 앱과, 사용자가 고른 계층(G-FR-9)뿐이다. 앱은 Apple 프레임워크의 기호와 클래스 배치에 바로 묶여 있으므로, 다시 구현한 것은 API뿐 아니라 바이너리 수준에서 같아야 한다.
 
 **가져다 쓰는 층** (2026-12-13 확인):
 
@@ -1148,8 +1148,8 @@ iOS 앱은 arm64뿐이므로 x86 호스트에서는 ARM 코드를 번역한다.
 - 수용 기준: 암호가 풀린 App Store용 IPA가 Windows와 Linux 호스트에서 시뮬레이터 화면 없이 macOS 창 디자인의 창 하나로 뜬다.
 - 근거: INTENT D7, D14
 
-### G-FR-5 Apple 서버 기능은 없다 (`Draft`)
-iCloud, App Store, 푸시처럼 Apple 서버에 묶인 기능은 제공하지 않는다. 앱은 암호가 풀린 IPA여야 한다.
+### G-FR-5 GalapagOS는 Apple 서버 기능을 만들지 않는다 (`Draft`)
+GalapagOS는 iCloud, App Store, 푸시처럼 Apple 서버에 묶인 기능을 다시 만들지 않는다. 사용자가 직접 가져온 앱은 암호가 풀린 IPA여야 한다. App Store는 사용자가 더하는 선택이다(G-FR-10).
 
 - 수용 기준: 배포물에 iCloud, App Store, 푸시 서버에 붙는 코드가 없다.
 - 근거: INTENT D14
@@ -1167,7 +1167,7 @@ iCloud, App Store, 푸시처럼 Apple 서버에 묶인 기능은 제공하지 �
 - 근거: INTENT D14
 
 ### G-FR-8 macOS, iPadOS, iOS를 DE로 고른다 (`Draft`)
-DSG를 설치할 때 macOS, iPadOS, iOS 가운데 하나를 고르고, 나머지는 나중에 DE로 더한다. 셋은 XNU 커널 하나를 공유한다.
+기본 DE는 GalapagOS이고 macOS, iPadOS, iOS 모양의 셋이 있다. DSG를 설치할 때 셋 가운데 하나를 고르고, 나머지는 나중에 DE로 더한다. 셋은 XNU 커널 하나를 공유한다.
 
 - UIKit이 DSG의 macOS 사용자 영역 위에 놓이므로(G-FR-4) 셋은 기반이 같다. 시스템 하나를 함께 쓰고, 고른 DE의 프레임워크와 앱 런처를 더한다.
 - 앱 런처 셋은 GalapagOS가 만든다. Apple의 런처나 시뮬레이터를 쓰지 않는다.
@@ -1176,6 +1176,33 @@ DSG를 설치할 때 macOS, iPadOS, iOS 가운데 하나를 고르고, 나머지
 - 수용 기준: iOS로 설치한 뒤 macOS를 더하면 두 쪽의 앱이 열리고, XNU 커널 프로세스는 하나다.
 - 수용 기준: DE마다 그 DE의 앱 런처가 뜨고, 거기에서 앱을 열 수 있다.
 - 근거: INTENT D14, D26
+
+### G-FR-9 구성 요소마다 Galapagos의 것과 Apple의 것을 고른다 (`Draft`)
+GalapagOS의 구성 요소는 따로 설치할 수 있는 계층이고, 사용자가 계층마다 Galapagos의 것이나 Apple의 정식 것을 고른다. DE 설정에서는 데스크톱을 Galapagos의 것이나 Apple의 것(macOS, iPadOS, iOS)으로 고른다(2026-12-30 소유자 결정). 계층의 목록은 INTENT D14에 있다.
+
+- 기본은 모두 Galapagos의 것이다. Apple의 것을 미리 선택하거나 추천하지 않는다.
+- 함께 바뀌어야 하는 계층은 고를 때 보이고, 확인하면 함께 바꾼다. 맞지 않는 조합은 고를 수 없고 까닭을 보인다.
+- DSX는 Apple의 파일을 싣거나 재배포하지 않는다. 사용자가 누르면 Apple의 배포 경로에서 바로 받거나, 사용자가 가진 파일을 고른다. 고른 계층에 필요한 것만 남긴다.
+- 받기 전에 Apple의 약관이 Apple 상표가 붙은 컴퓨터에서만 허락한다는 것과 책임이 사용자에게 있다는 것을 보이고, 사용자가 확인한다.
+- 꾸민 기기 정보를 만들거나 암호와 서명 검사를 깨는 코드를 넣지 않는다.
+- macOS를 먼저 하고, iPadOS와 iOS는 그 뒤에 한다(RESEARCH R34).
+
+- 수용 기준: 배포물에 Apple의 파일이 없고, 확인하지 않으면 아무것도 받지 않는다.
+- 수용 기준: 계층 하나를 Apple의 것으로 바꿨다가 되돌리면, 설치한 앱과 데이터가 그대로이고 받은 파일이 모두 없어진다.
+- 수용 기준: 모든 계층이 Galapagos의 것일 때 Apple의 파일을 하나도 열지 않는다.
+- 수용 기준: DE 설정에서 데스크톱을 바꾸면 앱 런처와 데스크톱만 바뀌고, 다른 계층의 선택은 그대로다.
+- 근거: INTENT C4, D14, D26
+
+### G-FR-10 App Store를 사용자가 더한다 (`Draft`)
+Android의 Google Play처럼, App Store를 사용자가 고르면 설치한다(2026-12-30 소유자 결정). 미리 선택해 두지 않는다.
+
+- App Store는 계층의 하나다(G-FR-9). 사용자가 Apple에서 받은 파일에 있는 것을 쓰고, 그것이 필요로 하는 계층도 고를 때 함께 보인다.
+- 로그인과 내려받기는 Apple이 받아 주는 만큼만 된다. 되지 않으면 까닭을 그대로 보이고, 되는 것처럼 말하지 않는다. 꾸민 기기 정보로 통과시키지 않는다(G-FR-9).
+- 2026-12-30 현재 Apple 기기가 아닌 곳에서 되는 예를 찾지 못했다(R34).
+
+- 수용 기준: 사용자가 고르기 전에는 App Store의 파일이 없고, 고르면 설치되어 열린다.
+- 수용 기준: 로그인이 거절되면 Apple의 답이 보인다.
+- 근거: INTENT D14
 
 ## 6. 수동 확인
 
@@ -1275,7 +1302,9 @@ DSG를 설치할 때 macOS, iPadOS, iOS 가운데 하나를 고르고, 나머지
 | G-FR-2 | 호스트별 프레임워크 | C4, D14 | `Draft` |
 | G-FR-3 | Metal | D14 | `Draft` |
 | G-FR-4 | iOS 앱 | D7, D14 | `Draft` |
-| G-FR-5 | Apple 서버 기능은 없다 | D14 | `Draft` |
+| G-FR-5 | GalapagOS는 Apple 서버 기능을 만들지 않는다 | D14 | `Draft` |
 | G-FR-6 | APSL 패치 | C3, D14 | `Draft` |
 | G-FR-7 | 지원 판 | D14 | `Draft` |
 | G-FR-8 | macOS, iPadOS, iOS를 DE로 고른다 | D14, D26 | `Draft` |
+| G-FR-9 | 구성 요소마다 Galapagos의 것과 Apple의 것을 고른다 | C4, D14, D26 | `Draft` |
+| G-FR-10 | App Store를 사용자가 더한다 | D14 | `Draft` |
