@@ -3,32 +3,6 @@ import XCTest
 
 @testable import DsxSettingsCore
 
-/// A subsystem that says what a test has it say, and keeps what it was asked.
-private final class FakeSubsystem: Subsystem, @unchecked Sendable {
-    let lines: [String]
-    var refusal: String?
-    var answer = ""
-    private(set) var asked: [[String]] = []
-    private(set) var followed = 0
-
-    init(_ lines: [String]) { self.lines = lines }
-
-    func run(_ words: [String]) async throws -> String {
-        asked.append(words)
-        if let refusal { throw Failure(refusal) }
-        return answer
-    }
-
-    /// It says its lines and ends.
-    func follow() -> AsyncThrowingStream<String, Error> {
-        followed += 1
-        return AsyncThrowingStream { stream in
-            lines.forEach { stream.yield($0) }
-            stream.finish()
-        }
-    }
-}
-
 @MainActor
 final class SettingsTests: XCTestCase {
     private nonisolated static let folder = URL(fileURLWithPath: #filePath)

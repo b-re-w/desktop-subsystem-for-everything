@@ -11,8 +11,8 @@ namespace Dsx.Settings;
 
 /// <summary>
 /// Gives a window's own title bar the colours Windows gives the title bars it draws, so the bar
-/// shows whether the window has the focus. The settings window draws
-/// its title bar itself (its content extends into it), and WPF UI's title bar looks
+/// shows whether the window has the focus. A settings window draws its title bar itself (its
+/// content extends into it), and WPF UI's title bar looks
 /// the same whether its window is active or not.
 ///
 /// The colours go into the window's resources under the keys <c>TitleBarStyle.xaml</c> reads:
@@ -44,7 +44,8 @@ internal static class TitleBarActivation
     /// <summary>Fills <paramref name="window"/>'s title bar colours now and whenever Windows
     /// changes them. Call it after <c>InitializeComponent</c>.
     ///
-    /// Each of <paramref name="themedKeys"/> names another resource that follows the theme. The window gets it under that name, copied from the app's resource of the same name
+    /// Each of <paramref name="themedKeys"/> names another resource that follows the theme. The
+    /// window gets it under that name, copied from the app's resource of the same name
     /// with the current theme's suffix, and again whenever the theme changes.</summary>
     public static void Attach(Window window, params string[] themedKeys)
     {

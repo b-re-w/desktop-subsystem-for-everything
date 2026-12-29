@@ -89,7 +89,7 @@ if [[ -n "$settings" ]]; then
     [[ -s "$settings" ]] || die "the package would be without the settings app"
     bash "$here/settings-app.sh" "$settings" "$stage"
     settings_needs=", libgtk-4-1, libadwaita-1-0"
-    settings_files="$(cd "$stage" && find usr/share/applications usr/share/icons -type f | sed 's|^|/|')"
+    settings_files="$(cd "$stage" && find usr/share/applications usr/share/icons usr/share/metainfo -type f | sed 's|^|/|')"
 fi
 
 # The C library the programs were linked with is the oldest they start with.

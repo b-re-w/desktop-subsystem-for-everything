@@ -70,23 +70,29 @@ pub const DESKTOPS: &[Desktop] = &[
     },
 ];
 
+/// What somebody has to know of a desktop before adding it, by its id and by the language.
+const NOTICES: &str = include_str!("../../../distros/desktop-notices.json");
+
 impl Desktop {
     /// Whether the programs that are installed in the distribution can be used in it.
     pub fn keeps_programs(&self) -> bool {
         matches!(self.way, Way::Package(_))
     }
 
+    /// What is known of this desktop alone, in the language of each key; null for one with nothing to say.
+    /// The settings app shows it in its own language, and this command says it in English.
+    fn known(&self) -> Value {
+        let all: Value = serde_json::from_str(NOTICES).unwrap_or_default();
+        all[self.id].clone()
+    }
+
     /// What somebody has to know before it is added to `distribution`.
     fn notice(&self, distribution: &str) -> String {
         let (name, distribution) = (self.name, display_name(distribution));
-        let more = match self.id {
-            "wildos-0.1" => {
-                ". It is a beta, of which its publisher makes a new version every few days. Its Windows mode \
-                 needs a virtual machine and does not work here, and neither do its encryption of the disk, \
-                 its restore points and its settings of the kernel and of the USB ports, which are this \
-                 computer's"
-            }
-            _ => "",
+        let more = match self.known()["en"].as_str() {
+            // What it is part of ends as it does.
+            Some(more) => format!(". {}", more.trim_end_matches('.')),
+            None => String::new(),
         };
         if self.keeps_programs() {
             format!(
@@ -186,7 +192,7 @@ pub fn add(state: &Path, id: &str, name: &str, location: Option<&Path>) -> Resul
     if added(state, id).contains(&desktop) {
         return Err(format!("{id} has {} already", desktop.name));
     }
-    let mut host = Computer;
+    let mut host = Computer::default();
     host.say(&desktop.notice(id));
     match desktop.way {
         Way::OwnFiles => {
@@ -317,6 +323,7 @@ pub fn shown(state: &Path, id: &str, known: Option<&[Distribution]>) -> Vec<Valu
             "id": desktop.id,
             "name": desktop.name,
             "recommended": desktop.recommended,
+            "notice": desktop.known(),
             "added": is_added,
             // Whether the programs of the distribution are in it.
             "keeps_programs": desktop.keeps_programs(),
@@ -414,6 +421,11 @@ mod tests {
         assert!(!wild.keeps_programs() && !wild.recommended);
         assert!(wild.name.contains("Beta") && wild.notice(UBUNTU).contains("is a beta"));
         assert!(!of("zorin-18-core").notice(UBUNTU).contains("beta"));
+        // The settings app is written in fourteen languages, and says it in its own.
+        let known = wild.known();
+        assert_eq!(known.as_object().unwrap().len(), 14);
+        assert!(known["ko"].as_str().unwrap().starts_with("베타"));
+        assert!(of("zorin-18-core").known().is_null());
         // Zorin OS and Wild OS have no arm64 image.
         let arm = offered_for(UBUNTU, Processor::Arm64);
         assert!(!arm.is_empty() && arm.iter().all(Desktop::keeps_programs));

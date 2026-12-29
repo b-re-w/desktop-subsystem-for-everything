@@ -1,17 +1,7 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Globalization;
 
 namespace Dsx.Settings.Core;
-
-/// <summary>Something the pages show, whose every value may have changed at once.</summary>
-public abstract class Shown : INotifyPropertyChanged
-{
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    /// <summary>Has the page read every value again.</summary>
-    protected internal void Changed() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
-}
 
 /// <summary>A row that shows one <typeparamref name="T"/>, and stays the same row while that
 /// changes, so that the keyboard's focus and what is being typed stay too.</summary>
@@ -85,19 +75,21 @@ public sealed class InstanceRow : Row<Instance>
     private readonly ITextSource _text;
     private readonly Action<string> _failed;
 
-    public InstanceRow(Kind kind, ISubsystem program, ITextSource text, Action<string> failed, Instance value)
-        : base(value)
+    public InstanceRow(Kind kind, ISubsystem program, ITextSource text, Action<string> failed, UpdateRow update,
+        Instance value) : base(value)
     {
+        Update = update;
         Kind = kind;
         Program = program;
         _text = text;
         _failed = failed;
         Features = new FeatureList(this, text);
+        Usage = new Usage(this, text);
         Updated();
     }
 
     public Kind Kind { get; }
-    private ISubsystem Program { get; }
+    internal ISubsystem Program { get; }
 
     public string Name => Value.Name;
     public string KindText => _text.Get("Kind_" + Kind.Tag);
@@ -113,6 +105,28 @@ public sealed class InstanceRow : Row<Instance>
     public bool IsDefault => Value.Default;
     public bool IsNotDefault => !Value.Default;
 
+    /// <summary>It is being started, shut down or removed, or its files are being moved or written to a
+    /// file: nothing else of the kind can be asked of it.</summary>
+    public bool IsBusy { get; private set; }
+    public bool ShowsProgress => IsBusy || Value.State is "starting" or "stopping";
+    public bool IsStopped => Value.State == "stopped";
+    public bool IsRunning => Value.State == "running";
+    public bool CanPress => !IsBusy;
+
+    /// <summary>Starts one that is off, and one that runs again.</summary>
+    public bool CanStart => !ShowsProgress;
+    public bool CanStop => IsRunning && !IsBusy;
+    public string StartText => _text.Get(IsStopped ? "Start" : "Restart");
+    public string RemoveName => AccessibleText.ItemName(_text, _text.Get("Remove"), Name);
+    public string RemoveQuestion => Format("Remove_Title", Name);
+    public string RestartQuestion => Format("Restart_Title", Name);
+
+    /// <summary>What the list says of how it is.</summary>
+    public string ListState => _isRemoved ? _text.Get("Removing") : StateText;
+    private bool _isRemoved;
+
+    private string Format(string key, object value) => string.Format(CultureInfo.CurrentCulture, _text.Get(key), value);
+
     public ObservableCollection<OptionRow> Options { get; } = new();
     public ObservableCollection<PortRow> Ports { get; } = new();
     public bool HasNoPorts => Ports.Count == 0;
@@ -121,6 +135,19 @@ public sealed class InstanceRow : Row<Instance>
     public ObservableCollection<DesktopRow> Desktops { get; } = new();
     public bool HasDesktops => Desktops.Count > 0;
     public FeatureList Features { get; }
+    public Usage Usage { get; }
+    public UpdateRow Update { get; }
+
+    /// <summary>The settings each page has, which are the same rows as in <see cref="Options"/>. One that no
+    /// page names is on the first page, so that a newer program's is not lost.</summary>
+    public ObservableCollection<OptionRow> GeneralOptions { get; } = new();
+    public ObservableCollection<OptionRow> UserOptions { get; } = new();
+    public ObservableCollection<OptionRow> NetworkOptions { get; } = new();
+    public ObservableCollection<OptionRow> GpuOptions { get; } = new();
+
+    /// <summary>Whether its subsystem says anything of the GPU, which it does where there is one for it.</summary>
+    public bool HasGpu => GpuOptions.Count > 0;
+    public bool HasFeaturesPage => HasGpu || Features.IsShown;
 
     // The lists of two equal reports are two lists.
     protected override bool Same(Instance before, Instance after) => false;
@@ -128,12 +155,29 @@ public sealed class InstanceRow : Row<Instance>
     protected override void Updated()
     {
         Options.Show(Value.Options, option => option.Name, option => new OptionRow(this, _text, option));
+        Pick(UserOptions, name => name == "default-user");
+        Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf");
+        Pick(GpuOptions, name => name == "cuda-runtime");
+        Pick(GeneralOptions, name =>
+            name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "cuda-runtime"));
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));
         Desktops.Show(Value.Desktops ?? Array.Empty<Desktop>(), desktop => desktop.Id,
             desktop => new DesktopRow(this, _text, desktop));
         Features.Value = Value.Features;
+        Usage.Told();
+    }
+
+    /// <summary>Has <paramref name="rows"/> be those of the settings that are its page's.</summary>
+    private void Pick(ObservableCollection<OptionRow> rows, Func<string, bool> isIts)
+    {
+        var wanted = Options.Where(option => isIts(option.Value.Name)).ToList();
+        if (!rows.SequenceEqual(wanted))
+        {
+            rows.Clear();
+            wanted.ForEach(rows.Add);
+        }
     }
 
     /// <summary>Has the subsystem change something of this system. What changed is told by its
@@ -149,6 +193,96 @@ public sealed class InstanceRow : Row<Instance>
     }
 
     internal void Refuse(string why) => _failed(why);
+
+    /// <summary>Does something that takes a while, with everything else of it waiting.</summary>
+    private async Task WhileBusyAsync(Func<Task> work)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+        IsBusy = true;
+        Changed();
+        await work();
+        IsBusy = false;
+        Changed();
+    }
+
+    /// <summary>Starts it, after shutting down one that runs.</summary>
+    public Task StartAsync() => WhileBusyAsync(async () =>
+    {
+        if (IsStopped || await DoAsync("stop"))
+        {
+            await DoAsync("start");
+        }
+    });
+
+    public Task StopAsync() => WhileBusyAsync(() => DoAsync("stop"));
+
+    /// <summary>Removes it with its files. The user was asked before.</summary>
+    public Task RemoveAsync() => WhileBusyAsync(async () =>
+    {
+        _isRemoved = true;
+        Changed();
+        await DoAsync("remove");
+        _isRemoved = false;
+    });
+
+    /// <summary>What the user is told before it is taken to <paramref name="folder"/>.</summary>
+    public string MoveQuestion(string folder) => Format("Move_Text", PlaceIn(folder));
+
+    /// <summary>Takes its files to a folder of its own in <paramref name="folder"/>.</summary>
+    public Task MoveAsync(string folder) => WhileBusyAsync(() => DoAsync("move", PlaceIn(folder)));
+
+    private string PlaceIn(string folder) => System.IO.Path.Combine(folder, Value.Id);
+
+    /// <summary>What the file of a backup is called until the user names it.</summary>
+    public string BackupName => Value.Id + ".tar.gz";
+
+    /// <summary>Writes all its files to a file, compressed as the end of its name says.</summary>
+    public Task BackUpAsync(string file) => WhileBusyAsync(() =>
+    {
+        bool Ends(string end) => file.EndsWith(end, StringComparison.OrdinalIgnoreCase);
+        return Ends(".gz") || Ends(".tgz") ? DoAsync("export", file, "--gzip")
+            : Ends(".xz") ? DoAsync("export", file, "--xz")
+            : DoAsync("export", file);
+    });
+
+    /// <summary>The version of the kernel it runs on, or an empty text when nobody can say.</summary>
+    public async Task<string> AskKernelAsync()
+    {
+        const string says = "kernel ";
+        var (printed, _) = await Program.AskAsync("--version");
+        var line = printed.Split('\n').FirstOrDefault(line => line.StartsWith(says, StringComparison.Ordinal));
+        return line?.Substring(says.Length).Trim() ?? "";
+    }
+
+    public string Location => Value.Location;
+
+    /// <summary>The most its files may take, as it is typed; empty without a limit.</summary>
+    public string Limit
+    {
+        get
+        {
+            if (Value.Limit is not { } bytes)
+            {
+                return "";
+            }
+            var (number, unit) = bytes % (1L << 30) == 0 ? (bytes >> 30, "GB")
+                : bytes % (1L << 20) == 0 ? (bytes >> 20, "MB")
+                : (bytes, "");
+            return number.ToString(CultureInfo.InvariantCulture) + unit;
+        }
+    }
+
+    public async Task SetLimitAsync(string typed)
+    {
+        typed = typed.Trim();
+        if (typed == Limit || !await DoAsync("limit", typed.Length == 0 ? "none" : typed))
+        {
+            Changed();
+        }
+    }
 
     /// <summary>Makes this system the one that opens when none is named.</summary>
     public async Task MakeDefaultAsync()
@@ -203,6 +337,10 @@ public sealed class DesktopRow : Row<Desktop>
                 lines.Add(Value.Problem);
             }
             lines.Add(_text.Get(Value.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart"));
+            if (Value.NoticeIn(_text.Language) is { } notice)
+            {
+                lines.Add(notice);
+            }
             return string.Join("\n", lines);
         }
     }

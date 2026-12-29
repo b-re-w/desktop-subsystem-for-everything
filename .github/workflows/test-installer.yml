@@ -276,6 +276,12 @@ jobs:
           Save-SetupScreen "$PWD\screens\light-installed.png"
           Invoke-SetupButton DoneButton
           Wait-SetupExit $setup | Out-Null
+          # Setup's screens end with the settings app. The runner is an administrator, so the shell opened it.
+          for ($try = 0; -not ($app = Get-Process DsxSettings -ErrorAction SilentlyContinue); $try++) {
+            if ($try -eq 60) { throw 'setup did not open the settings app' }
+            Start-Sleep -Seconds 1
+          }
+          $app | Stop-Process -Force
           Update-Path
           # The distribution of before the removal is there again.
           if ((Invoke-Dsl shell --cd '~' '--' cat note) -notcontains 'kept') { throw 'the distribution of before the removal is not there' }
