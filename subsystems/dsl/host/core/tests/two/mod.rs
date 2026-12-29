@@ -700,7 +700,7 @@ fn x_fr39_a_desktop_of_packages_comes_and_goes_among_the_same_files() {
         two.must(&["desktop", first, what, &desktop]);
         assert_eq!(two.dsl(&is_there).status.success(), has, "{what}");
         assert_eq!(two.say(first, "cat /root/kept"), "before");
-        assert_eq!(two.kernels(), 1);
+        two.has_kernels(1, "the kernels that run");
     }
     two.must(&["stop", first]);
     two.until("the kernel goes on without a system", |two| {
