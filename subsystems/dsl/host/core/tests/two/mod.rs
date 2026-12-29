@@ -13,6 +13,9 @@ use serde_json::Value;
 use super::*;
 
 const LIMIT: Duration = Duration::from_secs(60);
+const PASSWORD: &str = "only-for-this-test-1\r";
+/// How a distribution's first opening asks for its user.
+const ASKS: &str = "New username";
 
 /// DSL with two distributions.
 struct Two {
@@ -51,6 +54,13 @@ impl Two {
             .unwrap();
         Shell::show(&format!("dsl {words:?}"), &done);
         done
+    }
+
+    /// `dsl <words>` in a terminal.
+    fn window(&self, words: &[&str]) -> terminal::Terminal {
+        let dsl = format!("dsl{}", std::env::consts::EXE_SUFFIX);
+        let words = [&["--state", self.shell.state.to_str().unwrap()], words].concat();
+        terminal::Terminal::start(&self.shell.programs.join(dsl), &words, (30, 100))
     }
 
     /// What `dsl <words>` says, which has to succeed.
@@ -231,20 +241,13 @@ fn l_fr10_the_named_one_opens_and_else_the_default(two: &Two, first: &str, secon
 }
 
 fn l_fr11_each_has_a_default_user_of_its_own(two: &Two, first: &str, second: &str) {
-    const PASSWORD: &str = "only-for-this-test-1\r";
-    const ASKS: &str = "New username";
     let kept = two.shell.state.join("kept-of-the-user");
     std::fs::create_dir(&kept).unwrap();
     share(&two.shell.programs, &two.shell.state, second, &kept);
     // A command has nobody to ask, and settles nothing.
     assert_eq!(two.say(second, "id -un"), "root");
     assert_eq!(two.how(second)["default_user"], Value::Null);
-    let state = two.shell.state.to_str().unwrap().to_owned();
-    let dsl = format!("dsl{}", std::env::consts::EXE_SUFFIX);
-    let window = |words: &[&str]| {
-        let words = [&["--state", &state], words].concat();
-        terminal::Terminal::start(&two.shell.programs.join(&dsl), &words, (30, 100))
-    };
+    let window = |words: &[&str]| two.window(words);
     let opens = ["shell", "-d", second, "--cd", "~"];
 
     // Given up at the password: no shell, and nobody was made.
@@ -566,6 +569,23 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     ]);
     let is_open = |line: &str| line.split(':').nth(1) == Some("");
     assert!(!users.lines().any(is_open), "a user has no password");
+    // Whoever opens it first is asked who they are, and needs their password for root's work.
+    let mut opened = two.window(&["shell", "-d", &system, "--cd", "~"]);
+    opened.until(ASKS, LIMIT);
+    opened.type_in("ana\r");
+    for _ in 0..2 {
+        opened.until("password:", LIMIT);
+        opened.type_in(PASSWORD);
+    }
+    // `passwd` throws away what was typed before it is done, and says that it is.
+    opened.until("password updated", LIMIT);
+    opened.type_in("sudo sh -c 'echo now-$(id -un)-$((40 + 3))'; exit\r");
+    opened.until("assword", LIMIT);
+    opened.type_in(PASSWORD);
+    opened.until("now-root-43", LIMIT);
+    opened.end();
+    assert_eq!(two.say(&system, "id -un"), "ana");
+    two.fails(&["shell", "-d", &system, "--", "sudo", "-n", "true"]);
 
     // One that is off has no process, and what it is added to goes on.
     two.must(&["stop", &system]);
@@ -583,29 +603,37 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     two.fails(&["start", &system]);
     assert_eq!(kept(first).stdout, b"before");
 
-    // One of packages is in the same files.
-    two.must(&["desktop", first, "add", "gnome"]);
-    assert_eq!(kept(first).stdout, b"before");
-    two.must(&[
-        "shell",
-        "-d",
-        first,
-        "--",
-        "test",
-        "-x",
-        "/usr/bin/gnome-shell",
-    ]);
-    two.must(&["desktop", first, "remove", "gnome"]);
-    two.fails(&[
-        "shell",
-        "-d",
-        first,
-        "--",
-        "test",
-        "-e",
-        "/usr/bin/gnome-shell",
-    ]);
-    assert_eq!(kept(first).stdout, b"before");
+    two.must(&["stop", first]);
+    until("the kernel goes on without a system", || two.guests() == 0);
+}
+
+/// `DSL_TEST_DESKTOP` is one here that is packages of the distribution.
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn x_fr39_a_desktop_of_packages_comes_and_goes_among_the_same_files() {
+    let desktop = std::env::var("DSL_TEST_DESKTOP").expect("DSL_TEST_DESKTOP is not set");
+    let program = match desktop.as_str() {
+        "gnome" => "/usr/bin/gnome-shell",
+        "kde" => "/usr/bin/plasmashell",
+        other => panic!("{other} is no desktop of packages"),
+    };
+    let shell = super::shell("packages");
+    let others = guests(&shell, false);
+    let two = Two {
+        second: String::new(),
+        shell,
+        others,
+    };
+    let first = two.first();
+    two.write(first, "/root/kept", "before");
+    let is_there = ["shell", "-d", first, "--", "test", "-x", program];
+    two.fails(&is_there);
+    for (what, has) in [("add", true), ("remove", false)] {
+        two.must(&["desktop", first, what, &desktop]);
+        assert_eq!(two.dsl(&is_there).status.success(), has, "{what}");
+        assert_eq!(two.say(first, "cat /root/kept"), "before");
+        assert_eq!(two.kernels(), 1);
+    }
     two.must(&["stop", first]);
     until("the kernel goes on without a system", || two.guests() == 0);
 }
