@@ -51,6 +51,13 @@ fn version(package: &Package) -> String {
     found.unwrap_or_else(|| package.newest.to_owned())
 }
 
+/// The first numbers of [`version`], for a library that says its own.
+pub fn version_of(which: u32) -> [u32; 3] {
+    let version = PACKAGES.get(which as usize).map(version);
+    let mut version = version.as_deref().unwrap_or_default().split('.');
+    std::array::from_fn(|_| version.next().and_then(|one| one.parse().ok()).unwrap_or(0))
+}
+
 /// What the host says of a package, and with which word to the person.
 fn ask(which: u32, version: &CString, step: u32) -> (i32, String) {
     let (mut said, mut size) = ([0u8; 1024], 0usize);
@@ -93,7 +100,7 @@ impl Drop for Progress {
     }
 }
 
-/// Has the host open package `which`, once: 0, or an error of the driver's kind. The person hears when
+/// Has the host open package `which`, once, and before it what that looks for: 0, or an error of the driver's kind. The person hears when
 /// it has to be fetched first, and how far that is.
 #[no_mangle]
 pub extern "C" fn dsl_cuda_open(which: u32) -> i32 {
@@ -110,6 +117,12 @@ pub extern "C" fn dsl_cuda_open(which: u32) -> i32 {
     };
     if open.load(Ordering::Acquire) {
         return 0;
+    }
+    for &needed in package.needs {
+        match dsl_cuda_open(needed) {
+            0 => {}
+            error => return error,
+        }
     }
     let mut failed = (FAILURES[place].lock()).unwrap_or_else(|held| held.into_inner());
     if open.load(Ordering::Acquire) {

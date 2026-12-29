@@ -92,6 +92,7 @@ $parts = @(
     "cuda\libcudart.so.12"          # and the CUDA runtime
     "cuda\libcublas.so.12"          # and its products of matrices
     "cuda\libcublasLt.so.12"
+    "cuda\libcudnn.so.9"            # and the layers of a network
     "cuda\dsl-audit.so"             # what has them take it instead of one they come with
     "licenses\NOTICE.txt"
     "licenses\LICENSE.txt"

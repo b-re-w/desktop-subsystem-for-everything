@@ -32,6 +32,14 @@ handle cublasHandle
 handle cublasLtMatmulDesc
 handle cublasLtMatrixLayout
 handle cublasLtMatmulPreference
+handle cudnnHandle
+handle cudnnBackendDescriptor
+handle cudnnPoolingDescriptor
+handle cudnnSpatialTransformerDescriptor
+handle cudnnDropoutDescriptor
+handle cudnnRNNDescriptor
+handle cudnnRNNDataDescriptor
+handle cudnnCTCLossDescriptor
 
 value CUaddress_mode u32
 value CUarray_format u32

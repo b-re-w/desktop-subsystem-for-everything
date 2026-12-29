@@ -35,6 +35,7 @@ places![
     "libcudart.so.12",
     "libcublas.so.12",
     "libcublasLt.so.12",
+    "libcudnn.so.9",
     "libnvidia-ml.so.1",
 ];
 
@@ -117,6 +118,7 @@ mod tests {
     fn lfr8_a_wheels_own_runtime_is_the_guests_and_every_other_library_is_as_it_was() {
         let ours = c"/run/dsl/cuda/libcudart.so.12";
         assert_eq!(asked(c"libcudart.so.12", 1), ours);
+        assert_eq!(asked(c"libcudnn.so.9", 1), c"/run/dsl/cuda/libcudnn.so.9");
         // One name is the beginning of the other.
         for name in [c"libcublas.so.12", c"libcublasLt.so.12"] {
             let ours = asked(name, 1).to_str().unwrap();
@@ -133,6 +135,8 @@ mod tests {
             c"libcudart.so.1",
             c"libcublas.so.1",
             c"libcublasLt.so",
+            c"libcudnn.so",
+            c"libcudnn_graph.so.9",
             c"libcudart.so.12.6.77",
             c"xlibcudart.so.12",
             c"libcudart.so.12/x.so",

@@ -9,6 +9,7 @@ members = [
     "guest/cuda",
     "guest/cuda/audit",
     "guest/cuda/blas",
+    "guest/cuda/dnn",
     "guest/cuda/calls",
     "guest/cuda/joined",
     "guest/cuda/link",

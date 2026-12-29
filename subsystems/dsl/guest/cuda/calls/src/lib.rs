@@ -1,6 +1,7 @@
 //! The calls that cross between DSL's libraries in the guest (`libcuda.so.1`,
 //! `libnvidia-ml.so.1`) and the host's own driver libraries.
 //!
+//! - [`described`]: what a program tells cuDNN of its tensors and layers.
 //! - [`generate`]: reads a definition (`cuda.calls`, `nvml.calls`) and writes both sides of it:
 //!   the functions the guest's library exports, and what calls the host's library with what
 //!   came. Each side's build script runs it, so neither is written by hand and they cannot
@@ -12,6 +13,7 @@
 //! The functions' names, arguments and constants are those of NVIDIA's public API documentation.
 //! Nothing here is copied from NVIDIA's headers.
 
+pub mod described;
 pub mod generate;
 pub mod ring;
 pub mod wire;
@@ -24,6 +26,8 @@ pub const CUDA_ADDRESSES: &str = include_str!("../cuda.addresses");
 pub const RUNTIME: &str = include_str!("../runtime.calls");
 /// cuBLAS and cuBLASLt, which stand on the driver API too.
 pub const BLAS: &str = include_str!("../blas.calls");
+/// cuDNN, which stands on it as well.
+pub const DNN: &str = include_str!("../dnn.calls");
 /// The management library.
 pub const NVML: &str = include_str!("../nvml.calls");
 
@@ -37,10 +41,18 @@ pub fn blas() -> Result<generate::Table, String> {
     generate::Table::parse(CUDA)?.joined("blas", 2, BLAS)
 }
 
+/// The definition of cuDNN's calls.
+pub fn dnn() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("dnn", 3, DNN)
+}
+
 /// What both sides compare when they meet: the definitions of all that goes over one connection.
 pub fn hash(library: Library) -> Result<u64, String> {
     Ok(match library {
-        Library::Cuda => runtime()?.hash().rotate_left(1) ^ blas()?.hash(),
+        Library::Cuda => {
+            let own = [runtime()?.hash(), blas()?.hash(), dnn()?.hash()];
+            own.iter().fold(0, |all, hash| all.rotate_left(1) ^ hash)
+        }
         Library::Nvml => generate::Table::parse(NVML)?.hash(),
     })
 }
@@ -93,26 +105,49 @@ pub struct Package {
     /// The version for a program that says none: the last for Windows that works as every one of
     /// its first number before it.
     pub newest: &'static str,
+    /// Those that its library looks for, by their places in [`PACKAGES`]: they are opened before it.
+    pub needs: &'static [u32],
 }
 
-pub static PACKAGES: [Package; 2] = [
+pub static PACKAGES: [Package; 3] = [
     Package {
         name: "nvidia-cuda-runtime-cu12",
         what: "CUDA runtime",
         files: &["cudart64_12.dll"],
         newest: "12.9.79",
+        needs: &[],
     },
     Package {
         name: "nvidia-cublas-cu12",
         what: "cuBLAS",
         files: &["cublas64_12.dll", "cublasLt64_12.dll"],
         newest: "12.9.2.10",
+        needs: &[],
+    },
+    Package {
+        name: "nvidia-cudnn-cu12",
+        what: "cuDNN",
+        // The first has every function, and looks for the others when one of them is called: it finds
+        // those that are open.
+        files: &[
+            "cudnn64_9.dll",
+            "cudnn_graph64_9.dll",
+            "cudnn_ops64_9.dll",
+            "cudnn_cnn64_9.dll",
+            "cudnn_adv64_9.dll",
+            "cudnn_heuristic64_9.dll",
+            "cudnn_engines_precompiled64_9.dll",
+            "cudnn_engines_runtime_compiled64_9.dll",
+        ],
+        newest: "9.10.2.21",
+        needs: &[OF_BLAS],
     },
 ];
 
 /// The places of the packages in [`PACKAGES`].
 pub const OF_RUNTIME: u32 = 0;
 pub const OF_BLAS: u32 = 1;
+pub const OF_DNN: u32 = 2;
 
 /// What the guest asks when it needs a package: whether it is there, and to go on with fetching it.
 pub const LOOK: u32 = 0;
@@ -414,6 +449,25 @@ mod tests {
             let real = real && name != "cublasDscal_v2";
             assert_eq!(kind, if real { half } else { whole }, "{name}");
         }
+    }
+
+    #[test]
+    fn lfr8_every_function_pytorch_calls_of_cudnn_is_there_and_the_others_say_no() {
+        let table = dnn().unwrap();
+        let there = |line: &&str| {
+            let mut ways = ["call ", "bent ", "guest "].iter();
+            ways.any(|way| line.starts_with(way))
+        };
+        // PyTorch's, and the one that ends a handle.
+        assert_eq!(DNN.lines().filter(there).count(), 84 + 1);
+        for name in [
+            "cudnnBackendExecute",
+            "cudnnRNNForward",
+            "cudnnTransformTensor",
+        ] {
+            assert!(table.exports(name), "{name}");
+        }
+        assert!(!table.exports("execute"));
     }
 
     #[test]

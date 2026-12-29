@@ -12,6 +12,7 @@ fn main() {
         ("cuda.rs", Table::parse(CUDA)),
         ("runtime.rs", dsl_cuda_calls::runtime()),
         ("blas.rs", dsl_cuda_calls::blas()),
+        ("dnn.rs", dsl_cuda_calls::dnn()),
         ("nvml.rs", Table::parse(NVML)),
     ];
     for (name, table) in tables {

@@ -16,6 +16,8 @@ extern "C" {
         to_len: *mut usize,
     ) -> i32;
     fn dsl_cuda_open(which: u32) -> i32;
+    fn dsl_cuda_version(which: u32, to: *mut [u32; 3]);
+    fn dsl_cuda_whose(at: u64, there: *mut u64) -> u32;
     fn dsl_cuda_unsupported(name: *const c_char) -> i32;
     fn dsl_cuda_lend(address: u64, len: u64) -> i32;
     fn dsl_cuda_lend_file(address: u64, len: u64) -> bool;
@@ -27,6 +29,38 @@ pub fn lend(address: u64, len: u64) -> Result<(), i32> {
     match unsafe { dsl_cuda_lend(address, len) } {
         0 => Ok(()),
         error => Err(error),
+    }
+}
+
+/// The first three numbers of the version of a package that this program came with.
+pub fn version(package: u32) -> [u32; 3] {
+    let mut version = [0; 3];
+    // SAFETY: a place to write.
+    unsafe { dsl_cuda_version(package, &mut version) };
+    version
+}
+
+/// Whose memory an address is that may be anybody's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    Device,
+    /// The program's alone.
+    Program,
+    /// The program's, and the host has it there.
+    Lent(u64),
+}
+
+/// Whose `at` is. Null is nobody's, and as good as the device's.
+pub fn whose(at: u64) -> Whose {
+    if at == 0 {
+        return Whose::Device;
+    }
+    let mut there = 0;
+    // SAFETY: a number, and a place to write.
+    match unsafe { dsl_cuda_whose(at, &mut there) } {
+        0 => Whose::Device,
+        1 => Whose::Program,
+        _ => Whose::Lent(there),
     }
 }
 
