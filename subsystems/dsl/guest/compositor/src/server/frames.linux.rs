@@ -517,7 +517,7 @@ impl State {
 
     /// Sends the window's frame. `false` when there is nothing to send, or nowhere yet.
     fn try_frame(&mut self, id: i32) -> io::Result<bool> {
-        let Some(geometry) = self.geometry(id) else {
+        let Some(picture) = self.picture(id) else {
             return Ok(false);
         };
         let (Some(pictures), Some(window)) = (self.pictures.as_mut(), self.windows.get_mut(&id))
@@ -529,7 +529,7 @@ impl State {
             return Ok(false);
         };
         let kept = &mut self.kept;
-        let mut seen = see_all(&surface, Point::from((0, 0)) - geometry.loc, kept);
+        let mut seen = see_all(&surface, Point::from((0, 0)) - picture.loc, kept);
         for (surface, (x, y)) in over(&self.overs, &window.role) {
             let units = 1.0 / window.scale;
             for mut one in see_all(surface, Point::from((x, y)), kept) {
@@ -542,7 +542,7 @@ impl State {
             return Ok(false);
         }
         let scale = window.scale;
-        let drawn = (geometry.size.w, geometry.size.h);
+        let drawn = (picture.size.w, picture.size.h);
         let size = frame_size(drawn, window.asked, scale);
         let alone = seen.len() == 1;
         for one in &mut seen {

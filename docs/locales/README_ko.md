@@ -34,11 +34,14 @@ DSL은 Linux 앱을 돌립니다. DSW와 DSG는 아직 앱을 돌리지 못합�
     <td align="center"><img src="../../.github/assets/dsg-logo.svg" width="80" height="80" alt="DSG 로고"><br><b>DSG</b><br>Galápagos<br><sub>macOS와&nbsp;iOS용&nbsp;앱&nbsp;실행</sub></td>
   </tr>
   <tr>
+    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
     <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android</sub></td>
-    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
-    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux</sub></td>
+    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
   </tr>
 </table>
+
+지금 나와 있는 빌드는 Windows, macOS, Linux용입니다. Android와 WASM(웹 브라우저) 호스트는 계획
+단계이고 아직 빌드가 없습니다.
 
 - **Windmill**: 풍차의 날개는 창틀처럼 생겼고 돌아갑니다. Windows 앱이 다른 운영체제 위에서
   돌아간다는 뜻입니다.

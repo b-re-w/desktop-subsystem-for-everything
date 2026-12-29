@@ -179,7 +179,8 @@ impl State {
             place = (place.0 + loc.x, place.1 + loc.y);
             at = window.parent;
         }
-        let own = self.geometry(self.window_of(focus)?)?.loc;
+        // From the corner of what the host shows of the window.
+        let own = self.geometry(self.window_of(focus)?)?.loc + self.around(id);
         Some(((place.0 - own.x, place.1 - own.y), scale))
     }
 

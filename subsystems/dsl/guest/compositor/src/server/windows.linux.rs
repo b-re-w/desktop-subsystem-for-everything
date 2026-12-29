@@ -256,6 +256,27 @@ impl State {
             .filter(|geometry| !geometry.is_empty())
     }
 
+    /// The part of a window's surface that the host shows, in its units. A popup has no frame of
+    /// the host's, so the shadow its app draws around it is all it has: everything it drew is
+    /// shown, while only the popup itself ([`State::geometry`]) says where it is.
+    pub fn picture(&self, id: i32) -> Option<Rectangle<i32, Logical>> {
+        let window = self.windows.get(&id)?;
+        let Role::Popup(popup) = &window.role else {
+            return self.geometry(id);
+        };
+        let drawn = bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+        Some(drawn).filter(|drawn| !drawn.is_empty())
+    }
+
+    /// Where the corner of what the host shows of a window is from the window's own, in its
+    /// units: up and to the left by the shadow a popup draws there.
+    pub fn around(&self, id: i32) -> Point<i32, Logical> {
+        match (self.picture(id), self.geometry(id)) {
+            (Some(picture), Some(own)) => picture.loc - own.loc,
+            _ => Point::default(),
+        }
+    }
+
     /// The monitor a window is on.
     pub fn output_of(&self, id: i32) -> Option<Output> {
         let mut place = self.windows.get(&id).map(|window| (id, window))?;
@@ -374,13 +395,13 @@ impl State {
     }
 
     /// The window as the host is told of it.
-    fn described(&self, id: i32) -> Option<WindowUpdated> {
+    pub(super) fn described(&self, id: i32) -> Option<WindowUpdated> {
         let window = self.windows.get(&id)?;
-        let geometry = self.geometry(id)?;
+        let picture = self.picture(id)?;
         let scale = window.scale;
         let (width, height) = window.frames.size.unwrap_or((
-            pixels(geometry.size.w, scale).max(1),
-            pixels(geometry.size.h, scale).max(1),
+            pixels(picture.size.w, scale).max(1),
+            pixels(picture.size.h, scale).max(1),
         ));
         let (left, top) = window.place;
         let mut told = WindowUpdated {
@@ -428,9 +449,13 @@ impl State {
                 let (place, wanted) =
                     popup.with_pending_state(|state| (state.geometry, state.positioner));
                 let host = |units: i32| (f64::from(units) * scale).round() as i32;
+                // From corner to corner of what the host shows of the two: the parent may be a
+                // popup with a shadow as well.
+                let around = self.around(id);
+                let from = place.loc + around - self.around(window.parent);
                 let mut popup = Popup {
-                    left: host(place.loc.x),
-                    top: host(place.loc.y),
+                    left: host(from.x),
+                    top: host(from.y),
                     touchable: true,
                     ..Default::default()
                 };
@@ -451,6 +476,14 @@ impl State {
                     popup.offset_x = host(wanted.offset.x);
                     popup.offset_y = host(wanted.offset.y);
                     popup.adjust = wanted.constraint_adjustment.bits();
+                    // It places the popup itself, and the shadow lies where it falls.
+                    let own = self.geometry(id)?.size;
+                    popup.body = Some(rect(
+                        host(-around.x),
+                        host(-around.y),
+                        host(own.w - around.x),
+                        host(own.h - around.y),
+                    ));
                 }
                 told.popup = Some(popup.into());
             }

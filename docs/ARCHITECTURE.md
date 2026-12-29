@@ -33,7 +33,7 @@
 
 ### DSL (Linux 게스트)
 
-호스트: Windows, macOS, Linux, Android. 자세한 내용은 아래 DSL 절.
+호스트: Windows, macOS, Linux, Android, WASM. 자세한 내용은 아래 DSL 절.
 
 | 층 | 구조 |
 | --- | --- |
@@ -49,7 +49,7 @@
 
 ### DSG (XNU 게스트, 내부 이름 Galápagos)
 
-호스트: Windows, macOS, Linux. iOS 앱도 DSG로 돈다.
+호스트: Windows, macOS, Linux, Android, WASM. iOS 앱도 DSG로 돈다.
 
 | 층 | 구조 |
 | --- | --- |
@@ -101,7 +101,7 @@ iCloud, App Store, 푸시처럼 Apple 서버에 묶인 기능은 제공하지 �
 
 ### DSW (Windows 게스트, 내부 이름 Windmill)
 
-호스트: Windows, macOS, Linux.
+호스트: Windows, macOS, Linux, Android.
 
 | 층 | 구조 |
 | --- | --- |
