@@ -516,10 +516,12 @@ fn renderers(folder: &std::path::Path) -> Vec<OwnedHandle> {
         .collect()
 }
 
-/// The cube of the Vulkan tools and the gears of Mesa's demos, one of Wayland and one of X11. The
+/// The cube of the Vulkan tools and the gears of Mesa's demos, each of Wayland and of X11. The
 /// host's Vulkan is the computer's own: on one without a GPU, as CI's, the test needs a driver that
 /// draws with the CPU, and says which it was. It has to share memory as a GPU's does, or the guest is
-/// offered no device: Mesa's Dozen does, and its lavapipe on Windows does not.
+/// offered no device: Mesa's Dozen does, and its lavapipe on Windows does not. Mesa's OpenGL draws
+/// with a Vulkan only where that has null descriptors, which every GPU's driver has and Dozen has not:
+/// there the gears are drawn by the CPU, and the test says so.
 #[test]
 #[ignore = "needs DSL's kernel, a distribution's image, dsl-gfx and the guest's graphics driver"]
 fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture() {
@@ -562,8 +564,24 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
     } else {
         ""
     };
+    // One that opens no window. The X server ends with it, and the windows that are open stay.
+    let nulls = shell.must(&["sh", "-c", "vulkaninfo | grep -w nullDescriptor || true"]);
+    let on_vulkan = nulls.contains("true");
+    println!("== OpenGL is to be drawn with the host's Vulkan: {on_vulkan}");
+    for asked in [["glxinfo", "-B"], ["eglinfo", "-B"]] {
+        let said = String::from_utf8_lossy(&shell.run(&asked).stdout).into_owned();
+        if on_vulkan && !on_cpu {
+            assert!(
+                said.contains("zink"),
+                "{asked:?} does not draw with it: {said}"
+            );
+        }
+    }
+    assert_eq!(shown(1), foot);
+
     let apps = [
         ("dsl-test-vulkan", "vkcube-wayland".to_owned()),
+        ("dsl-test-vulkan-x11", "vkcube".to_owned()),
         ("dsl-test-gles", format!("{asks}es2gears_wayland")),
         ("dsl-test-glx", format!("{asks}glxgears")),
     ];
@@ -592,7 +610,7 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
         let picture = Picture::of(new);
         let corner = picture.at(24, 24);
         println!("{name}: {:?}, {corner:?} at its corner", picture.size);
-        if *name == "dsl-test-vulkan" {
+        if name.starts_with("dsl-test-vulkan") {
             // The cube is before a fifth of white.
             let is_it = corner.iter().all(|part| part.abs_diff(51) <= 3);
             assert!(is_it, "{name} shows {corner:?}");
