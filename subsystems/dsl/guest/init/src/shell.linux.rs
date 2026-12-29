@@ -270,7 +270,8 @@ impl Account {
             .env("LOGNAME", &self.0.name)
             .env("SHELL", &self.0.shell)
             .env("TERM", "xterm-256color")
-            .envs(language.map(|language| ("LANG", language)));
+            .envs(language.map(|language| ("LANG", language)))
+            .envs(crate::cuda::environment());
         command.current_dir(folder);
         command
     }

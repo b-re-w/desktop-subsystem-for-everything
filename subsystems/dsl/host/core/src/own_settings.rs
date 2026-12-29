@@ -34,6 +34,8 @@ pub fn shown() -> impl Iterator<Item = Setting> {
     (Setting::ALL.into_iter()).filter(|setting| match setting {
         Setting::Drives => false,
         Setting::WindowsPrograms | Setting::WindowsPath => cfg!(windows) && !is_sandbox(),
+        // Elsewhere a program's own is NVIDIA's, on NVIDIA's driver.
+        Setting::CudaRuntime => cfg!(windows),
         _ => true,
     })
 }
