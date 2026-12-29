@@ -12,7 +12,8 @@ DSA's patches to Mesa's gfxstream Vulkan driver, the guest's Vulkan driver (`vul
 
 - `linux/`: for the driver of a distribution of Linux, after `guest/`: the build with what DSL has
   beside it (`subsystems/dsl/guest/graphics/hosted/`), a present whose fence goes into its buffer,
-  and the render node of the guest that is the host's GPU.
+  the render node of the guest that is the host's GPU, and images of a swapchain laid out as the host's
+  ColorBuffers are, on a driver that shares memory.
 
 In the repository of Desktop Subsystem for Android `subsystems/dsa/graphics/fetch.sh` fetches the
 revision above into `.scratch/` and applies the patches but `linux/`, and the tests beside it check
