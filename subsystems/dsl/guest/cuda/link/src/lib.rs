@@ -10,7 +10,7 @@
 //! the other half itself in a test.
 
 use dsl_cuda_calls::generate::{ERRORS, MORE, OUTPUT, PART, PRINTED};
-use dsl_cuda_calls::ring::{look, Bell, Producer, Region, Tickets, LONGEST, REGION, REPLY, SPIN};
+use dsl_cuda_calls::ring::{Bell, Looks, Producer, Region, Tickets, LONGEST, REGION, REPLY, SPIN};
 use dsl_cuda_calls::wire::{Malformed, Reader, Writer};
 use dsl_cuda_calls::{environment, Ask, Hello, Library, LineKind, HANDLE};
 use std::cell::RefCell;
@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 #[path = "host.linux.rs"]
@@ -135,6 +135,7 @@ struct Line {
     memory: *mut u8,
     /// Room for the arguments of the next call.
     writer: Writer,
+    looks: Looks,
 }
 
 impl Drop for Line {
@@ -258,6 +259,7 @@ impl Lines {
                     connection,
                     memory,
                     writer: Writer::default(),
+                    looks: Looks::default(),
                 }),
                 Err(error) => {
                     // SAFETY: made just now.
@@ -465,12 +467,14 @@ impl Line {
             return Ok(self.producer.failed());
         }
         let malformed = |Malformed| io::Error::from(io::ErrorKind::InvalidData);
-        let said = self.answered(look(number), &mut |bytes| {
+        let began = Instant::now();
+        let said = self.answered(self.looks.before(number), &mut |bytes| {
             if bytes.is_empty() {
                 return Ok(());
             }
             take(&mut Reader::new(bytes)).map_err(malformed)
         })?;
+        self.looks.after(number, began.elapsed());
         for which in [OUTPUT, ERRORS] {
             // What the kernels printed is there before the program goes on, as it would be.
             if said & which != 0 {

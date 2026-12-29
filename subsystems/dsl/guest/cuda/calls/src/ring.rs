@@ -19,6 +19,7 @@
 //! did not wait for its end ([`Producer::push`] with `waits` false).
 
 use crate::generate::EACH;
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -38,19 +39,44 @@ pub const LONGEST: usize = 64 << 10;
 /// How long a side looks before it sleeps, as a system call's channel does.
 pub const SPIN: Duration = Duration::from_micros(20);
 
-/// How long the guest's side looks for the end of a call of a library that computes for the program
-/// (cuBLAS, cuDNN). Such a call prepares work for the device and never waits for it, and takes a few tens
-/// of microseconds: longer than [`SPIN`], and shorter than to sleep and be woken.
+/// The longest the guest's side looks for the end of a call of a library that computes for the program
+/// (cuBLAS, cuDNN). Such a call prepares work for the device and never waits for it. Many take a few
+/// tens of microseconds: longer than [`SPIN`], and shorter than to sleep and be woken.
 pub const WORK: Duration = Duration::from_micros(100);
 
-/// How long to look for the end of call `number`.
-pub fn look(number: u32) -> Duration {
-    /// The first library that computes, by its place. The driver and the runtime are before it.
-    const FIRST: u32 = 2;
-    if number / EACH >= FIRST {
-        WORK
-    } else {
-        SPIN
+/// How long a thread's last calls of each function took, which says how long to look for the next one.
+///
+/// A call is looked for longer than [`SPIN`] only when the last two of its function ended within
+/// [`WORK`], and at most twice as long as those took. So one that takes long, as the first of a kind or
+/// the making of a plan does, is slept for. So is every one while the computer has more to do than
+/// processors, for a call that has to wait for one takes longer too.
+#[derive(Debug, Default)]
+pub struct Looks(BTreeMap<u32, [Duration; 2]>);
+
+impl Looks {
+    /// Whether a call is of a library that computes. The driver's and the runtime's may wait for the
+    /// device, and are always looked for as shortly.
+    fn computes(number: u32) -> bool {
+        /// The first such library, by its place.
+        const FIRST: u32 = 2;
+        number / EACH >= FIRST
+    }
+
+    /// How long to look for the end of call `number`.
+    pub fn before(&self, number: u32) -> Duration {
+        let last = self.0.get(&number).map(|[one, other]| *one.max(other));
+        match last {
+            Some(took) if took <= WORK => (took * 2).clamp(SPIN, WORK),
+            _ => SPIN,
+        }
+    }
+
+    /// Call `number` was over after `took`.
+    pub fn after(&mut self, number: u32, took: Duration) {
+        if Self::computes(number) {
+            let last = self.0.entry(number).or_insert([Duration::MAX; 2]);
+            *last = [last[1], took];
+        }
     }
 }
 
@@ -570,10 +596,36 @@ mod tests {
     }
 
     #[test]
-    fn lnfr2_a_call_that_computes_is_looked_for_longer_than_one_that_may_wait() {
-        // The driver's, the runtime's, cuBLAS's and cuDNN's.
-        let looks = [0, 1, 2, 3].map(|place| look(place * EACH + 5));
-        assert_eq!(looks, [SPIN, SPIN, WORK, WORK]);
+    fn lnfr2_a_call_is_looked_for_as_long_as_the_last_ones_took_and_a_long_one_is_slept_for() {
+        let short = Duration::from_micros(40);
+        let long = Duration::from_millis(3);
+        let mut looks = Looks::default();
+        let mut next = |number, took| {
+            let look = looks.before(number);
+            looks.after(number, took);
+            look
+        };
+        let layer = 3 * EACH + 5;
+        // The first makes a plan, and nothing is known of how long the next will take.
+        assert_eq!(next(layer, long), SPIN);
+        assert_eq!(next(layer, short), SPIN);
+        assert_eq!(next(layer, short), SPIN);
+        assert_eq!(next(layer, short), short * 2);
+        assert_eq!(next(layer, WORK), short * 2);
+        assert_eq!(next(layer, long), WORK);
+        // Those that are long again and again are never looked for longer.
+        for _ in 0..10 {
+            assert_eq!(next(layer, long), SPIN);
+        }
+        // Each function by itself, and never less than any other call.
+        let product = 2 * EACH + 5;
+        next(product, Duration::ZERO);
+        next(product, Duration::ZERO);
+        assert_eq!(next(product, Duration::ZERO), SPIN);
+        // The driver's and the runtime's may wait for the device.
+        for number in [5, EACH + 5] {
+            assert!((0..5).all(|_| next(number, short) == SPIN));
+        }
     }
 
     #[test]
