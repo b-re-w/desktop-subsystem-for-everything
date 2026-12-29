@@ -2,6 +2,8 @@
 #
 #   kernel (x86_64, arm64, and arm64 for macOS) builds DSL's kernel, and checks that every option
 #     of dsl.config is in the configuration it was built with
+#   labels (x86_64, arm64) builds that kernel with SELinux beside its AppArmor, and shows that each
+#     refuses what its own policy refuses while the other goes on
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu Server 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
@@ -22,6 +24,11 @@ on:
     inputs:
       keep_going:
         description: "Go on past a file that does not compile, to list every error of the kernel"
+        type: boolean
+        required: false
+        default: false
+      only_labels:
+        description: "Only build the kernels, and test the one with SELinux beside AppArmor"
         type: boolean
         required: false
         default: false
@@ -188,8 +195,94 @@ jobs:
           path: .scratch/kernel-core/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
+  # The kernel of a DSL that has Android as one of its desktops: Android's SELinux beside the AppArmor of
+  # the distributions. The policies here are the test's own.
+  labels:
+    name: Have SELinux and AppArmor at work together (${{ matrix.arch }})
+    needs: kernel
+    # The kernel for macOS that fails to build keeps this from nothing.
+    if: ${{ !cancelled() && !inputs.without_boot }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      DSX_KERNEL_ARCH: ${{ matrix.arch }}
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/labels.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 500M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache checkpolicy apparmor cpio
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision', 'dsx/kernel/linux/revision') }}
+
+      # What the kernel job compiled a moment ago: many files are the same in both kernels.
+      - name: Take the compiler's cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: dsl-kernel-ccache-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/**', 'subsystems/dsl/kernel/**') }}
+          restore-keys: |
+            dsl-kernel-ccache-${{ matrix.arch }}-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
+      - name: Configure the kernel
+        run: |
+          grep -v '^CONFIG_LSM=' subsystems/dsl/kernel/dsl.config | cat - dsx/kernel/linux/tests/labels/labels.config > "$DSX_KERNEL_CONFIG"
+          bash dsx/kernel/linux/build.sh config
+
+      - name: Compile and link the kernel
+        run: bash .github/scripts/kernel/core-build.sh build
+
+      - name: Take DSL's own kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-kernel-${{ matrix.arch }}
+          path: .scratch/dsl-kernel
+
+      - name: Compare the kernels' sizes
+        run: llvm-size .scratch/dsl-kernel/vmlinux "$DSX_KERNEL_OUT/vmlinux"
+
+      - name: Build the kernel's program
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
+
+      - name: Let the container make its user namespace
+        run: bash .github/scripts/apparmor/allow-container-tests.sh dsx/target
+
+      - name: Have each refuse while the other goes on
+        run: bash .github/scripts/kernel/labels.sh "$DSX_KERNEL_OUT/vmlinux" .scratch/dsl-kernel/vmlinux "$RUNNER_TEMP/labels" timeout 120 dsx/target/release/dsx-process-kernel
+
   guest:
     name: Make the guest's first files and install Ubuntu (${{ matrix.arch }})
+    if: ${{ !inputs.only_labels }}
     strategy:
       fail-fast: false
       matrix:
@@ -359,7 +452,7 @@ jobs:
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
-    if: ${{ !cancelled() && !inputs.without_boot }}
+    if: ${{ !cancelled() && !inputs.without_boot && !inputs.only_labels }}
     strategy:
       fail-fast: false
       # One line for each host and processor.
