@@ -20,8 +20,23 @@ pub mod wire;
 pub const CUDA: &str = include_str!("../cuda.calls");
 /// Which function `cuGetProcAddress` gives for a name, by the version asked for.
 pub const CUDA_ADDRESSES: &str = include_str!("../cuda.addresses");
+/// The CUDA runtime, which stands on the driver API.
+pub const RUNTIME: &str = include_str!("../runtime.calls");
 /// The management library.
 pub const NVML: &str = include_str!("../nvml.calls");
+
+/// The definition of the runtime's calls, which have numbers of their own beside the driver's.
+pub fn runtime() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("runtime", 1, RUNTIME)
+}
+
+/// What both sides compare when they meet: the definitions of all that goes over one connection.
+pub fn hash(library: Library) -> Result<u64, String> {
+    Ok(match library {
+        Library::Cuda => runtime()?.hash(),
+        Library::Nvml => generate::Table::parse(NVML)?.hash(),
+    })
+}
 
 /// Which library a connection is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +67,40 @@ pub enum LineKind {
     Process = 0,
     /// One thread's calls. Its ring is the memory the guest lends right after, at this address.
     Thread = 1,
+    /// Memory of the GPU as a file. The [`HANDLE`] bytes of a [`Shared::Allocation`] follow. The
+    /// host sends them back, after [`TAKEN`], for everyone who gets the file to read and leave
+    /// there, and has the memory for as long as anyone has the file.
+    Shared = 2,
+}
+
+/// What the guest hears when it asks for one of NVIDIA's libraries on the host: it has to be fetched
+/// first, or cannot be had. What there is to say to the person comes with both.
+pub const LATER: i32 = -1;
+pub const NONE: i32 = -2;
+
+/// How many bytes a program gives another for it to open memory or an event of the GPU.
+pub const HANDLE: usize = 64;
+
+/// What such bytes lead to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shared {
+    /// Memory, by its address (`cuIpcGetMemHandle`).
+    Memory = 0,
+    /// An event (`cuIpcGetEventHandle`).
+    Event = 1,
+    /// Memory that no address has yet (`cuMemExportToShareableHandle`).
+    Allocation = 2,
+}
+
+impl Shared {
+    pub fn from_word(word: u64) -> Option<Self> {
+        Some(match word {
+            0 => Self::Memory,
+            1 => Self::Event,
+            2 => Self::Allocation,
+            _ => return None,
+        })
+    }
 }
 
 /// `DSLcuda1` as bytes: what every [`Hello`] begins with.
@@ -93,6 +142,7 @@ impl Hello {
         let line = match word(1) >> 8 {
             0 => LineKind::Process,
             1 => LineKind::Thread,
+            2 => LineKind::Shared,
             _ => return None,
         };
         (word(0) == MAGIC).then_some((

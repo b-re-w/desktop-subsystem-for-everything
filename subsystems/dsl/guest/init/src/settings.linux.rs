@@ -272,6 +272,15 @@ pub fn leave_out(entries: &mut Vec<Entry>, settings: &Settings) {
         entries
             .retain(|entry| !matches!(entry, Entry::File { path, .. } if path.starts_with(RESOLV)));
     }
+    if settings.cuda_runtime == Some(false) {
+        entries.retain(|entry| match entry {
+            Entry::File { path, .. }
+            | Entry::Link { path, .. }
+            | Entry::Overlaid { path, .. }
+            | Entry::OverlaidLink { path, .. } => !crate::cuda::is_instead(path),
+            Entry::Mask { .. } | Entry::Hidden { .. } => true,
+        });
+    }
 }
 
 #[cfg(test)]

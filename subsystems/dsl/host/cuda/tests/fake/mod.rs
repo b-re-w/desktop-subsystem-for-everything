@@ -8,10 +8,10 @@
 
 use dsl_cuda_calls::generate::OUTPUT;
 use dsl_cuda_calls::ring::{Bell, Doorbell, Region, REGION};
-use dsl_cuda_calls::{Ask, Hello, LineKind};
+use dsl_cuda_calls::{Ask, Hello, LineKind, Shared, HANDLE};
 use dsl_cuda_link::{Connection, Host, BLOCK};
 use dsl_host_cuda::serve::{serve, Order};
-use dsl_host_cuda::{cuda, nvml, Contents, Memory, Program, WHOLE};
+use dsl_host_cuda::{cuda, nvml, Contents, Memory, Opened, Program, WHOLE};
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
@@ -24,6 +24,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 pub fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|held| held.into_inner())
 }
+
+type Name = [u8; HANDLE];
 
 /// The program as the host's side knows it, and what the tests look at.
 pub struct Fake {
@@ -43,6 +45,14 @@ pub struct Fake {
     pub printed: Mutex<Vec<u8>>,
     /// What the person was told, by either side.
     pub said: Mutex<Vec<String>>,
+    /// What was shared, by its name, and the names that a file stands for.
+    pub shares: Mutex<BTreeMap<Name, (Shared, Name)>>,
+    pub given: Mutex<BTreeMap<i32, Name>>,
+    /// Which runtimes were asked for, and how many files are memory of the host's side.
+    pub opened: Mutex<Vec<(String, bool)>>,
+    pub views: AtomicU64,
+    /// Handles the host's side closed.
+    pub closed: Mutex<Vec<u64>>,
     order: Order,
 }
 
@@ -157,6 +167,47 @@ impl Program for Fake {
         answered.recv().unwrap_or(0)
     }
 
+    fn share(&self, what: Shared, known: &[u8; HANDLE]) -> Option<[u8; HANDLE]> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut name = [0xee; HANDLE];
+        name[..8].copy_from_slice(&NEXT.fetch_add(1, Ordering::SeqCst).to_le_bytes());
+        locked(&self.shares).insert(name, (what, *known));
+        Some(name)
+    }
+
+    fn shared(&self, what: Shared, name: &[u8; HANDLE]) -> Option<[u8; HANDLE]> {
+        let shares = locked(&self.shares);
+        shares
+            .get(name)
+            .filter(|had| had.0 == what)
+            .map(|had| had.1)
+    }
+
+    fn unshare(&self, name: &[u8; HANDLE]) {
+        locked(&self.shares).remove(name);
+    }
+
+    fn close(&self, handle: u64) {
+        locked(&self.closed).push(handle);
+    }
+
+    /// The memory as it is stands for the file, which has the same bytes.
+    fn lent_view(&self, address: u64, len: u64) -> Option<Arc<dyn Memory>> {
+        let mut files = locked(&self.files);
+        let at = files.iter().position(|part| *part == (address, len))?;
+        files.remove(at);
+        self.views.fetch_add(1, Ordering::SeqCst);
+        Some(Arc::new(Lent(address, len)))
+    }
+
+    fn open_runtime(&self, version: &str, fetch: bool) -> Opened {
+        locked(&self.opened).push((version.to_owned(), fetch));
+        if !fetch {
+            return Opened::Later("the runtime is fetched first".into());
+        }
+        Opened::Here(Box::new(runtime::find))
+    }
+
     fn say(&self, line: &str) {
         locked(&self.said).push(line.to_owned());
     }
@@ -193,6 +244,11 @@ pub fn fake() -> &'static Arc<Fake> {
             loans: AtomicU64::new(0),
             printed: Mutex::default(),
             said: Mutex::default(),
+            shares: Mutex::default(),
+            given: Mutex::default(),
+            opened: Mutex::default(),
+            views: AtomicU64::new(0),
+            closed: Mutex::default(),
             order: Order::default(),
         })
     })
@@ -315,6 +371,7 @@ impl Host for Here {
                     serves(theirs, unsafe { Region::new(memory.at() as *mut u8) });
                 });
             }
+            LineKind::Shared => panic!("not by this way"),
         }
         Ok(Box::new(Wire(ours)))
     }
@@ -340,6 +397,24 @@ impl Host for Here {
     }
 
     fn release(&self, _: u64, _: usize) {}
+
+    fn hand_over(&self, hello: &[u8; Hello::LEN], name: &[u8; HANDLE]) -> io::Result<i32> {
+        let (said, more) = Hello::from_bytes(hello).unwrap();
+        assert_eq!((said.line, more), (LineKind::Shared, HANDLE as u64));
+        assert!(locked(&fake().shares).contains_key(name));
+        let mut given = locked(&fake().given);
+        let file = 100 + given.len() as i32;
+        given.insert(file, *name);
+        Ok(file)
+    }
+
+    fn handed(&self, file: i32) -> io::Result<[u8; HANDLE]> {
+        let given = locked(&fake().given);
+        given
+            .get(&file)
+            .copied()
+            .ok_or(io::ErrorKind::InvalidData.into())
+    }
 
     fn chance(&self) -> io::Result<[u64; 2]> {
         Ok([1, 2])
@@ -470,6 +545,11 @@ pub mod driver {
 
     thread_local! {
         static CURRENT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// As the runtime does on a thread that has a device.
+    pub fn set_current(context: u64) {
+        CURRENT.set(context);
     }
 
     unsafe extern "C" fn cuDevicePrimaryCtxRetain(context: *mut u64, _: i32) -> i32 {
@@ -669,6 +749,7 @@ pub mod driver {
         let mut device = device();
         let given = device.given;
         device.events.insert(event, given);
+        RECORDS.fetch_add(1, Ordering::SeqCst);
         0
     }
     unsafe extern "C" fn cuEventSynchronize(event: u64) -> i32 {
@@ -695,6 +776,86 @@ pub mod driver {
         give(Box::new(move || function(data)))
     }
 
+    /// How this driver knows shared memory: by its address, and something nobody else says.
+    const SHARED: u64 = 0x5ec7;
+
+    /// A name that goes by value.
+    #[repr(C)]
+    pub struct Known([u64; 8]);
+
+    /// How often an event was recorded.
+    pub static RECORDS: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "C" fn cuIpcGetMemHandle(handle: *mut [u64; 8], at: u64) -> i32 {
+        if !device().memory.contains_key(&at) {
+            return 1;
+        }
+        *handle = [at, SHARED, 0, 0, 0, 0, 0, 0];
+        0
+    }
+    unsafe extern "C" fn cuIpcOpenMemHandle_v2(to: *mut u64, handle: Known, flags: u32) -> i32 {
+        // As on Windows.
+        if flags != 1 {
+            return 1;
+        }
+        assert_eq!(handle.0[1], SHARED, "a name that is not the driver's own");
+        *to = handle.0[0];
+        0
+    }
+    unsafe extern "C" fn cuIpcGetEventHandle(handle: *mut [u64; 8], event: u64) -> i32 {
+        *handle = [event, SHARED, 1, 0, 0, 0, 0, 0];
+        0
+    }
+    unsafe extern "C" fn cuIpcOpenEventHandle(to: *mut u64, handle: Known) -> i32 {
+        assert_eq!(handle.0[1..3], [SHARED, 1]);
+        // Another handle of the same event: this driver looks past the last byte of it.
+        *to = handle.0[0] + 1;
+        0
+    }
+
+    /// A driver of Windows, which knows no files.
+    unsafe extern "C" fn cuMemCreate(to: *mut u64, _: usize, about: *const u32, _: u64) -> i32 {
+        let kinds = about.add(1).read();
+        let attributes = about.add(4).cast::<*const u32>().read();
+        match kinds {
+            0 if attributes.is_null() => {}
+            2 if !attributes.is_null() && attributes.read() == 48 => {}
+            _ => return 1,
+        }
+        *to = handle();
+        0
+    }
+    unsafe extern "C" fn cuMemRelease(_: u64) -> i32 {
+        0
+    }
+    unsafe extern "C" fn cuMemGetAllocationPropertiesFromHandle(to: *mut u32, _: u64) -> i32 {
+        std::ptr::copy_nonoverlapping([1u32, 2, 1, 0, 7, 7, 0, 0].as_ptr(), to, 8);
+        0
+    }
+    unsafe extern "C" fn cuMemExportToShareableHandle(
+        to: *mut u64,
+        memory: u64,
+        kind: u32,
+        _: u64,
+    ) -> i32 {
+        if kind != 2 {
+            return 1;
+        }
+        *to = memory + 7;
+        0
+    }
+    unsafe extern "C" fn cuMemImportFromShareableHandle(to: *mut u64, from: u64, kind: u32) -> i32 {
+        if kind != 2 {
+            return 1;
+        }
+        *to = from - 7 + 0x1_0000_0000;
+        0
+    }
+    unsafe extern "C" fn cuDeviceGetAttribute(to: *mut i32, which: u32, _: i32) -> i32 {
+        *to = i32::from([104, 105, 119, 125].contains(&which));
+        0
+    }
+
     pub fn find(name: &'static str) -> *const () {
         macro_rules! among {
             ($($known:ident)*) => {
@@ -717,7 +878,147 @@ pub mod driver {
             cuMemHostUnregister cuMemHostGetDevicePointer_v2 cuModuleLoadDataEx
             cuModuleGetFunction cuModuleUnload cuFuncGetParamInfo cuLaunchKernel cuStreamCreate
             cuStreamSynchronize cuStreamDestroy_v2 cuEventCreate cuEventRecord cuEventSynchronize
-            cuEventQuery cuEventDestroy_v2 cuLaunchHostFunc
+            cuEventQuery cuEventDestroy_v2 cuLaunchHostFunc cuIpcGetMemHandle
+            cuIpcOpenMemHandle_v2 cuIpcGetEventHandle cuIpcOpenEventHandle cuMemCreate
+            cuMemRelease cuMemGetAllocationPropertiesFromHandle cuMemExportToShareableHandle
+            cuMemImportFromShareableHandle cuDeviceGetAttribute
+        )
+    }
+}
+
+/// The runtime, which knows a program's kernels by the addresses the program has for them.
+pub mod runtime {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Known {
+        /// The code of each part, and whether all of it was registered.
+        pub parts: Vec<(u64, bool)>,
+        /// Each with its part, which it goes with.
+        pub kernels: BTreeMap<u64, (u64, String)>,
+        pub variables: BTreeMap<u64, (String, usize)>,
+        pub removed: Vec<u64>,
+        /// What a thread hears that wants a device.
+        pub refuses: i32,
+    }
+
+    pub static KNOWN: Mutex<Known> = Mutex::new(Known {
+        parts: Vec::new(),
+        kernels: BTreeMap::new(),
+        variables: BTreeMap::new(),
+        removed: Vec::new(),
+        refuses: 0,
+    });
+
+    unsafe extern "C" fn cudaGetDeviceCount(count: *mut i32) -> i32 {
+        *count = 1;
+        0
+    }
+    unsafe extern "C" fn cudaGetDevice(device: *mut i32) -> i32 {
+        *device = 0;
+        0
+    }
+    unsafe extern "C" fn cudaSetDevice(device: i32) -> i32 {
+        let refuses = locked(&KNOWN).refuses;
+        if refuses != 0 || device != 0 {
+            return refuses.max(101 * i32::from(device != 0));
+        }
+        driver::set_current(driver::CONTEXT);
+        0
+    }
+    unsafe extern "C" fn cudaRuntimeGetVersion(version: *mut i32) -> i32 {
+        *version = 12060;
+        0
+    }
+    unsafe extern "C" fn cudaGetErrorString(error: i32) -> *const i8 {
+        match error {
+            0 => c"no error",
+            _ => c"some error of the runtime",
+        }
+        .as_ptr()
+        .cast()
+    }
+
+    unsafe extern "C" fn __cudaRegisterFatBinary(wrapper: *const u64) -> u64 {
+        assert_eq!(wrapper.read(), 0x4662_43b1 | 1 << 32);
+        let code = wrapper.add(1).read();
+        assert_eq!((code as *const u32).read(), 0xba55_ed50);
+        let mut known = locked(&KNOWN);
+        known.parts.push((code, false));
+        known.parts.len() as u64
+    }
+    unsafe extern "C" fn __cudaRegisterFatBinaryEnd(part: u64) {
+        locked(&KNOWN).parts[part as usize - 1].1 = true;
+    }
+    unsafe extern "C" fn __cudaUnregisterFatBinary(part: u64) {
+        let mut known = locked(&KNOWN);
+        known.kernels.retain(|_, (of, _)| *of != part);
+        known.removed.push(part);
+    }
+    unsafe extern "C" fn __cudaRegisterFunction(
+        part: u64,
+        key: u64,
+        _: u64,
+        name: *const i8,
+        _: i32,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+    ) {
+        let mut known = locked(&KNOWN);
+        assert!(!known.parts[part as usize - 1].1);
+        let name = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
+        known.kernels.insert(key, (part, name));
+    }
+    unsafe extern "C" fn __cudaRegisterVar(
+        _: u64,
+        key: u64,
+        _: u64,
+        name: *const i8,
+        _: i32,
+        size: usize,
+        _: i32,
+        _: i32,
+    ) {
+        let name = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
+        locked(&KNOWN).variables.insert(key, (name, size));
+    }
+    unsafe extern "C" fn cudaGetFuncBySymbol(to: *mut u64, key: u64) -> i32 {
+        *to = match (locked(&KNOWN).kernels.get(&key)).map(|(_, name)| name.as_str()) {
+            Some("add") => driver::ADD,
+            Some("hold") => driver::HOLD,
+            _ => return 98,
+        };
+        0
+    }
+    unsafe extern "C" fn cudaGetSymbolAddress(to: *mut u64, key: u64) -> i32 {
+        if !locked(&KNOWN).variables.contains_key(&key) {
+            return 13;
+        }
+        *to = 0x7000;
+        0
+    }
+    unsafe extern "C" fn cudaGetSymbolSize(to: *mut usize, key: u64) -> i32 {
+        *to = locked(&KNOWN).variables[&key].1;
+        0
+    }
+
+    pub fn find(name: &'static str) -> *const () {
+        macro_rules! among {
+            ($($known:ident)*) => {
+                match name {
+                    $(stringify!($known) => $known as *const (),)*
+                    _ => std::ptr::null(),
+                }
+            };
+        }
+        among!(
+            cudaGetDeviceCount cudaGetDevice cudaSetDevice cudaRuntimeGetVersion
+            cudaGetErrorString __cudaRegisterFatBinary __cudaRegisterFatBinaryEnd
+            __cudaUnregisterFatBinary __cudaRegisterFunction __cudaRegisterVar
+            cudaGetFuncBySymbol cudaGetSymbolAddress cudaGetSymbolSize
         )
     }
 }
