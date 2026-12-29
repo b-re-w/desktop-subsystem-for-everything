@@ -814,7 +814,8 @@ namespace Dsl.Setup
                         this.command.Display == Display.Full,
                         this.PlannedAction == LaunchAction.Install,
                         this.updates,
-                        this.restartRequired);
+                        this.restartRequired,
+                        SettingsOpener.IsPerson());
                 if (this.SettingsOpening == SettingsOpening.AfterRestart)
                 {
                     this.OpenSettingsAtSignIn();
