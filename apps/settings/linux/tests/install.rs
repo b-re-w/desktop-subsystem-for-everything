@@ -277,6 +277,18 @@ fn x_fr20_every_setting_is_on_one_page() {
 }
 
 #[test]
+fn l_fr8_the_cuda_runtime_is_on_the_features_page_where_the_program_tells_of_it() {
+    let mut one = instance("a", "", false);
+    let mut runtime = one.options[0].clone();
+    runtime.name = "cuda-runtime".to_owned();
+    one.options.push(runtime);
+    // It is there for a system that was installed whole too.
+    assert!(one.features.is_none() && Page::Features.is_shown(&one));
+    assert_eq!(one.options_of(Page::Features).len(), 1);
+    assert_eq!(one.options_of(Page::General).len(), 1);
+}
+
+#[test]
 fn x_nfr2_what_a_system_takes_is_read() {
     let usage = Usage::parse(
         r#"{"distributions":[{"disk_bytes":3221225472,

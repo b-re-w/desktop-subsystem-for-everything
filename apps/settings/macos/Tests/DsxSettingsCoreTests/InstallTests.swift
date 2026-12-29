@@ -247,6 +247,13 @@ final class InstallTests: XCTestCase {
         XCTAssertEqual(instance.networkOptions.map(\.name), ["host-name"])
     }
 
+    func test_l_fr8_the_cuda_runtime_is_a_setting_of_the_gpu() async {
+        let system = Self.system("a").replacingOccurrences(of: "boot-command", with: "cuda-runtime")
+        let model = await self.model(FakeSubsystem([Self.report([system])]))
+        XCTAssertEqual(model.items[0].instance.gpuOptions.map(\.name), ["cuda-runtime"])
+        XCTAssertTrue(model.items[0].instance.generalOptions.isEmpty)
+    }
+
     /// The line goes in as the program's input, which ends after it; and a failure says why.
     func test_l_fr11_a_line_is_read_by_the_program_and_is_in_none_of_its_words() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

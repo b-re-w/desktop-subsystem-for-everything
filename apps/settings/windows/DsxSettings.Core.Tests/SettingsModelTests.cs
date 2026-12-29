@@ -208,6 +208,29 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public async Task l_fr8_the_cuda_runtime_is_on_the_features_page_where_the_program_tells_of_it()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("ubuntu"));
+        var ubuntu = model.Instances[0];
+        Assert.False(ubuntu.HasGpu || ubuntu.HasFeaturesPage);
+
+        program.Say(false, new
+        {
+            id = "ubuntu", name = "UBUNTU", sandbox = false, @default = true, state = "running", problem = "",
+            options = new[] { new { name = "cuda-runtime", @switch = true, value = "on", chosen = false } },
+            shares = Array.Empty<object>(), folders = Array.Empty<string>(), ports = Array.Empty<object>(),
+        });
+        // It is there for a system that was installed whole too.
+        Assert.True(ubuntu.HasGpu && ubuntu.HasFeaturesPage && !ubuntu.Features.IsShown);
+        Assert.Empty(ubuntu.GeneralOptions);
+        var runtime = Assert.Single(ubuntu.GpuOptions);
+        Assert.Equal(("Use the CUDA runtime of Windows", true), (runtime.Title, runtime.IsOn));
+        await runtime.SetOnAsync(false);
+        Assert.Equal(new[] { "option ubuntu cuda-runtime off" }, program.Asked);
+    }
+
+    [Fact]
     public async Task x_fr37_how_much_is_to_come_is_shown_before_all_is_used_offline()
     {
         var (model, program) = Opened();

@@ -570,7 +570,7 @@ impl Page {
     pub fn is_shown(self, instance: &Instance) -> bool {
         match self {
             Page::Desktops => !instance.desktops.is_empty(),
-            Page::Features => instance.features.is_some(),
+            Page::Features => instance.features.is_some() || !instance.options_of(self).is_empty(),
             _ => true,
         }
     }
@@ -579,6 +579,7 @@ impl Page {
         match name {
             "default-user" => Page::User,
             "host-name" | "hosts-file" | "resolv-conf" => Page::Network,
+            "cuda-runtime" => Page::Features,
             _ => Page::General,
         }
     }

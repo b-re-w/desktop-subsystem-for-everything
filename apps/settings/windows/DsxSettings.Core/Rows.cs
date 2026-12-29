@@ -143,6 +143,11 @@ public sealed class InstanceRow : Row<Instance>
     public ObservableCollection<OptionRow> GeneralOptions { get; } = new();
     public ObservableCollection<OptionRow> UserOptions { get; } = new();
     public ObservableCollection<OptionRow> NetworkOptions { get; } = new();
+    public ObservableCollection<OptionRow> GpuOptions { get; } = new();
+
+    /// <summary>Whether its subsystem says anything of the GPU, which it does where there is one for it.</summary>
+    public bool HasGpu => GpuOptions.Count > 0;
+    public bool HasFeaturesPage => HasGpu || Features.IsShown;
 
     // The lists of two equal reports are two lists.
     protected override bool Same(Instance before, Instance after) => false;
@@ -152,7 +157,9 @@ public sealed class InstanceRow : Row<Instance>
         Options.Show(Value.Options, option => option.Name, option => new OptionRow(this, _text, option));
         Pick(UserOptions, name => name == "default-user");
         Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf");
-        Pick(GeneralOptions, name => name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf"));
+        Pick(GpuOptions, name => name == "cuda-runtime");
+        Pick(GeneralOptions, name =>
+            name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "cuda-runtime"));
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));

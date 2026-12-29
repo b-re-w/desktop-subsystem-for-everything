@@ -16,8 +16,16 @@
         </Grid>
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Style="{StaticResource PageContent}">
-                <TextBlock Text="{l:Text Features_Text}" Style="{StaticResource PageIntro}" />
-                <StackPanel DataContext="{Binding Features, Mode=OneWay}">
+                <StackPanel Visibility="{Binding HasGpu, Mode=OneWay, Converter={StaticResource Visible}}">
+                    <TextBlock Text="{l:Text Gpu_Title}" Style="{StaticResource SectionHeader}" />
+                    <TextBlock Text="{l:Text Gpu_Text}" Style="{StaticResource PageIntro}" />
+                    <l:OptionList Rows="{Binding GpuOptions, Mode=OneWay}" />
+                    <TextBlock Text="{l:Text Features_Title}" Style="{StaticResource SectionHeader}"
+                               Visibility="{Binding Features.IsShown, Mode=OneWay, Converter={StaticResource Visible}}" />
+                </StackPanel>
+                <StackPanel DataContext="{Binding Features, Mode=OneWay}"
+                            Visibility="{Binding IsShown, Mode=OneWay, Converter={StaticResource Visible}}">
+                    <TextBlock Text="{l:Text Features_Text}" Style="{StaticResource PageIntro}" />
                     <l:OptionList Rows="{Binding Options, Mode=OneWay}" />
                     <ui:CardControl>
                         <ui:CardControl.Header>

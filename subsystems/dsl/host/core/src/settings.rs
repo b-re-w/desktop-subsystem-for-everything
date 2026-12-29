@@ -117,7 +117,7 @@ fn all(state: &Path, now: &Now) -> Value {
             own_settings::chosen(state, id),
             first_user::shown_settings(state, id),
         );
-        let options: Vec<Value> = own_settings::shown()
+        let options: Vec<Value> = own_settings::in_app()
             .map(|setting| {
                 json!({
                     "name": setting.name(),

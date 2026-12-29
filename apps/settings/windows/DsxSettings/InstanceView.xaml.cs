@@ -43,7 +43,7 @@ public partial class InstanceView : UserControl
     private void ShowItems()
     {
         DesktopsItem.Visibility = _instance.HasDesktops ? Visibility.Visible : Visibility.Collapsed;
-        FeaturesItem.Visibility = _instance.Features.IsShown ? Visibility.Visible : Visibility.Collapsed;
+        FeaturesItem.Visibility = _instance.HasFeaturesPage ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnBack(object sender, RoutedEventArgs e) => App.Model.Back();

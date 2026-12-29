@@ -960,6 +960,7 @@ struct System {
     general: Options,
     user: Options,
     network: Options,
+    gpu: Options,
     ports: adw::PreferencesGroup,
     no_ports: adw::ActionRow,
     port_rows: RefCell<BTreeMap<(u16, bool), Rc<PortRow>>>,
@@ -1039,6 +1040,7 @@ impl System {
             .build();
         ports.add(&no_ports);
         let network = Options::new(texts, "Network_Title", "Options_Text");
+        let gpu = Options::new(texts, "Gpu_Title", "Gpu_Text");
         let folders = group(texts, "", "Folders_Text");
         let add = gtk::Button::from_icon_name("list-add-symbolic");
         add.add_css_class("flat");
@@ -1073,7 +1075,12 @@ impl System {
             (Page::Network, vec![&ports, &network.group]),
             (
                 Page::Features,
-                vec![&features.about, &features.search, &features.list],
+                vec![
+                    &gpu.group,
+                    &features.about,
+                    &features.search,
+                    &features.list,
+                ],
             ),
             (Page::Storage, vec![&storage.used, &storage.files]),
             (
@@ -1179,6 +1186,7 @@ impl System {
             general,
             user,
             network,
+            gpu,
             ports,
             no_ports,
             port_rows: RefCell::default(),
@@ -1248,6 +1256,7 @@ impl System {
             (&self.general, Page::General),
             (&self.user, Page::User),
             (&self.network, Page::Network),
+            (&self.gpu, Page::Features),
         ] {
             options.show(app, &self.key, &instance.options_of(page));
         }
@@ -1340,7 +1349,7 @@ impl System {
         let offline = &self.features.offline;
         offline.show(offline.on.get());
         let features = self.features.options.borrow();
-        for options in [&self.general, &self.user, &self.network] {
+        for options in [&self.general, &self.user, &self.network, &self.gpu] {
             options.rows.borrow().values().for_each(OptionRow::reset);
         }
         features.values().for_each(OptionRow::reset);

@@ -301,8 +301,9 @@ extension Instance {
     public var networkOptions: [Setting] {
         options.filter { ["host-name", "hosts-file", "resolv-conf"].contains($0.name) }
     }
+    public var gpuOptions: [Setting] { options.filter { $0.name == "cuda-runtime" } }
     public var generalOptions: [Setting] {
-        options.filter { !userOptions.contains($0) && !networkOptions.contains($0) }
+        options.filter { !userOptions.contains($0) && !networkOptions.contains($0) && !gpuOptions.contains($0) }
     }
 
     /// The most that its files may take, as it is typed; empty without a limit.

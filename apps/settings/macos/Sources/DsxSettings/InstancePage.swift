@@ -43,7 +43,7 @@ private enum SystemPage: String, CaseIterable, Identifiable {
     func isShown(for instance: Instance) -> Bool {
         switch self {
         case .desktops: return !(instance.desktops ?? []).isEmpty
-        case .features: return instance.features != nil
+        case .features: return instance.features != nil || !instance.gpuOptions.isEmpty
         default: return true
         }
     }
@@ -106,6 +106,13 @@ struct InstanceWindow: View {
         case .folders: FoldersPage(item: item)
         case .network: NetworkPage(item: item)
         case .features:
+            if !item.instance.gpuOptions.isEmpty {
+                Section {
+                    OptionRows(item: item, options: item.instance.gpuOptions)
+                } header: {
+                    Heading(title: model.texts["Gpu_Title"], text: model.texts["Gpu_Text"])
+                }
+            }
             if let features = item.instance.features { FeatureSections(item: item, features: features) }
         case .storage: StoragePage(item: item)
         case .memory: MemoryPage(item: item)
