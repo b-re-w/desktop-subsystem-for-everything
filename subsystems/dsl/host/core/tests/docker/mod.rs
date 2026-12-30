@@ -9,6 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _, UdpSocket,
 };
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{shell, tarballs, Shell};
@@ -418,7 +419,9 @@ echo $! > proxy.pid
 }
 
 /// Says how long a container takes to run and to end, and what is started for it.
-fn measure(shell: &Shell) -> Result<(), String> {
+fn measure(shell: &Shell, (shared, shared_at): (&Path, &str)) -> Result<(), String> {
+    let steps = include_str!("../../measure/docker-steps.py");
+    std::fs::write(shared.join("docker-steps.py"), steps).map_err(|why| why.to_string())?;
     let times = shell.tries(
         300,
         r#"
@@ -433,48 +436,13 @@ done
     println!(
         "== l_fr21 measured: docker run --rm busybox /bin/true, one after another: {times:?} ms"
     );
-    // What the steps of it take, and how much of that is work and how much the kernel's waits for all
-    // its processors (RCU), which it can also hurry.
-    let steps = shell.tries(
-        600,
-        r#"
-now() { date +%s%N; }
-busy() { sed -n 's/^usage_usec //p' /sys/fs/cgroup/cpu.stat; }
-ten() {
-    what=$1 begin=$(now) had=$(busy)
-    shift
-    for turn in 1 2 3 4 5 6 7 8 9 10; do "$@" > /dev/null 2>&1 || true; done
-    echo "$what: $(( ($(now) - begin) / 10000 )) us, of processors $(( ($(busy) - had) / 10 )) us"
-}
-layers() { mount -t overlay overlay -o lowerdir=/etc:/usr /mnt; umount /mnt; }
-pair() { ip link add dsl-a type veth peer name dsl-b; ip link delete dsl-a; }
-group() { mkdir /sys/fs/cgroup/dsl-step; rmdir /sys/fs/cgroup/dsl-step; }
-rules() { iptables -N DSL-STEP; iptables -X DSL-STEP; }
-all() {
-    ten "$1 /bin/true" /bin/true
-    ten "$1 runc --version" runc --version
-    ten "$1 containerd-shim-runc-v2 -v" containerd-shim-runc-v2 -v
-    ten "$1 docker --version" docker --version
-    ten "$1 docker version" docker version
-    ten "$1 iptables --version" iptables --version
-    ten "$1 an iptables chain made and deleted" rules
-    ten "$1 a network namespace" unshare --net /bin/true
-    ten "$1 the namespaces of a container" unshare --net --mount --pid --ipc --uts --fork /bin/true
-    ten "$1 a veth pair" pair
-    ten "$1 an overlay" layers
-    ten "$1 a cgroup" group
-    ten "$1 docker run" docker run --rm busybox /bin/true
-    ten "$1 docker run on the host network" docker run --rm --network host busybox /bin/true
-}
-all 'as it is,'
-# The distribution's own is for reading alone, as in any container of systemd's.
-hurry() { unshare --mount sh -c "mount -t sysfs sysfs /mnt && echo $1 > /mnt/kernel/rcu_expedited"; }
-hurry 1
-all 'RCU hurried,'
-hurry 0
-"#,
+    // Where that goes. It came to nothing that the kernel's waits for all its processors (RCU) were hurried.
+    let steps = shell.tries(300, &format!("python3 '{shared_at}/docker-steps.py' 5"))?;
+    println!("== l_fr21 measured, step by step:\n{steps}");
+    expect(
+        steps.contains("steps: run: in all: "),
+        "where a container's time goes is not told",
     )?;
-    println!("== l_fr21 measured, ten times each:\n{steps}");
     let trace = shell.tries(
         120,
         r#"
@@ -1193,7 +1161,9 @@ docker compose run --rm asks | grep composed
         is_shut(3053)
     });
 
-    checks.check("how long a container takes", || measure(&shell));
+    checks.check("how long a container takes", || {
+        measure(&shell, (&shared, &shared_at))
+    });
     // Seen on Linux alone, where a container also takes the least.
     if cfg!(target_os = "linux") {
         checks.check("no container of many takes very long", || {
