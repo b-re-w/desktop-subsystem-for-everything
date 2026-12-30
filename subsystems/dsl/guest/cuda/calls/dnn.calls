@@ -2,7 +2,7 @@
 # these are. How a line is read is said in src/generate.rs. The names and arguments are those of
 # NVIDIA's public documentation.
 #
-# Those that are here are all that PyTorch 2.9.1 calls, and cudnnDestroy. Tensors are the device's:
+# Those that are here are all that PyTorch 2.9.1 and 2.16.0 and TensorFlow 2.22.1 call, and cudnnDestroy. Tensors are the device's:
 # only their addresses go to the host. A `number` is one of the program's, as cuDNN takes them.
 #
 # What only describes (a tensor, a filter, a convolution, an activation) stays in the guest, and is
@@ -102,6 +102,26 @@ call cudnnSpatialTfGridGeneratorBackward sync (handle: cudnnHandle, stDesc: cudn
 call cudnnSpatialTfGridGeneratorForward sync (handle: cudnnHandle, stDesc: cudnnSpatialTransformerDescriptor, theta: CUdeviceptr, grid: CUdeviceptr)
 call cudnnSpatialTfSamplerBackward sync (handle: cudnnHandle, stDesc: cudnnSpatialTransformerDescriptor, alpha: number, xDesc: described, x: CUdeviceptr, beta: number, dxDesc: described, dx: CUdeviceptr, alphaDgrid: number, dyDesc: described, dy: CUdeviceptr, grid: CUdeviceptr, betaDgrid: number, dgrid: CUdeviceptr)
 call cudnnSpatialTfSamplerForward sync (handle: cudnnHandle, stDesc: cudnnSpatialTransformerDescriptor, alpha: number, xDesc: described, x: CUdeviceptr, grid: CUdeviceptr, beta: number, yDesc: described, y: CUdeviceptr)
+call cudnnBatchNormalizationForwardTraining sync (handle: cudnnHandle, mode: u32, alpha: number, beta: number, xDesc: described, x: CUdeviceptr, yDesc: described, y: CUdeviceptr, bnScaleBiasMeanVarDesc: described, bnScale: CUdeviceptr, bnBias: CUdeviceptr, exponentialAverageFactor: f64, resultRunningMean: CUdeviceptr, resultRunningVariance: CUdeviceptr, epsilon: f64, resultSaveMean: CUdeviceptr, resultSaveInvVariance: CUdeviceptr)
+call cudnnBatchNormalizationBackward sync (handle: cudnnHandle, mode: u32, alphaDataDiff: number, betaDataDiff: number, alphaParamDiff: number, betaParamDiff: number, xDesc: described, x: CUdeviceptr, dyDesc: described, dy: CUdeviceptr, dxDesc: described, dx: CUdeviceptr, dBnScaleBiasDesc: described, bnScale: CUdeviceptr, dBnScaleResult: CUdeviceptr, dBnBiasResult: CUdeviceptr, epsilon: f64, savedMean: CUdeviceptr, savedInvVariance: CUdeviceptr)
+call cudnnBuildRNNDynamic sync (handle: cudnnHandle, rnnDesc: cudnnRNNDescriptor, miniBatch: i32)
+call cudnnCreateLRNDescriptor sync (normDesc: out cudnnLRNDescriptor)
+call cudnnDestroyLRNDescriptor sync (lrnDesc: drop cudnnLRNDescriptor)
+call cudnnSetLRNDescriptor sync (normDesc: cudnnLRNDescriptor, lrnN: u32, lrnAlpha: f64, lrnBeta: f64, lrnK: f64)
+call cudnnLRNCrossChannelForward sync (handle: cudnnHandle, normDesc: cudnnLRNDescriptor, lrnMode: u32, alpha: number, xDesc: described, x: CUdeviceptr, beta: number, yDesc: described, y: CUdeviceptr)
+call cudnnLRNCrossChannelBackward sync (handle: cudnnHandle, normDesc: cudnnLRNDescriptor, lrnMode: u32, alpha: number, yDesc: described, y: CUdeviceptr, dyDesc: described, dy: CUdeviceptr, xDesc: described, x: CUdeviceptr, beta: number, dxDesc: described, dx: CUdeviceptr)
+call cudnnDestroyPoolingDescriptor sync (poolingDesc: drop cudnnPoolingDescriptor)
+call cudnnSetPoolingNdDescriptor sync (poolingDesc: cudnnPoolingDescriptor, mode: u32, maxpoolingNanOpt: u32, nbDims: i32, windowDimA: in i32[nbDims], paddingA: in i32[nbDims], strideA: in i32[nbDims])
+call cudnnPoolingBackward sync (handle: cudnnHandle, poolingDesc: cudnnPoolingDescriptor, alpha: number, yDesc: described, y: CUdeviceptr, dyDesc: described, dy: CUdeviceptr, xDesc: described, x: CUdeviceptr, beta: number, dxDesc: described, dx: CUdeviceptr)
+call cudnnGetConvolutionNdForwardOutputDim sync (convDesc: described, inputTensorDesc: described, filterDesc: described, nbDims: i32, tensorOuputDimA: out i32[nbDims])
+call cudnnGetRNNDescriptor_v8 sync (rnnDesc: cudnnRNNDescriptor, algo: out u32, cellMode: out u32, biasMode: out u32, dirMode: out u32, inputMode: out u32, dataType: out u32, mathPrec: out u32, mathType: out u32, inputSize: out i32, hiddenSize: out i32, projSize: out i32, numLayers: out i32, dropoutDesc: out cudnnDropoutDescriptor, auxFlags: out u32)
+call cudnnReorderFilterAndBias sync (handle: cudnnHandle, filterDesc: described, reorderType: u32, filterData: CUdeviceptr, reorderedFilterData: CUdeviceptr, reorderBias: i32, biasData: CUdeviceptr, reorderedBiasData: CUdeviceptr)
+call cudnnTransformTensor sync (handle: cudnnHandle, alpha: number, xDesc: described, x: CUdeviceptr, beta: number, yDesc: described, y: CUdeviceptr)
+guest cudnnSetTensor4dDescriptor (tensorDesc: ptr, format: u32, dataType: u32, n: i32, c: i32, h: i32, w: i32)
+guest cudnnGraphVersionCheck ()
+guest cudnnOpsVersionCheck ()
+guest cudnnCnnVersionCheck ()
+guest cudnnAdvVersionCheck ()
 
 # An attribute of any kind: `size` bytes are as many elements as `count` says.
 host set_attribute sync (descriptor: cudnnBackendDescriptor, attribute: u32, kind: u32, count: i64, values: in u8[size], size: usize)
@@ -117,17 +137,16 @@ host cudart_version sync (version: out usize)
 host last_error sync (said: out u8[room], room: usize)
 
 # The rest of the documentation's.
-absent cudnnActivationBackward cudnnActivationForward cudnnAddTensor cudnnAdvVersionCheck
+absent cudnnActivationBackward cudnnActivationForward cudnnAddTensor
 absent cudnnBackendInitialize cudnnBackendPopulateCudaGraph cudnnBackendUpdateCudaGraph
-absent cudnnBatchNormalizationBackward cudnnBatchNormalizationForwardTraining cudnnBuildRNNDynamic
-absent cudnnCnnVersionCheck cudnnConvolutionBackwardBias cudnnCreateAttnDescriptor
+absent cudnnConvolutionBackwardBias cudnnCreateAttnDescriptor
 absent cudnnCreateFusedOpsConstParamPack cudnnCreateFusedOpsPlan cudnnCreateFusedOpsVariantParamPack
-absent cudnnCreateLRNDescriptor cudnnCreateOpTensorDescriptor cudnnCreateReduceTensorDescriptor
+absent cudnnCreateOpTensorDescriptor cudnnCreateReduceTensorDescriptor
 absent cudnnCreateSeqDataDescriptor cudnnCreateTensorTransformDescriptor
 absent cudnnDeriveBNTensorDescriptor cudnnDeriveNormTensorDescriptor cudnnDestroyAttnDescriptor
 absent cudnnDestroyFusedOpsConstParamPack cudnnDestroyFusedOpsPlan
-absent cudnnDestroyFusedOpsVariantParamPack cudnnDestroyLRNDescriptor cudnnDestroyOpTensorDescriptor
-absent cudnnDestroyPoolingDescriptor cudnnDestroyReduceTensorDescriptor
+absent cudnnDestroyFusedOpsVariantParamPack cudnnDestroyOpTensorDescriptor
+absent cudnnDestroyReduceTensorDescriptor
 absent cudnnDestroySeqDataDescriptor cudnnDestroyTensorTransformDescriptor
 absent cudnnDivisiveNormalizationBackward cudnnDivisiveNormalizationForward cudnnDropoutBackward
 absent cudnnDropoutForward cudnnDropoutGetReserveSpaceSize cudnnFindConvolutionBackwardDataAlgorithm
@@ -140,7 +159,7 @@ absent cudnnGetConvolutionBackwardDataAlgorithmMaxCount
 absent cudnnGetConvolutionBackwardFilterAlgorithmMaxCount
 absent cudnnGetConvolutionForwardAlgorithmMaxCount cudnnGetConvolutionGroupCount
 absent cudnnGetConvolutionMathType cudnnGetConvolutionNdDescriptor
-absent cudnnGetConvolutionNdForwardOutputDim cudnnGetConvolutionReorderType
+absent cudnnGetConvolutionReorderType
 absent cudnnGetDropoutDescriptor cudnnGetFilter4dDescriptor cudnnGetFilterSizeInBytes
 absent cudnnGetFoldedConvBackwardDataDescriptors cudnnGetFusedOpsConstParamPackAttribute
 absent cudnnGetFusedOpsVariantParamPackAttribute cudnnGetLRNDescriptor cudnnGetMaxDeviceVersion
@@ -148,22 +167,22 @@ absent cudnnGetMultiHeadAttnBuffers cudnnGetMultiHeadAttnWeights
 absent cudnnGetNormalizationBackwardWorkspaceSize cudnnGetNormalizationForwardTrainingWorkspaceSize
 absent cudnnGetNormalizationTrainingReserveSpaceSize cudnnGetOpTensorDescriptor
 absent cudnnGetPooling2dDescriptor cudnnGetPooling2dForwardOutputDim cudnnGetPoolingNdDescriptor
-absent cudnnGetPoolingNdForwardOutputDim cudnnGetRNNDataDescriptor cudnnGetRNNDescriptor_v8
+absent cudnnGetPoolingNdForwardOutputDim cudnnGetRNNDataDescriptor
 absent cudnnGetReduceTensorDescriptor cudnnGetReductionIndicesSize cudnnGetReductionWorkspaceSize
 absent cudnnGetSeqDataDescriptor cudnnGetTensor4dDescriptor cudnnGetTensorSizeInBytes
-absent cudnnGetTensorTransformDescriptor cudnnGraphVersionCheck cudnnIm2Col cudnnInitTransformDest
-absent cudnnLRNCrossChannelBackward cudnnLRNCrossChannelForward cudnnMakeFusedOpsPlan
+absent cudnnGetTensorTransformDescriptor cudnnIm2Col cudnnInitTransformDest
+absent cudnnMakeFusedOpsPlan
 absent cudnnMultiHeadAttnBackwardData cudnnMultiHeadAttnBackwardWeights cudnnMultiHeadAttnForward
 absent cudnnNormalizationBackward cudnnNormalizationForwardInference
-absent cudnnNormalizationForwardTraining cudnnOpTensor cudnnOpsVersionCheck cudnnPoolingBackward
+absent cudnnNormalizationForwardTraining cudnnOpTensor
 absent cudnnQueryRuntimeError cudnnRNNGetClip_v8 cudnnRNNGetClip_v9 cudnnRNNSetClip_v8
-absent cudnnRNNSetClip_v9 cudnnReduceTensor cudnnReorderFilterAndBias cudnnScaleTensor
+absent cudnnRNNSetClip_v9 cudnnReduceTensor cudnnScaleTensor
 absent cudnnSetActivationDescriptorSwishBeta cudnnSetAttnDescriptor cudnnSetCTCLossDescriptor
 absent cudnnSetCTCLossDescriptor_v8 cudnnSetCallback cudnnSetConvolution2dDescriptor
 absent cudnnSetConvolutionReorderType cudnnSetFilter4dDescriptor
 absent cudnnSetFusedOpsConstParamPackAttribute cudnnSetFusedOpsVariantParamPackAttribute
-absent cudnnSetLRNDescriptor cudnnSetOpTensorDescriptor cudnnSetPoolingNdDescriptor
+absent cudnnSetOpTensorDescriptor
 absent cudnnSetReduceTensorDescriptor cudnnSetSeqDataDescriptor cudnnSetTensor
-absent cudnnSetTensor4dDescriptor cudnnSetTensor4dDescriptorEx cudnnSetTensorNdDescriptorEx
+absent cudnnSetTensor4dDescriptorEx cudnnSetTensorNdDescriptorEx
 absent cudnnSetTensorTransformDescriptor cudnnSoftmaxBackward cudnnSoftmaxForward
-absent cudnnTransformFilter cudnnTransformTensor cudnnTransformTensorEx
+absent cudnnTransformFilter cudnnTransformTensorEx

@@ -40,6 +40,22 @@ handle cudnnDropoutDescriptor
 handle cudnnRNNDescriptor
 handle cudnnRNNDataDescriptor
 handle cudnnCTCLossDescriptor
+handle cudnnLRNDescriptor
+handle cusparseHandle
+handle cusparseMatDescr
+handle cusparseSpMat
+handle cusparseDnMat
+handle cusparseDnVec
+handle cusparseSpGEMMDescr
+handle cusparseSpSMDescr
+handle cusparseSpSVDescr
+handle bsrsm2Info
+handle bsrsv2Info
+handle csru2csrInfo
+handle cusolverDnHandle
+handle cusolverDnParams
+handle gesvdjInfo
+handle syevjInfo
 
 value CUaddress_mode u32
 value CUarray_format u32

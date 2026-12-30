@@ -46,9 +46,10 @@
 //! `out T[*n]` (as many as what `n` points at says before the call), `text` (a string), `drop T`
 //! (a handle that is none after the call), `device` (an address CUDA knows), `lent[n]` (an address
 //! of memory the guest lent, for `n` bytes), `scalar T`, `scalar out T`, `scalar io T`, each also
-//! `T[5]` (numbers of the program's, or the address of ones of the device's, as the guest's own code
-//! says of the first argument: `crate::on_device`), `number` (one of the program's, whose kind only the
-//! library knows), `described` (what the guest's own code has of it goes over: `crate::described`, and
+//! `T[5]` or `of <argument>`, whose kind is that `cudaDataType` (numbers of the program's, or the address of ones of the device's, as the guest's own code
+//! says of the first argument: `on_device`), `beside[n]` (room on the host that
+//! the function wants for the call alone: made there), `number` (one of the program's, whose kind only the
+//! library knows), `described` (what the guest's own code has of it goes over: `described`, and
 //! the host's side makes the library's own of it for the call: `state.<library>_made`) and `ptr` (an address that means nothing to this
 //! table).
 //!
@@ -135,6 +136,10 @@ enum Way {
     Lent(usize),
     /// How many, and whether they are read and written.
     Scalar(Type, usize, [bool; 2]),
+    /// One number of the kind that an argument says.
+    Typed(usize, [bool; 2]),
+    /// Room of as many bytes as an argument says.
+    Beside(usize),
     Number,
     Described,
 }
@@ -266,8 +271,13 @@ impl Way {
             Self::Drop(_) | Self::Address | Self::Device | Self::Lent(_) | Self::Described => {
                 "u64".to_owned()
             }
-            Self::Out(..) | Self::Scalar(_, _, [_, true]) => "*mut u8".to_owned(),
-            Self::In(..) | Self::Text | Self::Scalar(..) | Self::Number => "*const u8".to_owned(),
+            Self::Out(..)
+            | Self::Scalar(_, _, [_, true])
+            | Self::Typed(_, [_, true])
+            | Self::Beside(_) => "*mut u8".to_owned(),
+            Self::In(..) | Self::Text | Self::Scalar(..) | Self::Typed(..) | Self::Number => {
+                "*const u8".to_owned()
+            }
         }
     }
 }
@@ -431,7 +441,10 @@ impl Table {
         let gives = |way: &Way| {
             matches!(
                 way,
-                Way::Out(..) | Way::Drop(_) | Way::Scalar(_, _, [_, true])
+                Way::Out(..)
+                    | Way::Drop(_)
+                    | Way::Scalar(_, _, [_, true])
+                    | Way::Typed(_, [_, true])
             )
         };
         if !waits && parsed.iter().any(|(_, way)| gives(way)) {
@@ -469,11 +482,24 @@ impl Table {
             "number" => Way::Number,
             "described" => Way::Described,
             "device" => Way::Device,
+            _ if way.starts_with("beside[") => {
+                let count = way[7..].strip_suffix(']').ok_or("no end")?;
+                Way::Beside(place(count).ok_or(format!("{count} is no argument"))?)
+            }
             _ if way.starts_with("lent[") => {
                 let count = way[5..].strip_suffix(']').ok_or("no end")?;
                 Way::Lent(place(count).ok_or(format!("{count} is no argument"))?)
             }
             "scalar" => {
+                let of = |rest: &str, ways| {
+                    let kind = rest.strip_prefix("of ")?;
+                    Some(place(kind).map(|kind| Way::Typed(kind, ways)))
+                };
+                let typed = of(rest, [true, false]);
+                let typed = typed.or_else(|| of(rest.strip_prefix("out ")?, [false, true]));
+                if let Some(typed) = typed {
+                    return typed.ok_or(format!("{rest} is no argument"));
+                }
                 let (ways, rest) = match rest.split_once(' ') {
                     None => ([true, false], rest),
                     Some(("out", rest)) => ([false, true], rest),
@@ -569,7 +595,7 @@ impl Table {
 
     /// The guest's side: the exported functions, `wire` with a function for each number, and
     /// `EXPORTS`, their names, addresses and numbers, which is 0 for one the host has no part in.
-    /// The code around it has `crate::LINES` (the lines to the host), `crate::Export`,
+    /// The code around it has `LINES` (the lines to the host), `Export`,
     /// `Bytes`, `told` and `own`.
     pub fn guest(&self) -> String {
         self.guest_by(&BTreeMap::new())
@@ -627,10 +653,10 @@ impl Table {
             let _ = writeln!(
                 out,
                 "#[no_mangle]\npub extern \"C\" fn {name}() -> i32 {{ \
-                 crate::LINES.unsupported(\"{name}\") }}"
+                 LINES.unsupported(\"{name}\") }}"
             );
         }
-        out.push_str("pub static EXPORTS: &[(&str, crate::Export, u32)] = &[\n");
+        out.push_str("pub static EXPORTS: &[(&str, Export, u32)] = &[\n");
         let numbers: BTreeMap<_, _> = self
             .numbered()
             .map(|(number, function)| (function.name.as_str(), number))
@@ -640,7 +666,7 @@ impl Table {
             let number = numbers.get(name).unwrap_or(&0);
             let _ = writeln!(
                 out,
-                "(\"{}\", crate::Export({name} as *const ()), {number}),",
+                "(\"{}\", Export({name} as *const ()), {number}),",
                 named(name)
             );
         }
@@ -746,7 +772,7 @@ impl Function {
     }
 
     fn has_scalars(&self) -> bool {
-        let scalar = |(_, way): &(String, Way)| matches!(way, Way::Scalar(..));
+        let scalar = |(_, way): &(String, Way)| matches!(way, Way::Scalar(..) | Way::Typed(..));
         self.arguments.iter().any(scalar)
     }
 
@@ -786,11 +812,24 @@ impl Function {
         }
         if self.has_scalars() {
             let first = &self.arguments[0].0;
-            let _ = writeln!(out, "let there = crate::on_device({first});");
+            let _ = writeln!(out, "let there = on_device({first});");
+        }
+        for (at, (_, way)) in self.arguments.iter().enumerate() {
+            if let Way::Typed(kind, _) = way {
+                // One that the device has goes over as its address, whatever its kind.
+                let _ = writeln!(
+                    out,
+                    "let size{at} = match dsl_cuda_calls::sizes::of_data({kind} as u32) {{\n\
+                     Some(size) => size,\nNone if there => 0,\n\
+                     None => return LINES.unsupported(\"a kind of numbers in {name}\"),\n}};",
+                    kind = self.arguments[*kind].0,
+                    name = self.name,
+                );
+            }
         }
         let _ = writeln!(
             out,
-            "crate::LINES.call({number}, {}, {}, &mut |to_host: &mut Writer| {{",
+            "LINES.call({number}, {}, {}, &mut |to_host: &mut Writer| {{",
             self.waits, self.forget
         );
         for (at, (name, way)) in self.arguments.iter().enumerate() {
@@ -808,8 +847,13 @@ impl Function {
                     writeln!(out, "to_host.pointed({name}, count{at}, {});", kind.size())
                 }
                 Way::Text => writeln!(out, "to_host.text({name});"),
+                Way::Typed(..) => writeln!(out, "to_host.typed({name}, there, size{at});"),
+                Way::Beside(_) => {
+                    // Whether the program gave any, as the function would see it.
+                    writeln!(out, "to_host.word(u64::from(!{name}.is_null()));")
+                }
                 Way::Number => writeln!(out, "to_host.number({name});"),
-                Way::Described => writeln!(out, "to_host.sized(&crate::described({name}));"),
+                Way::Described => writeln!(out, "to_host.sized(&described({name}));"),
                 Way::Scalar(kind, count, _) => {
                     writeln!(
                         out,
@@ -824,6 +868,9 @@ impl Function {
             let _ = match way {
                 Way::Out(kind, ..) => {
                     writeln!(out, "from_host.give({name}, count{at}, {})?;", kind.size())
+                }
+                Way::Typed(_, [_, true]) => {
+                    writeln!(out, "if !there {{ from_host.give({name}, 1, size{at})?; }}")
                 }
                 Way::Scalar(kind, count, [_, true]) => {
                     let size = kind.size() * count;
@@ -861,6 +908,8 @@ impl Function {
                     writeln!(out, "let mut {a} = from.pointed({})?;", kind.size())
                 }
                 Way::Text => writeln!(out, "let mut {a} = from.text()?;"),
+                Way::Typed(..) => writeln!(out, "let mut {a} = from.typed()?;"),
+                Way::Beside(_) => writeln!(out, "let {a} = from.word()? != 0;"),
                 Way::Number => writeln!(out, "let mut {a} = from.number()?;"),
                 Way::Described => writeln!(
                     out,
@@ -873,7 +922,23 @@ impl Function {
                 }
             };
         }
-        // Whether what came holds together.
+        // Whether what came holds together, and room that is only here.
+        for (at, (_, way)) in self.arguments.iter().enumerate() {
+            let a = argument(at);
+            let _ = match way {
+                Way::Typed(kind, _) => writeln!(
+                    out,
+                    "{a}.holds(dsl_cuda_calls::sizes::of_data({} as u32))?;",
+                    argument(*kind)
+                ),
+                Way::Beside(count) => writeln!(
+                    out,
+                    "let Some(mut {a}) = Beside::new({a}, {} as usize) else {{ return Ok(LOST); }};",
+                    argument(*count)
+                ),
+                _ => Ok(()),
+            };
+        }
         for (at, (_, way)) in self.arguments.iter().enumerate() {
             if let Way::Out(_, count, _) | Way::In(_, count) = way {
                 let count = match count {
@@ -916,7 +981,13 @@ impl Function {
         }
         let given: Vec<_> = (self.arguments.iter().enumerate())
             .map(|(at, (_, way))| match way {
-                Way::Out(..) | Way::In(..) | Way::Text | Way::Scalar(..) | Way::Number => {
+                Way::Out(..)
+                | Way::In(..)
+                | Way::Text
+                | Way::Scalar(..)
+                | Way::Typed(..)
+                | Way::Beside(_)
+                | Way::Number => {
                     format!("{}.as_ptr()", argument(at))
                 }
                 Way::Described => format!("{}.handle()", argument(at)),
@@ -1003,7 +1074,10 @@ impl Function {
             let _ = writeln!(out, "if result == 0 {{\n{done}}}");
         }
         for (at, (_, way)) in self.arguments.iter().enumerate() {
-            if matches!(way, Way::Out(..) | Way::Scalar(_, _, [_, true])) {
+            if matches!(
+                way,
+                Way::Out(..) | Way::Scalar(_, _, [_, true]) | Way::Typed(_, [_, true])
+            ) {
                 let _ = writeln!(out, "{}.give(to);", argument(at));
             }
         }
@@ -1060,12 +1134,28 @@ absent gone
         let small = Table::parse(SMALL).unwrap();
         let table = small.joined("dnn", 3, text).unwrap();
         let (guest, host) = (table.guest(), table.host());
-        assert!(guest.contains("to_host.sized(&crate::described(t));"));
+        assert!(guest.contains("to_host.sized(&described(t));"));
         assert!(guest.contains("to_host.number(alpha);"));
         assert!(guest.contains("extern \"C\" fn version() -> usize"));
         assert!(host.contains("let a1 = match state.dnn_made(from.sized()?)?"));
         assert!(host.contains("function(a0, a1.handle(), a2.as_ptr())"));
         assert!(small.joined("dnn", 3, "guest version () -> word").is_err());
+    }
+
+    #[test]
+    fn lfr8_a_number_is_of_the_kind_the_call_says_and_room_of_the_hosts_is_made_there() {
+        let text = "errors unsupported=9 lost=7\n\
+                    call mv sync (s: Stream, alpha: scalar of kind, kind: u32)\n\
+                    call dot sync (s: Stream, to: scalar out of kind, kind: u32)\n\
+                    call solve sync (s: Stream, work: beside[size], size: usize)";
+        let table = Table::parse(SMALL).unwrap().joined("solver", 6, text);
+        let table = table.unwrap();
+        let (guest, host) = (table.guest(), table.host());
+        assert!(guest.contains("to_host.typed(alpha, there, size1);"));
+        assert!(guest.contains("if !there { from_host.give(to, 1, size1)?; }"));
+        assert!(host.contains("a1.holds(dsl_cuda_calls::sizes::of_data(a2 as u32))?;"));
+        assert!(host.contains("Beside::new(a1, a2 as usize)"));
+        assert!(Table::parse("call a sync (b: scalar of c)").is_err());
     }
 
     #[test]
@@ -1084,8 +1174,7 @@ absent gone
         assert!(new.contains("#[export_name = \"advise\"]\npub unsafe extern \"C\" fn advise_v2("));
         assert!(!new.contains("fn advise(id: u64) -> i32 { wire") && !new.contains("fn info()"));
         assert!(
-            new.contains("export_name = \"same\"")
-                && new.contains("(\"info\", crate::Export(info_v3")
+            new.contains("export_name = \"same\"") && new.contains("(\"info\", Export(info_v3")
         );
         assert!(table.host().contains("\"advise_v2\" => \"advise\","));
         assert!(Table::parse("in13 a=b").is_err());
@@ -1117,7 +1206,7 @@ absent gone
         assert!(!guest.contains("found") && host.contains("pub found: Option<"));
         assert_ne!(table.hash(), driver.hash());
         // Numbers that the device may have in the program's place.
-        assert!(guest.contains("let there = crate::on_device(s)"));
+        assert!(guest.contains("let there = on_device(s)"));
         assert!(guest.contains("to_host.scalar(by, there, 4)"));
         assert!(guest.contains("if !there { from_host.give(sum, 1, 40)?; }"));
         assert!(host.contains("from.scalar(40)?") && !host.contains("a1.give(to)"));

@@ -38,7 +38,8 @@ cp "$built/libnvidia_ml.so" "$folder/libnvidia-ml.so.1"
 # libcuda.so.1 as any library of CUDA does.
 CARGO_PROFILE_RELEASE_STRIP=debuginfo \
     cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
-    -p dsl-guest-cuda-runtime -p dsl-guest-cuda-blas -p dsl-guest-cuda-dnn
+    -p dsl-guest-cuda-runtime -p dsl-guest-cuda-blas -p dsl-guest-cuda-dnn \
+    -p dsl-guest-cuda-math
 versions="$(mktemp)"
 # joined <name> <what cargo made> <its functions>
 joined() {
@@ -53,6 +54,19 @@ joined libcudart.so.12 libcudart.a 'cuda*; __cuda*;'
 joined libcublas.so.12 libcublas.a 'cublas[!L]*; cublasLogger*;'
 joined libcublasLt.so.12 libcublas.a 'cublasLt*;'
 joined libcudnn.so.9 libcudnn.a 'cudnn*;'
+joined libcufft.so.11 libcumath.a 'cufft*;'
+joined libcusparse.so.12 libcumath.a 'cusparse*;'
+joined libcusolver.so.11 libcumath.a 'cusolver*;'
+# Those of programs made with CUDA 13. cuDNN's and cuSPARSE's have the same names in both. Only the
+# runtime has functions that are others under a name they had before.
+joined libcublas.so.13 libcublas.a 'cublas[!L]*; cublasLogger*;'
+joined libcublasLt.so.13 libcublas.a 'cublasLt*;'
+joined libcufft.so.12 libcumath.a 'cufft*;'
+joined libcusolver.so.12 libcumath.a 'cusolver*;'
+CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+    cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
+    -p dsl-guest-cuda-runtime --features cuda13
+joined libcudart.so.13 libcudart.a 'cuda*; __cuda*;'
 rm "$versions"
 
 # What a program's loader asks. It is opened for every program, so it is two pieces that need nothing

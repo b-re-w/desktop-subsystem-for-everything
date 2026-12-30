@@ -8,6 +8,7 @@
 //!   differ. [`Table::hash`](generate::Table::hash) is what both sides compare when they meet.
 //! - [`ring`]: the memory both sides have, which a call goes through without leaving the
 //!   guest's compartment.
+//! - [`sizes`]: how long numbers are whose kind a call says.
 //! - [`wire`]: how a call's arguments and what it gives back lie there.
 //!
 //! The functions' names, arguments and constants are those of NVIDIA's public API documentation.
@@ -16,6 +17,7 @@
 pub mod described;
 pub mod generate;
 pub mod ring;
+pub mod sizes;
 pub mod wire;
 
 /// The CUDA driver API.
@@ -28,6 +30,10 @@ pub const RUNTIME: &str = include_str!("../runtime.calls");
 pub const BLAS: &str = include_str!("../blas.calls");
 /// cuDNN, which stands on it as well.
 pub const DNN: &str = include_str!("../dnn.calls");
+/// cuFFT, cuSPARSE and the dense part of cuSOLVER.
+pub const FFT: &str = include_str!("../fft.calls");
+pub const SPARSE: &str = include_str!("../sparse.calls");
+pub const SOLVER: &str = include_str!("../solver.calls");
 /// The management library.
 pub const NVML: &str = include_str!("../nvml.calls");
 
@@ -46,11 +52,25 @@ pub fn dnn() -> Result<generate::Table, String> {
     generate::Table::parse(CUDA)?.joined("dnn", 3, DNN)
 }
 
+/// The definitions of the calls of cuFFT, cuSPARSE and cuSOLVER.
+pub fn fft() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("fft", 4, FFT)
+}
+
+pub fn sparse() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("sparse", 5, SPARSE)
+}
+
+pub fn solver() -> Result<generate::Table, String> {
+    generate::Table::parse(CUDA)?.joined("solver", 6, SOLVER)
+}
+
 /// What both sides compare when they meet: the definitions of all that goes over one connection.
 pub fn hash(library: Library) -> Result<u64, String> {
     Ok(match library {
         Library::Cuda => {
-            let own = [runtime()?.hash(), blas()?.hash(), dnn()?.hash()];
+            let own = [runtime()?, blas()?, dnn()?, fft()?, sparse()?, solver()?];
+            let own = own.map(|table| table.hash());
             own.iter().fold(0, |all, hash| all.rotate_left(1) ^ hash)
         }
         Library::Nvml => generate::Table::parse(NVML)?.hash(),
@@ -590,7 +610,7 @@ mod tests {
                 .iter()
                 .any(|w| line.starts_with(w))
         };
-        assert_eq!(BLAS.lines().filter(calls).count(), 164 + 11);
+        assert_eq!(BLAS.lines().filter(calls).count(), 164 + 11 + 26);
         // A number of the program's is as long as the letter says: its own kind, or the real one.
         for line in BLAS.lines().filter(|line| line.contains("alpha: scalar")) {
             let name = line.split(' ').nth(1).unwrap();
@@ -627,11 +647,11 @@ mod tests {
             ways.any(|way| line.starts_with(way))
         };
         // PyTorch's, and the one that ends a handle.
-        assert_eq!(DNN.lines().filter(there).count(), 84 + 1);
+        assert_eq!(DNN.lines().filter(there).count(), 84 + 1 + 20);
         for name in [
             "cudnnBackendExecute",
             "cudnnRNNForward",
-            "cudnnTransformTensor",
+            "cudnnFusedOpsExecute",
         ] {
             assert!(table.exports(name), "{name}");
         }
