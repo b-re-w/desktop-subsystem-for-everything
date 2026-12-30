@@ -236,6 +236,17 @@ fn l_fr17_the_app_checks_and_updates_only_when_it_is_asked() {
     stopped.told(&report);
     assert_eq!(stopped.button(&texts), "Update");
     assert_eq!(stopped.press().unwrap(), ["update"]);
+    // Another user's distributions run, which only the program knows.
+    let mut others = Update::default();
+    others.told(&report);
+    others.press();
+    others.done(Ok(
+        r#"{"version":"0.1.0","newer":"0.2.0","stops":true}"#.to_owned()
+    ));
+    others.told(&report);
+    assert!(others.text(&texts).contains("shuts down"));
+    assert_eq!(others.button(&texts), "Shut down and update");
+    assert_eq!(others.press().unwrap(), ["update", "--stop"]);
     assert_eq!(update.press().unwrap(), ["update", "--stop"]);
     update.done(Err("no approval".to_owned()));
     assert_eq!(
