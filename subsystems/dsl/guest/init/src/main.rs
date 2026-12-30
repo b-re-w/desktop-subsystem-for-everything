@@ -65,6 +65,9 @@ mod shell;
 #[path = "sys.linux.rs"]
 mod sys;
 #[cfg(target_os = "linux")]
+#[path = "terminals.linux.rs"]
+mod terminals;
+#[cfg(target_os = "linux")]
 #[path = "user_files.linux.rs"]
 mod user_files;
 
@@ -76,6 +79,7 @@ fn main() {
             (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
             (Some(word), Some(id)) if word == export::EXPORT => export::main(&id),
             (Some(word), _) if word == attached::DISK => attached::main(),
+            (Some(word), _) if word == terminals::TERMINALS => terminals::main(),
             _ => init::main(),
         },
     }

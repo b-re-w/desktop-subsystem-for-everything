@@ -29,6 +29,7 @@ use crate::programs::{self, Programs};
 use crate::settings;
 use crate::shell;
 use crate::sys::{self, fail};
+use crate::terminals::Terminals;
 use crate::units;
 
 /// The signal at which systemd, as the first process of a container, powers off: `SIGRTMIN+4` as
@@ -239,6 +240,7 @@ fn run() -> io::Result<()> {
         shells: BTreeMap::new(),
         leaving: Vec::new(),
         disks: Tasks::default(),
+        terminals: Terminals::hear(),
         is_idle: false,
         time_zone: Vec::new(),
         host_name: String::new(),
@@ -265,7 +267,7 @@ fn run() -> io::Result<()> {
 }
 
 /// How many places the loop waits at beside those of the systems.
-const FIXED: usize = 4;
+const FIXED: usize = 5;
 
 /// All that the loop has.
 struct Guest {
@@ -283,6 +285,8 @@ struct Guest {
     leaving: Vec<String>,
     /// What is done with the disks that the user gave the distribution.
     disks: Tasks,
+    /// What is done with the serial ports of the host's adapters.
+    terminals: Terminals,
     /// Whether nobody uses the host.
     is_idle: bool,
     /// The host's time zone, by each of its names. None is known without that host.
@@ -310,6 +314,7 @@ impl Guest {
             wait_for(self.host.fd()),
             wait_for(let_go),
             wait_for(self.disks.fd()),
+            wait_for(self.terminals.fd()),
         ];
         waits.extend((self.running.values()).map(|one| wait_for(one.notify.as_raw_fd())));
         let asks = |one: &Running| one.programs.as_ref().map_or(-1, Programs::fd);
@@ -334,6 +339,7 @@ impl Guest {
                 heard(*pid, one, self.line.report, &mut self.host);
                 if one.up && !was_up {
                     self.disks.add(Task::Show(*pid));
+                    self.terminals.show();
                 }
             }
         }
@@ -359,7 +365,11 @@ impl Guest {
             let systems = self.up();
             self.disks.heard(&systems);
         }
+        if waits[4].revents != 0 {
+            self.terminals.heard();
+        }
         self.go_on_with_disks();
+        self.terminals.go_on(&self.up());
         if self.next_job.is_some_and(|due| due <= Instant::now()) {
             self.next_job = ask_for_jobs(&self.running, Duration::ZERO);
         }
@@ -381,6 +391,7 @@ impl Guest {
         while let Some((pid, status)) = sys::ended_child() {
             self.ended(pid, status);
         }
+        self.terminals.go_on(&self.up());
         self.remove_disks();
         self.go_on_with_disks();
         Ok(())
@@ -630,6 +641,9 @@ impl Guest {
         if let Some(one) = self.beginning.remove(&pid) {
             return self.mounted(one, status);
         }
+        if self.terminals.ended(pid) {
+            return;
+        }
         if let Some(done) = self.disks.ended(pid) {
             if let Some(done) = done {
                 self.host.tell(Body::DiskDone(done));
@@ -732,6 +746,7 @@ mod tests {
             shells: BTreeMap::new(),
             leaving: Vec::new(),
             disks: Tasks::default(),
+            terminals: Terminals::default(),
             is_idle: false,
             time_zone: Vec::new(),
             host_name: String::new(),
