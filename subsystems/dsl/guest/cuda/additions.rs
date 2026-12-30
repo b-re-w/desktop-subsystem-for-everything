@@ -14,6 +14,9 @@
 //! these before them: the loader's list is told of [`FIRST`], a folder no package writes to, ahead
 //! of every other folder. `ldconfig` makes the list, and whoever installs a library runs it.
 
+#[path = "containers.rs"]
+mod containers;
+
 use crate::driver;
 use crate::shown::{mounted, open_to_all};
 use crate::units::{Addition, Scope};
@@ -41,8 +44,14 @@ const FIRST: &str = "/run/dsl/cuda";
 const ORDER: &str = "/etc/ld.so.conf.d/00-dsl-cuda.conf";
 /// The loader's list, as `ldconfig` makes it.
 const LIST: &str = "etc/ld.so.cache";
-/// What a program's loader asks (`audit/`), in the distribution's memory: every program opens it.
+/// What has a program take this subsystem's runtime, in the distribution's memory: every program opens it.
+const INSTEAD_FOLDER: &str = "/usr/lib/dsl-cuda";
+/// What a program's loader asks (`audit/`).
 const AUDIT: &str = "/usr/lib/dsl-cuda/audit.so";
+/// What a container has as well, for programs that are started in it later, and the file that names it to
+/// their loader there. The distribution itself has nothing that reads the file.
+const AGAIN: &str = "/usr/lib/dsl-cuda/again.so";
+const PRELOADED: &str = "/usr/lib/dsl-cuda/container.preload";
 /// Tells the user's own systemd of it, and so whatever that starts.
 const ENVIRONMENT: &str = "/usr/lib/environment.d/60-dsl-cuda.conf";
 /// The variable that names it to a loader.
@@ -61,9 +70,15 @@ pub fn additions() -> Vec<Addition> {
         if mounted(HERE, driver::OWN_FOLDER) {
             links.extend(own(TRIPLET));
             let place = Path::new(HERE).join(driver::OWN_FOLDER);
-            if let Ok(audit) = std::fs::read(place.join(driver::AUDIT)) {
-                additions.extend(instead(audit));
-            }
+            let read = |name| std::fs::read(place.join(name));
+            let both = (read(driver::AUDIT), read(driver::FOR_CONTAINERS[0]));
+            let has = if let (Ok(audit), Ok(again)) = both {
+                additions.extend(instead(audit, again));
+                true
+            } else {
+                false
+            };
+            additions.push(described(containers::own(driver::gpus(&line), has)));
             if crate::parts::host_has_programs() {
                 additions.extend(manager());
             }
@@ -75,11 +90,31 @@ pub fn additions() -> Vec<Addition> {
                 .filter(|name| mounted(HERE, name))
                 .map(|name| Path::new(HERE).join(name))
                 .collect();
-            links.extend(theirs(&version, &folders, TRIPLET));
+            let files = theirs(&version, &folders, TRIPLET);
+            additions.push(described(containers::theirs(&containers::nodes(), &files)));
+            links.extend(files);
         }
     }
     additions.extend(placed(links, TRIPLET));
     additions
+}
+
+/// The description of the GPU for containers.
+fn described(text: String) -> Addition {
+    Addition::File {
+        path: containers::DESCRIPTION.to_owned(),
+        bytes: text.into_bytes(),
+        mode: 0o644,
+    }
+}
+
+/// Changes `text`, of the file at `path`, for a distribution whose programs have their own runtime.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn without_instead(path: &str, text: &mut String) {
+    if path == containers::DESCRIPTION && text.contains(AUDIT) {
+        let line = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+        *text = containers::own(driver::gpus(&line), false);
+    }
 }
 
 /// The links where programs look, and once more where they look first.
@@ -120,7 +155,7 @@ fn firsts(additions: &[Addition]) -> impl Iterator<Item = &str> {
 /// What gives a program that comes with a CUDA runtime of its own this subsystem's: the libraries, and
 /// what has its loader take them. That is told to the shells and the services of a user, and to
 /// nothing of the system's.
-fn instead(audit: Vec<u8>) -> Vec<Addition> {
+fn instead(audit: Vec<u8>, again: Vec<u8>) -> Vec<Addition> {
     let links = driver::INSTEAD.iter().map(|name| Addition::Link {
         path: format!("{FIRST}/{name}"),
         target: format!("{THERE}/{}/{name}", driver::OWN_FOLDER),
@@ -133,7 +168,12 @@ fn instead(audit: Vec<u8>) -> Vec<Addition> {
     // One that the user has already goes on, before this.
     let text = format!("{VARIABLE}=${{{VARIABLE}:+${VARIABLE}:}}{AUDIT}\n");
     links
-        .chain([file(AUDIT, audit), file(ENVIRONMENT, text.into_bytes())])
+        .chain([
+            file(AUDIT, audit),
+            file(AGAIN, again),
+            file(PRELOADED, format!("{AGAIN}\n").into_bytes()),
+            file(ENVIRONMENT, text.into_bytes()),
+        ])
         .collect()
 }
 
@@ -143,7 +183,10 @@ pub fn is_instead(path: &str) -> bool {
     let name = path
         .strip_prefix(FIRST)
         .and_then(|rest| rest.strip_prefix('/'));
-    [AUDIT, ENVIRONMENT].contains(&path) || name.is_some_and(|name| driver::INSTEAD.contains(&name))
+    let own = path.strip_prefix(INSTEAD_FOLDER);
+    own.is_some_and(|rest| rest.starts_with('/'))
+        || path == ENVIRONMENT
+        || name.is_some_and(|name| driver::INSTEAD.contains(&name))
 }
 
 /// What a shell starts with for it, in the distribution it runs in.
@@ -330,7 +373,7 @@ mod tests {
 
     #[test]
     fn lfr8_a_program_with_a_runtime_of_its_own_has_the_guests_and_nothing_does_when_it_is_off() {
-        let additions = instead(vec![1, 2]);
+        let additions = instead(vec![1, 2], vec![3]);
         assert_eq!(
             target(&additions, "/run/dsl/cuda/libcudart.so.12"),
             Some("/run/dsl/parts/cuda/cuda-libraries/libcudart.so.12")
@@ -338,6 +381,12 @@ mod tests {
         let environment = file(&additions, ENVIRONMENT).unwrap();
         let line = "LD_AUDIT=${LD_AUDIT:+$LD_AUDIT:}/usr/lib/dsl-cuda/audit.so\n";
         assert_eq!(environment, (line, 0o644));
+        assert_eq!(
+            file(&additions, PRELOADED),
+            Some(("/usr/lib/dsl-cuda/again.so\n", 0o644))
+        );
+        let again = include_str!("audit/src/again.rs");
+        assert!(again.contains(&format!("b\"{VARIABLE}={AUDIT}\\0\"")));
         // The same places as in the library itself.
         let audit = include_str!("audit/src/lib.rs");
         assert!(audit.contains(&format!("concat!(\"{FIRST}/\", $name")));

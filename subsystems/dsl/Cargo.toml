@@ -13,6 +13,7 @@ members = [
     "guest/cuda/calls",
     "guest/cuda/joined",
     "guest/cuda/link",
+    "guest/cuda/manager",
     "guest/cuda/math",
     "guest/cuda/nvml",
     "guest/cuda/runtime",

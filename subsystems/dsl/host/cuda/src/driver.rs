@@ -84,6 +84,24 @@ pub const INSTEAD: [&str; 12] = [
 ];
 pub const AUDIT: &str = "dsl-audit.so";
 
+/// What only a container is given of that folder: what has a program that is started in it later take
+/// them too, and what it finds as [`MANAGER`].
+pub const FOR_CONTAINERS: [&str; 2] = ["dsl-again.so", "dsl-gpu"];
+
+/// The word of the guest's kernel command line that says how many GPUs a Windows host has.
+const GPUS: &str = "dsl.gpus=";
+
+pub fn gpus_word(count: u32) -> String {
+    format!("{GPUS}{count}")
+}
+
+/// How many the guest was told of, or 0 when it was not told.
+pub fn gpus(line: &str) -> u32 {
+    let mut words = line.split_whitespace();
+    let count = words.find_map(|word| word.strip_prefix(GPUS));
+    count.and_then(|count| count.parse().ok()).unwrap_or(0)
+}
+
 /// `nvidia-smi`, by which a user sees the device.
 pub const MANAGER: &str = PROGRAMS[1];
 
@@ -237,6 +255,13 @@ pub fn links(version: &str, folders: &[PathBuf], triplet: &str) -> BTreeMap<Stri
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn lfr8_the_guest_is_told_how_many_gpus_there_are() {
+        assert_eq!(gpus(&format!("quiet {} x=1", gpus_word(2))), 2);
+        assert_eq!(gpus("quiet dsl.gpus="), 0);
+        assert_eq!(gpus(""), 0);
+    }
 
     fn host(name: &str, version: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("dsl-driver-{}-{name}", std::process::id()));

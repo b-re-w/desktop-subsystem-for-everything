@@ -22,16 +22,20 @@ case "$processor" in
         exit 2
         ;;
 esac
-# The C library of the oldest distribution DSL offers, Ubuntu 24.04.
-oldest=2.39
+# The C library of the oldest system they are loaded in: not a distribution of DSL's but an image of a
+# container, which they are shown to as they are. Those that programs of CUDA are published as are made of
+# Ubuntu 22.04 and Debian 12, whose is newer, and of Red Hat's 9.
+oldest=2.34
 workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 CARGO_PROFILE_RELEASE_STRIP=symbols \
     cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
-    -p dsl-guest-cuda -p dsl-guest-nvml
+    -p dsl-guest-cuda -p dsl-guest-nvml -p dsl-guest-cuda-manager
 built="$workspace/target/$target/release"
 cp "$built/libcuda.so" "$folder/libcuda.so.1"
 cp "$built/libnvidia_ml.so" "$folder/libnvidia-ml.so.1"
+# What a container finds as `nvidia-smi`.
+cp "$built/dsl-gpu" "$folder/dsl-gpu"
 
 # The libraries that stand on libcuda.so.1. Programs ask for their functions by the version NVIDIA's
 # have them in, which is the library's name, and cargo makes no library with versions. Each finds
@@ -70,17 +74,22 @@ joined libcudart.so.13 libcudart.a 'cuda*; __cuda*;'
 rm "$versions"
 
 # What a program's loader asks. It is opened for every program, so it is two pieces that need nothing
-# put right, and no library.
-object="$(mktemp)"
-rustc --edition 2021 --target "$target" --crate-type lib --crate-name dsl_audit -C panic=abort \
-    -C opt-level=2 -C relocation-model=pic --emit "obj=$object" \
-    "$workspace/guest/cuda/audit/src/lib.rs"
-versions="$(mktemp)"
-echo "{ global: la_version; la_objsearch; local: *; };" > "$versions"
-"${CC:-cc}" -shared -nostdlib -o "$folder/dsl-audit.so" "-Wl,--version-script=$versions" \
-    -Wl,-z,defs -Wl,-z,noseparate-code -Wl,-z,norelro -Wl,-z,noexecstack -Wl,--hash-style=gnu \
-    -Wl,--build-id=none -Wl,--gc-sections -Wl,--strip-all "$object"
-rm "$object" "$versions"
+# put right, and no library. What has a program in a container start with it is as small.
+# small <name> <its source> <its functions>
+small() {
+    object="$(mktemp)"
+    rustc --edition 2021 --target "$target" --crate-type lib --crate-name dsl_small -C panic=abort \
+        -C opt-level=2 -C relocation-model=pic --emit "obj=$object" \
+        "$workspace/guest/cuda/audit/src/$2"
+    versions="$(mktemp)"
+    echo "{ $3 local: *; };" > "$versions"
+    "${CC:-cc}" -shared -nostdlib -o "$folder/$1" "-Wl,--version-script=$versions" \
+        -Wl,-z,defs -Wl,-z,noseparate-code -Wl,-z,norelro -Wl,-z,noexecstack -Wl,--hash-style=gnu \
+        -Wl,--build-id=none -Wl,--gc-sections -Wl,--strip-all "$object"
+    rm "$object" "$versions"
+}
+small dsl-audit.so lib.rs 'global: la_version; la_objsearch;'
+small dsl-again.so again.rs ''
 for library in "$folder"/*; do
     # One of them needs no C library at all, which is no error.
     asked="$({ grep -aoE 'GLIBC_2\.[0-9]+' "$library" || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"

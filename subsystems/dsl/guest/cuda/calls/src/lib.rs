@@ -110,6 +110,10 @@ pub enum LineKind {
     /// host sends them back, after [`TAKEN`], for everyone who gets the file to read and leave
     /// there, and has the memory for as long as anyone has the file.
     Shared = 2,
+    /// What the host's `nvidia-smi` says, for a container, which cannot start it. Its arguments follow,
+    /// each with a zero after it, [`ARGUMENTS`] bytes at most. The host sends [`TAKEN`] and then
+    /// [`Said`]s, the last of which is an [`Said::END`].
+    Manager = 3,
 }
 
 /// Which of NVIDIA's CUDA a program was made with. A program has its libraries of one of them, and those
@@ -412,6 +416,7 @@ impl Hello {
             0 => LineKind::Process,
             1 => LineKind::Thread,
             2 => LineKind::Shared,
+            3 => LineKind::Manager,
             _ => return None,
         };
         (word(0) == MAGIC).then_some((
@@ -483,6 +488,33 @@ pub fn variables(environment: &[u8]) -> impl Iterator<Item = (&'static str, Opti
 /// The byte the host answers a [`Hello`] with when it takes the connection. One it does not take
 /// just ends.
 pub const TAKEN: u8 = 1;
+
+/// The most bytes of arguments a [`LineKind::Manager`] has.
+pub const ARGUMENTS: usize = 4096;
+
+/// What the host sends of a program it runs for the guest: a kind, how many bytes follow, and these.
+pub struct Said;
+
+impl Said {
+    pub const HEAD: usize = 5;
+    pub const OUTPUT: u8 = 0;
+    pub const ERRORS: u8 = 1;
+    /// The program has ended. Four bytes follow: with what.
+    pub const END: u8 = 2;
+
+    pub fn to_bytes(kind: u8, bytes: &[u8]) -> Vec<u8> {
+        let mut all = vec![kind];
+        all.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        all.extend_from_slice(bytes);
+        all
+    }
+
+    /// The kind and how many bytes follow.
+    pub fn from_head(head: [u8; Self::HEAD]) -> (u8, usize) {
+        let [kind, len @ ..] = head;
+        (kind, u32::from_le_bytes(len) as usize)
+    }
+}
 
 /// The host asks the guest's process to run a function of its own, over the process's line, and
 /// waits for the answer: one word, which the function returned.
@@ -559,6 +591,19 @@ mod tests {
         let bytes = hello.to_bytes(0x6000_0000_0000);
         assert_eq!(Hello::from_bytes(&bytes), Some((hello, 0x6000_0000_0000)));
         assert_eq!(Hello::from_bytes(&[0; Hello::LEN]), None);
+        let manager = Hello {
+            line: LineKind::Manager,
+            ..hello
+        };
+        assert_eq!(Hello::from_bytes(&manager.to_bytes(3)), Some((manager, 3)));
+    }
+
+    #[test]
+    fn lfr8_what_a_program_of_the_host_said_comes_whole() {
+        let said = Said::to_bytes(Said::ERRORS, b"no");
+        let (head, rest) = said.split_at(Said::HEAD);
+        assert_eq!(Said::from_head(head.try_into().unwrap()), (Said::ERRORS, 2));
+        assert_eq!(rest, b"no");
     }
 
     #[test]

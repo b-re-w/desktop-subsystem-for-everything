@@ -392,6 +392,15 @@ jobs:
           if [ -s "$RUNNER_TEMP/needs" ]; then echo "dsl-audit.so needs:"; cat "$RUNNER_TEMP/needs"; exit 1; fi
           LD_AUDIT="$PWD/dsl-cuda-libraries/dsl-audit.so" /bin/true 2> "$RUNNER_TEMP/said"
           if [ -s "$RUNNER_TEMP/said" ]; then cat "$RUNNER_TEMP/said"; exit 1; fi
+          # What a container has instead of a variable: a program without it is started again with it, by
+          # the same name, once, and with its arguments.
+          again="$PWD/dsl-cuda-libraries/dsl-again.so"
+          llvm-nm -D --undefined-only "$again" > "$RUNNER_TEMP/needs"
+          if [ -s "$RUNNER_TEMP/needs" ]; then echo "dsl-again.so needs:"; cat "$RUNNER_TEMP/needs"; exit 1; fi
+          cp /bin/bash "$RUNNER_TEMP/a-shell"
+          said=$(env -i A=b LD_PRELOAD="$again" "$RUNNER_TEMP/a-shell" -c \
+            'echo "$A $LD_AUDIT $0 $1 $(cat /proc/$$/comm)"' x "y z" 2> /dev/null)
+          test "$said" = "b /usr/lib/dsl-cuda/audit.so x y z a-shell" || { echo "it said: $said"; exit 1; }
 
       - name: Upload the guest's CUDA libraries
         uses: actions/upload-artifact@v4

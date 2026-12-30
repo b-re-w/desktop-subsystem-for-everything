@@ -37,7 +37,7 @@ fn given(folders: Vec<(String, PathBuf)>, nodes: Vec<PathBuf>, words: Vec<String
 impl Cuda {
     #[cfg(windows)]
     fn find(&mut self, state: &Path) -> Given {
-        use dsl_host_cuda::service::{has_driver, Service};
+        use dsl_host_cuda::service::{gpus, has_driver, Service};
         use dsx_process::contain::Container;
         if !has_driver() {
             return Given::default();
@@ -48,6 +48,7 @@ impl Cuda {
         if let Some(missing) = (driver::OWN.iter())
             .chain(&driver::INSTEAD)
             .chain([&driver::AUDIT])
+            .chain(&driver::FOR_CONTAINERS)
             .find(|name| !libraries.join(name).is_file())
         {
             eprintln!(
@@ -73,7 +74,7 @@ impl Cuda {
             }
         }
         let folders = vec![(driver::OWN_FOLDER.to_owned(), libraries)];
-        given(folders, Vec::new(), Vec::new())
+        given(folders, Vec::new(), vec![driver::gpus_word(gpus())])
     }
 
     #[cfg(target_os = "linux")]

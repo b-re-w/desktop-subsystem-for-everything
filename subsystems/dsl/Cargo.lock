@@ -605,6 +605,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-guest-cuda-manager"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-link",
+]
+
+[[package]]
 name = "dsl-guest-cuda-math"
 version = "0.1.0"
 dependencies = [
