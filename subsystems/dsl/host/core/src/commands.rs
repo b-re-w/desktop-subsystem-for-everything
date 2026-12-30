@@ -432,8 +432,11 @@ pub fn status(state: &Path, only: Option<&str>, as_json: bool) -> Result<String,
             ),
             None => String::new(),
         };
+        // One that the user made has no other name than its id.
+        let name = Some(display_name(&one.id)).filter(|name| *name != one.id);
+        let name = name.map(|name| format!("{name}, ")).unwrap_or_default();
         lines.push(format!(
-            "{mark} {:<16} {:<8} {}, {memory}disk {}",
+            "{mark} {:<16} {:<8} {name}{}, {memory}disk {}",
             one.id,
             one.state,
             match first_user::shown_settings(state, &one.id).default_user {
@@ -578,6 +581,22 @@ mod tests {
         stop_all_by_force(&state).unwrap();
         assert!(stop(&state, Some("c"), false).is_err());
         assert!(!layout::ended(&state).exists() && !layout::log(&state).exists());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr2_the_status_has_each_distributions_name() {
+        let state = two("names");
+        std::fs::create_dir_all(layout::distribution(&state, "ubuntu-26.04")).unwrap();
+        std::fs::write(layout::installed(&state), "a\nubuntu-26.04\n").unwrap();
+        let said = status(&state, None, false).unwrap();
+        let line = |id: &str| said.lines().find(|line| line.contains(id)).unwrap();
+        assert!(
+            line("ubuntu-26.04").contains(" Ubuntu 26.04 LTS, "),
+            "{said}"
+        );
+        assert!(line("* a").contains("stopped  no user yet"), "{said}");
+        assert!(!said.contains("Server"), "{said}");
         std::fs::remove_dir_all(state).unwrap();
     }
 
