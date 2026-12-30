@@ -17,6 +17,7 @@
   "Option_host-name": "Имя хоста",
   "Option_hosts-file": "DSL записывает /etc/hosts",
   "Option_resolv-conf": "DSL записывает /etc/resolv.conf",
+  "Option_proxy": "Использовать прокси-сервер этого компьютера",
   "Option_time-zone": "Использовать часовой пояс этого компьютера",
   "Option_windows-programs": "Запускать программы Windows",
   "Option_windows-path": "Добавлять PATH из Windows",

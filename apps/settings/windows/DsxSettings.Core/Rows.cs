@@ -158,10 +158,11 @@ public sealed class InstanceRow : Row<Instance>
     {
         Options.Show(Value.Options, option => option.Name, option => new OptionRow(this, _text, option));
         Pick(UserOptions, name => name == "default-user");
-        Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf");
+        Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf" or "proxy");
         Pick(GpuOptions, name => name == "cuda-runtime");
         Pick(GeneralOptions, name =>
-            name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "cuda-runtime"));
+            name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "proxy"
+                or "cuda-runtime"));
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));

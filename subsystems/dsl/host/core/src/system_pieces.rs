@@ -1133,11 +1133,16 @@ fn add_first(system: &Path, by: &Bringing, pieces: &BTreeSet<u64>) -> io::Result
 
 /// How the host says whether this computer has a connection.
 pub(crate) fn reconnects() -> io::Result<Reconnects> {
+    Ok(dsx_api::web::reconnects(&host_user()?))
+}
+
+/// The user's identifier on the host, by whose settings the host is asked. Unix's hosts ask by the session.
+pub fn host_user() -> io::Result<String> {
     #[cfg(windows)]
     let user = dsx_base::user::current_user_sid()?;
     #[cfg(not(windows))]
     let user = String::new();
-    Ok(dsx_api::web::reconnects(&user))
+    Ok(user)
 }
 
 #[cfg(test)]

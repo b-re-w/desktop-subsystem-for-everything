@@ -17,6 +17,7 @@
   "Option_host-name": "호스트 이름",
   "Option_hosts-file": "DSL이 /etc/hosts 작성",
   "Option_resolv-conf": "DSL이 /etc/resolv.conf 작성",
+  "Option_proxy": "이 컴퓨터의 프록시 사용",
   "Option_time-zone": "이 컴퓨터의 시간대 사용",
   "Option_windows-programs": "Windows 프로그램 실행",
   "Option_windows-path": "Windows의 PATH 추가",

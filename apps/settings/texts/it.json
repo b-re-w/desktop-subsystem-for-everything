@@ -17,6 +17,7 @@
   "Option_host-name": "Nome host",
   "Option_hosts-file": "DSL scrive /etc/hosts",
   "Option_resolv-conf": "DSL scrive /etc/resolv.conf",
+  "Option_proxy": "Usa il proxy di questo computer",
   "Option_time-zone": "Usa il fuso orario di questo computer",
   "Option_windows-programs": "Esegui programmi Windows",
   "Option_windows-path": "Aggiungi il PATH di Windows",

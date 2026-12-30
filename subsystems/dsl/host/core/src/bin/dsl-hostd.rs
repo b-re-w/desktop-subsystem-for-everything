@@ -39,10 +39,11 @@ use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
     choosing, idle, install, layout, leaving, limit, log, places, running, service, session_end,
-    ssh, terminal_profiles, update,
+    ssh, system_pieces, terminal_profiles, update,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_files::file_write::replace_in_new_folder;
+use dsx_hal::proxied;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::link_listener::Carries;
 use dsx_transport::{Connection, Stop};
@@ -304,6 +305,14 @@ fn run_all(
             eprintln!("dsl-hostd: the host does not say when it is idle: {why}");
         }
     }
+    // For as long as this runs. It looks by itself, and nothing waits for that.
+    let _proxy = {
+        let power = Arc::clone(&power);
+        let user = system_pieces::host_user()
+            .inspect_err(|why| eprintln!("dsl-hostd: the host's proxy is not followed: {why}"));
+        user.ok()
+            .map(|user| proxied::Follow::new(&user, move |has_one| power.host_has_proxy(has_one)))
+    };
 
     let answering = Arc::new(Answering::default());
     let started = {

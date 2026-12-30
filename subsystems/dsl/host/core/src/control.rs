@@ -120,6 +120,7 @@ impl Control {
                         | Body::HostIdle(_)
                         | Body::HostTimeZone(_)
                         | Body::HostName(_)
+                        | Body::HostProxy(_)
                         | Body::StartDistribution(_)
                         | Body::StopDistribution(_)
                         | Body::AskMemory(_)

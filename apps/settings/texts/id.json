@@ -17,6 +17,7 @@
   "Option_host-name": "Nama host",
   "Option_hosts-file": "DSL menulis /etc/hosts",
   "Option_resolv-conf": "DSL menulis /etc/resolv.conf",
+  "Option_proxy": "Gunakan proksi komputer ini",
   "Option_time-zone": "Gunakan zona waktu komputer ini",
   "Option_windows-programs": "Jalankan program Windows",
   "Option_windows-path": "Tambahkan PATH Windows",

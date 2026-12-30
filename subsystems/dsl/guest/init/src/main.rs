@@ -61,6 +61,9 @@ mod live;
 #[path = "programs.linux.rs"]
 mod programs;
 #[cfg(target_os = "linux")]
+#[path = "proxy.linux.rs"]
+mod proxy;
+#[cfg(target_os = "linux")]
 #[path = "services.linux.rs"]
 mod services;
 #[cfg(target_os = "linux")]

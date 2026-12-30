@@ -210,6 +210,9 @@ pub fn variables(root: &Path, user: &User) -> Vec<(&'static str, String)> {
     if at(root, &place).exists() && root.join(USER_UNITS).join(unit).exists() {
         found.push(("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={place}")));
     }
+    if at(root, crate::proxy::PLACE).exists() {
+        found.extend(crate::proxy::VARIABLES.map(|(name, value)| (name, value.to_owned())));
+    }
     found
 }
 
