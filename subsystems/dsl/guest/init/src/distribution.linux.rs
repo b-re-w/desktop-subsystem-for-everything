@@ -31,6 +31,7 @@ use dsl_integration::user::{self, User};
 use dsl_integration_protocol::shares::Seen;
 use dsl_integration_protocol::{FILES_LINK, LINK};
 
+use crate::devices;
 use crate::disks;
 use crate::jobs::Place;
 use crate::programs::Programs;
@@ -446,6 +447,23 @@ impl Distribution<'_> {
                 Entry::Mask { path } => link(&below(&root, path)?, "/dev/null")?,
                 Entry::Link { path, target } => link(&below(&root, path)?, target)?,
                 Entry::Overlaid { .. } | Entry::OverlaidLink { .. } | Entry::Hidden { .. } => {}
+            }
+        }
+        // What DSL adds to the lines about devices is there by now.
+        let units = services::of_devices(layers);
+        if !units.is_empty() {
+            let settled = devices::release()
+                .map_err(|why| why.to_string())
+                .and_then(|release| devices::settle(&root, &release));
+            match settled {
+                Ok(()) => {
+                    for entry in services::passed_over(&units) {
+                        if let Entry::Mask { path } = entry {
+                            link(&below(&root, &path)?, "/dev/null")?;
+                        }
+                    }
+                }
+                Err(why) => println!("dsl-init: systemd of {} sees to /dev: {why}", self.id),
             }
         }
         for (user, is_main) in &users {
@@ -956,7 +974,7 @@ fn keep_times(added: &Path, system: &Path) -> io::Result<()> {
 
 /// Where `path` is in `system` once the links in it are followed, as a program with `system`
 /// as its root finds it, without the first `/`: `/lib/x` is `usr/lib/x` where `/lib` is a link.
-fn follow(system: &Path, path: &Path) -> io::Result<PathBuf> {
+pub fn follow(system: &Path, path: &Path) -> io::Result<PathBuf> {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
         parts.map(|part| part.as_os_str().to_owned()).collect()

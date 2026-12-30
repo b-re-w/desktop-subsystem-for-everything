@@ -215,6 +215,12 @@ const GENERATORS_WITH_INPUT: [Input; 6] = [
     },
 ];
 
+/// What gives the devices in `/dev` their owners and modes ([`crate::devices`]).
+const OF_DEVICES: [&str; 2] = [
+    "systemd-tmpfiles-setup-dev-early.service",
+    "systemd-tmpfiles-setup-dev.service",
+];
+
 /// The unit that a display manager is turned on as, in place of a link in a target's folder:
 /// `graphical.target` names it.
 const DISPLAY_MANAGER: &str = "display-manager.service";
@@ -241,6 +247,28 @@ impl Layers<'_> {
             wanted.any(|wanted| place.join(wanted).join(unit).is_symlink())
         };
         places.iter().any(asks)
+    }
+
+    /// Whether the distribution has `unit` as its publisher made it, started by `sysinit.target`. One that the
+    /// user changed, in part or as a whole, is left as it is.
+    fn has_plain(&self, unit: &str) -> bool {
+        let own = [
+            "etc/systemd/system",
+            "etc/systemd/system.control",
+            "usr/local/lib/systemd/system",
+        ];
+        let changed = own.iter().any(|folder| {
+            let mut wanted = KINDS
+                .iter()
+                .map(|kind| format!("{folder}/{}.{kind}/{unit}", EARLY[0]));
+            self.has(&format!("{folder}/{unit}"))
+                || self.has(&format!("{folder}/{unit}.d"))
+                || wanted.any(|link| self.has(&link))
+        });
+        !changed
+            && self.has(&format!(
+                "usr/lib/systemd/system/sysinit.target.wants/{unit}"
+            ))
     }
 
     /// The text of the file `path`, empty without one. `None` when it is not plain to see what a program finds
@@ -493,6 +521,20 @@ fn generators<'a>(
     names.map(move |name| Entry::Mask {
         path: format!("/{}", folder("run", name)),
     })
+}
+
+/// Those of [`OF_DEVICES`] that the distribution has.
+pub fn of_devices(layers: Layers) -> Vec<&'static str> {
+    let plain = OF_DEVICES.into_iter().filter(|unit| layers.has_plain(unit));
+    plain.collect()
+}
+
+/// Has `sysinit.target` start none of `units`, which are there for whoever else asks for them.
+pub fn passed_over(units: &[&str]) -> Vec<Entry> {
+    let masks = units.iter().map(|unit| Entry::Mask {
+        path: format!("/run/systemd/system/sysinit.target.wants/{unit}"),
+    });
+    masks.collect()
 }
 
 /// Leaves the settings of the kernel to the distribution that has it, for a desktop on the same kernel whose
@@ -960,6 +1002,25 @@ mod tests {
             masks.map(|name| folder.join(name).is_symlink()),
             [false, true]
         );
+    }
+
+    #[test]
+    fn l_fr3_a_unit_of_a_start_that_the_user_changed_starts_as_they_have_it() {
+        let units =
+            OF_DEVICES.map(|unit| format!("usr/lib/systemd/system/sysinit.target.wants/{unit}"));
+        let units: Vec<&str> = units.iter().map(String::as_str).collect();
+        assert_eq!(
+            Disks::new("plain", &units, &[]).with(of_devices),
+            OF_DEVICES
+        );
+        for own in [
+            "etc/systemd/system/systemd-tmpfiles-setup-dev.service",
+            "etc/systemd/system/systemd-tmpfiles-setup-dev.service.d/mine.conf",
+            "usr/local/lib/systemd/system/systemd-tmpfiles-setup-dev.service",
+        ] {
+            let disks = Disks::new("changed", &units, &[own]);
+            assert_eq!(disks.with(of_devices), OF_DEVICES[..1], "{own}");
+        }
     }
 
     #[test]

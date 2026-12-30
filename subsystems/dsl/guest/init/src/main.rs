@@ -30,6 +30,9 @@ mod shown;
 #[path = "carry.linux.rs"]
 mod carry;
 #[cfg(target_os = "linux")]
+#[path = "devices.linux.rs"]
+mod devices;
+#[cfg(target_os = "linux")]
 #[path = "disks.linux.rs"]
 mod disks;
 #[cfg(target_os = "linux")]
