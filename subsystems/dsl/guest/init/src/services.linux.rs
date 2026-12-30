@@ -152,6 +152,69 @@ const GENERATORS_LEFT_OUT: [&str; 10] = [
     "kdump-dependency-generator.sh",
 ];
 
+/// What a generator reads, without which it makes nothing.
+struct Input {
+    generator: &'static str,
+    /// Tables of which each line is an entry.
+    tables: &'static [&'static str],
+    /// Files that are enough by being there.
+    files: &'static [&'static str],
+    /// How the words begin that it knows of those that the kernel or systemd was started with. `rd.` may
+    /// come before each.
+    words: &'static [&'static str],
+}
+
+/// Generators that systemd passes over in a start while the distribution has nothing for them. What each reads
+/// is looked at anew at every start, and from the time that the distribution is up they are there for
+/// `systemctl daemon-reload` as on any computer ([`generators_again`]).
+const GENERATORS_WITH_INPUT: [Input; 6] = [
+    Input {
+        generator: "systemd-cryptsetup-generator",
+        tables: &["etc/crypttab"],
+        files: &[],
+        words: &["luks"],
+    },
+    Input {
+        generator: "systemd-integritysetup-generator",
+        tables: &["etc/integritytab"],
+        files: &[],
+        words: &[],
+    },
+    Input {
+        generator: "systemd-veritysetup-generator",
+        tables: &["etc/veritytab"],
+        files: &[],
+        words: &["systemd.verity", "veritytab", "roothash", "usrhash"],
+    },
+    Input {
+        generator: "systemd-rc-local-generator",
+        tables: &[],
+        files: &["etc/rc.local", "etc/rc.d/rc.local"],
+        words: &[],
+    },
+    Input {
+        generator: "systemd-debug-generator",
+        tables: &[],
+        files: &[],
+        words: &[
+            "systemd.mask",
+            "systemd.wants",
+            "systemd.debug_shell",
+            "systemd.default_debug_tty",
+            "systemd.break",
+            // A unit may be in what this hands to systemd.
+            "systemd.set_credential",
+            "systemd.import_credentials",
+        ],
+    },
+    Input {
+        generator: "systemd-run-generator",
+        tables: &[],
+        files: &[],
+        words: &["systemd.run"],
+    },
+];
+
 /// The unit that a display manager is turned on as, in place of a link in a target's folder:
 /// `graphical.target` names it.
 const DISPLAY_MANAGER: &str = "display-manager.service";
@@ -178,6 +241,48 @@ impl Layers<'_> {
             wanted.any(|wanted| place.join(wanted).join(unit).is_symlink())
         };
         places.iter().any(asks)
+    }
+
+    /// The text of the file `path`, empty without one. `None` when it is not plain to see what a program finds
+    /// there.
+    fn text(&self, path: &str) -> Option<String> {
+        if !self.has(path) {
+            return Some(String::new());
+        }
+        let user = self.user.join(path);
+        let layer = match fs::symlink_metadata(&user) {
+            Ok(_) => user,
+            Err(_) => self.image.join(path),
+        };
+        let is_file = fs::symlink_metadata(&layer).ok()?.is_file();
+        is_file
+            .then(|| fs::read(&layer).ok())
+            .flatten()
+            .map(|text| {
+                // What is not text is no comment either.
+                String::from_utf8_lossy(&text).into_owned()
+            })
+    }
+
+    /// Whether the user has systemd give its generators variables, some of which name other files to read.
+    fn sets_variables(&self) -> bool {
+        let in_folder = |folder: &str| {
+            let files = fs::read_dir(self.user.join(folder)).into_iter().flatten();
+            files.flatten().map(|file| file.path())
+        };
+        let makes = |base: &&str| {
+            let folder = format!("{base}/systemd/system-environment-generators");
+            in_folder(&folder).next().is_some()
+        };
+        let mut files = vec![self.user.join("etc/systemd/system.conf")];
+        for base in ["etc", "usr/local/lib"] {
+            files.extend(in_folder(&format!("{base}/systemd/system.conf.d")));
+        }
+        ["etc", "usr/local/lib"].iter().any(makes)
+            || files.iter().any(|file| {
+                let text = fs::read(file).unwrap_or_default();
+                String::from_utf8_lossy(&text).contains("SYSTEMD_")
+            })
     }
 
     /// Whether the distribution has a file at `path`.
@@ -322,11 +427,64 @@ pub fn kept_down(layers: Layers) -> Vec<Entry> {
     entries
 }
 
-/// Has systemd pass over [`GENERATORS_LEFT_OUT`], as far as the distribution has them. One that the user put
-/// in their own folder is theirs, and runs.
+/// Has systemd pass over [`GENERATORS_LEFT_OUT`].
 fn generators_left_out(layers: Layers<'_>) -> impl Iterator<Item = Entry> + '_ {
+    generators(layers, GENERATORS_LEFT_OUT.into_iter())
+}
+
+/// Has systemd pass over those of [`GENERATORS_WITH_INPUT`] that would make nothing in this start. `words` are
+/// those that the kernel and systemd were started with.
+pub fn generators_without_input(layers: Layers, words: &str) -> Vec<Entry> {
+    if layers.sets_variables() {
+        return Vec::new();
+    }
+    let has_entry = |table: &&str| match layers.text(table) {
+        Some(text) => {
+            let mut lines = text.lines().map(str::trim);
+            lines.any(|line| !line.is_empty() && !line.starts_with('#'))
+        }
+        None => true,
+    };
+    let is_said = |known: &&str| {
+        words.split_whitespace().any(|word| {
+            // It may be quoted, and has two ways to be written.
+            let word = word.trim_matches(['"', '\'']).replace('-', "_");
+            word.strip_prefix("rd.")
+                .unwrap_or(&word)
+                .starts_with(*known)
+        })
+    };
+    let idle = GENERATORS_WITH_INPUT.iter().filter(|input| {
+        !(input.tables.iter().any(has_entry)
+            || input.files.iter().any(|file| layers.has(file))
+            || input.words.iter().any(is_said))
+    });
+    generators(layers, idle.map(|input| input.generator)).collect()
+}
+
+/// Gives the distribution at `root`, which is up, the generators back that [`generators_without_input`] passed
+/// over: systemd runs them again when it is told to read its units anew, and by then the user may have
+/// written what they read.
+pub fn generators_again(root: &Path) {
+    for input in &GENERATORS_WITH_INPUT {
+        let mask = format!("run/systemd/system-generators/{}", input.generator);
+        let mask = root.join(mask);
+        if fs::read_link(&mask).is_ok_and(|target| target == Path::new("/dev/null")) {
+            if let Err(why) = fs::remove_file(&mask) {
+                eprintln!("dsl-init: {} stays: {why}", mask.display());
+            }
+        }
+    }
+}
+
+/// Has systemd pass over the generators `names`, as far as the distribution has them. One that the user put
+/// in their own folder is theirs, and runs.
+fn generators<'a>(
+    layers: Layers<'a>,
+    names: impl Iterator<Item = &'static str> + 'a,
+) -> impl Iterator<Item = Entry> + 'a {
     let folder = |base: &str, name: &str| format!("{base}/systemd/system-generators/{name}");
-    let names = GENERATORS_LEFT_OUT.iter().filter(move |name| {
+    let names = names.filter(move |name| {
         layers.has(&folder("usr/lib", name))
             && !["etc", "usr/local/lib"]
                 .iter()
@@ -709,6 +867,98 @@ mod tests {
         assert_eq!(
             disks.kept_down().1,
             [mask("cloud-init-generator"), mask("zram-generator")]
+        );
+    }
+
+    /// Two generators of the publisher's that read a file, and one that reads words alone.
+    const WITH_INPUT: [&str; 3] = [
+        "usr/lib/systemd/system-generators/systemd-cryptsetup-generator",
+        "usr/lib/systemd/system-generators/systemd-rc-local-generator",
+        "usr/lib/systemd/system-generators/systemd-run-generator",
+    ];
+
+    /// The generators that are passed over when the kernel and systemd were started with `words`.
+    fn without_input(disks: &Disks, words: &str) -> Vec<String> {
+        let entries = disks.with(|layers| generators_without_input(layers, words));
+        let names = entries.into_iter().map(|entry| match entry {
+            Entry::Mask { path } => {
+                let name = path.strip_prefix("/run/systemd/system-generators/systemd-");
+                name.unwrap().trim_end_matches("-generator").to_owned()
+            }
+            other => panic!("{other:?}"),
+        });
+        names.collect()
+    }
+
+    #[test]
+    fn l_fr3_a_generator_runs_again_at_the_start_after_the_user_wrote_what_it_reads() {
+        let disks = Disks::new("input", &WITH_INPUT, &[]);
+        let write = |layer: &str, path: &str, text: &str| {
+            let place = disks.0.join(layer).join(path);
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(place, text).unwrap();
+        };
+        // The publisher's table says what its columns are, and nothing else.
+        write(
+            "image",
+            "etc/crypttab",
+            "# <target name>\t<source device>\n\n",
+        );
+        assert_eq!(without_input(&disks, ""), ["cryptsetup", "rc-local", "run"]);
+
+        write(
+            "user",
+            "etc/crypttab",
+            "# mine\nsecret /home/me/disk none\n",
+        );
+        assert_eq!(without_input(&disks, ""), ["rc-local", "run"]);
+        write("user", "etc/rc.local", "#!/bin/sh\n");
+        assert_eq!(without_input(&disks, ""), ["run"]);
+
+        fs::remove_file(disks.0.join("user/etc/crypttab")).unwrap();
+        fs::remove_file(disks.0.join("user/etc/rc.local")).unwrap();
+        assert_eq!(without_input(&disks, ""), ["cryptsetup", "rc-local", "run"]);
+        // Where a link leads is not looked at.
+        symlink("/srv/crypttab", disks.0.join("user/etc/crypttab")).unwrap();
+        assert_eq!(without_input(&disks, ""), ["rc-local", "run"]);
+    }
+
+    #[test]
+    fn l_fr3_a_generator_runs_for_a_word_or_a_variable_that_it_reads() {
+        let disks = Disks::new("words", &WITH_INPUT, &[]);
+        for words in ["luks=no", "quiet rd.luks.name=a=b", "\"luks.key=a b\""] {
+            assert_eq!(without_input(&disks, words), ["rc-local", "run"], "{words}");
+        }
+        for words in ["systemd.run=/bin/true", "systemd.run-success-action=none"] {
+            assert_eq!(without_input(&disks, words), ["cryptsetup", "rc-local"]);
+        }
+        // DSL starts systemd with none of them.
+        let own = crate::units::systemd_arguments(true).join(" ");
+        assert_eq!(
+            without_input(&disks, &own),
+            ["cryptsetup", "rc-local", "run"]
+        );
+        let settings = disks.0.join("user/etc/systemd/system.conf.d");
+        fs::create_dir_all(&settings).unwrap();
+        let named = "[Manager]\nManagerEnvironment=SYSTEMD_CRYPTTAB=/srv/crypttab\n";
+        fs::write(settings.join("mine.conf"), named).unwrap();
+        assert!(without_input(&disks, "").is_empty());
+    }
+
+    #[test]
+    fn l_fr3_a_distribution_that_is_up_has_its_generators_for_a_reload() {
+        let disks = Disks::new("again", &[], &[]);
+        let folder = disks.0.join("run/systemd/system-generators");
+        fs::create_dir_all(&folder).unwrap();
+        let masks = ["systemd-cryptsetup-generator", "systemd-getty-generator"];
+        for name in masks {
+            symlink("/dev/null", folder.join(name)).unwrap();
+        }
+        generators_again(&disks.0);
+        // The other makes nothing in DSL, whatever the user writes.
+        assert_eq!(
+            masks.map(|name| folder.join(name).is_symlink()),
+            [false, true]
         );
     }
 

@@ -383,6 +383,10 @@ impl Distribution<'_> {
         let mut entries = units::entries(&[], &additions);
         settings::leave_out(&mut entries, &settings);
         entries.extend(services::kept_down(layers));
+        entries.extend(services::generators_without_input(
+            layers,
+            &words_for_systemd(),
+        ));
         entries.extend(services::moved(&user));
         if is_desktop(self.id) {
             entries.extend(services::kernel_settings(&system));
@@ -517,6 +521,12 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// All that a distribution's systemd is told by words: the kernel's, and those it is started with.
+fn words_for_systemd() -> String {
+    let kernels = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    format!("{kernels} {}", units::systemd_arguments(false).join(" "))
 }
 
 /// The users whose sessions are there from the start, with whether the host opens that user's apps: the

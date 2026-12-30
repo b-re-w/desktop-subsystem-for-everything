@@ -25,6 +25,7 @@ use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
 use crate::programs::{self, Programs};
+use crate::services;
 use crate::settings;
 use crate::shell;
 use crate::sys::{self, fail};
@@ -628,6 +629,7 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
             continue;
         }
         one.up = true;
+        services::generators_again(&Distribution::root(&one.id));
         if one.asked {
             // It may have been asked before it could hear it.
             one.end(pid, false);
