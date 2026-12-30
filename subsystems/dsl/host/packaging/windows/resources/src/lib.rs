@@ -186,9 +186,11 @@ pub fn embed(bin: &str, name: &Name) {
         icon: Path::new(ICON),
     };
     PRODUCT.embed(&program, Vec::new());
-    // Not `dsl-open`: a copy of it is the program of each app's bundle, which has a list of its
+    // Neither `dsl-open` nor `dsl-app-window`: a copy of each is the program of each app's bundle, which has a list of its
     // own, and a program signed with another one inside does not start there.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") && bin != "dsl-open" {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && !["dsl-open", "dsl-app-window"].contains(&bin)
+    {
         let out_dir = std::env::var("OUT_DIR").expect("a build script has OUT_DIR");
         let path = Path::new(&out_dir).join(format!("{bin}.plist"));
         std::fs::write(

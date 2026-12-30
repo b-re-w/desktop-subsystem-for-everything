@@ -7,40 +7,50 @@
 //! where no GPU draws the pictures do that the guest drew in memory it shares. On a
 //! Windows host the service hands the connections to a program of the user's desktop (`dsl-wm`),
 //! which reads the apps' own memory and has a program for each app's windows, and a renderer for what
-//! the apps draw with the GPU.
+//! the apps draw with the GPU. On a Mac it is the same, but that the guest draws in memory it shares, as on a
+//! Linux host without a GPU.
 
 #[cfg(windows)]
 #[path = "windows/app_window.mingw.rs"]
 pub mod app_window;
+#[cfg(target_os = "macos")]
+#[path = "windows/app_window.macos.rs"]
+pub mod app_window;
 #[cfg(unix)]
 #[path = "windows/buffer_link.posix.rs"]
 pub mod buffer_link;
+#[cfg(target_os = "macos")]
+#[path = "windows/bundles.macos.rs"]
+mod bundles;
 pub mod clips;
 #[cfg(windows)]
 #[path = "windows/wm.mingw.rs"]
 pub mod desktop;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "macos")]
+#[path = "windows/wm.macos.rs"]
+pub mod desktop;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod drag;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod drags;
 pub mod guests;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod handed;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod input_link;
 #[cfg(windows)]
 #[path = "windows/loans.mingw.rs"]
 mod loans;
 #[cfg(windows)]
 mod memory;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod names;
 #[cfg(windows)]
 #[path = "windows/of_program.mingw.rs"]
 pub mod of_program;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod paths;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod program;
 #[cfg(windows)]
 #[path = "windows/renderers.mingw.rs"]
@@ -48,17 +58,20 @@ mod renderers;
 #[cfg(windows)]
 #[path = "windows/service.mingw.rs"]
 mod service;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "macos")]
+#[path = "windows/service.macos.rs"]
+mod service;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod tasks;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod to_manager;
 #[cfg(target_os = "linux")]
 #[path = "windows/wayland.linux.rs"]
 mod wayland;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod wm;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use service::Windows;
 
 #[cfg(target_os = "linux")]

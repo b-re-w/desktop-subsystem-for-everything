@@ -26,7 +26,7 @@ use dsx_files::lock::Lock;
 mod launch;
 #[cfg(target_os = "macos")]
 #[path = "launch.macos.rs"]
-mod launch;
+pub(crate) mod launch;
 #[cfg(windows)]
 #[path = "launch.mingw.rs"]
 mod launch;

@@ -574,7 +574,7 @@ impl Tasks {
     /// The window that `told` belongs to, by the guest's number. An X11 menu may name none, and a
     /// desktop that places popups opens each from a window: then it is the one the user is in.
     /// The number that the window code has for the window `id` of a guest.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn number(&self, guest: u32, id: i32) -> Option<i32> {
         self.number_of(guest, id)
     }

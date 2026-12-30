@@ -122,6 +122,16 @@ pub fn service_job(state: &Path) -> PathBuf {
     state.join("dsl-hostd.plist")
 }
 
+/// The window manager as macOS's launchd reads it, while it is started.
+pub fn manager_job(state: &Path) -> PathBuf {
+    state.join("dsl-wm.plist")
+}
+
+/// The bundles that the apps' window programs run from on a Mac.
+pub fn window_programs(state: &Path) -> PathBuf {
+    state.join("window-programs")
+}
+
 /// Held by a command that installs or removes a distribution.
 pub fn changing(state: &Path) -> PathBuf {
     state.join("changing")

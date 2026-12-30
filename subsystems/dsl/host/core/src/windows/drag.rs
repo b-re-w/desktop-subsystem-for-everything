@@ -40,7 +40,7 @@ impl Drag {
 
     /// The same drag, of which a drop is a copy: a program of the host's that let go of what is
     /// dragged does not hear that an app took it for good.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn that_copies(self) -> Drag {
         Drag {
             allows: 1 << DragAction::Copy as u32,
@@ -49,14 +49,14 @@ impl Drag {
     }
 
     /// Whether it is over a window of the guest whose app began it.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn is_at_home(&self) -> bool {
         self.over.is_some_and(|(over, _)| over == self.holder.0)
     }
 
     /// Another program of the host did this with it, or it was given up over one. Nothing when it
     /// was dropped on a guest before.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn ended_at_host(&mut self, action: DragAction) -> Vec<Told> {
         if self.dropped || self.ended {
             return Vec::new();
@@ -232,7 +232,7 @@ mod tests {
         assert!(nowhere.is_over());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn l_fr5_a_drag_that_another_program_took_ends_with_what_it_did() {
         let copied = Step::Finished(DragAction::Copy as i32);
@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(dropped.said(2, 7, &copied), [(1, 40, copied)]);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn l_fr5_a_drag_of_another_program_is_a_copy() {
         let mut drag = Drag::begun(Drag::HOSTS).that_copies();

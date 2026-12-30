@@ -15,7 +15,7 @@ use dsx_guest_windows::types::{
 use dsx_guest_windows::CLIP_PIECE;
 
 use super::guests::Guest;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use super::paths::Paths;
 
 /// Files, as a list of their addresses.
@@ -79,7 +79,7 @@ pub enum Do {
 pub struct Clips {
     guests: HashMap<u32, Guest>,
     /// Where the guests have the files of the host's programs.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     paths: Option<Paths>,
     held: HashMap<ClipKind, Held>,
     last_number: u32,
@@ -108,7 +108,7 @@ fn shared(kind: ClipKind) -> bool {
 
 impl Clips {
     /// One whose guests are told where they have the host's files themselves.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn reaching(paths: Paths) -> Clips {
         Clips {
             paths: Some(paths),
@@ -124,14 +124,14 @@ impl Clips {
             file.path.clear();
             file.place.clear();
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let (Holder::Host(there), Some(paths)) = (&held.holder, &self.paths) {
             let in_guest = paths.in_guest(&guest.distribution, there);
             for (file, path) in files.iter_mut().zip(in_guest) {
                 file.path = path;
             }
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = guest;
         Body::ClipOffer(ClipOffer {
             kind: kind as i32,
@@ -143,7 +143,7 @@ impl Clips {
     }
 
     /// What is held as `kind`, and its number.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn held(&self, kind: ClipKind) -> Option<(u32, &Offer)> {
         (self.held.get(&kind)).map(|held| (held.number, &held.offer))
     }
@@ -437,7 +437,7 @@ impl Clips {
 }
 
 /// Opens a file or a folder of the user's for a guest that pastes it and has no path to it.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn open(path: &std::path::Path) -> io::Result<Box<dyn Read + Send>> {
     if std::fs::metadata(path)?.is_dir() {
         return Ok(Box::new(dsx_files::folder_stream::Packer::new(path)?));
@@ -460,7 +460,7 @@ pub struct ClipReader {
 
 impl ClipReader {
     /// Gives up on an app that does not answer in `patience`: a program of the host waits.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn within(mut self, patience: Duration) -> ClipReader {
         self.patience = Some(patience);
         self
