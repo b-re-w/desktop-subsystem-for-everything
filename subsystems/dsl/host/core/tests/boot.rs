@@ -1228,6 +1228,11 @@ fn lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named() {
     };
     assert_eq!(pwd("~"), format!("/home/{USER}"));
     assert_eq!(pwd("/usr/share"), "/usr/share");
+    if cfg!(windows) {
+        // Where programs of Windows see the distribution's own files.
+        let shown = format!(r"\\dsx\{}\usr\share", shell.id);
+        assert_eq!(pwd(&shown), "/usr/share");
+    }
     assert_eq!(
         pwd(folder.to_str().unwrap()),
         where_the_guest_has(&folder, &shared_at)

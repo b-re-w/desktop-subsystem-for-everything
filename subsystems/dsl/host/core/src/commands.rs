@@ -15,7 +15,6 @@ use crate::choosing::{default_id, named};
 use crate::distros::display_name;
 use crate::first_user::{GIVEN_UP, NAME_NOT_TAKEN};
 use crate::integration::opener;
-use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
@@ -64,7 +63,7 @@ impl<'a> ShellWords<'a> {
 /// The folder the shell starts in: what `--cd` names, and else the current folder, or the home
 /// with a line that says why.
 fn start_folder(state: &Path, id: &str, cd: Option<&str>) -> Result<Folder, String> {
-    let places = Places::of(&Chosen::read(state, id));
+    let places = Places::of(state, id);
     if let Some(cd) = cd {
         return places.chosen(cd);
     }
