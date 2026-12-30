@@ -736,7 +736,7 @@ WSL처럼 DSA(Android)와 DSL(DSX의 Linux 게스트)도 Windows Terminal의 프
 - 근거: INTENT D11
 
 ### L-FR-8 CUDA (`Draft`)
-- **Windows: CUDA 드라이버 API 원격.** 게스트의 `libcuda.so`를 DSL의 것으로 바꿔, CUDA 드라이버 API 호출을 호스트에서 Windows CUDA(`nvcuda.dll`)로 부른다. cuBLAS, cuDNN, PyTorch는 그대로 쓴다.
+- **Windows: CUDA 드라이버 API 원격.** 게스트의 `libcuda.so`를 DSL의 것으로 바꿔, CUDA 드라이버 API 호출을 호스트에서 Windows CUDA(`nvcuda.dll`)로 부른다. PyTorch와 TensorFlow는 그대로 쓰고, CUDA 12와 13의 런타임과 수학 라이브러리는 호스트의 NVIDIA 것이 한다. 여러 GPU의 NCCL은 아직 되지 않는다.
   - 비동기 호출(커널 실행, 비동기 복사)은 공유 메모리 링에 넣기만 하고 격리 칸을 나가지 않는다. 동기화할 때만 나간다.
   - Linux 프로세스의 메모리가 곧 호스트 프로세스의 메모리라서, 호스트 CUDA가 그 주소를 복사 없이 바로 쓴다.
   - CUDA 런타임이 쓰는 내부 함수 표(`cuGetExportTable`)까지 맞춘다.
@@ -932,6 +932,51 @@ DSX의 사용자는 설치한 배포판에 Android를 DE로 더할 수 있다. A
 - 수용 기준: 같은 앱을 켠 상태에서, DSL과 DSA를 따로 켰을 때보다 메모리(X-NFR-2의 보고 방식)가 적다.
 - 수용 기준: Android DE를 지우면 배포판이 그대로이고, 따로 설치한 DSA의 앱과 데이터도 바뀌지 않는다.
 - 근거: INTENT D16, D26
+
+### L-FR-23 편집기와 IDE가 배포판에 붙는다 (`Draft`, 2026-12-30 소유자 결정)
+DSL은 배포판마다 SSH 이름 `<이름>.dsl`을 준다. VS Code, JetBrains Gateway, Visual Studio처럼 SSH를 아는 도구가 이 이름으로 배포판에 붙는다. 이 도구들은 DSL을 모르고 WSL에만 바로 붙기 때문이다.
+
+- 연결은 `dsl`이 잇는다. 네트워크 포트를 열지 않고, 붙은 도구가 없을 때 `sshd`가 돌지 않는다.
+- 사용자의 `~/.ssh/config`에는 DSL이 만든 파일을 불러오는 한 줄만 더한다. DSL을 지우면 그 줄도 지운다. 사용자가 쓴 다른 줄은 바꾸지 않는다.
+- 배포판에서 `code .`을 치면 호스트의 VS Code가 그 폴더를 이 길로 연다.
+
+- 수용 기준: VS Code의 Remote-SSH와 JetBrains Gateway가 이 이름으로 폴더를 열고, 터미널이 배포판의 셸이다. (수동 확인)
+- 수용 기준: 연결이 없을 때 배포판에 `sshd`가 돌지 않고, 연결 중에도 듣는 포트가 늘지 않는다.
+- 수용 기준: DSL을 지운 뒤 `~/.ssh/config`가 DSL을 설치하기 전과 같다.
+- 근거: INTENT D11
+
+### L-FR-24 배포판에서 연 웹 링크는 호스트의 브라우저로 연다 (`Draft`, 2026-12-30 소유자 결정)
+배포판에 기본 브라우저가 없으면 `xdg-open`과 `$BROWSER`가 링크를 호스트의 기본 브라우저로 연다. `gh auth login`처럼 브라우저로 로그인하는 명령이 되게 하기 위해서다.
+
+- `http`와 `https`만 받는다. 샌드박스에서는 열지 않는다.
+- 배포판에 브라우저를 설치하고 기본으로 정하면 그것이 열린다.
+
+- 수용 기준: 브라우저가 없는 배포판에서 `xdg-open https://example.com`이 호스트의 기본 브라우저를 연다.
+- 수용 기준: 배포판의 기본 브라우저가 있으면 그것이 열린다. `file:`과 다른 종류의 링크는 호스트에서 열리지 않는다.
+- 근거: INTENT D11
+
+### L-FR-25 경로를 바꾸는 명령과 호스트에서 오는 변수 (`Draft`, 2026-12-30 소유자 결정)
+- 배포판의 `dsl-path`가 호스트의 경로와 배포판의 경로를 서로 바꾼다. 옵션 `-a`, `-u`, `-w`, `-m`은 WSL의 경로 명령과 같은 뜻이다.
+- `dsl shell`은 `WSLENV`에 적힌 호스트의 변수를 WSL과 같은 규칙으로 셸에 넘긴다. 적히지 않은 변수는 넘기지 않는다.
+
+- 수용 기준: `/mnt/c`의 폴더와 배포판의 폴더를 `dsl-path -w`로 바꾼 뒤 `-u`로 되돌리면 처음의 경로다.
+- 수용 기준: `WSLENV`에 적은 변수가 `/p`, `/l`, `/u`, `/w`의 뜻대로 셸에 보이고, 적지 않은 변수는 보이지 않는다.
+- 근거: INTENT D11
+
+### L-FR-26 `.wsl` 파일의 설정과 더 많은 배포판 (`Draft`, 2026-12-30 소유자 결정)
+- `dsl install --from-file`은 배포판을 내는 곳이 만든 `.wsl` 파일도 받는다. 그 안의 `/etc/wsl-distribution.conf`에서 이름, 첫 사용자를 만드는 명령, 기본 UID, 아이콘, 터미널의 모양을 읽는다. 믿을 수 없는 입력으로 다룬다(L-FR-14).
+- 설치 목록에 Debian과 Fedora를 더한다.
+
+- 수용 기준: `.wsl` 파일로 설치한 배포판이 그 파일이 정한 첫 사용자 만들기를 하고, 다음부터 그 사용자로 열린다.
+- 수용 기준: Debian과 Fedora가 목록에서 설치되고, 셸, 패키지 설치, systemd 서비스가 된다.
+- 근거: INTENT D11
+
+### L-FR-27 호스트의 프록시를 배포판에 전한다 (`Draft`, 2026-12-30 소유자 결정)
+호스트에 프록시가 있으면 배포판의 셸, systemd 서비스, 앱이 `http_proxy`, `https_proxy`, `no_proxy`를 받는다. 어디로 보낼지는 core가 연결마다 호스트의 설정을 보고 정한다. 배포판마다 끌 수 있다.
+
+- 수용 기준: 호스트에 프록시를 정하면 `curl`, `apt`, `git`이 그 프록시로 나간다.
+- 수용 기준: 호스트에서 프록시를 끄면 배포판을 다시 켜지 않아도 바로 나간다. 끈 배포판에는 변수가 없다.
+- 근거: INTENT D11, D20
 
 ### L-NFR-1 쉴 때 도는 것 (`Draft`)
 Linux 데스크톱 배포판은 Android보다 상주 데몬이 많다. 앱 창 모드에서는 이것을 띄우지 않거나 필요할 때만 띄운다.
@@ -1286,6 +1331,11 @@ Android의 Google Play처럼, App Store를 사용자가 고르면 설치한다(2
 | L-FR-20 | 설정에서 `localhost` 포트 다루기 | D18, D20 | `Draft` |
 | L-FR-21 | 배포판에서 Docker를 WSL에서처럼 쓴다 | D6, D11, D20 | `Agreed` |
 | L-FR-22 | Android를 DE로 더한다 | D16, D26 | `Draft` |
+| L-FR-23 | 편집기와 IDE가 배포판에 붙는다 | D11 | `Draft` |
+| L-FR-24 | 배포판에서 연 웹 링크는 호스트의 브라우저로 연다 | D11 | `Draft` |
+| L-FR-25 | 경로를 바꾸는 명령과 호스트에서 오는 변수 | D11 | `Draft` |
+| L-FR-26 | `.wsl` 파일의 설정과 더 많은 배포판 | D11 | `Draft` |
+| L-FR-27 | 호스트의 프록시를 배포판에 전한다 | D11, D20 | `Draft` |
 | L-NFR-1 | 쉴 때 도는 것 | D11 | `Draft` |
 | L-NFR-2 | GPU 학습이 WSL2보다 느리지 않다 | D11 | `Draft` |
 | L-NFR-3 | Docker가 WSL2보다 느리지 않다 | D11 | `Agreed` |
