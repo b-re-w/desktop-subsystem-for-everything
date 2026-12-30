@@ -137,6 +137,8 @@ struct hosted_waiting {
 };
 #endif
 
+struct hosted_program_name;
+
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
 	unsigned long sp;
@@ -242,6 +244,10 @@ struct thread_struct {
 	 */
 	unsigned long extended;
 	unsigned long extended_length;
+#ifdef CONFIG_HOSTED_PROGRAM_NAMES
+	/* The name of the file that the task opened to run, held until it has an address space for it, or NULL. */
+	struct hosted_program_name *runs;
+#endif
 	/*
 	 * The thread's last exception, and a debugger's breakpoints of it, as the processor has
 	 * them.
