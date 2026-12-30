@@ -11,7 +11,12 @@
 //!
 //! - [`parts`]: the program's kernels and variables;
 //! - [`launch`]: running them;
+//! - [`nodes`]: what a graph is told of its nodes;
 //! - [`api`]: the rest.
+
+// Programs made with CUDA 13 have another library, `libcudart.so.13`, which is this code too: some of
+// its functions have names there that older ones had, and those are not there.
+#![allow(dead_code)]
 
 // What a program has in `libcuda.so.1`, a test has in itself.
 #[cfg(test)]
@@ -20,6 +25,7 @@ use cuda as _;
 mod api;
 mod driver;
 mod launch;
+mod nodes;
 mod parts;
 
 use dsl_cuda_calls::wire::{Reader, Writer};

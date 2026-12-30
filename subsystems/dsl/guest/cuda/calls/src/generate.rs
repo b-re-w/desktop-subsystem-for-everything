@@ -18,6 +18,7 @@
 //! bent cuMemFree_v2 sync forget (dptr: CUdeviceptr)
 //! host borrow sync (address: u64)
 //! absent cuGLInit cuGLCtxCreate
+//! in13 cudaMemAdvise=cudaMemAdvise_v2      the name a function has in CUDA 13
 //! ```
 //!
 //! - `call`: the guest exports it and the host's library is called with what came;
@@ -27,6 +28,12 @@
 //! - `library`: a function of the host's library that only the host's side calls. No program does;
 //! - `absent`: the host is never asked. The guest exports it, and it says that it is not
 //!   supported.
+//!
+//! `in13` says which functions have another name in the libraries of CUDA 13, which dropped older
+//! functions and gave the newer ones their names. The library for programs made with it exports them by
+//! those ([`Table::guest_in13`]), and the host finds them by those ([`Table::host`]'s `in13`). Everything
+//! else is the same, the numbers of the calls too. A function that there is only there has a name here
+//! that ends with `_in13`.
 //!
 //! `+ptsz` or `+ptds` after a name says that the function exists with that ending as well, which
 //! is for callers whose default stream is their thread's own. The guest's own code is told by one
@@ -39,9 +46,10 @@
 //! `out T[*n]` (as many as what `n` points at says before the call), `text` (a string), `drop T`
 //! (a handle that is none after the call), `device` (an address CUDA knows), `lent[n]` (an address
 //! of memory the guest lent, for `n` bytes), `scalar T`, `scalar out T`, `scalar io T`, each also
-//! `T[5]` (numbers of the program's, or the address of ones of the device's, as the guest's own code
-//! says of the first argument: `crate::on_device`), `number` (one of the program's, whose kind only the
-//! library knows), `described` (what the guest's own code has of it goes over: `crate::described`, and
+//! `T[5]` or `of <argument>`, whose kind is that `cudaDataType` (numbers of the program's, or the address of ones of the device's, as the guest's own code
+//! says of the first argument: `on_device`), `beside[n]` (room on the host that
+//! the function wants for the call alone: made there), `number` (one of the program's, whose kind only the
+//! library knows), `described` (what the guest's own code has of it goes over: `described`, and
 //! the host's side makes the library's own of it for the call: `state.<library>_made`) and `ptr` (an address that means nothing to this
 //! table).
 //!
@@ -128,6 +136,10 @@ enum Way {
     Lent(usize),
     /// How many, and whether they are read and written.
     Scalar(Type, usize, [bool; 2]),
+    /// One number of the kind that an argument says.
+    Typed(usize, [bool; 2]),
+    /// Room of as many bytes as an argument says.
+    Beside(usize),
     Number,
     Described,
 }
@@ -162,6 +174,8 @@ pub struct Table {
     structs: BTreeMap<String, Struct>,
     functions: Vec<Function>,
     absent: BTreeSet<String>,
+    /// The names of functions in CUDA 13, by those here.
+    in13: BTreeMap<String, String>,
     hash: u64,
     /// For a library that stands on the driver's: how the host's side has its functions, and what
     /// its calls are numbered from.
@@ -257,8 +271,13 @@ impl Way {
             Self::Drop(_) | Self::Address | Self::Device | Self::Lent(_) | Self::Described => {
                 "u64".to_owned()
             }
-            Self::Out(..) | Self::Scalar(_, _, [_, true]) => "*mut u8".to_owned(),
-            Self::In(..) | Self::Text | Self::Scalar(..) | Self::Number => "*const u8".to_owned(),
+            Self::Out(..)
+            | Self::Scalar(_, _, [_, true])
+            | Self::Typed(_, [_, true])
+            | Self::Beside(_) => "*mut u8".to_owned(),
+            Self::In(..) | Self::Text | Self::Scalar(..) | Self::Typed(..) | Self::Number => {
+                "*const u8".to_owned()
+            }
         }
     }
 }
@@ -293,6 +312,7 @@ impl Table {
             structs: BTreeMap::new(),
             functions: Vec::new(),
             absent: BTreeSet::new(),
+            in13: BTreeMap::new(),
             // FNV-1a, over the definition without its comments and empty lines.
             hash: 0xcbf2_9ce4_8422_2325,
             joined: None,
@@ -363,6 +383,15 @@ impl Table {
                 self.structs.insert(name.into(), this);
             }
             "absent" => self.absent.extend(words().map(str::to_owned)),
+            "in13" => {
+                for word in words() {
+                    let (there, here) = word.split_once('=').ok_or("no other name")?;
+                    if !self.functions.iter().any(|f| f.name == here) {
+                        return Err(format!("{here} is no function"));
+                    }
+                    self.in13.insert(here.into(), there.into());
+                }
+            }
             "call" => self.function(Whose::Call, rest)?,
             "bent" => self.function(Whose::Bent, rest)?,
             "guest" => self.function(Whose::Guest, rest)?,
@@ -412,7 +441,10 @@ impl Table {
         let gives = |way: &Way| {
             matches!(
                 way,
-                Way::Out(..) | Way::Drop(_) | Way::Scalar(_, _, [_, true])
+                Way::Out(..)
+                    | Way::Drop(_)
+                    | Way::Scalar(_, _, [_, true])
+                    | Way::Typed(_, [_, true])
             )
         };
         if !waits && parsed.iter().any(|(_, way)| gives(way)) {
@@ -450,11 +482,24 @@ impl Table {
             "number" => Way::Number,
             "described" => Way::Described,
             "device" => Way::Device,
+            _ if way.starts_with("beside[") => {
+                let count = way[7..].strip_suffix(']').ok_or("no end")?;
+                Way::Beside(place(count).ok_or(format!("{count} is no argument"))?)
+            }
             _ if way.starts_with("lent[") => {
                 let count = way[5..].strip_suffix(']').ok_or("no end")?;
                 Way::Lent(place(count).ok_or(format!("{count} is no argument"))?)
             }
             "scalar" => {
+                let of = |rest: &str, ways| {
+                    let kind = rest.strip_prefix("of ")?;
+                    Some(place(kind).map(|kind| Way::Typed(kind, ways)))
+                };
+                let typed = of(rest, [true, false]);
+                let typed = typed.or_else(|| of(rest.strip_prefix("out ")?, [false, true]));
+                if let Some(typed) = typed {
+                    return typed.ok_or(format!("{rest} is no argument"));
+                }
                 let (ways, rest) = match rest.split_once(' ') {
                     None => ([true, false], rest),
                     Some(("out", rest)) => ([false, true], rest),
@@ -550,20 +595,46 @@ impl Table {
 
     /// The guest's side: the exported functions, `wire` with a function for each number, and
     /// `EXPORTS`, their names, addresses and numbers, which is 0 for one the host has no part in.
-    /// The code around it has `crate::LINES` (the lines to the host), `crate::Export`,
+    /// The code around it has `LINES` (the lines to the host), `Export`,
     /// `Bytes`, `told` and `own`.
     pub fn guest(&self) -> String {
+        self.guest_by(&BTreeMap::new())
+    }
+
+    /// [`Table::guest`] for programs made with CUDA 13.
+    pub fn guest_in13(&self) -> String {
+        self.guest_by(&self.in13)
+    }
+
+    /// The guest's side with these other names. A function whose own name is another's now has none.
+    fn guest_by(&self, names: &BTreeMap<String, String>) -> String {
+        let named = |name: &str| names.get(name).cloned().unwrap_or(name.to_owned());
+        let taken: BTreeSet<&str> = names.values().map(String::as_str).collect();
+        // One that is only for CUDA 13 says so in its name here.
+        let kept = |name: &str| {
+            names.contains_key(name) || !(taken.contains(name) || name.ends_with("_in13"))
+        };
+        let exported = || {
+            let exported = self.functions.iter().filter(|f| f.whose.is_exported());
+            exported.filter(|f| kept(&f.name))
+        };
+        let absent = || {
+            self.absent
+                .iter()
+                .filter(|name| !taken.contains(name.as_str()))
+        };
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
-        for function in self.functions.iter().filter(|f| f.whose.is_exported()) {
+        for function in exported() {
             let module = match function.whose {
                 Whose::Guest | Whose::Bent => "own",
                 _ => "wire",
             };
             let _ = writeln!(
                 out,
-                "#[no_mangle]\npub unsafe extern \"C\" fn {name}({typed}) -> {returned} {{ \
-                 {module}::{inner}({given}) }}",
+                "#[export_name = \"{there}\"]\npub unsafe extern \"C\" fn {name}({typed}) -> \
+                 {returned} {{ {module}::{inner}({given}) }}",
+                there = named(&function.name),
                 name = function.name,
                 // This library's own code has one function for both default streams.
                 inner = match (module, function.own_stream) {
@@ -578,25 +649,25 @@ impl Table {
                 },
             );
         }
-        for name in &self.absent {
+        for name in absent() {
             let _ = writeln!(
                 out,
                 "#[no_mangle]\npub extern \"C\" fn {name}() -> i32 {{ \
-                 crate::LINES.unsupported(\"{name}\") }}"
+                 LINES.unsupported(\"{name}\") }}"
             );
         }
-        out.push_str("pub static EXPORTS: &[(&str, crate::Export, u32)] = &[\n");
+        out.push_str("pub static EXPORTS: &[(&str, Export, u32)] = &[\n");
         let numbers: BTreeMap<_, _> = self
             .numbered()
             .map(|(number, function)| (function.name.as_str(), number))
             .collect();
-        let functions = self.functions.iter().filter(|f| f.whose.is_exported());
-        let absent = self.absent.iter().map(String::as_str);
-        for name in functions.map(|f| f.name.as_str()).chain(absent) {
+        let functions = exported().map(|f| f.name.as_str());
+        for name in functions.chain(absent().map(String::as_str)) {
             let number = numbers.get(name).unwrap_or(&0);
             let _ = writeln!(
                 out,
-                "(\"{name}\", crate::Export({name} as *const ()), {number}),"
+                "(\"{}\", Export({name} as *const ()), {number}),",
+                named(name)
             );
         }
         out.push_str("];\npub mod wire {\nuse super::*;\n");
@@ -665,7 +736,15 @@ impl Table {
             let _ = writeln!(out, "{number} => \"{}\",", function.name);
         }
         out.push_str(
-            "_ => \"\",\n}\n}\n/// # Safety\n///\n/// What `state` was told of the library's \
+            "_ => \"\",\n}\n}\n/// The name of a function in the library of CUDA 13.\npub fn \
+             in13(name: &'static str) -> &'static str {\nmatch name {\n",
+        );
+        for (here, there) in &self.in13 {
+            let _ = writeln!(out, "\"{here}\" => \"{there}\",");
+        }
+        out.push_str("_ => name,\n}\n}\n");
+        out.push_str(
+            "/// # Safety\n///\n/// What `state` was told of the library's \
              functions is true.\npub unsafe fn run(state: &mut State, call: u32, from: &mut \
              Reader<'_>, to: &mut Writer) -> Result<i32, Malformed> {\nmatch call {\n",
         );
@@ -693,7 +772,7 @@ impl Function {
     }
 
     fn has_scalars(&self) -> bool {
-        let scalar = |(_, way): &(String, Way)| matches!(way, Way::Scalar(..));
+        let scalar = |(_, way): &(String, Way)| matches!(way, Way::Scalar(..) | Way::Typed(..));
         self.arguments.iter().any(scalar)
     }
 
@@ -733,11 +812,24 @@ impl Function {
         }
         if self.has_scalars() {
             let first = &self.arguments[0].0;
-            let _ = writeln!(out, "let there = crate::on_device({first});");
+            let _ = writeln!(out, "let there = on_device({first});");
+        }
+        for (at, (_, way)) in self.arguments.iter().enumerate() {
+            if let Way::Typed(kind, _) = way {
+                // One that the device has goes over as its address, whatever its kind.
+                let _ = writeln!(
+                    out,
+                    "let size{at} = match dsl_cuda_calls::sizes::of_data({kind} as u32) {{\n\
+                     Some(size) => size,\nNone if there => 0,\n\
+                     None => return LINES.unsupported(\"a kind of numbers in {name}\"),\n}};",
+                    kind = self.arguments[*kind].0,
+                    name = self.name,
+                );
+            }
         }
         let _ = writeln!(
             out,
-            "crate::LINES.call({number}, {}, {}, &mut |to_host: &mut Writer| {{",
+            "LINES.call({number}, {}, {}, &mut |to_host: &mut Writer| {{",
             self.waits, self.forget
         );
         for (at, (name, way)) in self.arguments.iter().enumerate() {
@@ -755,8 +847,13 @@ impl Function {
                     writeln!(out, "to_host.pointed({name}, count{at}, {});", kind.size())
                 }
                 Way::Text => writeln!(out, "to_host.text({name});"),
+                Way::Typed(..) => writeln!(out, "to_host.typed({name}, there, size{at});"),
+                Way::Beside(_) => {
+                    // Whether the program gave any, as the function would see it.
+                    writeln!(out, "to_host.word(u64::from(!{name}.is_null()));")
+                }
                 Way::Number => writeln!(out, "to_host.number({name});"),
-                Way::Described => writeln!(out, "to_host.sized(&crate::described({name}));"),
+                Way::Described => writeln!(out, "to_host.sized(&described({name}));"),
                 Way::Scalar(kind, count, _) => {
                     writeln!(
                         out,
@@ -771,6 +868,9 @@ impl Function {
             let _ = match way {
                 Way::Out(kind, ..) => {
                     writeln!(out, "from_host.give({name}, count{at}, {})?;", kind.size())
+                }
+                Way::Typed(_, [_, true]) => {
+                    writeln!(out, "if !there {{ from_host.give({name}, 1, size{at})?; }}")
                 }
                 Way::Scalar(kind, count, [_, true]) => {
                     let size = kind.size() * count;
@@ -808,6 +908,8 @@ impl Function {
                     writeln!(out, "let mut {a} = from.pointed({})?;", kind.size())
                 }
                 Way::Text => writeln!(out, "let mut {a} = from.text()?;"),
+                Way::Typed(..) => writeln!(out, "let mut {a} = from.typed()?;"),
+                Way::Beside(_) => writeln!(out, "let {a} = from.word()? != 0;"),
                 Way::Number => writeln!(out, "let mut {a} = from.number()?;"),
                 Way::Described => writeln!(
                     out,
@@ -820,7 +922,23 @@ impl Function {
                 }
             };
         }
-        // Whether what came holds together.
+        // Whether what came holds together, and room that is only here.
+        for (at, (_, way)) in self.arguments.iter().enumerate() {
+            let a = argument(at);
+            let _ = match way {
+                Way::Typed(kind, _) => writeln!(
+                    out,
+                    "{a}.holds(dsl_cuda_calls::sizes::of_data({} as u32))?;",
+                    argument(*kind)
+                ),
+                Way::Beside(count) => writeln!(
+                    out,
+                    "let Some(mut {a}) = Beside::new({a}, {} as usize) else {{ return Ok(LOST); }};",
+                    argument(*count)
+                ),
+                _ => Ok(()),
+            };
+        }
         for (at, (_, way)) in self.arguments.iter().enumerate() {
             if let Way::Out(_, count, _) | Way::In(_, count) = way {
                 let count = match count {
@@ -863,7 +981,13 @@ impl Function {
         }
         let given: Vec<_> = (self.arguments.iter().enumerate())
             .map(|(at, (_, way))| match way {
-                Way::Out(..) | Way::In(..) | Way::Text | Way::Scalar(..) | Way::Number => {
+                Way::Out(..)
+                | Way::In(..)
+                | Way::Text
+                | Way::Scalar(..)
+                | Way::Typed(..)
+                | Way::Beside(_)
+                | Way::Number => {
                     format!("{}.as_ptr()", argument(at))
                 }
                 Way::Described => format!("{}.handle()", argument(at)),
@@ -950,7 +1074,10 @@ impl Function {
             let _ = writeln!(out, "if result == 0 {{\n{done}}}");
         }
         for (at, (_, way)) in self.arguments.iter().enumerate() {
-            if matches!(way, Way::Out(..) | Way::Scalar(_, _, [_, true])) {
+            if matches!(
+                way,
+                Way::Out(..) | Way::Scalar(_, _, [_, true]) | Way::Typed(_, [_, true])
+            ) {
                 let _ = writeln!(out, "{}.give(to);", argument(at));
             }
         }
@@ -1007,12 +1134,50 @@ absent gone
         let small = Table::parse(SMALL).unwrap();
         let table = small.joined("dnn", 3, text).unwrap();
         let (guest, host) = (table.guest(), table.host());
-        assert!(guest.contains("to_host.sized(&crate::described(t));"));
+        assert!(guest.contains("to_host.sized(&described(t));"));
         assert!(guest.contains("to_host.number(alpha);"));
         assert!(guest.contains("extern \"C\" fn version() -> usize"));
         assert!(host.contains("let a1 = match state.dnn_made(from.sized()?)?"));
         assert!(host.contains("function(a0, a1.handle(), a2.as_ptr())"));
         assert!(small.joined("dnn", 3, "guest version () -> word").is_err());
+    }
+
+    #[test]
+    fn lfr8_a_number_is_of_the_kind_the_call_says_and_room_of_the_hosts_is_made_there() {
+        let text = "errors unsupported=9 lost=7\n\
+                    call mv sync (s: Stream, alpha: scalar of kind, kind: u32)\n\
+                    call dot sync (s: Stream, to: scalar out of kind, kind: u32)\n\
+                    call solve sync (s: Stream, work: beside[size], size: usize)";
+        let table = Table::parse(SMALL).unwrap().joined("solver", 6, text);
+        let table = table.unwrap();
+        let (guest, host) = (table.guest(), table.host());
+        assert!(guest.contains("to_host.typed(alpha, there, size1);"));
+        assert!(guest.contains("if !there { from_host.give(to, 1, size1)?; }"));
+        assert!(host.contains("a1.holds(dsl_cuda_calls::sizes::of_data(a2 as u32))?;"));
+        assert!(host.contains("Beside::new(a1, a2 as usize)"));
+        assert!(Table::parse("call a sync (b: scalar of c)").is_err());
+    }
+
+    #[test]
+    fn lfr8_a_function_that_has_another_name_in_cuda_13_is_that_one_there() {
+        let text = "call advise sync (id: ptr)\ncall advise_v2 sync (id: ptr, more: u32)\n\
+                    call same sync ()\nabsent info\ncall info_v3 sync ()\n\
+                    call told_in13 sync ()\nin13 advise=advise_v2 info=info_v3 told=told_in13";
+        let table = Table::parse(text).unwrap();
+        let (old, new) = (table.guest(), table.guest_in13());
+        assert!(old.contains("#[export_name = \"advise\"]\npub unsafe extern \"C\" fn advise("));
+        assert!(old.contains("export_name = \"advise_v2\"") && old.contains("fn info()"));
+        assert!(
+            !old.contains("extern \"C\" fn told_in13(") && new.contains("export_name = \"told\"")
+        );
+        // There is one of each name.
+        assert!(new.contains("#[export_name = \"advise\"]\npub unsafe extern \"C\" fn advise_v2("));
+        assert!(!new.contains("fn advise(id: u64) -> i32 { wire") && !new.contains("fn info()"));
+        assert!(
+            new.contains("export_name = \"same\"") && new.contains("(\"info\", Export(info_v3")
+        );
+        assert!(table.host().contains("\"advise_v2\" => \"advise\","));
+        assert!(Table::parse("in13 a=b").is_err());
     }
 
     #[test]
@@ -1041,7 +1206,7 @@ absent gone
         assert!(!guest.contains("found") && host.contains("pub found: Option<"));
         assert_ne!(table.hash(), driver.hash());
         // Numbers that the device may have in the program's place.
-        assert!(guest.contains("let there = crate::on_device(s)"));
+        assert!(guest.contains("let there = on_device(s)"));
         assert!(guest.contains("to_host.scalar(by, there, 4)"));
         assert!(guest.contains("if !there { from_host.give(sum, 1, 40)?; }"));
         assert!(host.contains("from.scalar(40)?") && !host.contains("a1.give(to)"));

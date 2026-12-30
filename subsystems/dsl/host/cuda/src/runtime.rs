@@ -38,7 +38,7 @@ struct Parts {
     handles: BTreeMap<u64, u64>,
     /// Which part a kernel is of, and the driver's handles of those that were asked for.
     kernels: BTreeMap<u64, u64>,
-    functions: BTreeMap<u64, Vec<u64>>,
+    functions: BTreeMap<u64, Vec<(Kind, u64)>>,
     /// The code, which the runtime reads when it needs it, and what else it keeps addresses of.
     _files: Vec<Arc<dyn Memory>>,
     _kept: Vec<Vec<u64>>,
@@ -281,7 +281,7 @@ pub(super) mod own {
             (known.handles.remove(&part), functions)
         };
         for function in functions {
-            state.dropped(Kind::CUfunction, function);
+            state.dropped(function.0, function.1);
         }
         if let Some(handle) = handle {
             end(handle);
@@ -299,11 +299,28 @@ pub(super) mod own {
         let mut known = locked(&state.process.runtime.parts);
         if let Some(&part) = known.kernels.get(&func) {
             let functions = known.functions.entry(part).or_default();
-            functions.push(function);
+            functions.push((Kind::CUfunction, function));
         }
         drop(known);
         set(found, function);
         0
+    }
+
+    pub unsafe fn kernel_of(state: &mut State, found: &mut Pointed, func: u64) -> i32 {
+        let mut kernel = 0u64;
+        let result = get!(state.cudaGetKernel)((&raw mut kernel) as u64, func);
+        if result == 0 {
+            // It stays as long as the program has the part that it is of.
+            state.made(Kind::CUkernel, kernel, &[]);
+            let mut known = locked(&state.process.runtime.parts);
+            if let Some(&part) = known.kernels.get(&func) {
+                let functions = known.functions.entry(part).or_default();
+                functions.push((Kind::CUkernel, kernel));
+            }
+            drop(known);
+            set(found, kernel);
+        }
+        result
     }
 
     pub unsafe fn variable(

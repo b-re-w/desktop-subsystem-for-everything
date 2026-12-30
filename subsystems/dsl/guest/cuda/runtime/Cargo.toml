@@ -15,6 +15,10 @@ path = "src/lib.rs"
 # and the same code for the test that has both sides.
 crate-type = ["staticlib", "rlib"]
 
+[features]
+# The library of programs made with CUDA 13 (`libcudart.so.13`).
+cuda13 = []
+
 [dependencies]
 dsl-cuda-calls = { path = "../calls" }
 dsl-cuda-joined = { path = "../joined" }

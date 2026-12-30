@@ -1,4 +1,5 @@
-//! How long a number is that a program gives by a pointer without a kind of its own.
+//! How long a number is that a program gives by a pointer without a kind of its own, which both sides
+//! have to know.
 
 /// `cudaDataType`: complex kinds and the bytes of one part, by NVIDIA's list.
 ///
