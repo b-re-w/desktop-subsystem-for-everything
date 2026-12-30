@@ -7,9 +7,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dsl_host_core::layout;
 use dsl_host_core::windows::names::WINDOW_NAMES;
+use dsx_window::compositor::occlusion::hidden_task_windows;
 use dsx_window::compositor::window_marks::{read_time, task_windows_of, MarksChanged};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::Foundation::{FILETIME, POINT, RECT};
+use windows_sys::Win32::Foundation::{FILETIME, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
@@ -25,7 +26,8 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetClientRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CLOSE,
+    PostMessageW, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, WM_CLOSE,
 };
 
 use super::{program, shell, Shell, AS_ROOT, USER};
@@ -418,11 +420,23 @@ fn l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server() {
     shell.opens_a_window(&home, &["xterm"]);
 }
 
-/// Brings the window `hwnd` before the others and not to the keyboard.
+/// Brings the window `hwnd` before all that are not kept before the others, and not to the keyboard.
+/// It may come behind one that is kept there, so there is to be no other ([`put_back`]).
 fn raise(hwnd: isize) {
+    place(hwnd, HWND_TOPMOST);
+}
+
+/// Has the window `hwnd` be one like the others again, for the next one to come before it.
+fn put_back(hwnd: isize) {
+    place(hwnd, HWND_NOTOPMOST);
+}
+
+fn place(hwnd: isize, among: HWND) {
     let stays = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: a window of the desktop, and no pointers.
-    unsafe { SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, 0, 0, stays) };
+    let placed = unsafe { SetWindowPos(hwnd as _, among, 0, 0, 0, 0, stays) };
+    let why = std::io::Error::last_os_error();
+    assert_ne!(placed, 0, "the window {hwnd:#x} stays where it is: {why}");
 }
 
 /// Waits until the screen shows what the app of the window `hwnd` drew, which it does later than the
@@ -442,10 +456,16 @@ fn on_screen(hwnd: isize) -> Duration {
         if let (Some(had), Some(shown)) = (had, shown) {
             return shown.saturating_sub(had);
         }
-        assert!(
-            marks.wait_until(end),
-            "the window has a frame ({had:?}) and the screen does not show it"
-        );
+        if !marks.wait_until(end) {
+            // Whether that is because of what lies before it.
+            let task = (task_windows_of(&WINDOW_NAMES).into_iter())
+                .find_map(|(window, task)| (window == hwnd).then_some(task));
+            panic!(
+                "the window of task {task:?} has a frame ({had:?}) and the screen does not show it. \
+                 The tasks whose windows others cover are {:?}",
+                hidden_task_windows(&WINDOW_NAMES)
+            );
+        }
     }
 }
 
@@ -671,6 +691,7 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
             assert!(corner.iter().all(|part| *part <= 3), "{name}: {corner:?}");
             assert!(reds > 200, "{name} shows {reds} red pixels");
         }
+        put_back(new);
         known = windows;
     }
     // One for all of them.
