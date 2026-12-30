@@ -24,6 +24,11 @@ public class SettingsModelTests
         },
         shares = new[] { new { name = "drives", on = false }, new { name = "Documents", on = true } },
         folders = new[] { @"D:\work" },
+        disks = new[]
+        {
+            new { disk = @"\\.\PHYSICALDRIVE1", name = "sda", places = new[] { "/media/PHYSICALDRIVE1p1" } },
+            new { disk = @"D:\a disk.vhdx", name = "sdb", places = Array.Empty<string>() },
+        },
         ports,
     };
 
@@ -258,6 +263,20 @@ public class SettingsModelTests
         features.ShowMore();
         features.ShowMore();
         Assert.Equal((250, false), (features.Rows.Count, features.HasMore));
+    }
+
+    [Fact]
+    public async Task l_fr16_a_disk_is_shown_where_it_is_and_taken_away_by_its_name()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("ubuntu"));
+        var disks = model.Instances[0].AttachedDisks;
+
+        Assert.True(model.Instances[0].HasAttachedDisks);
+        Assert.Equal(new[] { "/media/PHYSICALDRIVE1p1", "/dev/sdb" }, disks.Select(one => one.Where));
+        await disks[1].DetachAsync();
+
+        Assert.Equal(new[] { @"unmount D:\a disk.vhdx" }, program.Asked);
     }
 
     [Fact]

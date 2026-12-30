@@ -135,6 +135,11 @@ pub(super) fn sync(file: &File) -> Result<()> {
     file.sync_all()
 }
 
+/// [`sync`] of a disk that is a device.
+pub(super) fn sync_device(file: &File) -> Result<()> {
+    file.sync_all()
+}
+
 pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));

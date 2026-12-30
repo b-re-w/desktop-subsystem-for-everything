@@ -11,8 +11,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use dsl_integration_protocol::{
-    answer, decode, encode, send, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
-    OpenShell, Opened, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
+    answer, decode, encode, send, Body, BringDisk, ChangeShares, DiskMounted, DistributionMemory,
+    MemoryUse, MountDisk, OpenApp, OpenShell, Opened, ServeFiles, ShareFolder, TellApps,
+    UseDefaultUser,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
@@ -20,6 +21,7 @@ use dsx_transport::{Connection, FrameSender};
 use super::menu::Menu;
 use super::shares::Sharing;
 use super::{lock, say, BUILD};
+use crate::disks::rights;
 use crate::power::Power;
 use crate::session::{NoStart, Session};
 use crate::shells;
@@ -186,6 +188,11 @@ impl Opening {
                 return;
             }
             Ok(Some(Body::OpenShell(asked))) => return self.shell(connection, owed, asked),
+            Ok(Some(Body::MountDisk(asked))) => return self.mount(connection, owed, &asked),
+            Ok(Some(Body::UnmountDisk(asked))) => {
+                let done = self.power.unmount_disks(&asked.disk);
+                (asked.request, done.map_err(NoStart::from))
+            }
             Ok(Some(Body::AskMemory(asked))) => {
                 let used = self.memory(asked.request);
                 let _ = send(&mut *connection, Body::MemoryUse(used));
@@ -284,6 +291,41 @@ impl Opening {
             // Either side may leave at any time.
             let _ = shells::pass(connection, shell);
         }
+    }
+
+    /// Has a distribution run, and then gives it a disk. The user may be asked for an administrator's rights by
+    /// the program at the other end meanwhile, for which the service's end does not wait.
+    fn mount(&self, mut connection: Box<dyn Connection>, owed: Owed, asked: &MountDisk) {
+        let request = asked.request;
+        let error = match self.power.start_and_wait(&asked.distribution) {
+            Ok(()) => String::new(),
+            Err(NoStart::Ends(_)) => return self.session.wait_until_stopped(),
+            Err(NoStart::Refused(why)) => why,
+        };
+        let runs = error.is_empty();
+        let told = send(&mut *connection, Body::Opened(Opened { request, error }));
+        drop(owed);
+        if !runs || told.is_err() {
+            return;
+        }
+        let state = self.power.state.clone();
+        let mounted = self.power.mount_disk(asked, |_| {
+            rights::wait_for(&state, |place, key| {
+                let (place, key) = (place.to_owned(), key.to_vec());
+                send(&mut *connection, Body::BringDisk(BringDisk { place, key }))
+                    .map_err(|why| why.to_string())?;
+                let said = connection.recv(None).map_err(|why| why.to_string())?;
+                match decode(&said) {
+                    Ok(Some(Body::DiskBrought(_))) => Ok(()),
+                    _ => Err("nobody brought the disk".to_owned()),
+                }
+            })
+        });
+        let mounted = mounted.unwrap_or_else(|error| DiskMounted {
+            error,
+            ..DiskMounted::default()
+        });
+        let _ = send(&mut *connection, Body::DiskMounted(mounted));
     }
 
     fn memory(&self, request: u64) -> MemoryUse {

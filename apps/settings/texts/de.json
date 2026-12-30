@@ -154,6 +154,8 @@
   "Move_Text": "Die Dateien werden nach {0} verschoben. Dafür wird die Distribution heruntergefahren. Der alte Ordner wird erst entfernt, wenn alles am neuen Ort ist.",
   "Storage_Limit": "Obergrenze",
   "Storage_LimitText": "So viel Platz dürfen die Dateien höchstens belegen, zum Beispiel 50GB. Ohne Angabe steht der ganze freie Platz des Laufwerks zur Verfügung. Eine Änderung gilt ab dem nächsten Start.",
+  "Storage_Attached": "Angeschlossene Datenträger",
+  "Storage_Detach": "Trennen",
   "Backup_Title": "In einer Datei sichern",
   "Backup_Text": "Schreibt alle Dateien in eine einzige Datei. Der Befehl dsl import erstellt daraus wieder eine Distribution.",
   "Backup_Stops": "Die Distribution wird heruntergefahren, während ihre Dateien geschrieben werden.",

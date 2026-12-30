@@ -1480,6 +1480,12 @@ struct hosted_host {
 	 * of timer_asks that is before the first word's.
 	 */
 	unsigned long carries;
+	/*
+	 * How many bytes the smallest piece is that an open file is read and written in, which is somebody else's disk
+	 * (HOSTED_DISK): that of the disk in the file or of the device. Its bytes are those of the disk, whatever format the
+	 * file has, and file_about is not asked of it: what file_open says is its size.
+	 */
+	long (*file_sector)(unsigned long open);
 };
 
 #endif

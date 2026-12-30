@@ -154,6 +154,8 @@
   "Move_Text": "Các tệp sẽ được chuyển đến {0}. Bản phân phối được tắt trong lúc đó, và thư mục cũ chỉ bị xóa khi mọi thứ đã ở chỗ mới.",
   "Storage_Limit": "Giới hạn",
   "Storage_LimitText": "Dung lượng tối đa mà các tệp có thể chiếm, ví dụ 50GB. Nếu để trống, chúng có thể dùng hết chỗ trống của ổ đĩa. Thay đổi có hiệu lực từ lần khởi động sau.",
+  "Storage_Attached": "Ổ đĩa đã gắn",
+  "Storage_Detach": "Gỡ",
   "Backup_Title": "Sao lưu vào tệp",
   "Backup_Text": "Ghi tất cả các tệp vào một tệp duy nhất. Lệnh dsl import tạo lại bản phân phối từ tệp đó.",
   "Backup_Stops": "Bản phân phối được tắt trong khi ghi các tệp.",

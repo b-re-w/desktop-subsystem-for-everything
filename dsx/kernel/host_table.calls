@@ -1173,3 +1173,7 @@ call memory_aside(calls: words_out, count: u64, done: words_out, task: u64) -> u
 /// wait so for now. What `carries` is itself hosted_ring takes for who keeps the timers' time: with a time in a word
 /// of timer_asks that is before the first word's.
 value carries u64
+/// How many bytes the smallest piece is that an open file is read and written in, which is somebody else's disk
+/// (HOSTED_DISK): that of the disk in the file or of the device. Its bytes are those of the disk, whatever format the
+/// file has, and file_about is not asked of it: what file_open says is its size.
+call file_sector(open: u64) -> i64

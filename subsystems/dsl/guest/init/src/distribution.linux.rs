@@ -489,6 +489,7 @@ impl Distribution<'_> {
         for other in self.others {
             unmount_all(other);
         }
+        crate::attached::forget();
         shares.place();
         sys::enter(root)?;
         // A mount made in the distribution shows in its services and containers that ask for that,

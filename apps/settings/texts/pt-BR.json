@@ -154,6 +154,8 @@
   "Move_Text": "Os arquivos vão para {0}. A distribuição é desligada para isso, e a pasta antiga só é removida quando tudo estiver no novo local.",
   "Storage_Limit": "Limite",
   "Storage_LimitText": "O máximo que os arquivos podem ocupar, por exemplo 50GB. Sem limite, eles podem ocupar todo o espaço livre da unidade. A mudança vale a partir da próxima inicialização.",
+  "Storage_Attached": "Discos conectados",
+  "Storage_Detach": "Desconectar",
   "Backup_Title": "Backup em um arquivo",
   "Backup_Text": "Grava todos os arquivos em um só. O comando dsl import cria uma distribuição a partir dele novamente.",
   "Backup_Stops": "A distribuição fica desligada enquanto os arquivos são gravados.",

@@ -154,6 +154,8 @@
   "Move_Text": "I file vengono spostati in {0}. Per farlo la distribuzione viene arrestata, e la vecchia cartella viene rimossa solo quando tutto è stato spostato.",
   "Storage_Limit": "Limite",
   "Storage_LimitText": "Lo spazio massimo che i file possono occupare, ad esempio 50GB. Senza limite possono occupare tutto lo spazio libero dell’unità. La modifica vale dal prossimo avvio.",
+  "Storage_Attached": "Dischi collegati",
+  "Storage_Detach": "Scollega",
   "Backup_Title": "Backup in un file",
   "Backup_Text": "Scrive tutti i file in un unico file. Il comando dsl import ne ricrea una distribuzione.",
   "Backup_Stops": "La distribuzione viene arrestata mentre i suoi file vengono scritti.",

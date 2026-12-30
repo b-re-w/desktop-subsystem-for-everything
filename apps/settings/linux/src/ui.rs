@@ -15,8 +15,8 @@ use gtk::{gio, glib};
 use crate::guide::Guide;
 use crate::install::Installation;
 use crate::report::{
-    kernel_of, Desktop, Feature, Features, Instance, Memory, Offered, Page, Port, Report, Setting,
-    Usage,
+    kernel_of, AttachedDisk, Desktop, Feature, Features, Instance, Memory, Offered, Page, Port,
+    Report, Setting, Usage,
 };
 use crate::subsystem::{Following, KernelKind, Program, KERNELS, KINDS, RELEASES};
 use crate::texts::{markup, resolve, Texts};
@@ -1082,7 +1082,10 @@ impl System {
                     &features.list,
                 ],
             ),
-            (Page::Storage, vec![&storage.used, &storage.files]),
+            (
+                Page::Storage,
+                vec![&storage.used, &storage.files, &storage.attached],
+            ),
             (
                 Page::Memory,
                 vec![
@@ -1261,6 +1264,7 @@ impl System {
             options.show(app, &self.key, &instance.options_of(page));
         }
         self.storage.show(instance, busy);
+        self.storage.show_attached(app, self.key.0, instance);
         if let Some(source) = app.sources.borrow().get(self.key.0) {
             show_update(texts, self.key.0, source, &self.update);
         }
@@ -1508,6 +1512,9 @@ struct Storage {
     limit: gtk::Entry,
     shown_limit: RefCell<String>,
     back_up: gtk::Button,
+    attached: adw::PreferencesGroup,
+    /// Its rows, and what they show.
+    attached_rows: RefCell<(Vec<AttachedDisk>, Vec<adw::ActionRow>)>,
 }
 
 fn refresh_button(app: &Rc<App>) -> gtk::Button {
@@ -1599,6 +1606,8 @@ impl Storage {
             limit,
             shown_limit: RefCell::default(),
             back_up,
+            attached: group(texts, "Storage_Attached", ""),
+            attached_rows: RefCell::default(),
         }
     }
 
@@ -1617,6 +1626,37 @@ impl Storage {
     fn reset(&self) {
         let limit = self.shown_limit.borrow().clone();
         self.limit.set_text(&limit);
+    }
+
+    /// The disks that it was given, with a button on each that takes it away.
+    fn show_attached(&self, app: &Rc<App>, kind: usize, instance: &Instance) {
+        self.attached.set_visible(!instance.disks.is_empty());
+        let mut now = self.attached_rows.borrow_mut();
+        if now.0 == instance.disks {
+            return;
+        }
+        for row in now.1.drain(..) {
+            self.attached.remove(&row);
+        }
+        let label = app.texts.get("Storage_Detach");
+        for disk in &instance.disks {
+            let row = adw::ActionRow::builder()
+                .title(markup(&disk.disk))
+                .subtitle(markup(&disk.place()))
+                .build();
+            let detach = text_button(&label);
+            name(&detach, &app.texts.fill("Item_Name", &[&label, &disk.disk]));
+            row.add_suffix(&detach);
+            let (weak, words) = (Rc::downgrade(app), disk.detach());
+            detach.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.change(kind, words.clone());
+                }
+            });
+            self.attached.add(&row);
+            now.1.push(row);
+        }
+        now.0.clone_from(&instance.disks);
     }
 
     fn show_usage(&self, usage: &Usage) {

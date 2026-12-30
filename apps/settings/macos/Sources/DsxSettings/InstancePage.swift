@@ -361,6 +361,19 @@ private struct StoragePage: View {
                 }
             }
         }
+        if let disks = instance.disks, !disks.isEmpty {
+            Section(texts["Storage_Attached"]) {
+                ForEach(disks, id: \.disk) { disk in
+                    let detach = texts["Storage_Detach"]
+                    HStack {
+                        RowLabel(title: disk.disk, detail: disk.place)
+                        Spacer()
+                        Button(detach) { Task { await model.detach(disk, from: item) } }
+                            .accessibilityLabel(texts.fill("Item_Name", detach, disk.disk))
+                    }
+                }
+            }
+        }
     }
 
     private func ask(_ title: String, _ text: String, _ action: String, _ run: @escaping () async -> Void) -> Alert {

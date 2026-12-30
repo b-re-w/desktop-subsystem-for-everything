@@ -154,6 +154,8 @@
   "Move_Text": "Dosyalar {0} konumuna taşınır. Bunun için dağıtım kapatılır ve her şey yeni yerine geçtikten sonra eski klasör kaldırılır.",
   "Storage_Limit": "Sınır",
   "Storage_LimitText": "Dosyalarının kaplayabileceği en fazla alan, örneğin 50GB. Sınır yoksa sürücünün boş alanının tümünü kullanabilir. Değişiklik bir sonraki başlatmadan itibaren geçerlidir.",
+  "Storage_Attached": "Bağlı diskler",
+  "Storage_Detach": "Çıkar",
   "Backup_Title": "Dosyaya yedekle",
   "Backup_Text": "Tüm dosyalarını tek bir dosyaya yazar. dsl import komutu bu dosyadan yeniden bir dağıtım oluşturur.",
   "Backup_Stops": "Dosyaları yazılırken dağıtım kapalı kalır.",

@@ -20,6 +20,7 @@ use dsl_base_protocol::Body;
 use dsx_api::answers::Owed;
 use dsx_transport::Connection;
 
+use crate::disks::Disks;
 use crate::exports::Exports;
 use crate::held::Pieces;
 use crate::integration::is_sandbox;
@@ -50,12 +51,13 @@ pub struct Joined {
 type Came = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 pub struct Power {
-    state: PathBuf,
-    session: Arc<Session>,
-    shells: Arc<Shells>,
+    pub(crate) state: PathBuf,
+    pub(crate) session: Arc<Session>,
+    pub(crate) shells: Arc<Shells>,
     looking: Arc<Looking>,
     joined: OnceLock<Joined>,
-    kernels: Arc<Kernels>,
+    pub(crate) kernels: Arc<Kernels>,
+    pub(crate) disks: Disks,
     starts: OnceLock<Box<dyn Starts>>,
     pieces: Arc<Pieces>,
     exports: Arc<Exports>,
@@ -82,6 +84,7 @@ impl Power {
             looking,
             joined: OnceLock::new(),
             kernels,
+            disks: Disks::default(),
             starts: OnceLock::new(),
             pieces: Arc::new(Pieces::new(state)),
             exports: Arc::default(),
@@ -230,6 +233,7 @@ impl Power {
         if let Some(held) = guest.held() {
             held.over();
         }
+        self.disks_are_gone(&guest.kernel);
         self.shells.guest_is_gone(&guest.kernel);
         let (left, written) = {
             let mut kernels = self.kernels.now();

@@ -154,6 +154,8 @@
   "Move_Text": "檔案會移動到 {0}。為此會關閉該發行版，全部移動完成後才刪除原來的資料夾。",
   "Storage_Limit": "大小上限",
   "Storage_LimitText": "檔案最多可以使用的空間，例如 50GB。留空則可以用完磁碟機的可用空間。變更從下次啟動起生效。",
+  "Storage_Attached": "已連接的磁碟",
+  "Storage_Detach": "卸離",
   "Backup_Title": "備份到檔案",
   "Backup_Text": "將所有檔案寫入一個檔案。使用 dsl import 命令可以從該檔案重新建立發行版。",
   "Backup_Stops": "寫入檔案期間會關閉該發行版。",

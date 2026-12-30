@@ -298,6 +298,10 @@ public final class SettingsModel: ObservableObject {
         await change(item, item.instance.share(what, on))
     }
 
+    public func detach(_ disk: AttachedDisk, from item: Item) async {
+        await change(item, disk.detach)
+    }
+
     public func feature(_ name: String, of item: Item, adds: Bool) async {
         await change(item, item.instance.feature(name, adds: adds))
     }

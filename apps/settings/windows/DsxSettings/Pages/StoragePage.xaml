@@ -76,6 +76,25 @@
                         <ui:Button Content="{l:Text Backup_Do}" Click="OnBackUp" IsEnabled="{Binding CanPress, Mode=OneWay}" />
                     </StackPanel>
                 </ui:CardControl>
+
+                <TextBlock Text="{l:Text Storage_Attached}" Style="{StaticResource SectionHeader}"
+                           Visibility="{Binding HasAttachedDisks, Converter={StaticResource Visible}, Mode=OneWay}" />
+                <l:RowList ItemsSource="{Binding AttachedDisks, Mode=OneWay}">
+                    <l:RowList.ItemTemplate>
+                        <DataTemplate>
+                            <ui:CardControl Icon="{ui:SymbolIcon HardDrive20}">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Disk, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="{Binding Where, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:Button Content="{l:Text Storage_Detach}" Click="OnDetach"
+                                           AutomationProperties.HelpText="{Binding Disk}" />
+                            </ui:CardControl>
+                        </DataTemplate>
+                    </l:RowList.ItemTemplate>
+                </l:RowList>
             </StackPanel>
         </ScrollViewer>
     </Grid>

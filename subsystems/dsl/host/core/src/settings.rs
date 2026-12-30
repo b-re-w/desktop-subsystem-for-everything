@@ -28,8 +28,8 @@ use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, opener};
 use crate::starting::Service;
 use crate::{
-    cuda_packages, desktops, features, first_user, install, layout, limit, own_settings, ports,
-    system_pieces, versions,
+    cuda_packages, desktops, disks, features, first_user, install, layout, limit, own_settings,
+    ports, system_pieces, versions,
 };
 use dsx_files::lock::Lock;
 
@@ -138,6 +138,7 @@ fn all(state: &Path, now: &Now) -> Value {
             "shares": shares,
             "folders": folders,
             "ports": ports,
+            "disks": disks::shown(known.map_or(&[], |one| &one.disks)),
             "features": features::shown(state, id),
             "desktops": desktops::shown(state, id, now.distributions.as_deref()),
             "location": layout::distribution(state, id).display().to_string(),
@@ -619,6 +620,7 @@ mod tests {
             id: id.into(),
             state: state as i32,
             problem: problem.into(),
+            disks: Vec::new(),
         };
         let now = Now {
             distributions: Some(vec![

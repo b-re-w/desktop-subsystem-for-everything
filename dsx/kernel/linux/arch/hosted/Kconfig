@@ -265,6 +265,14 @@ config HOSTED_DISK
 	  command line. A file system on one uses the host's own pages of the file. A disk the
 	  guest writes is encrypted with a key the host gives for it.
 
+config HOSTED_LATER
+	def_bool y
+	depends on XFS_FS=y && BTRFS_FS=y && VFAT_FS=y && PROC_FS && !ASYNC_CORE && !HOSTED_WASM
+	help
+	  XFS, Btrfs and VFAT begin as the first disk with one is mounted, and not as the kernel
+	  starts. What adds up the blocks of a RAID begins with Btrfs, unless another part of the
+	  kernel (ASYNC_CORE) needs it as well.
+
 config HOSTED_DATA
 	bool "The guest's data, with what its files hold in files of the host"
 	depends on EXT4_FS && FS_ENCRYPTION
