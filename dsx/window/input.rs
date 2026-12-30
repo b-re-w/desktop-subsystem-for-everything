@@ -23,6 +23,12 @@ pub mod drag_out;
 #[path = "input/drag_source.macos.rs"]
 pub mod drag_source;
 pub mod keys;
+#[cfg(target_os = "macos")]
+#[path = "input/layout.macos.rs"]
+pub mod layout;
+#[cfg(target_os = "macos")]
+#[path = "input/looks.macos.rs"]
+pub mod looks;
 pub mod pointer;
 #[cfg(target_os = "macos")]
 #[path = "input/pointer_lock.macos.rs"]

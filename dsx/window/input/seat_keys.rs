@@ -180,6 +180,30 @@ pub fn code_of_scan(scan: u32, extended: bool) -> Option<u32> {
     })
 }
 
+/// The evdev code of the key with macOS virtual key code `code` (`kVK_`), which names a key by its
+/// place whatever the layout. `None` for a key a PC's keyboard has not.
+pub fn code_of_mac(code: u16) -> Option<u32> {
+    /// By the virtual key code; 0 for none.
+    const CODES: [u8; 0x7f] = [
+        30, 31, 32, 33, 35, 34, 44, 45, 46, 47, 86, 48, 16, 17, 18, 19, // 0x00: A S D F
+        21, 20, 2, 3, 4, 5, 7, 6, 13, 10, 8, 12, 9, 11, 27, 24, // 0x10: Y T 1 2
+        22, 26, 23, 25, 28, 38, 36, 40, 37, 39, 43, 51, 53, 49, 50, 52, // 0x20: U [ I P
+        15, 57, 41, 14, 0, 1, 126, 125, 42, 58, 56, 29, 54, 100, 97, 0, // 0x30: Tab Space
+        187, 83, 0, 55, 0, 78, 0, 69, 115, 114, 113, 98, 96, 0, 74, 188, // 0x40: F17
+        189, 117, 82, 79, 80, 81, 75, 76, 77, 71, 190, 72, 73, 124, 89, 121, // 0x50: F18
+        63, 64, 65, 61, 66, 67, 123, 87, 122, 183, 186, 184, 0, 68, 127, 88, // 0x60: F5
+        0, 185, 110, 102, 104, 111, 62, 107, 60, 109, 59, 105, 106, 108, 103, // 0x70
+    ];
+    let known = CODES.get(usize::from(code)).copied()?;
+    (known != 0).then_some(u32::from(known))
+}
+
+/// Whether the key at `code` types what the layout says, as those of a keypad and those that move
+/// the cursor do not.
+pub fn is_typed(code: u32) -> bool {
+    matches!(code, 2..=13 | 16..=27 | 30..=41 | 43..=53 | 57 | 86 | 89 | 124)
+}
+
 /// Which keys of one window are down in a guest that types with them itself: a press is told
 /// once, since the guest repeats a held key as its own keyboard does, and what is still down
 /// comes up as the window loses the keyboard.
@@ -409,6 +433,45 @@ pub fn types_text(character: char, ctrl_or_alt: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr5_a_macs_keys_are_known_by_their_places() {
+        use evdev_key as key;
+        for (mac, code) in [
+            (0x00, key::A),
+            (0x06, key::Z),
+            (0x12, key::KEY_1),
+            (0x1d, key::KEY_0),
+            (0x24, key::ENTER),
+            (0x2f, key::DOT),
+            (0x31, key::SPACE),
+            (0x33, key::BACKSPACE),
+            (0x35, key::ESC),
+            (0x37, key::LEFTMETA),
+            (0x3b, key::LEFTCTRL),
+            (0x52, key::KP0),
+            (0x5c, key::KP9),
+            (0x6d, key::F10),
+            (0x6f, key::F12),
+            (0x73, key::HOME),
+            (0x7a, key::F1),
+            (0x7b, key::LEFT),
+            (0x7e, key::UP),
+        ] {
+            assert_eq!(code_of_mac(mac), Some(code), "{mac:#x}");
+        }
+        // The function key is no key of a PC's.
+        assert_eq!(code_of_mac(0x3f), None);
+        assert_eq!(code_of_mac(0x7f), None);
+        // No two are one key.
+        let mut all: Vec<u32> = (0..0x80).filter_map(code_of_mac).collect();
+        let count = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), count);
+        assert!(is_typed(key::A) && is_typed(key::SLASH) && is_typed(key::SPACE));
+        assert!(!is_typed(key::KP0) && !is_typed(key::ENTER) && !is_typed(key::LEFTSHIFT));
+    }
 
     #[test]
     fn l_fr5_a_scan_code_names_the_key_by_its_place() {
