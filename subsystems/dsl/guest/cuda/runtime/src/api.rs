@@ -161,6 +161,10 @@ pub mod exports {
         on_device!(wire::cudaDeviceEnablePeerAccess(peerDevice, flags))
     }
 
+    pub unsafe fn cudaDeviceDisablePeerAccess(peerDevice: i32) -> i32 {
+        on_device!(wire::cudaDeviceDisablePeerAccess(peerDevice))
+    }
+
     pub unsafe fn cudaDeviceGetPCIBusId(pciBusId: *mut u8, len: i32, device: i32) -> i32 {
         noted(wire::cudaDeviceGetPCIBusId(pciBusId, len, device))
     }
@@ -565,6 +569,7 @@ pub mod exports {
 
     the_drivers! {
         cudaDeviceSynchronize() => cuCtxSynchronize();
+        cudaDeviceSetLimit(limit: u32, value: usize) => cuCtxSetLimit(limit, value);
         cudaDeviceGetDefaultMemPool(to: u64, device: i32) => cuDeviceGetDefaultMemPool(to, device);
         cudaDeviceGetMemPool(to: u64, device: i32) => cuDeviceGetMemPool(to, device);
         cudaDeviceSetMemPool(device: i32, pool: u64) => cuDeviceSetMemPool(device, pool);
@@ -583,6 +588,8 @@ pub mod exports {
         cudaEventSynchronize(event: u64) => cuEventSynchronize(event);
 
         cudaMallocAsync(to: u64, size: usize, stream: u64) => cuMemAllocAsync(to, size, stream);
+        cudaMallocFromPoolAsync(to: u64, size: usize, pool: u64, stream: u64) =>
+            cuMemAllocFromPoolAsync(to, size, pool, stream);
         cudaFreeAsync(at: u64, stream: u64) => cuMemFreeAsync(at, stream);
         cudaHostRegister(at: u64, size: usize, flags: u32) => cuMemHostRegister_v2(at, size, flags);
         cudaHostUnregister(at: u64) => cuMemHostUnregister(at);
@@ -603,6 +610,20 @@ pub mod exports {
         cudaGraphCreate(graph: u64, flags: u32) => cuGraphCreate(graph, flags);
         cudaGraphAddEmptyNode(node: u64, graph: u64, after: u64, count: usize) =>
             cuGraphAddEmptyNode(node, graph, after, count);
+        cudaGraphAddEventRecordNode(node: u64, graph: u64, after: u64, count: usize, event: u64) =>
+            cuGraphAddEventRecordNode(node, graph, after, count, event);
+        cudaGraphAddDependencies(graph: u64, from: u64, to: u64, count: usize) =>
+            cuGraphAddDependencies(graph, from, to, count);
+        cudaGraphAddDependencies_v2(graph: u64, from: u64, to: u64, edges: u64, count: usize) =>
+            cuGraphAddDependencies_v2(graph, from, to, edges, count);
+        cudaMemcpyBatchAsync(
+            to: u64, from: u64, sizes: u64, count: usize,
+            about: u64, which: u64, abouts: usize, failed: u64, stream: u64
+        ) => cuMemcpyBatchAsync(to, from, sizes, count, about, which, abouts, failed, stream);
+        cudaMemcpyBatchAsync_in13(
+            to: u64, from: u64, sizes: u64, count: usize,
+            about: u64, which: u64, abouts: usize, stream: u64
+        ) => cuMemcpyBatchAsync(to, from, sizes, count, about, which, abouts, 0, stream);
         cudaGraphDebugDotPrint(graph: u64, path: u64, flags: u32) =>
             cuGraphDebugDotPrint(graph, path, flags);
         cudaGraphDestroy(graph: u64) => cuGraphDestroy(graph);
@@ -698,6 +719,7 @@ pub mod exports {
         ) => cuStreamGetCaptureInfo_v3(stream, status, id, graph, nodes, edges, count);
         cudaStreamGetFlags(stream: u64, flags: u64) => cuStreamGetFlags(stream, flags);
         cudaStreamGetPriority(stream: u64, priority: u64) => cuStreamGetPriority(stream, priority);
+        cudaStreamGetId(stream: u64, id: u64) => cuStreamGetId(stream, id);
         cudaStreamIsCapturing(stream: u64, status: u64) => cuStreamIsCapturing(stream, status);
         cudaStreamQuery(stream: u64) => cuStreamQuery(stream);
         cudaStreamSynchronize(stream: u64) => cuStreamSynchronize(stream);

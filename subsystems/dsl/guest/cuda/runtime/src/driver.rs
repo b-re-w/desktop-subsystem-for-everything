@@ -38,6 +38,8 @@ extern "C" {
     pub fn cuMemGetInfo_v2(free: u64, total: u64) -> i32;
     pub fn cuPointerGetAttributes(count: u32, which: u64, to: u64, at: u64) -> i32;
 
+    pub fn cuMemAllocFromPoolAsync(to: u64, size: usize, pool: u64, stream: u64) -> i32;
+    pub fn cuCtxSetLimit(limit: u32, value: usize) -> i32;
     pub fn cuMemPoolCreate(pool: u64, about: u64) -> i32;
     pub fn cuMemPoolDestroy(pool: u64) -> i32;
     pub fn cuMemPoolGetAttribute(pool: u64, which: u32, value: u64) -> i32;
@@ -46,6 +48,17 @@ extern "C" {
     pub fn cuMemPoolTrimTo(pool: u64, keep: usize) -> i32;
 
     pub fn cuMemcpy(to: u64, from: u64, size: usize) -> i32;
+    pub fn cuMemcpyBatchAsync(
+        to: u64,
+        from: u64,
+        sizes: u64,
+        count: usize,
+        about: u64,
+        which: u64,
+        abouts: usize,
+        failed: u64,
+        stream: u64,
+    ) -> i32;
     pub fn cuMemcpyAsync(to: u64, from: u64, size: usize, stream: u64) -> i32;
     pub fn cuMemcpyPeer(to: u64, to_context: u64, from: u64, from_context: u64, size: usize)
         -> i32;
@@ -84,6 +97,21 @@ extern "C" {
 
     pub fn cuGraphCreate(graph: u64, flags: u32) -> i32;
     pub fn cuGraphAddEmptyNode(node: u64, graph: u64, after: u64, count: usize) -> i32;
+    pub fn cuGraphAddEventRecordNode(
+        node: u64,
+        graph: u64,
+        after: u64,
+        count: usize,
+        event: u64,
+    ) -> i32;
+    pub fn cuGraphAddDependencies(graph: u64, from: u64, to: u64, count: usize) -> i32;
+    pub fn cuGraphAddDependencies_v2(
+        graph: u64,
+        from: u64,
+        to: u64,
+        edges: u64,
+        count: usize,
+    ) -> i32;
     pub fn cuGraphDebugDotPrint(graph: u64, path: u64, flags: u32) -> i32;
     pub fn cuGraphDestroy(graph: u64) -> i32;
     pub fn cuGraphExecDestroy(graph: u64) -> i32;
@@ -212,6 +240,7 @@ extern "C" {
         edges: u64,
         count: u64,
     ) -> i32;
+    pub fn cuStreamGetId(stream: u64, id: u64) -> i32;
     pub fn cuStreamGetFlags(stream: u64, flags: u64) -> i32;
     pub fn cuStreamGetPriority(stream: u64, priority: u64) -> i32;
     pub fn cuStreamIsCapturing(stream: u64, status: u64) -> i32;
