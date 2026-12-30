@@ -1144,6 +1144,12 @@ jobs:
         timeout-minutes: 15
         run: bash ../../.scratch/dsl-boot/test.sh shares::x_fr21_a_file_that_the_host_saves_keeps_its_mode_and_gives_nobody_more_rights
 
+      - name: Reach Ubuntu by the host's own SSH, as editors do
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 15
+        run: bash ../../.scratch/dsl-boot/test.sh editors::l_fr23_the_hosts_ssh_reaches_the_distribution_and_leaves_no_server
+
       - name: Open an Ubuntu that has the disk of DSL's first builds
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
