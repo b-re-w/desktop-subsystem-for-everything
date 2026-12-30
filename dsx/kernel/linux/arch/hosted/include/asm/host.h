@@ -152,6 +152,11 @@ struct hosted_about {
 #define HOSTED_DIRECT	4UL
 /* With both: the file is this kernel's alone, as every one that is written HOSTED_DIRECT is. */
 #define HOSTED_OWN	8UL
+/*
+ * With HOSTED_READ, or with both: somebody else's disk, which a program of the host lends. The bytes are those of the
+ * disk that the file holds, in whole sectors of that (file_sector).
+ */
+#define HOSTED_DISK	16UL
 #define HOSTED_END	(~0UL)
 /* A place in the kernel's memory that is read into (file_read_parts). */
 struct hosted_part {

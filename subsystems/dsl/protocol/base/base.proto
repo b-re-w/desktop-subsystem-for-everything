@@ -21,6 +21,7 @@ message Envelope {
     SettingsRead settings_read = 14;
     MemoryUse memory_use = 15;
     DisksRemoved disks_removed = 16;
+    DiskDone disk_done = 17;
 
     // Host to guest, from 20 on.
     OpenShell open_shell = 20;
@@ -32,6 +33,8 @@ message Envelope {
     RemoveDisks remove_disks = 26;
     HostTimeZone host_time_zone = 27;
     HostName host_name = 28;
+    AttachDisk attach_disk = 29;
+    DetachDisk detach_disk = 30;
   }
 }
 
@@ -206,4 +209,49 @@ message DisksRemoved {
   string id = 1;
   // Why a disk stays. Empty when all of them are closed, or none was open.
   string failure = 2;
+}
+
+// The guest is to have a disk of the host's, which the host lends its kernel, and to mount its file system
+// in each system of the distribution. It answers with DiskDone.
+message AttachDisk {
+  // Chosen by the sender; DiskDone has it again.
+  uint64 request = 1;
+  // What the disk is called in the guest's `/dev`.
+  string disk = 2;
+  // The name the kernel knows the folder by that the disk is in. Empty when the guest has the disk already.
+  string folder = 3;
+  // Nobody may write it.
+  bool only_read = 4;
+  // Only the disk is wanted: nothing is mounted.
+  bool bare = 5;
+  // Which of its partitions is mounted, from 1 on. 0 is the disk itself, or the only partition that it has.
+  uint32 partition = 6;
+  // The file system. Empty when the guest is to look which one it is.
+  string kind = 7;
+  // As `mount -o` takes them.
+  string options = 8;
+  // The folder in `/media` that it goes over, by its name.
+  string name = 9;
+}
+
+// The guest is to unmount all that is mounted of a disk and to let go of it, once what was written is on it.
+// It answers with DiskDone.
+message DetachDisk {
+  // Chosen by the sender; DiskDone has it again.
+  uint64 request = 1;
+  string disk = 2;
+  // The folders in `/media` that it is mounted at, by their names.
+  repeated string names = 3;
+}
+
+message DiskDone {
+  uint64 request = 1;
+  // Why it was not done. Empty when it was.
+  string failure = 2;
+  // What went wrong although it was done.
+  string warning = 3;
+  // The names of the partitions that the disk has, in the guest's `/dev`.
+  repeated string partitions = 4;
+  // Those of DetachDisk.names that are mounted still.
+  repeated string left = 5;
 }

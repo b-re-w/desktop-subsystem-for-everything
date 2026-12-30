@@ -447,6 +447,7 @@ mod tests {
             id: ZORIN.into(),
             state: dsl_integration_protocol::DistributionState::Running as i32,
             problem: String::new(),
+            disks: Vec::new(),
         }];
         let all = shown(&state, UBUNTU, Some(&known));
         let of = |id: &str| all.iter().find(|one| one["id"] == id).unwrap();

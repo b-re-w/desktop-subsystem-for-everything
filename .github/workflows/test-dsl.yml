@@ -1156,6 +1156,18 @@ jobs:
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file
 
+      - name: Write a disk image in Ubuntu and look at it afterwards
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 35
+        run: bash ../../.scratch/dsl-boot/test.sh disks::l_fr16_a_disk_image_is_written_in_a_distribution_and_whole_afterwards
+
+      - name: Mount the partitions of a disk in Ubuntu
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 35
+        run: bash ../../.scratch/dsl-boot/test.sh disks::l_fr16_partitions_of_a_disk_are_mounted_by_their_number
+
       - name: Export Ubuntu and import it under another name
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl

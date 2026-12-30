@@ -153,6 +153,13 @@ pub(super) fn sync(file: &File) -> Result<()> {
     said(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) })
 }
 
+/// [`sync`] of a disk that is a device, for which the host has another call (`DKIOCSYNCHRONIZECACHE`).
+pub(super) fn sync_device(file: &File) -> Result<()> {
+    const SYNCHRONIZE_CACHE: libc::c_ulong = 0x2000_6416;
+    // SAFETY: an open device, and a call that takes nothing else.
+    said(unsafe { libc::ioctl(file.as_raw_fd(), SYNCHRONIZE_CACHE) })
+}
+
 pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     let [Ok(_), Ok(_)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));

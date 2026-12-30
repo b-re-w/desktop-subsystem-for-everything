@@ -154,6 +154,8 @@
   "Move_Text": "Berkasnya dipindahkan ke {0}. Distribusi dimatikan untuk itu, dan folder lama dihapus setelah semuanya ada di tempat baru.",
   "Storage_Limit": "Batas",
   "Storage_LimitText": "Ruang paling banyak yang boleh dipakai berkasnya, misalnya 50GB. Tanpa batas, berkasnya boleh memakai semua ruang kosong di drive. Perubahan berlaku mulai dijalankan berikutnya.",
+  "Storage_Attached": "Disk yang terpasang",
+  "Storage_Detach": "Lepaskan",
   "Backup_Title": "Cadangkan ke berkas",
   "Backup_Text": "Menulis semua berkasnya ke satu berkas. Perintah dsl import membuat distribusi lagi dari berkas itu.",
   "Backup_Stops": "Distribusi dimatikan selama berkasnya ditulis.",

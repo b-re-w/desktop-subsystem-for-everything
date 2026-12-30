@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use dsx_base::number::number;
 
+use crate::disk_image::DiskImage;
 use crate::errno;
 
 #[cfg(windows)]
@@ -41,12 +42,15 @@ mod host;
 mod coming;
 #[path = "folder_held.rs"]
 mod held;
+#[path = "folder_lent_disk.rs"]
+mod lent_disk;
 #[path = "folder_offered.rs"]
 mod offered;
 
 pub use crate::passing::Passing;
 pub use coming::{Bringing, PieceNews, Reconnects, Waiter, Waits, Went};
 pub use held::held;
+pub use lent_disk::LentDisk;
 pub use offered::{Connect, Offered};
 
 /// What [`Folders::clear`] returns, for who asks before anything is cleared.
@@ -70,6 +74,10 @@ pub const DIRECT: u32 = 4;
 /// Added to both: the file is the caller's alone, and no program of the host writes it. One that is
 /// [`DIRECT`] to be written always is. The disk has the room of what is cut off it at once.
 pub const OWN: u32 = 8;
+/// With [`READ`], or both: what is opened is somebody else's disk, in a file or a device that a program beside
+/// the container has open ([`Offered::lend_disk`]). It is read and written as the disk itself, whatever
+/// format the file has ([`crate::disk_image`]), in whole sectors of the disk ([`Folders::sector`]).
+pub const DISK: u32 = 16;
 
 /// The path that stands for every drive the host has, instead of one folder: `/` has a folder
 /// for each, and what is below it is the drive's. The drives are asked of the host each time, so
@@ -158,6 +166,8 @@ struct Opened {
     /// Tells the ids of one drive's files from another's: each drive counts its own.
     drive: u64,
     about: About,
+    /// The sectors of a device that is a disk. 0 for everything else.
+    sector: u64,
 }
 
 fn about(file: &File, drive: u64) -> io::Result<About> {
@@ -197,6 +207,8 @@ enum Own {
     Folder(PathBuf, OnceLock<Place>),
     /// The host's drives ([`EVERY_DRIVE`]).
     Drives,
+    /// One disk that is open already, at `/disk`, and nothing else.
+    Disk(LentDisk),
 }
 
 /// A folder of the host that paths begin at and never leave.
@@ -296,6 +308,8 @@ impl Own {
                 // A drive with no disk in it is not there.
                 Place::new(path, number(drive.as_bytes())).map_err(|_| errno::ENOENT)?
             }
+            // It has no path here, by which anything of it could be looked at or changed.
+            Own::Disk(_) => return Err(errno::EACCES),
         };
         let mut whole = place.path.clone();
         for name in names {
@@ -352,6 +366,9 @@ impl Own {
 impl Opener for Own {
     fn open(&self, path: &str, purpose: host::For) -> Result<Opened, Errno> {
         use host::For;
+        if let Own::Disk(disk) = self {
+            return disk.open(path);
+        }
         match self.below(path)? {
             Some(below) => {
                 let file = below.place.open(&below.path, purpose)?;
@@ -362,12 +379,14 @@ impl Opener for Own {
                     file: Some(file),
                     drive,
                     about,
+                    sector: 0,
                 })
             }
             None if matches!(purpose, For::Looking | For::Reading) => Ok(Opened {
                 file: None,
                 drive: 0,
                 about: DRIVES,
+                sector: 0,
             }),
             None if matches!(purpose, For::Changing) => Err(errno::EACCES),
             None => Err(errno::EISDIR),
@@ -488,6 +507,8 @@ struct Open {
     coming: OnceLock<Arc<coming::Coming>>,
     /// A folder's names as they were when the reading of them began.
     entries: Mutex<Vec<Entry>>,
+    /// The disk in it, when it was opened as one ([`DISK`]).
+    disk: Option<DiskImage>,
 }
 
 /// The folders one kernel has, and the files it has open in them.
@@ -671,6 +692,10 @@ impl Folders {
     /// Opens the file or folder at `path` in `folder`, for [`READ`], [`WRITE`] or both, and
     /// [`DIRECT`] or [`OWN`] with both, and [`DIRECT`] with the first alone. The number stands for it until [`Folders::close`].
     pub fn open(&self, folder: usize, path: &[u8], how: u32) -> Result<(u64, About), Errno> {
+        let as_disk = how & DISK != 0;
+        if as_disk && how & !(READ | WRITE) != DISK {
+            return Err(errno::EINVAL);
+        }
         let purpose = match (how & READ != 0, how & WRITE != 0, how & DIRECT != 0) {
             (true, true, true) => host::For::Direct,
             (true, false, true) if how & OWN == 0 => host::For::ReadingDirect,
@@ -683,8 +708,15 @@ impl Folders {
         };
         let path = text(path)?;
         let opener = self.shelf.opener(folder)?;
-        let opened = opener.open(path, purpose)?;
-        let about = opened.about;
+        let mut opened = opener.open(path, purpose)?;
+        let mut about = opened.about;
+        let disk = match as_disk {
+            true => Some(lent_disk::disk(&mut opened, how & WRITE != 0)?),
+            false => None,
+        };
+        if let Some(disk) = &disk {
+            about.size = disk.size();
+        }
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let changes = how & WRITE != 0;
         let open = Arc::new(Open {
@@ -702,6 +734,7 @@ impl Folders {
             holes: host::Holes::of(how & OWN != 0, changes && how & DIRECT != 0),
             coming: OnceLock::new(),
             entries: Mutex::new(Vec::new()),
+            disk,
         });
         let mut files = self.shelf.files();
         // The folder may have gone meanwhile, and what was open in it was closed already.
@@ -731,6 +764,9 @@ impl Folders {
     /// Reads from byte `at` of an open file, until `into` is full or the file ends.
     pub fn read(&self, open: u64, at: u64, into: &mut [u8]) -> Result<usize, Errno> {
         let open = self.known(open)?;
+        if let Some(disk) = &open.disk {
+            return disk.read(at, into).map(|()| into.len()).map_err(number_of);
+        }
         if open.read_direct {
             return open.read_parts(at, &mut [io::IoSliceMut::new(into)]);
         }
@@ -767,6 +803,12 @@ impl Folders {
     /// returns how many were written: fewer when the disk was full after some.
     pub fn write(&self, open: u64, at: u64, bytes: &[u8]) -> Result<usize, Errno> {
         let open = self.known(open)?;
+        if let Some(disk) = &open.disk {
+            return disk
+                .write(at, bytes)
+                .map(|()| bytes.len())
+                .map_err(number_of);
+        }
         if open.direct && host::refuses_direct(at, bytes.len()) {
             return Err(errno::EINVAL);
         }
@@ -962,10 +1004,22 @@ impl Folders {
     /// the disk.
     pub fn sync(&self, open: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
+        if let Some(disk) = &open.disk {
+            return disk.sync().map_err(number_of);
+        }
         match &open.file {
             Some(file) => host::sync(file).map_err(number_of),
             None => open.opener.sync(&open.path, open.id),
         }
+    }
+
+    /// The smallest piece that an open [`DISK`] is read and written in.
+    pub fn sector(&self, open: u64) -> Result<u64, Errno> {
+        let open = self.known(open)?;
+        open.disk
+            .as_ref()
+            .map(DiskImage::sector)
+            .ok_or(errno::EINVAL)
     }
 
     /// Makes an empty file or a folder (`kind`) at `path`, where nothing may be yet.

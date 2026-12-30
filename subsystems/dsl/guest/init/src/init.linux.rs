@@ -21,6 +21,7 @@ use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
 use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
 
+use crate::attached::{self, Task, Tasks};
 use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
@@ -199,6 +200,7 @@ pub fn main() -> ! {
     if let Err(error) = &end {
         eprintln!("dsl-init: {error}");
     }
+    attached::end();
     // SAFETY: nothing of the guest runs any more, or nothing can.
     unsafe {
         libc::sync();
@@ -236,6 +238,7 @@ fn run() -> io::Result<()> {
         running: BTreeMap::new(),
         shells: BTreeMap::new(),
         leaving: Vec::new(),
+        disks: Tasks::default(),
         is_idle: false,
         time_zone: Vec::new(),
         host_name: String::new(),
@@ -261,6 +264,9 @@ fn run() -> io::Result<()> {
     Ok(())
 }
 
+/// How many places the loop waits at beside those of the systems.
+const FIXED: usize = 4;
+
 /// All that the loop has.
 struct Guest {
     host: Host,
@@ -275,6 +281,8 @@ struct Guest {
     shells: BTreeMap<libc::pid_t, u64>,
     /// The distributions whose disks the host waits for, which something still had when it asked.
     leaving: Vec<String>,
+    /// What is done with the disks that the user gave the distribution.
+    disks: Tasks,
     /// Whether nobody uses the host.
     is_idle: bool,
     /// The host's time zone, by each of its names. None is known without that host.
@@ -301,6 +309,7 @@ impl Guest {
             wait_for(self.signals.fd()),
             wait_for(self.host.fd()),
             wait_for(let_go),
+            wait_for(self.disks.fd()),
         ];
         waits.extend((self.running.values()).map(|one| wait_for(one.notify.as_raw_fd())));
         let asks = |one: &Running| one.programs.as_ref().map_or(-1, Programs::fd);
@@ -319,12 +328,16 @@ impl Guest {
             }
             return Err(fail("waiting"));
         }
-        for ((pid, one), wait) in self.running.iter_mut().zip(&waits[3..]) {
+        for ((pid, one), wait) in self.running.iter_mut().zip(&waits[FIXED..]) {
             if wait.revents != 0 {
+                let was_up = one.up;
                 heard(*pid, one, self.line.report, &mut self.host);
+                if one.up && !was_up {
+                    self.disks.add(Task::Show(*pid));
+                }
             }
         }
-        for (one, wait) in (self.running.values()).zip(&waits[3 + self.running.len()..]) {
+        for (one, wait) in (self.running.values()).zip(&waits[FIXED + self.running.len()..]) {
             let Some(programs) = one.programs.as_ref().filter(|_| wait.revents != 0) else {
                 continue;
             };
@@ -342,6 +355,11 @@ impl Guest {
                 self.asked(asked);
             }
         }
+        if waits[3].revents != 0 {
+            let systems = self.up();
+            self.disks.heard(&systems);
+        }
+        self.go_on_with_disks();
         if self.next_job.is_some_and(|due| due <= Instant::now()) {
             self.next_job = ask_for_jobs(&self.running, Duration::ZERO);
         }
@@ -364,7 +382,27 @@ impl Guest {
             self.ended(pid, status);
         }
         self.remove_disks();
+        self.go_on_with_disks();
         Ok(())
+    }
+
+    /// Whether a system has not its own mounts alone yet.
+    fn one_starts(&self) -> bool {
+        !self.beginning.is_empty() || self.running.values().any(|one| !one.up)
+    }
+
+    /// The first processes of the systems that are up.
+    fn up(&self) -> Vec<libc::pid_t> {
+        let up = self.running.iter().filter(|(_, one)| one.up);
+        up.map(|(systemd, _)| *systemd).collect()
+    }
+
+    /// Does the next thing with the user's disks, unless one is done now.
+    fn go_on_with_disks(&mut self) {
+        let systems = self.up();
+        for done in self.disks.go_on(&systems, self.one_starts()) {
+            self.host.tell(Body::DiskDone(done));
+        }
     }
 
     /// Closes the disks that the host waits for. A distribution that starts has what is mounted of the
@@ -374,7 +412,7 @@ impl Guest {
     /// the host is told so.
     fn remove_disks(&mut self) {
         for id in std::mem::take(&mut self.leaving) {
-            let one_starts = !self.beginning.is_empty() || self.running.values().any(|one| !one.up);
+            let one_starts = self.one_starts();
             let watched = (self.watch.as_ref()).is_some_and(|watch| watch.holds(&id));
             let failure = match disks::remove(&id) {
                 Err(why)
@@ -471,6 +509,8 @@ impl Guest {
                 self.leaving.push(asked.id);
                 self.remove_disks();
             }
+            Body::AttachDisk(asked) => self.disks.add(Task::Attach(asked)),
+            Body::DetachDisk(asked) => self.disks.add(Task::Detach(asked)),
             // With nothing left that runs, the loop is over.
             Body::PowerOff(_) => self.is_ending = true,
             _ => {}
@@ -590,6 +630,12 @@ impl Guest {
         if let Some(one) = self.beginning.remove(&pid) {
             return self.mounted(one, status);
         }
+        if let Some(done) = self.disks.ended(pid) {
+            if let Some(done) = done {
+                self.host.tell(Body::DiskDone(done));
+            }
+            return;
+        }
         let Some(one) = self.running.remove(&pid) else {
             return;
         };
@@ -685,6 +731,7 @@ mod tests {
             running: BTreeMap::new(),
             shells: BTreeMap::new(),
             leaving: Vec::new(),
+            disks: Tasks::default(),
             is_idle: false,
             time_zone: Vec::new(),
             host_name: String::new(),

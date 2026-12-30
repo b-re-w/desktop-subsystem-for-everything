@@ -11,6 +11,7 @@ const TWO: &str = r#"{"version":"0.1.0","unreachable":false,"instances":[
              {"name":"boot-command","switch":false,"value":"date","chosen":true},
              {"name":"hosts-file","switch":true,"value":"on","chosen":false}],
   "shares":[{"name":"drives","on":false},{"name":"Documents","on":true}],"folders":["/srv/work"],
+  "disks":[{"disk":"/dev/sdb","name":"sda","places":["/media/sdbp1"]},{"disk":"/srv/a disk.img","name":"sdb","places":[]}],
   "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,"taken":false,"changeable":true},
            {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,"taken":true,"changeable":true}],
   "desktops":[{"id":"zorin-18-core","name":"Zorin OS 18 Core","recommended":true,"added":true,"keeps_programs":false,"state":"stopped","problem":""},
@@ -27,6 +28,15 @@ fn two() -> (Instance, Instance, Texts) {
     let mut report = Report::parse(TWO).unwrap();
     let zorin = report.instances.pop().unwrap();
     (report.instances.pop().unwrap(), zorin, Texts::new("en"))
+}
+
+#[test]
+fn l_fr16_a_disk_is_shown_where_it_is_and_taken_away_by_its_name() {
+    let (ubuntu, zorin, _) = two();
+    let places: Vec<String> = ubuntu.disks.iter().map(|disk| disk.place()).collect();
+    assert_eq!(places, ["/media/sdbp1", "/dev/sdb"]);
+    assert_eq!(ubuntu.disks[1].detach(), ["unmount", "/srv/a disk.img"]);
+    assert!(zorin.disks.is_empty());
 }
 
 #[test]

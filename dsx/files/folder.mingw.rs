@@ -188,6 +188,11 @@ pub(super) fn sync(file: &File) -> Result<()> {
     opened(file, "", FILE_OPEN, 0, FILE_WRITE_DATA)?.sync_all()
 }
 
+/// [`sync`] of a disk that is a device.
+pub(super) fn sync_device(file: &File) -> Result<()> {
+    file.sync_all()
+}
+
 pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     let end = at
         .checked_add(length)

@@ -18,6 +18,8 @@ final class SettingsTests: XCTestCase {
         {"name":"boot-command","switch":false,"value":"date","chosen":true},\
         {"name":"hosts-file","switch":true,"value":"on","chosen":false}],\
         "shares":[{"name":"Documents","on":true}],"folders":["/Users/me/work"],\
+        "disks":[{"disk":"/dev/disk4","name":"sda","places":["/media/disk4p1"]},\
+        {"disk":"/Users/me/a disk.img","name":"sdb","places":[]}],\
         "ports":[{"port":3000,"program":"node","listening":true,"open":true,"host_port":3000,\
         "taken":false,"changeable":true},\
         {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,\
@@ -199,6 +201,15 @@ final class SettingsTests: XCTestCase {
         subsystem.refusal = nil
         await model.share("Documents", with: model.items[0], false)
         XCTAssertNil(model.refused)
+    }
+
+    func test_l_fr16_a_disk_is_shown_where_it_is_and_taken_away_by_its_name() async {
+        let subsystem = FakeSubsystem([Self.two])
+        let model = await self.model(subsystem)
+        let disks = model.items[0].instance.disks ?? []
+        XCTAssertEqual(disks.map(\.place), ["/media/disk4p1", "/dev/sdb"])
+        await model.detach(disks[1], from: model.items[0])
+        XCTAssertEqual(subsystem.asked, [["unmount", "/Users/me/a disk.img"]])
     }
 
     func test_l_fr17_the_app_checks_and_updates_only_when_it_is_asked() async throws {

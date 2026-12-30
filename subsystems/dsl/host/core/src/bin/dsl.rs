@@ -76,6 +76,16 @@
 //! dsl port <id> <port>[/tcp|/udp] on|off [<host port>]
 //!                          opens or closes one at once, and keeps it so; with another number,
 //!                          that is the one it has on the host. A number alone is a port of TCP
+//! dsl mount <disk> [-d <id>] [--partition <number>] [--type <file system>] [--options <options>]
+//!           [--name <name>]
+//!                          has a distribution read and write a disk that this computer may not: a disk
+//!                          of its own by its name (`\\.\PHYSICALDRIVE1`, `/dev/sdb`, `/dev/disk4`), for
+//!                          which it asks for an administrator's consent, or the file of an image (raw,
+//!                          VHD or VHDX). It is at `/media/<name>` there. Nothing else can use it until it
+//!                          is unmounted or the distribution is off. The options are those of `mount -o`
+//! dsl mount <disk> [-d <id>] --bare
+//!                          only has the disk in the distribution's `/dev`, and mounts nothing of it
+//! dsl unmount [<disk>]     takes it away, or every one, once all that was written is on it
 //! dsl features <id> [list] [--all] [--json]
 //!                          the packages of a distribution that comes as it is used: how much of the
 //!                          disk each takes, how much comes back without it, and when it was used
@@ -117,7 +127,7 @@ use dsl_host_core::running::Running;
 use dsl_host_core::starting::Service;
 use dsl_host_core::systems::desktop_of;
 use dsl_host_core::{
-    choosing, cuda_packages, desktops, features, file_commands, first_user, install, layout,
+    choosing, cuda_packages, desktops, disks, features, file_commands, first_user, install, layout,
     places, ports, settings, update, versions,
 };
 use dsx_api::guest_ports::Port;
@@ -209,6 +219,10 @@ fn main() -> ExitCode {
         (Some(state), ["settings", "--json", "--watch"]) => {
             settings::watch(&state, std::io::stdin(), &mut std::io::stdout())
         }
+        (Some(state), words @ ["mount" | "unmount" | disks::rights::LEND, ..]) => {
+            disks::commands::run(&state, words)
+                .unwrap_or_else(|| Err(format!("usage: {}", disks::commands::USAGE)))
+        }
         (Some(state), words) => file_commands::run(&state, words).unwrap_or_else(|| {
             Err(format!(
                 "usage: {} | dsl list | dsl remove <id> | \
@@ -218,11 +232,12 @@ fn main() -> ExitCode {
              dsl set-up-user <id> [<user>] | dsl open-terminal <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
-             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {} | {}",
+             dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {} | {} | {}",
                 file_commands::USAGE,
                 cuda_packages::USAGE,
                 desktops::USAGE,
-                features::USAGE
+                features::USAGE,
+                disks::commands::USAGE
             ))
         }),
     };

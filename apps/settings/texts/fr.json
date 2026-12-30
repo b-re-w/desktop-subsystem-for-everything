@@ -154,6 +154,8 @@
   "Move_Text": "Les fichiers sont déplacés vers {0}. La distribution est arrêtée pour cela, et l’ancien dossier n’est supprimé qu’une fois tout déplacé.",
   "Storage_Limit": "Limite",
   "Storage_LimitText": "La place maximale que ses fichiers peuvent occuper, par exemple 50GB. Sans limite, ils peuvent occuper tout l’espace libre du lecteur. Une modification s’applique au prochain démarrage.",
+  "Storage_Attached": "Disques connectés",
+  "Storage_Detach": "Détacher",
   "Backup_Title": "Sauvegarder dans un fichier",
   "Backup_Text": "Écrit tous ses fichiers dans un seul fichier. La commande dsl import en refait une distribution.",
   "Backup_Stops": "La distribution est arrêtée pendant l’écriture de ses fichiers.",
