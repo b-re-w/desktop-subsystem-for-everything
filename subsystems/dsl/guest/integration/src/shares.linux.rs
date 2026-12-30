@@ -247,6 +247,8 @@ fn make(root: &Path, tree: &Root, name: &str, seen: Seen) -> io::Result<Made> {
         (c"fmode", "0755"),
         (c"dmode", "0755"),
         (c"records", &records.to_string_lossy()),
+        // Links are links, and one that names a place on a drive of the host leads to it below this.
+        (c"links", "/mnt"),
     ])?;
     let held = another(&placed)?;
     Ok(Made {
