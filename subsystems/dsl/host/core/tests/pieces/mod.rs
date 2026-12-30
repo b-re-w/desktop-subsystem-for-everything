@@ -196,10 +196,15 @@ fn taken(shell: &Shell) -> u64 {
 #[ignore = "needs DSL's kernel and the list of a distribution's pieces"]
 fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
     let shell = fetched("pieces-0", Some("record"));
-    // The first start makes some files that the others read. Both are over once nothing is left that waits to begin.
-    for _ in 0..2 {
+    // The first start makes some files that the others read. Both are over once nothing is left that waits to begin,
+    // and all has come that a start may run: systemd begins to get that only once the distribution is up.
+    let start = |shell: &Shell| {
         shell.must(&["true"]);
         shell.run(&["systemctl", "is-system-running", "--wait"]);
+        has_all_to_start(shell);
+    };
+    for _ in 0..2 {
+        start(&shell);
         shell.power_off();
     }
     let (mut list, pieces) = pieces_of(&shell);
@@ -214,9 +219,9 @@ fn x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one() {
         mib(list.first.len() as u64),
         mib(list.sums.count())
     );
-    // Each piece came by itself here, so what is there now is what was read.
-    shell.must(&["true"]);
-    shell.run(&["systemctl", "is-system-running", "--wait"]);
+    // Each piece came by itself here, so what is there now is what was read. What came for starts meanwhile would pass
+    // for the program's, and the next start would then bring all that the program reads.
+    start(&shell);
     let all = list.sums.count();
     let features = Features::open(list.features.clone()).unwrap();
     // What a program reads that needs much of the image as it begins, in whichever distribution it runs first.

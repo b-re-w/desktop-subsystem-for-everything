@@ -171,9 +171,12 @@ const FSTAB: &str = "\
 # Add other file systems below, as on any computer.
 ";
 
+/// The kernel has this file when it can load modules.
+const HAS_MODULES: &str = "[Unit]\nConditionPathExists=/proc/modules\n";
+
 /// What units have to know of DSL to run in it, once the user turns them on. The network is the
 /// host's: it is there from the start, with no card that a program of the guest could set up.
-const HERE: [(&str, &str); 3] = [
+const HERE: [(&str, &str); 5] = [
     // They would wait two minutes for a card, and hold up whatever comes after the network.
     (
         "systemd/system/systemd-networkd-wait-online.service.d/dsl.conf",
@@ -185,6 +188,13 @@ const HERE: [(&str, &str); 3] = [
     ),
     // It would take the servers' names out of `/etc/resolv.conf`, having found none itself.
     ("NetworkManager/conf.d/dsl.conf", "[main]\ndns=none\n"),
+    // The kernel has all of its parts from the start, and none is loaded into it. systemd sees that by
+    // itself, and starts no program that would find it out.
+    ("systemd/system/modprobe@.service.d/dsl.conf", HAS_MODULES),
+    (
+        "systemd/system/systemd-modules-load.service.d/dsl.conf",
+        HAS_MODULES,
+    ),
 ];
 
 /// Which servers systemd-resolved asks, which reads them from no `resolv.conf` that it writes
@@ -516,6 +526,15 @@ mod tests {
         for name in ["systemd-networkd", "NetworkManager"] {
             let unit = format!("/run/systemd/system/{name}-wait-online.service.d/dsl.conf");
             assert!(text(&entries, &unit).ends_with("ExecStart=\nExecStart=/bin/true\n"));
+        }
+    }
+
+    #[test]
+    fn l_fr3_no_program_looks_for_parts_of_the_kernel_that_it_cannot_load() {
+        let entries = entries(&[], &[]);
+        for unit in ["modprobe@", "systemd-modules-load"] {
+            let path = format!("/run/systemd/system/{unit}.service.d/dsl.conf");
+            assert!(text(&entries, &path).ends_with("\nConditionPathExists=/proc/modules\n"));
         }
     }
 
