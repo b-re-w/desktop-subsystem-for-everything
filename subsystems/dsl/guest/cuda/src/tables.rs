@@ -263,10 +263,11 @@ table!(DEVICES: 0xB105_41E1, [
 /// The runtime does not say what it makes of the proof, and one that refuses it ends with an error
 /// whose words name no reason. So the person is told what it may be before it happens.
 unsafe extern "C" fn integrity(version: u32, seconds: u64, result: *mut u8) -> i32 {
-    match crate::packages::unknown() {
+    static HEARD: std::sync::Once = std::sync::Once::new();
+    HEARD.call_once(|| match crate::packages::unknown() {
         Some(line) => LINES.say_once("integrity", &line),
-        None => LINES.say_once("integrity", REFUSES),
-    }
+        None => LINES.say_once("integrity", crate::service::heard().unwrap_or(REFUSES)),
+    });
     // SAFETY: the caller's pointer, with room for 16 bytes.
     unsafe { wire::integrity(version, seconds, result) }
 }
