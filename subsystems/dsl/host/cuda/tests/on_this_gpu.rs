@@ -1,7 +1,8 @@
-//! The guest's cuBLAS and cuDNN on NVIDIA's own for Windows, on the GPU of this computer. No guest runs: the guest's
-//! libraries are in this process, and what they lend is its own memory. It needs the driver and the CUDA
-//! Toolkit 12 (which has no cuDNN), or what the folder has that DSL_CUDA_STORE names: packages as DSL
-//! fetches them, or the libraries themselves:
+//! The guest's libraries of CUDA on NVIDIA's own for Windows, on the GPU of this computer. No guest runs:
+//! the guest's are in this process, and what they lend is its own memory. It needs the driver, and
+//! what the folder has that DSL_CUDA_STORE names (the libraries themselves, or packages as DSL fetches
+//! them) or else the CUDA Toolkit 12, which has no cuDNN. With DSL_CUDA_FAMILY=13 the libraries are those
+//! of CUDA 13:
 //!
 //!     cargo test --release -p dsl-host-cuda --test on_this_gpu -- --ignored --nocapture --test-threads 1
 //!
@@ -13,7 +14,10 @@ mod fake;
 use cublas::calls::*;
 use cudart::calls::*;
 use cudnn::calls::*;
-use dsl_cuda_calls::{Package, OF_BLAS, OF_DNN, PACKAGES};
+use cumath::fft::calls::*;
+use cumath::solver::calls::*;
+use cumath::sparse::calls::*;
+use dsl_cuda_calls::{Family, Package, OF_BLAS, OF_DNN, PACKAGES};
 use dsl_host_cuda::{published, Opened};
 use fake::{Here, Real, REAL, SLEPT};
 use std::cell::Cell;
@@ -57,6 +61,18 @@ fn real_driver(name: &'static str) -> *const () {
     )
 }
 
+/// The family that is looked at.
+fn family() -> Family {
+    match std::env::var("DSL_CUDA_FAMILY").as_deref() {
+        Ok("13") => Family::Cuda13,
+        _ => Family::Cuda12,
+    }
+}
+
+fn of_family(library: u32) -> &'static Package {
+    &PACKAGES[family().package(library) as usize]
+}
+
 fn real_package(package: &'static Package) -> Opened {
     let store = std::env::var_os("DSL_CUDA_STORE").map_or("none".into(), PathBuf::from);
     let fetched = published::fetched(&store).into_iter();
@@ -67,13 +83,13 @@ fn real_package(package: &'static Package) -> Opened {
     let versions = versions.chain((0..=9).rev().map(|minor| format!("12.{minor}.0")));
     let mut folders = versions.filter_map(|version| published::find(&store, package, &version));
     let has = |folder: &PathBuf| package.files.iter().all(|file| folder.join(file).is_file());
-    let folder = (folders.next())
-        .or_else(|| Some(store.clone()).filter(has))
+    let own = Some(store.clone()).filter(has);
+    let folder = own
+        .or_else(|| folders.next())
         .unwrap_or_else(|| panic!("no {} on this computer", package.what));
     println!("{}: {}", package.what, folder.display());
-    let modules: Vec<_> = (package.files.iter())
-        .map(|file| load(folder.join(file)))
-        .collect();
+    let files = published::files(&folder, package).into_iter();
+    let modules: Vec<_> = files.map(load).collect();
     Opened::Here(Box::new(move |name| {
         let mut found = modules.iter().map(|&module| find(module, name));
         found
@@ -142,7 +158,7 @@ unsafe fn by_the_host_alone(a: u64, b: u64, c: u64) -> impl Fn() {
         u64,
         i32,
     ) -> i32;
-    let Opened::Here(mut find) = real_package(&PACKAGES[OF_BLAS as usize]) else {
+    let Opened::Here(mut find) = real_package(of_family(OF_BLAS)) else {
         unreachable!("it was opened above")
     };
     let create: Create = std::mem::transmute(find("cublasCreate_v2"));
@@ -262,6 +278,7 @@ fn begin() {
         package: real_package,
     };
     let _ = REAL.set(real);
+    cuda::packages::family_is(family());
     cuda::reach(Arc::new(Here {
         serves: fake::with_cuda,
     }));
@@ -709,8 +726,8 @@ impl Native {
     /// The library is NVIDIA's.
     unsafe fn open() -> Self {
         // cuDNN looks for cuBLAS, and finds the one that is loaded.
-        let _ = real_package(&PACKAGES[OF_BLAS as usize]);
-        let Opened::Here(mut open) = real_package(&PACKAGES[OF_DNN as usize]) else {
+        let _ = real_package(of_family(OF_BLAS));
+        let Opened::Here(mut open) = real_package(of_family(OF_DNN)) else {
             unreachable!("it is on this computer")
         };
         let mut find = move |name| {
@@ -1123,4 +1140,202 @@ fn layers() {
 
         assert_eq!(cudnnDestroy(handle), 0);
     }
+}
+
+#[test]
+#[ignore = "it needs NVIDIA's GPU, driver and libraries"]
+fn lfr8_transforms_sparse_products_and_solutions_are_those_of_the_processor() {
+    apart(
+        "lfr8_transforms_sparse_products_and_solutions_are_those_of_the_processor",
+        || {
+            begin();
+            // SAFETY: memory and handles of each.
+            unsafe {
+                transform();
+                sparse_product();
+                solutions();
+            }
+        },
+    );
+}
+
+/// Two transforms of 64 complex numbers, and back.
+unsafe fn transform() {
+    const SIZE: usize = 64;
+    /// `CUFFT_C2C`.
+    const COMPLEX: u32 = 0x29;
+    let from = numbers(SIZE * 4, 6);
+    let want: Vec<f32> = (0..SIZE * 2)
+        .flat_map(|at| {
+            let (batch, k) = (at / SIZE, at % SIZE);
+            let mut sums = [0f64; 2];
+            for n in 0..SIZE {
+                let place = (batch * SIZE + n) * 2;
+                let (re, im) = (f64::from(from[place]), f64::from(from[place + 1]));
+                let angle = -std::f64::consts::TAU * ((k * n) % SIZE) as f64 / SIZE as f64;
+                let (sin, cos) = angle.sin_cos();
+                sums[0] += re * cos - im * sin;
+                sums[1] += re * sin + im * cos;
+            }
+            sums.map(|sum| sum as f32)
+        })
+        .collect();
+    let (at, result) = (there(&from), there(&vec![9.; from.len()]));
+    let mut plan = 0i32;
+    let made = cufftPlan1d((&raw mut plan).cast(), SIZE as i32, COMPLEX, 2);
+    assert_eq!(made, 0);
+    assert_eq!(cufftExecC2C(plan, at, result, -1), 0);
+    near(&here(result, want.len()), &want, "a transform");
+    assert_eq!(cufftExecC2C(plan, result, result, 1), 0);
+    let whole: Vec<f32> = from.iter().map(|one| one * SIZE as f32).collect();
+    near(&here(result, whole.len()), &whole, "the way back");
+    assert_eq!(cufftDestroy(plan), 0);
+}
+
+/// `y = 2 A x - y` for a small matrix that is mostly zeros, with numbers of the program's and the device's.
+unsafe fn sparse_product() {
+    let handle = word(|to| cusparseCreate(to as *mut u8));
+    let integers = |all: &[i32]| {
+        let at = word(|to| cudaMalloc(to, size_of_val(all)));
+        assert_eq!(cudaMemcpy(at, all.as_ptr() as u64, size_of_val(all), 1), 0);
+        at
+    };
+    // Rows of 2, 0, 1 and 2 numbers.
+    let (rows, columns) = (integers(&[0, 2, 2, 3, 5]), integers(&[0, 3, 1, 2, 3]));
+    let values = there(&[1., 2., 3., 4., 5.]);
+    let (x, y) = (there(&[1., 2., 3., 4.]), there(&[1.; 4]));
+    /// `CUSPARSE_INDEX_32I`.
+    const INDEX: u32 = 2;
+    let matrix = word(|to| {
+        let to = to as *mut u8;
+        cusparseCreateCsr(to, 4, 4, 5, rows, columns, values, INDEX, INDEX, 0, 0)
+    });
+    let vector = |at| word(|to| cusparseCreateDnVec(to as *mut u8, 4, at, 0));
+    let (of_x, of_y) = (vector(x), vector(y));
+    let (two, less) = (2f32, -1f32);
+    let (alpha, beta) = ((&raw const two).cast(), (&raw const less).cast());
+    let (room, _) =
+        room(&|to| cusparseSpMV_bufferSize(handle, 0, alpha, matrix, of_x, beta, of_y, 0, 0, to));
+    let went = cusparseSpMV(handle, 0, alpha, matrix, of_x, beta, of_y, 0, 0, room);
+    assert_eq!(went, 0);
+    near(&here(y, 4), &[17., -1., 11., 63.], "a sparse product");
+    assert_eq!(cusparseSetPointerMode(handle, 1), 0);
+    let (alpha, beta) = (there(&[1.]), there(&[0.]));
+    let (alpha, beta) = (alpha as *const u8, beta as *const u8);
+    let went = cusparseSpMV(handle, 0, alpha, matrix, of_x, beta, of_y, 0, 0, room);
+    assert_eq!(went, 0);
+    near(
+        &here(y, 4),
+        &[9., 0., 6., 32.],
+        "one with the device's numbers",
+    );
+    assert_eq!(cusparseDestroySpMat(matrix), 0);
+    assert_eq!(cusparseDestroyDnVec(of_x), 0);
+    assert_eq!(cusparseDestroyDnVec(of_y), 0);
+    assert_eq!(cusparseDestroy(handle), 0);
+}
+
+/// A system of equations, and what a symmetric matrix is made of, which wants room on the host too.
+unsafe fn solutions() {
+    let handle = word(|to| cusolverDnCreate(to as *mut u8));
+    // Column by column.
+    let (matrix, result) = (
+        there(&[2., 1., 1., 1., 3., 2., 1., 0., 0.]),
+        there(&[4., 5., 6.]),
+    );
+    let mut size = 0i32;
+    let to = (&raw mut size).cast();
+    assert_eq!(cusolverDnSgetrf_bufferSize(handle, 3, 3, matrix, 3, to), 0);
+    let work = word(|to| cudaMalloc(to, size as usize * 4));
+    let pivots = word(|to| cudaMalloc(to, 12));
+    let info = word(|to| cudaMalloc(to, 4));
+    assert_eq!(
+        cusolverDnSgetrf(handle, 3, 3, matrix, 3, work, pivots, info),
+        0
+    );
+    assert_eq!(
+        cusolverDnSgetrs(handle, 0, 3, 1, matrix, 3, pivots, result, 3, info),
+        0
+    );
+    near(&here(result, 3), &[8., -1., -11.], "a system of equations");
+
+    let params = word(|to| cusolverDnCreateParams(to as *mut u8));
+    let mut chain = [0f32; 16];
+    for at in 0..4 {
+        chain[at * 5] = 2.;
+        if at > 0 {
+            chain[at * 5 - 1] = -1.;
+            chain[at * 5 - 4] = -1.;
+        }
+    }
+    let (matrix, found) = (there(&chain), there(&[0.; 4]));
+    let (mut device, mut host) = (0usize, 0usize);
+    let (to_device, to_host) = ((&raw mut device).cast(), (&raw mut host).cast());
+    let asked = cusolverDnXsyevd_bufferSize(
+        handle, params, 1, 0, 4, 0, matrix, 4, 0, found, 0, to_device, to_host,
+    );
+    assert_eq!(asked, 0);
+    println!("room for it: {device} on the device and {host} on the host");
+    let work = word(|to| cudaMalloc(to, device.max(1)));
+    let mut own = vec![0u8; host.max(1)];
+    let went = cusolverDnXsyevd(
+        handle,
+        params,
+        1,
+        0,
+        4,
+        0,
+        matrix,
+        4,
+        0,
+        found,
+        0,
+        work,
+        device,
+        own.as_mut_ptr(),
+        host,
+        info,
+    );
+    assert_eq!(went, 0);
+    let want = [1f64, 2., 3., 4.].map(|k| 2. - 2. * (k * std::f64::consts::PI / 5.).cos());
+    near(
+        &here(found, 4),
+        &want.map(|one| one as f32),
+        "the values of a matrix",
+    );
+    assert_eq!(cusolverDnDestroyParams(params), 0);
+    assert_eq!(cusolverDnDestroy(handle), 0);
+}
+
+#[test]
+#[ignore = "it needs NVIDIA's GPU and driver"]
+fn lfr8_a_device_that_is_full_says_so_and_goes_on() {
+    apart("lfr8_a_device_that_is_full_says_so_and_goes_on", || {
+        begin();
+        // SAFETY: words to write, and memory of this test.
+        unsafe {
+            let (mut free, mut total) = (0usize, 0usize);
+            let (to_free, to_total) = ((&raw mut free) as u64, (&raw mut total) as u64);
+            assert_eq!(cudaMemGetInfo(to_free, to_total), 0);
+            println!("{} of {} MiB are free", free >> 20, total >> 20);
+            let mut none = 0u64;
+            /// `cudaErrorMemoryAllocation`.
+            const FULL: i32 = 2;
+            // More than there is, also with the memory of the computer that the driver takes when its own
+            // is full, as a program finds out that it has to give back what it kept.
+            assert_eq!(cudaMalloc((&raw mut none) as u64, total * 64), FULL);
+            let text = std::ffi::CStr::from_ptr(cudaGetErrorString(FULL).cast());
+            println!("the runtime calls it: {}", text.to_string_lossy());
+            assert_eq!(cudaGetLastError(), FULL);
+            let memory = there(&[1., 2.]);
+            assert_eq!(here(memory, 2), [1., 2.]);
+            // A device that this computer has not.
+            let mut count = 0i32;
+            assert_eq!(cudaGetDeviceCount((&raw mut count).cast()), 0);
+            println!("{count} devices");
+            assert_eq!(cudaSetDevice(count), 101);
+            assert_eq!(cudaSetDevice(count - 1), 0);
+            assert_eq!(cudaFree(memory), 0);
+        }
+    });
 }
