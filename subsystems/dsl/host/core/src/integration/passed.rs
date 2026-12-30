@@ -97,7 +97,7 @@ mod tests {
             Some(value.to_owned())
         };
         let guest = |path: &str| match path.strip_prefix('C') {
-            Some(rest) => Ok(format!("/mnt/c{}", &rest[1..].replace(['\\', '-'], "/"))),
+            Some(rest) => Ok(format!("/mnt/c{}", rest[1..].replace(['\\', '-'], "/"))),
             None => Err("nobody sees it".to_owned()),
         };
         let (passed, wrong) = passed(value_of, guest);
