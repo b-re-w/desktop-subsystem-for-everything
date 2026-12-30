@@ -130,17 +130,28 @@ struct hosted_about {
 	long read;
 	long changed;
 	unsigned long size;
-	/* HOSTED_FILE or HOSTED_FOLDER. */
+	/* HOSTED_FILE, HOSTED_FOLDER or HOSTED_LINK. */
 	unsigned int kind;
 	unsigned int links;
 	/* 1 when the host lets nobody write it. */
 	unsigned int read_only;
 	/* The host finds a file by other spellings of its name too. */
 	unsigned int folds;
+	/*
+	 * What a Linux of the host's user (WSL) wrote beside the file: HOSTED_MODE_GIVEN and the bits of its mode, or
+	 * HOSTED_MODE_LOOKED alone for nothing. 0 says nothing: nobody looked.
+	 */
+	unsigned int mode;
+	unsigned int rest;
 };
+
+#define HOSTED_MODE_GIVEN	(1U << 16)
+#define HOSTED_MODE_LOOKED	(1U << 17)
 
 #define HOSTED_FILE	1U
 #define HOSTED_FOLDER	2U
+/* Only in a folder of which file_links was said. */
+#define HOSTED_LINK	3U
 
 /* What a file is opened to do (file_open), either or both, and the place of its end. */
 #define HOSTED_READ	1UL

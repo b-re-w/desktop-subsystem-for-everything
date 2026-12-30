@@ -1168,6 +1168,18 @@ jobs:
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh disks::l_fr16_partitions_of_a_disk_are_mounted_by_their_number
 
+      - name: Make links in a folder of the host
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 25
+        run: bash ../../.scratch/dsl-boot/test.sh links::x_fr21_the_tools_of_developers_make_their_links_in_a_folder_of_the_host 1200
+
+      - name: Have the modes that WSL wrote beside files of the host
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 15
+        run: bash ../../.scratch/dsl-boot/test.sh links::x_fr21_a_mode_that_wsl_wrote_is_the_files_until_the_guest_says_another
+
       - name: Export Ubuntu and import it under another name
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
