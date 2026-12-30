@@ -109,23 +109,56 @@ DSW는 어느 호스트에서나 자기 NT 커널을 둔다(INTENT D12, 2026-12-
 | W9 | GPU 드라이버 | W-FR-7 | W5와, 렌더러를 `dsx/`로 옮기는 일(L13) |
 | W10 | 소리, 카메라, USB, 프린터, 배터리 드라이버 | W-FR-8 | W7 |
 
-### DSG 작업 계획 (2026-12-26 기준)
+### DSG 작업 계획 (2026-12-30 기준)
 
-DSG도 커널과 사용자 영역을 따로 시작할 수 있다. 사용자 영역의 라이브러리와 Metal은 커널 없이도 짓고 시험할 수 있는 부분이 있기 때문이다.
+DSG의 일은 셋으로 나뉘고, 서로 다른 사람이 맡는다(2026-12-30 소유자).
 
-| ID | 작업 | 요구사항 | 상태 또는 기다리는 것 |
+| 몫 | 하는 일 | 맡은 곳 | 번호 |
 |---|---|---|---|
-| G1 | XNU를 호스트 프로그램으로 켜기 | G-FR-1, G-FR-6 | 진행 중(`feat/dsg-xnu`, 첫 부분은 develop에 있다). Windows와 Linux의 x86_64에서 스케줄러, IOKit, BSD 쪽이 시작되고 첫 프로그램 `/sbin/launchd`를 불러오려는 데까지 간다. 프로그램의 코드를 돌리는 부분은 아직 없어서 거기서 스스로 멈춘다(실행 51864393944). 다음은 앱의 격리 칸 안에서 커널로 들어가는 문이다. Windows에서 말없이 끝난 적이 한 번 있고(코드 139) 원인은 모른다. ARM64는 아직이다 |
-| G2 | 사용자 영역의 바탕: 공개된 `dyld`, `Libsystem`, `objc4`, `libdispatch`를 Apple의 SDK 없이 짓는다 | G-FR-2, G-FR-6 | 시작했다(2026-12-26) |
-| G3 | Metal: 앱의 `metallib`를 번역해 Vulkan으로 그린다 | G-FR-3 | 첫 부분이 `develop`에 있다(2026-12-26): CI의 소프트웨어 Vulkan으로 첫 장면을 그린다. 나머지 기능과 실제 GPU에서의 확인이 남았다 |
-| G4 | 첫 프로그램을 XNU 위에서 돌리기, launchd | G-FR-1, G-FR-2 | G1의 첫 프로세스, G2 |
-| G5 | CoreFoundation, Foundation, Swift 런타임 | G-FR-2 | G2 |
-| G6 | CoreGraphics, CoreText, Core Animation | G-FR-2 | G2, G3 |
-| G7 | AppKit과 macOS 앱의 창 | G-FR-2 | G5, G6 |
-| G8 | UIKit, SwiftUI, iOS 앱 | G-FR-4 | G7 |
-| G9 | x86 호스트에서 ARM 코드 번역 | G-FR-4 | G4 |
-| G10 | 소리와 영상 | G-FR-2 | G5 |
-| G11 | macOS 호스트에서 Apple의 프레임워크 쓰기 | G-FR-2 | G4와 실제 Mac |
+| 커널 | XNU를 호스트 프로그램으로 켜고 게스트 프로그램의 코드를 돌린다 | DSX (아직 맡은 사람 없음) | G1, G4, G9 |
+| GalapagOS | Apple의 코드 없이 만드는 사용자 영역과 데스크톱 | OpenGalapagOS (Claude Duet) | G2, G3, G5~G8, G10 |
+| Apple 시스템 통합 | 사용자가 가져온 Apple의 iOS, iPadOS, macOS를 계층으로 끼운다 | 따로 맡긴다. iOS부터 한다 | GA1~GA14, G11 |
+
+만나는 자리는 계층의 목록(INTENT D14) 하나다. 코드에서는 `subsystems/dsg/host/layers/`의 `Layer`다. 이 목록을 바꾸는 일만 GalapagOS와 Apple 시스템 통합이 함께 정하고, 나머지는 서로 기다리지 않는다.
+
+**커널과 GalapagOS**
+
+| ID | 작업 | 요구사항 | 맡은 곳 | 상태 또는 기다리는 것 |
+|---|---|---|---|---|
+| G1 | XNU를 호스트 프로그램으로 켜기 | G-FR-1, G-FR-6 | DSX (아직 맡은 사람 없음) | 진행 중(`feat/dsg-xnu`, 첫 부분은 develop에 있다). Windows와 Linux의 x86_64에서 스케줄러, IOKit, BSD 쪽이 시작되고 첫 프로그램 `/sbin/launchd`를 불러오려는 데까지 간다. 프로그램의 코드를 돌리는 부분은 아직 없어서 거기서 스스로 멈춘다(실행 51864393944). 다음은 앱의 격리 칸 안에서 커널로 들어가는 문이다. Windows에서 말없이 끝난 적이 한 번 있고(코드 139) 원인은 모른다. ARM64는 아직이다 |
+| G2 | 사용자 영역의 바탕: 공개된 `dyld`, `Libsystem`, `objc4`, `libdispatch`를 Apple의 SDK 없이 짓는다 | G-FR-2, G-FR-6 | OpenGalapagOS | 시작했다(2026-12-26) |
+| G3 | Metal: 앱의 `metallib`를 번역해 Vulkan으로 그린다 | G-FR-3 | OpenGalapagOS | 첫 부분이 `develop`에 있다(2026-12-26): CI의 소프트웨어 Vulkan으로 첫 장면을 그린다. 나머지 기능과 실제 GPU에서의 확인이 남았다 |
+| G4 | 첫 프로그램을 XNU 위에서 돌리기, launchd | G-FR-1, G-FR-2 | DSX (아직 맡은 사람 없음) | G1의 첫 프로세스, G2 |
+| G5 | CoreFoundation, Foundation, Swift 런타임 | G-FR-2 | OpenGalapagOS | G2 |
+| G6 | CoreGraphics, CoreText, Core Animation | G-FR-2 | OpenGalapagOS | G2, G3 |
+| G7 | AppKit과 macOS 앱의 창 | G-FR-2 | OpenGalapagOS | G5, G6 |
+| G8 | UIKit, SwiftUI, iOS 앱 | G-FR-4 | OpenGalapagOS | G7 |
+| G9 | x86 호스트에서 ARM 코드 번역 | G-FR-4 | DSX (아직 맡은 사람 없음) | G4 |
+| G10 | 소리와 영상 | G-FR-2 | OpenGalapagOS | G5 |
+
+**Apple 시스템 통합**
+
+iOS를 먼저 하고, iPadOS와 macOS가 그 뒤다(2026-12-30 소유자). GA1~GA6은 커널을 기다리지 않는다. GA7부터는 G1의 ARM64가 프로그램의 코드를 돌려야 한다. iOS는 arm64뿐이기 때문이다.
+
+| ID | 작업 | 요구사항 | 끝났다고 볼 기준 | 상태 또는 기다리는 것 |
+|---|---|---|---|---|
+| GA1 | 계층을 고르는 모델: 기본은 모두 Galapagos의 것, 함께 바뀌는 계층, 되돌리기, 약관 확인 | G-FR-9 | 시작 코드의 시험이 통과하고, 고른 것이 파일로 남는다 | 첫 부분이 `feat/dsg-apple-layers`에 있다 |
+| GA2 | iOS 이미지를 어디서 받고 무엇을 읽을 수 있는지 확인한다. 소스와 문서만 본다 | G-FR-9 | 배포 경로, 파일의 종류, 암호가 걸린 부분과 그 열쇠를 Apple이 어떻게 주는지가 RESEARCH에 있다 | 없음. iOS 18부터 시스템 이미지에 암호가 걸려 있다(Q46). 답이 나오기 전에는 푸는 코드를 쓰지 않는다 |
+| GA3 | 사용자가 가진 파일이나 Apple의 배포 경로에서 받아 읽기: 이미지, APFS, cryptex, dyld 공유 캐시 | G-FR-9 | 확인하기 전에는 아무것도 받지 않는다. 고른 계층의 파일만 남고, 되돌리면 모두 없어진다 | GA2와 Q46의 답 |
+| GA4 | 커널과 판 맞추기: iOS 26.5의 커널이 고정한 XNU(`xnu-12377.121.6`)와 얼마나 같은지 | G-FR-7 | 맞는 iOS 판이 적혀 있고, 다른 판은 까닭과 함께 거절한다 | 없음. 지금은 판의 숫자가 같으면 맞는 것으로 본다 |
+| GA5 | 공개된 XNU에 없는 것의 목록: Apple의 바이너리가 부르는 시스템 콜, Mach 메시지, `sysctl`, 비공개 확장(AMFI, Sandbox 등) | G-FR-9 | 목록마다 우리 커널이 답할지, 드라이버로 만들지, 그 계층을 포기할지가 적혀 있다 | GA3. Q44의 앞 절반이다 |
+| GA6 | 계층의 경계: UIKit, SpringBoard, 서비스가 서로 무엇을 부르는지 공유 캐시에서 읽는다 | G-FR-9 | `Layer::needs`의 짐작이 읽은 것으로 바뀐다 | GA3 |
+| GA7 | Apple의 `dyld`와 `libSystem`으로 iOS의 명령줄 프로그램 하나를 DSG의 커널에서 돌린다 | G-FR-1, G-FR-9 | 고치지 않은 프로그램 하나가 한 줄을 쓰고 끝난다. 서명은 건너뛰지 않고 확인한다 | GA3, GA5, G1의 ARM64 |
+| GA8 | iOS의 launchd와 서비스 | G-FR-9 | 데스크톱이 기대하는 서비스가 켜진 채로 남는다 | GA7 |
+| GA9 | 화면, 터치, 소리: iOS가 기대하는 드라이버를 호스트의 화면과 입력에 잇는다 | G-FR-9, X-FR-8 | iOS가 그린 그림 하나가 호스트 창에 나온다 | GA8 |
+| GA10 | Metal: iOS의 그림을 호스트의 Vulkan으로 | G-FR-3, G-FR-9 | Metal로 그린 화면이 호스트 GPU에서 나온다 | GA9, G3의 번역기 |
+| GA11 | iOS DE: SpringBoard를 데스크톱으로 띄우고, 앱마다 호스트 창으로 나눈다 | G-FR-8, G-FR-9 | DE 설정에서 iOS를 고르면 SpringBoard가 뜨고, 되돌리면 Galapagos 데스크톱이 앱과 데이터 그대로 돌아온다 | GA9, GA10 |
+| GA12 | iPadOS DE | G-FR-9 | GA11과 같다 | GA11 |
+| GA13 | macOS DE: AppKit과 WindowServer, Dock과 Finder | G-FR-9 | GA11과 같다. 고정한 판이 macOS 26 계열인 동안에는 x86_64 호스트에서도 번역 없이 할 수 있는지 먼저 본다 | GA8, GA10 |
+| GA14 | App Store | G-FR-10 | 고르면 설치되어 열리고, 로그인이 거절되면 Apple의 답이 보인다 | GA11이나 GA13, Q45 |
+| G11 | macOS 호스트에서 Apple의 프레임워크 쓰기 | G-FR-2 | 호스트에 있는 프레임워크로 앱이 뜬다 | G4와 실제 Mac |
+
+이 몫에서 지킬 선은 INTENT D14에 있다: Apple의 파일을 싣거나 나누어 주지 않는다. 받기 전에 약관을 보이고 확인받는다. 꾸민 기기 정보를 만들지 않는다. 암호나 서명 검사를 깨는 코드를 넣지 않는다.
 
 ### 먼저 잴 것과 남은 측정
 
@@ -166,6 +199,7 @@ DSX의 각 서브시스템이 같은 구조로 iOS에서 돌 수 있는지 알�
 | Q42 | DSW가 Windows의 커널을 돌리는 것이 Windows 사용권에 맞는가. Linux 호스트에서 시작하는 것은 정했다(2026-12-26 소유자). 2.c절은 기능을 따로 떼어 쓰거나 가상화하는 것과 역공학을 금지하고, 2.d절은 물리 장치나 가상 장치 하나에 설치하는 것을 허락한다. 커널을 고치지 않아도 우리의 구조가 그 장치에 드는지는 분명하지 않으므로, 배포하기 전에 우리가 판단해 적는다 |
 | Q44 | Apple의 구성 요소를 DSG의 커널 위에서 돌리는 방법과 계층을 나눌 수 있는 자리. 공개된 XNU와 Apple이 싣는 커널의 차이(비공개 확장, 신뢰 검사, SPTM/TXM), WindowServer와 Metal을 호스트의 GPU에 잇는 드라이버, x86 호스트의 번역을 알아내야 한다(G-FR-9, R34) |
 | Q45 | App Store가 Apple 기기가 아닌 곳에서 받아들여지는 길이 있는가. 지금은 기기 등록과 로그인에서 막힌다는 보고뿐이다(G-FR-10, R34) |
+| Q46 | iOS와 macOS의 시스템 이미지는 iOS 18과 macOS 15부터 Apple의 암호 보관 형식(AEA)이다. 이미지 안에 열쇠를 받는 주소가 있고, 공개된 도구들은 판마다 하나인 열쇠를 받아 연다. 이것을 쓰는 것이 "암호를 깨지 않는다"(INTENT D14)에 맞는가. 정하기 전에는 사용자가 이미 풀어 둔 폴더나 붙여 둔 볼륨만 연다(GA2, GA3) |
 | Q43 | 작업 관리자의 "(Sandbox)" 표시. X-FR-12는 작업 관리자에서도 샌드박스임이 보여야 한다고 정했다. 작업 관리자의 이름은 앱의 서명된 파일 안에서 오므로, 그것을 바꾸면 앱의 파일을 고치지 않는다는 X-NFR-4를 어긴다. 창 제목, 시작 메뉴, 작업 표시줄, 설치된 앱 목록에는 표시한다 |
 
 ## 다시 확인할 것

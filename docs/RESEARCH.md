@@ -955,4 +955,8 @@ Windows의 그래픽과 연산이 모두 API 원격 하나의 방식으로 맞�
 4. 구성 요소를 하나만 Apple의 것으로 바꾸는 것은 경계에 달려 있다. Apple의 프레임워크는 서로 공개되지 않은 기호와 메시지로 이어져 있고(AppKit과 WindowServer 등), 모두 dyld의 공유 캐시 하나에 묶여 배포된다. 그래서 공개 API만으로 이어지는 자리에서 나누고, 그러지 못하는 것은 한 계층으로 묶어 함께 바꾼다. 어디서 나뉘는지는 만들어 보기 전에는 모른다.
 5. iPadOS와 iOS는 VM용으로 나온 판이 없고 실제 기기의 칩에 묶여 있어 macOS보다 훨씬 어렵다.
 
-**결정.** INTENT D14와 D26에 적는다. 순서는 macOS를 먼저, iPadOS와 iOS는 그 뒤로 한다.
+**iOS를 VM에서 켜는 예.** [vphone-cli](https://github.com/Lakr233/vphone-cli)(MIT)는 Apple Silicon Mac의 Hypervisor.framework에서 가상 iPhone을 켜고 화면까지 보인다. 보안 연구와 디버깅용이고, 부팅 롬과 보안 칩을 대신하는 자기 구현(OpenAVB, OpenSEP)을 쓴다. Apple 기기에서만 된다. iOS의 데스크톱이 실제 iPhone의 칩 없이 뜬다는 근거이지만, 우리 구조에는 VM이 없고 그 도구가 고치는 부분을 그대로 쓸 수 없다.
+
+**iOS와 macOS 이미지의 암호.** iOS 18과 macOS 15부터 시스템 이미지는 AEA 파일이고, [ipsw 도구의 설명](https://blacktop.github.io/ipsw/docs/guides/aea)에 따르면 열쇠는 iOS와 macOS의 판마다 하나씩이다. 이것을 쓸지는 정하지 않았다(PROJECT Q46).
+
+**결정.** INTENT D14와 D26에 적는다. 순서는 iOS를 먼저, iPadOS와 macOS는 그 뒤로 한다(2026-12-30 소유자).
