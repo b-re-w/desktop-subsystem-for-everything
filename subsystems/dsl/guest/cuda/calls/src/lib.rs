@@ -640,6 +640,45 @@ mod tests {
         assert_eq!(address("cuMemcpy", 12000, false), Ok("cuMemcpy"));
     }
 
+    /// NCCL's published source, 2.32.7, made with CUDA 12.9 for Linux. Those it launches kernels by take what C
+    /// passes in another way and are not in the table.
+    #[test]
+    fn lfr8_every_function_nccl_calls_of_the_runtime_is_carried() {
+        let calls = "
+            cudaDeviceCanAccessPeer cudaDeviceDisablePeerAccess
+            cudaDeviceEnablePeerAccess cudaDeviceGetAttribute cudaDeviceGetPCIBusId
+            cudaDeviceSetLimit cudaDeviceSynchronize cudaDriverGetVersion
+            cudaEventCreate cudaEventCreateWithFlags cudaEventDestroy
+            cudaEventElapsedTime cudaEventQuery cudaEventRecord cudaEventSynchronize
+            cudaFree cudaFreeAsync cudaFreeHost cudaFuncGetAttributes
+            cudaFuncSetAttribute cudaGetDevice cudaGetDeviceCount
+            cudaGetDriverEntryPoint cudaGetDriverEntryPointByVersion cudaGetErrorString
+            cudaGetFuncBySymbol cudaGetLastError cudaGraphAddDependencies
+            cudaGraphAddDependencies_v2 cudaGraphAddEventRecordNode
+            cudaGraphRetainUserObject cudaHostAlloc cudaHostGetDevicePointer
+            cudaHostRegister cudaHostUnregister cudaIpcCloseMemHandle
+            cudaIpcGetMemHandle cudaIpcOpenMemHandle cudaLaunchHostFunc cudaMalloc
+            cudaMallocAsync cudaMallocFromPoolAsync cudaMallocHost cudaMemPoolCreate
+            cudaMemPoolDestroy cudaMemPoolSetAttribute cudaMemcpy cudaMemcpyAsync
+            cudaMemcpyBatchAsync cudaMemset cudaMemsetAsync
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor cudaPointerGetAttributes
+            cudaRuntimeGetVersion cudaSetDevice cudaStreamCreateWithFlags
+            cudaStreamDestroy cudaStreamGetCaptureInfo_v2 cudaStreamGetCaptureInfo_v3
+            cudaStreamGetId cudaStreamIsCapturing cudaStreamSynchronize
+            cudaStreamUpdateCaptureDependencies cudaStreamUpdateCaptureDependencies_v2
+            cudaStreamWaitEvent cudaThreadExchangeStreamCaptureMode cudaUserObjectCreate
+            cudaGetDeviceProperties_v2";
+        let absent: Vec<&str> = RUNTIME
+            .lines()
+            .filter_map(|line| line.strip_prefix("absent "))
+            .flat_map(|names| names.split(' '))
+            .collect();
+        let table = runtime().unwrap();
+        for name in calls.split_whitespace() {
+            assert!(table.exports(name) && !absent.contains(&name), "{name}");
+        }
+    }
+
     #[test]
     fn lfr8_every_function_pytorch_calls_of_cublas_has_what_its_name_says() {
         let table = blas().unwrap();

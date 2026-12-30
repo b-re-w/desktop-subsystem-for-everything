@@ -255,6 +255,18 @@ fn lfr8_both_apis_are_one_program_on_one_device() {
         let at = (&raw const own) as u64;
         assert_eq!(cudaPointerGetAttributes(about.as_mut_ptr() as u64, at), 0);
         assert_eq!((about[0], about[1] as i32), (0, -2));
+        // Copies in a batch, between memory the driver knows nothing of, in the order of the lists.
+        let (from, mut to) = ([1u64, 2], [0u64; 2]);
+        let dsts = [&raw mut to[1], &raw mut to[0]].map(|at| at as u64);
+        let srcs = [&raw const from[0], &raw const from[1]].map(|at| at as u64);
+        let sizes = [8usize; 2];
+        let batch = |count| {
+            let [dsts, srcs] = [&dsts, &srcs].map(|list| list.as_ptr() as u64);
+            cudaMemcpyBatchAsync(dsts, srcs, sizes.as_ptr() as u64, count, 0, 0, 0, 0, 0)
+        };
+        assert_ne!(batch(0), 0);
+        assert_eq!((batch(2), cudaDeviceSynchronize()), (0, 0));
+        assert_eq!(to, [2, 1]);
         // A call that is not there says so by name.
         assert_eq!(cudaCreateTextureObject(), 801);
         let mut free = 1u64;
