@@ -344,7 +344,7 @@ public class InstallTests
         Assert.Equal(new[]
         {
             @"move a D:\linux\a", "limit a 80GB", "limit a none",
-            @"export a D:\a.tar.gz --gzip", @"export a D:\a.tar.xz --xz", @"export a D:\a.tar",
+            @"export a D:\a.tar.gz --gzip --stop", @"export a D:\a.tar.xz --xz --stop", @"export a D:\a.tar --stop",
         }, program.Asked);
     }
 

@@ -43,6 +43,7 @@ use super::buffer_link::{BufferEvent, Shows};
 use super::clips::{self, Clips, Gives, HostRead, Offer};
 use super::drag::{Drag, Told};
 use super::guests::{Guest, GuestEvent, Hears};
+use super::paths::Paths;
 use super::tasks::{self, App, Tasks, GUEST, KEY_MAPS};
 use crate::integration::menu;
 
@@ -312,7 +313,7 @@ pub struct Screen {
 
 impl Screen {
     /// Connects to the desktop the session names (`WAYLAND_DISPLAY`).
-    pub fn connect(door: &Door, events: Receiver<Event>) -> Result<Screen, String> {
+    pub fn connect(door: &Door, events: Receiver<Event>, paths: &Paths) -> Result<Screen, String> {
         program_names::set(NAMES);
         let (to_says, says) = channel();
         let bell = Arc::clone(&door.bell);
@@ -345,7 +346,7 @@ impl Screen {
             drawn,
             tasks: Tasks::default(),
             guests: HashMap::new(),
-            clips: Arc::default(),
+            clips: Arc::new(Mutex::new(Clips::reaching(paths.clone()))),
             gives: Gives::default(),
             drag: None,
             ended: false,

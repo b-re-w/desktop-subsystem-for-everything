@@ -38,7 +38,7 @@ const LONGEST_LINE: usize = 32_767;
 
 /// Where the host shows the distributions' files.
 #[cfg_attr(not(windows), allow(dead_code))]
-const SHOWN_AT: &str = r"\\dsx";
+pub(crate) const SHOWN_AT: &str = r"\\dsx";
 
 type Key = [u8; 32];
 

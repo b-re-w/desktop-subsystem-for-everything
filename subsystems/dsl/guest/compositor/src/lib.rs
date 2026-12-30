@@ -13,6 +13,7 @@ pub mod frame;
 pub mod gfx;
 pub mod keymap;
 pub mod loans;
+pub mod maximize;
 pub mod picture;
 pub mod text;
 pub mod units;
