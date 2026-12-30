@@ -15,7 +15,7 @@ use dsx_process::terminal::{to_guest_path, to_host_path, PathPlaces, SharedFolde
 use super::shares::{host_folders, Chosen, Shares};
 
 /// Where the guest has the drives.
-const DRIVES_AT: &str = "/mnt";
+pub(crate) const DRIVES_AT: &str = "/mnt";
 
 /// The folder a shell is asked to start in, as the local API says it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -179,6 +179,8 @@ pub struct State {
     pub pointer: PointerHandle<State>,
     pub touch: TouchHandle<State>,
     pub input: input::Input,
+    /// Where the maximize button is in the title bars the apps draw.
+    maximize: crate::maximize::Buttons,
     pub text: text_input::TextInputs,
     pub clips: clips::Clips,
     pub pen: pen::Pen,
@@ -293,6 +295,7 @@ impl State {
             monitors: Vec::new(),
             host_places_popups: false,
             apps: crate::apps::Apps::of_this_system(),
+            maximize: crate::maximize::Buttons::kept(),
             compositor: CompositorState::new_v6::<State>(&dh),
             shm: ShmState::new::<State>(&dh, SHM_FORMATS),
             dmabuf: DmabufState::new(),
