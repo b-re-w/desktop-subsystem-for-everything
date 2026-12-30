@@ -1067,6 +1067,53 @@ pkill -f 'sleep 600'
     );
 }
 
+/// What systemd makes of an `/etc/rc.local`.
+const RC_LOCAL: &str = "/run/systemd/generator/multi-user.target.wants/rc-local.service";
+
+/// Checks that the devices are whose the distribution's own files say, and that systemd's program for it
+/// is in the state `state`.
+fn devices_are_theirs(shell: &Shell, state: &str) {
+    let ask = "stat --format='%n %a %U %G' /dev/net/tun /dev/fuse /dev/loop-control";
+    let said = shell.must(&["sh", "-c", ask]);
+    let theirs = [
+        "/dev/net/tun 666 root root",
+        "/dev/fuse 666 root root",
+        "/dev/loop-control 660 root disk",
+    ];
+    assert_eq!(said.lines().collect::<Vec<_>>(), theirs);
+    let unit = "systemd-tmpfiles-setup-dev.service";
+    assert_eq!(shell.states(&[unit]), [state]);
+}
+
+/// Checks what a start leaves out or does later, and writes files for which the next one does not.
+fn leaves_out_what_changes_nothing(shell: &Shell) {
+    devices_are_theirs(shell, "inactive");
+    // The record of the start is there soon after, on a systemd that writes one.
+    let record = "systemd-update-utmp.service";
+    if shell.run(&["systemctl", "cat", record]).status.success() {
+        shell.wait_for_unit(record, "active");
+        assert!(shell.must(&["who", "-b"]).contains("system boot"));
+        assert!(shell.must(&["last", "reboot"]).starts_with("reboot"));
+    }
+    shell.script(&format!(
+        "test ! -e {RC_LOCAL}\n\
+         printf '#!/bin/sh\\n' > /etc/rc.local\n\
+         chmod +x /etc/rc.local\n\
+         systemctl daemon-reload\n\
+         test -L {RC_LOCAL}\n\
+         echo 'c /dev/mine 0600 root root - 10:200' > /etc/tmpfiles.d/mine.conf"
+    ));
+}
+
+/// Checks that the start after that had what those files ask for.
+fn has_what_the_user_wrote(shell: &Shell) {
+    shell.must(&["test", "-L", RC_LOCAL]);
+    shell.must(&["test", "-c", "/dev/mine"]);
+    // A line that asks for more than an owner and a mode has systemd's program run as on any computer.
+    devices_are_theirs(shell, "active");
+    shell.must(&["rm", "/etc/rc.local", "/etc/tmpfiles.d/mine.conf"]);
+}
+
 /// Of what a distribution could run, only what its user turned on starts with it, and nobody waits
 /// for that.
 #[test]
@@ -1126,6 +1173,7 @@ fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them()
     assert!(!shell.run(&is_enabled).status.success());
     shell.power_off();
     let without = opens();
+    leaves_out_what_changes_nothing(&shell);
 
     let units = r#"
 set -e
@@ -1151,6 +1199,7 @@ systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd
     shell.wait_for_unit("hangs.service", "activating");
     shell.wait_for_unit("early.service", "activating");
     shell.wait_for_unit("fails.service", "failed");
+    has_what_the_user_wrote(&shell);
     let own = ["mine.service", "needed.service", "online.service"];
     for unit in own.into_iter().chain(TURNED_ON) {
         shell.wait_for_unit(unit, "active");
