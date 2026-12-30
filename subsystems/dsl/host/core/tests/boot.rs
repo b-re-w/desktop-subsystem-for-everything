@@ -185,6 +185,7 @@ struct Shell {
     programs: PathBuf,
     state: PathBuf,
     id: String,
+    asks: stuck::Asks,
 }
 
 impl Shell {
@@ -373,6 +374,7 @@ impl Shell {
 impl Shell {
     /// Shuts the distribution down, which ends DSL. The next command starts both.
     fn power_off(&self) {
+        self.asks.close();
         // The distribution's default user may be one who is not allowed to.
         self.run_as(None, &AS_ROOT, &["systemctl", "poweroff"]);
         if let Ok(Some(service)) = starting::Service::connect(&self.state) {
@@ -436,6 +438,7 @@ fn shell(name: &str) -> Shell {
         programs,
         state,
         id,
+        asks: stuck::Asks::default(),
     }
 }
 
@@ -1089,7 +1092,9 @@ fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them()
     let opens = || {
         let begin = Instant::now();
         shell.must(&["true"]);
-        begin.elapsed()
+        let took = begin.elapsed();
+        shell.opens_beside();
+        took
     };
     opens();
     assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
@@ -1165,6 +1170,7 @@ systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd
                udisks2 && systemctl mask cron";
     shell.must(&["sh", "-c", off]);
     shell.power_off();
+    opens();
     // One is still on, and by its end the others would have begun.
     shell.wait_for_unit("fails.service", "failed");
     let off = [
