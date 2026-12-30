@@ -26,7 +26,9 @@
 #include <linux/kernel.h>
 #include <linux/miscdevice.h>
 #include <linux/mm_types.h>
+#include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/oom.h>
 #include <linux/pid.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
