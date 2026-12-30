@@ -1410,6 +1410,11 @@ impl Manager {
             }
         }
         self.tell_program(link, Body::ClipOffer(answer));
+        if self.out.is_some() {
+            // The app it was over last hears that it left, wherever it goes from here.
+            let told = self.drag.as_mut().map(|drag| drag.moved(None, |_| None));
+            self.drag_tells(told.unwrap_or_default());
+        }
     }
 
     /// Another program of the desktop wants a part of what an app drags.

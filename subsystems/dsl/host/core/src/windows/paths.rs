@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::integration::shares::Chosen;
-use crate::integration::shell_folder::{Places, DRIVES_AT};
+use crate::integration::shell_folder::Places;
+#[cfg(windows)]
+use crate::integration::shell_folder::DRIVES_AT;
 
 /// Finds files by what each distribution sees of the host now.
 #[derive(Clone)]
