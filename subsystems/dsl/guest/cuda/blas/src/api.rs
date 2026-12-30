@@ -1,6 +1,7 @@
 //! The functions that are more than a call of the host's.
 
-use crate::{error, give, on_device, said, said_mut, sizes, wire, Ordering, ANY, LINES};
+use crate::{error, give, on_device, said, said_mut, wire, Ordering, ANY, LINES};
+use dsl_cuda_calls::sizes;
 
 /// `cublasPointerMode_t` and `cublasLtPointerMode_t`.
 const HOST: u32 = 0;
@@ -156,6 +157,56 @@ pub mod exports {
         said.there.remove(&handle);
         said.streams.remove(&handle);
         result
+    }
+
+    pub unsafe fn cublasGetProperty(which: u32, value: u64) -> i32 {
+        match dsl_cuda_joined::version(dsl_cuda_calls::OF_BLAS).get(which as usize) {
+            Some(&number) if value != 0 => {
+                give(value, number as i32);
+                0
+            }
+            _ => error::INVALID_VALUE,
+        }
+    }
+
+    pub unsafe fn cublasGetStatusName(status: u32) -> *const u8 {
+        let name = match status {
+            0 => c"CUBLAS_STATUS_SUCCESS",
+            1 => c"CUBLAS_STATUS_NOT_INITIALIZED",
+            3 => c"CUBLAS_STATUS_ALLOC_FAILED",
+            7 => c"CUBLAS_STATUS_INVALID_VALUE",
+            8 => c"CUBLAS_STATUS_ARCH_MISMATCH",
+            11 => c"CUBLAS_STATUS_MAPPING_ERROR",
+            13 => c"CUBLAS_STATUS_EXECUTION_FAILED",
+            14 => c"CUBLAS_STATUS_INTERNAL_ERROR",
+            15 => c"CUBLAS_STATUS_NOT_SUPPORTED",
+            16 => c"CUBLAS_STATUS_LICENSE_ERROR",
+            _ => c"unknown status",
+        };
+        name.as_ptr().cast()
+    }
+
+    pub unsafe fn cublasGetStatusString(status: u32) -> *const u8 {
+        let text = match status {
+            0 => c"success",
+            1 => c"not initialized",
+            3 => c"out of memory",
+            7 => c"invalid value",
+            8 => c"unsupported architecture",
+            11 => c"mapping error",
+            13 => c"execution failed",
+            14 => c"internal error",
+            15 => c"not supported",
+            16 => c"license error",
+            _ => c"unknown status",
+        };
+        text.as_ptr().cast()
+    }
+
+    pub unsafe fn cublasLtGetVersion() -> usize {
+        let mut version = 0usize;
+        wire::lt_version((&raw mut version).cast());
+        version
     }
 
     pub unsafe fn cublasSetStream_v2(handle: u64, stream: u64) -> i32 {

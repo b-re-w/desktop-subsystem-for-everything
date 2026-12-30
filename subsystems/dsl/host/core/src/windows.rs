@@ -3,7 +3,8 @@
 //!
 //! A compositor in each distribution hands its apps' windows over a connection of its own
 //! ([`guests`]), and this side makes them windows of the host's desktop. On a Linux host the
-//! apps' GPU buffers come beside it as they are ([`buffer_link`]) and go to the host's Wayland. On a
+//! apps' GPU buffers come beside it as they are ([`buffer_link`]) and go to the host's Wayland, and
+//! where no GPU draws the pictures do that the guest drew in memory it shares. On a
 //! Windows host the service hands the connections to a program of the user's desktop (`dsl-wm`),
 //! which reads the apps' own memory and has a program for each app's windows, and a renderer for what
 //! the apps draw with the GPU.
@@ -68,7 +69,7 @@ mod host {
     use std::path::Path;
     use std::sync::{mpsc, Arc};
 
-    use dsl_base_protocol::{BUFFERS_LINK, WINDOWS_LINK};
+    use dsl_base_protocol::{BUFFERS_LINK, PICTURES_LINK, WINDOWS_LINK};
     use dsx_process::link_listener::Carries;
     use dsx_transport::Stop;
 
@@ -90,7 +91,7 @@ mod host {
     struct Shown {
         stop: Stop,
         door: Door,
-        _buffers: Buffers,
+        _pictures: [Buffers; 2],
         links: Vec<(String, String)>,
     }
 
@@ -128,12 +129,14 @@ mod host {
             .map_err(|e| said("the windows' thread ended", &e))??;
 
         let at = |name: &str| (name.to_owned(), channels::link(state, name));
-        let links = vec![at(WINDOWS_LINK), at(BUFFERS_LINK)];
+        let links = vec![at(WINDOWS_LINK), at(BUFFERS_LINK), at(PICTURES_LINK)];
         // First, as it finds out whether another service of this state has the places.
         let mut listener = channels::bind(&links[0].1, Carries::Frames, Caller::Guest)
             .map_err(|e| said("no socket for the apps' windows", &e))?;
         let taken = Buffers::take(Path::new(&links[1].1), Arc::new(door.clone()))
             .map_err(|e| said("no socket for the apps' pictures", &e))?;
+        let shared = Buffers::share(Path::new(&links[2].1), Arc::new(door.clone()))
+            .map_err(|e| said("no socket for the memory of the apps' pictures", &e))?;
         let stop = Stop::new();
         let stopped = stop.clone();
         let hears = Counted {
@@ -150,7 +153,7 @@ mod host {
         Ok(Shown {
             stop,
             door,
-            _buffers: taken,
+            _pictures: [taken, shared],
             links,
         })
     }
@@ -164,9 +167,15 @@ mod host {
             match show(running.state, &running.looking) {
                 Ok(now) => self.shown = Some(now),
                 // The rest of DSL works without a desktop, as on a server.
-                Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),
+                Err(why) => {
+                    eprintln!("dsl-hostd: the apps have no windows: {why}");
+                    return Ok(Given::default());
+                }
             }
-            Ok(Given::default())
+            Ok(Given {
+                arguments: vec!["--link-memory".to_owned(), format!("{PICTURES_LINK}=write")],
+                ..Given::default()
+            })
         }
 
         fn links(&self) -> Vec<(String, String)> {

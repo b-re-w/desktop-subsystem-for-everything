@@ -29,7 +29,7 @@ mod image;
 mod joined;
 mod launch;
 mod memory;
-mod packages;
+pub mod packages;
 mod sharing;
 mod tables;
 

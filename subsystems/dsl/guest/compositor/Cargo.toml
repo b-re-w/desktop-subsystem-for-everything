@@ -17,6 +17,10 @@ path = "src/main.rs"
 [dependencies]
 dsl-base-protocol = { path = "../../protocol/base" }
 dsx-guest-windows = { path = "../../../../dsx/protocol/guest_windows" }
+# Where a file of the host's is, by the distribution's mounts.
+dsl-run = { path = "../run" }
+# A folder as a stream.
+dsx-files = { path = "../../../../dsx/files" }
 # PNG, as the core writes it.
 dsx-base = { path = "../../../../dsx/base" }
 # The control protocol's messages, which the windows' definition uses.

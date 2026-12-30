@@ -236,6 +236,17 @@ pub fn kernel(key: u64) -> Result<u64, i32> {
     Ok(function)
 }
 
+/// The kernel itself that the program knows by `key`, which is the same on every device.
+pub fn whole_kernel(key: u64) -> Result<u64, i32> {
+    crate::begin()?;
+    let mut kernel = 0u64;
+    // SAFETY: a word to write.
+    match unsafe { wire::kernel_of((&raw mut kernel).cast(), key) } {
+        0 => Ok(kernel),
+        error => Err(error),
+    }
+}
+
 /// Forgets which kernels are where: a device was begun anew.
 pub fn forget() {
     let mut known = KNOWN.write().unwrap_or_else(|held| held.into_inner());

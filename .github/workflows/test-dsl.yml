@@ -18,6 +18,8 @@
 #     `dsl shell` opens shells in it, `apt` reaches the network and installs packages, and the
 #     services the user turned on start again with it; Docker from Ubuntu's own packages runs
 #     containers; and a second Ubuntu runs beside it, which starts, ends and is set up by itself
+#     Its apps open windows on Windows' desktop, and on Linux on x86_64 on one without a screen that the
+#     test plays. A run with windows_of_both opens them in Ubuntu 26.04 too
 #     A run with only_windows is for a kernel that stands still: nothing else is built, no app
 #     draws, and a test that waits for such a kernel is looked at and ended at once
 #   desktops, for a run that is asked for some, has the boot job add each to that Ubuntu instead of
@@ -61,6 +63,11 @@ on:
         type: string
         required: false
         default: ""
+      windows_of_both:
+        description: "Open the windows of apps of Ubuntu 26.04 too, and not of Ubuntu 24.04 alone"
+        type: boolean
+        required: false
+        default: false
   # Another workflow runs it as one of its jobs.
   workflow_call:
     inputs:
@@ -357,7 +364,7 @@ jobs:
       - name: Check the guest's CUDA libraries
         run: |
           # The names programs load CUDA and NVML by.
-          for library in libcuda.so.1 libnvidia-ml.so.1 libcudart.so.12 libcublas.so.12 libcublasLt.so.12 libcudnn.so.9; do
+          for library in libcuda.so.1 libnvidia-ml.so.1 libcudart.so.12 libcudart.so.13 libcublas.so.12 libcublas.so.13 libcublasLt.so.12 libcublasLt.so.13 libcudnn.so.9 libcufft.so.11 libcufft.so.12 libcusparse.so.12 libcusolver.so.11 libcusolver.so.12; do
             llvm-readelf -d "dsl-cuda-libraries/$library" | grep -F "[$library]"
           done
           # The versions the calls are linked by.
@@ -377,6 +384,16 @@ jobs:
           has libcublas.so.12 cublasCreate_v2 cublasSgemm_v2 cublasGemmStridedBatchedEx
           has libcublasLt.so.12 cublasLtMatmul cublasLtMatmulDescCreate
           has libcudnn.so.9 cudnnBackendExecute cudnnConvolutionForward cudnnGetVersion
+          has libcudart.so.13 cudaMalloc cudaStreamGetCaptureInfo __cudaGetKernel __cudaLaunchKernel
+          has libcublas.so.13 cublasCreate_v2 cublasSetSmCountTarget
+          has libcublasLt.so.13 cublasLtMatmul cublasLtGetVersion
+          has libcufft.so.11 cufftXtExec cufftXtMakePlanMany
+          has libcufft.so.12 cufftXtExec cufftXtMakePlanMany
+          has libcusparse.so.12 cusparseSpMM cusparseSpMV
+          has libcusolver.so.11 cusolverDnXsyevd cusolverDnSgetrf
+          has libcusolver.so.12 cusolverDnXgeev cusolverDnSgetrf
+          # A name that is another function now is there once, and the older one is not.
+          if llvm-nm -D --defined-only dsl-cuda-libraries/libcudart.so.12 | grep _in13; then exit 1; fi
           # A loader opens this one before any other library, for every program: it needs nothing.
           llvm-nm -D --undefined-only dsl-cuda-libraries/dsl-audit.so > "$RUNNER_TEMP/needs"
           if [ -s "$RUNNER_TEMP/needs" ]; then echo "dsl-audit.so needs:"; cat "$RUNNER_TEMP/needs"; exit 1; fi
@@ -925,7 +942,7 @@ jobs:
 
       # The test of X11 apps says when it is not there. The others go on.
       - name: Download the guest's X server
-        if: runner.os == 'Windows' && !inputs.only_windows
+        if: (runner.os == 'Windows' || matrix.os == 'ubuntu-latest') && !inputs.only_windows
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -969,10 +986,10 @@ jobs:
            cargo rustc --release -p dsl-host-kernel --bin dsl-process "${says[@]}" "${static[@]}")
           cp "subsystems/dsl/target/release/dsl-kernel$end" "subsystems/dsl/target/release/dsl-process$end" "$programs"
           if [ "$RUNNER_OS" = Linux ]; then cp dsx/target/release/dsx-process-guard "$programs"; fi
-          cp "subsystems/dsl/target/release/dsl$end" "subsystems/dsl/target/release/dsl-hostd$end" "$programs"
+          cp subsystems/dsl/target/release/{"dsl$end","dsl-hostd$end","dsl-open$end"} "$programs"
           cp "subsystems/dsl/target/release/dsl-cuda$end" "$programs"
           if [ "$RUNNER_OS" = Windows ]; then
-            cp subsystems/dsl/target/release/{dsl-open,dsl-wm,dsl-app-window}.exe "$programs"
+            cp subsystems/dsl/target/release/{dsl-wm,dsl-app-window}.exe "$programs"
             # The names of the functions, which a debugger looks for beside the programs.
             cp subsystems/dsl/target/release/{dsl_kernel,dsl_process}.pdb "$programs"
           fi
@@ -1182,7 +1199,7 @@ jobs:
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run
 
       - name: Open a Wayland app and an X11 app of Ubuntu
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (runner.os == 'Windows' || matrix.os == 'ubuntu-latest') }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
@@ -1197,16 +1214,37 @@ jobs:
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture 900
 
       - name: Open apps from a shell of Ubuntu
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (runner.os == 'Windows' || matrix.os == 'ubuntu-latest') }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window
 
       - name: Open X11 apps in Ubuntu without an X server
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (runner.os == 'Windows' || matrix.os == 'ubuntu-latest') }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server
+
+      # The same tests on the image of the other release, whose GTK, Mutter, portals and systemd are newer.
+      - name: Open the windows of the second Ubuntu's apps
+        if: >-
+          ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.windows_of_both && !matrix.desktop
+          && (runner.os == 'Windows' || matrix.os == 'ubuntu-latest') }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 60
+        run: |
+          read -r sum url < <(awk -v id="$SECOND" -v arch=${{ matrix.arch }} '$1 == id && $2 == arch { print $4, $7 }' distros/pins)
+          image="$DSL_TEST_IMAGE.second"
+          curl -fL --retry 3 -o "$image" "$url"
+          echo "$sum  $image" | sha256sum -c
+          export DSL_TEST_IMAGE="$image" DSL_TEST_DISTRIBUTION="$SECOND"
+          failed=
+          for test in a_wayland_app_and_an_x11_app_each_open_one_window l_fr6_an_app_that_a_shell_starts_opens_its_window \
+            an_x11_app_opens_in_a_distribution_without_an_x_server; do
+            bash ../../.scratch/dsl-boot/test.sh "windows::l_fr4_$test" || failed=1
+          done
+          rm -f "$image"
+          [ -z "$failed" ]
 
       - name: Start the services the user turned on in Ubuntu
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}

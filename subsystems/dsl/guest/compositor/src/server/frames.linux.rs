@@ -40,6 +40,7 @@ use smithay::wayland::shm::with_buffer_contents;
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::direct::Direct;
+use super::drawn::Drawn;
 use super::memory::Memory;
 use super::mixed::{has_renderer, Mixed};
 use super::pictures::{Pictures, Screen};
@@ -736,7 +737,7 @@ impl State {
                 let memory = Memory::new(host.clone(), key);
                 Ok(Box::new(Mixed::new(memory, has_renderer())))
             } else if direct {
-                Direct::open().map(|direct| Box::new(direct) as Box<dyn Screen>)
+                own_screen(self.host_takes_gpu)
             } else {
                 // The host says next that it reads the apps' memory. Its renderer is not called before
                 // an app draws with the GPU.
@@ -771,6 +772,18 @@ impl State {
             }
         }
     }
+}
+
+/// What draws on a Linux host: the GPU, or the processor where the GPU does not or its pictures are not
+/// shown.
+fn own_screen(gpu: bool) -> io::Result<Box<dyn Screen>> {
+    if gpu {
+        match Direct::open() {
+            Ok(direct) => return Ok(Box::new(direct)),
+            Err(why) => eprintln!("dsl-compositor: the windows are drawn without the GPU: {why}"),
+        }
+    }
+    Ok(Box::new(Drawn::open()?))
 }
 
 /// Lays the layers into an image the host does not show now, and says which.

@@ -122,6 +122,7 @@ impl Clips {
         for file in &mut files {
             // A path of one distribution, or of the host, leads nowhere in another.
             file.path.clear();
+            file.place.clear();
         }
         #[cfg(any(windows, target_os = "linux"))]
         if let (Holder::Host(there), Some(paths)) = (&held.holder, &self.paths) {
@@ -266,7 +267,9 @@ impl Clips {
         let about = files
             .iter()
             .map(|path| {
-                let about = std::fs::metadata(path).ok().filter(|about| about.is_file());
+                let about = std::fs::metadata(path).ok();
+                let folder = about.as_ref().is_some_and(std::fs::Metadata::is_dir);
+                let about = about.filter(std::fs::Metadata::is_file);
                 ClipFile {
                     name: path
                         .file_name()
@@ -274,7 +277,8 @@ impl Clips {
                         .unwrap_or_default(),
                     size: about.as_ref().map_or(0, std::fs::Metadata::len),
                     size_known: about.is_some(),
-                    path: String::new(),
+                    folder,
+                    ..ClipFile::default()
                 }
             })
             .collect();
@@ -430,6 +434,15 @@ impl Clips {
             _there: there,
         })
     }
+}
+
+/// Opens a file or a folder of the user's for a guest that pastes it and has no path to it.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn open(path: &std::path::Path) -> io::Result<Box<dyn Read + Send>> {
+    if std::fs::metadata(path)?.is_dir() {
+        return Ok(Box::new(dsx_files::folder_stream::Packer::new(path)?));
+    }
+    Ok(Box::new(std::fs::File::open(path)?))
 }
 
 /// Reads a clip of a guest's from beginning to end.

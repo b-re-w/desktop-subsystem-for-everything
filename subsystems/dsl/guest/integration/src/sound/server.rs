@@ -141,7 +141,7 @@ fn whose(process: u32, name: Option<&str>) -> u32 {
 
 /// Tells the kernel that a stream of a client plays, until what this gives is dropped: the host does not
 /// put an app that is heard behind other programs while the user sees no window of it.
-fn plays(process: u32) -> Option<States> {
+fn tell_heard(process: u32) -> Option<States> {
     let name = std::fs::read_to_string(format!("/proc/{process}/comm")).ok();
     let process = whose(process, name.as_deref());
     let said = States::open().and_then(|states| {
@@ -1331,7 +1331,7 @@ impl Server {
                 .is_none_or(|line| line.speakers != speakers || line.spec != spec)
             {
                 drop(state);
-                told.get_or_insert_with(|| plays(out.process));
+                told.get_or_insert_with(|| tell_heard(out.process));
                 let heard = line.take().and_then(|line| line.heard);
                 line = Some(Line::open(
                     self.host.sound,

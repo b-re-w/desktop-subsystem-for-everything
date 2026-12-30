@@ -12,7 +12,6 @@
 use cuda as _;
 
 mod api;
-mod sizes;
 
 use dsl_cuda_calls::wire::{Reader, Writer};
 use dsl_cuda_calls::OF_BLAS;

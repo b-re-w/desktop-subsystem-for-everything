@@ -52,6 +52,7 @@ dsl-cuda-calls = { path = "../../guest/cuda/calls" }
 dsl-guest-cuda = { path = "../../guest/cuda" }
 dsl-guest-cuda-blas = { path = "../../guest/cuda/blas" }
 dsl-guest-cuda-dnn = { path = "../../guest/cuda/dnn" }
+dsl-guest-cuda-math = { path = "../../guest/cuda/math" }
 dsl-guest-cuda-runtime = { path = "../../guest/cuda/runtime" }
 dsl-guest-nvml = { path = "../../guest/cuda/nvml" }
 dsl-cuda-link = { path = "../../guest/cuda/link" }

@@ -90,6 +90,68 @@ mod compiler {
         })
     }
 
+    #[no_mangle]
+    pub unsafe extern "C" fn cudaLaunchCooperativeKernel(
+        func: u64,
+        grid: Shape,
+        block: Shape,
+        args: u64,
+        shared: usize,
+        stream: u64,
+    ) -> i32 {
+        let Ok(shared) = u32::try_from(shared) else {
+            return noted(error::INVALID_VALUE);
+        };
+        noted(match parts::kernel(func) {
+            // SAFETY: as above.
+            Ok(function) => unsafe {
+                driver::cuLaunchCooperativeKernel(
+                    function, grid.x, grid.y, grid.z, block.x, block.y, block.z, shared, stream,
+                    args,
+                )
+            },
+            Err(error) => error,
+        })
+    }
+
+    /// What a program compiled by CUDA 13 asks once for each of its kernels.
+    #[no_mangle]
+    pub unsafe extern "C" fn __cudaGetKernel(to: *mut u64, func: u64) -> i32 {
+        noted(match parts::whole_kernel(func) {
+            Ok(kernel) => {
+                // SAFETY: the compiler's own place.
+                unsafe { to.write(kernel) };
+                0
+            }
+            Err(error) => error,
+        })
+    }
+
+    /// And how it runs them. The driver takes a kernel where it takes a function.
+    #[no_mangle]
+    pub unsafe extern "C" fn __cudaLaunchKernel(
+        kernel: u64,
+        grid: Shape,
+        block: Shape,
+        args: u64,
+        shared: usize,
+        stream: u64,
+    ) -> i32 {
+        let Ok(shared) = u32::try_from(shared) else {
+            return noted(error::INVALID_VALUE);
+        };
+        noted(match crate::begin() {
+            // SAFETY: the driver's handle, which it looks at, and the addresses of the arguments.
+            Ok(()) => unsafe {
+                driver::cuLaunchKernel(
+                    kernel, grid.x, grid.y, grid.z, block.x, block.y, block.z, shared, stream,
+                    args, 0,
+                )
+            },
+            Err(error) => error,
+        })
+    }
+
     /// The configuration is the driver's: the shape of the grid and of a block, the bytes of shared
     /// memory, the stream and the attributes are in the same places, and mean the same.
     #[no_mangle]

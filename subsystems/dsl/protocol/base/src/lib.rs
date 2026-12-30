@@ -59,6 +59,9 @@ pub const X_SERVER: &str = "Xwayland";
 
 /// The name it reaches the link of its buffers by, which only a Linux host serves.
 pub const BUFFERS_LINK: &str = "dsl-buffers";
+/// The name it reaches the link of the pictures by that it draws with the processor, for a Linux host
+/// where no GPU draws. Each connection carries the memory of one, which the host may write.
+pub const PICTURES_LINK: &str = "dsl-pictures";
 
 /// Encodes `body` as one frame.
 pub fn encode(body: Body) -> Vec<u8> {

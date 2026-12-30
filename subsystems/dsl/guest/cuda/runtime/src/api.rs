@@ -145,6 +145,10 @@ pub mod exports {
         noted(wire::cudaGetDeviceProperties_v2(prop, device))
     }
 
+    pub unsafe fn cudaGetDeviceProperties_in13(prop: *mut u8, device: i32) -> i32 {
+        noted(wire::cudaGetDeviceProperties_in13(prop, device))
+    }
+
     pub unsafe fn cudaDeviceGetAttribute(value: *mut u8, attr: u32, device: i32) -> i32 {
         noted(wire::cudaDeviceGetAttribute(value, attr, device))
     }
@@ -213,6 +217,16 @@ pub mod exports {
         noted(match parts::kernel(key) {
             Ok(function) => {
                 give(to, function);
+                0
+            }
+            Err(error) => error,
+        })
+    }
+
+    pub unsafe fn cudaGetKernel(to: u64, key: u64) -> i32 {
+        noted(match parts::whole_kernel(key) {
+            Ok(kernel) => {
+                give(to, kernel);
                 0
             }
             Err(error) => error,
@@ -445,7 +459,91 @@ pub mod exports {
         give(attributes + 4, device);
         give(attributes + 8, there);
         give(attributes + 16, here);
+        if cfg!(feature = "cuda13") {
+            // Its structure goes on, with nothing yet.
+            give(attributes + 24, [0u64; 8]);
+        }
         0
+    }
+
+    /// Where `count` bytes of a variable are, from `offset` on.
+    unsafe fn within(key: u64, offset: usize, count: usize) -> Result<u64, i32> {
+        begin()?;
+        let (mut at, mut size) = (0u64, 0usize);
+        match wire::variable((&raw mut at).cast(), (&raw mut size).cast(), key) {
+            0 if offset.checked_add(count).is_some_and(|end| end <= size) => Ok(at + offset as u64),
+            0 => Err(error::INVALID_VALUE),
+            error => Err(error),
+        }
+    }
+
+    pub unsafe fn cudaMemcpyToSymbol(
+        key: u64,
+        from: u64,
+        count: usize,
+        offset: usize,
+        _kind: u32,
+    ) -> i32 {
+        noted(match within(key, offset, count) {
+            Ok(_) if count == 0 => 0,
+            Ok(at) => driver::cuMemcpy(at, from, count),
+            Err(error) => error,
+        })
+    }
+
+    pub unsafe fn cudaMemcpyFromSymbol(
+        to: u64,
+        key: u64,
+        count: usize,
+        offset: usize,
+        _kind: u32,
+    ) -> i32 {
+        noted(match within(key, offset, count) {
+            Ok(_) if count == 0 => 0,
+            Ok(at) => driver::cuMemcpy(to, at, count),
+            Err(error) => error,
+        })
+    }
+
+    /// It has had no effect since CUDA 12.4.
+    pub unsafe fn cudaDeviceSetSharedMemConfig(_config: u32) -> i32 {
+        0
+    }
+
+    pub unsafe fn cudaGraphConditionalHandleCreate(
+        to: u64,
+        graph: u64,
+        value: u32,
+        flags: u32,
+    ) -> i32 {
+        on_device!(driver::cuGraphConditionalHandleCreate(
+            to,
+            graph,
+            crate::context(),
+            value,
+            flags
+        ))
+    }
+
+    pub unsafe fn cudaGraphAddNode_v2(
+        node: u64,
+        graph: u64,
+        after: u64,
+        edges: u64,
+        count: usize,
+        params: u64,
+    ) -> i32 {
+        noted(match crate::nodes::for_driver(params) {
+            Ok(mut described) => {
+                let at = described.as_mut_ptr() as u64;
+                let result = driver::cuGraphAddNode_v2(node, graph, after, edges, count, at);
+                if result == 0 {
+                    crate::nodes::answer(params, &described);
+                }
+                result
+            }
+            Err(error) => error,
+        })
     }
 
     pub unsafe fn cudaIpcOpenEventHandle(event: u64, handle: Bytes<64>) -> i32 {
@@ -520,6 +618,59 @@ pub mod exports {
             cuGraphNodeGetDependencies(node, nodes, count);
         cudaGraphNodeGetType(node: u64, kind: u64) => cuGraphNodeGetType(node, kind);
 
+        cudaGraphNodeGetDependencies_v2(node: u64, nodes: u64, edges: u64, count: u64) =>
+            cuGraphNodeGetDependencies_v2(node, nodes, edges, count);
+        cudaGraphRetainUserObject(graph: u64, object: u64, count: u32, flags: u32) =>
+            cuGraphRetainUserObject(graph, object, count, flags);
+        cudaGraphReleaseUserObject(graph: u64, object: u64, count: u32) =>
+            cuGraphReleaseUserObject(graph, object, count);
+        cudaUserObjectCreate(to: u64, data: u64, end: u64, count: u32, flags: u32) =>
+            cuUserObjectCreate(to, data, end, count, flags);
+        cudaUserObjectRetain(object: u64, count: u32) => cuUserObjectRetain(object, count);
+        cudaUserObjectRelease(object: u64, count: u32) => cuUserObjectRelease(object, count);
+        cudaDeviceGetGraphMemAttribute(device: i32, which: u32, value: u64) =>
+            cuDeviceGetGraphMemAttribute(device, which, value);
+        cudaDeviceSetGraphMemAttribute(device: i32, which: u32, value: u64) =>
+            cuDeviceSetGraphMemAttribute(device, which, value);
+
+        cudaKernelSetAttributeForDevice(kernel: u64, which: u32, value: i32, device: i32) =>
+            cuKernelSetAttribute(which, value, kernel, device);
+        cudaLibraryLoadData(
+            library: u64, code: u64, options: u64, values: u64, count: u32,
+            library_options: u64, library_values: u64, library_count: u32
+        ) => cuLibraryLoadData(
+            library, code, options, values, count, library_options, library_values, library_count
+        );
+        cudaLibraryLoadFromFile(
+            library: u64, name: u64, options: u64, values: u64, count: u32,
+            library_options: u64, library_values: u64, library_count: u32
+        ) => cuLibraryLoadFromFile(
+            library, name, options, values, count, library_options, library_values, library_count
+        );
+        cudaLibraryUnload(library: u64) => cuLibraryUnload(library);
+        cudaLibraryGetKernel(kernel: u64, library: u64, name: u64) =>
+            cuLibraryGetKernel(kernel, library, name);
+        cudaLibraryGetKernelCount(count: u64, library: u64) =>
+            cuLibraryGetKernelCount(count, library);
+        cudaLibraryEnumerateKernels(kernels: u64, count: u32, library: u64) =>
+            cuLibraryEnumerateKernels(kernels, count, library);
+        cudaLibraryGetGlobal(at: u64, size: u64, library: u64, name: u64) =>
+            cuLibraryGetGlobal(at, size, library, name);
+        cudaLibraryGetManaged(at: u64, size: u64, library: u64, name: u64) =>
+            cuLibraryGetManaged(at, size, library, name);
+        cudaLibraryGetUnifiedFunction(at: u64, library: u64, name: u64) =>
+            cuLibraryGetUnifiedFunction(at, library, name);
+
+        cudaMemAdvise_v2(at: u64, size: usize, advice: u32, location: u64) =>
+            cuMemAdvise_v2(at, size, advice, location);
+        cudaMemPrefetchAsync_v2(at: u64, size: usize, location: u64, flags: u32, stream: u64) =>
+            cuMemPrefetchAsync_v2(at, size, location, flags, stream);
+        cudaMemset2D(at: u64, pitch: usize, value: i32, width: usize, height: usize) =>
+            cuMemsetD2D8_v2(at, pitch, value as u8, width, height);
+        cudaMemset2DAsync(
+            at: u64, pitch: usize, value: i32, width: usize, height: usize, stream: u64
+        ) => cuMemsetD2D8Async(at, pitch, value as u8, width, height, stream);
+
         cudaIpcCloseMemHandle(at: u64) => cuIpcCloseMemHandle(at);
         cudaIpcGetEventHandle(handle: u64, event: u64) => cuIpcGetEventHandle(handle, event);
         cudaIpcGetMemHandle(handle: u64, at: u64) => cuIpcGetMemHandle(handle, at);
@@ -530,6 +681,9 @@ pub mod exports {
         cudaStreamAddCallback(stream: u64, function: u64, data: u64, flags: u32) =>
             cuStreamAddCallback(stream, function, data, flags);
         cudaStreamBeginCapture(stream: u64, mode: u32) => cuStreamBeginCapture_v2(stream, mode);
+        cudaStreamBeginCaptureToGraph(
+            stream: u64, graph: u64, nodes: u64, edges: u64, count: usize, mode: u32
+        ) => cuStreamBeginCaptureToGraph(stream, graph, nodes, edges, count, mode);
         cudaStreamCreate(stream: u64) => cuStreamCreate(stream, 0);
         cudaStreamCreateWithFlags(stream: u64, flags: u32) => cuStreamCreate(stream, flags);
         cudaStreamCreateWithPriority(stream: u64, flags: u32, priority: i32) =>
@@ -539,6 +693,9 @@ pub mod exports {
         cudaStreamGetCaptureInfo_v2(
             stream: u64, status: u64, id: u64, graph: u64, nodes: u64, count: u64
         ) => cuStreamGetCaptureInfo_v2(stream, status, id, graph, nodes, count);
+        cudaStreamGetCaptureInfo_v3(
+            stream: u64, status: u64, id: u64, graph: u64, nodes: u64, edges: u64, count: u64
+        ) => cuStreamGetCaptureInfo_v3(stream, status, id, graph, nodes, edges, count);
         cudaStreamGetFlags(stream: u64, flags: u64) => cuStreamGetFlags(stream, flags);
         cudaStreamGetPriority(stream: u64, priority: u64) => cuStreamGetPriority(stream, priority);
         cudaStreamIsCapturing(stream: u64, status: u64) => cuStreamIsCapturing(stream, status);
@@ -546,6 +703,9 @@ pub mod exports {
         cudaStreamSynchronize(stream: u64) => cuStreamSynchronize(stream);
         cudaStreamUpdateCaptureDependencies(stream: u64, nodes: u64, count: usize, flags: u32) =>
             cuStreamUpdateCaptureDependencies(stream, nodes, count, flags);
+        cudaStreamUpdateCaptureDependencies_v2(
+            stream: u64, nodes: u64, edges: u64, count: usize, flags: u32
+        ) => cuStreamUpdateCaptureDependencies_v2(stream, nodes, edges, count, flags);
         cudaStreamWaitEvent(stream: u64, event: u64, flags: u32) =>
             cuStreamWaitEvent(stream, event, flags);
         cudaThreadExchangeStreamCaptureMode(mode: u64) => cuThreadExchangeStreamCaptureMode(mode);

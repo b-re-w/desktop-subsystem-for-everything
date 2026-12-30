@@ -7,6 +7,8 @@ pub mod clips;
 pub mod devices;
 #[path = "server/direct.linux.rs"]
 pub mod direct;
+#[path = "server/drawn.linux.rs"]
+mod drawn;
 #[path = "server/frames.linux.rs"]
 pub mod frames;
 #[path = "server/input.linux.rs"]
@@ -146,6 +148,8 @@ pub struct State {
     apps_waiting: Vec<UnixStream>,
     /// It reads the apps' own memory, which it is lent with this.
     pub loans: Option<Key>,
+    /// The host's desktop shows buffers of the GPU, or did not say yet.
+    pub host_takes_gpu: bool,
     pub pictures: Option<Pictures>,
     pub kept: KeptSurfaces,
     /// The apps' GPU buffers, with the images they are.
@@ -286,6 +290,7 @@ impl State {
             apps_connected: Arc::default(),
             apps_waiting: Vec::new(),
             loans: None,
+            host_takes_gpu: true,
             pictures: None,
             kept: HashMap::new(),
             buffers: HashMap::new(),
@@ -560,6 +565,10 @@ impl State {
                 })
             })
             .collect();
+        let takes_gpu = !formats.is_empty();
+        if std::mem::replace(&mut self.host_takes_gpu, takes_gpu) != takes_gpu {
+            self.open_graphics();
+        }
         let Some(mut pictures) = self.pictures.take() else {
             return;
         };

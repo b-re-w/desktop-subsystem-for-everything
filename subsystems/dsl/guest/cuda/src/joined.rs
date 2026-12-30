@@ -75,7 +75,7 @@ pub extern "C" fn dsl_cuda_lend_file(address: u64, len: u64) -> bool {
     matches!(LINES.lend_file(address, len, len), Some((alike, true)) if alike == len)
 }
 
-/// The first three numbers of the version of package `which` that this program came with.
+/// The first three numbers of the version of library `which` that this program came with.
 ///
 /// # Safety
 ///
