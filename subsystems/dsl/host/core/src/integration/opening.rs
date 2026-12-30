@@ -14,6 +14,8 @@ use dsl_integration_protocol::{
     answer, decode, encode, send, Apps, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
     OpenShell, Opened, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
+#[cfg(windows)]
+use dsl_integration_protocol::{OpenWindow, WindowProgram};
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
 
@@ -210,6 +212,8 @@ impl Opening {
                 let _ = send(&mut *connection, Body::MemoryUse(used));
                 return;
             }
+            #[cfg(windows)]
+            Ok(Some(Body::OpenWindow(asked))) => return self.window(connection, owed, asked),
             Ok(Some(Body::WatchDistributions(_))) => {
                 return self.tell_distributions(connection, owed);
             }
@@ -311,6 +315,47 @@ impl Opening {
             // Either side may leave at any time.
             let _ = shells::pass(connection, shell);
         }
+    }
+
+    /// An app's window gets a process, which the program at the other end starts.
+    #[cfg(windows)]
+    fn window(&self, mut connection: Box<dyn Connection>, owed: Owed, asked: OpenWindow) {
+        let request = asked.request;
+        let programs = self.programs.as_ref().ok_or("no app has programs here");
+        let opens = programs
+            .map_err(str::to_owned)
+            .and_then(|programs| Ok((programs, programs.window_opens(&asked.app)?)));
+        let mut given = WindowProgram {
+            request,
+            ..Default::default()
+        };
+        match &opens {
+            Ok((_, window)) => {
+                given.program = window.program.display().to_string();
+                match &window.parent {
+                    Ok(parent) => given.parent = *parent,
+                    Err(why) => given.why.clone_from(why),
+                }
+            }
+            Err(why) => given.why.clone_from(why),
+        }
+        let told = send(&mut *connection, Body::WindowProgram(given));
+        drop(owed);
+        let (Ok((programs, window)), Ok(())) = (opens, told) else {
+            return;
+        };
+        // What the window is to be a child of stays until this is over, or whoever asked is gone.
+        let Ok(Ok(Some(Body::WindowStarted(started)))) =
+            connection.recv(None).map(|frame| decode(&frame))
+        else {
+            return;
+        };
+        let runs = programs.window_runs(&window.name, started.process);
+        let opened = Opened {
+            request,
+            error: runs.err().unwrap_or_default(),
+        };
+        let _ = send(&mut *connection, Body::Opened(opened));
     }
 
     fn memory(&self, request: u64) -> MemoryUse {

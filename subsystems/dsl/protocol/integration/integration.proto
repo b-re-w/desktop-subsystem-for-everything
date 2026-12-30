@@ -62,6 +62,12 @@ message Envelope {
     ChangeFeatures change_features = 38;
     // A program of a distribution to the host, over a link of its own.
     Starts starts = 39;
+    // The program that shows the windows to the service, on a connection of its own for each.
+    OpenWindow open_window = 40;
+    // The service's answer.
+    WindowProgram window_program = 41;
+    // What came of it. The service answers with Opened, once the window counts among its app's processes.
+    WindowStarted window_started = 42;
   }
 }
 
@@ -198,6 +204,31 @@ message OpenApp {
   repeated string files = 5;
   // Towards the guest: whose session it opens in, the distribution's default user.
   string user = 6;
+}
+
+// An app gets a process for its windows now.
+message OpenWindow {
+  // Chosen by the sender; the answers have it again.
+  uint64 request = 1;
+  // What the host's desktop knows the app by.
+  string app = 2;
+}
+
+message WindowProgram {
+  uint64 request = 1;
+  // The app's own program for its windows. Empty where it has none.
+  string program = 2;
+  // The process that the window's is to be a child of, by the host's number: it is there until the
+  // connection ends, and as long as the app has a process. 0 for none.
+  uint32 parent = 3;
+  // Why there is no program, or no parent.
+  string why = 4;
+}
+
+message WindowStarted {
+  uint64 request = 1;
+  // The window's process, by the host's number. The sender keeps it open until it is answered.
+  uint32 process = 2;
 }
 
 message Opened {

@@ -28,6 +28,9 @@ mod handed;
 #[cfg(windows)]
 mod input_link;
 #[cfg(windows)]
+#[path = "windows/launcher.mingw.rs"]
+mod launcher;
+#[cfg(windows)]
 #[path = "windows/loans.mingw.rs"]
 mod loans;
 #[cfg(windows)]

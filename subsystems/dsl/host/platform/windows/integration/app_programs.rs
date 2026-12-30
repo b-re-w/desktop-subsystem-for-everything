@@ -6,19 +6,25 @@
 //! user installs an app, and for the apps of the image as each first runs. Nothing depends on them. Without
 //! the service, or when it takes too long, a process runs from the one program that all of them did.
 //!
+//! An app's window runs from the program beside that one, and Windows' task manager shows one row for all of
+//! them, as they are children of one process ([`Groups`]).
+//!
 //! What is to be made is made by a thread that is there only while something is, and only it has a connection
 //! to the service, which ends with that.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dsl_host_admin::{DSL, PLACE};
+use dsl_integration_protocol::{desktop_id, program_name};
 use dsx_admin_protocol::types::{KeepApps, ShowApp};
 use dsx_apps::admin::host::{apps_with_programs, ask, made};
 use dsx_apps::admin::{app_key, Asks, LARGEST_ICON, LONGEST_NAME};
+use dsx_apps::groups::{Groups, Opening, Under};
+use dsx_apps::programs::Programs;
+use dsx_process::contain::Container;
 use dsx_protocol::guest_programs::{serve, Said};
 use dsx_protocol::host_api::types::GuestProgram;
 use dsx_transport::Connection;
@@ -50,8 +56,8 @@ pub struct Shows {
 
 /// Where the programs are.
 pub trait Files: Send + Sync {
-    /// The program of the app's processes, if it is there as it should be.
-    fn made(&self, app: &Key, shows: &Shows) -> Option<PathBuf>;
+    /// The programs of the app, if they are there as they should be.
+    fn made(&self, app: &Key, shows: &Shows) -> Option<Programs>;
     /// The apps that have programs.
     fn all(&self) -> BTreeSet<Key>;
     /// The pictures of an app: the largest one, and one for a row of a list.
@@ -93,7 +99,7 @@ pub struct AppPrograms {
     state: Mutex<State>,
     /// Something of the state is another.
     changed: Condvar,
-    answers: AtomicU64,
+    groups: Groups,
     wait: Duration,
 }
 
@@ -108,10 +114,11 @@ impl AppPrograms {
             user,
             state: state.to_owned(),
         };
-        Ok(Self::with(Box::new(files), WAIT, told))
+        let groups = Groups::new(Box::new(|| Container::open(&crate::container::name()?)));
+        Ok(Self::with(Box::new(files), groups, WAIT, told))
     }
 
-    fn with(files: Box<dyn Files>, wait: Duration, told: Told) -> Arc<Self> {
+    fn with(files: Box<dyn Files>, groups: Groups, wait: Duration, told: Told) -> Arc<Self> {
         let state = State {
             labels: told.labels,
             distributions: told.distributions,
@@ -121,7 +128,7 @@ impl AppPrograms {
             files,
             state: Mutex::new(state),
             changed: Condvar::new(),
-            answers: AtomicU64::default(),
+            groups,
             wait,
         })
     }
@@ -265,9 +272,9 @@ impl AppPrograms {
         Ok(done)
     }
 
-    /// The program of the app that the kernel calls `name`. It waits until that is made, unless an app
+    /// The programs of the app that the kernel calls `name`. It waits until that is made, unless an app
     /// waited in vain before.
-    fn program(self: &Arc<Self>, name: &str) -> Result<PathBuf, String> {
+    fn programs(self: &Arc<Self>, name: &str) -> Result<Programs, String> {
         let (distribution, id) = name.split_once('/').ok_or("no app is called so")?;
         let app = (distribution.to_owned(), id.to_owned());
         let mut asked = false;
@@ -275,8 +282,8 @@ impl AppPrograms {
         loop {
             let news = lock(&self.state).news;
             let made = (self.shows(&app)).and_then(|shows| self.files.made(&app, &shows));
-            if let Some(program) = made {
-                return Ok(program);
+            if let Some(programs) = made {
+                return Ok(programs);
             }
             let mut state = lock(&self.state);
             if let Some(why) = state.refused.get(&app) {
@@ -306,27 +313,98 @@ impl AppPrograms {
         }
     }
 
-    fn answer(self: &Arc<Self>, said: Said) -> GuestProgram {
-        let Said::Wants(name) = said else {
-            return GuestProgram::default();
+    /// What an app's window runs from and is a child of, as one is about to open. `desktop` is what the
+    /// desktop knows the app by. Nothing is made for it: what draws a window runs already, and had the
+    /// programs made if they could be. Whoever starts the window's process lets go of the [`Opening`] once
+    /// that is told of ([`AppPrograms::window_runs`]).
+    pub fn window_opens(&self, desktop: &str) -> Result<OwnWindow, String> {
+        let app = {
+            let state = lock(&self.state);
+            let is = |app: &&Key| desktop_id(&app.0, &app.1) == desktop;
+            state.labels.keys().find(is).cloned()
         };
-        let (program, why) = match self.program(&name) {
-            Ok(program) => (program.display().to_string(), String::new()),
-            Err(why) => (String::new(), why),
-        };
-        GuestProgram {
+        let app = app.ok_or("no app of a distribution is known by this")?;
+        let made = (self.shows(&app)).and_then(|shows| self.files.made(&app, &shows));
+        let made = made.ok_or("the app has no programs of its own")?;
+        let name = program_name(&app.0, &app.1);
+        let (opening, parent) = self.groups.window_opens(&name, &made.group);
+        Ok(OwnWindow {
             name,
-            program,
-            number: self.answers.fetch_add(1, Ordering::Relaxed) + 1,
-            why,
-            ..Default::default()
+            program: made.window,
+            parent,
+            _opening: opening,
+        })
+    }
+
+    /// The process `id` has the windows of the app `name` ([`OwnWindow::name`]). The error says why it is
+    /// not shown with the app's others.
+    pub fn window_runs(&self, name: &str, id: u32) -> Result<(), String> {
+        let user = dsx_base::user::current_user_sid().map_err(|why| why.to_string())?;
+        match self.groups.window_runs(name, id, &user)? {
+            true => Ok(()),
+            false => Err("its other processes run elsewhere".to_owned()),
         }
     }
 
-    /// Answers one kernel's process, until it is gone.
-    pub fn serve(self: &Arc<Self>, connection: Box<dyn Connection>) {
-        serve(connection, BUILD, &mut |said| self.answer(said), &say);
+    /// Answers a kernel's process. `runs` are the answers by which processes of that kernel run.
+    fn answer(self: &Arc<Self>, said: Said, runs: &mut BTreeSet<u64>) -> GuestProgram {
+        let name = match said {
+            Said::Wants(name) => name,
+            Said::Ended(number) => {
+                if runs.remove(&number) {
+                    self.groups.guest_ended(number);
+                }
+                return GuestProgram::default();
+            }
+        };
+        let programs = match self.programs(&name) {
+            Ok(programs) => programs,
+            Err(why) => {
+                return GuestProgram {
+                    name,
+                    why,
+                    ..Default::default()
+                }
+            }
+        };
+        let (number, under) = self.groups.guest(&name, &programs.group);
+        runs.insert(number);
+        let (parent, why) = match under {
+            Ok(parent) => (parent, String::new()),
+            Err(why) => (0, why),
+        };
+        GuestProgram {
+            name,
+            program: programs.process.display().to_string(),
+            parent: parent.into(),
+            number,
+            why,
+        }
     }
+
+    /// Answers one kernel's process, until it is gone, and every process of its apps with it.
+    pub fn serve(self: &Arc<Self>, connection: Box<dyn Connection>) {
+        let mut runs = BTreeSet::new();
+        serve(
+            connection,
+            BUILD,
+            &mut |said| self.answer(said, &mut runs),
+            &say,
+        );
+        for number in runs {
+            self.groups.guest_ended(number);
+        }
+    }
+}
+
+/// An app's window that is about to open.
+pub struct OwnWindow {
+    /// What the app is called here.
+    pub name: String,
+    pub program: PathBuf,
+    /// The process that the window's is to be a child of, or why there is none.
+    pub parent: Under,
+    _opening: Opening,
 }
 
 /// The programs beside this one.
@@ -337,17 +415,16 @@ struct Installed {
 }
 
 impl Files for Installed {
-    fn made(&self, app: &Key, shows: &Shows) -> Option<PathBuf> {
+    fn made(&self, app: &Key, shows: &Shows) -> Option<Programs> {
         let key = app_key(&app.0, &app.1);
-        let programs = made(
+        made(
             &DSL,
             &self.folder,
             &self.user,
             &key,
             &shows.label,
             &shows.icon_png,
-        );
-        programs.map(|programs| programs.process)
+        )
     }
 
     fn all(&self) -> BTreeSet<Key> {

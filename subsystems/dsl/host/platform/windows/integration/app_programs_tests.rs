@@ -18,10 +18,16 @@ struct World {
 struct Fake(Arc<World>);
 
 impl Files for Fake {
-    fn made(&self, app: &Key, shows: &Shows) -> Option<PathBuf> {
+    fn made(&self, app: &Key, shows: &Shows) -> Option<Programs> {
         let kept = lock(&self.0.kept);
         let is = kept.made.get(app) == Some(shows);
-        is.then(|| PathBuf::from(format!("{}.exe", shows.label)))
+        let program = |folder: &str| PathBuf::from(format!("{folder}{}.exe", shows.label));
+        is.then(|| Programs {
+            window: program(""),
+            process: program("process/"),
+            group: program("group/"),
+            icon: String::new(),
+        })
     }
 
     fn all(&self) -> BTreeSet<Key> {
@@ -76,7 +82,9 @@ fn told(apps: &[(&str, &str)], installed: &[&str]) -> Told {
 }
 
 fn programs(world: &Arc<World>, wait: Duration, told: Told) -> Arc<AppPrograms> {
-    AppPrograms::with(Box::new(Fake(Arc::clone(world))), wait, told)
+    let none = || Err(std::io::Error::other("there is no container here"));
+    let groups = Groups::new(Box::new(none));
+    AppPrograms::with(Box::new(Fake(Arc::clone(world))), groups, wait, told)
 }
 
 fn asked(world: &World) -> Vec<String> {
@@ -96,12 +104,13 @@ const LONG: Duration = Duration::from_secs(30);
 fn l_fr28_the_first_process_of_an_app_has_its_program_made_and_the_next_asks_nobody() {
     let world = Arc::new(World::default());
     let programs = programs(&world, LONG, told(&[("calc", "계산기")], &[]));
-    let wants = || programs.answer(Said::Wants("ubuntu/calc".into()));
+    let mut runs = BTreeSet::new();
+    let mut wants = || programs.answer(Said::Wants("ubuntu/calc".into()), &mut runs);
     let (first, next) = (wants(), wants());
-    assert_eq!(
-        (first.program.as_str(), first.why.as_str()),
-        ("계산기.exe", "")
-    );
+    assert_eq!(first.program, "process/계산기.exe");
+    // Without a process that they are children of, they are shown one by one.
+    assert_eq!(first.parent, 0);
+    assert!(first.why.contains("there is no container here"));
     assert_eq!(next.program, first.program);
     assert_ne!(next.number, first.number);
     assert_eq!(asked(&world), ["connects", "show calc"]);
@@ -122,7 +131,7 @@ fn l_fr28_the_programs_of_an_app_that_is_removed_go_and_the_others_stay() {
     let all = [("calc", "Calculator"), ("vlc", "VLC"), ("files", "Files")];
     let programs = programs(&world, LONG, told(&all, &[]));
     for app in ["ubuntu/calc", "ubuntu/vlc"] {
-        programs.program(app).unwrap();
+        programs.programs(app).unwrap();
     }
     programs.told(told(&[("calc", "Calculator"), ("files", "Files")], &[]));
     done(&programs);
@@ -147,7 +156,9 @@ fn l_fr28_an_app_runs_without_the_service_and_is_not_held_up() {
     let programs = programs(&world, LONG, told(&[("calc", "Calculator")], &[]));
     let began = Instant::now();
     for _ in 0..2 {
-        let answer = programs.answer(Said::Wants("ubuntu/calc".into()));
+        let mut runs = BTreeSet::new();
+        let answer = programs.answer(Said::Wants("ubuntu/calc".into()), &mut runs);
+        assert!(runs.is_empty());
         assert_eq!(answer.program, "");
         assert_eq!(answer.why, "there is no such service");
     }
@@ -162,22 +173,22 @@ fn l_fr28_after_one_app_waited_in_vain_none_waits_again() {
     let apps = [("calc", "Calculator"), ("files", "Files")];
     let programs = programs(&world, Duration::from_millis(50), told(&apps, &[]));
     let slow = lock(&world.slow);
-    assert!(programs.program("ubuntu/calc").is_err());
+    assert!(programs.programs("ubuntu/calc").is_err());
     let waited = {
         let state = lock(&programs.state);
         assert!(state.late);
         drop(state);
         let began = Instant::now();
-        assert!(programs.program("ubuntu/files").is_err());
-        assert!(programs.program("ubuntu/unknown").is_err());
+        assert!(programs.programs("ubuntu/files").is_err());
+        assert!(programs.programs("ubuntu/unknown").is_err());
         began.elapsed()
     };
     assert!(waited < LONG);
     drop(slow);
     done(&programs);
     // Both were made meanwhile, and are there the next time.
-    assert!(programs.program("ubuntu/calc").is_ok());
-    assert!(programs.program("ubuntu/files").is_ok());
+    assert!(programs.programs("ubuntu/calc").is_ok());
+    assert!(programs.programs("ubuntu/files").is_ok());
 }
 
 /// The guest tells the kernel of an app right after it told the host, which makes its entries first.
@@ -186,19 +197,20 @@ fn l_fr28_an_app_that_starts_before_the_menu_has_it_waits_for_its_name() {
     let world = Arc::new(World::default());
     let programs = programs(&world, LONG, told(&[], &[]));
     let own = Arc::clone(&programs);
-    let waits = std::thread::spawn(move || own.program("ubuntu/calc"));
+    let waits = std::thread::spawn(move || own.programs("ubuntu/calc"));
     programs.told(told(&[("calc", "Calculator")], &[]));
-    assert_eq!(waits.join().unwrap().unwrap(), Path::new("Calculator.exe"));
+    let made = waits.join().unwrap().unwrap();
+    assert_eq!(made.window, Path::new("Calculator.exe"));
 }
 
 #[test]
 fn l_fr28_another_name_makes_the_program_anew() {
     let world = Arc::new(World::default());
     let programs = programs(&world, LONG, told(&[("calc", "Calculator")], &[]));
-    programs.program("ubuntu/calc").unwrap();
+    programs.programs("ubuntu/calc").unwrap();
     programs.told(told(&[("calc", "계산기")], &[]));
-    let program = programs.program("ubuntu/calc").unwrap();
-    assert_eq!(program, Path::new("계산기.exe"));
+    let made = programs.programs("ubuntu/calc").unwrap();
+    assert_eq!(made.window, Path::new("계산기.exe"));
 }
 
 #[test]
@@ -206,4 +218,20 @@ fn l_fr28_the_kernels_name_of_an_app_is_the_services_key() {
     let name = dsl_integration_protocol::program_name("ubuntu-26.04", "org.x.desktop");
     assert_eq!(name, app_key("ubuntu-26.04", "org.x.desktop"));
     assert_eq!(short(&"가".repeat(100)).len(), 255);
+}
+
+#[test]
+fn l_fr28_a_window_runs_from_the_program_of_its_app_once_that_is_there() {
+    let world = Arc::new(World::default());
+    let apps = [("org.x.Calc.desktop", "Calculator")];
+    let programs = programs(&world, LONG, told(&apps, &[]));
+    let desktop = desktop_id("ubuntu", "org.x.Calc.desktop");
+    // It is shown at once, by the program of every window.
+    assert!(programs.window_opens(&desktop).is_err());
+    assert!(asked(&world).is_empty());
+    programs.programs("ubuntu/org.x.Calc.desktop").unwrap();
+    let window = programs.window_opens(&desktop).unwrap();
+    assert_eq!(window.program, Path::new("Calculator.exe"));
+    assert_eq!(window.name, "ubuntu/org.x.Calc.desktop");
+    assert!(programs.window_opens("dsl.ubuntu.other").is_err());
 }
