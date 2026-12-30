@@ -714,6 +714,14 @@ fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn Fra
                     given.and(ask(&one, Body::UseDefaultUser(asked)))
                 }
                 Body::ServeFiles(_) => serve_files(&one, &body),
+                // Its service says by which name the host is to know the app.
+                Body::OpenApp(_) => match named_files::of_a_process() {
+                    Ok(names) => ask_with(&one, body, names.as_ref()),
+                    Err(why) => {
+                        eprintln!("dsl-init: an app goes by no name on the host: {why}");
+                        ask(&one, body)
+                    }
+                },
                 body => ask(&one, body),
             }
             .err()
@@ -761,13 +769,15 @@ fn serve_files(distribution: &Distribution, body: &Body) -> Result<(), String> {
 /// Has the program that the distribution's systemd starts do what `body` asks, and waits until it
 /// did.
 fn ask(distribution: &Distribution, body: Body) -> Result<(), String> {
-    let mut connection = host_link::framed(socket(distribution)?.into());
-    connection
-        .send(&encode(body))
-        .map_err(|error| error.to_string())?;
-    let frame = connection
-        .recv(None)
-        .map_err(|_| format!("{} did not open it; its journal says why", distribution.id))?;
+    ask_with(distribution, body, None)
+}
+
+/// [`ask`], of a program that is given `file` as well.
+fn ask_with(distribution: &Distribution, body: Body, file: Option<&File>) -> Result<(), String> {
+    let mut asking = Passing::new(socket(distribution)?);
+    (asking.send(&encode(body), file)).map_err(|error| error.to_string())?;
+    let (frame, _) = (asking.receive().ok().flatten())
+        .ok_or_else(|| format!("{} did not open it; its journal says why", distribution.id))?;
     match decode(&frame)? {
         Some(Body::Opened(opened)) if opened.error.is_empty() => Ok(()),
         Some(Body::Opened(opened)) => Err(opened.error),

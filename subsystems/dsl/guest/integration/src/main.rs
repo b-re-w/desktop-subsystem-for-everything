@@ -1,4 +1,5 @@
 //! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
+//! `start-as <name> <program> [<argument>]...`,
 //! `sound`, `session`, `folder <user> [anew]`, `installed` and `starts`.
 
 use std::process::ExitCode;
@@ -11,7 +12,10 @@ fn main() -> ExitCode {
         .map(|(word, rest)| (word.to_str(), rest))
     {
         Some((Some("open"), [])) => dsl_integration::open::main(),
-        Some((Some("start"), line)) => dsl_integration::open::session(line),
+        Some((Some("start"), line)) => dsl_integration::open::session(line, None),
+        Some((Some("start-as"), [name, line @ ..])) => {
+            dsl_integration::open::session(line, Some(&name.to_string_lossy()))
+        }
         Some((Some("sound"), [])) => sound(),
         Some((Some("session"), [])) => dsl_integration::session::relay::main(),
         Some((Some("folder"), [user, anew @ ..])) => {
@@ -26,7 +30,8 @@ fn main() -> ExitCode {
         }
         Some((Some("starts"), not_these)) => dsl_integration::starts::main(not_these),
         _ => Err(
-            "usage: dsl-integration open | start <program> [<argument>]... | sound | session | \
+            "usage: dsl-integration open | start <program> [<argument>]... | \
+             start-as <name> <program> [<argument>]... | sound | session | \
              folder <user> [anew] | installed | starts [<unit>]..."
                 .into(),
         ),

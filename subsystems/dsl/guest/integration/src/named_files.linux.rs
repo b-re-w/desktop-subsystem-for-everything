@@ -1,5 +1,6 @@
 //! Tells the kernel which files are an app's (`dsx_program/files` of its security file system). A process
-//! that runs one has the app's name for the host.
+//! that runs one has the app's name for the host. An app that the host opens says its name by itself
+//! ([`of_a_process`]), as what starts it may be no file of its own.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -8,6 +9,18 @@ use std::os::fd::AsRawFd;
 use crate::root::Root;
 
 const FILES: &str = "/sys/kernel/security/dsx_program/files";
+
+/// In which root, or whom it gives the file open, says what a process goes by.
+const OF_A_PROCESS: &str = "/sys/kernel/security/dsx_program/child";
+
+/// That file, for a program that is to say it. `None` when the kernel takes no names.
+pub fn of_a_process() -> io::Result<Option<File>> {
+    match OpenOptions::new().write(true).open(OF_A_PROCESS) {
+        Ok(file) => Ok(Some(file)),
+        Err(why) if why.kind() == ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(why),
+    }
+}
 
 /// Says all of them: a file of a distribution's `root`, and the name. The kernel goes by the files before
 /// until the last one is said. One that is gone by now is left out; whoever watches it says the list again.
