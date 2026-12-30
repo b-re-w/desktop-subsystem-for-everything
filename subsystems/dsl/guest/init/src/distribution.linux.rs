@@ -398,6 +398,7 @@ impl Distribution<'_> {
         ));
         entries.extend(services::moved(&user));
         entries.extend(services::passed_over(&later));
+        entries.extend(services::without_work(layers));
         if is_desktop(self.id) {
             entries.extend(services::kernel_settings(&system));
         }

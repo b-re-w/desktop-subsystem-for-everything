@@ -219,6 +219,12 @@ const GENERATORS_WITH_INPUT: [Input; 6] = [
 /// waits for it, though nothing else needs it. The time it writes is that of the start, whenever it runs.
 const LATER: [&str; 1] = ["systemd-update-utmp.service"];
 
+/// Gives the file systems that are there from the start the options of `/etc/fstab`.
+const REMOUNT: &str = "systemd-remount-fs.service";
+
+/// Has the journal go on to the disk, once that is there.
+const FLUSH: &str = "systemd-journal-flush.service";
+
 /// Tells the kernel of the formats of programs that a distribution has interpreters for ([`crate::formats`]).
 pub const FORMATS: &str = "systemd-binfmt.service";
 
@@ -320,6 +326,34 @@ impl Layers<'_> {
             let mut lines = text.lines().map(str::trim);
             lines.any(|line| !line.is_empty() && !line.starts_with('#'))
         })
+    }
+
+    /// The names of what is in `folder`, of either layer.
+    fn names(&self, folder: &str) -> Vec<String> {
+        let layers = [self.user, self.image].into_iter();
+        let files = layers.flat_map(|layer| fs::read_dir(layer.join(folder)).into_iter().flatten());
+        let names = files.flatten().map(|file| file.file_name());
+        names
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Whether somebody else than DSL may say where the journal is kept, which DSL has in memory. DSL's own file
+    /// comes before `/etc/systemd/journald.conf`.
+    fn places_the_journal(&self) -> bool {
+        let says = |base: &&str| {
+            let folder = format!("{base}/systemd/journald.conf.d");
+            self.names(&folder).iter().any(|name| {
+                let text = self.text(&format!("{folder}/{name}"));
+                name == "dsl.conf" || text.is_none_or(|text| text.contains("Storage"))
+            })
+        };
+        let is_told = |folder: &&str| {
+            let names = self.names(folder);
+            names.iter().any(|name| name.starts_with("journal."))
+        };
+        ["etc", "usr/local/lib", "usr/lib"].iter().any(says)
+            || crate::devices::CREDENTIALS.iter().any(is_told)
     }
 
     /// The text of the file `path`, empty without one. `None` when it is not plain to see what a program finds
@@ -571,6 +605,30 @@ fn generators<'a>(
 pub fn later(layers: Layers) -> Vec<&'static str> {
     let plain = LATER.into_iter().filter(|unit| layers.has_plain(unit));
     plain.collect()
+}
+
+/// Has systemd pass over the units of a start that would do nothing in this one, after a look at what each reads.
+pub fn without_work(layers: Layers) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    // DSL's own table is in place of the publisher's, and has no entry.
+    let has_table = fs::symlink_metadata(layers.user.join("etc/fstab")).is_ok();
+    if layers.is_unchanged(REMOUNT, EARLY[1])
+        && !(has_table && layers.has_entry("etc/fstab"))
+        && !layers.sets_variables()
+    {
+        entries.push(Entry::Mask {
+            path: format!("/run/systemd/system/{}.wants/{REMOUNT}", EARLY[1]),
+        });
+    }
+    if layers.has_plain(FLUSH) && !layers.places_the_journal() {
+        entries.extend(passed_over(&[FLUSH]));
+        // What it leaves behind, by which the journal goes to the disk at once when the user chooses that.
+        entries.push(Entry::File {
+            path: "/run/systemd/journal/flushed".to_owned(),
+            text: String::new(),
+        });
+    }
+    entries
 }
 
 /// Those of [`OF_DEVICES`] that the distribution has.
@@ -1095,6 +1153,46 @@ mod tests {
         assert_eq!(bytes, b"[Unit]\nBefore=ssh.service\n");
         // A newer systemd has none.
         assert!(Disks::new("no-record", &[], &[]).with(later).is_empty());
+    }
+
+    #[test]
+    fn l_fr3_a_unit_without_work_is_passed_over_until_the_user_gives_it_some() {
+        let flush = format!("usr/lib/systemd/system/sysinit.target.wants/{FLUSH}");
+        let disks = Disks::new("work", &[&flush], &[]);
+        let write = |layer: &str, path: &str, text: &str| {
+            let place = disks.0.join(layer).join(path);
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(place, text).unwrap();
+        };
+        let passed = || {
+            let entries = disks.with(without_work);
+            let masks = entries.into_iter().filter_map(|entry| match entry {
+                Entry::Mask { path } => path.rsplit('/').next().map(str::to_owned),
+                _ => None,
+            });
+            masks.collect::<Vec<_>>()
+        };
+        // The publisher's table is of another computer's disks, and is not shown.
+        write("image", "etc/fstab", "LABEL=root / ext4 defaults 0 1\n");
+        let forwards = "[Journal]\nForwardToSyslog=yes\n";
+        write(
+            "image",
+            "usr/lib/systemd/journald.conf.d/syslog.conf",
+            forwards,
+        );
+        assert_eq!(passed(), [REMOUNT, FLUSH]);
+        write("user", "etc/fstab", "# none yet\n");
+        assert_eq!(passed(), [REMOUNT, FLUSH]);
+
+        write("user", "etc/fstab", "none /tmp tmpfs size=1G 0 0\n");
+        assert_eq!(passed(), [FLUSH]);
+        let kept = "[Journal]\nStorage=persistent\n";
+        write("user", "etc/systemd/journald.conf.d/mine.conf", kept);
+        assert!(passed().is_empty());
+        fs::remove_file(disks.0.join("user/etc/systemd/journald.conf.d/mine.conf")).unwrap();
+        assert_eq!(passed(), [FLUSH]);
+        write("user", "etc/credstore/journal.storage", "persistent");
+        assert!(passed().is_empty());
     }
 
     #[test]
