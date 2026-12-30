@@ -26,6 +26,7 @@ use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
 use crate::programs::{self, Programs};
+use crate::services;
 use crate::settings;
 use crate::shell;
 use crate::sys::{self, fail};
@@ -674,6 +675,9 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
             continue;
         }
         one.up = true;
+        let root = Distribution::root(&one.id);
+        services::generators_again(&root);
+        services::let_users_in(&root);
         if one.asked {
             // It may have been asked before it could hear it.
             one.end(pid, false);
@@ -693,7 +697,7 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
             }
         }
         // What the user turned on starts now.
-        let place = Distribution::root(&one.id).join(units::UP.trim_start_matches('/'));
+        let place = root.join(units::UP.trim_start_matches('/'));
         if let Err(error) = std::fs::write(place, "") {
             eprintln!("dsl-init: {}'s services do not start: {error}", one.id);
         }

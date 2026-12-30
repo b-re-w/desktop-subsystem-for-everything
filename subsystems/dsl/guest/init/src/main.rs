@@ -35,6 +35,9 @@ mod attached;
 #[path = "carry.linux.rs"]
 mod carry;
 #[cfg(target_os = "linux")]
+#[path = "devices.linux.rs"]
+mod devices;
+#[cfg(target_os = "linux")]
 #[path = "disks.linux.rs"]
 mod disks;
 #[cfg(target_os = "linux")]
@@ -43,6 +46,9 @@ mod distribution;
 #[cfg(target_os = "linux")]
 #[path = "export.linux.rs"]
 mod export;
+#[cfg(target_os = "linux")]
+#[path = "formats.linux.rs"]
+mod formats;
 #[cfg(target_os = "linux")]
 #[path = "init.linux.rs"]
 mod init;
