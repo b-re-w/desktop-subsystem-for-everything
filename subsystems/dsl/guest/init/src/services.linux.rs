@@ -87,6 +87,11 @@ const KEPT_DOWN: [(Scope, &[&str]); 2] = [
             "thermald.service",
             // A device starts it too.
             "bluetooth.service",
+            // Homes that systemd encrypts, for which every login asks, and who ends programs for their
+            // memory, which is the host's.
+            "systemd-homed.service",
+            "systemd-homed-activate.service",
+            "systemd-oomd.service",
             // A server on a port, which the user has to ask for.
             "avahi-daemon.service",
             // A guard of the USB ports, and a switch between two graphics cards.
@@ -360,6 +365,53 @@ pub fn kernel_settings(image: &Path) -> Vec<Entry> {
                 path: format!("/run/sysctl.d/{name}"),
             },
         }));
+    }
+    entries
+}
+
+/// Leaves out the links that an image made for WSL has its systemd make: they lead the sockets of the apps'
+/// windows and sound to where WSL has them, over those that DSL has there. All else that these files say
+/// holds. A file that the user writes to `/etc/tmpfiles.d` or in their home is read before both.
+pub fn links_of_a_vm(image: &Path) -> Vec<Entry> {
+    const PLACE: &str = "/mnt/wslg";
+    /// More than any such file has.
+    const MOST: u64 = 1 << 20;
+    let mut entries = Vec::new();
+    for (from, to) in [
+        ("usr/lib/tmpfiles.d", "/run/tmpfiles.d"),
+        (
+            "usr/share/user-tmpfiles.d",
+            "/usr/local/share/user-tmpfiles.d",
+        ),
+    ] {
+        let files = fs::read_dir(image.join(from)).into_iter().flatten();
+        let mut files: Vec<_> = files.flatten().collect();
+        files.sort_by_key(fs::DirEntry::file_name);
+        for file in files {
+            let is_small = file.metadata().is_ok_and(|about| about.len() <= MOST);
+            let Some(text) = is_small
+                .then(|| fs::read_to_string(file.path()).ok())
+                .flatten()
+                .filter(|text| text.contains(PLACE))
+            else {
+                continue;
+            };
+            let Ok(name) = file.file_name().into_string() else {
+                continue;
+            };
+            let rest = text.lines().filter(|line| !line.contains(PLACE));
+            let text: String = rest.map(|line| format!("{line}\n")).collect();
+            let path = format!("{to}/{name}");
+            // systemd reads the folder of the first before the packages', and of the second as well.
+            entries.push(match to.starts_with("/run/") {
+                true => Entry::File { path, text },
+                false => Entry::Overlaid {
+                    path,
+                    text: text.into(),
+                    mode: 0o644,
+                },
+            });
+        }
     }
     entries
 }
@@ -731,6 +783,39 @@ mod tests {
                 },
                 Entry::Hidden {
                     path: "/etc/sysctl.d/30-brave.conf".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn l_fr26_the_sockets_of_an_image_made_for_wsl_are_dsls() {
+        let disks = Disks::new("windows", &[], &[]);
+        let write = |path: &str, text: &str| {
+            let path = disks.0.join("image").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            "usr/lib/tmpfiles.d/wsl-setup.conf",
+            "L /tmp/.X11-unix - - - - /mnt/wslg/.X11-unix\nd /run/own\n",
+        );
+        write("usr/lib/tmpfiles.d/x11.conf", "D! /tmp/.X11-unix 1777\n");
+        write(
+            "usr/share/user-tmpfiles.d/wsl-setup.conf",
+            "L+ /run/user/%U/wayland-0 - - - - /mnt/wslg/runtime-dir/wayland-0\n",
+        );
+        assert_eq!(
+            links_of_a_vm(&disks.0.join("image")),
+            [
+                Entry::File {
+                    path: "/run/tmpfiles.d/wsl-setup.conf".into(),
+                    text: "d /run/own\n".into(),
+                },
+                Entry::Overlaid {
+                    path: "/usr/local/share/user-tmpfiles.d/wsl-setup.conf".into(),
+                    text: Vec::new(),
+                    mode: 0o644,
                 },
             ]
         );

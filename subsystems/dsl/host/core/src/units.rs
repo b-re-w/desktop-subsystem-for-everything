@@ -233,6 +233,8 @@ pub const HOST_IDLE_JOBS: &[Job] = &[
     every(1, "motd-news"),
     every(1, "logrotate"),
     every(1, "dpkg-db-backup"),
+    every(1, "dnf-makecache"),
+    every(1, "unbound-anchor"),
     every(1, "fwupd-refresh"),
     every(1, "update-notifier-download"),
     every(1, "snapd.snap-repair"),

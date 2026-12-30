@@ -387,6 +387,7 @@ impl Distribution<'_> {
         if is_desktop(self.id) {
             entries.extend(services::kernel_settings(&system));
         }
+        entries.extend(services::links_of_a_vm(&system));
         for entry in &entries {
             match entry {
                 Entry::Overlaid { path, text, mode } => add(&added, &system, path, text, *mode)?,
