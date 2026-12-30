@@ -37,6 +37,7 @@ fn fetched(name: &str, how: Option<&str>) -> Shell {
         programs,
         state,
         id,
+        asks: super::stuck::Asks::default(),
     };
     if how.is_some() {
         // The service says in its log what each question to the server was for, and how long it took.

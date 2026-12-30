@@ -111,8 +111,14 @@ impl Shell {
         let done = self.feed(&["timeout", &limit, "sh"], &script);
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
         match done.status.code() {
-            Some(0) => Ok(text(&done.stdout)),
-            Some(124) => Err(format!("it did not end in {seconds} s")),
+            Some(0) => {
+                self.opens_beside();
+                Ok(text(&done.stdout))
+            }
+            Some(124) => {
+                self.say_where_processors_are();
+                Err(format!("it did not end in {seconds} s"))
+            }
             _ => {
                 let said = text(&done.stderr);
                 let last: Vec<&str> = said.lines().rev().take(4).collect();
