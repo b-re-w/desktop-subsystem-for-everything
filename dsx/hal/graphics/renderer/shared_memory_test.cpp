@@ -6,7 +6,7 @@
 // it gave the images of a guest's app memory of their own, and the app's window stayed black.
 //
 // And what becomes of the windows' textures, which are shared the other way, where a driver takes
-// them and then loses its device by the copy, as Dozen on WARP does.
+// them and then loses its device by the copy, as Dozen did.
 
 #include <cstdio>
 
@@ -33,8 +33,9 @@ int main() {
     expect(!dsx::instanceHasExternalMemory(v1_0, true, false), "Vulkan 1.0 without it");
     expect(!dsx::instanceHasExternalMemory(v1_1, false, true), "no call to ask with");
 
-    expect(dsx::is_warp(0x1414, 0x8c), "WARP's numbers");
-    expect(!dsx::is_warp(0x10de, 0x8c), "another vendor's GPU");
+    expect(dsx::shares_window_textures(true, 3), "Dozen changes no layout of a shared image");
+    expect(!dsx::shares_window_textures(true, 1), "one family has none to share with");
+    expect(!dsx::shares_window_textures(false, 3), "a GPU's own driver");
     dsx::ImportFallback first;
     expect(first.failed() && first.reading_back(), "a first copy that fails is the last");
     expect(!first.failed(), "it is said once");

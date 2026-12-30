@@ -18,7 +18,6 @@ namespace dsx {
 
 // The step of importing a window's texture that failed.
 enum class ImportStep {
-    SoftwareDevice,
     NoExtension,
     CreateImage,
     HandleProperties,
@@ -54,9 +53,6 @@ inline const char* vk_result_name(int32_t result) {
 
 inline const char* import_step_text(ImportStep step) {
     switch (step) {
-        case ImportStep::SoftwareDevice:
-            return "Windows' own Direct3D 12 on the processor (WARP) draws here, and it loses its "
-                   "device when a frame is copied into such a texture";
         case ImportStep::NoExtension:
             return "the Vulkan driver has no vkGetMemoryWin32HandlePropertiesKHR "
                    "(VK_KHR_external_memory_win32)";
@@ -88,10 +84,15 @@ inline std::string import_failure(ImportStep step, int32_t result, uint32_t widt
     return line;
 }
 
-// Whether a Vulkan device is Dozen on WARP, the Direct3D 12 of Windows that draws on the processor,
-// by the numbers Windows gives that adapter.
-inline bool is_warp(uint32_t vendor_id, uint32_t device_id) {
-    return vendor_id == 0x1414 && device_id == 0x8c;
+// Whether a window's texture is imported as an image that several queue families use at once.
+//
+// Direct3D 12 opens a texture of Direct3D 11 as one for simultaneous access, which has no layouts:
+// commands that change its layout are refused as they are closed, and run all the same they cost the
+// device. Dozen, which is Vulkan over Direct3D 12, records such changes for every image but one that
+// is shared among queue families. A driver of the GPU's own has no such rule. There have to be two
+// families to share it among.
+inline bool shares_window_textures(bool dozen, uint32_t queue_families) {
+    return dozen && queue_families >= 2;
 }
 
 // Whether the renderer's frames go to the window textures on the GPU or are read back to

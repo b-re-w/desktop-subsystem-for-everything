@@ -41,6 +41,8 @@ struct Target {
     uint32_t height = 0;
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    /* Several queue families use the image, so none hands it over. */
+    bool shared = false;
 };
 
 /* A frame waiting to be shown: its color buffer, and the display's size when it was set
@@ -297,16 +299,30 @@ void destroy_target(VkEmulation& emu, Target& target) {
 
 /* Imports the embedder's texture as a Vulkan image the copy can write. On failure returns
  * false and says why in `reason`: the step, the driver's result and the memory types. */
+/* dsx::shares_window_textures, for the device the renderer draws on. */
+bool shares_window_textures(VkEmulation& emu) {
+    VulkanDispatch* ivk = emu.getInstanceDispatch();
+    auto get_properties2 = ivk->vkGetPhysicalDeviceProperties2
+                               ? ivk->vkGetPhysicalDeviceProperties2
+                               : ivk->vkGetPhysicalDeviceProperties2KHR;
+    if (!get_properties2) {
+        return false;
+    }
+    VkPhysicalDeviceDriverProperties driver = {};
+    driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    VkPhysicalDeviceProperties2 properties = {};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &driver;
+    get_properties2(emu.getPhysicalDevice(), &properties);
+    uint32_t families = 0;
+    ivk->vkGetPhysicalDeviceQueueFamilyProperties(emu.getPhysicalDevice(), &families, nullptr);
+    return dsx::shares_window_textures(driver.driverID == VK_DRIVER_ID_MESA_DOZEN, families);
+}
+
 bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t height,
                    Target* out, std::string* reason) {
     VulkanDispatch* vk = emu.getDeviceDispatch();
     VkDevice device = emu.getDevice();
-    const VkPhysicalDeviceProperties gpu = emu.getPhysicalDeviceProperties();
-    if (dsx::is_warp(gpu.vendorID, gpu.deviceID)) {
-        *reason = dsx::import_failure(dsx::ImportStep::SoftwareDevice, VK_SUCCESS, width, height, 0,
-                                      0);
-        return false;
-    }
     if (!vk->vkGetMemoryWin32HandlePropertiesKHR) {
         *reason = dsx::import_failure(dsx::ImportStep::NoExtension, VK_SUCCESS, width, height,
                                       0, 0);
@@ -332,8 +348,16 @@ bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t heig
     image_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const uint32_t families[] = {0, 1};
+    const bool shared = shares_window_textures(emu);
+    if (shared) {
+        image_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        image_info.queueFamilyIndexCount = 2;
+        image_info.pQueueFamilyIndices = families;
+    }
 
     Target target;
+    target.shared = shared;
     target.width = width;
     target.height = height;
     VkResult result = vk->vkCreateImage(device, &image_info, nullptr, &target.image);
@@ -687,7 +711,8 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED));
     release_transfers.push_back(image_barrier(
         target.image, VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_GENERAL, family, VK_QUEUE_FAMILY_EXTERNAL));
+        VK_IMAGE_LAYOUT_GENERAL, target.shared ? VK_QUEUE_FAMILY_IGNORED : family,
+        target.shared ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_EXTERNAL));
 
     /* The copy goes in bands of at most dsx::kMaxCopyPixels, each a submission of its own
      * that is waited for before the next: a frame of a window maximized on a 200% monitor
