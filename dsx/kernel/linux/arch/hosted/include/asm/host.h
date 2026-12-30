@@ -130,7 +130,7 @@ struct hosted_about {
 	long read;
 	long changed;
 	unsigned long size;
-	/* HOSTED_FILE or HOSTED_FOLDER. */
+	/* HOSTED_FILE, HOSTED_FOLDER or HOSTED_LINK. */
 	unsigned int kind;
 	unsigned int links;
 	/* 1 when the host lets nobody write it. */
@@ -141,6 +141,8 @@ struct hosted_about {
 
 #define HOSTED_FILE	1U
 #define HOSTED_FOLDER	2U
+/* Only in a folder of which file_links was said. */
+#define HOSTED_LINK	3U
 
 /* What a file is opened to do (file_open), either or both, and the place of its end. */
 #define HOSTED_READ	1UL
