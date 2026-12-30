@@ -15,6 +15,7 @@ use wayland_protocols::xdg::shell::client::{
 
 use dsx_guest_windows::types::Monitor;
 use dsx_protocol::control::{self, PointerAction, PointerEvent, PointerTool};
+use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
 use super::*;
 
@@ -459,5 +460,43 @@ fn l_fr4_a_press_in_the_shadow_of_a_menu_closes_it_as_one_outside() {
         state.pointer_event(mouse(menu, (30, 20), PointerAction::Down, 1));
         state.pointer_event(mouse(menu, (30, 20), PointerAction::Up, 0));
         state.pointer_event(mouse(menu, (30, 45), PointerAction::Down, 1));
+    });
+}
+
+/// The host opens its layouts over the button of an app's own title bar, which only the app knows.
+#[test]
+fn x_fr9_a_click_that_an_app_maximizes_on_tells_where_its_button_is() {
+    with_menus(Vec::new(), &[], 0, |state, ids| {
+        let window = ids[0];
+        // Nothing of the user's own state is read or written here.
+        state.maximize = Default::default();
+        state.windows.get_mut(&window).unwrap().frames.size = Some((200, 100));
+        let click = |state: &mut State, at: (i32, i32)| {
+            state.pointer_event(mouse(window, at, PointerAction::HoverMove, 0));
+            state.pointer_event(mouse(window, at, PointerAction::Down, 1));
+            state.pointer_event(mouse(window, at, PointerAction::Up, 0));
+        };
+        let known = |state: &State| {
+            let app = "org.example.App";
+            state.maximize.of(app).map(|button| button.area(200.0))
+        };
+        let app = state.windows[&window].surface().unwrap();
+        smithay::wayland::compositor::with_states(&app, |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>().unwrap();
+            data.lock().unwrap().app_id = Some("org.example.App".to_owned());
+        });
+        // Two clicks on the bar itself maximize too, and say nothing of a button.
+        click(state, (60, 20));
+        click(state, (60, 20));
+        state.learn_maximize(window);
+        assert_eq!(known(state), None);
+        click(state, (150, 20));
+        state.learn_maximize(window);
+        assert_eq!(known(state), Some([138.0, 8.0, 162.0, 32.0]));
+        let told = state.described(window).unwrap().maximize_button.unwrap();
+        assert_eq!(
+            (told.left, told.top, told.right, told.bottom),
+            (138, 8, 162, 32)
+        );
     });
 }

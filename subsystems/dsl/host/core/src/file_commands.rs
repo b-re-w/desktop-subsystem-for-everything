@@ -8,10 +8,10 @@ use std::path::Path;
 use crate::distros::{self, Processor};
 use crate::export::{self, Compress};
 use crate::install::{self, size, Computer, Source};
-use crate::{import, layout, limit};
+use crate::{commands, import, layout, limit, update};
 
 pub const USAGE: &str = "dsl install [--json] [--from-file <file>] [--location <folder>] [<id>] | \
-     dsl export <id> <file>|- [--gzip|--xz] | dsl import [--location <folder>] <name> <file>|- | \
+     dsl export <id> <file>|- [--gzip|--xz] [--stop] | dsl import [--location <folder>] <name> <file>|- | \
      dsl move <id> <folder> | dsl limit <id> [<size>|none]";
 
 /// Does what `words` say, or gives `None` when they are of no command here.
@@ -24,13 +24,8 @@ pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
         }
         ["import", name, file] => take_in(state, name, file, None),
         ["export", id, file, rest @ ..] => {
-            let compress = match rest {
-                [] => Compress::Not,
-                ["--gzip"] => Compress::Gzip,
-                ["--xz"] => Compress::Xz,
-                _ => return None,
-            };
-            give_out(state, id, file, compress)
+            let (compress, may_stop) = export_words(rest)?;
+            give_out(state, id, file, compress, may_stop)
         }
         ["move", id, folder] => {
             install::relocate(state, id, Path::new(folder), &mut Computer::default())
@@ -158,13 +153,58 @@ fn take_in(state: &Path, name: &str, file: &str, location: Option<&Path>) -> Res
     take(&mut from, about.is_file().then_some(about.len()))
 }
 
-fn give_out(state: &Path, id: &str, file: &str, compress: Compress) -> Result<(), String> {
+/// How `dsl export` compresses, and whether it may shut the distribution down without asking.
+fn export_words(words: &[&str]) -> Option<(Compress, bool)> {
+    let (mut compress, mut may_stop) = (Compress::Not, false);
+    for word in words {
+        match *word {
+            "--gzip" if compress == Compress::Not => compress = Compress::Gzip,
+            "--xz" if compress == Compress::Not => compress = Compress::Xz,
+            "--stop" if !may_stop => may_stop = true,
+            _ => return None,
+        }
+    }
+    Some((compress, may_stop))
+}
+
+/// Goes on when the distribution `id` may be shut down for its export: when it is off, or `may_stop` or
+/// the user says so.
+fn consent(
+    id: &str,
+    may_stop: bool,
+    is_off: impl FnOnce() -> Result<bool, String>,
+    ask: impl FnOnce(&str) -> Result<Option<bool>, String>,
+) -> Result<(), String> {
+    if may_stop || is_off()? {
+        return Ok(());
+    }
+    let question = format!("{id} runs. Shut it down and write its files? [y/N] ");
+    match ask(&question)? {
+        Some(true) => Ok(()),
+        Some(false) => Err(format!("{id} was not exported, and runs on")),
+        None => Err(format!(
+            "{id} runs, and an export shuts it down: `dsl export {id} ... --stop`"
+        )),
+    }
+}
+
+fn give_out(
+    state: &Path,
+    id: &str,
+    file: &str,
+    compress: Compress,
+    may_stop: bool,
+) -> Result<(), String> {
     check_installed(state, id)?;
     let to = (file != "-").then_some(Path::new(file));
     let mut output = std::io::stdout();
     if to.is_none() && output.is_terminal() {
         return Err("a tarball is nothing for a terminal; give a file, or pass it on".to_owned());
     }
+    if to.is_some_and(Path::exists) {
+        return Err(format!("{file} is there already"));
+    }
+    consent(id, may_stop, || commands::is_off(state, id), update::ask)?;
     export::export(state, id, to, &mut output, compress)?;
     output.flush().map_err(|why| why.to_string())
 }
@@ -194,6 +234,38 @@ fn set_limit(state: &Path, id: &str, most: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr14_an_export_shuts_down_only_what_the_user_lets_it() {
+        use Compress::{Gzip, Not, Xz};
+        assert_eq!(export_words(&[]), Some((Not, false)));
+        for words in [["--gzip", "--stop"], ["--stop", "--gzip"]] {
+            assert_eq!(export_words(&words), Some((Gzip, true)));
+        }
+        assert_eq!(export_words(&["--xz"]), Some((Xz, false)));
+        for words in [["--gzip", "--xz"], ["--stop", "--stop"], ["--stop", "x"]] {
+            assert_eq!(export_words(&words), None);
+        }
+
+        let nobody = |_: &str| -> Result<Option<bool>, String> { panic!("the user was asked") };
+        assert_eq!(consent("a", false, || Ok(true), nobody), Ok(()));
+        assert_eq!(consent("a", true, || Ok(false), nobody), Ok(()));
+        let runs = |answer| {
+            consent(
+                "a",
+                false,
+                || Ok(false),
+                move |question| {
+                    assert!(question.contains("a runs"), "{question}");
+                    Ok(answer)
+                },
+            )
+        };
+        assert_eq!(runs(Some(true)), Ok(()));
+        assert!(runs(Some(false)).unwrap_err().contains("runs on"));
+        // A script is told how to say it.
+        assert!(runs(None).unwrap_err().contains("--stop"));
+    }
 
     #[test]
     fn l_fr14_l_fr15_the_words_of_an_install_come_in_any_order_and_once() {

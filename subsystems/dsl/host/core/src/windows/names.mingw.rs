@@ -79,6 +79,11 @@ pub fn renderer(state: &Path, start: u64) -> String {
     channels::place(state, &format!("renderer.{}.{start}", std::process::id()))
 }
 
+/// Where they say what is dragged over the windows and out of them.
+pub fn drags(state: &Path) -> String {
+    channels::place(state, "app-drags")
+}
+
 /// Where they send what the user does in the windows.
 pub fn input(state: &Path) -> String {
     channels::place(state, "app-input")

@@ -18,10 +18,11 @@
 //!                          and the other commands know as `<id>+<name>`
 //! dsl desktop <id> remove <name>
 //!                          takes it away. The distribution and its other desktops stay as they are
-//! dsl remove <id>          removes a distribution, its desktops and its disks, the default one too. As for an
-//!                          export and a move, one that runs is shut down for it, and the others go on
-//! dsl export <id> <file>|- [--gzip|--xz]
-//!                          writes all of its files to a tarball, or to this program's output
+//! dsl remove <id>          removes a distribution, its desktops and its disks, the default one too. As for a
+//!                          move, one that runs is shut down for it, and the others go on
+//! dsl export <id> <file>|- [--gzip|--xz] [--stop]
+//!                          writes all of its files to a tarball, or to this program's output. One that
+//!                          runs is shut down for it only once you said so, here or with `--stop`
 //! dsl import [--location <folder>] <name> <file>|-
 //!                          makes a distribution of such a tarball, or of one that WSL exported
 //! dsl move <id> <folder>   takes a distribution to another folder or drive

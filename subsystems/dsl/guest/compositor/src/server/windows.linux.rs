@@ -42,6 +42,7 @@ use dsx_base::process_states::Said;
 use super::frames::Frames;
 use super::State;
 use crate::frame::units;
+use crate::maximize::Button;
 
 /// What an app calls its window.
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +169,15 @@ fn side(positioner: u32) -> Edge {
         8 => Edge::BottomRight,
         _ => Edge::Unspecified,
     }
+}
+
+/// The app ID of a window's app; empty when it says none.
+fn app_of(toplevel: &ToplevelSurface) -> String {
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        data.lock().ok()?.app_id.clone()
+    })
+    .unwrap_or_default()
 }
 
 fn pixels(units: i32, scale: f64) -> u32 {
@@ -468,12 +478,12 @@ impl State {
                     (now.min_size, now.max_size)
                 });
                 limits(least, most);
+                about.package_name = app_of(toplevel);
                 told.process_id = self.process_of(&window.role);
                 with_states(toplevel.wl_surface(), |states| {
                     if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
                         if let Ok(data) = data.lock() {
                             about.label = data.title.clone().unwrap_or_default();
-                            about.package_name = data.app_id.clone().unwrap_or_default();
                         }
                     }
                 });
@@ -544,7 +554,41 @@ impl State {
                 }
             }
         }
+        if let Some(button) = (told.window.as_ref())
+            .filter(|about| window.draws_frame && !window.is_popup() && !about.non_resizeable)
+            .and_then(|about| self.maximize.of(&about.package_name))
+        {
+            let [left, top, right, bottom] = button
+                .area(f64::from(width) / scale)
+                .map(|side| (side * scale).round() as i32);
+            told.maximize_button = Some(rect(left, top, right, bottom));
+        }
         Some(told)
+    }
+
+    /// The app asks to maximize its window, or to restore it: when the user just clicked in its
+    /// title bar, that was its button.
+    pub fn learn_maximize(&mut self, id: i32) {
+        let Some(window) = self.windows.get(&id).filter(|window| window.draws_frame) else {
+            return;
+        };
+        let app = match &window.role {
+            Role::Toplevel(toplevel) => app_of(toplevel),
+            Role::X11(x11) => x11.class(),
+            Role::Popup(_) => return,
+        };
+        let units = |pixels: f64| pixels / window.scale;
+        let button = self
+            .clicked(id)
+            .zip(window.frames.size)
+            .and_then(|((x, y), (width, _))| {
+                Button::clicked(units(f64::from(width)), (units(x), units(y)))
+            });
+        if button.is_some_and(|button| self.maximize.learn(&app, button)) {
+            for id in self.windows.keys().copied().collect::<Vec<_>>() {
+                self.announce(id);
+            }
+        }
     }
 
     /// Tells the host of the window when something about it is new.
@@ -950,10 +994,16 @@ impl XdgShellHandler for State {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.id_of(&Role::Toplevel(surface.clone())) {
+            self.learn_maximize(id);
+        }
         self.state_request(surface, Call::Maximize(true), |window| window.maximized);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.id_of(&Role::Toplevel(surface.clone())) {
+            self.learn_maximize(id);
+        }
         self.state_request(surface, Call::Maximize(false), |window| !window.maximized);
     }
 

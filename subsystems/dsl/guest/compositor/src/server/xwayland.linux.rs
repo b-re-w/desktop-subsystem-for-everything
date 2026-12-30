@@ -833,6 +833,9 @@ impl State {
 
     fn x11_call(&mut self, window: &X11Surface, call: Call) {
         if let Some(id) = self.x11_window(window) {
+            if matches!(call, Call::Maximize(_)) {
+                self.learn_maximize(id);
+            }
             self.call(id, call);
         }
     }
