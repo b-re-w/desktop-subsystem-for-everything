@@ -4,12 +4,13 @@
 //!
 //! - `DSL_TEST_PROGRAMS`: a folder with `dsl`, `dsl-hostd`, `dsl-kernel`,
 //!   `dsl-process`, `vmlinux` and `dsl-first-files.cpio`, and on Linux
-//!   `dsx-process-guard` with the privileges an installation gives it, on Windows `dsl-open`,
-//!   `dsl-wm` and `dsl-app-window`;
+//!   `dsx-process-guard` with the privileges an installation gives it, on Windows `dsl-wm` and
+//!   `dsl-app-window`, and for the tests of windows `dsl-open` and the folder `x-server`;
 //! - in that folder also `<id>.pieces`, the list of the distribution's pieces
 //!   (`examples/pieces.rs`), for the test of one that comes in pieces;
 //! - `DSL_TEST_IMAGE`: the image of the distribution as its publisher made it;
-//! - `DSL_TEST_DISTRIBUTION`: its id;
+//! - `DSL_TEST_DISTRIBUTION`: its id, which may be of any distribution whose image that is: what differs
+//!   between two releases is looked up in the one that runs;
 //! - `DSL_TEST_STATE`: a folder for DSL's state, whose name must be short on Linux, where the
 //!   name of a socket is at most 107 bytes. Without it, a folder of the build's.
 
@@ -28,8 +29,7 @@ mod tarballs;
 mod terminal;
 mod two;
 mod user_files;
-#[cfg(windows)]
-#[path = "boot/windows.mingw.rs"]
+#[cfg(any(windows, target_os = "linux"))]
 mod windows;
 #[cfg(windows)]
 mod windows_programs;
