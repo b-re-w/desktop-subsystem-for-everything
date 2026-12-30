@@ -9,18 +9,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Instant;
 
 use dsl_integration_protocol::{
     answer, decode, encode, send, Body, BringDisk, ChangeShares, DiskMounted, DistributionMemory,
-    MemoryUse, MountDisk, OpenApp, OpenShell, Opened, ServeFiles, ShareFolder, TellApps,
+    MemoryUse, MountDisk, OpenApp, OpenLink, OpenShell, Opened, ServeFiles, ShareFolder, TellApps,
     UseDefaultUser,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
+use dsx_window::links::{HostBrowser, LinkGate, LinkOpener, LINKS_PER_WINDOW, LINK_WINDOW};
 
 use super::menu::Menu;
 use super::shares::Sharing;
-use super::{lock, say, BUILD};
+use super::{is_sandbox, lock, say, BUILD};
 use crate::disks::rights;
 use crate::power::Power;
 use crate::session::{NoStart, Session};
@@ -46,8 +48,25 @@ pub struct Opening {
     /// By the kernel, from when it is about to start until it is gone.
     guests: Mutex<BTreeMap<String, Guest>>,
     came: Condvar,
+    /// Opens the links of programs whose distribution has no browser.
+    browser: Mutex<Box<dyn LinkOpener>>,
+    /// What holds back a program that opens many at once.
+    gate: Mutex<LinkGate>,
     /// What lets go of a distribution's file server, which serves as one user.
     file_servers: Mutex<BTreeMap<String, LetGo>>,
+}
+
+/// Why no link of a program is opened now, if none is.
+fn refused(gate: &mut LinkGate, is_sandbox: bool) -> Option<String> {
+    if is_sandbox {
+        return Some("a sandbox opens nothing on the host".into());
+    }
+    (!gate.allow(Instant::now())).then(|| {
+        format!(
+            "more than {LINKS_PER_WINDOW} links in {} seconds; this one is not opened",
+            LINK_WINDOW.as_secs()
+        )
+    })
 }
 
 pub type LetGo = Box<dyn Fn() + Send + Sync>;
@@ -68,6 +87,8 @@ impl Opening {
             answers,
             guests: Mutex::default(),
             came: Condvar::new(),
+            browser: Mutex::new(Box::new(HostBrowser)),
+            gate: Mutex::default(),
             file_servers: Mutex::default(),
         }
     }
@@ -90,7 +111,7 @@ impl Opening {
     }
 
     /// The first program of `kernel`'s guest, until it goes away.
-    pub fn serve_guest(&self, kernel: &str, mut connection: Box<dyn Connection>) {
+    pub fn serve_guest(self: &Arc<Self>, kernel: &str, mut connection: Box<dyn Connection>) {
         if let Err(why) = answer(&mut *connection, BUILD) {
             return say(&format!("the guest is turned away: {why}"));
         }
@@ -118,6 +139,7 @@ impl Opening {
                         let _ = asked.send(opened.error);
                     }
                 }
+                Ok(Some(Body::OpenLink(asked))) => self.open_link(kernel, asked),
                 Ok(_) => {}
                 Err(why) => {
                     say(&format!("the guest is not understood: {why}"));
@@ -133,6 +155,42 @@ impl Opening {
             guest.sender = None;
             // Whoever waits hears that no answer comes.
             guest.waiting.clear();
+        }
+    }
+
+    /// Tells the first program of `kernel`'s guest something, when it is there.
+    fn tell_guest(&self, kernel: &str, body: Body) {
+        let mut guests = lock(&self.guests);
+        let guest = guests.get_mut(kernel);
+        if let Some((_, sender)) = guest.and_then(|guest| guest.sender.as_mut()) {
+            let _ = sender.send(&encode(body));
+        }
+    }
+
+    /// Opens a link for a program of the guest's and says how it went. The host's shell may take a while, so that is on
+    /// a thread which ends with it: the guest says other things meanwhile.
+    fn open_link(self: &Arc<Self>, kernel: &str, asked: OpenLink) {
+        let request = asked.request;
+        let told = move |own: &Opening, kernel: &str, error: String| {
+            if !error.is_empty() {
+                say(&format!(
+                    "a link of {} is not opened: {error}",
+                    asked.distribution
+                ));
+            }
+            own.tell_guest(kernel, Body::Opened(Opened { request, error }));
+        };
+        if let Some(why) = refused(&mut lock(&self.gate), is_sandbox()) {
+            return told(self, kernel, why);
+        }
+        let (own, of) = (Arc::clone(self), kernel.to_owned());
+        let run = move || {
+            let opened = lock(&own.browser).open(&asked.url);
+            told(&own, &of, opened.err().unwrap_or_default());
+        };
+        if let Err(why) = std::thread::Builder::new().name("link".into()).spawn(run) {
+            let error = why.to_string();
+            self.tell_guest(kernel, Body::Opened(Opened { request, error }));
         }
     }
 
@@ -644,6 +702,53 @@ mod tests {
         assert!(!waits.join().unwrap().is_empty());
         serving.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    struct Recorded(mpsc::Sender<String>);
+
+    impl LinkOpener for Recorded {
+        fn open(&mut self, url: &str) -> Result<(), String> {
+            self.0.send(url.to_owned()).map_err(|why| why.to_string())
+        }
+    }
+
+    #[test]
+    fn l_fr24_a_link_is_opened_on_the_host_and_its_program_hears_that() {
+        let (opening, state) = opening("links");
+        let (opens, opened) = mpsc::channel();
+        *lock(&opening.browser) = Box::new(Recorded(opens));
+        let (mut guest, theirs) = connection_pair();
+        let serving = {
+            let opening = Arc::clone(&opening);
+            std::thread::spawn(move || opening.serve_guest("ubuntu", Box::new(theirs)))
+        };
+        greet(&mut guest, "guest").unwrap();
+        let link = OpenLink {
+            request: 3,
+            distribution: "ubuntu".into(),
+            url: "https://example.com/".into(),
+        };
+        send(&mut guest, Body::OpenLink(link)).unwrap();
+        let Some(Body::Opened(answer)) = decode(&guest.recv(None).unwrap()).unwrap() else {
+            panic!("the guest was not answered");
+        };
+        assert_eq!(answer.request, 3);
+        // On a host of the guest's own system it is a sandbox, which opens nothing.
+        assert_eq!(answer.error.is_empty(), !is_sandbox());
+        assert_eq!(opened.try_recv().is_ok(), !is_sandbox());
+        drop(guest);
+        serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr24_a_sandbox_and_a_flood_open_nothing_on_the_host() {
+        let mut gate = LinkGate::default();
+        assert!(refused(&mut gate, true).is_some());
+        for _ in 0..LINKS_PER_WINDOW {
+            assert_eq!(refused(&mut gate, false), None);
+        }
+        assert!(refused(&mut gate, false).is_some());
     }
 
     #[test]

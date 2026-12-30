@@ -23,6 +23,8 @@ use std::process::{Command, Stdio};
 use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, is_desktop, with_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
+use dsl_integration::browser;
+use dsl_integration::links::Door;
 use dsl_integration::root::Root;
 use dsl_integration::session::prepare::make_folders;
 use dsl_integration::shares::Shares;
@@ -104,6 +106,8 @@ pub struct Started {
     pub follows_host_name: Option<Settings>,
     /// Its default user as it starts.
     pub user: String,
+    /// Where its programs ask for the host's browser; none in a sandbox.
+    pub links: Option<Door>,
 }
 
 /// A process that mounts the disks of a distribution, which is not started before it ended.
@@ -260,6 +264,9 @@ impl Distribution<'_> {
         fs::create_dir_all(run.join("dsl"))?;
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
         notify.set_nonblocking(true)?;
+        let links = (!self.sandbox)
+            .then(|| Door::make(&below(root, browser::DOOR)?))
+            .transpose()?;
         let programs = (self.programs)
             .map(|said| Programs::make(root, self.id, said, &settings))
             .transpose()?;
@@ -292,6 +299,7 @@ impl Distribution<'_> {
                 follows_time_zone: settings.time_zone != Some(false),
                 follows_host_name: settings.host_name.is_none().then(|| settings.clone()),
                 user: user.to_owned(),
+                links,
             });
         }
         drop(entered);
@@ -366,6 +374,14 @@ impl Distribution<'_> {
         let mut additions = crate::parts::additions();
         if self.in_pieces {
             additions.extend(crate::parts::in_pieces());
+        }
+        if !self.sandbox {
+            // One that the user took away stays away.
+            let has = |files: &Path| {
+                fs::symlink_metadata(files.join(browser::XDG_OPEN_PLACE.trim_start_matches('/')))
+                    .is_ok()
+            };
+            additions.extend(crate::parts::web_links(has(&user) || has(&system)));
         }
         additions.extend(crate::cuda::list_anew(&additions, &user, &system));
         additions.extend(crate::cuda::sessions(&additions, &user, &system));

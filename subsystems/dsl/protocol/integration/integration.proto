@@ -29,7 +29,7 @@ message Envelope {
 
     // Host to guest, and an entry of the start menu to the service.
     OpenApp open_app = 20;
-    // How an OpenApp, a ShareFolder or a ChangeShares went, to whoever sent it.
+    // How an OpenApp, a ShareFolder, a ChangeShares or an OpenLink went, to whoever sent it.
     Opened opened = 21;
     // Host to guest.
     ServeFiles serve_files = 22;
@@ -72,6 +72,8 @@ message Envelope {
     DiskMounted disk_mounted = 43;
     // The `dsl` command to the service.
     UnmountDisk unmount_disk = 44;
+    // Guest to host. The host answers with Opened.
+    OpenLink open_link = 50;
   }
 }
 
@@ -214,6 +216,14 @@ message Opened {
   uint64 request = 1;
   // Why what was asked was not done; empty when it was.
   string error = 2;
+}
+
+// A program of a distribution without a browser of its own opens a web link, for the host's.
+message OpenLink {
+  // Chosen by the guest; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  string url = 3;
 }
 
 // Something on the host opens a distribution's files: its file server is to connect.

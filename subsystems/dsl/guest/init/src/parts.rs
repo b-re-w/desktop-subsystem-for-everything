@@ -5,7 +5,7 @@
 //! `/dsl/<part>/`, which every distribution sees at `/run/dsl/parts/<part>/`: a unit names them
 //! there. Nothing is written to a distribution's own disk.
 
-use dsl_integration::session;
+use dsl_integration::{browser, session};
 
 use crate::units::{Addition, Scope, HOST_IDLE_JOBS};
 
@@ -45,6 +45,24 @@ pub fn in_pieces() -> impl Iterator<Item = Addition> {
         text,
         started,
     }))
+}
+
+/// The way of a distribution's programs to the host's browser, which they take while it has none of its own.
+/// `has_opener` says that the distribution has `xdg-open`, which finds that way by the variable.
+pub fn web_links(has_opener: bool) -> impl Iterator<Item = Addition> {
+    let (path, text) = browser::ENVIRONMENT;
+    let variable = Addition::File {
+        path: path.to_owned(),
+        bytes: text.as_bytes().to_vec(),
+        mode: 0o644,
+    };
+    let places = [Some(browser::PLACE), Some(browser::XDG_OPEN_PLACE)];
+    let places = places.into_iter().take(if has_opener { 1 } else { 2 });
+    let links = places.flatten().map(|path| Addition::Link {
+        path: path.to_owned(),
+        target: dsl_integration::units::PROGRAM.to_owned(),
+    });
+    std::iter::once(variable).chain(links)
 }
 
 /// The apps' windows on the host, and what else a program finds of its user's session.
@@ -131,4 +149,23 @@ fn integration() -> impl Iterator<Item = Addition> {
         bytes: text.into_bytes(),
         mode: 0o644,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr24_a_distributions_own_xdg_open_stays() {
+        let places = |has_opener| {
+            let links = web_links(has_opener).filter_map(|addition| match addition {
+                Addition::Link { path, .. } => Some(path),
+                _ => None,
+            });
+            links.collect::<Vec<_>>()
+        };
+        assert_eq!(places(true), [browser::PLACE]);
+        assert_eq!(places(false), [browser::PLACE, browser::XDG_OPEN_PLACE]);
+        assert!(browser::ENVIRONMENT.1.contains(browser::PLACE));
+    }
 }
