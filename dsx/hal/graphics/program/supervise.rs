@@ -28,7 +28,7 @@
 //! How a texture crosses (a Direct3D handle, an IOSurface, a dmabuf) is the platform's, in
 //! its launcher and handler.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -47,7 +47,7 @@ use crate::held::{floor_line, mib, FloorMemory, HeldMemory};
 use crate::names::names;
 use crate::GraphicsStreamKind;
 use dsx_hal::renderer_memory::RendererMemory;
-use dsx_protocol::queue::Bell;
+use dsx_protocol::queue::{Bell, Bells};
 use dsx_window::compositor::frame_ring::RING_MAX;
 
 pub use dsx_hal::renderer_memory::{Allocations, GuestDevice, GuestHolder, RendererOwners};
@@ -1233,6 +1233,106 @@ impl<H> GuestStreams<H> {
     }
 }
 
+/// The connections of the guest's programs, on the window manager's side, and which programs there are:
+/// a renderer runs while there is one, and no longer.
+#[derive(Debug)]
+pub struct GuestConnections<H> {
+    state: Mutex<Connections<H>>,
+    /// Rung when the first program of the guest came, and when the last is gone.
+    used: Bells,
+}
+
+#[derive(Debug)]
+struct Connections<H> {
+    streams: GuestStreams<H>,
+    /// Those that programs of the guest keep open for as long as they live, here or in the renderer.
+    programs: HashSet<u64>,
+}
+
+impl<H> Default for GuestConnections<H> {
+    fn default() -> Self {
+        GuestConnections {
+            state: Mutex::new(Connections {
+                streams: GuestStreams::default(),
+                programs: HashSet::new(),
+            }),
+            used: Bells::default(),
+        }
+    }
+}
+
+impl<H> GuestConnections<H> {
+    fn change<T>(&self, change: impl FnOnce(&mut Connections<H>) -> T) -> T {
+        let (done, changed) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let before = state.programs.is_empty();
+            let done = change(&mut state);
+            (done, before != state.programs.is_empty())
+        };
+        if changed {
+            self.used.ring();
+        }
+        done
+    }
+
+    /// A program of the guest, or its kernel, connected for `kind`.
+    pub fn came(&self, kind: GraphicsStreamKind, handle: H) {
+        self.change(|state| {
+            let stream = state.streams.came(kind, handle);
+            if kind == GraphicsStreamKind::ProcessPipe {
+                state.programs.insert(stream);
+            }
+        });
+    }
+
+    /// [`GuestStreams::give`].
+    pub fn give(&self, give: impl FnMut(&GuestStreamHeld<H>) -> bool) {
+        self.change(|state| state.streams.give(give));
+    }
+
+    /// The renderer took `stream`: the handle here is let go.
+    pub fn taken(&self, stream: u64) {
+        self.change(|state| state.streams.taken(stream));
+    }
+
+    /// The renderer says that `stream` ended.
+    pub fn ended(&self, stream: u64) {
+        self.change(|state| {
+            state.programs.remove(&stream);
+        });
+    }
+
+    /// The renderer ended. Those it had are gone with it, and their programs call again; the others wait
+    /// for the next.
+    pub fn renderer_ended(&self) {
+        self.change(|state| {
+            state.streams.renderer_ended();
+            let streams = &state.streams;
+            state.programs.retain(|stream| streams.waits(*stream));
+        });
+    }
+
+    /// Lets go of those that wait for a renderer: none can run, and whoever waits for an answer on one
+    /// hears of it by its end.
+    pub fn forget(&self) {
+        self.change(|state| {
+            state.streams.guest_ended();
+            state.programs.clear();
+        });
+    }
+
+    /// Whether there is a program of the guest that draws.
+    pub fn any(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        !state.programs.is_empty()
+    }
+
+    /// Rings `bell` each time [`any`](Self::any) changed.
+    pub fn ring_on_change(&self, bell: &Bell) {
+        self.used.add(bell.clone());
+    }
+}
+
 /// The most textures one display keeps on each side: as many as a window's frames take turns
 /// between ([`RING_MAX`]), and one more, for a host that does not say when a window's textures
 /// are replaced ([`TextureBook::give`]) and whose resizes bring new ones.
@@ -1980,6 +2080,46 @@ pub fn gpu_request_of(start: &Start) -> (i32, Option<[u8; 8]>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr4_a_renderer_is_wanted_while_a_program_of_the_guest_is_connected() {
+        let guest = GuestConnections::<()>::default();
+        let bell = Bell::new();
+        guest.ring_on_change(&bell);
+        assert!(!guest.any());
+        // The commands of a program do not keep it: they end with the program.
+        guest.came(GraphicsStreamKind::App, ());
+        assert!(!guest.any());
+        guest.came(GraphicsStreamKind::ProcessPipe, ());
+        assert!(guest.any());
+        guest.ended(1);
+        assert!(guest.any());
+        guest.ended(2);
+        assert!(!guest.any());
+        let mut seen = 0;
+        assert!(bell.wait(&mut seen), "nobody was told");
+    }
+
+    #[test]
+    fn l_fr4_programs_that_wait_have_the_next_renderer_and_those_of_the_last_do_not() {
+        let guest = GuestConnections::<()>::default();
+        for _ in 0..2 {
+            guest.came(GraphicsStreamKind::ProcessPipe, ());
+        }
+        // The renderer took the first and has not said so of the second.
+        guest.give(|_| true);
+        guest.taken(1);
+        guest.renderer_ended();
+        let mut waits = Vec::new();
+        guest.give(|held| {
+            waits.push(held.stream);
+            true
+        });
+        assert_eq!(waits, [2]);
+        assert!(guest.any());
+        guest.forget();
+        assert!(!guest.any());
+    }
 
     #[test]
     fn nfr1_a_renderer_reports_its_own_process_and_what_the_system_counts_for_it() {
