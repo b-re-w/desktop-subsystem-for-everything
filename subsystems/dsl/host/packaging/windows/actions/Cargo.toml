@@ -14,8 +14,10 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(windows)'.dependencies]
+dsl-host-admin = { path = "../../../admin" }
 dsl-host-core = { path = "../../../core" }
 dsl-integration-protocol = { path = "../../../../protocol/integration" }
+dsx-apps = { path = "../../../../../../dsx/process/apps" }
 dsx-base = { path = "../../../../../../dsx/base" }
 dsx-process = { path = "../../../../../../dsx/process" }
 dsx-setup = { path = "../../../../../../dsx/setup" }

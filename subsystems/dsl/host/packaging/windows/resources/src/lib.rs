@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use dsx_exe_resources::{languages::COUNT, Product, Program};
+use dsx_exe_resources::{
+    languages::COUNT, mui, Product, Program, Resource, PROCESS_BY_APP, PROCESS_KEPT,
+};
 
 /// What every DSL program says of where it is from.
 const PRODUCT: Product<'static> = Product {
@@ -171,10 +173,41 @@ pub mod names {
         "Pemberitahuan penutupan aplikasi untuk Linux",
         "Uygulama kapanış bildirimi (Linux için)",
     ]);
+    /// `dsl-admin.exe`: the service that registers the distributions' apps with Windows, while it is asked.
+    pub const ADMIN: Name = Name::In(&[
+        "App registration for Linux",
+        "Linux용 앱 등록",
+        "アプリの登録 (Linux 用)",
+        "适用于 Linux 的应用注册",
+        "適用於 Linux 的應用程式註冊",
+        "Registro de aplicaciones para Linux",
+        "Enregistrement des applications pour Linux",
+        "App-Registrierung für Linux",
+        "Registro de apps para Linux",
+        "Регистрация приложений для Linux",
+        "Registrazione delle app per Linux",
+        "Đăng ký ứng dụng cho Linux",
+        "Pendaftaran aplikasi untuk Linux",
+        "Uygulama kaydı (Linux için)",
+    ]);
+    /// `dsl-app.exe`: what an app's window and processes are children of. Each app has it under its own name.
+    pub const APP_GROUP: Name = Name::Same("App group for Linux");
 }
 
 /// For a build script: gives the program `bin` its name, DSL's version and DSL's logo.
 pub fn embed(bin: &str, name: &Name) {
+    embed_with(bin, name, Vec::new());
+}
+
+/// [`embed`], for a program that each app of a distribution has a further name of: it shows the app's name and
+/// icon from the file of resources beside that name, and its own where there is none.
+pub fn embed_for_apps(bin: &str, name: &Name) {
+    let version = PRODUCT.build_version();
+    let config = mui::program_config(bin, &version, &PROCESS_BY_APP, &PROCESS_KEPT);
+    embed_with(bin, name, vec![config]);
+}
+
+fn embed_with(bin: &str, name: &Name, extra: Vec<Resource>) {
     let (description, descriptions) = match name {
         Name::Same(name) => (*name, None),
         Name::In(names) => (names[0], Some(*names)),
@@ -185,7 +218,7 @@ pub fn embed(bin: &str, name: &Name) {
         descriptions,
         icon: Path::new(ICON),
     };
-    PRODUCT.embed(&program, Vec::new());
+    PRODUCT.embed(&program, extra);
     // Not `dsl-open`: a copy of it is the program of each app's bundle, which has a list of its
     // own, and a program signed with another one inside does not start there.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") && bin != "dsl-open" {
@@ -253,6 +286,8 @@ mod tests {
             names::KERNEL,
             names::PROCESS,
             names::NOTICE,
+            names::ADMIN,
+            names::APP_GROUP,
         ];
         for name in every {
             let texts = match name {

@@ -3,7 +3,8 @@
 //!
 //! - `StopDsl`, before a file is replaced or removed: every signed-in user's DSL shuts its
 //!   distributions down and ends, and none starts until `GoOn`, or `ForgetDsl` after a removal ([`stopping`]).
-//! - `SetFirewallRules`, `UndoFirewallRules` and `RemoveFirewallRules` ([`firewall`]).
+//! - `SetFirewallRules`, `UndoFirewallRules` and `RemoveFirewallRules` ([`firewall`]). The last one removes the
+//!   programs of every user's apps as well, each with its rules, which no file of the package is.
 //! - `FollowEnds`, `RestoreEnds` and `RemoveEnds`: what is started before a process of a distribution is ended
 //!   ([`endings`]).
 //! - `TurnVirtualizationOn`, for what the user agreed to ([`virtualization`]), and `SayRestart`,
@@ -84,7 +85,11 @@ pub unsafe extern "system" fn UndoFirewallRules(install: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "system" fn RemoveFirewallRules(install: u32) -> u32 {
     act(install, |installer| {
-        Ok(firewall::remove(&installer.folder())?)
+        let folder = installer.folder();
+        for left in dsl_host_admin::clear(&folder) {
+            installer.log(&left);
+        }
+        Ok(firewall::remove(&folder)?)
     })
 }
 

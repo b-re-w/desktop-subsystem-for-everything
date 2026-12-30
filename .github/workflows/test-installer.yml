@@ -114,6 +114,19 @@ jobs:
           . .github/scripts/installer/installed.ps1
           Assert-EndsTold
 
+      # Whoever asks it starts it, and a user who is no administrator may do no more than that.
+      - name: x_fr41_the_small_service_does_not_run_and_has_only_the_rights_it_uses
+        run: |
+          . .github/scripts/installer/installed.ps1
+          $service = Get-CimInstance Win32_Service -Filter "Name='DslAdmin'"
+          $service | Format-List Name, State, StartMode, StartName, PathName
+          if ("$($service.State) $($service.StartMode) $($service.StartName)" -ne 'Stopped Manual LocalSystem') { throw 'it is not as it should be' }
+          if ($service.PathName.Trim('"') -ne "$Programs\dsl-admin.exe") { throw "it runs $($service.PathName)" }
+          $rights = "$(sc.exe sdshow DslAdmin)"
+          if ($rights -notmatch '\(A;;CCLCRPLORC;;;IU\)') { throw "its rights are $rights" }
+          $privileges = [regex]::Matches("$(sc.exe qprivs DslAdmin)", 'Se\w+Privilege') | ForEach-Object Value | Sort-Object
+          if ("$privileges" -ne 'SeChangeNotifyPrivilege SeImpersonatePrivilege') { throw "it has $privileges" }
+
       - name: l_fr2_the_first_user_adds_ubuntu_and_opens_a_shell
         run: |
           . .github/scripts/installer/installed.ps1
@@ -209,6 +222,7 @@ jobs:
             Get-DslProcesses | ForEach-Object Name
             Get-DslFirewallRules | ForEach-Object DisplayName
             Get-Ends | Where-Object { $_ -like 'dsl-process.exe *' }
+            Get-OfApps
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\DSL\*" -Force | Where-Object Name -notin distros, installed | ForEach-Object FullName
             Get-ChildItem "$env:ProgramData\Package Cache" -Recurse -Include setup-*.exe, dsl-*.msi -ErrorAction SilentlyContinue | ForEach-Object FullName
             Get-ChildItem "$env:SystemDrive\Users\*\AppData\Local\Microsoft\Windows Terminal\Fragments\DSL" -Force -ErrorAction SilentlyContinue | ForEach-Object FullName

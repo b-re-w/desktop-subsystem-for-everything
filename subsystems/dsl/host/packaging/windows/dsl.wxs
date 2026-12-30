@@ -82,6 +82,7 @@
             <Files Include="$(SourceDir)\**">
                 <Exclude Files="$(SourceDir)\dsl.exe" />
                 <Exclude Files="$(SourceDir)\dsl-process.exe" />
+                <Exclude Files="$(SourceDir)\dsl-admin.exe" />
                 <?ifdef Settings ?>
                 <Exclude Files="$(SourceDir)\settings\DsxSettings.exe" />
                 <?endif?>
@@ -92,6 +93,27 @@
             </Component>
             <Component Id="ProcessExe" Guid="*">
                 <File Id="ProcessExe" Source="$(SourceDir)\dsl-process.exe" KeyPath="yes" />
+            </Component>
+            <!-- What needs an administrator for a user's program that has no such rights. It is started by
+                 that program and ends by itself, so nothing of it runs in between. A signed-in user may
+                 start it and ask how it is, and an administrator alone may stop or change it. -->
+            <Component Id="AdminExe" Guid="*">
+                <File Id="AdminExe" Source="$(SourceDir)\dsl-admin.exe" KeyPath="yes" />
+                <ServiceInstall Id="DslAdmin"
+                                Name="DslAdmin"
+                                DisplayName="Desktop Subsystem for Linux App Registration"
+                                Description="Registers the apps of Linux distributions with Windows. It runs only while it is asked to."
+                                Type="ownProcess"
+                                Start="demand"
+                                ErrorControl="normal"
+                                Account="LocalSystem">
+                    <PermissionEx Sddl="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCRPLORC;;;IU)" />
+                    <ServiceConfig ServiceSid="none" OnInstall="yes" OnReinstall="yes">
+                        <RequiredPrivilege Name="SeChangeNotifyPrivilege" />
+                        <RequiredPrivilege Name="SeImpersonatePrivilege" />
+                    </ServiceConfig>
+                </ServiceInstall>
+                <ServiceControl Id="DslAdmin" Name="DslAdmin" Stop="both" Remove="uninstall" Wait="yes" />
             </Component>
             <Component Id="Installed" Guid="b3916764-dd0a-4bd5-a261-c49282e9a19e">
                 <RegistryValue Root="HKLM" Key="SOFTWARE\thisisthepy\DSL" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
