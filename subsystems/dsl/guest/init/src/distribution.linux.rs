@@ -76,6 +76,8 @@ pub struct Distribution<'a> {
     pub time_zone: &'a [String],
     /// The host's name, empty without one.
     pub host_name: &'a str,
+    /// Whether the host has a proxy.
+    pub has_proxy: bool,
     /// The name that was set for the distribution of a desktop with files of its own.
     pub distribution_host_name: Option<&'a str>,
     /// The distributions that run already, or whose disks are being mounted.
@@ -98,6 +100,8 @@ pub struct Started {
     pub first: Settings,
     /// Whether it has the host's time zone, also when that changes.
     pub follows_time_zone: bool,
+    /// Whether it goes by the host's proxy, also when that comes or goes.
+    pub follows_proxy: bool,
     /// Its settings when it is called as the host is, also when that changes.
     pub follows_host_name: Option<Settings>,
     /// Its default user as it starts.
@@ -287,6 +291,7 @@ impl Distribution<'_> {
                 programs,
                 first,
                 follows_time_zone: settings.time_zone != Some(false),
+                follows_proxy: settings.proxy != Some(false),
                 follows_host_name: settings.host_name.is_none().then(|| settings.clone()),
                 user: user.to_owned(),
             });
@@ -375,6 +380,12 @@ impl Distribution<'_> {
         let settings = self.settings(&first);
         let name = self.name(&settings);
         additions.extend(settings::additions(self.id, &settings, &name));
+        if settings.proxy != Some(false) {
+            let has_sudo = [&user, &system]
+                .iter()
+                .any(|files| files.join("etc/sudoers.d").is_dir());
+            additions.extend(crate::proxy::additions(self.has_proxy, has_sudo));
+        }
         let users = users_of(layers, &settings);
         for (user, is_main) in &users {
             additions.extend(crate::parts::of_user(user.uid, *is_main));

@@ -11,6 +11,7 @@
 //! - `installed`: tells the host what the user installed.
 //! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
+//! - [`proxy`]: what tells a distribution's programs of the host's proxy.
 //! - [`session`]: what the programs of a shell find of a desktop, with nothing of it running before.
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
@@ -24,6 +25,7 @@ pub mod mime;
 #[cfg(target_os = "linux")]
 #[path = "open.linux.rs"]
 pub mod open;
+pub mod proxy;
 #[cfg(target_os = "linux")]
 #[path = "root.linux.rs"]
 pub mod root;

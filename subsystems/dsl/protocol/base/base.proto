@@ -32,6 +32,7 @@ message Envelope {
     RemoveDisks remove_disks = 26;
     HostTimeZone host_time_zone = 27;
     HostName host_name = 28;
+    HostProxy host_proxy = 29;
   }
 }
 
@@ -59,6 +60,12 @@ message HostTimeZone {
 message HostName {
   // As Linux takes it. Empty for a host without one that Linux can have.
   string name = 1;
+}
+
+// Whether the host's user goes through a proxy, for some destinations or all: sent when that changes, and before
+// anything starts when it is known by then. Until then there is none.
+message HostProxy {
+  bool is_there = 1;
 }
 
 // All that a distribution is told to start is up.
@@ -124,6 +131,8 @@ message Settings {
   optional bool time_zone = 9;
   // Whether a program that comes with a CUDA runtime of its own has the host's in its place.
   optional bool cuda_runtime = 10;
+  // Whether the distribution's programs go by the host's proxy.
+  optional bool proxy = 11;
 }
 
 // The guest is to start a distribution that does not run. It answers with SettingsRead, and then

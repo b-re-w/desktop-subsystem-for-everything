@@ -25,6 +25,7 @@ use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
 use crate::programs::{self, Programs};
+use crate::proxy;
 use crate::settings;
 use crate::shell;
 use crate::sys::{self, fail};
@@ -73,6 +74,8 @@ struct Running {
     programs: Option<Programs>,
     /// Whether it has the host's time zone.
     follows_time_zone: bool,
+    /// Whether it goes by the host's proxy, also when that comes or goes.
+    follows_proxy: bool,
     /// Its settings when it is called as the host is.
     follows_host_name: Option<Settings>,
     /// Whether it was asked to end.
@@ -239,6 +242,7 @@ fn run() -> io::Result<()> {
         is_idle: false,
         time_zone: Vec::new(),
         host_name: String::new(),
+        has_proxy: false,
         next_job: None,
         is_ending: false,
     };
@@ -281,6 +285,7 @@ struct Guest {
     time_zone: Vec<String>,
     /// The host's name, as it last said; empty without one.
     host_name: String,
+    has_proxy: bool,
     /// When the next job of a distribution is due, while the host is idle.
     next_job: Option<Instant>,
     /// Whether the guest powers off, so nothing starts any more.
@@ -438,6 +443,12 @@ impl Guest {
                     settings::follow_time_zone(&one.id, &root, &self.time_zone);
                 }
             }
+            Body::HostProxy(host) => {
+                self.has_proxy = host.is_there;
+                for one in self.running.values().filter(|one| one.follows_proxy) {
+                    proxy::follow(&one.id, &Distribution::root(&one.id), self.has_proxy);
+                }
+            }
             Body::HostName(host) => {
                 self.host_name = host.name;
                 for (systemd, one) in &self.running {
@@ -538,6 +549,7 @@ impl Guest {
             programs: start.windows_programs.as_ref(),
             time_zone: &self.time_zone,
             host_name: &self.host_name,
+            has_proxy: self.has_proxy,
             distribution_host_name: start.distribution_host_name.as_deref(),
             others: &others,
             shown: self.line.report,
@@ -562,6 +574,7 @@ impl Guest {
             up: false,
             programs: started.programs,
             follows_time_zone: started.follows_time_zone,
+            follows_proxy: started.follows_proxy,
             follows_host_name: started.follows_host_name,
             asked: false,
         };
@@ -688,6 +701,7 @@ mod tests {
             is_idle: false,
             time_zone: Vec::new(),
             host_name: String::new(),
+            has_proxy: false,
             next_job: None,
             is_ending: false,
         };

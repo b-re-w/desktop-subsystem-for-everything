@@ -10,6 +10,7 @@ use super::windows::{x11_number, HOST, WAYLAND, X11_FOLDER};
 use super::{
     display, environment, folder, has_displays, runtime, units, ENVIRONMENT, MAIN, RELAYED, USERS,
 };
+use crate::proxy;
 use crate::user::User;
 
 /// Where a distribution's packages put the units of each user's own systemd.
@@ -205,6 +206,9 @@ pub fn variables(root: &Path, user: &User) -> Vec<(&'static str, String)> {
     let place = format!("{}/{bus}", folder(user.uid));
     if at(root, &place).exists() && root.join(USER_UNITS).join(unit).exists() {
         found.push(("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={place}")));
+    }
+    if at(root, proxy::PLACE).exists() {
+        found.extend(proxy::VARIABLES.map(|(name, value)| (name, value.to_owned())));
     }
     found
 }

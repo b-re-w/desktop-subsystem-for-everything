@@ -29,12 +29,13 @@ pub enum Setting {
     WindowsPrograms,
     WindowsPath,
     CudaRuntime,
+    Proxy,
 }
 
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Setting; 10] = [
+    pub const ALL: [Setting; 11] = [
         DefaultUser,
         BootCommand,
         HostName,
@@ -45,6 +46,7 @@ impl Setting {
         WindowsPrograms,
         WindowsPath,
         CudaRuntime,
+        Proxy,
     ];
 
     /// What the `dsl` command, the settings app and the file on the host call it.
@@ -60,6 +62,7 @@ impl Setting {
             WindowsPrograms => "windows-programs",
             WindowsPath => "windows-path",
             CudaRuntime => "cuda-runtime",
+            Proxy => "proxy",
         }
     }
 
@@ -81,6 +84,8 @@ impl Setting {
             WindowsPath => ("interop", "appendWindowsPath"),
             // WSL has the section, and nothing like it in there.
             CudaRuntime => ("gpu", "cudaRuntime"),
+            // WSL has it in the file of the host's, for all of its distributions.
+            Proxy => ("network", "autoProxy"),
         }
     }
 
@@ -143,6 +148,7 @@ impl Settings {
             WindowsPrograms => self.windows_programs = Some(switch(value)?),
             WindowsPath => self.windows_path = Some(switch(value)?),
             CudaRuntime => self.cuda_runtime = Some(switch(value)?),
+            Proxy => self.proxy = Some(switch(value)?),
         }
         Ok(())
     }
@@ -161,6 +167,7 @@ impl Settings {
             WindowsPrograms => word(self.windows_programs),
             WindowsPath => word(self.windows_path),
             CudaRuntime => word(self.cuda_runtime),
+            Proxy => word(self.proxy),
         }
     }
 
@@ -232,6 +239,7 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
         windows_programs: Some(programs),
         windows_path: Some(programs && opens(chosen.windows_path, first.windows_path)),
         cuda_runtime: own(chosen.cuda_runtime, first.cuda_runtime),
+        proxy: own(chosen.proxy, first.proxy),
     }
 }
 
@@ -370,6 +378,17 @@ mod tests {
         assert_eq!(runs(&nothing, &first).cuda_runtime, Some(false));
         let chosen = of(&[(CudaRuntime, "on")]);
         assert_eq!(runs(&chosen, &first).cuda_runtime, Some(true));
+    }
+
+    #[test]
+    fn l_fr27_a_distribution_goes_by_the_hosts_proxy_unless_it_says_otherwise() {
+        let runs = |chosen: &Settings, first: &Settings| effective(chosen, first, false).proxy;
+        let nothing = Settings::default();
+        assert_eq!(runs(&nothing, &nothing), Some(true));
+        let (first, wrong) = read("[network]\nautoProxy=false\n");
+        assert_eq!((wrong.len(), runs(&nothing, &first)), (0, Some(false)));
+        assert_eq!(runs(&of(&[(Proxy, "on")]), &first), Some(true));
+        assert_eq!(runs(&of(&[(Proxy, "off")]), &nothing), Some(false));
     }
 
     #[test]
