@@ -52,6 +52,16 @@ const AUDIT: &str = "/usr/lib/dsl-cuda/audit.so";
 /// their loader there. The distribution itself has nothing that reads the file.
 const AGAIN: &str = "/usr/lib/dsl-cuda/again.so";
 const PRELOADED: &str = "/usr/lib/dsl-cuda/container.preload";
+/// The variable, for whoever starts a program as another user (`sudo`, `su`, `ssh`), and clears the variables
+/// before.
+const VARIABLES: &str = "/usr/lib/dsl-cuda/variables";
+/// What Debian's and Ubuntu's `pam-auth-update` puts into the sessions of all of these.
+const PROFILE: &str = "/usr/share/pam-configs/dsl-cuda";
+/// The sessions of `sudo`, which has no terminal's.
+const SESSIONS: &str = "etc/pam.d/common-session-noninteractive";
+const LOGIN_UNIT: &str = "dsl-cuda-sessions.service";
+/// The same for `sudo` alone, on another system.
+const SUDOERS: &str = "/etc/sudoers.d/dsl-cuda";
 /// Tells the user's own systemd of it, and so whatever that starts.
 const ENVIRONMENT: &str = "/usr/lib/environment.d/60-dsl-cuda.conf";
 /// The variable that names it to a loader.
@@ -173,6 +183,8 @@ fn instead(audit: Vec<u8>, again: Vec<u8>) -> Vec<Addition> {
             file(AGAIN, again),
             file(PRELOADED, format!("{AGAIN}\n").into_bytes()),
             file(ENVIRONMENT, text.into_bytes()),
+            file(VARIABLES, format!("{VARIABLE}={AUDIT}\n").into_bytes()),
+            file(PROFILE, profile().into_bytes()),
         ])
         .collect()
 }
@@ -185,8 +197,67 @@ pub fn is_instead(path: &str) -> bool {
         .and_then(|rest| rest.strip_prefix('/'));
     let own = path.strip_prefix(INSTEAD_FOLDER);
     own.is_some_and(|rest| rest.starts_with('/'))
-        || path == ENVIRONMENT
+        || [ENVIRONMENT, PROFILE, SUDOERS].contains(&path)
+        || path.ends_with(LOGIN_UNIT)
         || name.is_some_and(|name| driver::INSTEAD.contains(&name))
+}
+
+/// What a session gets for it. The value is this file's and never the user's, whose own the C library takes
+/// away before a program with more rights than theirs begins. A user's systemd has it already
+/// ([`ENVIRONMENT`]).
+fn profile() -> String {
+    format!(
+        "Name: CUDA of the host for programs with a runtime of their own\n\
+         Default: yes\n\
+         Priority: 0\n\
+         Session-Type: Additional\n\
+         Session:\n\
+         \t[success=1 default=ignore]\tpam_succeed_if.so quiet service = systemd-user\n\
+         \toptional\t\t\tpam_env.so readenv=1 envfile={VARIABLES}\n"
+    )
+}
+
+/// What has a program that `sudo` and its like start take this subsystem's runtime as well, for a
+/// distribution without it. `user` is what the user changed in it, and `image` the publisher's files.
+///
+/// On Debian and Ubuntu the distribution's own program writes the sessions of all of them, and it does so
+/// whenever a package brings something for them. So it is needed once. It keeps a file that the user wrote
+/// by hand. Elsewhere `sudo` reads a folder.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn sessions(additions: &[Addition], user: &Path, image: &Path) -> Option<Addition> {
+    let ours =
+        |addition: &Addition| matches!(addition, Addition::File { path, .. } if path == PROFILE);
+    if !additions.iter().any(ours) {
+        return None;
+    }
+    let there = |path: &str| [user, image].iter().any(|layer| layer.join(path).exists());
+    if !there("usr/sbin/pam-auth-update") {
+        return there("etc/sudoers.d").then(|| Addition::File {
+            path: SUDOERS.to_owned(),
+            bytes: format!("Defaults env_file={VARIABLES}\n").into_bytes(),
+            mode: 0o440,
+        });
+    }
+    let sessions =
+        std::fs::read(user.join(SESSIONS)).or_else(|_| std::fs::read(image.join(SESSIONS)));
+    let has = sessions.is_ok_and(|sessions| holds(&sessions, VARIABLES.as_bytes()));
+    (!has).then(|| Addition::Unit {
+        scope: Scope::System,
+        name: LOGIN_UNIT.to_owned(),
+        // After what an app needs, which does not wait for it.
+        text: format!(
+            "[Unit]\n\
+             Description=Has the programs that sudo starts find the host's CUDA\n\
+             DefaultDependencies=no\n\
+             After={}\n\
+             [Service]\n\
+             Type=oneshot\n\
+             Environment=DEBIAN_FRONTEND=noninteractive\n\
+             ExecStart=-/usr/sbin/pam-auth-update --package\n",
+            crate::units::TARGET
+        ),
+        started: true,
+    })
 }
 
 /// What a shell starts with for it, in the distribution it runs in.
@@ -405,6 +476,46 @@ mod tests {
             };
             assert!(!is_instead(&path), "{path}");
         }
+    }
+
+    #[test]
+    fn lfr8_a_program_of_sudo_gets_the_guests_runtime_and_nothing_of_the_users() {
+        let additions = instead(Vec::new(), Vec::new());
+        let (variables, _) = file(&additions, VARIABLES).unwrap();
+        assert_eq!(variables, "LD_AUDIT=/usr/lib/dsl-cuda/audit.so\n");
+        let (profile, mode) = file(&additions, PROFILE).unwrap();
+        assert!(profile.contains("Default: yes\n") && mode == 0o644);
+        assert!(profile.ends_with("pam_env.so readenv=1 envfile=/usr/lib/dsl-cuda/variables\n"));
+        // No variable of the user's is let through.
+        assert!(!profile.contains("user_readenv") && !profile.contains("env_keep"));
+
+        let place = std::env::temp_dir().join(format!("dsl-cuda-sudo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        let [user, image] = ["user", "image"].map(|layer| place.join(layer));
+        for layer in [&user, &image] {
+            std::fs::create_dir_all(layer.join("etc/pam.d")).unwrap();
+        }
+        let made = || sessions(&additions, &user, &image);
+        assert_eq!(made(), None, "nothing there has sessions");
+        std::fs::create_dir_all(image.join("etc/sudoers.d")).unwrap();
+        let expected = Addition::File {
+            path: SUDOERS.to_owned(),
+            bytes: b"Defaults env_file=/usr/lib/dsl-cuda/variables\n".to_vec(),
+            mode: 0o440,
+        };
+        assert_eq!(made(), Some(expected));
+        // Ubuntu.
+        std::fs::create_dir_all(image.join("usr/sbin")).unwrap();
+        std::fs::write(image.join("usr/sbin/pam-auth-update"), "").unwrap();
+        std::fs::write(image.join(SESSIONS), "session required pam_unix.so\n").unwrap();
+        let Some(Addition::Unit { name, started, .. }) = made() else {
+            panic!("the sessions are not written");
+        };
+        assert!(started && is_instead(&format!("/run/systemd/system/{name}")));
+        assert_eq!(sessions(&[], &user, &image), None, "it is turned off");
+        std::fs::write(user.join(SESSIONS), profile).unwrap();
+        assert_eq!(made(), None, "it is done once");
+        std::fs::remove_dir_all(place).unwrap();
     }
 
     #[test]
