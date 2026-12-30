@@ -350,7 +350,7 @@ if ! [ -s "$own/host" ]; then
 fi
 echo "{public}" > "$own/key.$$" && mv -f "$own/key.$$" "$own/key" || exit 1
 given=
-for name in PATH LANG XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE LIBGL_KOPPER_DRI2 DBUS_SESSION_BUS_ADDRESS LD_AUDIT; do
+for name in PATH LANG XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE LIBGL_KOPPER_DRI2 DBUS_SESSION_BUS_ADDRESS LD_AUDIT BROWSER http_proxy https_proxy no_proxy; do
     value=$(printenv $name) && given="$given \"$name=$value\""
 done
 cat > "$own/config.$$" <<END

@@ -245,6 +245,12 @@ fn l_fr23_the_server_is_one_line_for_any_shell() {
     assert!(!script.contains('\'') && !script.contains("\\\\"));
     let public = std::fs::read_to_string(two.state.join(FOLDER).join(PUBLIC)).unwrap();
     assert!(script.contains(&public));
+    // What DSL gives a shell reaches a session too, which the server gives nothing else.
+    let names = script.split_once("for name in ").unwrap().1;
+    let names: Vec<&str> = names.split_once(';').unwrap().0.split(' ').collect();
+    for name in ["BROWSER", "http_proxy", "https_proxy", "no_proxy"] {
+        assert!(names.contains(&name), "{name}");
+    }
     // Nobody else's words get in.
     std::fs::write(two.state.join(FOLDER).join(PUBLIC), "a'; reboot").unwrap();
     assert!(server(&two.state).is_err());
