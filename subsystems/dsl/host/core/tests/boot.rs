@@ -492,6 +492,11 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
         .map(|name| format!("/dev/{name} 600 root"))
         .collect();
     assert_eq!(devices.lines().collect::<Vec<_>>(), expected);
+    // The kernel hears from root alone which apps the user sees.
+    let ear = shell.must(&["stat", "--format=%a %U", "/dev/dsx-state"]);
+    assert_eq!(ear.trim(), "600 root");
+    let says = "echo away 1 > /dev/dsx-state && echo shown 1 > /dev/dsx-state";
+    shell.must_as_root(&["sh", "-c", says]);
 
     // The user unmounts a folder of the host as any other file system. What was written in another
     // one right before the distribution powers off is the host's.
