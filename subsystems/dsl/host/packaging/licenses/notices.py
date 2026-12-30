@@ -19,6 +19,7 @@ For DSL it writes:
                     as the Rust that builds the package comes with them
     guest-libraries.txt
                     the licences of the C libraries in the guest's first files
+    graphics.txt    with --windows: the licences of what draws for the apps that use the GPU
     x-server.txt    but on macOS: the licences of the X server for distributions without one, and of its
                     libraries
     wix-ms-rl.txt   with --windows: the licence of the engine of setup.exe
@@ -52,7 +53,7 @@ PROGRAMS = {
     "dsx": {"host": ["dsx-process"]},
     "subsystems/dsl": {
         "host": ["dsl-host-core", "dsl-host-cuda", "dsl-host-kernel"],
-        "windows": ["dsl-setup-actions"],
+        "windows": ["dsl-setup-actions", "dsl-gfx"],
         "guest": ["dsl-init", "dsl-integration", "dsl-run"],
         "distribution": ["dsl-compositor", "dsl-guest-cuda", "dsl-guest-nvml"],
     },
@@ -378,6 +379,9 @@ def notice(windows: bool, glibc: str, target: str, version: str) -> str:
         winfsp = json.loads((HERE.parent / "windows/winfsp.json").read_text(encoding="utf-8"))
         parts += [
             "",
+            "gfxstream, Mesa and what they are made of, in dsl-gfx.exe and graphics\\libvulkan_dsl.so",
+            "    graphics.txt says which of them is in which, where they are from, and has their licences.",
+            "",
             "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos",
             "    https://github.com/winfsp/winfsp",
             f"    Setup installs its official package, version {winfsp['version']}, unchanged, beside DSL.",
@@ -452,7 +456,7 @@ def main():
         shutil.copyfile(HERE / "lgpl-2.1.txt", options.folder / "lgpl-2.1.txt")
         shutil.copyfile(options.glibc / "copyright", options.folder / "glibc.txt")
     if options.windows:
-        for text in ("wix-ms-rl.txt", *(["winfsp.txt"] if options.of == "dsl" else [])):
+        for text in ("wix-ms-rl.txt", *(["winfsp.txt", "graphics.txt"] if options.of == "dsl" else [])):
             shutil.copyfile(HERE / text, options.folder / text)
 
 

@@ -1,6 +1,6 @@
 //! The one place where DSL's parts join the guest.
 //!
-//! A part (`windows`, `integration`, `cuda`) adds the units and files it needs in every
+//! A part (`windows`, `integration`, `cuda`, `graphics`) adds the units and files it needs in every
 //! distribution here, as [`Addition`]s. Its programs are in the guest's first files, under
 //! `/dsl/<part>/`, which every distribution sees at `/run/dsl/parts/<part>/`: a unit names them
 //! there. Nothing is written to a distribution's own disk.
@@ -19,6 +19,7 @@ pub fn additions() -> Vec<Addition> {
     additions.extend(windows());
     additions.extend(integration());
     additions.extend(crate::cuda::additions());
+    additions.extend(crate::graphics::additions());
     if host_has_programs() {
         additions.extend(programs());
     }

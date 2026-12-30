@@ -53,6 +53,8 @@ pub struct Window {
     pub role: Role,
     /// The renderer's display its frames go to, which the host gives; 0 until then.
     pub display: u32,
+    /// The renderer's own number for that; 0 where it has none.
+    pub renderer_display: u32,
     /// The host's pixels for one of the window's units.
     pub scale: f64,
     /// The size the host's window has, when the host decides it.
@@ -84,6 +86,7 @@ impl Window {
         Window {
             role,
             display: 0,
+            renderer_display: 0,
             scale,
             asked: None,
             place: (0, 0),
@@ -229,7 +232,12 @@ impl State {
         let window = self.windows.get(&id)?;
         let surface = window.surface()?;
         let drawn = bbox_from_surface_tree(&surface, (0, 0));
-        if drawn.is_empty() {
+        // An app of X11 that draws with the GPU alone gives the X server nothing to show.
+        let is_over = matches!(&window.role, Role::X11(window) if {
+            let mut overs = self.overs.of(window.window_id());
+            overs.any(|(over, _)| !bbox_from_surface_tree(over, (0, 0)).is_empty())
+        });
+        if drawn.is_empty() && !is_over {
             return None;
         }
         if let Role::X11(window) = &window.role {
@@ -330,7 +338,8 @@ impl State {
 
     /// Something was committed on the window's surfaces.
     pub fn committed(&mut self, root: &WlSurface) {
-        let Some(id) = self.window_of(root) else {
+        let window = self.window_of(root).or_else(|| self.window_below(root));
+        let Some(id) = window else {
             return;
         };
         let Some(window) = self.windows.get_mut(&id) else {
@@ -575,6 +584,10 @@ impl State {
         let deactivated = window.activated && !now.activated;
         let moved = window.place != (now.left, now.top);
         window.display = now.display_id;
+        if let Some(pictures) = self.pictures.as_mut() {
+            (pictures.screen).numbered(now.display_id, now.renderer_display);
+        }
+        window.renderer_display = now.renderer_display;
         if !now.keeps_size {
             window.asked = (now.width > 0 && now.height > 0).then_some((now.width, now.height));
         }

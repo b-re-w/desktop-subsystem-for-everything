@@ -1,6 +1,7 @@
 //! What the apps draw with the CPU, read by the host where it is: the window manager of the host
 //! has the pages of each buffer, and a frame says which buffers make a window. No pixel is
-//! copied in the guest.
+//! copied in the guest. A window that has a buffer the GPU drew beside them goes another way
+//! ([`super::mixed`]).
 //!
 //! An app's buffer is lent once, when it is first shown, and stays lent until the app destroys
 //! it. The app may draw into it again when the host has read every frame it was in.
@@ -14,7 +15,7 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::Format;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
-use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::{Resource, Weak};
 use smithay::wayland::shm::with_buffer_contents;
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
@@ -31,13 +32,21 @@ pub struct Memory {
     page: u64,
     loans: Loans<WlBuffer, MemoryFrame>,
     /// The images the apps' buffers are.
-    buffers: HashMap<ObjectId, u32>,
+    buffers: HashMap<ObjectId, (u32, Weak<WlBuffer>)>,
     /// The images of one color, which need no memory.
     colors: HashMap<u32, u32>,
     /// The frames that are laid out and not sent, by the image they stand for.
     laid: HashMap<u32, (Vec<ComposeLayer>, Rect)>,
     /// The displays that had a frame.
     known: HashSet<u32>,
+}
+
+/// What an app drew with the CPU.
+pub enum Pixels {
+    /// Of one color, the first byte red.
+    Color(u32),
+    /// A buffer of this size and DRM format.
+    Buffer(WlBuffer, (u32, u32), u32),
 }
 
 fn other(error: impl std::fmt::Display) -> io::Error {
@@ -89,6 +98,21 @@ impl Memory {
             laid: HashMap::new(),
             known: HashSet::new(),
         }
+    }
+
+    /// What `image` is, while its app has it.
+    pub fn pixels(&self, image: u32) -> Option<Pixels> {
+        if let Some(color) = self.colors.get(&image) {
+            return Some(Pixels::Color(*color));
+        }
+        let (_, buffer) = self.buffers.values().find(|(known, _)| *known == image)?;
+        let buffer = buffer.upgrade().ok()?;
+        let (size, format) = with_buffer_contents(&buffer, |_, _, about| {
+            ((about.width, about.height), about.format)
+        })
+        .ok()?;
+        let size = (u32::try_from(size.0).ok()?, u32::try_from(size.1).ok()?);
+        Some(Pixels::Buffer(buffer, size, shm_format(format)?))
     }
 
     /// Lends the next buffer, when the host has the one before, and sends the frames that waited for it.
@@ -157,11 +181,12 @@ impl Screen for Memory {
     }
 
     fn reads(&mut self, buffer: &WlBuffer) -> Option<u32> {
-        if let Some(image) = self.buffers.get(&buffer.id()) {
+        if let Some((image, _)) = self.buffers.get(&buffer.id()) {
             return Some(*image);
         }
         let image = self.loans.name();
-        self.buffers.insert(buffer.id(), image);
+        self.buffers
+            .insert(buffer.id(), (image, buffer.downgrade()));
         if let Ok(one) = get_single_pixel_buffer(buffer) {
             self.colors
                 .insert(image, u32::from_le_bytes(one.rgba8888()));
@@ -173,7 +198,7 @@ impl Screen for Memory {
     }
 
     fn buffer_gone(&mut self, buffer: &ObjectId) {
-        let Some(image) = self.buffers.remove(buffer) else {
+        let Some((image, _)) = self.buffers.remove(buffer) else {
             return;
         };
         if self.colors.remove(&image).is_none() && self.loans.gone(image) == Gone::Now {

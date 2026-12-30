@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use dsl_base_protocol::WINDOWS_LINK;
+use dsl_base_protocol::{GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK, WINDOWS_LINK};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::{decode, guest_connect, local_hello, send_on};
 use dsx_transport::stream::{shut_down_both_ways, FramedConnection, StreamSocket};
@@ -360,8 +360,8 @@ pub struct Graphics {
 
 impl Graphics {
     pub fn open() -> io::Result<Graphics> {
-        let mut process = File::from(dial("graphics-process")?);
-        let stream = File::from(dial("graphics")?);
+        let mut process = File::from(dial(GRAPHICS_PROCESS_LINK)?);
+        let stream = File::from(dial(GRAPHICS_WINDOWS_LINK)?);
         let renderer = Renderer::open(&mut process, stream)?;
         Ok(Graphics {
             renderer,

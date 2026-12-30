@@ -196,6 +196,10 @@ pub fn variables(root: &Path, user: &User) -> Vec<(&'static str, String)> {
         let is_main = main_user(root) == Some(shows);
         found.push(("DISPLAY", display(shows, is_main)));
         found.push(("XDG_SESSION_TYPE", "wayland".to_owned()));
+        if Path::new("/dev/host-graphics").exists() {
+            // The X server has no GPU, which Mesa takes for a reason not to use one for OpenGL.
+            found.push(("LIBGL_KOPPER_DRI2", "1".to_owned()));
+        }
     }
     let [(bus, unit), _] = RELAYED;
     let place = format!("{}/{bus}", folder(user.uid));

@@ -3,13 +3,15 @@
 //! The service hands it each distribution's connection ([`super::handed`]). What a guest says of
 //! its windows goes to the shared window manager ([`super::tasks`]), whose window programs have
 //! the windows, and what the user does in them goes back. The apps' pixels are read where they
-//! are ([`super::loans`], [`super::memory`]): they are copied once, into the window's texture.
+//! are ([`super::loans`], [`super::memory`]): they are copied once, into the window's texture. What
+//! an app drew with the GPU a renderer copies there, on the GPU ([`super::renderers`]).
 //!
 //! One thread decides everything; the others wait for one thing each and tell it. The program
 //! runs while a distribution has a window to show or may have one, and no longer.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Read};
+use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
@@ -27,6 +29,7 @@ use dsx_hal::clipboard::{Clip, HostClipboard, MAX_CLIPBOARD_BYTES, MAX_IMAGE_BYT
 use dsx_hal::clipboard_window::ClipboardWindow;
 use dsx_process::link_listener::{connect, Carries, LinkListener};
 use dsx_protocol::queue::{Bell, Bells};
+use dsx_renderer::GraphicsStreamKind;
 use dsx_transport::accept_wait::accept_until_stopped;
 use dsx_transport::{FrameSender, Stop};
 use dsx_window::app_windows::AppWindows;
@@ -62,11 +65,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::clips::{self, Clips, Gives, HostRead};
 use super::drag::{Drag, Place, Told};
 use super::guests::{self, Guest, GuestEvent, Hears};
-use super::handed::{taken, windows_open, Handed};
+use super::handed::{taken, windows_open, Calls, Handed, Taken};
 use super::input_link;
 use super::loans::{Kernels, Loan, Loans};
 use super::memory::{self, Frame, Pictures};
 use super::names::{self, MANAGER_LOG, STATE_ARGUMENT, WINDOW_NAMES};
+use super::renderers::{textures_on, Renderers};
 use super::tasks::{self, App, Tasks, GUEST};
 use crate::channels::{self, Caller};
 use crate::looking::{Counted, Looking};
@@ -98,6 +102,9 @@ fn holds(clip: &Clip) -> Holds {
 enum Event {
     /// The service handed a connection over, or will hand none over any more.
     Handed,
+    /// An app that draws with the GPU connected, or its kernel for it; and one may be gone.
+    Graphics(GraphicsStreamKind, OwnedHandle, String),
+    GraphicsEnded,
     ServiceGone,
     /// The first window of a kernel's distributions opened, or the last one is gone.
     Open(String, bool),
@@ -189,6 +196,7 @@ struct Manager {
     tasks: Tasks,
     peers: HashMap<u32, Peer>,
     drawers: HashMap<u32, Drawer>,
+    renderers: Renderers,
     clips: Clips,
     gives: Gives,
     clipboard: Option<ClipboardWindow>,
@@ -244,9 +252,10 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
         ..
     } = start_manager::<App>(ManagerStart {
         frames: Some(ManagerFrames {
-            // The frames are drawn from the apps' memory, not taken from a renderer.
+            // The renderers come and go with the apps that draw with the GPU, and have a way to the
+            // windows of their own.
             present: Arc::new(|_| Ok(())),
-            luid: Arc::new(|| None),
+            luid: Arc::new(textures_on),
             forget: Box::new(|_| {}),
             generation: Box::new(|| 0),
             on_device_change: Box::new(|_| {}),
@@ -285,6 +294,13 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
         link: channels::link(state, WINDOWS_LINK),
         kernels: Arc::clone(&kernels),
         events: to_windows,
+        renderers: Renderers::new(state, &router, {
+            let door = Mutex::new(door.clone());
+            Arc::new(move || {
+                let door = door.lock().unwrap_or_else(PoisonError::into_inner);
+                door.tell(Event::GraphicsEnded);
+            })
+        }),
         router,
         listing,
         tasks: Tasks::default(),
@@ -359,13 +375,24 @@ pub fn run(state: &Path, from: &str) -> Result<(), String> {
     threads.start("dsl-wm-service", move || {
         while let Ok(frame) = service.recv(None) {
             // SAFETY: the service made the handles in this process for this alone.
-            let Some((pipe, kernel)) = (unsafe { taken(&frame) }) else {
+            let Some(Taken {
+                what,
+                pipe,
+                process,
+                kernel,
+            }) = (unsafe { taken(&frame) })
+            else {
                 eprintln!("dsl-wm: the service handed over no connection");
                 continue;
             };
-            kernels.add(kernel);
-            door.tell(Event::Handed);
-            let _ = hand.send(pipe);
+            match what {
+                Calls::Windows => {
+                    kernels.add(process);
+                    door.tell(Event::Handed);
+                    let _ = hand.send(pipe);
+                }
+                Calls::Graphics(kind) => door.tell(Event::Graphics(kind, pipe, kernel)),
+            }
         }
         door.tell(Event::ServiceGone);
     })?;
@@ -648,7 +675,8 @@ impl Manager {
     /// Whether nothing is left to show, and nothing may come.
     fn is_done(&self) -> bool {
         let ended = self.peers.is_empty() && self.waiting == 0;
-        ended && (self.came || self.service_gone) && self.shown().is_empty()
+        let used = !self.shown().is_empty() || self.renderers.are_used();
+        ended && (self.came || self.service_gone) && !used
     }
 
     /// The windows that are open.
@@ -702,6 +730,15 @@ impl Manager {
                 self.came = true;
                 self.waiting += 1;
             }
+            Event::Graphics(kind, pipe, kernel) => {
+                self.came = true;
+                if let Err(why) = self.renderers.stream_came(&kernel, kind, pipe) {
+                    eprintln!("dsl-wm: an app of {kernel} does not draw with the GPU: {why}");
+                }
+                self.follow_windows();
+            }
+            // Whether that was the last one is looked at after each of these.
+            Event::GraphicsEnded => {}
             Event::ServiceGone => {
                 // The kernels end with the service, and every distribution on them.
                 self.service_gone = true;
@@ -863,6 +900,7 @@ impl Manager {
     }
 
     fn carry_out(&mut self, done: Vec<tasks::Do>) {
+        let changed = !done.is_empty();
         for one in done {
             match one {
                 tasks::Do::Change(change) => {
@@ -879,6 +917,7 @@ impl Manager {
                 tasks::Do::Tell(guest, body) => self.tell(guest, body),
                 tasks::Do::Opened(display) => self.opened(display),
                 tasks::Do::Ended(display) => {
+                    self.renderers.forget(display);
                     self.drawers.remove(&display);
                     self.looks.remove(&(display as i32));
                     if self.programs.remove(&(display as i32)) {
@@ -890,6 +929,14 @@ impl Manager {
                 }
             }
         }
+        if changed {
+            self.follow_windows();
+        }
+    }
+
+    /// The renderers know which windows there are, and how high the title bars are over them.
+    fn follow_windows(&self) {
+        self.renderers.windows(self.tasks.renderer_displays());
     }
 
     fn word(&self, task_id: i32, word: WindowWord) {

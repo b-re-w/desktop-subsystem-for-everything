@@ -40,6 +40,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::mixed::has_renderer;
 use super::windows::{scale_of, Role, Window};
 use super::xdnd::Drags;
 use super::State;
@@ -73,7 +74,10 @@ pub fn start_as_server() -> Option<io::Error> {
         None => distributions_server(),
     };
     let own = Some(own_server()).filter(|own| own.is_file());
-    let Some((server, gpu)) = choose(distributions, own, draws_with_the_gpu) else {
+    // Where the host draws, the apps' own driver shows what they draw with the GPU (`x11_over`). The
+    // server then never starts the host's renderer for windows that apps draw with the CPU.
+    let may_draw = |server: &Path| !has_renderer() && draws_with_the_gpu(server);
+    let Some((server, gpu)) = choose(distributions, own, may_draw) else {
         return Some(io::ErrorKind::NotFound.into());
     };
     let mut command = Command::new(server);
@@ -946,9 +950,10 @@ impl XwmHandler for State {
         &mut self,
         _: XwmId,
         window: X11Surface,
-        _: Rectangle<i32, Logical>,
+        now: Rectangle<i32, Logical>,
         _: Option<u32>,
     ) {
+        self.overs.sized(window.window_id(), now.size);
         if window.is_override_redirect() {
             if let Some(id) = self.x11_window(&window) {
                 self.announce(id);

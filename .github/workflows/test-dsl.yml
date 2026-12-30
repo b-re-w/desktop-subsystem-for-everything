@@ -7,6 +7,8 @@
 #   guest (x86_64, arm64) makes the guest's first files, installs Ubuntu 24.04 and compares
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
+#   driver (x86_64, arm64) builds the Vulkan driver of the guest, which draws on the host's GPU
+#   renderer (Windows on x64 and arm64) builds gfxstream's renderer, which dsl-gfx.exe has inside it
 #   x-server (x86_64, arm64) builds the X server for distributions that have none, and starts it
 #   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
 #   boot (Linux on x86_64 and arm64, Windows on x86_64, and Windows on ARM64 once it has a
@@ -483,6 +485,126 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  # A Windows host with a Vulkan shows the guest its folder. The programs of a distribution load it into
+  # their own processes, so it is built on the oldest one, by name: a newer runner has a newer C library.
+  driver:
+    name: Build the guest's graphics driver (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Make the guest's graphics driver
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q llvm ninja-build pkg-config flex bison glslang-tools libwayland-dev libwayland-bin libxcb1-dev libx11-dev
+          bash subsystems/dsl/guest/graphics/driver.sh ${{ matrix.arch }} "$PWD/dsl-graphics-driver"
+
+      - name: Check the guest's graphics driver
+        run: |
+          # What the Vulkan loader asks a driver for.
+          llvm-nm -D --defined-only dsl-graphics-driver/libvulkan_dsl.so > "$RUNNER_TEMP/driver"
+          for call in vk_icdGetInstanceProcAddr vk_icdNegotiateLoaderICDInterfaceVersion; do
+            grep -qw "$call" "$RUNNER_TEMP/driver" || { echo "libvulkan_dsl.so has no $call"; exit 1; }
+          done
+
+      - name: Upload the guest's graphics driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-graphics-driver-${{ matrix.arch }}
+          path: dsl-graphics-driver
+          if-no-files-found: error
+          retention-days: 3
+
+  renderer:
+    name: Build the graphics renderer (Windows, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, platform: x64 }
+          - { arch: arm64, platform: ARM64 }
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.scratch\ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v4
+
+      # CMake compiles through it, and a pinned renderer is seldom another.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $version = '4.14.2'
+          $name = "ccache-$version-windows-x86_64"
+          Invoke-WebRequest -Uri "https://github.com/ccache/ccache/releases/download/v$version/$name.zip" -OutFile "$env:RUNNER_TEMP\ccache.zip"
+          Expand-Archive -Force "$env:RUNNER_TEMP\ccache.zip" -DestinationPath "$env:RUNNER_TEMP\ccache"
+          $ccache = (Get-ChildItem -Recurse -File "$env:RUNNER_TEMP\ccache" -Filter ccache.exe | Select-Object -First 1).FullName
+          if (-not $ccache) { throw "the ccache $version archive has no ccache.exe" }
+          $launcher = $ccache -replace '\\', '/'
+          "CMAKE_C_COMPILER_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+          "CMAKE_CXX_COMPILER_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/ccache
+          key: dsl-renderer-ccache-${{ matrix.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'dsx/hal/graphics/include/**', 'patches/gfxstream/*.patch', 'patches/aemu/*.patch') }}
+          restore-keys: dsl-renderer-ccache-${{ matrix.arch }}-
+
+      - name: Build the renderer
+        shell: pwsh
+        run: |
+          & dsx/hal/graphics/renderer/fetch.ps1 -ScratchDir .scratch
+          & dsx/hal/graphics/renderer/build.ps1 -ScratchDir .scratch -OutDir .scratch/renderer -Platform ${{ matrix.platform }} -StaticRuntime -Tests
+
+      # The other processor's programs do not run here.
+      - name: Test the renderer without a guest
+        if: matrix.arch == 'x86_64'
+        shell: pwsh
+        run: |
+          foreach ($test in 'dsx_missing_function_test', 'dsx_app_pictures_test', 'dsx_shared_memory_test') {
+            & ".scratch/renderer/dist/test/$test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "$test ended with $LASTEXITCODE" }
+          }
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Upload the renderer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-renderer-${{ matrix.arch }}
+          path: .scratch/renderer/dist/lib
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+      # It asks a Vulkan driver, which this runner has none of.
+      - name: Upload what asks a driver how it copies frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-renderer-probe-${{ matrix.arch }}
+          path: .scratch/renderer/dist/test/dsx_window_copy_probe.exe
+          if-no-files-found: error
+          retention-days: 3
+
   # A host that shows windows shows the guest its folder, for a distribution without one of its own. It is made
   # in a container, so this computer's system is none of it.
   x-server:
@@ -630,7 +752,7 @@ jobs:
     name: >-
       ${{ matrix.desktop && format('Add {0} to Ubuntu 24.04', matrix.desktop) || 'Start Ubuntu 24.04' }}
       on the DSL kernel (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [kernel, guest, x-server, hosts, desktops]
+    needs: [kernel, guest, driver, renderer, x-server, hosts, desktops]
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
@@ -690,6 +812,93 @@ jobs:
           name: dsl-cuda-libraries-${{ matrix.arch }}
           path: .scratch/dsl-boot/programs/cuda
 
+      # The test of apps that draw with the GPU says when one of these is not there. The others go on.
+      - name: Download the guest's graphics driver
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-graphics-driver-${{ matrix.arch }}
+          path: .scratch/dsl-boot/programs/graphics
+
+      - name: Download the graphics renderer
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-renderer-${{ matrix.arch }}
+          path: .scratch/dsl-boot/renderer
+
+      # The runner has a Vulkan loader and no GPU, so what draws is Mesa's Dozen, Vulkan on Direct3D 12, on
+      # the processor. Not its lavapipe, which on Windows shares no memory with another device, as every
+      # GPU's driver does: an app's picture would never be the window's. The programs here are elevated,
+      # and the loader then takes drivers from the registry and not from the environment. The renderer
+      # takes the driver the environment names, once it finds it registered.
+      - name: Register a Vulkan driver that draws with the processor
+        if: runner.os == 'Windows'
+        # Only the test of apps that draw with the GPU needs it.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # A program that fails ends the step at its line, with its name and its exit code.
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) { throw 'this runner has no Vulkan loader' }
+          $arch = '${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}'
+          $name = "mesa-dzn-$arch-26.2.5"
+          Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.2.5/$name.7z" -OutFile "$env:RUNNER_TEMP\dzn.7z"
+          $folder = (New-Item -ItemType Directory -Force .scratch/dzn).FullName
+          # In quotes: PowerShell takes an -o with a dot after it for two words.
+          & "$env:ProgramFiles\7-Zip\7z.exe" x "$env:RUNNER_TEMP\dzn.7z" "-o$folder" -y
+          if (-not (Test-Path "$folder\vulkan_dzn.dll")) { throw "there is no vulkan_dzn.dll in $name.7z: $((Get-ChildItem $folder).Name -join ', ')" }
+          # It does not start without the validator of shaders, which the runner's Windows SDK has.
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $dxil = Get-ChildItem -Recurse "$kits\Redist\D3D\$arch", "$kits\bin" -Filter dxil.dll -ErrorAction SilentlyContinue |
+            Where-Object FullName -match "\\$arch\\" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dxil) { throw "no $arch dxil.dll in the runner's Windows SDK" }
+          Copy-Item $dxil.FullName $folder -Force
+          Copy-Item $dxil.FullName "$env:SystemRoot\System32\dxil.dll" -Force
+          $manifest = "$folder\dsl_dzn_icd.json"
+          @{ file_format_version = '1.0.1'; ICD = @{ api_version = '1.2.0'; library_path = "$folder\vulkan_dzn.dll" } } |
+            ConvertTo-Json | Set-Content -Path $manifest -Encoding utf8
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name $manifest -Value 0 -PropertyType DWord -Force | Out-Null
+          "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+
+      - name: Download what asks the driver how it copies frames
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-renderer-probe-${{ matrix.arch }}
+          path: .scratch/probe
+
+      # It says which ways of copying a frame into a window's texture this driver survives, and why it
+      # does not survive the others. The answers are for whoever reads them: no test depends on them.
+      # Windows' own tools for graphics have Direct3D 12's messages; without them only those are missing.
+      - name: Ask the driver how it copies frames into windows
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          try { Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0' -ErrorAction Stop | Out-Null }
+          catch { Write-Host "Direct3D 12's messages cannot be had: $_" }
+          & .scratch/probe/dsx_window_copy_probe.exe
+
+      # Here alone: what a program had in memory may be the user's own on anybody's computer.
+      - name: Have Windows keep what a renderer that crashes had in memory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\dsl-gfx.exe'
+          $folder = (New-Item -ItemType Directory -Force .scratch/dsl-boot/crashes).FullName
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value $folder -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -Value 5 -PropertyType DWord -Force | Out-Null
+
       # The test of X11 apps says when it is not there. The others go on.
       - name: Download the guest's X server
         if: runner.os == 'Windows'
@@ -740,6 +949,18 @@ jobs:
             cp subsystems/dsl/target/release/{dsl_kernel,dsl_process}.pdb "$programs"
           fi
           ls -l "$programs"
+
+      # Apart from the others, which run without it.
+      - name: Build the graphics renderer's program
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          # It has Visual C++'s runtime inside it, as every program of an installed DSL.
+          export DSX_GFX_BACKEND_DIR="$(cygpath -w "$PWD/.scratch/dsl-boot/renderer")"
+          export RUSTFLAGS="-C target-feature=+crt-static"
+          (cd subsystems/dsl && cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer)
+          cp subsystems/dsl/target/renderer/release/dsl-gfx.exe .scratch/dsl-boot/programs
+          cp subsystems/dsl/target/renderer/release/dsl_gfx.pdb .scratch/dsl-boot/programs
 
       - name: Let the container make its user namespace
         if: runner.os == 'Linux'
@@ -898,6 +1119,15 @@ jobs:
         working-directory: subsystems/dsl
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
 
+      - name: Open apps of Ubuntu that draw with Vulkan and OpenGL
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: subsystems/dsl
+        # The renderer and the window manager each say what a frame has at a few points, so a window
+        # without its picture shows where it was lost.
+        env:
+          DSX_SAY_PICTURES: "1"
+        run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture 900
+
       - name: Open apps from a shell of Ubuntu
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
@@ -1022,6 +1252,19 @@ jobs:
             timeout 300 cargo test -p dsx-process --test exec_linux -- --ignored --exact --nocapture \
             x_fr4_a_program_runs_in_place_of_another_wherever_the_kernel_puts_it
 
+      - name: Say where the graphics renderer crashed
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $arch = '${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}'
+          $debugger = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\$arch\cdb.exe"
+          $symbols = "$PWD\.scratch\dsl-boot\programs;srv*"
+          foreach ($dump in Get-ChildItem .scratch/dsl-boot/crashes -Filter *.dmp) {
+            "== $($dump.Name)"
+            & $debugger -z $dump.FullName -y $symbols -c '.lines; .ecxr; k 40; .echo == the other threads; ~*k 12; q'
+          }
+          exit 0
+
       # What a program says of where it ended is read with the program itself.
       - name: Keep DSL's programs of a failed run
         if: ${{ failure() }}
@@ -1031,4 +1274,5 @@ jobs:
           path: |
             .scratch/dsl-boot/programs/dsl*
             .scratch/dsl-boot/programs/dsx-*
+            .scratch/dsl-boot/crashes
           retention-days: 7
