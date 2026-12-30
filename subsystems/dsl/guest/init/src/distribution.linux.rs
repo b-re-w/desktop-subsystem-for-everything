@@ -33,6 +33,7 @@ use dsl_integration_protocol::{FILES_LINK, LINK};
 
 use crate::devices;
 use crate::disks;
+use crate::formats;
 use crate::jobs::Place;
 use crate::programs::Programs;
 use crate::services::{self, Layers};
@@ -276,6 +277,7 @@ impl Distribution<'_> {
         let words: Vec<&str> = words.filter(|word| drives || *word != hidden).collect();
         let user = settings.default_user.as_deref().unwrap_or(ROOT);
         let shares = Shares::make(root, self.id, user, &words);
+        let plain = Self::plain(self.id);
         // The child's end closes when it runs systemd.
         let (entered, entering) = UnixStream::pair()?;
         let pid = sys::fork_in(flags)?;
@@ -293,7 +295,7 @@ impl Distribution<'_> {
             });
         }
         drop(entered);
-        let error = match self.enter(root, &group, &shares, &settings) {
+        let error = match self.enter(root, &group, &shares, &settings, &plain) {
             Ok(()) => {
                 signals.restore();
                 let mut arguments = units::systemd_arguments(self.shown);
@@ -463,13 +465,7 @@ impl Distribution<'_> {
                 .map_err(|why| why.to_string())
                 .and_then(|release| devices::settle(&root, &release));
             match settled {
-                Ok(()) => {
-                    for entry in services::passed_over(&units) {
-                        if let Entry::Mask { path } = entry {
-                            link(&below(&root, &path)?, "/dev/null")?;
-                        }
-                    }
-                }
+                Ok(()) => pass_over(&root, &units)?,
                 Err(why) => println!("dsl-init: systemd of {} sees to /dev: {why}", self.id),
             }
         }
@@ -493,6 +489,7 @@ impl Distribution<'_> {
         group: &Path,
         shares: &Shares,
         settings: &Settings,
+        plain: &[&str],
     ) -> io::Result<()> {
         mount(
             "none",
@@ -514,12 +511,34 @@ impl Distribution<'_> {
         let sys = root.join("sys");
         mount("sysfs", &sys, "sysfs", quiet | libc::MS_RDONLY, "")?;
         mount("cgroup2", &sys.join("fs/cgroup"), "cgroup2", quiet, "")?;
+        // systemd finds these mounted, and starts no program for each. One that cannot be mounted is left to it.
+        let kernels = services::OF_THE_KERNEL.iter();
+        let mut formats = false;
+        for one in kernels.filter(|one| plain.contains(&one.unit)) {
+            let done = mount(one.kind, &root.join(one.place), one.kind, quiet, "");
+            formats |= one.unit == services::FORMATS_MOUNT && done.is_ok();
+        }
+        if formats {
+            pass_over(root, &[services::FORMATS_MOUNT])?;
+        }
         set_host_name(&self.name(settings))?;
         for other in self.others {
             unmount_all(other);
         }
         shares.place();
+        // Elsewhere systemd takes the formats back as the distribution ends, and so it tells them too.
+        let programs = crate::parts::host_has_programs();
         sys::enter(root)?;
+        if formats && programs && plain.contains(&services::FORMATS) {
+            match formats::tell() {
+                Ok(true) => pass_over(Path::new("/"), &[services::FORMATS])?,
+                Ok(false) => {}
+                Err(why) => sys::say(&format!(
+                    "dsl-init: systemd of {} sees to its formats: {why}",
+                    self.id
+                )),
+            }
+        }
         // A mount made in the distribution shows in its services and containers that ask for that,
         // as on a computer. systemd leaves this to whoever starts it in a container.
         mount(
@@ -530,6 +549,20 @@ impl Distribution<'_> {
             "",
         )?;
         crate::live::settle()
+    }
+
+    /// The units of a start that the guest's first program may do the work of, as far as the distribution `id` has
+    /// them as its publisher made them.
+    fn plain(id: &str) -> Vec<&'static str> {
+        let [_, _, data, system] =
+            FILE_SYSTEMS.map(|name| Path::new(DISTRIBUTIONS).join(id).join(name));
+        let layers = Layers {
+            user: &data.join(user_files::FILES),
+            image: &system,
+        };
+        let units = services::OF_THE_KERNEL.iter().map(|one| one.unit);
+        let units = units.chain([services::FORMATS]);
+        units.filter(|unit| layers.has_plain(unit)).collect()
     }
 
     /// Where its jobs are asked for, and when each last started.
@@ -546,6 +579,16 @@ impl Distribution<'_> {
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
     }
+}
+
+/// Has the systemd of the distribution at `root`, which did not start yet, pass over `units`.
+fn pass_over(root: &Path, units: &[&str]) -> io::Result<()> {
+    for entry in services::passed_over(units) {
+        if let Entry::Mask { path } = entry {
+            link(&below(root, &path)?, "/dev/null")?;
+        }
+    }
+    Ok(())
 }
 
 /// All that a distribution's systemd is told by words: the kernel's, and those it is started with.

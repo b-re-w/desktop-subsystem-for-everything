@@ -629,7 +629,8 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
             continue;
         }
         one.up = true;
-        services::generators_again(&Distribution::root(&one.id));
+        let root = Distribution::root(&one.id);
+        services::generators_again(&root);
         if one.asked {
             // It may have been asked before it could hear it.
             one.end(pid, false);
@@ -649,7 +650,7 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
             }
         }
         // What the user turned on starts now.
-        let place = Distribution::root(&one.id).join(units::UP.trim_start_matches('/'));
+        let place = root.join(units::UP.trim_start_matches('/'));
         if let Err(error) = std::fs::write(place, "") {
             eprintln!("dsl-init: {}'s services do not start: {error}", one.id);
         }

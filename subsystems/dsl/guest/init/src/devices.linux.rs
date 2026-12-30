@@ -16,16 +16,15 @@ use std::path::{Path, PathBuf};
 use crate::distribution::follow;
 use crate::sys::c_path;
 
-/// Where the lines are. Of two files with one name, that of the first folder counts.
-const FOLDERS: [&str; 4] = [
-    "etc/tmpfiles.d",
-    "run/tmpfiles.d",
-    "usr/local/lib/tmpfiles.d",
-    "usr/lib/tmpfiles.d",
-];
+/// Where systemd's programs look for the folder of their lines. Of two files with one name, that of the first
+/// counts.
+const PLACES: [&str; 4] = ["etc", "run", "usr/local/lib", "usr/lib"];
+
+/// The folder with the lines about devices.
+const FOLDER: &str = "tmpfiles.d";
 
 /// Where systemd finds more lines for the same program, in files whose names begin with its own.
-const CREDENTIALS: [&str; 8] = [
+pub const CREDENTIALS: [&str; 8] = [
     "etc/credstore",
     "etc/credstore.encrypted",
     "run/credstore",
@@ -84,7 +83,7 @@ fn changes(root: &Path, release: &str) -> Result<Vec<Change>, String> {
         }
     }
     let mut rules = Vec::new();
-    for file in files(root)?.into_values() {
+    for file in files(root, FOLDER)?.into_values() {
         let text = fs::read(&file).map_err(|why| format!("{}: {why}", file.display()))?;
         for line in String::from_utf8_lossy(&text).lines() {
             rules.extend(rule(line)?);
@@ -120,11 +119,12 @@ fn changes(root: &Path, release: &str) -> Result<Vec<Change>, String> {
     Ok(changes)
 }
 
-/// The files with lines, by their names.
-fn files(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+/// The files with lines in the folders `of` of the distribution at `root`, by their names.
+pub fn files(root: &Path, of: &str) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut files = BTreeMap::new();
-    for folder in FOLDERS {
-        for name in names(root, folder)? {
+    for place in PLACES {
+        let folder = format!("{place}/{of}");
+        for name in names(root, &folder)? {
             if !name.ends_with(".conf") || files.contains_key(&name) {
                 continue;
             }

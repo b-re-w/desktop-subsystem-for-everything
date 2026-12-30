@@ -42,6 +42,9 @@ mod distribution;
 #[path = "export.linux.rs"]
 mod export;
 #[cfg(target_os = "linux")]
+#[path = "formats.linux.rs"]
+mod formats;
+#[cfg(target_os = "linux")]
 #[path = "init.linux.rs"]
 mod init;
 #[cfg(target_os = "linux")]

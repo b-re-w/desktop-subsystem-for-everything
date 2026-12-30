@@ -219,6 +219,40 @@ const GENERATORS_WITH_INPUT: [Input; 6] = [
 /// waits for it, though nothing else needs it. The time it writes is that of the start, whenever it runs.
 const LATER: [&str; 1] = ["systemd-update-utmp.service"];
 
+/// Tells the kernel of the formats of programs that a distribution has interpreters for ([`crate::formats`]).
+pub const FORMATS: &str = "systemd-binfmt.service";
+
+/// File systems of the kernel's that systemd starts a program each to mount.
+pub const OF_THE_KERNEL: [KernelFiles; 5] = [
+    KernelFiles::new("dev-mqueue.mount", "dev/mqueue", "mqueue"),
+    KernelFiles::new("sys-kernel-tracing.mount", "sys/kernel/tracing", "tracefs"),
+    KernelFiles::new("sys-kernel-config.mount", "sys/kernel/config", "configfs"),
+    KernelFiles::new(
+        "sys-fs-fuse-connections.mount",
+        "sys/fs/fuse/connections",
+        "fusectl",
+    ),
+    KernelFiles::new(FORMATS_MOUNT, "proc/sys/fs/binfmt_misc", "binfmt_misc"),
+];
+
+/// Waits for somebody to look for the kernel's formats, and has them mounted then. It would fail where they are
+/// mounted already.
+pub const FORMATS_MOUNT: &str = "proc-sys-fs-binfmt_misc.automount";
+
+/// A file system of the kernel's, with the options that `unit` has too.
+#[derive(Clone, Copy)]
+pub struct KernelFiles {
+    pub unit: &'static str,
+    pub place: &'static str,
+    pub kind: &'static str,
+}
+
+impl KernelFiles {
+    const fn new(unit: &'static str, place: &'static str, kind: &'static str) -> KernelFiles {
+        KernelFiles { unit, place, kind }
+    }
+}
+
 /// What gives the devices in `/dev` their owners and modes ([`crate::devices`]).
 const OF_DEVICES: [&str; 2] = [
     "systemd-tmpfiles-setup-dev-early.service",
@@ -255,7 +289,15 @@ impl Layers<'_> {
 
     /// Whether the distribution has `unit` as its publisher made it, started by `sysinit.target`. One that the
     /// user changed, in part or as a whole, is left as it is.
-    fn has_plain(&self, unit: &str) -> bool {
+    pub fn has_plain(&self, unit: &str) -> bool {
+        self.is_unchanged(unit, EARLY[0])
+            && self.has(&format!(
+                "usr/lib/systemd/system/sysinit.target.wants/{unit}"
+            ))
+    }
+
+    /// Whether the user left `unit` as it is, and has not turned it on for `target` themselves.
+    fn is_unchanged(&self, unit: &str, target: &str) -> bool {
         let own = [
             "etc/systemd/system",
             "etc/systemd/system.control",
@@ -264,15 +306,20 @@ impl Layers<'_> {
         let changed = own.iter().any(|folder| {
             let mut wanted = KINDS
                 .iter()
-                .map(|kind| format!("{folder}/{}.{kind}/{unit}", EARLY[0]));
+                .map(|kind| format!("{folder}/{target}.{kind}/{unit}"));
             self.has(&format!("{folder}/{unit}"))
                 || self.has(&format!("{folder}/{unit}.d"))
                 || wanted.any(|link| self.has(&link))
         });
         !changed
-            && self.has(&format!(
-                "usr/lib/systemd/system/sysinit.target.wants/{unit}"
-            ))
+    }
+
+    /// Whether a line of the table `path` is an entry, or may be one.
+    fn has_entry(&self, path: &str) -> bool {
+        self.text(path).is_none_or(|text| {
+            let mut lines = text.lines().map(str::trim);
+            lines.any(|line| !line.is_empty() && !line.starts_with('#'))
+        })
     }
 
     /// The text of the file `path`, empty without one. `None` when it is not plain to see what a program finds
@@ -470,13 +517,6 @@ pub fn generators_without_input(layers: Layers, words: &str) -> Vec<Entry> {
     if layers.sets_variables() {
         return Vec::new();
     }
-    let has_entry = |table: &&str| match layers.text(table) {
-        Some(text) => {
-            let mut lines = text.lines().map(str::trim);
-            lines.any(|line| !line.is_empty() && !line.starts_with('#'))
-        }
-        None => true,
-    };
     let is_said = |known: &&str| {
         words.split_whitespace().any(|word| {
             // It may be quoted, and has two ways to be written.
@@ -487,7 +527,7 @@ pub fn generators_without_input(layers: Layers, words: &str) -> Vec<Entry> {
         })
     };
     let idle = GENERATORS_WITH_INPUT.iter().filter(|input| {
-        !(input.tables.iter().any(has_entry)
+        !(input.tables.iter().any(|table| layers.has_entry(table))
             || input.files.iter().any(|file| layers.has(file))
             || input.words.iter().any(is_said))
     });
