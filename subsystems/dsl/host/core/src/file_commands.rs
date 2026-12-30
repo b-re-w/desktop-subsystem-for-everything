@@ -7,10 +7,10 @@ use std::path::Path;
 
 use crate::distros::{self, Processor};
 use crate::export::{self, Compress};
-use crate::install::{self, size, Computer, Source};
+use crate::install::{self, size, Computer, Host, Source};
 use crate::{commands, import, layout, limit, update};
 
-pub const USAGE: &str = "dsl install [--json] [--from-file <file>] [--location <folder>] [<id>] | \
+pub const USAGE: &str = "dsl install [--json] [--from-file <file>] [--location <folder>] [<id>|<name>] | \
      dsl export <id> <file>|- [--gzip|--xz] [--stop] | dsl import [--location <folder>] <name> <file>|- | \
      dsl move <id> <folder> | dsl limit <id> [<size>|none]";
 
@@ -89,13 +89,13 @@ fn add(state: &Path, asked: &InstallWords<'_>) -> Result<(), String> {
     let pin = match (asked.id, source.image) {
         (None, Some(file)) => {
             let sum = install::sum_of(file).map_err(|why| format!("{}: {why}", file.display()))?;
-            distros::pin_of_sum(&sum, Processor::host()).ok_or_else(|| {
-                format!(
-                    "{} is no image of a distribution that DSL offers for this computer; \
-                     `dsl import <name> <file>` makes a distribution of any tarball",
-                    file.display()
-                )
-            })?
+            match distros::pin_of_sum(&sum, Processor::host()) {
+                Some(pin) => pin,
+                None => return add_published(state, asked, file, None),
+            }
+        }
+        (Some(name), Some(file)) if distros::offered_pin(name, Processor::host()).is_err() => {
+            return add_published(state, asked, file, Some(name));
         }
         (id, _) => {
             let id = match id {
@@ -110,6 +110,41 @@ fn add(state: &Path, asked: &InstallWords<'_>) -> Result<(), String> {
         end_with_input()?;
     }
     install::install(state, &pin, source, &mut Computer { as_json })
+}
+
+/// Installs a distribution from a file that its publisher made for that, such as a `.wsl` file, as `name` or
+/// as the file says.
+fn add_published(
+    state: &Path,
+    asked: &InstallWords<'_>,
+    file: &Path,
+    name: Option<&str>,
+) -> Result<(), String> {
+    let at = |why: std::io::Error| format!("{}: {why}", file.display());
+    if asked.as_json {
+        end_with_input()?;
+    }
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None => {
+            let mut from = File::open(file).map_err(at)?;
+            import::name_of(&mut from).map_err(at)?.ok_or_else(|| {
+                format!(
+                    "{} does not say what it is to be called; `dsl install --from-file <file> <name>` \
+                     gives it a name, and `dsl import <name> <file>` takes a tarball with the users it has",
+                    file.display()
+                )
+            })?
+        }
+    };
+    let mut from = File::open(file).map_err(at)?;
+    let length = from.metadata().map_err(at)?.len();
+    let location = asked.location.map(Path::new);
+    let as_json = asked.as_json;
+    let mut host = Computer { as_json };
+    import::install(state, &name, &mut from, Some(length), location, &mut host)?;
+    host.say(&format!("{name} is installed"));
+    Ok(())
 }
 
 /// Has this program end once its input does: whoever reads its lines stopped it, or is gone however that

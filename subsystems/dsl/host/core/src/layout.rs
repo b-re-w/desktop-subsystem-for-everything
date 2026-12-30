@@ -30,6 +30,8 @@
 //!                                    settings, which are the distribution's
 //! distros/<id>/features-after        after how many days what nobody uses of its system goes
 //! distros/<id>/imported              there when it came with users of its own
+//! distros/<id>/publisher             what its publisher says of its first user and its profile in the terminal
+//! distros/<id>/icon.ico              and its picture there
 //! distros/<id>/asking                held by the window that asks for its default user
 //! distros/<id>/ports                 which of its ports the user changed
 //! distros/<id>.place                 where all of that is instead, when the user chose another folder,
@@ -57,7 +59,7 @@ pub const FILES: &str = "files";
 pub const OLD_DATA: &str = "data";
 
 /// All that DSL keeps in a distribution's folder, which may be one that the user chose.
-pub const OF_A_DISTRIBUTION: [&str; 13] = [
+pub const OF_A_DISTRIBUTION: [&str; 15] = [
     SYSTEM,
     FILES,
     OLD_DATA,
@@ -71,7 +73,13 @@ pub const OF_A_DISTRIBUTION: [&str; 13] = [
     IMPORTED,
     "asking",
     GUIDED,
+    PUBLISHER,
+    ICON,
 ];
+
+/// What a distribution's publisher says of it, and its icon ([`crate::publisher`]).
+pub const PUBLISHER: &str = "publisher";
+pub const ICON: &str = "icon.ico";
 
 /// There in the folder of a distribution that came with users of its own.
 pub const IMPORTED: &str = "imported";
@@ -261,6 +269,15 @@ pub fn first_values(state: &Path, id: &str) -> PathBuf {
 /// There for a distribution that was imported with the users it has.
 pub fn imported(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join(IMPORTED)
+}
+
+/// What the publisher of that distribution says of it, and its icon ([`crate::publisher`]).
+pub fn publisher(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join(PUBLISHER)
+}
+
+pub fn icon(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join(ICON)
 }
 
 /// Whether the first settings of that distribution, or of DSL itself, were gone through ([`GUIDED`]).
