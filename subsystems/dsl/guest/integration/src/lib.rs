@@ -3,6 +3,8 @@
 //!
 //! - [`apps`], [`icons`], [`mime`], [`exec`]: what a distribution's `.desktop` files say.
 //! - [`browser`], `links`: opens a link of a program, with a browser of the distribution's or the host's.
+//! - `path`: what a path is on the other side.
+//! - `door`: where these ask the host.
 //! - [`user`]: the distribution's user, who the host's user is there.
 //! - `sound`: the server its apps play and record with.
 //! - `watch`: tells the host the apps of every distribution, now and as packages change them, and
@@ -18,6 +20,9 @@
 
 pub mod apps;
 pub mod browser;
+#[cfg(target_os = "linux")]
+#[path = "door.linux.rs"]
+pub mod door;
 pub mod exec;
 pub mod icons;
 #[cfg(target_os = "linux")]
@@ -30,6 +35,9 @@ pub mod mime;
 #[cfg(target_os = "linux")]
 #[path = "open.linux.rs"]
 pub mod open;
+#[cfg(target_os = "linux")]
+#[path = "path.linux.rs"]
+pub mod path;
 pub mod proxy;
 #[cfg(target_os = "linux")]
 #[path = "root.linux.rs"]

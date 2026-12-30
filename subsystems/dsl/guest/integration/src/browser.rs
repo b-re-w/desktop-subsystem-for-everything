@@ -21,9 +21,6 @@ pub const NAME: &str = "browser";
 pub const XDG_OPEN: &str = "xdg-open";
 pub const XDG_OPEN_PLACE: &str = "/usr/bin/xdg-open";
 
-/// Where a program asks for the host's browser, in a distribution that is no sandbox.
-pub const DOOR: &str = "/run/dsl/links";
-
 /// What tells all that a user's own systemd starts.
 pub const ENVIRONMENT: (&str, &str) = (
     "/run/environment.d/60-dsl-links.conf",

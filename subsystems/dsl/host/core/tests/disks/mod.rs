@@ -136,7 +136,10 @@ fn l_fr16_partitions_of_a_disk_are_mounted_by_their_number() {
         assert_eq!(is_known, 1, "{kind} in {known}");
     }
     for kind in ["xfs", "btrfs"] {
-        assert!(!as_root(&shell, &["test", "-e", &format!("/sys/fs/{kind}")]));
+        assert!(!as_root(
+            &shell,
+            &["test", "-e", &format!("/sys/fs/{kind}")]
+        ));
     }
     // The partitions come to the distribution's `/dev` as its own tool makes them.
     shell.script_as_root(

@@ -741,6 +741,7 @@ name = "dsl-integration"
 version = "0.1.0"
 dependencies = [
  "dsl-integration-protocol",
+ "dsl-run",
  "dsx-base",
  "dsx-files",
  "dsx-protocol",

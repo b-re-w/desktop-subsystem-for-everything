@@ -11,10 +11,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
+use dsl_base_protocol::types::Variable;
 use dsl_integration_protocol::{
-    answer, decode, encode, send, Body, BringDisk, ChangeShares, DiskMounted, DistributionMemory,
-    MemoryUse, MountDisk, OpenApp, OpenLink, OpenShell, Opened, ServeFiles, ShareFolder, TellApps,
-    UseDefaultUser,
+    answer, decode, encode, send, AskPath, Body, BringDisk, ChangeShares, DiskMounted,
+    DistributionMemory, MemoryUse, MountDisk, OpenApp, OpenLink, OpenShell, Opened, PathTold,
+    ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
@@ -28,6 +29,7 @@ use crate::power::Power;
 use crate::session::{NoStart, Session};
 use crate::shells;
 use crate::systems::kernel_of;
+use crate::windows::paths::Paths;
 
 /// The guest of one kernel.
 #[derive(Default)]
@@ -140,6 +142,7 @@ impl Opening {
                     }
                 }
                 Ok(Some(Body::OpenLink(asked))) => self.open_link(kernel, asked),
+                Ok(Some(Body::AskPath(asked))) => self.tell_path(kernel, asked),
                 Ok(_) => {}
                 Err(why) => {
                     say(&format!("the guest is not understood: {why}"));
@@ -165,6 +168,27 @@ impl Opening {
         if let Some((_, sender)) = guest.and_then(|guest| guest.sender.as_mut()) {
             let _ = sender.send(&encode(body));
         }
+    }
+
+    /// What a path of the host's or a place of the guest's is on the other side.
+    fn tell_path(&self, kernel: &str, asked: AskPath) {
+        let paths = Paths::new(self.shares.state());
+        let told = if asked.to_host {
+            paths.to_host(&asked.distribution, &asked.path)
+        } else {
+            paths.to_guest(&asked.distribution, &asked.path)
+        };
+        let (path, error) = match told {
+            Ok(path) => (path, String::new()),
+            Err(why) => (String::new(), why),
+        };
+        let request = asked.request;
+        let told = PathTold {
+            request,
+            path,
+            error,
+        };
+        self.tell_guest(kernel, Body::PathTold(told));
     }
 
     /// Opens a link for a program of the guest's and says how it went. The host's shell may take a while, so that is on
@@ -327,6 +351,11 @@ impl Opening {
     /// Opens a shell, which has the connection for itself from then on.
     fn shell(&self, mut connection: Box<dyn Connection>, owed: Owed, asked: OpenShell) {
         let request = asked.request;
+        let variables = asked.variables.into_iter().map(|one| Variable {
+            name: one.name,
+            value: one.value,
+            places: one.places,
+        });
         let opened = self.power.shell(dsl_base_protocol::types::OpenShell {
             distribution: asked.distribution,
             user: asked.user,
@@ -336,6 +365,7 @@ impl Opening {
             pty: asked.pty,
             folder: asked.folder,
             folder_or_home: asked.folder_or_home,
+            variables: variables.collect(),
             ..Default::default()
         });
         let (shell, error) = match opened {

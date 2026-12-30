@@ -38,8 +38,7 @@ pub mod names;
 #[cfg(windows)]
 #[path = "windows/of_program.mingw.rs"]
 pub mod of_program;
-#[cfg(any(windows, target_os = "linux"))]
-mod paths;
+pub mod paths;
 #[cfg(windows)]
 #[path = "windows/program.mingw.rs"]
 pub mod program;

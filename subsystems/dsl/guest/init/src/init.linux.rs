@@ -607,7 +607,7 @@ impl Guest {
                 systemd: started.systemd,
                 user: started.user,
                 shares: Arc::new(started.shares),
-                links: started.links.map(Arc::new),
+                asks: Some(Arc::new(started.asks)),
             });
         }
         let one = Running {

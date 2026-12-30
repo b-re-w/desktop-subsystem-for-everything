@@ -144,11 +144,16 @@ fn integration() -> impl Iterator<Item = Addition> {
         started,
     });
     let files = dsl_integration::units::files().into_iter();
-    units.chain(files.map(|(path, text)| Addition::File {
+    let files = files.map(|(path, text)| Addition::File {
         path,
         bytes: text.into_bytes(),
         mode: 0o644,
-    }))
+    });
+    let path = Addition::Link {
+        path: dsl_integration::units::PATH_PROGRAM.to_owned(),
+        target: dsl_integration::units::PROGRAM.to_owned(),
+    };
+    units.chain(files).chain(std::iter::once(path))
 }
 
 #[cfg(test)]

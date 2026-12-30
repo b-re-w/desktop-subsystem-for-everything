@@ -22,13 +22,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use dsl_integration_protocol::{
-    decode, encode, greet, App, Apps, Body, OpenLink, Opened, FILES_LINK, LINK,
+    decode, encode, greet, App, Apps, AskPath, Body, OpenLink, Opened, FILES_LINK, LINK,
 };
 use dsx_files::folder::Passing;
 use dsx_transport::{host_link, FrameSender};
 use prost::Message;
 
-use crate::links::{Asking, Door, AT_ONCE};
+use crate::door::{Asked, Asking, Door, AT_ONCE};
 use crate::root::{path_of, Root};
 use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
@@ -50,46 +50,71 @@ pub struct Distribution {
     pub user: String,
     /// What it sees of the host's.
     pub shares: Arc<Shares>,
-    /// Where its programs ask for the host's browser; none in a sandbox.
-    pub links: Option<Arc<Door>>,
+    /// Where its programs ask the host.
+    pub asks: Option<Arc<Door>>,
 }
 
-/// The programs whose links the host was asked to open, by the request's number.
+/// The programs that wait for the host's answer, by the request's number.
 #[derive(Debug, Default)]
-struct Links {
+struct Waiting {
     requests: u64,
-    waiting: HashMap<u64, Asking>,
+    programs: HashMap<u64, Asking>,
 }
 
-/// Has the host open what `asking` came for.
+/// Passes the host's answer on: `found`, or why there is nothing in `error`.
+fn answer(waiting: &Mutex<Waiting>, request: u64, found: &str, error: &str) {
+    let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(asking) = waiting.programs.remove(&request) {
+        let how = if error.is_empty() {
+            Ok(found)
+        } else {
+            Err(error)
+        };
+        asking.answer(how);
+    }
+}
+
+/// Has the host answer `asking`.
 fn ask_host(
     id: &str,
     mut asking: Asking,
-    links: &Mutex<Links>,
+    waiting: &Mutex<Waiting>,
     sender: &Mutex<Box<dyn FrameSender>>,
 ) -> bool {
-    let url = match asking.link() {
+    let asked = match asking.asked() {
         None => return true,
         Some(Err(why)) => {
-            asking.answer(&why);
+            asking.answer(Err(&why));
             return true;
         }
-        Some(Ok(url)) => url,
+        Some(Ok(asked)) => asked,
     };
     let request = {
-        let mut links = links.lock().unwrap_or_else(PoisonError::into_inner);
-        links.requests += 1;
-        let request = links.requests;
+        let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.requests += 1;
+        let request = waiting.requests;
         // Before the host is asked, so its answer finds who waits.
-        links.waiting.insert(request, asking);
+        waiting.programs.insert(request, asking);
         request
     };
     let distribution = id.to_owned();
-    let body = Body::OpenLink(OpenLink {
-        request,
-        distribution,
-        url,
-    });
+    let path = |path, to_host| {
+        Body::AskPath(AskPath {
+            request,
+            distribution: distribution.clone(),
+            path,
+            to_host,
+        })
+    };
+    let body = match asked {
+        Asked::ToHost(place) => path(place, true),
+        Asked::ToGuest(of_host) => path(of_host, false),
+        Asked::Open(url) => Body::OpenLink(OpenLink {
+            request,
+            distribution,
+            url,
+        }),
+    };
     send(sender, body)
 }
 
@@ -300,20 +325,20 @@ fn connected(distributions: &Arc<List>) -> Option<String> {
     };
     let sender = Arc::new(Mutex::new(sender));
     // Who waits still when this connection ends hears that the host is gone.
-    let links = Arc::new(Mutex::new(Links::default()));
+    let waiting = Arc::new(Mutex::new(Waiting::default()));
     let asked = {
         let (distributions, sender) = (Arc::clone(distributions), Arc::clone(&sender));
-        let links = Arc::clone(&links);
+        let waiting = Arc::clone(&waiting);
         std::thread::Builder::new()
             .name("opening".into())
             .spawn(move || {
                 while let Ok(frame) = connection.recv(None) {
                     match decode(&frame) {
                         Ok(Some(Body::Opened(opened))) => {
-                            let mut links = links.lock().unwrap_or_else(PoisonError::into_inner);
-                            if let Some(asking) = links.waiting.remove(&opened.request) {
-                                asking.answer(&opened.error);
-                            }
+                            answer(&waiting, opened.request, "", &opened.error);
+                        }
+                        Ok(Some(Body::PathTold(told))) => {
+                            answer(&waiting, told.request, &told.path, &told.error);
                         }
                         Ok(Some(body)) => pass_on(&distributions, body, &sender),
                         Ok(None) => {}
@@ -327,7 +352,7 @@ fn connected(distributions: &Arc<List>) -> Option<String> {
         Ok(asked) => asked,
         Err(error) => return Some(error.to_string()),
     };
-    let told = tell(distributions, socket, &sender, &links);
+    let told = tell(distributions, socket, &sender, &waiting);
     // The other thread has the connection, and with it the socket that was waited on.
     if let Ok(mut connection) = asked.join() {
         connection.close();
@@ -349,21 +374,21 @@ struct Told {
     told_again: u64,
     files: Watched,
     known: BTreeMap<String, u64>,
-    links: Option<Arc<Door>>,
+    asks: Option<Arc<Door>>,
     /// Let go of after the files.
     _holds: Arc<Holds>,
 }
 
-/// Sends the apps of each distribution as it starts, then their changes, and the links its programs open,
+/// Sends the apps of each distribution as it starts, then their changes, and what its programs ask,
 /// until the host goes away.
 fn tell(
     list: &List,
     socket: RawFd,
     sender: &Mutex<Box<dyn FrameSender>>,
-    links: &Mutex<Links>,
+    waiting: &Mutex<Waiting>,
 ) -> io::Result<()> {
     let mut told: Vec<Told> = Vec::new();
-    // Programs that came and have not said which link they open.
+    // Programs that came and have not said what they ask.
     let mut asking: Vec<(String, Asking)> = Vec::new();
     let mut is_another = true;
     loop {
@@ -399,7 +424,7 @@ fn tell(
                     told_again: one.told_again,
                     files,
                     known,
-                    links: one.links.clone(),
+                    asks: one.asks.clone(),
                     _holds: Arc::clone(&one.holds),
                 });
             }
@@ -408,7 +433,7 @@ fn tell(
         // Nobody waits on a number below zero: that is a distribution of which no more are let in now.
         let door = |one: &Told| {
             let has_room = asking.iter().filter(|(id, _)| *id == one.id).count() < AT_ONCE;
-            (one.links.as_ref())
+            (one.asks.as_ref())
                 .filter(|_| has_room)
                 .map_or(-1, |door| door.fd())
         };
@@ -441,13 +466,13 @@ fn tell(
         for ((id, one), wait) in before.into_iter().zip(programs) {
             if wait.revents == 0 {
                 asking.push((id, one));
-            } else if !ask_host(&id, one, links, sender) {
+            } else if !ask_host(&id, one, waiting, sender) {
                 return Ok(());
             }
         }
         for (one, _) in told.iter().zip(doors).filter(|(_, wait)| wait.revents != 0) {
             // One each time round: the others are still there then.
-            let came = one.links.as_ref().and_then(|door| door.next());
+            let came = one.asks.as_ref().and_then(|door| door.next());
             asking.extend(came.map(|came| (one.id.clone(), came)));
         }
         for (one, wait) in told.iter_mut().zip(&waits[2..]) {
@@ -921,7 +946,7 @@ mod tests {
             systemd,
             user: "ana".into(),
             shares: Arc::new(Shares::make(&folders[at], "none", "ana", &[])),
-            links: None,
+            asks: None,
         };
         let list = Arc::new(List::new().unwrap());
         let watch = Watch::of(Arc::clone(&list)).unwrap();

@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use dsl_base_protocol::settings::{user_name, ROOT};
-use dsl_integration_protocol::{AttachedDisk, DistributionMemory, DistributionState, OpenShell};
+use dsl_integration_protocol::{
+    AttachedDisk, DistributionMemory, DistributionState, OpenShell, Variable,
+};
 use dsx_process::console::TerminalInput;
 use dsx_process::session::SessionState;
 use dsx_process::shell_client::{self, ShellReply, ShellStream};
@@ -15,10 +17,12 @@ use crate::choosing::{default_id, named};
 use crate::distros::display_name;
 use crate::first_user::{GIVEN_UP, NAME_NOT_TAKEN};
 use crate::integration::opener;
+use crate::integration::passed::passed;
 use crate::integration::shell_folder::{Folder, Places};
 use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
 use crate::systems::{desktop_of, kernel_of};
+use crate::windows::paths::Paths;
 use crate::{
     command_line, data_files, disk_use, disks, features, first_user, install, layout, ssh,
     terminal_window,
@@ -89,6 +93,7 @@ fn shell_of(id: &str, user: &str, command: String, spec: &ShellSpec, folder: Fol
         pty: spec.pty,
         folder: folder.at,
         folder_or_home: folder.or_home,
+        variables: Vec::new(),
     }
 }
 
@@ -104,7 +109,13 @@ pub fn shell(state: &Path, asked: &ShellWords<'_>) -> Result<i32, String> {
         first_user::wait(state, &id)?;
     }
     let command = asked.command.map(command_line::line).unwrap_or_default();
-    run_here(state, &id, &user, command, folder)
+    let paths = Paths::new(state);
+    let value_of = |name: &str| std::env::var(name).ok();
+    let (variables, wrong) = passed(value_of, |path| paths.to_guest(&id, path));
+    for why in wrong {
+        eprintln!("dsl: {why}");
+    }
+    run_here(state, &id, &user, command, folder, variables)
 }
 
 /// Is the distribution `id` for one connection of the host's SSH, whose bytes are this program's input and
@@ -117,12 +128,12 @@ pub fn ssh(state: &Path, id: &str) -> Result<i32, String> {
             "{id} has no default user yet: open it once with `dsl shell -d {id}`"
         ));
     }
-    run_here(state, &id, "", ssh::server(state)?, home())
+    run_here(state, &id, "", ssh::server(state)?, home(), Vec::new())
 }
 
 /// Has root of the distribution `id` run `command` in this terminal, and gives the code it ends with.
 pub fn run_as_root(state: &Path, id: &str, command: String) -> Result<i32, String> {
-    run_here(state, id, ROOT, command, home())
+    run_here(state, id, ROOT, command, home(), Vec::new())
 }
 
 fn run_here(
@@ -131,10 +142,13 @@ fn run_here(
     user: &str,
     command: String,
     folder: Folder,
+    variables: Vec<Variable>,
 ) -> Result<i32, String> {
     data_files::tell_if_carried(state, id);
     let spec = shell_client::here(Vec::new());
-    let connection = opener::shell(state, shell_of(id, user, command, &spec, folder))?;
+    let mut asked = shell_of(id, user, command, &spec, folder);
+    asked.variables = variables;
+    let connection = opener::shell(state, asked)?;
     shell_client::run(connection, spec.pty)
 }
 
@@ -291,7 +305,7 @@ pub fn open_terminal(state: &Path, id: &str) -> Result<(), String> {
 pub fn add_user(state: &Path, id: &str, user: &str) -> Result<i32, String> {
     let id = named(state, Some(id))?;
     let command = add_user_line(&user_name(user)?);
-    run_here(state, &id, ROOT, command, home())
+    run_here(state, &id, ROOT, command, home(), Vec::new())
 }
 
 /// Makes a user as [`add_user`] does, whose password is given and not typed in a terminal, and gives the
