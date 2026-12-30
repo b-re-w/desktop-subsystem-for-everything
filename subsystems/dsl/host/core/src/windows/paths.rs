@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use dsx_guest_windows::types::ClipFile;
+
 use crate::integration::shares::Chosen;
 use crate::integration::shell_folder::Places;
-#[cfg(windows)]
-use crate::integration::shell_folder::DRIVES_AT;
 
 /// Finds files by what each distribution sees of the host now.
 #[derive(Clone)]
@@ -38,16 +38,16 @@ impl Paths {
             .collect()
     }
 
-    /// The path on this computer of each of `files` of `distribution` that a program here can name.
-    #[cfg(windows)]
-    pub fn on_host(&self, distribution: &str, files: &[String]) -> Vec<String> {
+    /// The path on this computer of each of `files` of `distribution`; `None` for one that no program
+    /// here can name.
+    pub fn on_host(&self, distribution: &str, files: &[ClipFile]) -> Vec<Option<String>> {
         if files.is_empty() {
             return Vec::new();
         }
         let places = self.places(distribution);
         files
             .iter()
-            .filter_map(|file| on_host(&places, distribution, file))
+            .map(|file| on_host(&places, distribution, file))
             .collect()
     }
 }
@@ -77,48 +77,86 @@ fn in_guest(places: &Places, distribution: &str, file: &Path) -> Option<String> 
     path.starts_with('/').then_some(path)
 }
 
-#[cfg(windows)]
-fn on_host(places: &Places, distribution: &str, file: &str) -> Option<String> {
-    let shown = shown_at(distribution);
-    // A file of a drive is that file, and not one the distribution shows.
-    let drive = (file.strip_prefix(DRIVES_AT))
-        .and_then(|below| below.strip_prefix('/'))
-        .map(|below| {
-            let drives = dsl_integration_protocol::shares::DRIVES;
-            places.host(&format!("{drives}:{below}"), &shown)
-        });
-    drive
-        .and_then(Result::ok)
-        .or_else(|| places.host(file, &shown).ok())
+fn on_host(places: &Places, distribution: &str, file: &ClipFile) -> Option<String> {
+    // One of the host's own is that file, and not one the distribution shows.
+    if !file.place.is_empty() {
+        // Only what the distribution sees: it says the place itself.
+        let own = !file.place.starts_with('/');
+        return own.then(|| places.host(&file.place, "").ok()).flatten();
+    }
+    #[cfg(windows)]
+    return places.host(&file.path, &shown_at(distribution)).ok();
+    // This host shows nothing of a distribution's own files.
+    #[cfg(not(windows))]
+    {
+        let _ = distribution;
+        None
+    }
 }
 
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
+    fn file(path: &str, place: &str) -> ClipFile {
+        ClipFile {
+            path: path.to_owned(),
+            place: place.to_owned(),
+            ..ClipFile::default()
+        }
+    }
+
     #[test]
     fn l_fr5_a_file_has_a_path_on_both_sides() {
         let places = Places::with_drives(&[("c", r"C:\"), ("d", r"D:\")]);
-        for (host, guest) in [
-            (r"C:\Users\me\a b.txt", "/mnt/c/Users/me/a b.txt"),
-            (r"D:\", "/mnt/d"),
-            (r"\\dsx\ubuntu\home\me\x", "/home/me/x"),
+        for (host, guest, place) in [
+            (
+                r"C:\Users\me\a b.txt",
+                "/mnt/c/Users/me/a b.txt",
+                "drives:c/Users/me/a b.txt",
+            ),
+            (r"D:\", "/mnt/d", "drives:d"),
+            (r"\\dsx\ubuntu\home\me\x", "/home/me/x", ""),
         ] {
             let there = in_guest(&places, "ubuntu", Path::new(host));
             assert_eq!(there.as_deref(), Some(guest));
-            assert_eq!(
-                on_host(&places, "ubuntu", guest).as_deref(),
-                Some(host),
-                "{guest}"
-            );
+            let back = on_host(&places, "ubuntu", &file(guest, place));
+            assert_eq!(back.as_deref(), Some(host), "{guest}");
         }
         let other = Path::new(r"\\dsx\ubuntu-two\home\me\x");
         assert_eq!(in_guest(&places, "ubuntu", other), None);
-        // A name that no file of Windows has, and a drive that is not there.
-        assert_eq!(on_host(&places, "ubuntu", "/home/me/a:b"), None);
-        assert_eq!(
-            on_host(&places, "ubuntu", "/mnt/usb/x").as_deref(),
-            Some(r"\\dsx\ubuntu\mnt\usb\x")
-        );
+        // A name that no file of Windows has, and places that the distribution does not see.
+        for wrong in [
+            file("/home/me/a:b", ""),
+            file("/mnt/z/x", "drives:z/x"),
+            file("/home/me/x", "share-1:x"),
+            file("/x", "/etc"),
+        ] {
+            assert_eq!(on_host(&places, "ubuntu", &wrong), None, "{wrong:?}");
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_fr5_a_file_in_a_folder_of_the_hosts_is_named_and_one_of_the_guests_own_is_not() {
+        let places = Places::with_drives(&[("HD", "/"), ("usb", "/media/me/usb")]);
+        let on_host = |path: &str, place: &str| {
+            let file = ClipFile {
+                path: path.to_owned(),
+                place: place.to_owned(),
+                ..ClipFile::default()
+            };
+            on_host(&places, "ubuntu", &file)
+        };
+        let there = on_host("/mnt/usb/a b", "drives:usb/a b");
+        assert_eq!(there.as_deref(), Some("/media/me/usb/a b"));
+        assert_eq!(on_host("/home/me/x", ""), None);
+        assert_eq!(on_host("/mnt/no/x", "drives:no/x"), None);
+        let seen = in_guest(&places, "ubuntu", Path::new("/media/me/usb/a b"));
+        assert_eq!(seen.as_deref(), Some("/mnt/usb/a b"));
     }
 }

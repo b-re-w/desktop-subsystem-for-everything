@@ -521,7 +521,9 @@ name = "dsl-compositor"
 version = "0.1.0"
 dependencies = [
  "dsl-base-protocol",
+ "dsl-run",
  "dsx-base",
+ "dsx-files",
  "dsx-guest-windows",
  "dsx-protocol",
  "dsx-transport",

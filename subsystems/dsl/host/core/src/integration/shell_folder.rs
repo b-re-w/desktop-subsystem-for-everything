@@ -103,7 +103,7 @@ impl Places {
         Ok(format!("{name}:{below}"))
     }
 
-    /// What a distribution sees of a Windows host with these drives.
+    /// What a distribution sees of a host like this one with these drives.
     #[cfg(test)]
     pub(crate) fn with_drives(drives: &[(&str, &str)]) -> Places {
         let one = |(name, root): &(&str, &str)| (name.to_string(), root.into());
@@ -113,13 +113,12 @@ impl Places {
             seen: Vec::new(),
             off: Vec::new(),
             home: None,
-            separator: '\\',
+            separator: MAIN_SEPARATOR,
         }
     }
 
     /// The host's path for a place the guest names: `drives:c/a`, `share-1a2b:a`, or a whole path
     /// of the distribution's own, which the host shows below `shown_at`.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn host(&self, place: &str, shown_at: &str) -> Result<String, String> {
         let shared = |folders: &[(String, PathBuf)]| {
             let one = |(name, root): &(String, PathBuf)| SharedFolder {
