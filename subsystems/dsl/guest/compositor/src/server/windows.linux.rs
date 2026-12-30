@@ -37,6 +37,8 @@ use smithay::wayland::xdg_activation::{
 use smithay::wayland::xdg_toplevel_icon::{ToplevelIconCachedState, XdgToplevelIconHandler};
 use smithay::xwayland::X11Surface;
 
+use dsx_base::process_states::Said;
+
 use super::frames::Frames;
 use super::State;
 use crate::frame::units;
@@ -224,6 +226,38 @@ impl State {
         }
         window.frames.end(self.pictures.as_mut(), window.display);
         self.input_window_gone(id);
+        self.tell_away();
+    }
+
+    /// The process of the app that a window is of, 0 when it is not known.
+    fn process_of(&self, role: &Role) -> u32 {
+        let toplevel = match role {
+            Role::Toplevel(toplevel) => toplevel,
+            Role::Popup(_) => return 0,
+            Role::X11(x11) => return x11.pid().unwrap_or(0),
+        };
+        let client = toplevel.wl_surface().client();
+        let program = client.and_then(|one| one.get_credentials(&self.display).ok());
+        program.map_or(0, |one| one.pid as u32)
+    }
+
+    /// Tells the kernel of the apps that the user sees no window of any more, or one again.
+    pub(super) fn tell_away(&mut self) {
+        let Some(states) = super::devices::states() else {
+            return;
+        };
+        let windows: Vec<(u32, bool)> = (self.windows.values())
+            .filter(|window| !window.is_popup())
+            .map(|window| (self.process_of(&window.role), window.suspended))
+            .collect();
+        for (process, away) in self.away.now(windows) {
+            let said = if away { Said::Away } else { Said::Shown };
+            if let Err(why) = states.say(said, process) {
+                eprintln!(
+                    "dsl-compositor: the kernel does not take that {process} is {said:?}: {why}"
+                );
+            }
+        }
     }
 
     /// The part of a window's surface that is the window, in its units: without the shadow an
@@ -386,6 +420,7 @@ impl State {
                     {
                         toplevel.reset_initial_configure_sent();
                     }
+                    self.tell_away();
                 }
             }
             return;
@@ -433,9 +468,7 @@ impl State {
                     (now.min_size, now.max_size)
                 });
                 limits(least, most);
-                let client = toplevel.wl_surface().client();
-                let program = client.and_then(|one| one.get_credentials(&self.display).ok());
-                told.process_id = program.map_or(0, |one| one.pid as u32);
+                told.process_id = self.process_of(&window.role);
                 with_states(toplevel.wl_surface(), |states| {
                     if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
                         if let Ok(data) = data.lock() {
@@ -492,7 +525,7 @@ impl State {
                     x11.min_size().unwrap_or_default(),
                     x11.max_size().unwrap_or_default(),
                 );
-                told.process_id = x11.pid().unwrap_or(0);
+                told.process_id = self.process_of(&window.role);
                 about.label = x11.title();
                 about.package_name = x11.class();
                 if window.is_popup() {
@@ -580,6 +613,7 @@ impl State {
             before.end(self.pictures.as_mut(), display);
         }
         let shown_again = window.suspended && !now.suspended;
+        let hidden_or_not = window.suspended != now.suspended;
         let activated = !window.activated && now.activated;
         let deactivated = window.activated && !now.activated;
         let moved = window.place != (now.left, now.top);
@@ -670,6 +704,9 @@ impl State {
                     }
                 }
             }
+        }
+        if hidden_or_not {
+            self.tell_away();
         }
         if rescaled || moved {
             self.enter_output(id);

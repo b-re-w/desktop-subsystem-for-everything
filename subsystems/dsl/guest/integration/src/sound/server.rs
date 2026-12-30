@@ -10,11 +10,13 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use dsx_base::process_states::{Said, States};
 use dsx_protocol::control::AppAudioStream;
 use dsx_transport::{Closer, Connection, FrameSender};
 use pulseaudio::protocol as pulse;
@@ -72,6 +74,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Out {
     queue: SyncSender<Vec<u8>>,
     socket: UnixStream,
+    /// The client's process, 0 when it is not known.
+    process: u32,
     version: Mutex<u16>,
 }
 
@@ -114,6 +118,68 @@ impl Out {
         if pulse::write_error(&mut message, request, &why).is_ok() {
             self.send(message);
         }
+    }
+}
+
+/// Tells the kernel whose sound plays, so that the host does not put a player behind other programs
+/// while the user sees no window of it.
+struct Heard(Option<States>);
+
+impl Heard {
+    fn new() -> Heard {
+        Heard(States::open().unwrap_or_else(|why| {
+            eprintln!("dsl-integration: the kernel does not hear whose sound plays: {why}");
+            None
+        }))
+    }
+
+    fn say(&self, said: Said, process: u32) {
+        let Some(states) = self.0.as_ref().filter(|_| process != 0) else {
+            return;
+        };
+        if let Err(why) = states.say(said, process) {
+            eprintln!(
+                "dsl-integration: the kernel does not take that {process} is {said:?}: {why}"
+            );
+        }
+    }
+
+    /// A stream of `process` plays until what this gives is dropped.
+    fn plays(&self, process: u32) -> Plays<'_> {
+        self.say(Said::Heard, process);
+        Plays(self, process)
+    }
+}
+
+struct Plays<'a>(&'a Heard, u32);
+
+impl Drop for Plays<'_> {
+    fn drop(&mut self) {
+        self.0.say(Said::Quiet, self.1);
+    }
+}
+
+/// The process at the other end of `socket`, 0 when the kernel does not say.
+fn process_of(socket: &UnixStream) -> u32 {
+    let mut about = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: an open socket, and a structure with its length.
+    let told = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut about).cast(),
+            &mut length,
+        )
+    };
+    match told {
+        0 => about.pid as u32,
+        _ => 0,
     }
 }
 
@@ -230,6 +296,7 @@ pub struct Server {
     host: Host,
     /// The distribution's name, which tells its apps and streams from another's.
     distribution: String,
+    heard: Heard,
     state: Mutex<State>,
 }
 
@@ -313,6 +380,7 @@ impl Server {
         Arc::new(Server {
             host,
             distribution: distribution.to_owned(),
+            heard: Heard::new(),
             state: Mutex::new(State {
                 next: 1,
                 clients: BTreeMap::new(),
@@ -385,6 +453,7 @@ impl Server {
         spawn("client", move || write_all(writer, waiting));
         let out = Arc::new(Out {
             queue,
+            process: process_of(&ours),
             socket: ours,
             version: Mutex::new(OLDEST),
         });
@@ -1216,6 +1285,7 @@ impl Server {
         let out = &output.about.out;
         let channel = output.about.index;
         let mut line: Option<Line> = None;
+        let mut plays_now: Option<Plays<'_>> = None;
         let mut resumed = true;
         let mut state = lock(&output.state);
         while !state.gone {
@@ -1234,6 +1304,7 @@ impl Server {
                 None if plays => None,
                 None => {
                     state.flush = false;
+                    plays_now = None;
                     state = wait(&output.changed, state, None);
                     continue;
                 }
@@ -1263,6 +1334,7 @@ impl Server {
                 .is_none_or(|line| line.speakers != speakers || line.spec != spec)
             {
                 drop(state);
+                plays_now.get_or_insert_with(|| self.heard.plays(out.process));
                 let heard = line.take().and_then(|line| line.heard);
                 line = Some(Line::open(
                     self.host.sound,

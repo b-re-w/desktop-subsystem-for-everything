@@ -13,6 +13,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::OnceLock;
 
+use dsx_base::process_states::States;
+
 use dsl_base_protocol::{BUFFERS_LINK, GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK, WINDOWS_LINK};
 
 /// The host's programs, by the names of their devices. A host has the first where it shows windows,
@@ -25,6 +27,9 @@ const PROGRAMS: [&str; 4] = [
 ];
 
 static HELD: OnceLock<Vec<(&str, File)>> = OnceLock::new();
+
+/// The kernel's ear for which apps the user sees, or `None` for one that has none.
+static STATES: OnceLock<Option<States>> = OnceLock::new();
 
 /// Opens the devices there are. An error when the window manager's cannot be opened.
 pub fn hold() -> io::Result<()> {
@@ -41,6 +46,11 @@ pub fn hold() -> io::Result<()> {
         }
     }
     let _ = HELD.set(held);
+    let states = States::open().unwrap_or_else(|why| {
+        eprintln!("dsl-compositor: the kernel does not hear which apps are seen: {why}");
+        None
+    });
+    let _ = STATES.set(states);
     Ok(())
 }
 
@@ -50,6 +60,11 @@ pub fn held(name: &str) -> io::Result<&'static File> {
     (held.iter().find(|(one, _)| *one == name))
         .map(|(_, device)| device)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("the host has no {name}")))
+}
+
+/// Where the kernel hears which apps the user sees.
+pub fn states() -> Option<&'static States> {
+    STATES.get()?.as_ref()
 }
 
 /// Makes this program the user `uid`'s for good, with that user's groups, home and name. It has one

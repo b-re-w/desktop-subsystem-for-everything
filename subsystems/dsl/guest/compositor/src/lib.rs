@@ -7,6 +7,7 @@
 //! for Linux alone, as is the program.
 
 pub mod apps;
+pub mod away;
 pub mod clips;
 pub mod clock;
 pub mod frame;
