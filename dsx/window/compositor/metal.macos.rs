@@ -109,6 +109,15 @@ pub struct Presenter {
 }
 
 impl Presenter {
+    /// What is under the window shows through wherever a frame lets it: an app that draws its whole
+    /// window has round corners, and a menu may have a shadow of its own.
+    pub fn let_through(&self) {
+        // SAFETY: the presenter's own layer.
+        unsafe {
+            let _: () = msg_send![&*self.surface_layer, setOpaque: false];
+        }
+    }
+
     /// A `CAMetalLayer` on the system's default GPU, set to show drawables one to one from
     /// the top left at the display's `scale`.
     pub fn new(scale: f64) -> Result<Presenter, String> {

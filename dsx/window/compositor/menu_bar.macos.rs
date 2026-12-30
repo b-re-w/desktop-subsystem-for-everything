@@ -14,7 +14,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::sel;
 
-use crate::compositor::window_menu::TurnItem;
+use crate::compositor::window_menu::{GuestItem, GuestMenu, TurnItem};
 use crate::compositor::window_menu_bar::{
     app_menu, from_tag, guest_items, key_equivalent, label, menu_text, system_action, tag,
     turn_label, window_menu, with_app, AppMenuItem, MenuText, WindowMenuItem,
@@ -43,6 +43,8 @@ struct MenuBar {
     window_menu: Retained<AnyObject>,
     target: Retained<AnyObject>,
     text: MenuText,
+    /// What the guest's windows offer.
+    menu: &'static GuestMenu,
     new_window: bool,
 }
 
@@ -198,10 +200,11 @@ unsafe fn app_name() -> String {
     }
 }
 
-/// Makes the app's menu bar: the app menu and the Window menu, with New Window when
-/// `new_window`. `chosen` carries out a guest entry for the front window, and `available`
+/// Makes the app's menu bar: the app menu and the Window menu, with what the guest's windows
+/// offer (`menu`), and New Window when `new_window`. `chosen` carries out a guest entry for the front window, and `available`
 /// says whether there is one. On the main thread, before the application runs.
 pub fn install(
+    menu: &'static GuestMenu,
     new_window: bool,
     chosen: fn(WindowMenuItem),
     available: fn() -> bool,
@@ -239,7 +242,7 @@ pub fn install(
 
         let windows_item = new_item(text.window, None, "")?;
         let windows = new_menu(text.window)?;
-        for entry in window_menu(new_window) {
+        for entry in window_menu(menu, new_window) {
             let item = window_item(&text, entry, &target)?;
             let _: () = msg_send![&*windows, addItem: &*item];
         }
@@ -250,11 +253,12 @@ pub fn install(
         let _: () = msg_send![application, setMainMenu: &*main];
         // AppKit lists the app's windows at the end of its Windows menu.
         let _: () = msg_send![application, setWindowsMenu: &*windows];
-        MENU.with(|menu| {
-            *menu.borrow_mut() = Some(MenuBar {
+        MENU.with(|made| {
+            *made.borrow_mut() = Some(MenuBar {
                 window_menu: windows,
                 target,
                 text,
+                menu,
                 new_window,
             })
         });
@@ -270,6 +274,7 @@ pub fn set_new_window(new_window: bool) {
         let Some(bar) = menu.as_mut() else {
             return;
         };
+        let new_window = new_window && bar.menu.items.contains(&GuestItem::NewWindow);
         if bar.new_window == new_window {
             return;
         }
@@ -316,7 +321,7 @@ pub fn pop_up(view: &AnyObject, event: *mut AnyObject) {
                     WindowMenuItem::Zoom,
                     WindowMenuItem::Separator,
                 ];
-                entries.extend(guest_items(bar.new_window));
+                entries.extend(guest_items(bar.menu, bar.new_window));
                 for entry in entries {
                     // A context menu has no key equivalents to show.
                     let item = window_item(&bar.text, entry, &bar.target)?;

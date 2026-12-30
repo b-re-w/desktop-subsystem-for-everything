@@ -17,7 +17,7 @@
 //! else English ([`dsx_base::ui_language::host`]).
 
 use crate::compositor::window_hosts::MenuAction;
-use crate::compositor::window_menu::{guest_items as shared_items, GuestItem, TurnItem};
+use crate::compositor::window_menu::{guest_items as shared_items, GuestItem, GuestMenu, TurnItem};
 use crate::ui_text::key_map::key_map_text;
 use dsx_base::ui_language::UiLanguage;
 use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
@@ -42,27 +42,31 @@ pub enum WindowMenuItem {
 }
 
 /// The Window menu's entries, in order. New Window is left out for an app that does not
-/// support several windows, since its second task would only bring the first to the front.
-pub fn window_menu(new_window: bool) -> Vec<WindowMenuItem> {
+/// support several windows, since its second task would only bring the first to the front, and so
+/// is what the guest's windows do not offer (`menu`).
+pub fn window_menu(menu: &GuestMenu, new_window: bool) -> Vec<WindowMenuItem> {
     let mut items = vec![
         WindowMenuItem::Minimize,
         WindowMenuItem::Zoom,
         WindowMenuItem::Separator,
     ];
-    items.extend(guest_items(new_window));
+    items.extend(guest_items(menu, new_window));
     items.extend([WindowMenuItem::Separator, WindowMenuItem::BringAllToFront]);
     items
 }
 
 /// The guest's window items alone, as the band's secondary click shows them after
 /// Minimize and Zoom.
-pub fn guest_items(new_window: bool) -> Vec<WindowMenuItem> {
-    let mut items: Vec<WindowMenuItem> = shared_items(false, new_window)
+pub fn guest_items(menu: &GuestMenu, new_window: bool) -> Vec<WindowMenuItem> {
+    let mut items: Vec<WindowMenuItem> = menu
+        .offered(shared_items(false, new_window))
         .into_iter()
         .filter_map(WindowMenuItem::of_guest)
         .collect();
     items.push(WindowMenuItem::Turn);
-    items.push(WindowMenuItem::KeyMapping);
+    if menu.key_map {
+        items.push(WindowMenuItem::KeyMapping);
+    }
     items
 }
 
@@ -493,10 +497,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn l_fr4_the_menu_has_only_what_the_guests_windows_offer() {
+        let menu = GuestMenu {
+            items: &[GuestItem::FullScreen, GuestItem::Screenshot],
+            key_map: false,
+        };
+        assert_eq!(
+            guest_items(&menu, true),
+            [WindowMenuItem::Screenshot, WindowMenuItem::Turn]
+        );
+    }
+
+    #[test]
     fn fr22_the_window_menu_carries_the_guest_window_menu() {
         use WindowMenuItem::*;
         assert_eq!(
-            window_menu(true),
+            window_menu(&GuestMenu::WHOLE, true),
             vec![
                 Minimize,
                 Zoom,
@@ -516,17 +532,17 @@ mod tests {
 
     #[test]
     fn fr22_new_window_is_left_out_for_an_app_with_one_window() {
-        assert!(!window_menu(false).contains(&WindowMenuItem::NewWindow));
-        assert!(!guest_items(false).contains(&WindowMenuItem::NewWindow));
+        assert!(!window_menu(&GuestMenu::WHOLE, false).contains(&WindowMenuItem::NewWindow));
+        assert!(!guest_items(&GuestMenu::WHOLE, false).contains(&WindowMenuItem::NewWindow));
         assert_eq!(
-            guest_items(false).first(),
+            guest_items(&GuestMenu::WHOLE, false).first(),
             Some(&WindowMenuItem::Screenshot)
         );
     }
 
     #[test]
     fn fr22_each_guest_item_is_carried_out_where_it_belongs() {
-        for item in guest_items(true) {
+        for item in guest_items(&GuestMenu::WHOLE, true) {
             assert_eq!(from_tag(tag(item)), Some(item));
         }
         assert_eq!(from_tag(0), None);
@@ -558,7 +574,7 @@ mod tests {
     fn fr22_the_menus_speak_the_users_language() {
         let english = menu_text(UiLanguage::English);
         let korean = menu_text(UiLanguage::Korean);
-        for item in window_menu(true) {
+        for item in window_menu(&GuestMenu::WHOLE, true) {
             if item == WindowMenuItem::Separator {
                 assert_eq!(label(&english, item), None);
                 continue;
@@ -580,7 +596,7 @@ mod tests {
     fn fr17_every_menu_entry_is_in_every_language() {
         for lang in UiLanguage::ALL {
             let text = menu_text(lang);
-            let mut words: Vec<&str> = window_menu(true)
+            let mut words: Vec<&str> = window_menu(&GuestMenu::WHOLE, true)
                 .into_iter()
                 .filter_map(|item| label(&text, item))
                 .collect();

@@ -12,6 +12,13 @@
 //! key map's mouse view locks the pointer the same way while no app holds capture: its motion
 //! then goes to the key map, which drags a touch by it, and the buttons the map works still
 //! touch the game.
+//!
+//! A guest that types with the keyboard itself ([`GuestModel::types_itself`]) is told which key went
+//! down or up by its place, and what the user's layout types ([`super::layout`]). The input method comes
+//! first all the same: what it composes goes as text, and a key it only gives back as the character
+//! the key types goes as the key.
+//!
+//! [`GuestModel::types_itself`]: crate::guest_model::GuestModel::types_itself
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,7 +26,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use crate::drag::LeaveWatch;
+use crate::drag::{drags_over, DropAction, LeaveWatch};
 use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
     ContactPhase, InputEvent, MouseButton, PointerMapper, PointerTool, WindowGeometry, WindowInput,
@@ -29,16 +36,18 @@ use crate::key_map_windows::TaskFrame;
 use crate::keys::{chord_events, keycode, KeyInput, KeyMapper, KeysOutcome, PressedKeys};
 use crate::pointer_lock::{LockStep, PointerLock, RawMouse};
 use crate::tasks::Bounds;
+use crate::window_words::PointerLook;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::sel;
 
-use super::keys::{guest_key, locks, modifier_change, ModifierChange};
+use super::keys::{guest_key, locks, modifier_change, ModifierChange, FLAG_CAPS_LOCK};
 use super::pointer::{
     button, client_pixel, pen_pressure, pen_tilt, scroll_notches, SUBTYPE_TABLET_POINT,
     SUBTYPE_TOUCH,
 };
+use super::seat_keys::{code_of_mac, HeldKeys, SeatInput, SeatLayout};
 use super::text_input::TextInputClient;
 use crate::accessibility::{from_screen, to_screen};
 use crate::compositor::accessibility;
@@ -100,6 +109,23 @@ struct ViewState {
     /// Whether a dialog of the system about the task is open over the window, which takes
     /// none of the user's input meanwhile ([`set_blocked`]).
     blocked: bool,
+    /// For a guest that types itself.
+    seat: Option<Seat>,
+    /// How the app has the pointer look, and whether it is over the view.
+    look: Option<Retained<AnyObject>>,
+    pointer_over: bool,
+}
+
+/// The keyboard of a guest that types itself, in one window.
+#[derive(Default)]
+struct Seat {
+    held: HeldKeys,
+    /// The layout the guest last heard of from this window.
+    told: Option<SeatLayout>,
+    /// The key that is with the input method now: what it types by itself, and whether the input
+    /// method gave just that back.
+    plain: String,
+    was_plain: bool,
 }
 
 thread_local! {
@@ -108,6 +134,195 @@ thread_local! {
     /// that keeps its density on a display of another scale. Kept apart from the views' state,
     /// which is borrowed while their input is mapped.
     static FRAME_SCALES: RefCell<HashMap<usize, (u32, u32)>> = RefCell::new(HashMap::new());
+    /// The event of the last press of the main button in each view, which a drag of its window begins
+    /// with.
+    static PRESSES: RefCell<HashMap<usize, Retained<AnyObject>>> = RefCell::new(HashMap::new());
+}
+
+/// The press of the main button that came last in the view.
+pub fn last_press(view: &AnyObject) -> Option<Retained<AnyObject>> {
+    let key = view as *const AnyObject as usize;
+    PRESSES.with(|presses| presses.borrow().get(&key).cloned())
+}
+
+/// The desktop takes the pointer from the app, whose button is down: the app's press is over.
+pub fn press_ended(view: &AnyObject) {
+    with_state(view, |state| {
+        state.leave.pressed(false);
+        for event in state.pointer.end_mouse() {
+            send(state, event);
+        }
+    });
+}
+
+/// The app has the pointer look so over the view.
+pub fn set_look(view: &AnyObject, look: &PointerLook) {
+    // SAFETY: the view, on the main thread.
+    let scale = unsafe { view_scale(view) };
+    let cursor = super::looks::cursor(look, scale);
+    with_state(view, |state| {
+        state.look = cursor;
+        if state.pointer_over {
+            show_look(state);
+        }
+    });
+}
+
+/// Shows the app's pointer, for a guest whose apps say how it looks.
+fn show_look(state: &ViewState) {
+    if let Some(look) = &state.look {
+        // SAFETY: a cursor of AppKit's, on the main thread.
+        unsafe {
+            let _: () = msg_send![&**look, set];
+        }
+    }
+}
+
+/// The guest types with the keyboard itself: the view tells it the keys by their places from now on.
+pub fn types_itself(view: &AnyObject) {
+    with_state(view, |state| state.seat = Some(Seat::default()));
+    watch_layouts();
+}
+
+/// Tells the guest the user's layout, when it has not heard of it from this view.
+fn tell_layout(view: &AnyObject) {
+    let has_seat = with_state(view, |state| state.seat.is_some()).unwrap_or(false);
+    let Some(layout) = has_seat.then(super::layout::current).flatten() else {
+        return;
+    };
+    with_state(view, |state| {
+        let task_id = state.task_id;
+        let Some(seat) = &mut state.seat else {
+            return;
+        };
+        if seat.told.as_ref() != Some(&layout) {
+            seat.told = Some(layout.clone());
+            send(
+                state,
+                InputEvent::Seat(SeatInput::Layout { task_id, layout }),
+            );
+        }
+    });
+}
+
+/// Hears once for the whole program that the user chose another input source, whose layout the window with
+/// the keyboard then tells.
+fn watch_layouts() {
+    static WATCHES: std::sync::Once = std::sync::Once::new();
+    WATCHES.call_once(|| {
+        let changed = block2::RcBlock::new(|_note: *mut AnyObject| {
+            let key = VIEWS.with(|views| {
+                let views = views.borrow();
+                let with_keys = |state: &Rc<RefCell<ViewState>>| {
+                    state.try_borrow().is_ok_and(|state| state.lock.active())
+                };
+                (views.iter()).find_map(|(key, state)| with_keys(state).then_some(*key))
+            });
+            // SAFETY: a view is forgotten before it goes, on this thread.
+            if let Some(view) = key.and_then(|key| unsafe { (key as *const AnyObject).as_ref() }) {
+                tell_layout(view);
+            }
+        });
+        // SAFETY: AppKit's own classes, on the main thread; the block outlives the call, which copies it.
+        unsafe {
+            let (Ok(centers), Ok(queues)) =
+                (class(c"NSNotificationCenter"), class(c"NSOperationQueue"))
+            else {
+                return;
+            };
+            let center: *mut AnyObject = msg_send![centers, defaultCenter];
+            let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
+            let none: *mut AnyObject = std::ptr::null_mut();
+            let observer: Option<Retained<AnyObject>> = msg_send![
+                center,
+                addObserverForName:
+                    &*ns_string("NSTextInputContextKeyboardSelectionDidChangeNotification"),
+                object: none,
+                queue: main_queue,
+                usingBlock: &*changed
+            ];
+            // For as long as the program has windows.
+            std::mem::forget(observer);
+        }
+    });
+}
+
+fn has_seat(view: &AnyObject) -> bool {
+    with_state(view, |state| state.seat.is_some()).unwrap_or(false)
+}
+
+/// Tells the guest that the key with virtual key code `code` went down or came up. A key that is down
+/// already is not told again: the guest repeats it.
+fn seat_key(view: &AnyObject, code: u16, down: bool, flags: u64) {
+    let Some(code) = code_of_mac(code) else {
+        return;
+    };
+    with_state(view, |state| {
+        let (task_id, caps_lock) = (state.task_id, flags & FLAG_CAPS_LOCK != 0);
+        let known = (state.seat.as_mut()).is_some_and(|seat| seat.held.follow(code, down));
+        if known {
+            send(state, key_of_seat(task_id, code, down, caps_lock));
+        }
+    });
+}
+
+/// A Mac has no Num Lock, and its keypad always types digits.
+fn key_of_seat(task_id: i32, code: u32, down: bool, caps_lock: bool) -> InputEvent {
+    InputEvent::Seat(SeatInput::Key {
+        task_id,
+        code,
+        down,
+        caps_lock,
+        num_lock: true,
+    })
+}
+
+/// The keys that are down come up, as the window loses the keyboard.
+fn let_keys_go(view: &AnyObject) {
+    with_state(view, |state| {
+        let task_id = state.task_id;
+        let held = state.seat.as_mut().map(|seat| seat.held.let_go());
+        for code in held.unwrap_or_default() {
+            send(state, key_of_seat(task_id, code, false, false));
+        }
+    });
+}
+
+/// A key in a window of a guest that types itself.
+unsafe fn seat_key_down(view: &AnyObject, event: *mut AnyObject) {
+    let code: u16 = msg_send![event, keyCode];
+    let flags = modifier_flags(event);
+    let repeats: bool = msg_send![event, isARepeat];
+    let composes = with_state(view, |state| state.text.has_marked_text()).unwrap_or(false);
+    if repeats && !composes {
+        return;
+    }
+    // The input method has no part in a shortcut.
+    if flags & (FLAG_COMMAND | FLAG_CONTROL) == 0 {
+        refresh_editor(view);
+        let characters: *mut AnyObject = msg_send![event, characters];
+        let plain = string_of(characters);
+        with_state(view, |state| {
+            state.text.begin_key();
+            if let Some(seat) = &mut state.seat {
+                // While it composes, whatever it gives is of the composition.
+                seat.plain = if composes { String::new() } else { plain };
+                seat.was_plain = false;
+            }
+        });
+        let array_class = class(c"NSArray").expect("Foundation has NSArray");
+        let events: *mut AnyObject = msg_send![array_class, arrayWithObject: event];
+        let _: () = msg_send![view, interpretKeyEvents: events];
+        let send_key = with_state(view, |state| {
+            let its_own = state.text.end_key();
+            let seat = state.seat.as_mut();
+            its_own || seat.is_some_and(|seat| std::mem::take(&mut seat.was_plain))
+        });
+        if send_key != Some(true) {
+            return;
+        }
+    }
+    seat_key(view, code, true, flags);
 }
 
 /// The view shows each of its task's pixels at `scale` (view pixels per task pixels) from now
@@ -261,6 +476,11 @@ fn mapped_key(view: &AnyObject, key_code: u32, down: bool, flags: u64) -> bool {
 /// Where `event` happened, in client pixels from the top left.
 unsafe fn event_position(view: &AnyObject, event: *mut AnyObject) -> (f64, f64) {
     let in_window: CGPoint = msg_send![event, locationInWindow];
+    view_position(view, in_window)
+}
+
+/// Where the point `in_window` of the view's window is, in client pixels from the top left.
+unsafe fn view_position(view: &AnyObject, in_window: CGPoint) -> (f64, f64) {
     let point: CGPoint =
         msg_send![view, convertPoint: in_window, fromView: std::ptr::null::<AnyObject>()];
     let bounds: CGRect = msg_send![view, bounds];
@@ -426,6 +646,11 @@ pub fn mouse_view(view: &AnyObject, on: bool) {
 /// The view's window became the key window, or stopped being it.
 pub fn activated(view: &AnyObject, active: bool) {
     lock_step(view, |lock, mapper| lock.focus(active, mapper));
+    if active {
+        tell_layout(view);
+    } else {
+        let_keys_go(view);
+    }
 }
 
 /// The view's window was minimized into the Dock, or came back.
@@ -464,6 +689,16 @@ fn pointer(view: &AnyObject, input: WindowInput) {
 
 unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
     let position = event_position(view, event);
+    let window: *mut AnyObject = msg_send![view, window];
+    if !down && crate::compositor::window::edges_let_go(window) {
+        return;
+    }
+    if down {
+        if let Some(event) = Retained::retain(event) {
+            let key = view as *const AnyObject as usize;
+            PRESSES.with(|presses| presses.borrow_mut().insert(key, event));
+        }
+    }
     if is_pen(event) {
         let pressure: f32 = msg_send![event, pressure];
         pointer(
@@ -609,6 +844,14 @@ unsafe extern "C-unwind" fn mouse_up(this: &AnyObject, _: Sel, event: *mut AnyOb
 }
 
 unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    let window: *mut AnyObject = msg_send![this, window];
+    if crate::compositor::window::edges_dragged(window) {
+        return;
+    }
+    with_state(this, |state| {
+        state.pointer_over = true;
+        show_look(state);
+    });
     // While the pointer is locked it stands still. A mouse's motion then comes raw from its HID
     // counts (`pointer_lock`), and this event carries the same motion accelerated, so it is not
     // used; a trackpad's, which has no counts of its own, is the event's deltas, as is a mouse's
@@ -707,6 +950,14 @@ unsafe extern "C-unwind" fn mouse_exited(this: &AnyObject, _: Sel, _event: *mut 
     if let Some(task_id) = task_of(this) {
         key_map::pointer_at(task_id, None);
     }
+    let had_look = with_state(this, |state| {
+        state.pointer_over = false;
+        state.look.is_some()
+    });
+    if let (Some(true), Ok(cursors)) = (had_look, class(c"NSCursor")) {
+        let arrow: *mut AnyObject = msg_send![cursors, arrowCursor];
+        let _: () = msg_send![arrow, set];
+    }
     pointer(this, WindowInput::MouseLeave);
 }
 
@@ -762,6 +1013,10 @@ fn key(view: &AnyObject, key_code: u32, down: bool, flags: u64, time_ms: u32) {
 }
 
 unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    if has_seat(this) {
+        seat_key_down(this, event);
+        return;
+    }
     let code: u16 = msg_send![event, keyCode];
     let flags = modifier_flags(event);
     let time = event_time_ms(event);
@@ -807,6 +1062,10 @@ unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyOb
 
 unsafe extern "C-unwind" fn key_up(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     let code: u16 = msg_send![event, keyCode];
+    if has_seat(this) {
+        seat_key(this, code, false, modifier_flags(event));
+        return;
+    }
     if let Some(key_code) = guest_key(code) {
         if mapped_key(this, key_code, false, modifier_flags(event)) {
             return;
@@ -825,6 +1084,17 @@ unsafe extern "C-unwind" fn flags_changed(this: &AnyObject, _: Sel, event: *mut 
     let code: u16 = msg_send![event, keyCode];
     let flags = modifier_flags(event);
     let time = event_time_ms(event);
+    if has_seat(this) {
+        match modifier_change(code, flags) {
+            Some(ModifierChange::Key { down, .. }) => seat_key(this, code, down, flags),
+            Some(ModifierChange::CapsLockPressed) => {
+                seat_key(this, code, true, flags);
+                seat_key(this, code, false, flags);
+            }
+            None => {}
+        }
+        return;
+    }
     match modifier_change(code, flags) {
         Some(ModifierChange::Key { key_code, down }) => {
             if !mapped_key(this, key_code, down, flags) {
@@ -1020,6 +1290,14 @@ unsafe extern "C-unwind" fn insert_text(
 ) {
     let text = string_of(text);
     with_state(this, |state| {
+        let plain = !text.is_empty() && !state.text.has_marked_text();
+        if let Some(seat) = (state.seat.as_mut())
+            .filter(|seat| plain && seat.plain == text && range_of(replacement).is_none())
+        {
+            // What the key types without an input method: the guest's own keyboard types it.
+            seat.was_plain = true;
+            return;
+        }
         for event in state.text.insert_text_in(&text, range_of(replacement)) {
             send_ime(state, event);
         }
@@ -1130,11 +1408,56 @@ unsafe fn dropped_paths(info: *mut AnyObject) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The drag `info` for whoever hears of the drags over the windows. What a drop does here, or `None` where
+/// nobody hears of them. It is a copy, whatever the app does with it: a source that hears of a move
+/// takes away what it has.
+unsafe fn drag_heard(view: &AnyObject, info: *mut AnyObject, came: bool) -> Option<usize> {
+    let hearer = drags_over()?;
+    let task_id = task_of(view)?;
+    if came {
+        let board: *mut AnyObject = msg_send![info, draggingPasteboard];
+        hearer.came(
+            task_id,
+            dsx_hal::clipboard_window::formats_of(board),
+            dropped_paths(info),
+        );
+    }
+    let in_window: CGPoint = msg_send![info, draggingLocation];
+    let at = view_position(view, in_window);
+    let does = hearer.over(task_id, (at.0 as i32, at.1 as i32));
+    let allowed: usize = msg_send![info, draggingSourceOperationMask];
+    Some(if does != DropAction::None && allowed & DRAG_COPY != 0 {
+        DRAG_COPY
+    } else {
+        DRAG_NONE
+    })
+}
+
+unsafe extern "C-unwind" fn dragging_updated(
+    this: &AnyObject,
+    command: Sel,
+    info: *mut AnyObject,
+) -> usize {
+    match drag_heard(this, info, false) {
+        Some(does) => does,
+        None => dragging_entered(this, command, info),
+    }
+}
+
+unsafe extern "C-unwind" fn dragging_exited(this: &AnyObject, _: Sel, _info: *mut AnyObject) {
+    if let (Some(hearer), Some(task_id)) = (drags_over(), task_of(this)) {
+        hearer.left(task_id);
+    }
+}
+
 unsafe extern "C-unwind" fn dragging_entered(
-    _this: &AnyObject,
+    this: &AnyObject,
     _: Sel,
     info: *mut AnyObject,
 ) -> usize {
+    if let Some(does) = drag_heard(this, info, true) {
+        return does;
+    }
     if dropped_paths(info).is_empty() {
         DRAG_NONE
     } else {
@@ -1143,6 +1466,11 @@ unsafe extern "C-unwind" fn dragging_entered(
 }
 
 unsafe extern "C-unwind" fn perform_drag(this: &AnyObject, _: Sel, info: *mut AnyObject) -> Bool {
+    if let (Some(hearer), Some(task_id)) = (drags_over(), task_of(this)) {
+        let board: *mut AnyObject = msg_send![info, draggingPasteboard];
+        hearer.dropped(task_id, dsx_hal::clipboard_window::content_of(board));
+        return Bool::YES;
+    }
     let paths = dropped_paths(info);
     if paths.is_empty() {
         return Bool::NO;
@@ -1302,7 +1630,11 @@ fn view_class() -> Result<&'static AnyClass, String> {
             );
             b.add_method(
                 sel!(draggingUpdated:),
-                dragging_entered as unsafe extern "C-unwind" fn(_, _, _) -> _,
+                dragging_updated as unsafe extern "C-unwind" fn(_, _, _) -> _,
+            );
+            b.add_method(
+                sel!(draggingExited:),
+                dragging_exited as unsafe extern "C-unwind" fn(_, _, _),
             );
             b.add_method(
                 sel!(performDragOperation:),
@@ -1368,10 +1700,15 @@ pub fn make(
             let _: () = msg_send![&*view, addTrackingArea: &*tracking];
         }
 
-        let array_class = class(c"NSArray")?;
-        let file_url = ns_string("public.file-url");
-        let types: *mut AnyObject = msg_send![array_class, arrayWithObject: &*file_url];
-        let _: () = msg_send![&*view, registerForDraggedTypes: types];
+        let types: Option<Retained<AnyObject>> = msg_send![class(c"NSMutableArray")?, new];
+        let types = types.ok_or("AppKit could not make an array")?;
+        let _: () = msg_send![&*types, addObject: &*ns_string("public.file-url")];
+        if drags_over().is_some() {
+            for name in dsx_hal::clipboard_window::NAMES {
+                let _: () = msg_send![&*types, addObject: &*ns_string(name)];
+            }
+        }
+        let _: () = msg_send![&*view, registerForDraggedTypes: &*types];
 
         let state = ViewState {
             task_id,
@@ -1388,6 +1725,9 @@ pub fn make(
             // The window says when it becomes the key window.
             lock: PointerLock::new(task_id, false),
             blocked: false,
+            seat: None,
+            look: None,
+            pointer_over: false,
         };
         VIEWS.with(|views| {
             views.borrow_mut().insert(
@@ -1450,6 +1790,7 @@ pub fn forget(view: &AnyObject) {
     let key = view as *const AnyObject as usize;
     VIEWS.with(|views| views.borrow_mut().remove(&key));
     FRAME_SCALES.with(|scales| scales.borrow_mut().remove(&key));
+    PRESSES.with(|presses| presses.borrow_mut().remove(&key));
 }
 
 /// Asks the input method to drop a composition the guest has ended on its own (the editor

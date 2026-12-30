@@ -8,14 +8,17 @@
 //! ([`PromiseTracker`]), the drag ends in the guest, which gives back its access to the app's
 //! files.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::drag::{DragConnection, DragContent, DragOffer};
+use crate::drag::{DragConnection, DragContent, DragOffer, DraggedOut, DropAction};
 use crate::program_names::names;
+use dsx_hal::clipboard_formats::HostFormat;
+use dsx_hal::clipboard_window::{file_list, items as board_items, over, Render};
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
@@ -113,6 +116,113 @@ impl DragState {
                 drop(unsafe { Retained::from_raw(provider as *mut AnyObject) });
             }
         });
+    }
+}
+
+/// The drag of an app of a guest whose apps are desktop apps, as long as it lasts.
+struct DesktopDrag {
+    dragged: Arc<Mutex<Box<dyn DraggedOut>>>,
+    /// What gives its content by name, which the pasteboard holds only weakly.
+    provider: Retained<AnyObject>,
+}
+
+thread_local! {
+    /// The drag each view is the source of, for such a guest. Only the main thread drags.
+    static DESKTOP_DRAGS: RefCell<HashMap<usize, DesktopDrag>> = RefCell::new(HashMap::new());
+}
+
+/// Starts a dragging session from `view` of what an app of a guest whose apps are desktop apps drags: its
+/// files by their paths on this Mac, folders too, and the rest in the forms of the clipboard, made when a
+/// program asks for it. On the main thread, while the press that left the window is held.
+/// Gives it back when nothing started.
+pub fn begin_desktop(
+    view: &AnyObject,
+    dragged: Box<dyn DraggedOut>,
+) -> Result<(), (String, Box<dyn DraggedOut>)> {
+    let files = dragged.files();
+    let mut formats = dragged.formats();
+    formats.retain(|format| *format != HostFormat::Files);
+    let dragged = Arc::new(Mutex::new(dragged));
+    let made = {
+        let dragged = Arc::clone(&dragged);
+        let render: Render = Box::new(move |format| {
+            let mut dragged = dragged.lock().unwrap_or_else(|e| e.into_inner());
+            dragged.read(format)
+        });
+        // SAFETY: the view of an open window, on the main thread.
+        unsafe { begin_items(view, &files, &formats, render) }
+    };
+    match made {
+        Ok(provider) => {
+            let drag = DesktopDrag { dragged, provider };
+            let key = view as *const AnyObject as usize;
+            DESKTOP_DRAGS.with(|drags| drags.borrow_mut().insert(key, drag));
+            Ok(())
+        }
+        Err(why) => match Arc::try_unwrap(dragged) {
+            Ok(dragged) => Err((why, dragged.into_inner().unwrap_or_else(|e| e.into_inner()))),
+            // Something asks for its content still, and hears that there is none.
+            Err(dragged) => {
+                let mut dragged = dragged.lock().unwrap_or_else(|e| e.into_inner());
+                dragged.ended(DropAction::None);
+                names().log(&format!("an app's drag did not start: {why}"));
+                Ok(())
+            }
+        },
+    }
+}
+
+/// The session itself, and what gives its content.
+unsafe fn begin_items(
+    view: &AnyObject,
+    files: &[String],
+    formats: &[HostFormat],
+    render: Render,
+) -> Result<Retained<AnyObject>, String> {
+    let window: *mut AnyObject = msg_send![view, window];
+    if window.is_null() {
+        return Err("the window has closed".into());
+    }
+    let app: *mut AnyObject = msg_send![class(c"NSApplication")?, sharedApplication];
+    let event: *mut AnyObject = msg_send![app, currentEvent];
+    if event.is_null() {
+        return Err("there is no mouse event to start the drag from".into());
+    }
+    let in_window: CGPoint = msg_send![window, mouseLocationOutsideOfEventStream];
+    let point: CGPoint =
+        msg_send![view, convertPoint: in_window, fromView: std::ptr::null::<AnyObject>()];
+    let now: Vec<(HostFormat, Vec<u8>)> = (!files.is_empty())
+        .then(|| (HostFormat::Files, file_list(files)))
+        .into_iter()
+        .collect();
+    let (writers, provider) = board_items(&now, formats, render)?;
+    let started = (|| -> Result<(), String> {
+        let all: Option<Retained<AnyObject>> = msg_send![class(c"NSMutableArray")?, new];
+        let all = all.ok_or("AppKit could not make an array")?;
+        for (at, writer) in writers.iter().enumerate() {
+            let name = files.get(at).map_or("txt", |file| {
+                let end = file.rsplit('/').next().unwrap_or_default();
+                end.rsplit_once('.').map_or("", |(_, extension)| extension)
+            });
+            let item = dragging_item(writer, name, point, at.min(8) as f64 * 4.0)?;
+            let _: () = msg_send![&*all, addObject: &*item];
+        }
+        let session: *mut AnyObject = msg_send![
+            view,
+            beginDraggingSessionWithItems: &*all,
+            event: event,
+            source: view
+        ];
+        (!session.is_null())
+            .then_some(())
+            .ok_or_else(|| "AppKit did not start the drag".to_owned())
+    })();
+    match started {
+        Ok(()) => Ok(provider),
+        Err(why) => {
+            over(&provider);
+            Err(why)
+        }
     }
 }
 
@@ -398,6 +508,19 @@ pub unsafe extern "C-unwind" fn session_ended(
     _point: CGPoint,
     operation: usize,
 ) {
+    let key = this as *const AnyObject as usize;
+    let desktop = DESKTOP_DRAGS.with(|drags| drags.borrow_mut().remove(&key));
+    if let Some(DesktopDrag { dragged, provider }) = desktop {
+        over(&provider);
+        // It is a copy: a program that would take the files away does so behind the app's back.
+        let action = if operation != 0 {
+            DropAction::Copy
+        } else {
+            DropAction::None
+        };
+        (dragged.lock().unwrap_or_else(|e| e.into_inner())).ended(action);
+        return;
+    }
     let state = VIEW_DRAGS
         .lock()
         .ok()

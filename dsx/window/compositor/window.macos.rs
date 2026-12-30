@@ -22,12 +22,13 @@ use crate::compositor::caption::{BandSample, CaptionBand, CaptionTone};
 use crate::compositor::caption_names::back_name;
 use crate::compositor::frame_follow::{Arrival, FrameFollow};
 use crate::compositor::overlay_windows::stays_on_top;
-use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor};
+use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor, MonitorScreen};
 use crate::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
     turned_rect, FrameRectRequest, KeptFrame, MoveLoop,
 };
 use crate::tasks::Bounds;
+use crate::window_words::{WindowCall, WindowEdges, WindowPlace};
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -35,8 +36,8 @@ use objc2::sel;
 
 use super::metal::{FrameRef, Presenter};
 use super::sizing::{
-    fill_colour, holds_size, layer_frame, min_content_points, owned_dialog_origin,
-    picture_in_picture, task_pixels, window_points, Rect,
+    desktop_pixel, dragged_edges, fill_colour, holds_size, layer_frame, min_content_points,
+    owned_dialog_origin, picture_in_picture, task_pixels, window_points, Rect,
 };
 use super::surface::Surface;
 use super::title_bar::{
@@ -79,6 +80,21 @@ pub trait WindowEvents {
     /// size the window takes instead, the size of a frame it has or keeps
     /// ([`TaskWindow::size_for`]), or `None` to take the proposal.
     fn size_for(&mut self, proposed: (u32, u32)) -> Option<(u32, u32)>;
+    /// The window of a guest that follows its windows is here on the desktop now, and shown so.
+    fn placed(&mut self, place: WindowPlace);
+}
+
+/// What a window is opened as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// A task's, with the unified title bar over what its app draws.
+    Task,
+    /// A desktop app's, whose guest follows it: AppKit's own title bar is above what the app draws,
+    /// until the app says that it draws the whole window.
+    Desktop,
+    /// A menu, a list or a tip of a desktop app's: without a frame, and not shown before it has its
+    /// place beside its window. It never takes the keyboard.
+    Popup,
 }
 
 /// No title bar, no buttons, no border: the window of an app overlay window.
@@ -89,6 +105,8 @@ const STYLE_MINIATURIZABLE: usize = 1 << 2;
 const STYLE_RESIZABLE: usize = 1 << 3;
 /// `NSWindowStyleMaskFullSizeContentView`: the content runs under the title bar.
 const STYLE_FULL_SIZE_CONTENT: usize = 1 << 15;
+/// `NSWindowStyleMaskFullScreen`: AppKit has it on while the window is in full screen.
+const STYLE_FULL_SCREEN: usize = 1 << 14;
 /// `NSWindowTitleVisible` and `NSWindowTitleHidden`.
 const TITLE_VISIBLE: isize = 0;
 const TITLE_HIDDEN: isize = 1;
@@ -138,8 +156,30 @@ thread_local! {
     static FILLS: RefCell<HashMap<usize, Retained<AnyObject>>> = RefCell::new(HashMap::new());
     /// The parts of each open window's title bar, by the window's address.
     static TITLES: RefCell<HashMap<usize, TitleParts>> = RefCell::new(HashMap::new());
+    /// The open windows of desktop apps, by the window's address, and what the guest was last told of
+    /// where each is.
+    static DESKTOP: RefCell<HashMap<usize, Option<WindowPlace>>> = RefCell::new(HashMap::new());
+    /// Those of them whose app draws the whole window.
+    static OWN_FRAMES: RefCell<std::collections::HashSet<usize>> = RefCell::new(Default::default());
+    /// A window takes another title bar, and its size only looks as if it changed meanwhile.
+    static SETTLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The window whose edges the user drags for its app.
+    static EDGE_DRAG: RefCell<Option<EdgeDrag>> = const { RefCell::new(None) };
     /// Each open window's move by its title bar, by the window's address.
     static MOVES: RefCell<HashMap<usize, MoveLoop>> = RefCell::new(HashMap::new());
+}
+
+/// A drag of a window's edges that its app asked for, as it has edges of its own.
+struct EdgeDrag {
+    window: usize,
+    edges: WindowEdges,
+    /// Where the pointer and the window were when it began, in the screen's points.
+    from: CGPoint,
+    frame: CGRect,
+}
+
+fn draws_whole(window: *mut AnyObject) -> bool {
+    OWN_FRAMES.with(|own| own.borrow().contains(&(window as usize)))
 }
 
 /// How often a window that the user moves checks whether the mouse button is up, in seconds.
@@ -248,7 +288,7 @@ type BandPoints = (f64, f64, Vec<(f64, f64)>);
 /// standard title bar.
 unsafe fn band_points(window: *mut AnyObject) -> Option<BandPoints> {
     let mask: usize = msg_send![window, styleMask];
-    if mask & STYLE_FULL_SIZE_CONTENT == 0 {
+    if mask & STYLE_FULL_SIZE_CONTENT == 0 || draws_whole(window) {
         return None;
     }
     let _: () = msg_send![window, layoutIfNeeded];
@@ -409,7 +449,7 @@ pub unsafe fn screen_monitors() -> Vec<(DesktopMonitor, *mut AnyObject)> {
 /// height of the part of the content the title bar covers.
 unsafe fn title_bar_points(window: *mut AnyObject) -> Option<(f64, f64)> {
     let mask: usize = msg_send![window, styleMask];
-    if mask & STYLE_FULL_SIZE_CONTENT == 0 {
+    if mask & STYLE_FULL_SIZE_CONTENT == 0 || draws_whole(window) {
         return None;
     }
     let content: *mut AnyObject = msg_send![window, contentView];
@@ -714,11 +754,16 @@ unsafe fn content_pixels(window: *mut AnyObject) -> ((u32, u32), f64) {
 }
 
 unsafe extern "C-unwind" fn did_resize(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
+    if SETTLES.get() {
+        return;
+    }
     let window: *mut AnyObject = msg_send![note, object];
     let (pixels, _) = content_pixels(window);
     // While the user drags an edge the window has the size of the frame it shows, and the
     // guest was asked for the size proposed (`will_resize`), not for this one.
     let live: bool = msg_send![window, inLiveResize];
+    // Before the size that comes with it.
+    report_place(window);
     with_events(window, |events| {
         if !live {
             events.resized(pixels);
@@ -726,6 +771,200 @@ unsafe extern "C-unwind" fn did_resize(_this: &AnyObject, _: Sel, note: *mut Any
         events.view_changed();
     });
     report_band(window);
+}
+
+unsafe extern "C-unwind" fn did_move(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
+    let window: *mut AnyObject = msg_send![note, object];
+    report_place(window);
+}
+
+/// Tells a guest that follows it where `window` is and how it is shown, when that is news. A window that
+/// the user moves keeps its last place until the user lets go.
+unsafe fn report_place(window: *mut AnyObject) {
+    let key = window as usize;
+    let Some(told) = DESKTOP.with(|desktop| desktop.borrow().get(&key).copied()) else {
+        return;
+    };
+    let minimized: bool = msg_send![window, isMiniaturized];
+    let screen: *mut AnyObject = msg_send![window, screen];
+    if minimized || screen.is_null() {
+        return;
+    }
+    let (size, scale) = content_pixels(window);
+    let frame: CGRect = msg_send![window, frame];
+    let content: CGRect = msg_send![window, contentRectForFrameRect: frame];
+    let (left, top) = on_desktop(
+        screen,
+        (content.origin.x, content.origin.y + content.size.height),
+        scale,
+    );
+    let moves = MOVES.with(|moves| {
+        let moves = moves.borrow();
+        moves.get(&key).is_some_and(MoveLoop::is_moving)
+    });
+    let (left, top) = match told {
+        Some(told) if moves => (told.left, told.top),
+        _ => (left, top),
+    };
+    let mask: usize = msg_send![window, styleMask];
+    let full_screen = mask & STYLE_FULL_SCREEN != 0;
+    let zoomed: bool = msg_send![window, isZoomed];
+    let live: bool = msg_send![window, inLiveResize];
+    let place = WindowPlace {
+        left,
+        top,
+        width: size.0,
+        height: size.1,
+        maximized: zoomed && !full_screen,
+        // macOS does not say that a window is on a half of its screen.
+        snapped: false,
+        full_screen,
+        resizing: live || drags_edges(window),
+    };
+    if place.is_news(told.as_ref()) {
+        DESKTOP.with(|desktop| desktop.borrow_mut().insert(key, Some(place)));
+        with_events(window, |events| events.placed(place));
+    }
+}
+
+/// Where `point`, in AppKit's points, which `screen` has, is on the guests' desktop of pixels.
+unsafe fn on_desktop(screen: *mut AnyObject, point: (f64, f64), scale: f64) -> (i32, i32) {
+    let (main_height, largest) = screens_measure();
+    let area: CGRect = msg_send![screen, frame];
+    let down = |y: f64| main_height - y;
+    desktop_pixel(
+        (point.0, down(point.1)),
+        (area.origin.x, down(area.origin.y + area.size.height)),
+        scale,
+        largest,
+    )
+}
+
+/// How high the main screen is, which AppKit's points count from the bottom of, and the largest scale
+/// of any screen.
+unsafe fn screens_measure() -> (f64, f64) {
+    let screens: *mut AnyObject = match class(c"NSScreen") {
+        Ok(screens) => msg_send![screens, screens],
+        Err(_) => return (0.0, 1.0),
+    };
+    let count: usize = if screens.is_null() {
+        0
+    } else {
+        msg_send![screens, count]
+    };
+    let mut measure = (0.0, 1.0);
+    for index in 0..count {
+        let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+        let scale: f64 = msg_send![screen, backingScaleFactor];
+        measure.1 = f64::max(measure.1, scale);
+        if index == 0 {
+            let area: CGRect = msg_send![screen, frame];
+            measure.0 = area.size.height;
+        }
+    }
+    measure
+}
+
+/// Every screen for a guest that follows its windows: whole and without the menu bar and the Dock, on
+/// the desktop of pixels its windows' places are on ([`desktop_pixel`]), with how often it draws. The main
+/// one is first.
+///
+/// # Safety
+///
+/// Runs on the main thread.
+pub unsafe fn desktop_screens() -> Vec<MonitorScreen> {
+    let place = |screen: *mut AnyObject, area: CGRect, scale: f64| {
+        let corner = (area.origin.x, area.origin.y + area.size.height);
+        // SAFETY: a screen of AppKit's, on the main thread as the caller says.
+        let (left, top) = unsafe { on_desktop(screen, corner, scale) };
+        let (width, height) = task_pixels((area.size.width, area.size.height), scale);
+        (left, top, left + width as i32, top + height as i32)
+    };
+    (screen_monitors().into_iter())
+        .map(|(monitor, screen)| {
+            let scale: f64 = msg_send![screen, backingScaleFactor];
+            let area: CGRect = msg_send![screen, frame];
+            let work: CGRect = msg_send![screen, visibleFrame];
+            let refresh: isize = msg_send![screen, maximumFramesPerSecond];
+            MonitorScreen {
+                area: place(screen, area, scale),
+                monitor: DesktopMonitor {
+                    work: place(screen, work, scale),
+                    ..monitor
+                },
+                refresh_mhz: u32::try_from(refresh).unwrap_or(0).saturating_mul(1000),
+            }
+        })
+        .collect()
+}
+
+fn drags_edges(window: *mut AnyObject) -> bool {
+    EDGE_DRAG
+        .with(|drag| (drag.borrow().as_ref()).is_some_and(|drag| drag.window == window as usize))
+}
+
+/// The pointer moved while a button is down in `window`. Whether it drags the window's edges, which the app
+/// hears nothing of but the size.
+///
+/// # Safety
+///
+/// `window` is an open window of this thread's, the main one.
+pub unsafe fn edges_dragged(window: *mut AnyObject) -> bool {
+    let Some((edges, from, frame)) = EDGE_DRAG.with(|drag| {
+        let drag = drag.borrow();
+        let drag = drag
+            .as_ref()
+            .filter(|drag| drag.window == window as usize)?;
+        Some((drag.edges, drag.from, drag.frame))
+    }) else {
+        return false;
+    };
+    let Ok(events) = class(c"NSEvent") else {
+        return true;
+    };
+    let now: CGPoint = msg_send![events, mouseLocation];
+    let least: CGSize = msg_send![window, minSize];
+    let most: CGSize = msg_send![window, maxSize];
+    let start = Rect {
+        x: frame.origin.x,
+        y: frame.origin.y,
+        width: frame.size.width,
+        height: frame.size.height,
+    };
+    let to = dragged_edges(
+        start,
+        edges,
+        (now.x - from.x, now.y - from.y),
+        (least.width, least.height),
+        (most.width, most.height),
+    );
+    let to = CGRect {
+        origin: CGPoint { x: to.x, y: to.y },
+        size: CGSize {
+            width: to.width,
+            height: to.height,
+        },
+    };
+    let _: () = msg_send![window, setFrame: to, display: true];
+    true
+}
+
+/// The button came up. Whether it ended a drag of the window's edges.
+///
+/// # Safety
+///
+/// As [`edges_dragged`].
+pub unsafe fn edges_let_go(window: *mut AnyObject) -> bool {
+    if !drags_edges(window) {
+        return false;
+    }
+    EDGE_DRAG.with(|drag| *drag.borrow_mut() = None);
+    with_events(window, |events| {
+        events.dragging(false);
+        events.view_changed();
+    });
+    report_place(window);
+    true
 }
 
 /// The user drags an edge: the guest is asked for the size AppKit proposes, and the window
@@ -842,6 +1081,7 @@ unsafe extern "C-unwind" fn move_check(_this: &AnyObject, _: Sel, timer: *mut An
                 events.dragging(dragging);
                 events.view_changed();
             });
+            report_place(window);
         }
     }
     let _: () = msg_send![timer, invalidate];
@@ -851,6 +1091,7 @@ unsafe extern "C-unwind" fn full_screen_changed(_this: &AnyObject, _: Sel, note:
     // Full screen hides the title bar until the pointer reaches the top of the screen, so an
     // app drawing its own title bar has no band to keep clear there.
     let window: *mut AnyObject = msg_send![note, object];
+    report_place(window);
     with_events(window, |events| events.view_changed());
     report_band(window);
 }
@@ -904,6 +1145,7 @@ unsafe extern "C-unwind" fn did_resign_key(_this: &AnyObject, _: Sel, note: *mut
 unsafe extern "C-unwind" fn did_change_backing(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
     let (pixels, scale) = content_pixels(window);
+    report_place(window);
     with_events(window, |events| {
         events.scale_changed(scale);
         events.resized(pixels);
@@ -925,6 +1167,7 @@ unsafe fn note_screen(window: *mut AnyObject) {
 unsafe extern "C-unwind" fn did_change_screen(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
     note_screen(window);
+    report_place(window);
     // On another screen the window can turn to another size.
     with_events(window, |events| events.view_changed());
 }
@@ -945,6 +1188,7 @@ unsafe extern "C-unwind" fn did_deminiaturize(_this: &AnyObject, _: Sel, note: *
         view::minimized(view, false);
     }
     with_events(window, |events| events.shown(true));
+    report_place(window);
     report_covered(window);
 }
 
@@ -1014,6 +1258,7 @@ unsafe extern "C-unwind" fn did_end_live_resize(_this: &AnyObject, _: Sel, note:
         events.resized(pixels);
         events.view_changed();
     });
+    report_place(window);
 }
 
 fn delegate_class() -> Result<&'static AnyClass, String> {
@@ -1076,6 +1321,10 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
                 will_move as unsafe extern "C-unwind" fn(_, _, _),
             );
             builder.add_method(
+                sel!(windowDidMove:),
+                did_move as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
                 sel!(moveCheck:),
                 move_check as unsafe extern "C-unwind" fn(_, _, _),
             );
@@ -1096,6 +1345,8 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
 /// One task's window.
 pub struct TaskWindow {
     window: Retained<AnyObject>,
+    /// A popup's window is shown with its first place.
+    shown_once: bool,
     /// The display link that says where the display is in its refresh when a frame is shown,
     /// for the guest's vsync (macOS 14 and later).
     presented: Option<super::presented::PresentedLink>,
@@ -1187,7 +1438,9 @@ impl TaskWindow {
     /// the screen the app's last window closed on (`last_screen`, by its ID) while that screen
     /// is connected, else on the main screen: the screen the window manager sized the task for
     /// ([`opening_monitor`]), by the guest's display `model`. Must be called on the main thread.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
+        opening: Opening,
         model: &'static DisplayModel,
         task_id: i32,
         title: &str,
@@ -1205,13 +1458,13 @@ impl TaskWindow {
             let screens = screen_monitors();
             let monitors: Vec<DesktopMonitor> =
                 screens.iter().map(|(monitor, _)| monitor.clone()).collect();
-            let opening = opening_monitor(last_screen, &monitors).and_then(|monitor| {
+            let last = opening_monitor(last_screen, &monitors).and_then(|monitor| {
                 screens
                     .iter()
                     .find(|(listed, _)| listed.id == monitor.id)
                     .map(|(_, screen)| *screen)
             });
-            let screen: *mut AnyObject = match opening {
+            let screen: *mut AnyObject = match last {
                 Some(screen) => screen,
                 None => msg_send![screen_class, mainScreen],
             };
@@ -1221,37 +1474,52 @@ impl TaskWindow {
                 msg_send![screen, backingScaleFactor]
             };
             let points = window_points(pixels, scale);
+            // A menu may be smaller than any window with a title bar.
+            let least = if opening == Opening::Popup {
+                (1.0, 1.0)
+            } else {
+                min_content_points(model, scale, None, None)
+            };
             let rect = CGRect {
                 origin: CGPoint::default(),
                 size: CGSize {
-                    width: points.0.max(min_content_points(model, scale, None, None).0),
-                    height: points.1.max(min_content_points(model, scale, None, None).1),
+                    width: points.0.max(least.0),
+                    height: points.1.max(least.1),
                 },
+            };
+            let titled = STYLE_TITLED | STYLE_CLOSABLE | STYLE_MINIATURIZABLE | STYLE_RESIZABLE;
+            let style = match opening {
+                Opening::Task => titled | STYLE_FULL_SIZE_CONTENT,
+                Opening::Desktop => titled,
+                Opening::Popup => STYLE_BORDERLESS,
             };
             let allocated: Allocated<AnyObject> = msg_send![window_class, alloc];
             let window: Option<Retained<AnyObject>> = msg_send![
                 allocated,
                 initWithContentRect: rect,
-                styleMask: STYLE_TITLED | STYLE_CLOSABLE | STYLE_MINIATURIZABLE | STYLE_RESIZABLE
-                    | STYLE_FULL_SIZE_CONTENT,
+                styleMask: style,
                 backing: BACKING_BUFFERED,
                 defer: false
             ];
             let window = window.ok_or("AppKit could not make a window")?;
             let _: () = msg_send![&*window, setReleasedWhenClosed: false];
-            // The unified title bar: transparent, with the app drawn up to the window's top.
-            let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
-            // The title bar parts draw the name and the back button.
-            let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
+            if opening == Opening::Task {
+                // The unified title bar: transparent, with the app drawn up to the window's top.
+                let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
+                // The title bar parts draw the name and the back button.
+                let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
+            }
             let native_title = ns_string(title);
             let _: () = msg_send![&*window, setTitle: &*native_title];
-            let min = min_content_points(model, scale, None, None);
             let min = CGSize {
-                width: min.0,
-                height: min.1,
+                width: least.0,
+                height: least.1,
             };
             let _: () = msg_send![&*window, setContentMinSize: min];
-            let _: () = msg_send![&*window, setCollectionBehavior: BEHAVIOR_FULL_SCREEN_PRIMARY];
+            if opening != Opening::Popup {
+                let _: () =
+                    msg_send![&*window, setCollectionBehavior: BEHAVIOR_FULL_SCREEN_PRIMARY];
+            }
 
             let presenter = Presenter::new(scale)?;
             let view = view::make(task_id, rect, presenter.root_layer(), input)?;
@@ -1267,8 +1535,9 @@ impl TaskWindow {
                     .insert(Retained::as_ptr(&window) as usize, events)
             });
 
-            let back = match add_back_button(&window, title) {
-                Ok(back) => Some(back),
+            let made = (opening == Opening::Task).then(|| add_back_button(&window, title));
+            let back = match made.transpose() {
+                Ok(back) => back,
                 Err(why) => {
                     names().log(&format!(
                         "task {task_id}'s window has no back button: {why}"
@@ -1288,13 +1557,22 @@ impl TaskWindow {
                 };
                 let _: () = msg_send![&*window, setFrameOrigin: origin];
             }
-            let _: () = msg_send![&*window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
-            note_screen(Retained::as_ptr(&window) as *mut AnyObject);
-            // Tells the guest the band from the start, which also clears what a window of the
-            // task said before this window host started.
-            report_band(Retained::as_ptr(&window) as *mut AnyObject);
+            let own = Retained::as_ptr(&window) as *mut AnyObject;
+            if opening == Opening::Desktop {
+                DESKTOP.with(|desktop| desktop.borrow_mut().insert(own as usize, None));
+            }
+            if opening != Opening::Popup {
+                let _: () =
+                    msg_send![&*window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+                note_screen(own);
+                report_place(own);
+                // Tells the guest the band from the start, which also clears what a window of the
+                // task said before this window host started.
+                report_band(own);
+            }
             let presented = super::presented::PresentedLink::new(&view, task_id);
             Ok(TaskWindow {
+                shown_once: opening != Opening::Popup,
                 presented,
                 model,
                 window,
@@ -1771,6 +2049,131 @@ impl TaskWindow {
         }
     }
 
+    /// The app of a desktop window draws the whole of it (`draws`), or leaves its title bar to macOS.
+    /// The content keeps its size.
+    pub fn set_own_frame(&mut self, draws: bool) {
+        let window = self.ptr();
+        if draws_whole(window) == draws {
+            return;
+        }
+        OWN_FRAMES.with(|own| {
+            let mut own = own.borrow_mut();
+            if draws {
+                own.insert(window as usize);
+            } else {
+                own.remove(&(window as usize));
+            }
+        });
+        // SAFETY: AppKit's calls on this window, on the main thread.
+        let (pixels, _) = unsafe { content_pixels(window) };
+        SETTLES.set(true);
+        unsafe {
+            let mask: usize = msg_send![window, styleMask];
+            let mask = if draws {
+                mask | STYLE_FULL_SIZE_CONTENT
+            } else {
+                mask & !STYLE_FULL_SIZE_CONTENT
+            };
+            let _: () = msg_send![window, setStyleMask: mask];
+            let _: () = msg_send![window, setTitlebarAppearsTransparent: draws];
+            let visibility = if draws { TITLE_HIDDEN } else { TITLE_VISIBLE };
+            let _: () = msg_send![window, setTitleVisibility: visibility];
+            // The app has buttons of its own.
+            for kind in 0usize..3 {
+                let button: *mut AnyObject = msg_send![window, standardWindowButton: kind];
+                if !button.is_null() {
+                    let _: () = msg_send![button, setHidden: draws];
+                }
+            }
+            if draws {
+                self.see_through();
+            }
+        }
+        if !self.is_full_screen() {
+            self.set_content_pixels(pixels);
+        }
+        SETTLES.set(false);
+        // SAFETY: this window, on its thread.
+        unsafe {
+            let (now, _) = content_pixels(window);
+            report_place(window);
+            if now != pixels {
+                with_events(window, |events| events.resized(now));
+            }
+            report_band(window);
+        }
+        self.place_frame();
+    }
+
+    /// What is under the window shows wherever its app drew nothing.
+    fn see_through(&self) {
+        self.presenter.let_through();
+        // SAFETY: AppKit's calls on this window, on the main thread.
+        unsafe {
+            let _: () = msg_send![&*self.window, setOpaque: false];
+            if let Ok(colors) = class(c"NSColor") {
+                let clear: *mut AnyObject = msg_send![colors, clearColor];
+                let _: () = msg_send![&*self.window, setBackgroundColor: clear];
+            }
+        }
+    }
+
+    /// The window as what its app asks of it is done to, which calls back into whoever has this.
+    pub fn to_call(&self) -> CalledWindow {
+        CalledWindow {
+            window: self.window.clone(),
+            view: self.view.clone(),
+        }
+    }
+
+    /// The window, a popup's, belongs at `at` pixels from the top left corner of what the app draws in
+    /// `owner`. It goes with that window and is above it. The first time, it is shown.
+    pub fn place_popup(&mut self, owner: &AnyObject, at: (i32, i32), touchable: bool) {
+        // SAFETY: two open windows, on the main thread.
+        unsafe {
+            let owner_window = owner as *const AnyObject as *mut AnyObject;
+            let scale: f64 = msg_send![owner, backingScaleFactor];
+            let frame: CGRect = msg_send![owner, frame];
+            let content: CGRect = msg_send![owner, contentRectForFrameRect: frame];
+            let own: CGRect = msg_send![&*self.window, frame];
+            let points = |pixels: i32| f64::from(pixels) / scale.max(1.0);
+            let origin = CGPoint {
+                x: content.origin.x + points(at.0),
+                y: content.origin.y + content.size.height - points(at.1) - own.size.height,
+            };
+            let _: () = msg_send![&*self.window, setIgnoresMouseEvents: !touchable];
+            let _: () = msg_send![&*self.window, setFrameOrigin: origin];
+            if !std::mem::replace(&mut self.shown_once, true) {
+                self.overlay = true;
+                self.overlay_level = LEVEL_NORMAL;
+                self.see_through();
+                let _: () = msg_send![&*self.window, setHasShadow: false];
+                let _: () =
+                    msg_send![owner_window, addChildWindow: &*self.window, ordered: WINDOW_ABOVE];
+            }
+        }
+    }
+
+    /// The window is a dialog of the window `owner`, above which it stays, or of none.
+    pub fn set_owner(&mut self, owner: Option<&AnyObject>) {
+        // SAFETY: open windows, on the main thread.
+        unsafe {
+            let before: *mut AnyObject = msg_send![&*self.window, parentWindow];
+            let after = owner.map_or(std::ptr::null(), |owner| owner as *const AnyObject);
+            if std::ptr::eq(before, after) {
+                return;
+            }
+            if !before.is_null() {
+                let _: () = msg_send![before, removeChildWindow: &*self.window];
+            }
+            if let Some(owner) = owner {
+                let _: () = msg_send![owner, addChildWindow: &*self.window, ordered: WINDOW_ABOVE];
+            }
+            // A dialog is not in the list of windows.
+            let _: () = msg_send![&*self.window, setExcludedFromWindowsMenu: owner.is_some()];
+        }
+    }
+
     /// Enters or leaves full screen in its own space.
     pub fn toggle_full_screen(&self) {
         unsafe {
@@ -2165,7 +2568,6 @@ impl TaskWindow {
 
     /// Whether the window is in full screen now.
     pub fn is_full_screen(&self) -> bool {
-        const STYLE_FULL_SCREEN: usize = 1 << 14;
         let mask: usize = unsafe { msg_send![&*self.window, styleMask] };
         mask & STYLE_FULL_SCREEN != 0
     }
@@ -2198,12 +2600,99 @@ impl TaskWindow {
     }
 }
 
+/// A window whose app asks something of it.
+pub struct CalledWindow {
+    window: Retained<AnyObject>,
+    view: Retained<AnyObject>,
+}
+
+impl CalledWindow {
+    /// The app asks this of its window.
+    pub fn call(&self, call: WindowCall) {
+        let window = Retained::as_ptr(&self.window) as *mut AnyObject;
+        // SAFETY: a window held here, on the main thread.
+        let mask: usize = unsafe { msg_send![window, styleMask] };
+        let full_screen = mask & STYLE_FULL_SCREEN != 0;
+        let pressed: usize = match class(c"NSEvent") {
+            // SAFETY: a class method that takes nothing.
+            Ok(events) => unsafe { msg_send![events, pressedMouseButtons] },
+            Err(_) => 0,
+        };
+        let drags = pressed & 1 != 0 && !full_screen;
+        // SAFETY: AppKit's calls on this window and its view, on the main thread, with the press the
+        // view keeps.
+        unsafe {
+            match call {
+                WindowCall::Move => {
+                    if let Some(press) = view::last_press(&self.view).filter(|_| drags) {
+                        // The app's press ends here: the button's release is the desktop's.
+                        view::press_ended(&self.view);
+                        let _: () = msg_send![window, performWindowDragWithEvent: &*press];
+                    }
+                }
+                WindowCall::Resize(edges) => {
+                    let Ok(events) = class(c"NSEvent") else {
+                        return;
+                    };
+                    if drags && mask & STYLE_RESIZABLE != 0 {
+                        view::press_ended(&self.view);
+                        let drag = EdgeDrag {
+                            window: window as usize,
+                            edges,
+                            from: msg_send![events, mouseLocation],
+                            frame: msg_send![window, frame],
+                        };
+                        EDGE_DRAG.with(|now| *now.borrow_mut() = Some(drag));
+                        with_events(window, |events| events.dragging(true));
+                        report_place(window);
+                    }
+                }
+                WindowCall::Maximize(on) => {
+                    let zoomed: bool = msg_send![window, isZoomed];
+                    if on != zoomed && !full_screen {
+                        let _: () = msg_send![window, zoom: std::ptr::null::<AnyObject>()];
+                    }
+                }
+                WindowCall::Minimize => {
+                    let _: () = msg_send![window, miniaturize: std::ptr::null::<AnyObject>()];
+                }
+                WindowCall::Menu { .. } => {
+                    // At the pointer, which is where the app was asked for it.
+                    if let Some(press) = view::last_press(&self.view) {
+                        crate::compositor::menu_bar::pop_up(
+                            &self.view,
+                            Retained::as_ptr(&press) as *mut AnyObject,
+                        );
+                    }
+                }
+                WindowCall::Activate => {
+                    if let Ok(app) = class(c"NSApplication") {
+                        let app: *mut AnyObject = msg_send![app, sharedApplication];
+                        let _: () = msg_send![app, activateIgnoringOtherApps: true];
+                    }
+                    let minimized: bool = msg_send![window, isMiniaturized];
+                    if minimized {
+                        let _: () = msg_send![window, deminiaturize: std::ptr::null::<AnyObject>()];
+                    }
+                    let _: () =
+                        msg_send![window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+                }
+            }
+        }
+    }
+}
+
 impl Drop for TaskWindow {
     fn drop(&mut self) {
         let window = Retained::as_ptr(&self.window) as usize;
         EVENTS.with(|map| map.borrow_mut().remove(&window));
         KEPT.with(|kept| kept.borrow_mut().remove(&window));
         KEYABLE.with(|keyable| keyable.borrow_mut().remove(&window));
+        DESKTOP.with(|desktop| desktop.borrow_mut().remove(&window));
+        OWN_FRAMES.with(|own| own.borrow_mut().remove(&window));
+        EDGE_DRAG.with(|drag| {
+            drag.borrow_mut().take_if(|drag| drag.window == window);
+        });
         // A dialog's window leaves its owner before it closes.
         unsafe {
             let parent: *mut AnyObject = msg_send![&*self.window, parentWindow];

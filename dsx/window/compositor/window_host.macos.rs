@@ -26,7 +26,7 @@ use crate::compositor::window_hosts::{
 use crate::compositor::window_mode::WindowMode;
 use crate::compositor::window_tasks::WindowTasks;
 use crate::drag::DragConnection;
-use crate::drag::{DragOffer, DragOut};
+use crate::drag::{DragOffer, DragOut, DraggedOut, DropAction};
 use crate::guest_model::GuestModel;
 use crate::ime::ImeCursor;
 use crate::input::InputEvent;
@@ -38,6 +38,7 @@ use crate::records::AppPlaces;
 use crate::screenshot::{FrameCapture, Part, WindowPicture};
 use crate::tasks::OVERLAY_ID_BASE;
 use crate::ui_automation::AppTrees;
+use crate::window_words::{owner_of, WindowPlace, WindowWord};
 use crate::wm::frame_slots::{replaces, SLOTS};
 use dsx_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsx_protocol::window_host::{decode, encode_body};
@@ -48,7 +49,7 @@ use objc2::runtime::AnyObject;
 use super::surface::Surface;
 use super::surface_port::receive_surfaces;
 use super::title_bar::back_keys;
-use super::window::{TaskWindow, WindowEvents};
+use super::window::{Opening, TaskWindow, WindowEvents};
 use super::window_menu_bar::{self as window_menu, WindowMenuItem};
 use super::{menu_bar, screenshot};
 use crate::input::view::InputSink;
@@ -225,6 +226,16 @@ impl WindowEvents for Events {
         );
     }
 
+    fn placed(&mut self, place: WindowPlace) {
+        report(
+            &self.reports,
+            FromHost::Placed {
+                task_id: self.task_id,
+                place,
+            },
+        );
+    }
+
     fn back_pressed(&mut self) {
         // Through the same path as the keyboard's keys, so Back reaches the task as a key.
         for key in back_keys(self.task_id, uptime_ms()) {
@@ -320,6 +331,127 @@ struct State {
     /// product's in its place, for a dialog about no app.
     icon: Option<Vec<u8>>,
     product_icon: bool,
+    /// The window each popup of a desktop app's belongs to, and the one each of its windows is a dialog
+    /// of.
+    popup_of: HashMap<i32, i32>,
+    owned_by: HashMap<i32, i32>,
+}
+
+/// Whether the guest's apps are desktop apps, which follow their windows.
+fn has_desktop_apps() -> bool {
+    guest().is_some_and(|guest| guest.guest_model.follows_windows)
+}
+
+/// Shows a popup of a desktop app's beside its window. False for another overlay.
+fn follow_popup(state: &mut State, task_id: i32) -> bool {
+    let Some(owner) = state.popup_of.get(&task_id) else {
+        return false;
+    };
+    let owner = (state.windows.get(owner)).map(|owner| owner.ns_window() as *const AnyObject);
+    let overlay = state.overlays.get(&task_id).copied();
+    if let (Some(owner), Some(overlay), Some(window)) =
+        (owner, overlay, state.windows.get_mut(&task_id))
+    {
+        // SAFETY: the owner's window stays in the state on this thread meanwhile.
+        unsafe { window.place_popup(&*owner, overlay.at, overlay.touchable) };
+    }
+    true
+}
+
+/// Puts each dialog of a desktop app's over the window it is one of, as far as both are open.
+fn follow_owners(state: &mut State) {
+    let owners: Vec<(i32, Option<*const AnyObject>)> = (state.windows.keys())
+        .filter(|task_id| !state.popup_of.contains_key(task_id) && **task_id < OVERLAY_ID_BASE)
+        .map(|task_id| {
+            let owner = owner_of(*task_id, |task_id| {
+                let owner = state.owned_by.get(&task_id).copied()?;
+                state.windows.contains_key(&owner).then_some(owner)
+            });
+            let window = owner.and_then(|owner| state.windows.get(&owner));
+            (
+                *task_id,
+                window.map(|owner| owner.ns_window() as *const AnyObject),
+            )
+        })
+        .collect();
+    for (task_id, owner) in owners {
+        if let Some(window) = state.windows.get_mut(&task_id) {
+            // SAFETY: as above.
+            window.set_owner(owner.and_then(|owner| unsafe { owner.as_ref() }));
+        }
+    }
+}
+
+/// What a guest whose apps are desktop apps says of the window of `task_id`.
+fn heed(task_id: i32, word: WindowWord) {
+    let look = STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        match word {
+            WindowWord::PopupOf(owner) => {
+                state.popup_of.insert(task_id, owner);
+                follow_popup(&mut state, task_id);
+            }
+            WindowWord::OwnedBy(owner) => {
+                match owner {
+                    Some(owner) => state.owned_by.insert(task_id, owner),
+                    None => state.owned_by.remove(&task_id),
+                };
+                follow_owners(&mut state);
+            }
+            WindowWord::OwnFrame(own) => {
+                if let Some(window) = state.windows.get_mut(&task_id) {
+                    window.set_own_frame(own.is_some());
+                }
+            }
+            WindowWord::Call(call) => return Some(Err(call)),
+            WindowWord::Pointer(look) => return Some(Ok(look)),
+        }
+        None
+    });
+    // What these do calls back into the windows' events, which use the state too.
+    match look {
+        Some(Ok(look)) => STATE.with(|state| {
+            if let Some(window) = state.borrow().windows.get(&task_id) {
+                crate::input::view::set_look(window.view(), &look);
+            }
+        }),
+        Some(Err(call)) => {
+            let window = STATE.with(|state| {
+                state
+                    .borrow()
+                    .windows
+                    .get(&task_id)
+                    .map(TaskWindow::to_call)
+            });
+            if let Some(window) = window {
+                window.call(call);
+            }
+        }
+        None => {}
+    }
+}
+
+/// Starts the drag of a desktop app's out of the window `task_id` on the desktop, or tells it that
+/// nothing came of it. From any thread.
+pub fn start_desktop_drag(task_id: i32, dragged: Box<dyn DraggedOut>) {
+    on_main(move || {
+        let view = STATE.with(|state| {
+            let state = state.try_borrow().ok()?;
+            let window = state.windows.get(&task_id)?;
+            Some(window.view() as *const AnyObject)
+        });
+        // SAFETY: the window, and its view, stay in the state on this thread meanwhile.
+        let began = match view.and_then(|view| unsafe { view.as_ref() }) {
+            Some(view) => crate::input::drag_source::begin_desktop(view, dragged),
+            None => Err(("the window has closed".to_owned(), dragged)),
+        };
+        if let Err((why, mut dragged)) = began {
+            names().log(&format!(
+                "the drag out of task {task_id} did not start: {why}"
+            ));
+            dragged.ended(DropAction::None);
+        }
+    });
 }
 
 /// What the window manager last said of an overlay's window.
@@ -350,6 +482,9 @@ fn in_dock(windows: impl IntoIterator<Item = Option<(bool, bool)>>) -> bool {
 /// tasks goes over that task's window while there is one, and any other overlay where its app
 /// has it.
 fn follow_overlay(state: &mut State, task_id: i32) {
+    if follow_popup(state, task_id) {
+        return;
+    }
     let Some(overlay) = state.overlays.get(&task_id).copied() else {
         return;
     };
@@ -525,7 +660,14 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
         let Some(guest) = guest() else {
             return;
         };
+        let desktop = guest.guest_model.follows_windows;
+        let opening = match desktop {
+            true if task_id >= OVERLAY_ID_BASE => Opening::Popup,
+            true => Opening::Desktop,
+            false => Opening::Task,
+        };
         let opened = TaskWindow::open(
+            opening,
             guest.model,
             task_id,
             title,
@@ -539,11 +681,21 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
                 // What follows a window's opening (the starting window fading out over it), in
                 // the same turn of the main thread that put it on screen.
                 (guest.window_opened)();
-                if focused {
+                if guest.guest_model.types_itself {
+                    crate::input::view::types_itself(window.view());
+                    // It became the key window before it knew that.
+                    if opening != Opening::Popup {
+                        crate::input::view::activated(window.view(), true);
+                    }
+                }
+                if focused && opening != Opening::Popup {
                     window.activate();
                 }
                 super::key_map::window_opened(task_id, window.view());
-                super::accessibility::opened(task_id, window.view());
+                // A guest whose apps are desktop apps gives no tree of theirs.
+                if !desktop {
+                    super::accessibility::opened(task_id, window.view());
+                }
                 state.windows.insert(task_id, window);
             }
             Err(why) => names().log(&format!("the window of task {task_id} did not open: {why}")),
@@ -703,6 +855,9 @@ fn report_held(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow)
 
 fn handle(message: ToHost) {
     match message {
+        // The title bar of a desktop app's window is macOS's own above it, or the app's.
+        ToHost::CaptionMode { .. } | ToHost::CaptionBack { .. } | ToHost::CaptionTone { .. }
+            if has_desktop_apps() => {}
         ToHost::Show {
             task_id,
             title,
@@ -719,6 +874,9 @@ fn handle(message: ToHost) {
             STATE.with(|state| {
                 let mut state = state.borrow_mut();
                 follow_dialogs(&mut state, task_id);
+                if has_desktop_apps() {
+                    follow_owners(&mut state);
+                }
                 if task_id < OVERLAY_ID_BASE {
                     follow_dock(&mut state);
                 }
@@ -772,7 +930,13 @@ fn handle(message: ToHost) {
                 }
             }
             state.overlays.remove(&task_id);
+            state.popup_of.remove(&task_id);
+            state.owned_by.remove(&task_id);
             let closed = state.windows.remove(&task_id);
+            if has_desktop_apps() {
+                // Its own dialogs leave it before it closes, which would take them along.
+                follow_owners(&mut state);
+            }
             // A dialog of the system about the task leaves the window before it closes, which
             // would take it along.
             follow_dialogs(&mut state, task_id);
@@ -844,6 +1008,10 @@ fn handle(message: ToHost) {
                 windows, reports, ..
             } = &mut *state;
             if let Some(window) = windows.get_mut(&task_id) {
+                if mode == WindowMode::Overlay && has_desktop_apps() {
+                    // A popup is one from the start.
+                    return;
+                }
                 if mode == WindowMode::Overlay {
                     // An app overlay window: borderless, above the others, and never resized
                     // by the user or sent to full screen.
@@ -930,9 +1098,7 @@ fn handle(message: ToHost) {
                 crate::input::view::pointer_capture(view, captured);
             }
         }
-        ToHost::Word { task_id, word } => names().log(&format!(
-            "task {task_id}'s window does not carry out {word:?} on this host"
-        )),
+        ToHost::Word { task_id, word } => heed(task_id, word),
         // `dsa key`: the window's key map takes the keys as the keyboard's; the window is not
         // made the key window or brought forward for them.
         ToHost::Keys {
@@ -1580,7 +1746,8 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
 
     // The menu bar, with the guest's window menu's entries in its Window menu. New Window
     // shows once the window manager says the app supports several windows.
-    if let Err(why) = menu_bar::install(false, menu_chosen, has_front_task, front_turn) {
+    let menu = &host.guest.guest_model.menu;
+    if let Err(why) = menu_bar::install(menu, false, menu_chosen, has_front_task, front_turn) {
         names().log(&format!("the menu bar is incomplete: {why}"));
     }
     // The Dock menu, with the app's shortcuts.
