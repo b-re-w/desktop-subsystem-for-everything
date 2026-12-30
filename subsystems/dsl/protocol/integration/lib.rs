@@ -79,6 +79,12 @@ pub fn desktop_id(distribution: &str, app: &str) -> String {
     format!("{DESKTOP_PREFIX}{}", app_name(distribution, app))
 }
 
+/// What the kernel calls the processes of an app of a distribution. The host asks by it which program they
+/// run from.
+pub fn program_name(distribution: &str, app: &str) -> String {
+    format!("{distribution}/{app}")
+}
+
 /// What each [`desktop_id`] begins with.
 pub const DESKTOP_PREFIX: &str = "dsl.";
 

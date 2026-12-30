@@ -11,6 +11,7 @@
 //! - `installed`: tells the host what the user installed.
 //! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
+//! - [`own_programs`], `named_files`: which files are an app's, for the kernel to name their processes.
 //! - [`session`]: what the programs of a shell find of a desktop, with nothing of it running before.
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
@@ -22,8 +23,12 @@ pub mod icons;
 pub mod installed;
 pub mod mime;
 #[cfg(target_os = "linux")]
+#[path = "named_files.linux.rs"]
+pub mod named_files;
+#[cfg(target_os = "linux")]
 #[path = "open.linux.rs"]
 pub mod open;
+pub mod own_programs;
 #[cfg(target_os = "linux")]
 #[path = "root.linux.rs"]
 pub mod root;

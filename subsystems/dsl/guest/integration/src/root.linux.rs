@@ -106,6 +106,16 @@ impl Tree for Root {
             .and_then(|file| file.metadata())
             .is_ok_and(|about| about.is_file() && about.mode() & 0o111 != 0)
     }
+
+    fn behind(&self, path: &str) -> Option<String> {
+        let own = |file: &File| {
+            let path = std::fs::read_link(path_of(file)).ok()?;
+            path.into_os_string().into_string().ok()
+        };
+        let (root, file) = (own(&self.0)?, own(&self.at(path, libc::O_PATH).ok()?)?);
+        let below = file.strip_prefix(root.trim_end_matches('/'))?;
+        below.starts_with('/').then(|| below.to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +136,10 @@ mod tests {
         assert_eq!(root.read("/up/a", 100).unwrap(), b"inside");
         assert_eq!(root.read("/absolute", 3), None);
         assert_eq!(root.read("/usr", 100), None);
+        for path in ["/absolute", "/up/a", "/usr/share/a"] {
+            assert_eq!(root.behind(path).as_deref(), Some("/usr/share/a"));
+        }
+        assert_eq!(root.behind("/none"), None);
         let mut names = root.list("/");
         names.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(

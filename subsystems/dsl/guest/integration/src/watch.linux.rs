@@ -21,7 +21,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use dsl_integration_protocol::{decode, encode, greet, App, Apps, Body, Opened, FILES_LINK, LINK};
+use dsl_integration_protocol::{
+    decode, encode, greet, program_name, App, Apps, Body, Opened, FILES_LINK, LINK,
+};
 use dsx_files::folder::Passing;
 use dsx_transport::{host_link, FrameSender};
 use prost::Message;
@@ -29,7 +31,7 @@ use prost::Message;
 use crate::root::{path_of, Root};
 use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
-use crate::{apps, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
+use crate::{apps, named_files, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
 
 /// The most bytes of apps in one message, which leaves room for one app more.
 const MESSAGE: usize = 4 * 1024 * 1024;
@@ -304,6 +306,8 @@ struct Told {
 fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io::Result<()> {
     let mut told: Vec<Told> = Vec::new();
     let mut is_another = true;
+    // Whether the files that are an app's are.
+    let mut are_others = false;
     loop {
         if is_another {
             let now = list.now();
@@ -311,7 +315,9 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
                 (&one.id, one.systemd, &one.user) == (&told.id, told.systemd, &told.files.user)
                     && one.told_again == told.told_again
             };
+            let before = told.len();
             told.retain(|told| now.iter().any(|one| is(one, told)));
+            are_others |= told.len() != before;
             for one in &now {
                 if told.iter().any(|told| is(one, told)) {
                     continue;
@@ -339,7 +345,12 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
                     known,
                     _holds: Arc::clone(&one.holds),
                 });
+                are_others = true;
             }
+        }
+        // After the host has the apps: it is asked for the names as soon as the kernel has them.
+        if std::mem::take(&mut are_others) {
+            name_files(&told);
         }
         let changed = (list.changed.0.as_raw_fd(), libc::POLLIN);
         let mut waits: Vec<libc::pollfd> = [(socket, libc::POLLRDHUP), changed]
@@ -369,6 +380,8 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
                 continue;
             }
             let found = one.files.apps();
+            // Also where the apps are the same: a program that was replaced is another file.
+            are_others = true;
             let (new, removed) = change(&mut one.known, found);
             if new.is_empty() && removed.is_empty() {
                 continue;
@@ -379,6 +392,17 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
                 }
             }
         }
+    }
+}
+
+/// Tells the kernel which files are an app's, of every distribution that runs.
+fn name_files(told: &[Told]) {
+    let all = told.iter().flat_map(|one| {
+        (one.files.own.iter())
+            .map(|(file, app)| (&one.files.root, file.as_str(), program_name(&one.id, app)))
+    });
+    if let Err(why) = named_files::say(all) {
+        eprintln!("dsl-init: the apps' processes go by no name on the host: {why}");
     }
 }
 
@@ -441,6 +465,8 @@ struct Watched {
     user: String,
     events: OwnedFd,
     looked: RefCell<Looked>,
+    /// The files that are one app's each, and which app that is.
+    own: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -475,6 +501,7 @@ impl Watched {
             // SAFETY: just made, and nobody else's.
             events: unsafe { OwnedFd::from_raw_fd(events) },
             looked: RefCell::default(),
+            own: Vec::new(),
         })
     }
 
@@ -482,7 +509,7 @@ impl Watched {
     fn apps(&mut self) -> BTreeMap<String, App> {
         let before = std::mem::take(&mut *self.looked.borrow_mut());
         let home = user::find(self, &self.user).home;
-        let found = apps::apps(self, &home);
+        let (found, own) = apps::apps(self, &home);
         // Watches that were not asked for again are of folders nothing depends on now.
         let looked = self.looked.borrow();
         for old in before.watches.keys() {
@@ -492,6 +519,8 @@ impl Watched {
                 unsafe { libc::inotify_rm_watch(self.events.as_raw_fd(), *old) };
             }
         }
+        drop(looked);
+        self.own = own;
         found
     }
 
@@ -646,6 +675,16 @@ impl Tree for Watched {
         self.watch(parent(path));
         self.looked.borrow_mut().asked.insert(path.to_owned());
         self.root.runs(path)
+    }
+
+    fn behind(&self, path: &str) -> Option<String> {
+        self.watch(parent(path));
+        self.looked.borrow_mut().asked.insert(path.to_owned());
+        let file = self.root.behind(path)?;
+        // A package that replaces it touches this folder, and not the link's.
+        self.watch(parent(&file));
+        self.looked.borrow_mut().asked.insert(file.clone());
+        Some(file)
     }
 }
 

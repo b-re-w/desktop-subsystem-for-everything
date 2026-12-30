@@ -218,6 +218,11 @@ fn run() -> io::Result<()> {
         libc::MS_NOSUID,
         "",
     )?;
+    // Where the kernel is told which files are an app's. It has none when it takes no names.
+    let security = Path::new("/sys/kernel/security");
+    if let Err(why) = sys::mount("securityfs", security, "securityfs", quiet, "") {
+        eprintln!("dsl-init: the apps' processes go by no name on the host: {why}");
+    }
     let cgroups = Path::new("/sys/fs/cgroup");
     sys::mount("cgroup2", cgroups, "cgroup2", quiet, "nsdelegate")?;
     distribution::share_controllers(cgroups)?;
