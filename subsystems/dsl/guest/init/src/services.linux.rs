@@ -24,7 +24,7 @@ use std::fs;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
-use crate::units::{Entry, Scope, HOST_IDLE_JOBS};
+use crate::units::{Addition, Entry, Scope, HOST_IDLE_JOBS};
 
 /// Where a unit can be turned on, the user's own place first.
 const FOLDERS: [&str; 3] = [
@@ -214,6 +214,10 @@ const GENERATORS_WITH_INPUT: [Input; 6] = [
         words: &["systemd.run"],
     },
 ];
+
+/// Records of the computer's starts, which `last` and `who -b` show. systemd starts this before anything else and
+/// waits for it, though nothing else needs it. The time it writes is that of the start, whenever it runs.
+const LATER: [&str; 1] = ["systemd-update-utmp.service"];
 
 /// What gives the devices in `/dev` their owners and modes ([`crate::devices`]).
 const OF_DEVICES: [&str; 2] = [
@@ -523,6 +527,12 @@ fn generators<'a>(
     })
 }
 
+/// Those of [`LATER`] that the distribution has. They start once it is up, with what the user turned on.
+pub fn later(layers: Layers) -> Vec<&'static str> {
+    let plain = LATER.into_iter().filter(|unit| layers.has_plain(unit));
+    plain.collect()
+}
+
 /// Those of [`OF_DEVICES`] that the distribution has.
 pub fn of_devices(layers: Layers) -> Vec<&'static str> {
     let plain = OF_DEVICES.into_iter().filter(|unit| layers.has_plain(unit));
@@ -535,6 +545,24 @@ pub fn passed_over(units: &[&str]) -> Vec<Entry> {
         path: format!("/run/systemd/system/sysinit.target.wants/{unit}"),
     });
     masks.collect()
+}
+
+/// Has each of `units` come before what the user turned on, as it does on a computer: the record of a start is
+/// in front of those of the logins that follow.
+pub fn before(units: &[&str], turned_on: &BTreeSet<String>) -> Vec<Addition> {
+    if turned_on.is_empty() {
+        return Vec::new();
+    }
+    let names: String = turned_on
+        .iter()
+        .map(|name| format!("Before={name}\n"))
+        .collect();
+    let files = units.iter().map(|unit| Addition::File {
+        path: format!("/run/systemd/system/{unit}.d/dsl.conf"),
+        bytes: format!("[Unit]\n{names}").into_bytes(),
+        mode: 0o644,
+    });
+    files.collect()
 }
 
 /// Leaves the settings of the kernel to the distribution that has it, for a desktop on the same kernel whose
@@ -1002,6 +1030,31 @@ mod tests {
             masks.map(|name| folder.join(name).is_symlink()),
             [false, true]
         );
+    }
+
+    #[test]
+    fn l_fr3_the_record_of_a_start_is_written_once_the_distribution_is_up() {
+        let unit = "systemd-update-utmp.service";
+        let wanted = format!("usr/lib/systemd/system/sysinit.target.wants/{unit}");
+        let disks = Disks::new("record", &[&wanted], &[]);
+        assert_eq!(disks.with(later), [unit]);
+        assert_eq!(
+            passed_over(&disks.with(later)),
+            [Entry::Mask {
+                path: format!("/run/systemd/system/sysinit.target.wants/{unit}")
+            }]
+        );
+        // It is not the user's doing.
+        assert!(disks.turned_on().is_empty());
+        assert!(before(&[unit], &BTreeSet::new()).is_empty());
+        let turned_on = BTreeSet::from(["ssh.service".to_owned()]);
+        let [Addition::File { path, bytes, .. }] = &before(&[unit], &turned_on)[..] else {
+            panic!("another number of files");
+        };
+        assert_eq!(*path, format!("/run/systemd/system/{unit}.d/dsl.conf"));
+        assert_eq!(bytes, b"[Unit]\nBefore=ssh.service\n");
+        // A newer systemd has none.
+        assert!(Disks::new("no-record", &[], &[]).with(later).is_empty());
     }
 
     #[test]

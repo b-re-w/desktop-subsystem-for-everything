@@ -371,7 +371,13 @@ impl Distribution<'_> {
             image: &system,
         };
         let turned_on = services::turned_on(layers);
-        additions.extend(units::services(turned_on.iter().map(String::as_str)));
+        let later = services::later(layers);
+        additions.extend(services::before(&later, &turned_on));
+        let started = turned_on
+            .iter()
+            .map(String::as_str)
+            .chain(later.iter().copied());
+        additions.extend(units::services(started));
         let first = settings::read(self.id, layers);
         let settings = self.settings(&first);
         let name = self.name(&settings);
@@ -389,6 +395,7 @@ impl Distribution<'_> {
             &words_for_systemd(),
         ));
         entries.extend(services::moved(&user));
+        entries.extend(services::passed_over(&later));
         if is_desktop(self.id) {
             entries.extend(services::kernel_settings(&system));
         }
