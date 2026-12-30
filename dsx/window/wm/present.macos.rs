@@ -286,12 +286,23 @@ impl Presenter {
         height: u32,
         exact: bool,
     ) -> (*mut c_void, u64) {
+        let open = holds_no_secure_layer(display_id);
+        self.target_of(task_display(display_id), open, (width, height), exact)
+    }
+
+    /// As [`Presenter::target_with_serial`], for a guest whose displays are of any number: `open` says
+    /// that the frame is known to hold no secure layer.
+    pub fn target_of(
+        &self,
+        display_id: u32,
+        no_secure_layer: bool,
+        (width, height): (u32, u32),
+        exact: bool,
+    ) -> (*mut c_void, u64) {
         let none = (std::ptr::null_mut(), 0);
         if !valid_size(width, height) {
             return none;
         }
-        let no_secure_layer = holds_no_secure_layer(display_id);
-        let display_id = task_display(display_id);
         let mut guard = self.lock();
         let State {
             windows,
@@ -317,6 +328,8 @@ impl Presenter {
             Some(target) => {
                 let given = (target.surface.as_raw(), target.texture_id);
                 shown.copying = Some(slot);
+                // Rows that come after this frame are of another picture than those before it.
+                shown.stale = [None; SLOTS];
                 given
             }
             None => {
@@ -931,7 +944,13 @@ impl FrameSink for Presenter {
     }
 
     fn copied(&self, display_id: u32, width: u32, height: u32) {
-        let display_id = task_display(display_id);
+        self.frame_of(task_display(display_id), (width, height));
+    }
+}
+
+impl Presenter {
+    /// As [`FrameSink::copied`], for a display of any number.
+    pub fn frame_of(&self, display_id: u32, (width, height): (u32, u32)) {
         let (due, blank) = {
             let mut guard = self.lock();
             let State {
@@ -1019,6 +1038,12 @@ mod tests {
         presenter.presented(HOST, 7, 2, Instant::now());
         presenter.rows(1, (4, 1), &picture(4), 16, Some([0, 0, 1, 1]));
         assert_eq!(has(&presenter)[0], Some(vec![4; 4]));
+        // A frame the GPU drew comes between: the next rows are all new to every surface.
+        let (raw, _) = presenter.target_of(1, true, (4, 1), true);
+        assert!(!raw.is_null());
+        presenter.frame_of(1, (4, 1));
+        presenter.rows(1, (4, 1), &picture(5), 16, Some([0, 0, 1, 1]));
+        assert!(has(&presenter).contains(&Some(vec![5; 4])));
     }
 
     #[test]
