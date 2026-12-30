@@ -107,8 +107,7 @@ static unsigned long state_of(const struct task_struct *task, struct mm_struct *
 
 	if (IS_ENABLED(CONFIG_HOSTED_PROCESS_STATES))
 		state = rated(task, mm);
-	if (hosted_in_front(state) && READ_ONCE(mm->context.away) &&
-	    !atomic_read(&mm->context.heard))
+	if (hosted_in_front(state) && READ_ONCE(mm->context.away))
 		return HOSTED_STATE_AWAY;
 	return state;
 }

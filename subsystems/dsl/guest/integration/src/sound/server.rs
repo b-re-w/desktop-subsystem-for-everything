@@ -121,42 +121,40 @@ impl Out {
     }
 }
 
-/// Tells the kernel whose sound plays, so that the host does not put a player behind other programs
-/// while the user sees no window of it.
-struct Heard(Option<States>);
+/// Programs that play the sound of others, mixed into one stream: whose it is they do not say here.
+/// Apps that speak PipeWire's own protocol come through such a one ([`crate::units`]).
+const MIXERS: [&str; 5] = [
+    "pipewire",
+    "pipewire-pulse",
+    "pulseaudio",
+    "jackd",
+    "jackdbus",
+];
 
-impl Heard {
-    fn new() -> Heard {
-        Heard(States::open().unwrap_or_else(|why| {
-            eprintln!("dsl-integration: the kernel does not hear whose sound plays: {why}");
-            None
-        }))
-    }
-
-    fn say(&self, said: Said, process: u32) {
-        let Some(states) = self.0.as_ref().filter(|_| process != 0) else {
-            return;
-        };
-        if let Err(why) = states.say(said, process) {
-            eprintln!(
-                "dsl-integration: the kernel does not take that {process} is {said:?}: {why}"
-            );
-        }
-    }
-
-    /// A stream of `process` plays until what this gives is dropped.
-    fn plays(&self, process: u32) -> Plays<'_> {
-        self.say(Said::Heard, process);
-        Plays(self, process)
+/// Whose the sound of a client is: its process, or 0 when it may be anybody's.
+fn whose(process: u32, name: Option<&str>) -> u32 {
+    match name.map(str::trim_end) {
+        Some(name) if !MIXERS.contains(&name) => process,
+        _ => 0,
     }
 }
 
-struct Plays<'a>(&'a Heard, u32);
-
-impl Drop for Plays<'_> {
-    fn drop(&mut self) {
-        self.0.say(Said::Quiet, self.1);
-    }
+/// Tells the kernel that a stream of a client plays, until what this gives is dropped: the host does not
+/// put an app that is heard behind other programs while the user sees no window of it.
+fn plays(process: u32) -> Option<States> {
+    let name = std::fs::read_to_string(format!("/proc/{process}/comm")).ok();
+    let process = whose(process, name.as_deref());
+    let said = States::open().and_then(|states| {
+        let Some(states) = states else {
+            return Ok(None);
+        };
+        states.say(Said::Heard, process)?;
+        Ok(Some(states))
+    });
+    said.unwrap_or_else(|why| {
+        eprintln!("dsl-integration: the kernel does not hear whose sound plays: {why}");
+        None
+    })
 }
 
 /// The process at the other end of `socket`, 0 when the kernel does not say.
@@ -296,7 +294,6 @@ pub struct Server {
     host: Host,
     /// The distribution's name, which tells its apps and streams from another's.
     distribution: String,
-    heard: Heard,
     state: Mutex<State>,
 }
 
@@ -380,7 +377,6 @@ impl Server {
         Arc::new(Server {
             host,
             distribution: distribution.to_owned(),
-            heard: Heard::new(),
             state: Mutex::new(State {
                 next: 1,
                 clients: BTreeMap::new(),
@@ -1285,7 +1281,8 @@ impl Server {
         let out = &output.about.out;
         let channel = output.about.index;
         let mut line: Option<Line> = None;
-        let mut plays_now: Option<Plays<'_>> = None;
+        // Said of nobody when the kernel does not listen.
+        let mut told: Option<Option<States>> = None;
         let mut resumed = true;
         let mut state = lock(&output.state);
         while !state.gone {
@@ -1304,7 +1301,7 @@ impl Server {
                 None if plays => None,
                 None => {
                     state.flush = false;
-                    plays_now = None;
+                    told = None;
                     state = wait(&output.changed, state, None);
                     continue;
                 }
@@ -1334,7 +1331,7 @@ impl Server {
                 .is_none_or(|line| line.speakers != speakers || line.spec != spec)
             {
                 drop(state);
-                plays_now.get_or_insert_with(|| self.heard.plays(out.process));
+                told.get_or_insert_with(|| plays(out.process));
                 let heard = line.take().and_then(|line| line.heard);
                 line = Some(Line::open(
                     self.host.sound,
@@ -1825,5 +1822,25 @@ fn input_info(state: &State, input: &Input) -> pulse::SourceOutputInfo {
         volume_writable: true,
         format: stream_format::describe(&inner.spec),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_fr17_the_sound_of_a_mixer_may_be_anybodys() {
+        assert_eq!(whose(7, Some("firefox\n")), 7);
+        assert_eq!(whose(7, Some("pipewire\n")), 0);
+        // The process is gone, or the kernel did not say which it is.
+        assert_eq!(whose(7, None), 0);
+        assert_eq!(whose(0, None), 0);
+    }
+
+    #[test]
+    fn x_fr17_the_process_behind_a_connection_is_known() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        assert_eq!(process_of(&ours), std::process::id());
     }
 }

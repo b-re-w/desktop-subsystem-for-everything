@@ -16,10 +16,9 @@ pub enum Said {
     Away,
     /// Not so any more.
     Shown,
-    /// One more of its sounds plays.
+    /// A sound of it plays, or of process 0 one of nobody knows whom. The kernel spares all of the app
+    /// that the process is of.
     Heard,
-    /// One less.
-    Quiet,
 }
 
 impl Said {
@@ -28,13 +27,12 @@ impl Said {
             Said::Away => "away",
             Said::Shown => "shown",
             Said::Heard => "heard",
-            Said::Quiet => "quiet",
         };
         format!("{word} {process}\n")
     }
 }
 
-/// The way to the kernel.
+/// An open way to the kernel. What was said over it holds until it is taken back, or this is dropped.
 pub struct States(File);
 
 impl States {
@@ -63,12 +61,9 @@ mod tests {
 
     #[test]
     fn x_fr17_the_kernel_is_told_in_the_words_it_knows() {
-        let words = [Said::Away, Said::Shown, Said::Heard, Said::Quiet];
+        let words = [Said::Away, Said::Shown, Said::Heard];
         let lines = words.map(|said| said.line(42));
-        assert_eq!(
-            lines,
-            ["away 42\n", "shown 42\n", "heard 42\n", "quiet 42\n"]
-        );
+        assert_eq!(lines, ["away 42\n", "shown 42\n", "heard 42\n"]);
         let source = include_str!("../kernel/linux/arch/hosted/mm/state_said.c");
         for line in lines {
             let word = line.split(' ').next().unwrap();

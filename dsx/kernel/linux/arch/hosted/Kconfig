@@ -348,8 +348,8 @@ config HOSTED_SAID_STATES
 	help
 	  A device, dsx-state, to which the guest's program that shows windows writes when the user
 	  sees no window of a process any more and when one again, and the one that plays sound
-	  when a process is heard. The host gives a process that is away and not heard a lower
-	  priority. For a guest without a manager of apps that writes oom_score_adj for this, such as
+	  when a process is heard. The host gives a process that is away a lower priority, unless a
+	  process of the same cgroup is heard, or a sound of nobody knows whom. For a guest without a manager of apps that writes oom_score_adj for this, such as
 	  a Linux distribution.
 
 config HOSTED_PROCESS_STATES

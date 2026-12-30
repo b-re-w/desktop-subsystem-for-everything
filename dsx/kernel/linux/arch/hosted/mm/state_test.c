@@ -166,50 +166,84 @@ static const char *__init of_a_child(struct mm_struct *mm, struct mm_struct *chi
 	return NULL;
 }
 
+/* 0 in the place of a process is no process, and 1 is the running one. */
 static const struct {
 	const char *said;
+	int of;
 	int answer;
 	unsigned long told;
 } sayings[] __initconst = {
-	{ "away", 0, HOSTED_STATE_AWAY },	{ "away", 0, NOTHING },
-	{ "heard", 0, HOSTED_STATE_FRONT },	{ "heard", 0, NOTHING },
-	{ "quiet", 0, NOTHING },		{ "quiet", 0, HOSTED_STATE_AWAY },
-	{ "shown", 0, HOSTED_STATE_FRONT },	{ "shown", 0, NOTHING },
-	/* A word too much of a sound that is over counts for nothing. */
-	{ "quiet", 0, NOTHING },		{ "away", 0, HOSTED_STATE_AWAY },
-	{ "gone", -EINVAL, NOTHING },		{ "shown", 0, HOSTED_STATE_FRONT },
+	{ "away", 1, 0, HOSTED_STATE_AWAY },	{ "away", 1, 0, NOTHING },
+	/* It plays two sounds itself. */
+	{ "heard", 1, 0, HOSTED_STATE_FRONT },	{ "heard", 1, 0, NOTHING },
+	{ "quiet", 1, 0, NOTHING },		{ "quiet", 1, 0, HOSTED_STATE_AWAY },
+	/* Nobody knows whose this one is, so it may be this one's. */
+	{ "heard", 0, 0, HOSTED_STATE_FRONT },	{ "quiet", 0, 0, HOSTED_STATE_AWAY },
+	{ "shown", 1, 0, HOSTED_STATE_FRONT },	{ "shown", 1, 0, NOTHING },
+	/* A sound that was not there is over. */
+	{ "quiet", 1, 0, NOTHING },		{ "heard", 1, 0, NOTHING },
+	{ "away", 1, 0, NOTHING },		{ "quiet", 1, 0, HOSTED_STATE_AWAY },
+	{ "gone", 1, -EINVAL, NOTHING },	{ "away", 0, -ESRCH, NOTHING },
 };
 
 /* What the program that shows the windows and the one that plays the sound say. */
 static const char *__init of_windows(struct mm_struct *mm, struct mm_struct *child)
 {
+	struct hosted_said *said, *other;
+	const char *wrong = NULL;
 	char text[32];
 	unsigned int at;
 
 	if (!IS_ENABLED(CONFIG_HOSTED_SAID_STATES))
 		return NULL;
+	said = hosted_said_open();
+	other = hosted_said_open();
+	if (!said || !other) {
+		wrong = "no memory";
+		goto out;
+	}
 	WRITE_ONCE(space, mm->context.space);
 	write_adj(0);
 	told(heard);
-	for (at = 0; at < ARRAY_SIZE(sayings); at++) {
-		snprintf(text, sizeof(text), "%s %d", sayings[at].said, task_pid_vnr(current));
-		if (hosted_state_say(text) != sayings[at].answer)
-			return "a word of a window or a sound had another answer";
-		if (!told(sayings[at].told))
-			return "a word of a window or a sound was told of as something else";
+	for (at = 0; at < ARRAY_SIZE(sayings) && !wrong; at++) {
+		snprintf(text, sizeof(text), "%s %d", sayings[at].said,
+			 sayings[at].of ? task_pid_vnr(current) : 0);
+		if (hosted_said_say(said, text) != sayings[at].answer)
+			wrong = "a word of a window or a sound had another answer";
+		else if (!told(sayings[at].told))
+			wrong = "a word of a window or a sound was told of as something else";
 	}
+	if (wrong)
+		goto out;
 	strscpy(text, "away", sizeof(text));
-	if (hosted_state_say(text) != -EINVAL)
-		return "a word about no process was taken";
+	if (hosted_said_say(said, text) != -EINVAL)
+		wrong = "a word about no process was taken";
 	/* What an app starts is not away with it, as a terminal's shell is not. */
-	snprintf(text, sizeof(text), "away %d", task_pid_vnr(current));
-	hosted_state_say(text);
-	told(heard);
 	WRITE_ONCE(space, child->context.space);
 	WRITE_ONCE(child->context.own, HOSTED_STATE_FRONT);
 	WRITE_ONCE(child->context.state, HOSTED_STATE_FRONT);
 	hosted_state_tell(current, child);
-	return told(NOTHING) ? NULL : "what an app starts was put away with it";
+	if (!told(NOTHING))
+		wrong = "what an app starts was put away with it";
+	/* Two programs say it, and what one said goes with its open. */
+	WRITE_ONCE(space, mm->context.space);
+	snprintf(text, sizeof(text), "heard %d", task_pid_vnr(current));
+	if (hosted_said_say(other, text) || !told(HOSTED_STATE_FRONT))
+		wrong = "a sound that another program told of was not heard";
+	hosted_said_close(other);
+	other = NULL;
+	if (!told(HOSTED_STATE_AWAY))
+		wrong = "a sound went on after the end of who told of it";
+	hosted_said_close(said);
+	said = NULL;
+	if (!told(HOSTED_STATE_FRONT))
+		wrong = "an app stayed away after the end of who told of it";
+out:
+	if (other)
+		hosted_said_close(other);
+	if (said)
+		hosted_said_close(said);
+	return wrong;
 }
 
 static DECLARE_COMPLETION(done);
