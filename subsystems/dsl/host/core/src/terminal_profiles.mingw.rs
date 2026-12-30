@@ -6,22 +6,18 @@ use std::path::Path;
 use dsx_base::user_folders::{own_folder, UserFolder};
 use dsx_files::file_write::replace_if_changed;
 use dsx_process::terminal::host::{fragment_folder_in, remove_in, write_in, FRAGMENT_FILE};
-use dsx_process::terminal::{fragment_json, profile, TerminalProfile};
+use dsx_process::terminal::{fragment_json, TerminalProfile};
 
-use crate::distros::display_name;
-
-/// DSL's name in a profile, and the folder of its fragment. A removal of DSL knows it too.
-const PRODUCT: &str = "DSL";
+use super::PRODUCT;
 
 /// A picture beside the fragment, which is where the terminal looks for it from its version 1.24
 /// on. An older one shows its own.
 const ICON: &str = "dsl.png";
 const PICTURE: &[u8] = include_bytes!("../../packaging/windows/setup-ui/assets/logo.png");
 
-pub fn follow(ids: &[String]) -> Result<(), String> {
-    let own = std::env::current_exe().map_err(|why| why.to_string())?;
+pub fn follow(_state: &Path, dsl: &Path, ids: &[String]) -> Result<(), String> {
     let folder = fragment_folder_in(&own_folder(UserFolder::LocalAppData)?, PRODUCT);
-    follow_in(&folder, &own.with_file_name("dsl.exe"), ids)
+    follow_in(&folder, dsl, ids)
 }
 
 fn follow_in(folder: &Path, dsl: &Path, ids: &[String]) -> Result<(), String> {
@@ -41,19 +37,13 @@ fn follow_in(folder: &Path, dsl: &Path, ids: &[String]) -> Result<(), String> {
 }
 
 fn of(dsl: &Path, id: &str) -> TerminalProfile {
-    let command = [&*dsl.to_string_lossy(), "shell", "-d", id, "--cd", "~"];
-    profile(
-        PRODUCT,
-        &display_name(id),
-        command.map(str::to_owned).into(),
-        ICON,
-        "%USERPROFILE%",
-    )
+    super::of(dsl, None, id, ICON, "%USERPROFILE%")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::distros::display_name;
 
     #[test]
     fn l_fr6_each_distribution_has_a_profile_until_it_is_removed() {
