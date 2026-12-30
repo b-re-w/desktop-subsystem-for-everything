@@ -108,6 +108,21 @@ struct Made {
     file: String,
     /// What it was made of ([`fingerprint`]).
     of: u64,
+    /// What the user calls the app there.
+    label: String,
+}
+
+/// The apps that have entries, for who shows them elsewhere too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Told {
+    /// The name of each, by its distribution and its id.
+    pub labels: BTreeMap<(String, String), String>,
+    /// The distributions that are installed.
+    pub distributions: BTreeSet<String>,
+    /// Those that came since the distribution told all it has: the user installed them.
+    pub installed: Vec<(String, String)>,
+    /// The distribution told all it has.
+    pub whole: bool,
 }
 
 /// The entries DSL made, by distribution and app.
@@ -118,9 +133,12 @@ fn parse(text: &str) -> Index {
         .filter_map(|line| {
             let mut parts = line.split('\t').map(str::to_owned);
             let key = (parts.next()?, parts.next()?);
+            let file = parts.next()?;
             let made = Made {
-                file: parts.next()?,
                 of: u64::from_str_radix(&parts.next()?, 16).ok()?,
+                // One of an earlier DSL has none.
+                label: parts.next().unwrap_or_else(|| file.clone()),
+                file,
             };
             Some((key, made))
         })
@@ -131,7 +149,9 @@ fn to_text(index: &Index) -> String {
     index
         .iter()
         .map(|((distribution, app), made)| {
-            format!("{distribution}\t{app}\t{}\t{:016x}\n", made.file, made.of)
+            let label = made.label.replace(char::is_control, " ");
+            let (file, of) = (&made.file, made.of);
+            format!("{distribution}\t{app}\t{file}\t{of:016x}\t{label}\n")
         })
         .collect()
 }
@@ -206,12 +226,23 @@ impl Menu {
         self.finish();
     }
 
-    /// Takes what the guest says of its apps.
-    pub fn take(&mut self, apps: Apps) {
+    /// The apps that have entries now.
+    pub fn told(&self) -> Told {
+        let label = |(key, made): (&(String, String), &Made)| (key.clone(), made.label.clone());
+        Told {
+            labels: self.index.iter().map(label).collect(),
+            distributions: self.names.keys().cloned().collect(),
+            ..Told::default()
+        }
+    }
+
+    /// Takes what the guest says of its apps. Gives what is there then, once the guest said all of a change.
+    pub fn take(&mut self, apps: Apps) -> Option<Told> {
         let distribution = apps.distribution;
         if !self.names.contains_key(&distribution) {
-            return;
+            return None;
         }
+        let before: BTreeSet<_> = self.index.keys().cloned().collect();
         if apps.whole {
             self.seen.insert(distribution.clone(), BTreeSet::new());
         }
@@ -225,8 +256,10 @@ impl Menu {
         for app in apps.removed {
             changed |= self.remove(&(distribution.clone(), app));
         }
+        let mut whole = false;
         if !apps.more {
             if let Some(seen) = self.seen.remove(&distribution) {
+                whole = true;
                 let gone: Vec<_> = (self.index.keys())
                     .filter(|(of, app)| *of == distribution && !seen.contains(app))
                     .cloned()
@@ -239,6 +272,14 @@ impl Menu {
         if changed {
             self.finish();
         }
+        let is_first = whole || self.seen.contains_key(&distribution);
+        let new = self.index.keys().filter(|key| !before.contains(*key));
+        let installed = new.filter(|_| !is_first).cloned().collect();
+        (!apps.more).then(|| Told {
+            installed,
+            whole,
+            ..self.told()
+        })
     }
 
     /// Makes the app's entry unless it is there as it should be. Says whether it did.
@@ -303,8 +344,8 @@ impl Menu {
             say(&format!("{} has no entry: {why}", shown.label));
             return false;
         }
-        let file = shown.file;
-        self.index.insert(key, Made { file, of });
+        let (file, label) = (shown.file, shown.label);
+        self.index.insert(key, Made { file, of, label });
         true
     }
 
@@ -543,6 +584,37 @@ mod tests {
             ..Apps::default()
         });
         assert_eq!(entries.files(), ["파일"]);
+    }
+
+    #[test]
+    fn l_fr28_who_shows_the_apps_too_hears_their_names_and_which_the_user_installed() {
+        let (mut menu, _) = menu(&["a"], false);
+        let key = |app: &str| ("a".to_owned(), format!("{app}.desktop"));
+        let mut first = whole("a", vec![app("files", "파일")]);
+        first.more = true;
+        assert_eq!(menu.take(first), None);
+        let rest = Apps {
+            distribution: "a".into(),
+            apps: vec![app("term", "터미널")],
+            ..Apps::default()
+        };
+        let told = menu.take(rest).unwrap();
+        assert!(told.whole && told.installed.is_empty());
+        assert_eq!(told.labels[&key("term")], "터미널");
+        let new = Apps {
+            distribution: "a".into(),
+            apps: vec![app("vlc", "VLC"), app("term", "콘솔")],
+            ..Apps::default()
+        };
+        let told = menu.take(new).unwrap();
+        assert_eq!(told.installed, [key("vlc")]);
+        assert_eq!(told.labels.len(), 3);
+        // The next service knows them before a distribution says anything.
+        let index = parse(&to_text(&menu.index));
+        assert_eq!(index, menu.index);
+        assert_eq!(index[&key("term")].label, "콘솔");
+        let old = parse("a\tfiles.desktop\t파일 (A)\t00000000000000ff\n");
+        assert_eq!(old[&key("files")].label, "파일 (A)");
     }
 
     #[test]

@@ -44,13 +44,42 @@ pub fn sound_icons(_state: &Path) -> Option<PathBuf> {
 /// The icon of the app `package` as Windows' volume mixer takes it: the file and the icon's number
 /// in it. `None` when the app has none.
 pub fn mixer_icon(state: &Path, package: &str) -> Option<String> {
+    icon_file(state, package).map(|file| format!("{},0", file.display()))
+}
+
+fn icon_file(state: &Path, package: &str) -> Option<PathBuf> {
     // The folder holds the one file `write_icon()` leaves there.
-    let file = std::fs::read_dir(icons_folder(state).join(package))
+    std::fs::read_dir(icons_folder(state).join(package))
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|kind| kind == "ico"))?;
-    Some(format!("{},0", file.display()))
+        .find(|path| path.extension().is_some_and(|kind| kind == "ico"))
+}
+
+/// An app's icon as a program of Windows can have it, of at most `most` bytes: the largest picture, and the
+/// largest of those that are no larger than `small` pixels. One that there is none of is empty.
+pub fn icon_pngs(
+    state: &Path,
+    distribution: &str,
+    app: &str,
+    most: usize,
+    small: u32,
+) -> (Vec<u8>, Vec<u8>) {
+    let package = dsl_integration_protocol::desktop_id(distribution, app);
+    let own = package.strip_prefix(dsl_integration_protocol::DESKTOP_PREFIX);
+    let file = own.and_then(|own| std::fs::read(icon_file(state, own)?).ok());
+    let images = file.and_then(|file| dsx_exe_resources::parse_ico(&file).ok());
+    let mut pictures: Vec<(u32, Vec<u8>)> = (images.into_iter().flatten())
+        .map(|image| image.data)
+        .filter(|png| png.len() <= most && dsx_exe_resources::png_icon(png).is_some())
+        .filter_map(|png| Some((dsx_base::png::size(&png)?.0, png)))
+        .collect();
+    pictures.sort_by_key(|(size, _)| *size);
+    let is_small = |(size, _): &&(u32, Vec<u8>)| *size <= small;
+    let small = pictures.iter().rev().find(is_small);
+    let small = small.map(|(_, png)| png.clone()).unwrap_or_default();
+    let large = pictures.pop().map(|(_, png)| png).unwrap_or_default();
+    (large, small)
 }
 
 /// The apps' icons: a folder for each app, by the name the mixer knows it by.
@@ -429,6 +458,29 @@ mod tests {
         assert_eq!(value(&schemes, "mailto"), Some(id));
         assert_eq!(value(&schemes, "c"), None);
         assert!(!values.iter().any(|(key, ..)| key.contains(r"a\b")));
+    }
+
+    #[test]
+    fn l_fr28_an_apps_programs_have_the_largest_picture_and_one_for_a_row_of_a_list() {
+        let state = std::env::temp_dir().join(format!("dsl-icon-pngs-{}", std::process::id()));
+        let folder = icons_folder(&state).join("ubuntu.org.x.Edit");
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture = |side: u32| {
+            let image = dsx_base::png::Rgba {
+                width: side,
+                height: side,
+                pixels: [1, 2, 3, 255].repeat((side * side) as usize),
+            };
+            dsx_base::png::encode(&image, true)
+        };
+        let of = |app: &str| icon_pngs(&state, "ubuntu", app, 1 << 20, 48);
+        assert_eq!(of("org.x.Edit.desktop"), (Vec::new(), Vec::new()));
+        let all = [48, 256, 16].map(picture);
+        let all: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
+        let file = dsx_base::icon_files::ico(&all).unwrap();
+        std::fs::write(folder.join("0123456789abcdef.ico"), file).unwrap();
+        assert_eq!(of("org.x.Edit.desktop"), (picture(256), picture(48)));
+        std::fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]

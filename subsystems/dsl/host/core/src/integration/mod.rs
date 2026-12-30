@@ -8,6 +8,7 @@
 //! - [`shares`]: which of the host's folders and drives each distribution sees.
 //! - [`sound`]: which app each sound of the guest is of, for the host's mixer.
 //! - `files` (Windows): the distributions' files under `\\dsx`.
+//! - `app_programs` (Windows): the program that each app's processes run from.
 //! - [`icons`]: an app's images as the host's icon files.
 //!
 //! What touches one host is under `host/platform/<host>/integration/`.
@@ -27,6 +28,9 @@ use crate::kernels::Guest;
 use crate::parts::{ForKernel, Given, Part, Running};
 use crate::power::Joined;
 
+#[cfg(windows)]
+#[path = "../../../platform/windows/integration/app_programs.rs"]
+pub mod app_programs;
 #[cfg(windows)]
 #[path = "../../../platform/windows/integration/files.rs"]
 pub mod files;
@@ -109,6 +113,8 @@ struct Shared {
     state: PathBuf,
     opening: Arc<opening::Opening>,
     shares: Arc<shares::Sharing>,
+    #[cfg(windows)]
+    programs: Arc<app_programs::AppPrograms>,
 }
 
 /// The integration as a part of DSL's service.
@@ -135,12 +141,16 @@ impl Part for Integration {
         let state = running.state;
         let shares = Arc::new(shares::Sharing::new(state, running.distributions));
         let menu = menu::Menu::open(state, names_of(running.distributions))?;
+        #[cfg(windows)]
+        let programs = app_programs::AppPrograms::new(state, menu.told())?;
         let opening = Arc::new(opening::Opening::new(
             menu,
             Arc::clone(&shares),
             Arc::clone(&running.session),
             Arc::clone(&running.power),
             Arc::clone(&running.answers),
+            #[cfg(windows)]
+            Some(Arc::clone(&programs)),
         ));
         #[cfg(windows)]
         let files = Arc::new(files::Files::new(Arc::clone(&opening))?);
@@ -201,6 +211,8 @@ impl Part for Integration {
             state: state.to_owned(),
             opening,
             shares,
+            #[cfg(windows)]
+            programs,
         });
         Ok(Given::default())
     }
@@ -246,6 +258,20 @@ impl Part for Integration {
             move |c| plays.serve_player(c, &kept),
         )?);
         own.given.arguments = sound::arguments(state, &player);
+
+        #[cfg(windows)]
+        {
+            let asked = place("guest-programs");
+            let programs = Arc::clone(&shared.programs);
+            own.at_end.close(listen(
+                &asked,
+                Carries::Frames,
+                Caller::Guest,
+                "guest programs",
+                move |c| programs.serve(c),
+            )?);
+            (own.given.arguments).extend(["--guest-programs".to_owned(), asked]);
+        }
 
         // The process has the shared folders' files opened here.
         let folders = place("folders");

@@ -136,6 +136,37 @@ jobs:
           Invoke-Dsl shell --cd '~' '--' sh -c 'echo kept > note && sync && pwd'
           Get-DslProcesses | Format-Table ProcessId, Name, WorkingSetSize
 
+      # The app is a program of the user's own, so it is made as it is installed. Then it is run from a shell.
+      - name: l_fr28_windows_shows_an_app_of_a_distribution_by_the_apps_name
+        run: |
+          . .github/scripts/installer/installed.ps1
+          Update-Path
+          $entry = "[Desktop Entry]\nType=Application\nName=Test Clock\nExec=/usr/local/bin/test-clock\n"
+          Invoke-Dsl shell --cd / '--' sh -c "sudo cp /usr/bin/sleep /usr/local/bin/test-clock && printf '$entry' | sudo tee /usr/share/applications/test-clock.desktop"
+          for ($try = 0; -not ($made = @(Get-ChildItem "$Programs\apps" -Recurse -Filter 'Test Clock (DSL).exe' -ErrorAction SilentlyContinue)); $try++) {
+            if ($try -eq 60) { throw 'the app has no programs' }
+            Start-Sleep -Seconds 1
+          }
+          $made | Format-Table Length, FullName
+          foreach ($program in $made) {
+            if ((Get-AuthenticodeSignature $program.FullName).SignerCertificate.Subject -ne 'CN=DSL test build') { throw "$($program.FullName) is not signed" }
+            if ($program.VersionInfo.FileDescription -ne 'Test Clock') { throw "$($program.FullName) shows $($program.VersionInfo.FileDescription)" }
+          }
+          if (-not (Get-Ends | Where-Object { $_ -like 'Test Clock (DSL).exe GlobalFlag 512' })) { throw 'nothing is told of the ends of its processes' }
+          Invoke-Dsl shell '--' sh -c 'test-clock 600 > /dev/null 2>&1 & sh -c "exec sleep 1"'
+          $runs = @(Get-DslProcesses | Where-Object Name -eq 'Test Clock (DSL).exe')
+          Get-DslProcesses | Format-Table ProcessId, ParentProcessId, Name
+          if (-not $runs) { throw 'the app does not run under its name' }
+          # The shell that ran it is no part of it.
+          Invoke-Dsl shell '--' sh -c 'pkill test-clock; sleep 1'
+          if (Get-DslProcesses | Where-Object Name -eq 'Test Clock (DSL).exe') { throw 'something else goes by its name' }
+          Invoke-Dsl shell '--' sudo rm /usr/share/applications/test-clock.desktop /usr/local/bin/test-clock
+          for ($try = 0; Get-ChildItem "$Programs\apps" -Recurse -Filter 'Test Clock (DSL).exe' -ErrorAction SilentlyContinue; $try++) {
+            if ($try -eq 60) { throw 'the programs of an app that is gone stay' }
+            Start-Sleep -Seconds 1
+          }
+          (Get-Service DslAdmin).WaitForStatus('Stopped', '00:01:00')
+
       # The second one is never started, so it is no more than what an import asks for.
       - name: l_fr6_the_terminal_has_a_profile_for_each_distribution_until_it_is_removed
         run: |

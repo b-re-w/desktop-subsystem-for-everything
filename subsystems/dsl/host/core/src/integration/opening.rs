@@ -11,12 +11,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use dsl_integration_protocol::{
-    answer, decode, encode, send, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
+    answer, decode, encode, send, Apps, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
     OpenShell, Opened, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
 
+#[cfg(windows)]
+use super::app_programs::AppPrograms;
 use super::menu::Menu;
 use super::shares::Sharing;
 use super::{lock, say, BUILD};
@@ -37,6 +39,8 @@ struct Guest {
 
 pub struct Opening {
     menu: Mutex<Menu>,
+    #[cfg(windows)]
+    programs: Option<Arc<AppPrograms>>,
     shares: Arc<Sharing>,
     session: Arc<Session>,
     power: Arc<Power>,
@@ -57,9 +61,12 @@ impl Opening {
         session: Arc<Session>,
         power: Arc<Power>,
         answers: Arc<Answers>,
+        #[cfg(windows)] programs: Option<Arc<AppPrograms>>,
     ) -> Opening {
         Opening {
             menu: Mutex::new(menu),
+            #[cfg(windows)]
+            programs,
             shares,
             session,
             power,
@@ -108,7 +115,7 @@ impl Opening {
         self.came.notify_all();
         while let Ok(frame) = connection.recv(None) {
             match decode(&frame) {
-                Ok(Some(Body::Apps(apps))) => lock(&self.menu).take(apps),
+                Ok(Some(Body::Apps(apps))) => self.take(apps),
                 Ok(Some(Body::Opened(opened))) => {
                     let asked = (lock(&self.guests).get_mut(kernel))
                         .and_then(|guest| guest.waiting.remove(&opened.request));
@@ -132,6 +139,18 @@ impl Opening {
             // Whoever waits hears that no answer comes.
             guest.waiting.clear();
         }
+    }
+
+    fn take(&self, apps: Apps) {
+        // In the order of the changes.
+        let mut menu = lock(&self.menu);
+        let told = menu.take(apps);
+        #[cfg(windows)]
+        if let (Some(told), Some(programs)) = (told, &self.programs) {
+            programs.told(told);
+        }
+        #[cfg(not(windows))]
+        drop(told);
     }
 
     /// An entry of the start menu, or the `dsl` command. What it asks for is answered before the service
@@ -244,7 +263,15 @@ impl Opening {
     /// `names` are the installed distributions, with the name that each one's entries have in the start
     /// menu where there are several.
     pub fn set_installed(&self, names: BTreeMap<String, Option<String>>) {
-        let renamed = lock(&self.menu).set_installed(names);
+        let renamed = {
+            let mut menu = lock(&self.menu);
+            let renamed = menu.set_installed(names);
+            #[cfg(windows)]
+            if let Some(programs) = &self.programs {
+                programs.told(menu.told());
+            }
+            renamed
+        };
         for distribution in renamed {
             if !self.session.is_on(&distribution) {
                 // All of its apps are told as it starts.
@@ -517,7 +544,15 @@ mod tests {
         power.start_with(Box::new(Started(starts, shells)));
         power.begin_first(|_| ());
         let answers = Arc::default();
-        let opening = Opening::new(Menu::nowhere(), shares, session, Arc::new(power), answers);
+        let opening = Opening::new(
+            Menu::nowhere(),
+            shares,
+            session,
+            Arc::new(power),
+            answers,
+            #[cfg(windows)]
+            None,
+        );
         opening.kernel_starts("ubuntu");
         (Arc::new(opening), state)
     }
