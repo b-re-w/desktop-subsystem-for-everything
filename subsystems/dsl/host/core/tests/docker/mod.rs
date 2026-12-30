@@ -1259,8 +1259,11 @@ docker run --name left --volume kept:/kept comes-along \
         )?;
         let file = shell.state.join("docker.tar");
         let file = file.to_str().ok_or("the state's folder has no name")?;
-        for words in [["export", &shell.id, file], ["import", "copied", file]] {
-            if !tarballs::dsl(&shell, &words).status.success() {
+        for words in [
+            &["export", &shell.id, file, "--stop"][..],
+            &["import", "copied", file],
+        ] {
+            if !tarballs::dsl(&shell, words).status.success() {
                 return Err(format!("dsl {words:?} failed"));
             }
         }

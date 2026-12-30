@@ -337,7 +337,8 @@ extension Instance {
     /// The words that write all its files to a file, compressed as the end of its name says.
     public func backUp(to file: String) -> [String] {
         let name = file.lowercased()
-        let words = ["export", id, file]
+        // The page asked the user first when it runs.
+        let words = ["export", id, file, "--stop"]
         if name.hasSuffix(".gz") || name.hasSuffix(".tgz") { return words + ["--gzip"] }
         return name.hasSuffix(".xz") ? words + ["--xz"] : words
     }

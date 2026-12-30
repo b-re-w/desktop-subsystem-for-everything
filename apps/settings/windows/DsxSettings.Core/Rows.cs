@@ -256,9 +256,10 @@ public sealed class InstanceRow : Row<Instance>
     public Task BackUpAsync(string file) => WhileBusyAsync(() =>
     {
         bool Ends(string end) => file.EndsWith(end, StringComparison.OrdinalIgnoreCase);
-        return Ends(".gz") || Ends(".tgz") ? DoAsync("export", file, "--gzip")
-            : Ends(".xz") ? DoAsync("export", file, "--xz")
-            : DoAsync("export", file);
+        // The page asked the user first when it runs.
+        return Ends(".gz") || Ends(".tgz") ? DoAsync("export", file, "--gzip", "--stop")
+            : Ends(".xz") ? DoAsync("export", file, "--xz", "--stop")
+            : DoAsync("export", file, "--stop");
     });
 
     /// <summary>The version of the kernel it runs on, or an empty text when nobody can say.</summary>

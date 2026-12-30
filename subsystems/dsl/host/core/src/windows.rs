@@ -17,6 +17,9 @@ pub mod buffer_link;
 pub mod clips;
 #[cfg(any(windows, target_os = "linux"))]
 mod drag;
+#[cfg(windows)]
+#[path = "windows/drags.mingw.rs"]
+mod drags;
 pub mod guests;
 #[cfg(windows)]
 #[path = "windows/handed.mingw.rs"]
@@ -34,6 +37,8 @@ pub mod names;
 #[cfg(windows)]
 #[path = "windows/of_program.mingw.rs"]
 pub mod of_program;
+#[cfg(any(windows, target_os = "linux"))]
+mod paths;
 #[cfg(windows)]
 #[path = "windows/program.mingw.rs"]
 pub mod program;
@@ -69,6 +74,7 @@ mod host {
 
     use super::buffer_link::Buffers;
     use super::guests;
+    use super::paths::Paths;
     use super::wayland::{door, Door, Event, Screen};
     use crate::channels::{self, Caller};
     use crate::looking::{Counted, Looking};
@@ -100,10 +106,11 @@ mod host {
         let (door, events) = door().map_err(|e| said("no way into the desktop", &e))?;
         let (connected, connects) = mpsc::channel();
         let own = door.clone();
+        let paths = Paths::new(state);
         std::thread::Builder::new()
             .name("dsl-desktop".into())
             .spawn(move || {
-                let screen = match Screen::connect(&own, events) {
+                let screen = match Screen::connect(&own, events, &paths) {
                     Ok(screen) => screen,
                     Err(error) => {
                         let _ = connected.send(Err(error));

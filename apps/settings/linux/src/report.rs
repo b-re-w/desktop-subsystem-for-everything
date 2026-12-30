@@ -355,6 +355,8 @@ impl Instance {
         } else if name.ends_with(".xz") {
             all.push("--xz".to_owned());
         }
+        // The page asked the user first when it runs.
+        all.push("--stop".to_owned());
         all
     }
 
