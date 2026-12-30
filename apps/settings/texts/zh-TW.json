@@ -17,6 +17,7 @@
   "Option_host-name": "主機名稱",
   "Option_hosts-file": "由 DSL 寫入 /etc/hosts",
   "Option_resolv-conf": "由 DSL 寫入 /etc/resolv.conf",
+  "Option_proxy": "使用此電腦的 Proxy",
   "Option_time-zone": "使用此電腦的時區",
   "Option_windows-programs": "執行 Windows 程式",
   "Option_windows-path": "加入 Windows 的 PATH",

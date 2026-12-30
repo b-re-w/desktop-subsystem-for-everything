@@ -580,7 +580,7 @@ impl Page {
     fn of_option(name: &str) -> Page {
         match name {
             "default-user" => Page::User,
-            "host-name" | "hosts-file" | "resolv-conf" => Page::Network,
+            "host-name" | "hosts-file" | "resolv-conf" | "proxy" => Page::Network,
             "cuda-runtime" => Page::Features,
             _ => Page::General,
         }

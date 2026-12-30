@@ -299,7 +299,7 @@ extension Instance {
     /// program's is not lost.
     public var userOptions: [Setting] { options.filter { $0.name == "default-user" } }
     public var networkOptions: [Setting] {
-        options.filter { ["host-name", "hosts-file", "resolv-conf"].contains($0.name) }
+        options.filter { ["host-name", "hosts-file", "resolv-conf", "proxy"].contains($0.name) }
     }
     public var gpuOptions: [Setting] { options.filter { $0.name == "cuda-runtime" } }
     public var generalOptions: [Setting] {
