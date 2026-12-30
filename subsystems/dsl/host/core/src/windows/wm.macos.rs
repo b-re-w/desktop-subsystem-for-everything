@@ -111,12 +111,19 @@ impl LocalListener for Hosts {
 }
 
 /// What a compositor says of its pictures.
-struct Pictures(Mutex<Door<BufferEvent>>);
+struct Pictures(Mutex<Door<Own>>);
+
+/// What only a Mac's window manager hears of.
+pub enum Own {
+    Picture(BufferEvent),
+    /// The window of this display takes frames and has none.
+    Empty(u32),
+}
 
 impl Shows for Pictures {
     fn show(&self, event: BufferEvent) {
         let door = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        door.tell(Event::Own(event));
+        door.tell(Event::Own(Own::Picture(event)));
     }
 }
 
@@ -163,6 +170,8 @@ struct Desktop {
     guests: HashMap<u32, Guest>,
     /// By the window's display and the picture's number.
     pictures: HashMap<(u32, u32), Picture>,
+    /// What each display showed last, for a window that lost it: an app draws a frame once.
+    last: HashMap<u32, WindowFrame>,
     /// The way to the service, which is told whether a window is open.
     service: Passing,
 }
@@ -173,7 +182,7 @@ impl Desktop {
         let _ = self.events.send(Wake::Manager(event));
     }
 
-    fn frame(&self, frame: &WindowFrame, tasks: &Tasks) {
+    fn show(&self, frame: &WindowFrame) {
         let (display_id, image) = (frame.display_id, frame.image);
         if let Some(picture) = self.pictures.get(&(display_id, image)) {
             let (rows, stride) = picture.rows();
@@ -184,6 +193,17 @@ impl Desktop {
             let changed = (frame.damage).map(|part| [part.left, part.top, part.right, part.bottom]);
             self.presenter.rows(display_id, size, rows, stride, changed);
         }
+    }
+
+    fn frame(&mut self, frame: WindowFrame, tasks: &Tasks) {
+        let (display_id, image) = (frame.display_id, frame.image);
+        self.show(&frame);
+        if tasks.whose(display_id).is_some() {
+            // All of it, whenever it is needed again.
+            let damage = None;
+            self.last
+                .insert(display_id, WindowFrame { damage, ..frame });
+        }
         // The guest may draw in it again.
         if let Some(guest) = (tasks.whose(display_id)).and_then(|guest| self.guests.get(&guest)) {
             guest.tell(Body::BufferReleased(BufferReleased { display_id, image }));
@@ -192,10 +212,21 @@ impl Desktop {
 }
 
 impl Host for Desktop {
-    type Own = BufferEvent;
+    type Own = Own;
 
-    fn hear(&mut self, own: BufferEvent, tasks: &Tasks) -> bool {
-        match own {
+    fn hear(&mut self, own: Own, tasks: &Tasks) -> bool {
+        let picture = match own {
+            Own::Picture(picture) => picture,
+            Own::Empty(display) => {
+                // Its picture is there still. When the guest draws in it by now, the next frame is on
+                // its way and replaces this one.
+                if let Some(last) = self.last.get(&display) {
+                    self.show(last);
+                }
+                return false;
+            }
+        };
+        match picture {
             // Of a window that is gone already.
             BufferEvent::Memory(about, _) if tasks.whose(about.display_id).is_none() => {}
             BufferEvent::Memory(about, memory) => {
@@ -208,7 +239,7 @@ impl Host for Desktop {
             BufferEvent::Gone { display, image } => {
                 self.pictures.remove(&(display, image));
             }
-            BufferEvent::Frame(frame) => self.frame(&frame, tasks),
+            BufferEvent::Frame(frame) => self.frame(frame, tasks),
             BufferEvent::Image(..) => {
                 eprintln!("dsl-wm: a distribution drew with a GPU that this host did not give it");
             }
@@ -253,6 +284,7 @@ impl Host for Desktop {
     fn opened(&mut self, _display: u32, _tasks: &Tasks) {}
 
     fn ended(&mut self, display: u32) {
+        self.last.remove(&display);
         self.pictures.retain(|(of, _), _| *of != display);
     }
 
@@ -320,6 +352,13 @@ fn serve(state: &Path, from: &str, pictures: String) -> Result<(), String> {
         .map_err(|why| eprintln!("dsl-wm: {why}"))
         .ok();
     let presenter = Arc::new(Presenter::new(ports, drawn.clone(), frames.callback()));
+    presenter.on_empty({
+        let door = Mutex::new(door.clone());
+        Box::new(move |display| {
+            let door = door.lock().unwrap_or_else(PoisonError::into_inner);
+            door.tell(Event::Own(Own::Empty(display)));
+        })
+    });
     let covers = Arc::new(Covers::default());
     screens::listen(monitors.callback());
     hosts::listen(
@@ -375,6 +414,7 @@ fn serve(state: &Path, from: &str, pictures: String) -> Result<(), String> {
         presenter,
         guests: HashMap::new(),
         pictures: HashMap::new(),
+        last: HashMap::new(),
         service: to_service,
     };
     let mut manager = Manager::new(door.clone(), host, state);

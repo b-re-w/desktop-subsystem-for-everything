@@ -178,6 +178,9 @@ pub struct Presenter {
     /// Told of each display no longer shown, so the renderer lets go of what it held for it.
     #[allow(clippy::type_complexity)]
     forget: Mutex<Option<Box<dyn Fn(u32) + Send + Sync>>>,
+    /// Told of each display whose window takes frames and has none.
+    #[allow(clippy::type_complexity)]
+    empty: Mutex<Option<Box<dyn Fn(u32) + Send + Sync>>>,
     /// How many frames reached a task window: after a GPU reset, a guest that draws none has a
     /// compositor that did not recover.
     frames_shown: AtomicU64,
@@ -205,6 +208,7 @@ impl Presenter {
             }),
             ports,
             forget: Mutex::new(None),
+            empty: Mutex::new(None),
             frames_shown: AtomicU64::new(0),
             drawn,
             blank: Mutex::new(BlankFrames::new()),
@@ -222,6 +226,20 @@ impl Presenter {
     /// lets go of what it holds for it.
     pub fn on_forget(&self, forget: Box<dyn Fn(u32) + Send + Sync>) {
         *self.forget.lock().unwrap_or_else(|e| e.into_inner()) = Some(forget);
+    }
+
+    /// Tells `empty` of each display whose window takes frames from now on and has none: a window that
+    /// opened, is shown again, or has another window host. A guest that says each frame once is not asked for it
+    /// again, so whoever has its last picture gives it now.
+    pub fn on_empty(&self, empty: Box<dyn Fn(u32) + Send + Sync>) {
+        *self.empty.lock().unwrap_or_else(|e| e.into_inner()) = Some(empty);
+    }
+
+    fn tell_empty(&self, displays: &[u32]) {
+        let empty = self.empty.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(empty) = empty.as_ref() {
+            displays.iter().for_each(|display_id| empty(*display_id));
+        }
     }
 
     /// The window manager's Mach service, when it has one: surfaces go to the renderer
@@ -374,6 +392,7 @@ impl Presenter {
     /// route (it was minimized) lets go of its surfaces until it has one again.
     pub fn set_routes(&self, routes: &[Route]) {
         let mut forgotten = Vec::new();
+        let mut empty = Vec::new();
         {
             let mut guard = self.lock();
             let state = &mut *guard;
@@ -388,6 +407,11 @@ impl Presenter {
                 true
             });
             for route in routes {
+                if state.displays.get(&route.display_id) != Some(&route.window)
+                    || !state.windows.contains_key(&route.window)
+                {
+                    empty.push(route.display_id);
+                }
                 let shown = state
                     .windows
                     .entry(route.window)
@@ -406,6 +430,7 @@ impl Presenter {
             state.displays = displays;
         }
         self.forget_displays(forgotten);
+        self.tell_empty(&empty);
     }
 
     /// The window host on `link` is about to be sent `window`: its frames go to that window
@@ -414,6 +439,7 @@ impl Presenter {
     /// ([`Presenter::hand_over`]); any other gets new surfaces, told to that window host.
     pub fn open(&self, window: i32, link: Arc<HostLink>) {
         let mut forgotten = Vec::new();
+        let empty: Vec<u32>;
         {
             let mut state = self.lock();
             if state
@@ -435,8 +461,11 @@ impl Presenter {
                     .collect();
             }
             state.windows.insert(window, shown);
+            let on = state.displays.iter().filter(|(_, on)| **on == window);
+            empty = on.map(|(display_id, _)| *display_id).collect();
         }
         self.forget_displays(forgotten);
+        self.tell_empty(&empty);
     }
 
     /// The window host on `link` was sent `window`: it is told of the surface the frames its
@@ -990,6 +1019,36 @@ mod tests {
         presenter.presented(HOST, 7, 2, Instant::now());
         presenter.rows(1, (4, 1), &picture(4), 16, Some([0, 0, 1, 1]));
         assert_eq!(has(&presenter)[0], Some(vec![4; 4]));
+    }
+
+    #[test]
+    fn l_fr4_a_window_without_a_frame_is_told_of_until_it_has_one() {
+        let (presenter, _) = presenter();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let hears = Arc::clone(&told);
+        presenter.on_empty(Box::new(move |display| hears.lock().unwrap().push(display)));
+        let told = move || std::mem::take(&mut *told.lock().unwrap());
+        // A frame that comes before its window goes nowhere.
+        presenter.rows(1, (4, 1), &[1; 16], 16, None);
+        assert_eq!(presenter.frames_shown(), 0);
+        presenter.set_routes(&[route(7, None)]);
+        assert_eq!(told(), [1]);
+        presenter.set_routes(&[route(7, None)]);
+        assert!(told().is_empty(), "it takes frames already");
+        presenter.rows(1, (4, 1), &[1; 16], 16, None);
+        connect(&presenter, 7, HostLink::silent(HOST, 1));
+        assert!(
+            told().is_empty(),
+            "the frame waited for the window's program"
+        );
+        // Minimized, and shown again.
+        presenter.set_routes(&[]);
+        assert!(told().is_empty());
+        presenter.set_routes(&[route(7, Some(HOST))]);
+        assert_eq!(told(), [1]);
+        // Another program has the window.
+        connect(&presenter, 7, HostLink::silent(HostId(2), 2));
+        assert_eq!(told(), [1]);
     }
 
     /// One frame of `size` drawn on the GPU into display 1.
