@@ -281,6 +281,11 @@ pub fn ports(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("ports")
 }
 
+/// macOS: the profiles of the distributions for the Terminal app, which has no folder of its own for them.
+pub fn terminal_profiles(state: &Path) -> PathBuf {
+    state.join("terminal")
+}
+
 /// The apps' icons, and which entries of the host's start menu are DSL's.
 pub fn apps(state: &Path) -> PathBuf {
     state.join("apps")

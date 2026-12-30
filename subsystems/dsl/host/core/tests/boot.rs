@@ -455,6 +455,7 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
     shell.say_faults();
     let seven = shell.run(&["sh", "-c", "exit 7"]);
     assert_eq!(seven.status.code(), Some(7));
+    assert_eq!(shell.run(&["false"]).status.code(), Some(1));
     // The two outputs stay apart, and the shell is root's until there is a default user.
     let who = || shell.run(&["sh", "-c", "id -un; pwd; cat /proc/1/comm; echo wrong >&2"]);
     assert_eq!(said(&who()), "root\n/root\nsystemd");
