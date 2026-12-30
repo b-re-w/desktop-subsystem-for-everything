@@ -62,6 +62,16 @@ message Envelope {
     ChangeFeatures change_features = 38;
     // A program of a distribution to the host, over a link of its own.
     Starts starts = 39;
+    // The `dsl` command to the service.
+    MountDisk mount_disk = 40;
+    // The service to the `dsl` command.
+    BringDisk bring_disk = 41;
+    // The `dsl` command to the service.
+    DiskBrought disk_brought = 42;
+    // The service to the `dsl` command.
+    DiskMounted disk_mounted = 43;
+    // The `dsl` command to the service.
+    UnmountDisk unmount_disk = 44;
   }
 }
 
@@ -248,6 +258,17 @@ message Distribution {
   DistributionState state = 2;
   // Why it did not start or ended by itself; empty otherwise.
   string problem = 3;
+  // The disks of the host that it was given with MountDisk.
+  repeated AttachedDisk disks = 4;
+}
+
+message AttachedDisk {
+  // As the user named it: a device, or the whole path of an image.
+  string disk = 1;
+  // What it is called in the distribution's `/dev`.
+  string name = 2;
+  // Where it is mounted in the distribution.
+  repeated string places = 3;
 }
 
 enum DistributionState {
@@ -351,4 +372,53 @@ message ExportDistribution {
 // The apps of a distribution are shown by other names from now on: all of them are told again.
 message TellApps {
   string distribution = 1;
+}
+
+// Gives a distribution a disk of the host's, which starts when it does not run, and mounts it there. Opened
+// says that the distribution runs. After that comes DiskMounted, or BringDisk for a device that nobody but an
+// administrator may open: the command has it opened, and says DiskBrought.
+message MountDisk {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // A device by the host's name for it, or the whole path of an image.
+  string disk = 3;
+  // It is given to the distribution, and nothing of it is mounted.
+  bool bare = 4;
+  // Which of its partitions, from 1 on; 0 when none was named.
+  uint32 partition = 5;
+  // The file system, or empty.
+  string kind = 6;
+  // As `mount -o` takes them.
+  string options = 7;
+  // The folder in `/media`, or empty.
+  string name = 8;
+}
+
+message BringDisk {
+  // Where the open device is given to the service, and what is said there first.
+  string place = 1;
+  bytes key = 2;
+}
+
+message DiskBrought {}
+
+message DiskMounted {
+  // Why it was not mounted; empty when it was.
+  string error = 1;
+  // As in the list of the distributions.
+  AttachedDisk disk = 2;
+  // Where it is mounted now; empty for one that is not.
+  string place = 3;
+  // The partitions that it has, by their names in the distribution's `/dev`.
+  repeated string partitions = 4;
+}
+
+// Takes a disk away from the distribution that has it, or every disk from all of them. Opened says that what
+// was written is on it and that the host has it back.
+message UnmountDisk {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  // As in MountDisk; empty for every one.
+  string disk = 2;
 }

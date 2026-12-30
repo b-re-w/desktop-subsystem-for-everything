@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use dsl_base_protocol::settings::{user_name, ROOT};
-use dsl_integration_protocol::{DistributionMemory, DistributionState, OpenShell};
+use dsl_integration_protocol::{AttachedDisk, DistributionMemory, DistributionState, OpenShell};
 use dsx_process::console::TerminalInput;
 use dsx_process::session::SessionState;
 use dsx_process::shell_client::{self, ShellReply, ShellStream};
@@ -21,7 +21,8 @@ use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
 use crate::systems::{desktop_of, kernel_of};
 use crate::{
-    command_line, data_files, disk_use, features, first_user, install, layout, terminal_window,
+    command_line, data_files, disk_use, disks, features, first_user, install, layout,
+    terminal_window,
 };
 
 /// The words after `dsl shell`.
@@ -321,6 +322,8 @@ struct How {
     state: &'static str,
     problem: String,
     memory: Option<DistributionMemory>,
+    /// The disks of the host that it was given.
+    disks: Vec<AttachedDisk>,
 }
 
 /// How each distribution is, without starting anything.
@@ -343,6 +346,7 @@ fn how(state: &Path) -> Result<Vec<How>, String> {
             state: known.map_or("stopped", |one| crate::settings::word(one.state())),
             problem: known.map(|one| one.problem.clone()).unwrap_or_default(),
             memory: used.iter().find(|one| one.id == *id).cloned(),
+            disks: known.map(|one| one.disks.clone()).unwrap_or_default(),
         }
     };
     Ok(installed.ids().iter().map(one).collect())
@@ -397,6 +401,7 @@ pub fn status(state: &Path, only: Option<&str>, as_json: bool) -> Result<String,
                     "file_kb": used.file_kb,
                 })),
                 "disk_bytes": disk(&one.id)?,
+                "disks": disks::shown(&one.disks),
             }))
         };
         let mut distributions = Vec::new();
@@ -442,6 +447,13 @@ pub fn status(state: &Path, only: Option<&str>, as_json: bool) -> Result<String,
             },
             size(disk(&one.id)?)
         ));
+        for given in &one.disks {
+            let at = match given.places.is_empty() {
+                true => format!("/dev/{}", given.name),
+                false => given.places.join(", "),
+            };
+            lines.push(format!("  {} at {at}", given.disk));
+        }
     }
     Ok(lines.join("\n"))
 }

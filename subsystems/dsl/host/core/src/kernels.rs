@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use dsl_base_protocol::types::DistributionMemory;
+use dsl_base_protocol::types::{DiskDone, DistributionMemory};
 
 use crate::held::Held;
 use crate::orders::Kernel;
@@ -29,6 +29,8 @@ struct Now {
     /// The number of the last question about memory, and who waits for each answer.
     last: u64,
     asked: BTreeMap<u64, Sender<Vec<DistributionMemory>>>,
+    /// Who waits for something to be done with a disk of the user's.
+    disks: BTreeMap<u64, Sender<DiskDone>>,
     /// Who waits for the disks of each system to be closed.
     leaving: BTreeMap<String, Sender<String>>,
     /// Why this service ends it itself.
@@ -110,6 +112,7 @@ impl Guest {
             let mut now = lock(&self.now);
             (now.there, now.gone) = (false, true);
             now.asked.clear();
+            now.disks.clear();
             now.leaving.clear();
         }
         self.changed.notify_all();
@@ -138,6 +141,32 @@ impl Guest {
         now.asked.insert(request, answers);
         ask(request);
         Some(answer)
+    }
+
+    /// Asks with `ask`, which has the question's number, for something to be done with a disk of the user's.
+    /// `None` before the guest is there.
+    pub fn ask_disk(&self, ask: impl FnOnce(u64)) -> Option<Receiver<DiskDone>> {
+        let mut now = lock(&self.now);
+        if !now.there {
+            return None;
+        }
+        now.last += 1;
+        let (request, (answers, answer)) = (now.last, channel());
+        now.disks.insert(request, answers);
+        ask(request);
+        Some(answer)
+    }
+
+    /// Whether the first program takes messages still.
+    pub fn answers(&self) -> bool {
+        lock(&self.now).there
+    }
+
+    /// The guest did it, or says why not.
+    pub fn disk_done(&self, done: DiskDone) {
+        if let Some(waits) = lock(&self.now).disks.remove(&done.request) {
+            let _ = waits.send(done);
+        }
     }
 
     /// The guest counted the memory.

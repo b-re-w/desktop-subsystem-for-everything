@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use dsl_host_core::{layout, starting};
 
+mod disks;
 mod docker;
 mod name_times;
 mod pieces;

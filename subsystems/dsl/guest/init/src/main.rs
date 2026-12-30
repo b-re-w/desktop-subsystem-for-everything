@@ -19,6 +19,8 @@ mod cuda;
 #[path = "../../../host/cuda/src/driver.rs"]
 #[allow(dead_code)]
 mod driver;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod file_systems;
 #[path = "../../graphics/additions.rs"]
 mod graphics;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -26,6 +28,9 @@ mod jobs;
 mod parts;
 mod shown;
 
+#[cfg(target_os = "linux")]
+#[path = "attached.linux.rs"]
+mod attached;
 #[cfg(target_os = "linux")]
 #[path = "carry.linux.rs"]
 mod carry;
@@ -70,6 +75,7 @@ fn main() {
         _ => match (std::env::args().nth(1), std::env::args().nth(2)) {
             (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
             (Some(word), Some(id)) if word == export::EXPORT => export::main(&id),
+            (Some(word), _) if word == attached::DISK => attached::main(),
             _ => init::main(),
         },
     }
