@@ -64,6 +64,10 @@ message Envelope {
     Starts starts = 39;
     // Guest to host. The host answers with Opened.
     OpenLink open_link = 50;
+    // Guest to host.
+    AskPath ask_path = 51;
+    // Host to guest.
+    PathTold path_told = 52;
   }
 }
 
@@ -216,6 +220,25 @@ message OpenLink {
   string url = 3;
 }
 
+// What a path is on the other side. PathTold is the answer.
+message AskPath {
+  // Chosen by the guest; PathTold has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Towards the host, a place as in OpenApp's files: one of the host's folders by the name the kernel mounts it by, or
+  // the whole path of a file of the distribution's own. Else a path as the host writes it.
+  string path = 3;
+  bool to_host = 4;
+}
+
+message PathTold {
+  uint64 request = 1;
+  // The host's path, or the place. A path of the host's that is not whole has its separators changed alone.
+  string path = 2;
+  // Why there is none; empty when there is.
+  string error = 3;
+}
+
 // Something on the host opens a distribution's files: its file server is to connect.
 message ServeFiles {
   string distribution = 1;
@@ -301,6 +324,16 @@ message OpenShell {
   // Where it starts, as in the core's OpenShell.
   string folder = 8;
   bool folder_or_home = 9;
+  // Variables of the host's that the user has the shell get.
+  repeated Variable variables = 10;
+}
+
+message Variable {
+  string name = 1;
+  string value = 2;
+  // The paths that the value names, one or a list, by their places: the shell has the distribution's paths in place of
+  // the value.
+  repeated string places = 3;
 }
 
 // How much memory each distribution that runs uses: one MemoryUse is the answer.

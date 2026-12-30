@@ -94,6 +94,16 @@ message OpenShell {
   // not start, or with `user_or_root` it is root's and says why.
   string user = 9;
   bool user_or_root = 10;
+  // Variables of the host's that the user has the shell get.
+  repeated Variable variables = 11;
+}
+
+message Variable {
+  string name = 1;
+  string value = 2;
+  // The paths that the value names, one or a list: each a whole path of the distribution's, or one below a folder of
+  // the host's by the name the kernel mounts it by. The shell has the distribution's paths in place of the value.
+  repeated string places = 3;
 }
 
 // This connection carries the shell from here on, in the shell messages of the core's local API.

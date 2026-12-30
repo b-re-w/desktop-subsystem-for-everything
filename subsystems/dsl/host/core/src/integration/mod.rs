@@ -6,6 +6,7 @@
 //!   the place where the entries ask for them.
 //! - [`opener`]: what an entry runs.
 //! - [`shares`]: which of the host's folders and drives each distribution sees.
+//! - [`passed`]: which of the host's variables a shell gets.
 //! - [`sound`]: which app each sound of the guest is of, for the host's mixer.
 //! - `files` (Windows): the distributions' files under `\\dsx`.
 //! - [`icons`]: an app's images as the host's icon files.
@@ -34,6 +35,7 @@ pub mod icons;
 pub mod menu;
 pub mod opener;
 pub mod opening;
+pub mod passed;
 pub mod shares;
 pub mod shell_folder;
 pub mod sound;
