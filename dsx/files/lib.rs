@@ -8,6 +8,8 @@
 //! - [`file_write`]: writing a file so that a reader never sees half of it.
 //! - [`file_names`]: a name a user reads, made into a file's name every host takes.
 //! - [`disk_image`]: the disk in a raw image, a VHD or a VHDX, read and written.
+//! - `host_disk` (Windows, Linux and macOS): opens the file or the device of a disk for a guest, with the
+//!   administrator's consent for a device.
 //! - [`errno`]: Linux's error numbers, which the guest is told.
 //! - [`file_share`]: which of the user's host folders are in the guest's shared storage, and
 //!   each host's way of finding those folders and acting as their user.
@@ -51,6 +53,8 @@ pub mod guest_view;
 #[path = "held_folder.mingw.rs"]
 pub mod held_folder;
 pub mod held_folders;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod host_disk;
 pub mod image;
 #[cfg(windows)]
 #[path = "lent_file.mingw.rs"]

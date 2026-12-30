@@ -2576,6 +2576,12 @@ fn file_resize(open: u64, size: u64) -> i64 {
 }
 
 kernel_abi! {
+fn file_sector(open: u64) -> i64 {
+    with_folders(|folders| folders.sector(open))
+}
+}
+
+kernel_abi! {
 fn file_sync(open: u64) -> i64 {
     let started = std::time::Instant::now();
     let synced = with_folders(|folders| folders.sync(open).map(|()| 0));
