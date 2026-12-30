@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{
@@ -131,6 +131,26 @@ impl KeyboardTarget<State> for Focus {
     }
 }
 
+/// How soon a second press makes a double click of two, and how far from the first, in pixels.
+const DOUBLE: Duration = Duration::from_millis(500);
+const NEAR: f64 = 16.0;
+
+/// The last press of the first button.
+struct Click {
+    at: At,
+    since: Instant,
+    /// It is the second one of a double click.
+    again: bool,
+    /// The button came up where it went down, and nothing was done since.
+    done: bool,
+}
+
+impl Click {
+    fn is_near(&self, (id, x, y): At) -> bool {
+        self.at.0 == id && (self.at.1 - x).abs() < NEAR && (self.at.2 - y).abs() < NEAR
+    }
+}
+
 /// What is kept of the input between two of the host's messages.
 #[derive(Default)]
 pub struct Input {
@@ -140,6 +160,7 @@ pub struct Input {
     over: Option<i32>,
     /// The window the buttons that are down were pressed in, or the pointer was in last.
     pressed: Option<i32>,
+    click: Option<Click>,
     /// The window each finger was put down in.
     touched: HashMap<u32, i32>,
     /// The buttons down, as the host says them.
@@ -447,6 +468,7 @@ impl State {
             }
             pointer.axis(self, frame);
         } else {
+            self.follow_click((id, x, y), buttons);
             self.buttons(buttons, time);
         }
         pointer.frame(self);
@@ -454,6 +476,44 @@ impl State {
             // The host asks for the cursor of a window the pointer came into.
             self.cursor_again();
         }
+    }
+
+    /// Keeps where the first button was pressed, before the buttons down are `now_down`.
+    fn follow_click(&mut self, at: At, now_down: u32) {
+        let down = |buttons: u32| buttons & 1 != 0;
+        match (down(self.input.buttons), down(now_down)) {
+            (false, true) => {
+                let again = (self.input.click.as_ref())
+                    .is_some_and(|before| before.is_near(at) && before.since.elapsed() < DOUBLE);
+                self.input.click = Some(Click {
+                    at,
+                    since: Instant::now(),
+                    again,
+                    done: false,
+                });
+                // The input method's windows go there in an app that says no place for them.
+                self.tell_field();
+            }
+            (true, false) => {
+                if let Some(click) = &mut self.input.click {
+                    click.done = !click.again && click.is_near(at);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Where the user just clicked once in the window `id`, in pixels: what its app asks for now is
+    /// what is there.
+    pub fn clicked(&self, id: i32) -> Option<(f64, f64)> {
+        let click = self.input.click.as_ref().filter(|click| click.done)?;
+        (click.at.0 == id).then_some((click.at.1, click.at.2))
+    }
+
+    /// Where the user pressed last in the window `id`, in pixels.
+    pub fn pressed_at(&self, id: i32) -> Option<(f64, f64)> {
+        let at = self.input.click.as_ref()?.at;
+        (at.0 == id).then_some((at.1, at.2))
     }
 
     /// Presses and releases what differs from the buttons down before.
@@ -666,6 +726,10 @@ impl State {
         if key.down {
             if self.input.keys.contains(&key.code) {
                 return;
+            }
+            // What the app asks for from here on may be the key's doing.
+            if let Some(click) = &mut self.input.click {
+                click.done = false;
             }
             self.input.keys.push(key.code);
         } else {
