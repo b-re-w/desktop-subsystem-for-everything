@@ -14,9 +14,13 @@
  * A write takes the place of the one before, and the fork uses it up. A process that nobody said
  * anything of goes by its maker's name.
  *
+ *   own <text>    the next program that the writer itself runs goes by <text>, and so does what it makes
+ *
+ * is for a process that somebody else made: a service manager knows no names.
+ *
  * A name can show a process as something it is not, so root alone writes the file, and those it let
- * do so with `names`, whose children may not. SELinux keeps the file's label to the programs that
- * are to.
+ * do so with `names`, whose children may not. Whoever root gives the file open writes it as root would,
+ * as with any file. SELinux keeps the file's label to the programs that are to.
  */
 
 #include <linux/cred.h>
@@ -85,6 +89,18 @@ void hosted_program_begin(struct task_struct *task, struct mm_struct *mm)
 	mm->context.names = false;
 	mm->context.child_names = false;
 	mm->context.child_said = false;
+	mm->context.own_name = NULL;
+	/* What it said of its next program counts more than which file that is. */
+	if (task == current && maker && maker != mm) {
+		mutex_lock(&saying);
+		mm->context.name = maker->context.own_name;
+		maker->context.own_name = NULL;
+		mutex_unlock(&saying);
+		if (mm->context.name) {
+			hosted_program_task_end(task);
+			return;
+		}
+	}
 	/* The file that the process runs next has a name of its own (kernel/program_files.c). */
 	if (task == current && current->thread.runs) {
 		mm->context.name = current->thread.runs;
@@ -121,8 +137,10 @@ void hosted_program_end(struct mm_struct *mm)
 {
 	hosted_program_name_put(mm->context.name);
 	hosted_program_name_put(mm->context.child_name);
+	hosted_program_name_put(mm->context.own_name);
 	mm->context.name = NULL;
 	mm->context.child_name = NULL;
+	mm->context.own_name = NULL;
 }
 
 bool hosted_program_same(const struct mm_struct *mm, const struct mm_struct *other)
@@ -160,7 +178,22 @@ void hosted_program_tell(struct mm_struct *mm)
 								       name->text, name->length));
 }
 
-int hosted_program_say(const char *text)
+/* The next program of the running process. A thread of it that says the same at once loses. */
+static int say_own(struct mm_struct *mm, const char *text)
+{
+	struct hosted_program_name *name = hosted_program_name_new(text), *before;
+
+	if (IS_ERR(name))
+		return PTR_ERR(name);
+	mutex_lock(&saying);
+	before = mm->context.own_name;
+	mm->context.own_name = name;
+	mutex_unlock(&saying);
+	hosted_program_name_put(before);
+	return 0;
+}
+
+int hosted_program_say(const char *text, bool by_root)
 {
 	struct mm_struct *mm = current->mm;
 	struct hosted_program_name *name = NULL, *before;
@@ -168,8 +201,12 @@ int hosted_program_say(const char *text)
 
 	if (!mm)
 		return -EINVAL;
-	if (!uid_eq(current_fsuid(), GLOBAL_ROOT_UID) && !mm->context.names)
+	by_root |= uid_eq(current_fsuid(), GLOBAL_ROOT_UID);
+	if (!by_root && !mm->context.names)
 		return -EPERM;
+	/* Leave to name children is none to be another program oneself. */
+	if (str_has_prefix(text, "own "))
+		return by_root ? say_own(mm, text + strlen("own ")) : -EPERM;
 
 	if (str_has_prefix(text, "name ")) {
 		name = hosted_program_name_new(text + strlen("name "));
@@ -202,7 +239,7 @@ static ssize_t child_write(struct file *file, const char __user *from, size_t co
 	if (copy_from_user(text, from, count))
 		return -EFAULT;
 	text[count - (text[count - 1] == '\n')] = 0;
-	err = hosted_program_say(text);
+	err = hosted_program_say(text, uid_eq(file->f_cred->fsuid, GLOBAL_ROOT_UID));
 	return err ? err : count;
 }
 

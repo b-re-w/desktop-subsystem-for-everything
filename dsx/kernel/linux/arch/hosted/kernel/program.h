@@ -32,7 +32,10 @@ int hosted_named_files_end(struct hosted_named_files *said);
 void hosted_named_files_free(struct hosted_named_files *said);
 extern const struct file_operations hosted_named_files_operations;
 
-/* What the running process writes about its next child, without the line's end. */
-int hosted_program_say(const char *text);
+/*
+ * What the running process writes about its next child or its own next program, without the line's end.
+ * `by_root`: root gave it the file to write.
+ */
+int hosted_program_say(const char *text, bool by_root);
 
 #endif

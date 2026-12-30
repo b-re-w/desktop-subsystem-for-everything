@@ -152,7 +152,7 @@ x_fr2_a_program_goes_by_the_name_of_the_file_it_is_run_from(struct mm_struct *sh
 		wrong = "an app that another one runs does not go by its own name";
 	/* It says more than who forks. */
 	kthread_use_mm(shell);
-	if (!wrong && hosted_program_say("name given"))
+	if (!wrong && hosted_program_say("name given", false))
 		wrong = "root could not name a process";
 	kthread_unuse_mm(shell);
 	forks(shell, child);

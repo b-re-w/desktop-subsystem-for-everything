@@ -162,6 +162,8 @@ typedef struct {
 	bool child_names;
 	/* Whether it may say so without being root. */
 	bool names;
+	/* What the next program that the process itself runs goes by, or NULL. */
+	struct hosted_program_name *own_name;
 #endif
 } mm_context_t;
 
