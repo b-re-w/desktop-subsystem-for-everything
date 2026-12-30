@@ -10,7 +10,8 @@
 use std::sync::{Arc, Mutex};
 
 use crate::compositor::caption::CaptionBand;
-use crate::compositor::window_monitor::DesktopMonitor;
+use crate::compositor::window::desktop_screens;
+use crate::compositor::window_monitor::{DesktopMonitor, MonitorScreen};
 use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -28,6 +29,26 @@ static SLOT: Mutex<Slot> = Mutex::new((Vec::new(), None));
 
 fn slot() -> std::sync::MutexGuard<'static, Slot> {
     SLOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The screens as last measured, for a guest that follows its windows ([`desktop_screens`]), and who is told
+/// when they changed.
+type Desktops = (
+    Vec<MonitorScreen>,
+    Option<Box<dyn Fn(&[MonitorScreen]) + Send>>,
+);
+
+static DESKTOPS: Mutex<Desktops> = Mutex::new((Vec::new(), None));
+
+/// `tell` hears of the screens as such a guest is told of them, now when they were measured already, and
+/// after each change, on the main thread.
+pub fn follow_desktop(tell: impl Fn(&[MonitorScreen]) + Send + 'static) {
+    let mut desktops = DESKTOPS.lock().unwrap_or_else(|e| e.into_inner());
+    // One that is not measured yet is told when it is.
+    if !desktops.0.is_empty() {
+        tell(&desktops.0);
+    }
+    desktops.1 = Some(Box::new(tell));
 }
 
 /// The manager listens: each later measure wakes it through `changed`. It reads the screens
@@ -61,6 +82,17 @@ fn measured() {
     let screens = unsafe { measure() };
     if screens.is_empty() {
         return;
+    }
+    {
+        let mut desktops = DESKTOPS.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: on the main thread, as every measure is.
+        let now = unsafe { desktop_screens() };
+        if desktops.0 != now {
+            desktops.0 = now;
+            if let Some(tell) = &desktops.1 {
+                tell(&desktops.0);
+            }
+        }
     }
     let changed = {
         let mut slot = slot();

@@ -70,7 +70,12 @@ pub struct MacPlatform<A, P> {
     covers: Arc<Covers>,
     /// What is remembered of each app's last window.
     records: Arc<dyn AppPlaces>,
+    /// Who hears which windows there are, where somebody asked to ([`MacPlatform::telling`]).
+    listed: Option<Listed>,
 }
+
+/// Hears which tasks have a window now, in task ID order.
+pub type Listed = Box<dyn Fn(Vec<i32>) + Send>;
 
 impl<A, P> MacPlatform<A, P> {
     /// The platform: the presenter that shows the frames, where the manager's requests to the
@@ -95,7 +100,14 @@ impl<A, P> MacPlatform<A, P> {
             covers_wake,
             covers,
             records,
+            listed: None,
         }
+    }
+
+    /// The same, where `listed` hears of the windows each time the manager lists them.
+    pub fn telling(mut self, listed: Listed) -> MacPlatform<A, P> {
+        self.listed = Some(listed);
+        self
     }
 }
 
@@ -252,8 +264,11 @@ impl<A: HostedApp + Send + 'static, P: Send + 'static> Platform for MacPlatform<
         self.presenter.set_routes(&[]);
     }
 
-    /// Nothing reads the list on a Mac: on Windows it is for that host's tests.
-    fn listed(&mut self, _windows: Vec<i32>) {}
+    fn listed(&mut self, windows: Vec<i32>) {
+        if let Some(listed) = &self.listed {
+            listed(windows);
+        }
+    }
 
     fn frames_shown(&mut self) -> u64 {
         self.presenter.frames_shown()
@@ -311,6 +326,10 @@ impl<A: HostedApp + Send + 'static, P: Send + 'static> Platform for MacPlatform<
     }
 
     fn caption_band_at(&mut self, dpi: u32) -> CaptionBand {
+        if A::guest().follows_windows {
+            // Its title bar is above what the app draws, not over it.
+            return CaptionBand::default();
+        }
         super::screens::band_at(dpi)
     }
 
