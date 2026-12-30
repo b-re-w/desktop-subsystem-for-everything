@@ -1026,7 +1026,10 @@ jobs:
       # DSL's state is in a folder with a short name, as a user's is: the name of a socket on
       # Linux is at most 107 bytes. One that is still running after ten minutes, or after the
       # seconds the step names, is stopped, and on Windows says first where each of its threads is.
+      # Whatever failed before this leaves out all that comes after it: a test that fails keeps no other from
+      # running, but none runs on a computer that is not ready, or that has another processor than was asked for.
       - name: Say how a test on Ubuntu runs
+        id: ready
         env:
           ONLY: ${{ matrix.desktop && 'two::x_fr39_' || inputs.only }}
           DESKTOP: ${{ matrix.desktop }}
@@ -1094,92 +1097,92 @@ jobs:
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_nfr1_a_distribution_comes_up_and_runs_only_what_an_app_needs
 
       - name: Open shells in Ubuntu
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run
 
       - name: Open a shell in the current folder
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named
 
       # It sets the computer's time zone, and back as it ends.
       - name: Have Ubuntu in the computer's time zone
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh zones::l_fr1_a_distribution_is_in_the_hosts_time_zone_and_follows_it
 
       - name: Find what Ubuntu writes among the host's files
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_x_fr6_what_the_user_writes_is_in_files_of_the_host_and_its_room_comes_back
 
       - name: Open an Ubuntu that has the disk of DSL's first builds
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_a_distribution_with_the_old_disk_opens_with_all_its_files
 
       - name: Encrypt a disk in a file with Ubuntu's own tools
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_the_users_own_tools_encrypt_a_disk_in_a_file
 
       - name: Export Ubuntu and import it under another name
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_an_exported_distribution_is_the_same_under_another_name
 
       - name: Make a distribution of a file that the user has
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr14_a_distribution_is_made_of_a_file_that_the_user_has
 
       - name: Move Ubuntu to another folder and limit its size
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh tarballs::l_fr15_a_distribution_is_the_same_in_another_folder_and_keeps_to_its_limit
 
       - name: Reach the network from Ubuntu
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh x_fr7_l_fr6_a_distribution_reaches_the_network_and_its_names
 
       - name: Reach a server in Ubuntu at the host's localhost
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh x_fr7_a_server_in_a_distribution_is_reached_at_the_hosts_localhost
 
       - name: Turn a port of Ubuntu off and move it
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh l_fr20_a_distributions_port_is_listed_turned_off_and_moved
 
       - name: Install packages in Ubuntu
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_l_fr6_apt_installs_packages_and_their_programs_and_services_run
 
       - name: Open a Wayland app and an X11 app of Ubuntu
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_a_wayland_app_and_an_x11_app_each_open_one_window
 
       - name: Open apps of Ubuntu that draw with Vulkan and OpenGL
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         # The renderer and the window manager each say what a frame has at a few points, so a window
         # without its picture shows where it was lost.
@@ -1188,37 +1191,37 @@ jobs:
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_picture 900
 
       - name: Open apps from a shell of Ubuntu
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_l_fr6_an_app_that_a_shell_starts_opens_its_window
 
       - name: Open X11 apps in Ubuntu without an X server
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows::l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server
 
       - name: Start the services the user turned on in Ubuntu
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them
 
       - name: Run programs of Windows from Ubuntu
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows_programs::l_fr18_a_program_of_windows_runs_from_the_shell
 
       - name: Give programs of Windows the terminal of Ubuntu's shell
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
         working-directory: subsystems/dsl
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh windows_programs::l_fr18_a_program_of_windows_has_the_shells_terminal
 
       - name: Run Docker in Ubuntu
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 65
         run: bash ../../.scratch/dsl-boot/test.sh docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl 2400
@@ -1226,7 +1229,7 @@ jobs:
       # What the same computer needs for it without DSL, beside what the test above measured.
       - name: Time a container of the runner's own Docker
         if: >-
-          ${{ !cancelled() && runner.os == 'Linux' && !matrix.desktop && contains(
+          ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && !matrix.desktop && contains(
           'docker::l_fr21_docker_from_the_distributions_packages_works_as_in_wsl', inputs.only) }}
         continue-on-error: true
         run: |
@@ -1241,33 +1244,33 @@ jobs:
       # From the publisher's server, as for a user: once to find what a first start reads, once with
       # the whole image and once in pieces.
       - name: Use an Ubuntu that comes in pieces
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 65
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr36_a_distribution_in_pieces_is_first_used_no_later_than_a_whole_one 2400
 
       # It needs the list as the step before leaves it.
       - name: Keep what the user installs in an Ubuntu that comes in pieces
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 45
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr38_what_the_user_installs_is_kept_with_what_it_needs 1200
 
       - name: Remove and add features of an Ubuntu that comes in pieces
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 45
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr38_features_go_and_come_while_the_distribution_runs 1200
 
       - name: Run what ran before without the publisher's server
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 45
         run: bash ../../.scratch/dsl-boot/test.sh pieces::x_fr37_without_a_connection_runs_what_ran_before_and_what_the_user_added 1200
 
       # With what a first start reads in it, as a release has it.
       - name: Keep the list of Ubuntu's pieces
-        if: ${{ !cancelled() && !matrix.desktop }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !matrix.desktop }}
         uses: actions/upload-artifact@v4
         with:
           name: dsl-pieces-recorded-${{ matrix.os }}
@@ -1277,7 +1280,7 @@ jobs:
 
       # It downloads the second one from its publisher, as for a user.
       - name: Run two distributions side by side
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
         timeout-minutes: 55
         run: bash ../../.scratch/dsl-boot/test.sh two::l_fr10_l_fr11_l_fr13_l_fr19_two_distributions_each_go_their_own_way 1800
@@ -1315,7 +1318,7 @@ jobs:
       # The kernel places a program at random, so the start above may not meet a clash with the
       # host's pages. This one meets it every time.
       - name: Run a program in place of another
-        if: ${{ !cancelled() && runner.os == 'Linux' && !matrix.desktop }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && !matrix.desktop }}
         working-directory: dsx
         run: |
           export DSX_TEST_KERNEL_IMAGE="$GITHUB_WORKSPACE/.scratch/dsl-boot/programs/vmlinux"
@@ -1325,7 +1328,7 @@ jobs:
             x_fr4_a_program_runs_in_place_of_another_wherever_the_kernel_puts_it
 
       - name: Say where the graphics renderer crashed
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' && !inputs.only_windows }}
         shell: pwsh
         run: |
           $arch = '${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}'
@@ -1339,7 +1342,7 @@ jobs:
 
       # What a program says of where it ended is read with the program itself.
       - name: Keep DSL's programs of a failed run
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: dsl-programs-${{ matrix.os }}${{ matrix.desktop && format('-{0}', matrix.desktop) }}
