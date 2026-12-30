@@ -195,6 +195,12 @@ pub fn host_name_of(id: &str, settings: &Settings, host: Option<&str>) -> String
         .unwrap_or_else(|| id.replace(['.', JOINS], "-"))
 }
 
+/// What the host's SSH calls the system `id`: a `+` stands for something else in the names that editors make
+/// of it.
+pub fn ssh_name(id: &str) -> String {
+    format!("{}.dsl", id.replace(JOINS, "."))
+}
+
 /// `settings` of a desktop with files of its own, which is added to a distribution: one that was
 /// given no name has `distribution`, the name that was set for that one, if one was.
 pub fn with_name_of(mut settings: Settings, distribution: Option<&str>) -> Settings {

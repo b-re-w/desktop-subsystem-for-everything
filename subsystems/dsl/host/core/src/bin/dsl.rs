@@ -70,6 +70,9 @@
 //!                          distribution's, unless it is in the host user's home, in a shared
 //!                          folder or on a drive other than the one at `/`; a relative path is
 //!                          always the host's
+//! dsl ssh <id>             what SSH's client runs for the name `<id>.dsl`, which an editor or an IDE that
+//!                          knows SSH opens a distribution by: its SSH server, over this program's input
+//!                          and output. No port is open, and the server ends with the connection
 //! dsl share <id>           the host's folders and drives a distribution sees
 //! dsl share <id> <what> on|off
 //!                          turns one on or off: `drives`, a standard folder (`Documents`), or
@@ -199,6 +202,7 @@ fn main() -> ExitCode {
             let asked = ShellWords::parse(rest).unwrap_or_default();
             return ended(commands::shell(&state, &asked));
         }
+        (Some(state), ["ssh", id]) => return ended(commands::ssh(&state, id)),
         (Some(state), ["share", id]) => shared(&state, id),
         (Some(state), ["share", id, what, "on"]) => share(&state, id, what, true),
         (Some(state), ["share", id, what, "off"]) => share(&state, id, what, false),
@@ -237,7 +241,7 @@ fn main() -> ExitCode {
              dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | dsl first-user <id> | \
              dsl set-up-user <id> [<user>] | dsl open-terminal <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
-             dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
+             dsl ssh <id> | dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \
              dsl update [--check [--json] | --stop] | dsl --version | dsl settings | {} | {} | {} | {}",
                 file_commands::USAGE,
                 cuda_packages::USAGE,

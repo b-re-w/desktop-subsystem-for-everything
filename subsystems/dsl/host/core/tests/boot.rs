@@ -23,6 +23,7 @@ use dsl_host_core::{layout, starting};
 
 mod disks;
 mod docker;
+mod editors;
 mod links;
 mod name_times;
 mod pieces;

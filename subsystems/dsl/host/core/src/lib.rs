@@ -118,6 +118,7 @@ pub mod session;
 pub mod session_end;
 pub mod settings;
 pub mod shells;
+pub mod ssh;
 pub mod starting;
 pub mod system_pieces;
 pub mod systems;
