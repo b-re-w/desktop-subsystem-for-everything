@@ -176,9 +176,14 @@ class Bundles(unittest.TestCase):
         self.assertIn("graphics.txt", self.read("windows", "NOTICE.txt"))
         for part in ("gfxstream", "Mesa", "libdrm", "GLM", "RenderDoc", "ANGLE"):
             self.assertIn(part, self.read("windows", "graphics.txt"))
+            self.assertIn(part, self.read("macos", "graphics.txt"))
+        for part in ("MoltenVK", "Vulkan-Loader", "SPIRV-Cross", "cereal", "cJSON"):
+            self.assertIn(part, self.read("macos", "vulkan-macos.txt"))
+        for text in ("graphics.txt", "vulkan-macos.txt"):
+            self.assertIn(text, self.read("macos", "NOTICE.txt"))
+            self.assertNotIn(text, self.names("linux"))
         for host in ("linux", "macos"):
             self.assertNotIn("WinFsp", self.read(host, "NOTICE.txt"))
-            self.assertNotIn("graphics.txt", self.names(host))
 
     def test_x_nfr6_the_sources_a_notice_offers_are_files_of_the_release(self):
         published = set(os.environ["RELEASE_FILES"].split())

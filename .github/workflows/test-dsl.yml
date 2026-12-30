@@ -8,7 +8,7 @@
 #     its disk with the publisher's image, and the disk of one that comes in pieces with the
 #     publisher's squashfs
 #   driver (x86_64, arm64) builds the Vulkan driver of the guest, which draws on the host's GPU
-#   renderer (Windows on x64 and arm64) builds gfxstream's renderer, which dsl-gfx.exe has inside it
+#   renderer (Windows on x64 and arm64, and macOS) builds gfxstream's renderer, which dsl-gfx has inside it
 #   x-server (x86_64, arm64) builds the X server for distributions that have none, and starts it
 #   hosts asks GitHub's Windows on ARM64 for a hypervisor, and says in its log what it answers
 #   boot (Linux on x86_64 and arm64, Windows on x86_64, and Windows on ARM64 once it has a
@@ -634,6 +634,52 @@ jobs:
         with:
           name: dsl-renderer-probe-${{ matrix.arch }}
           path: .scratch/renderer/dist/test/dsx_window_copy_probe.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  renderer-macos:
+    name: Build the graphics renderer (macOS, arm64)
+    if: ${{ !inputs.only_windows }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      # The app that says the oldest macOS the package is for.
+      DSX_GFX_APP_PLIST: ${{ github.workspace }}/apps/settings/macos/packaging/Info.plist
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Vulkan loader, its headers, MoltenVK, Ninja and ccache
+        run: brew install vulkan-loader vulkan-headers molten-vk ninja ccache
+
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/ccache
+          key: dsl-renderer-ccache-macos-${{ hashFiles('dsx/hal/graphics/renderer/**', 'dsx/hal/graphics/include/**', 'patches/gfxstream/*.patch', 'patches/aemu/*.patch') }}
+          restore-keys: dsl-renderer-ccache-macos-
+
+      - name: Build the renderer
+        run: bash dsx/hal/graphics/renderer/build-macos.sh .scratch .scratch/renderer
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Upload the renderer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-renderer-arm64-macos
+          path: .scratch/renderer/dist/lib
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
 

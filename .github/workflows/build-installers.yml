@@ -525,6 +525,21 @@ jobs:
           name: dsl-x-server-arm64
           path: .scratch/guest/x-server
 
+      - name: Download the guest's graphics driver
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-graphics-driver-arm64
+          path: .scratch/guest/graphics
+
+      - name: Download the graphics renderer
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-renderer-arm64-macos
+          path: .scratch/renderer
+
+      - name: Install the Vulkan the package has
+        run: brew install vulkan-loader molten-vk
+
       - name: Write the licences
         run: |
           python3 subsystems/dsl/host/packaging/licenses/notices.py .scratch/licenses --version "$VERSION" \
@@ -538,6 +553,7 @@ jobs:
 
       - name: Build the package
         run: |
+          export DSX_GFX_BACKEND_DIR="$PWD/.scratch/renderer"
           for version in $VERSION $NEXT; do
             programs="$PWD/.scratch/programs-$version"
             bash .github/scripts/installer/build-programs.sh "$version" "$programs"
@@ -549,7 +565,7 @@ jobs:
             bash subsystems/dsl/host/packaging/macos/build-package.sh --version "$version" ${settings[@]+"${settings[@]}"} \
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
               --first-files .scratch/guest/dsl-first-files.cpio --x-server .scratch/guest/x-server \
-              --licenses .scratch/licenses
+              --graphics .scratch/guest/graphics --licenses .scratch/licenses
           done
 
       - name: Write the list of the update's test

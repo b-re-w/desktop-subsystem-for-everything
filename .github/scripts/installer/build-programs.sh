@@ -29,6 +29,13 @@ case "$subsystem" in
         # The programs of the apps' windows; on Linux the service has them.
         if [[ "$(uname)" = Darwin ]]; then
             cp target/release/{dsl-wm,dsl-app-window} "$folder"
+            # Only the program that draws has the renderer in it.
+            [[ -n "${DSX_GFX_BACKEND_DIR:-}" ]] || {
+                echo "DSX_GFX_BACKEND_DIR names no folder of dsx/hal/graphics/renderer/build-macos.sh (dist/lib)" >&2
+                exit 1
+            }
+            cargo build --release -p dsl-gfx --features gfxstream --target-dir target/renderer
+            cp target/renderer/release/dsl-gfx "$folder"
         fi
         if [[ "$(uname)" = Linux ]]; then
             (cd "$root/dsx" && cargo build --release -p dsx-process --bin dsx-process-guard)

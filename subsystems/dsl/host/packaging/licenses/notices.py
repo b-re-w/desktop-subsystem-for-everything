@@ -19,7 +19,9 @@ For DSL it writes:
                     as the Rust that builds the package comes with them
     guest-libraries.txt
                     the licences of the C libraries in the guest's first files
-    graphics.txt    with --windows: the licences of what draws for the apps that use the GPU
+    graphics.txt    with --windows, and on macOS: the licences of what draws for the apps that use the GPU
+    vulkan-macos.txt
+                    on macOS: the licences of the Vulkan it draws with
     x-server.txt    the licences of the X server for distributions without one, and of its
                     libraries
     wix-ms-rl.txt   with --windows: the licence of the engine of setup.exe
@@ -54,6 +56,7 @@ PROGRAMS = {
     "subsystems/dsl": {
         "host": ["dsl-host-core", "dsl-host-cuda", "dsl-host-kernel"],
         "windows": ["dsl-setup-actions", "dsl-gfx"],
+        "macos": ["dsl-gfx"],
         "guest": ["dsl-init", "dsl-integration", "dsl-run"],
         "distribution": ["dsl-compositor", "dsl-guest-cuda", "dsl-guest-nvml"],
     },
@@ -372,6 +375,15 @@ def notice(windows: bool, glibc: str, target: str, version: str) -> str:
     ]
     if glibc:
         parts += glibc_notice("dsl", glibc, target, commit, version)
+    if "apple" in target:
+        parts += [
+            "",
+            "gfxstream, Mesa and what they are made of, in dsl-gfx and graphics/libvulkan_dsl.so",
+            "    graphics.txt says which of them is in which, where they are from, and has their licences.",
+            "",
+            "The Vulkan loader and MoltenVK, in vulkan",
+            "    vulkan-macos.txt has their licences.",
+        ]
     if windows:
         winfsp = json.loads((HERE.parent / "windows/winfsp.json").read_text(encoding="utf-8"))
         parts += [
@@ -419,6 +431,8 @@ def main():
         sides.append(("windows", options.host))
     if "linux" in options.host:
         sides.append(("linux", options.host))
+    if "apple" in options.host:
+        sides.append(("macos", options.host))
     crates = {}
     for workspace, programs in OTHERS.get(options.of, PROGRAMS).items():
         for side, target in sides:
@@ -449,6 +463,9 @@ def main():
     if options.glibc:
         shutil.copyfile(HERE / "lgpl-2.1.txt", options.folder / "lgpl-2.1.txt")
         shutil.copyfile(options.glibc / "copyright", options.folder / "glibc.txt")
+    if options.of == "dsl" and "apple" in options.host:
+        for text in ("graphics.txt", "vulkan-macos.txt"):
+            shutil.copyfile(HERE / text, options.folder / text)
     if options.windows:
         for text in ("wix-ms-rl.txt", *(["winfsp.txt", "graphics.txt"] if options.of == "dsl" else [])):
             shutil.copyfile(HERE / text, options.folder / text)

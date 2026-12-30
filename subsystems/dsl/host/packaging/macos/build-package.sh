@@ -3,7 +3,8 @@
 #
 #   build-package.sh --version <x.y.z[-dev.n]> --out <folder> --programs <folder>
 #                    --kernel <vmlinux> --first-files <cpio>
-#                    --x-server <folder of guest/x11/server.sh> --licenses <folder of notices.py>
+#                    --x-server <folder of guest/x11/server.sh>
+#                    --graphics <folder of guest/graphics/driver.sh> --licenses <folder of notices.py>
 #                    [--settings <DSX Settings.app>]
 #                    [--pieces <folder of the lists of system-pieces.sh>]
 #
@@ -24,7 +25,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-version= out= programs= kernel= first_files= x_server= licenses= settings= pieces=
+version= out= programs= kernel= first_files= x_server= graphics= licenses= settings= pieces=
 
 die() { echo "build-package.sh: $*" >&2; exit 1; }
 
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
         --kernel) kernel="$2" ;;
         --first-files) first_files="$2" ;;
         --x-server) x_server="$2" ;;
+        --graphics) graphics="$2" ;;
         --licenses) licenses="$2" ;;
         --settings) settings="$2" ;;
         --pieces) pieces="$2" ;;
@@ -54,7 +56,7 @@ rm -rf "$work"
 mkdir -p "$stage/lib/dsl/bin" "$stage/lib/dsl/packaging" "$stage/bin" "$stage/share/doc/dsl" "$work/resources"
 
 # --- What an installed DSL opens, by the names it opens it with.
-for program in dsl dsl-hostd dsl-open dsl-wm dsl-app-window dsl-kernel dsl-process; do
+for program in dsl dsl-hostd dsl-open dsl-wm dsl-app-window dsl-gfx dsl-kernel dsl-process; do
     [[ -s "$programs/$program" ]] || die "the package would be without $program"
     install -m 0755 "$programs/$program" "$stage/lib/dsl/bin/"
 done
@@ -70,12 +72,22 @@ for file in Xwayland xkbcomp xkb/rules/evdev dri/swrast_dri.so; do
 done
 cp -r "$x_server" "$stage/lib/dsl/bin/x-server"
 chmod -R u=rwX,go=rX "$stage/lib/dsl/bin/x-server"
+# The Vulkan driver of the distributions' programs, and the Vulkan of this Mac that dsl-gfx draws with.
+[[ -s "$graphics/libvulkan_dsl.so" ]] || die "the package would be without the graphics driver"
+install -d "$stage/lib/dsl/bin/graphics"
+install -m 0644 "$graphics/libvulkan_dsl.so" "$stage/lib/dsl/bin/graphics/"
+vulkan="$stage/lib/dsl/bin/vulkan"
+bash "$here/../../../../../dsx/hal/graphics/renderer/bundle-vulkan.sh" "$stage/lib/dsl/bin/dsl-gfx" \
+    "$vulkan" "@executable_path/vulkan" "$vulkan/MoltenVK_icd.json" .
+for file in libvulkan.dylib libMoltenVK.dylib MoltenVK_icd.json; do
+    [[ -s "$vulkan/$file" ]] || die "the package would be without vulkan/$file"
+done
 # The lists of the distributions that come in pieces.
 [[ -z "$pieces" ]] || install -m 0644 "$pieces"/*.pieces "$stage/lib/dsl/bin/"
 install -m 0755 "$here/dsl" "$stage/bin/dsl"
 install -m 0755 "$here/../unix/every-user.sh" "$here/../unix/install-update.sh" \
     "$here/uninstall.sh" "$here/open-settings.sh" "$stage/lib/dsl/packaging/"
-for text in NOTICE.txt LICENSE.txt gpl-2.0.txt crates.txt rust-library.html guest-libraries.txt x-server.txt; do
+for text in NOTICE.txt LICENSE.txt gpl-2.0.txt crates.txt rust-library.html guest-libraries.txt x-server.txt graphics.txt vulkan-macos.txt; do
     [[ -s "$licenses/$text" ]] || die "the package would be without $text"
     install -m 0644 "$licenses/$text" "$stage/share/doc/dsl/"
 done
@@ -91,6 +103,15 @@ for program in dsl-kernel dsl-process; do
     codesign --force "$stamp" --options runtime --entitlements "$here/dsl.entitlements" \
         --sign "$identity" "$stage/lib/dsl/bin/$program"
 done
+
+for library in "$vulkan"/*.dylib; do
+    codesign --force "$stamp" --sign "$identity" "$library"
+done
+# Signed ad hoc a program has no team, and macOS lets one load only libraries of its own team's.
+teamless=()
+[[ "$identity" != - ]] || teamless=(--entitlements "$here/dsl-gfx.entitlements")
+codesign --force "$stamp" --options runtime ${teamless[@]+"${teamless[@]}"} \
+    --sign "$identity" "$stage/lib/dsl/bin/dsl-gfx"
 
 if [[ -n "$settings" ]]; then
     [[ -s "$settings/Contents/Info.plist" ]] || die "the package would be without the settings app"
