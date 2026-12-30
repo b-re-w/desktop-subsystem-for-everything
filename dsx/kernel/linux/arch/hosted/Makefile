@@ -224,6 +224,11 @@ ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
 LDFLAGS_vmlinux += --wrap=drm_trace_init --wrap=param_ops_ulong
 endif
 
+# Which file a program is to run from, in kernel/program_files.c.
+ifdef CONFIG_HOSTED_PROGRAM_FILES
+LDFLAGS_vmlinux += --wrap=security_file_open
+endif
+
 # A rule of the audit and the name of a label are each one security module's, where two that have labels
 # are at work, in security/labels.c.
 ifdef CONFIG_HOSTED_SELINUX_AND_APPARMOR
