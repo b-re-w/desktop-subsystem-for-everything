@@ -143,14 +143,10 @@ fn converted(wanted: &Wanted<'_>) -> Result<String, String> {
 }
 
 pub fn main(words: &[OsString]) -> Result<(), String> {
-    let (text, wanted) = match parse(words)? {
-        None => (USAGE.to_owned(), None),
-        Some(wanted) => (
-            converted(&wanted).map_err(|why| format!("{}: {why}", wanted.path))?,
-            Some(wanted),
-        ),
+    let text = match parse(words)? {
+        None => USAGE.to_owned(),
+        Some(wanted) => converted(&wanted).map_err(|why| format!("{}: {why}", wanted.path))?,
     };
-    drop(wanted);
     writeln!(std::io::stdout(), "{text}").map_err(|why| why.to_string())
 }
 
