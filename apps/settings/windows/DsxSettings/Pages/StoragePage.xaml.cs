@@ -18,6 +18,14 @@ public partial class StoragePage : InstancePage
 
     private async void OnRefresh(object sender, RoutedEventArgs e) => await Instance.Usage.AskAsync();
 
+    private async void OnDetach(object sender, RoutedEventArgs e)
+    {
+        if (RowOf<AttachedDiskRow>(sender) is { } disk)
+        {
+            await disk.DetachAsync();
+        }
+    }
+
     private async void OnMove(object sender, RoutedEventArgs e)
     {
         if (FolderPicker.Pick(Window.GetWindow(this)!) is { } folder

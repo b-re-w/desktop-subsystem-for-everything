@@ -134,6 +134,8 @@ public sealed class InstanceRow : Row<Instance>
     public ObservableCollection<FolderRow> Folders { get; } = new();
     public ObservableCollection<DesktopRow> Desktops { get; } = new();
     public bool HasDesktops => Desktops.Count > 0;
+    public ObservableCollection<AttachedDiskRow> AttachedDisks { get; } = new();
+    public bool HasAttachedDisks => AttachedDisks.Count > 0;
     public FeatureList Features { get; }
     public Usage Usage { get; }
     public UpdateRow Update { get; }
@@ -156,15 +158,18 @@ public sealed class InstanceRow : Row<Instance>
     {
         Options.Show(Value.Options, option => option.Name, option => new OptionRow(this, _text, option));
         Pick(UserOptions, name => name == "default-user");
-        Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf");
+        Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf" or "proxy");
         Pick(GpuOptions, name => name == "cuda-runtime");
         Pick(GeneralOptions, name =>
-            name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "cuda-runtime"));
+            name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "proxy"
+                or "cuda-runtime"));
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));
         Desktops.Show(Value.Desktops ?? Array.Empty<Desktop>(), desktop => desktop.Id,
             desktop => new DesktopRow(this, _text, desktop));
+        AttachedDisks.Show(Value.Disks ?? Array.Empty<AttachedDisk>(), disk => disk.Disk,
+            disk => new AttachedDiskRow(this, disk));
         Features.Value = Value.Features;
         Usage.Told();
     }
@@ -190,6 +195,15 @@ public sealed class InstanceRow : Row<Instance>
             _failed(why);
         }
         return why is null;
+    }
+
+    /// <summary>Has the subsystem do what is of no system by its name.</summary>
+    internal async Task TellAsync(params string[] words)
+    {
+        if (await Program.DoAsync(words) is { } why)
+        {
+            _failed(why);
+        }
     }
 
     internal void Refuse(string why) => _failed(why);
@@ -696,4 +710,22 @@ public sealed class FolderRow : Row<string>
     public string Path => Value;
 
     public Task RemoveAsync() => _owner.DoAsync("share", Value, "off");
+}
+
+/// <summary>A disk that the user gave the system with <c>mount</c>.</summary>
+public sealed class AttachedDiskRow : Row<AttachedDisk>
+{
+    private readonly InstanceRow _owner;
+
+    public AttachedDiskRow(InstanceRow owner, AttachedDisk value) : base(value) => _owner = owner;
+
+    public string Disk => Value.Disk;
+
+    public string Where => Value.Where;
+
+    protected override bool Same(AttachedDisk before, AttachedDisk after) =>
+        (before.Disk, before.Where) == (after.Disk, after.Where);
+
+    /// <summary>Has the computer have it back, once all that was written is on it.</summary>
+    public Task DetachAsync() => _owner.TellAsync("unmount", Value.Disk);
 }

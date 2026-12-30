@@ -1,11 +1,22 @@
 //! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
-//! `sound`, `session`, `folder <user> [anew]`, `installed` and `starts`.
+//! `sound`, `session`, `folder <user> [anew]`, `installed` and `starts`. By the names of
+//! `dsl_integration::browser` it opens a link for a program of the distribution, and as `dsl-path` it converts a path.
 
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut words: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let started_as = (!words.is_empty()).then(|| words.remove(0));
+    if dsl_integration::path::is_called(started_as.as_deref()) {
+        return ended(
+            dsl_integration::path::NAME,
+            dsl_integration::path::main(&words),
+        );
+    }
+    if let Some(name) = dsl_integration::links::name(started_as.as_deref()) {
+        return ended(name, dsl_integration::links::main(name, &words));
+    }
     let done = match words
         .split_first()
         .map(|(word, rest)| (word.to_str(), rest))
@@ -31,10 +42,15 @@ fn main() -> ExitCode {
                 .into(),
         ),
     };
+    ended("dsl-integration", done)
+}
+
+#[cfg(target_os = "linux")]
+fn ended(name: &str, done: Result<(), String>) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("dsl-integration: {why}");
+            eprintln!("{name}: {why}");
             ExitCode::FAILURE
         }
     }

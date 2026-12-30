@@ -290,6 +290,11 @@ pub fn leave_out(entries: &mut Vec<Entry>, settings: &Settings) {
             | Entry::OverlaidLink { path, .. } => !crate::cuda::is_instead(path),
             Entry::Mask { .. } | Entry::Hidden { .. } => true,
         });
+        for entry in entries {
+            if let Entry::File { path, text } = entry {
+                crate::cuda::without_instead(path, text);
+            }
+        }
     }
 }
 

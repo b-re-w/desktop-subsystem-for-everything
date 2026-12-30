@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use dsl_base_protocol::types::{
-    AskMemory, DisksRemoved, DistributionMemory, HostIdle, MemoryUse, OpenShell, PowerOff,
-    RemoveDisks, SettingsRead, StartDistribution, StopDistribution,
+    AskMemory, DisksRemoved, DistributionMemory, HostIdle, HostProxy, MemoryUse, OpenShell,
+    PowerOff, RemoveDisks, SettingsRead, StartDistribution, StopDistribution,
 };
 use dsl_base_protocol::Body;
 use dsx_api::answers::Owed;
 use dsx_transport::Connection;
 
+use crate::disks::Disks;
 use crate::exports::Exports;
 use crate::held::Pieces;
 use crate::integration::is_sandbox;
@@ -50,12 +51,13 @@ pub struct Joined {
 type Came = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 pub struct Power {
-    state: PathBuf,
-    session: Arc<Session>,
-    shells: Arc<Shells>,
+    pub(crate) state: PathBuf,
+    pub(crate) session: Arc<Session>,
+    pub(crate) shells: Arc<Shells>,
     looking: Arc<Looking>,
     joined: OnceLock<Joined>,
-    kernels: Arc<Kernels>,
+    pub(crate) kernels: Arc<Kernels>,
+    pub(crate) disks: Disks,
     starts: OnceLock<Box<dyn Starts>>,
     pieces: Arc<Pieces>,
     exports: Arc<Exports>,
@@ -65,6 +67,8 @@ pub struct Power {
     last_why: Mutex<Option<String>>,
     /// Whether nobody uses the host.
     is_idle: Mutex<bool>,
+    /// Whether the host's user goes through a proxy.
+    has_proxy: Mutex<bool>,
 }
 
 impl Power {
@@ -82,6 +86,7 @@ impl Power {
             looking,
             joined: OnceLock::new(),
             kernels,
+            disks: Disks::default(),
             starts: OnceLock::new(),
             pieces: Arc::new(Pieces::new(state)),
             exports: Arc::default(),
@@ -89,6 +94,7 @@ impl Power {
             first: Mutex::default(),
             last_why: Mutex::default(),
             is_idle: Mutex::default(),
+            has_proxy: Mutex::default(),
         }
     }
 
@@ -230,6 +236,7 @@ impl Power {
         if let Some(held) = guest.held() {
             held.over();
         }
+        self.disks_are_gone(&guest.kernel);
         self.shells.guest_is_gone(&guest.kernel);
         let (left, written) = {
             let mut kernels = self.kernels.now();
@@ -445,16 +452,31 @@ impl Power {
     pub fn guest_is_there(&self, guest: &Guest) {
         {
             let is_idle = self.is_idle.lock().unwrap_or_else(PoisonError::into_inner);
+            let has_proxy = self
+                .has_proxy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let wanted = guest.is_there();
             if *is_idle {
                 self.tell_idle(guest, true);
             }
-            drop(is_idle);
+            // Before it is told to start anything, whose services read it once.
+            if *has_proxy {
+                self.tell_proxy(guest, true);
+            }
+            drop((is_idle, has_proxy));
             for (id, export) in wanted {
                 self.tell_start(&id, export);
             }
         }
         self.came(|| Ok(()));
+    }
+
+    /// The user opened an app of the distribution `id`, which runs.
+    pub fn app_opens(&self, id: &str) {
+        if let Some(guest) = self.kernels.of(id) {
+            guest.orders.app_opens();
+        }
     }
 
     /// Nobody uses the host any more, or somebody does again: the distributions' own jobs start in
@@ -466,6 +488,24 @@ impl Power {
         for guest in self.kernels.all() {
             self.tell_idle(&guest, idle);
         }
+    }
+
+    /// The host's user goes through a proxy from now on, or through none.
+    pub fn host_has_proxy(&self, is_there: bool) {
+        let mut has_proxy = self
+            .has_proxy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *has_proxy = is_there;
+        // One that only starts hears it once it is there.
+        for guest in self.kernels.all() {
+            self.tell_proxy(&guest, is_there);
+        }
+    }
+
+    fn tell_proxy(&self, guest: &Guest, is_there: bool) {
+        self.shells
+            .tell_guest(&guest.kernel, Body::HostProxy(HostProxy { is_there }));
     }
 
     fn tell_idle(&self, guest: &Guest, idle: bool) {
@@ -791,9 +831,12 @@ pub mod tests {
         assert!(power.session.is_on("a") && !power.session.is_over());
         // The host's word goes to those that are there, and to the next one as it comes.
         power.host_is_idle(true);
+        power.host_has_proxy(true);
         power.start("b").unwrap();
         let (_b, mut other) = there(&power, &kernels);
         assert_eq!(told(&mut other), Body::HostIdle(HostIdle { idle: true }));
+        let proxy = Body::HostProxy(HostProxy { is_there: true });
+        assert_eq!(told(&mut other), proxy);
         assert_eq!(started(&mut other).id, "b");
         off(&power, &a);
         std::fs::remove_dir_all(state).unwrap();

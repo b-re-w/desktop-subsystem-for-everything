@@ -30,6 +30,7 @@ mod joined;
 mod launch;
 mod memory;
 pub mod packages;
+mod service;
 mod sharing;
 mod tables;
 

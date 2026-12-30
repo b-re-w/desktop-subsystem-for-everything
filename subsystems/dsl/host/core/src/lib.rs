@@ -11,6 +11,7 @@
 //! - `cuda`: CUDA on the host's GPU, where the host has it (Windows and Linux).
 //! - [`data_files`]: where all that a distribution writes is.
 //! - [`disk_use`]: how much of the host's disk a distribution takes.
+//! - [`disks`]: the disks of the host that the user gives a distribution.
 //! - [`distros`]: the distributions DSL offers and the ones a user installed.
 //! - [`export`]: writes a distribution to a tarball.
 //! - [`exports`]: passes a tarball from the guest to whoever exports.
@@ -73,6 +74,7 @@ pub mod cuda_packages;
 pub mod data_files;
 pub mod desktops;
 pub mod disk_use;
+pub mod disks;
 pub mod distros;
 pub mod export;
 pub mod exports;
@@ -109,12 +111,14 @@ pub mod ports;
 pub mod power;
 pub mod processes;
 pub mod programs;
+pub mod publisher;
 pub mod running;
 pub mod service;
 pub mod session;
 pub mod session_end;
 pub mod settings;
 pub mod shells;
+pub mod ssh;
 pub mod starting;
 pub mod system_pieces;
 pub mod systems;

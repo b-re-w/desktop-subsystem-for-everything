@@ -114,6 +114,21 @@ public struct Instance: Decodable, Equatable, Sendable {
     public var limit: Int64?
     /// Whether its first settings were gone through or left for later.
     public var guided: Bool?
+    /// The disks of the computer's that it has while it runs.
+    public var disks: [AttachedDisk]?
+}
+
+/// A disk of the computer's, or the file of one, that the user gave a system.
+public struct AttachedDisk: Decodable, Equatable, Sendable {
+    public var disk: String
+    public var name: String
+    public var places: [String]
+
+    /// Where the system has it: what of it is mounted, or the disk itself.
+    public var place: String { places.isEmpty ? "/dev/" + name : places.joined(separator: ", ") }
+
+    /// The words that have the computer have it back.
+    public var detach: [String] { ["unmount", disk] }
 }
 
 /// A desktop of a system, whose kernel it shares. One that keeps the system's programs is a part of it, and
@@ -299,7 +314,7 @@ extension Instance {
     /// program's is not lost.
     public var userOptions: [Setting] { options.filter { $0.name == "default-user" } }
     public var networkOptions: [Setting] {
-        options.filter { ["host-name", "hosts-file", "resolv-conf"].contains($0.name) }
+        options.filter { ["host-name", "hosts-file", "resolv-conf", "proxy"].contains($0.name) }
     }
     public var gpuOptions: [Setting] { options.filter { $0.name == "cuda-runtime" } }
     public var generalOptions: [Setting] {

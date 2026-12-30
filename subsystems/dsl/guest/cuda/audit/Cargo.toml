@@ -12,3 +12,10 @@ name = "dsl_audit"
 path = "src/lib.rs"
 # libraries.sh makes the library, without cargo: it has neither a C library nor a beginning.
 test = true
+
+# The other small piece, which only containers see. It is made in the same way.
+[[example]]
+name = "dsl_again"
+path = "src/again.rs"
+crate-type = ["lib"]
+test = true

@@ -3,7 +3,7 @@
 
 use crate::{Connection, Host, BLOCK};
 use dsl_cuda_calls::ring::Bell;
-use dsl_cuda_calls::{Ask, Hello, HANDLE, TAKEN};
+use dsl_cuda_calls::{hash, Ask, Hello, Library, LineKind, Said, ARGUMENTS, HANDLE, TAKEN};
 use std::cell::UnsafeCell;
 use std::fs::File;
 use std::io::{self, Read};
@@ -229,6 +229,50 @@ fn greet(mut socket: &UnixStream, hello: &[u8], more: &[u8]) -> io::Result<()> {
         return Err(io::ErrorKind::ConnectionRefused.into());
     }
     Ok(())
+}
+
+/// Has the host's `nvidia-smi` answer `arguments`, gives `write` what it says, with whether it is of its
+/// errors, and returns what it ended with.
+pub fn manager(
+    arguments: &[&[u8]],
+    mut write: impl FnMut(bool, &[u8]) -> io::Result<()>,
+) -> io::Result<i32> {
+    let mut asked = Vec::new();
+    for argument in arguments {
+        asked.extend_from_slice(argument);
+        asked.push(0);
+    }
+    if asked.len() > ARGUMENTS {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let hello = Hello {
+        library: Library::Nvml,
+        line: LineKind::Manager,
+        hash: hash(Library::Nvml).map_err(io::Error::other)?,
+        key: [0; 2],
+    };
+    let mut socket = connection()?;
+    greet(&socket, &hello.to_bytes(asked.len() as u64), &asked)?;
+    let mut bytes = Vec::new();
+    loop {
+        let mut head = [0; Said::HEAD];
+        let ended = |why: io::Error| match why.kind() {
+            io::ErrorKind::UnexpectedEof => io::Error::other("it could not be started"),
+            _ => why,
+        };
+        socket.read_exact(&mut head).map_err(ended)?;
+        let (kind, len) = Said::from_head(head);
+        bytes.resize(len, 0);
+        socket.read_exact(&mut bytes)?;
+        match kind {
+            Said::OUTPUT => write(false, &bytes)?,
+            Said::ERRORS => write(true, &bytes)?,
+            _ => {
+                let code = bytes.as_slice().try_into();
+                return Ok(i32::from_le_bytes(code.map_err(io::Error::other)?));
+            }
+        }
+    }
 }
 
 impl Host for Device {

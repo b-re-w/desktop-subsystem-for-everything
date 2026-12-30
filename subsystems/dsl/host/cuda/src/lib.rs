@@ -8,6 +8,7 @@
 //!   what the guest may give the library: handles it was given, the device's memory, and memory
 //!   it lent;
 //! - [`handles`]: which handles there are;
+//! - [`manager`]: what a container is told by the driver's own program;
 //! - on Windows, `service` (`service.mingw.rs`): what the guest's kernel connects programs to, a
 //!   part of `dsl-hostd`; and `worker` (`worker.mingw.rs`): the process that has the driver's
 //!   library for one program of the guest. A driver that brings its process down, or a GPU that is
@@ -20,6 +21,7 @@
 pub mod cuda;
 pub mod driver;
 pub mod handles;
+pub mod manager;
 pub mod nvml;
 pub mod serve;
 

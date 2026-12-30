@@ -5,6 +5,10 @@
 //! the user is being asked waits. A distribution that has an ordinary user already takes that one,
 //! and one that was imported is not asked for: its own file names the user, or it is root.
 //!
+//! One whose publisher says how its first user is made ([`crate::publisher`]) has that done instead, by root
+//! in the same terminal, and the user is the one with the number that the publisher says. When that fails no
+//! shell opens, and the next opening does it again.
+//!
 //! The password is typed in the distribution's own `passwd`. Nothing of it is kept here.
 
 use std::io::{self, BufRead, Write};
@@ -15,7 +19,7 @@ use dsx_files::file_write::replace_on_disk;
 use crate::distros::display_name;
 use crate::integration::opener;
 use crate::own_settings::{self, Setting, Settings};
-use crate::{commands, layout};
+use crate::{commands, layout, publisher};
 use dsx_files::lock::Lock;
 
 /// The codes `dsl add-user` ends with when the distribution did not take the name, and when the
@@ -129,6 +133,10 @@ impl Asks for Given<'_> {
         self.here.users()
     }
 
+    fn by_publisher(&mut self) -> Result<Option<i32>, String> {
+        Ok(None)
+    }
+
     fn make(&mut self, user: &str) -> Result<i32, String> {
         let code = commands::add_user_with(self.here.state, self.here.id, user, self.password)?;
         match code {
@@ -165,6 +173,9 @@ fn host_name() -> String {
 trait Asks {
     /// The distribution's `/etc/passwd`.
     fn users(&mut self) -> Result<String, String>;
+    /// Has the publisher's command make the first user in this terminal, and gives the code it ended with.
+    /// `None` when there is no terminal for it, as whoever asks has the answers already.
+    fn by_publisher(&mut self) -> Result<Option<i32>, String>;
     /// Makes the user, whose password is typed meanwhile, and gives the code that ended with.
     fn make(&mut self, user: &str) -> Result<i32, String>;
     /// The name that the user of the host has there.
@@ -180,11 +191,36 @@ fn settle(state: &Path, id: &str, asks: &mut impl Asks) -> Result<(), String> {
     if !is_needed(state, id) {
         return Ok(());
     }
-    let user = match first_person(&asks.users()?) {
-        Some(user) => user,
-        None => new_user(id, asks)?,
+    let publisher = publisher::read(state, id);
+    let done = match &publisher.first_user {
+        Some(_) => asks.by_publisher()?,
+        None => None,
+    };
+    let user = match (done, publisher.uid) {
+        (Some(0), uid) => by_number(&asks.users()?, uid).ok_or_else(|| nobody(id))?,
+        (Some(_), _) => return Err(nobody(id)),
+        (None, _) => match first_person(&asks.users()?) {
+            Some(user) => user,
+            None => new_user(id, asks)?,
+        },
     };
     choose(state, id, &user)
+}
+
+fn nobody(id: &str) -> String {
+    let name = display_name(id);
+    format!("{name} has no default user yet, so no shell opens; the next one asks again")
+}
+
+/// Has root of the distribution `id` run what its publisher makes the first user with, in this terminal, and
+/// gives the code it ends with.
+pub fn run_publishers(state: &Path, id: &str) -> Result<i32, String> {
+    match publisher::read(state, id).first_user {
+        Some(command) => commands::run_as_root(state, id, command),
+        None => Err(format!(
+            "the publisher of {id} says nothing of its first user"
+        )),
+    }
 }
 
 fn new_user(id: &str, asks: &mut impl Asks) -> Result<String, String> {
@@ -197,10 +233,8 @@ fn new_user(id: &str, asks: &mut impl Asks) -> Result<String, String> {
         "" => "New username: ".to_owned(),
         name => format!("New username [{name}]: "),
     };
-    let none =
-        || format!("{name} has no default user yet, so no shell opens; the next one asks again");
     loop {
-        let typed = asks.ask(&question)?.ok_or_else(none)?;
+        let typed = asks.ask(&question)?.ok_or_else(|| nobody(id))?;
         let user = match typed.trim() {
             "" => suggested.as_str(),
             typed => typed,
@@ -212,7 +246,7 @@ fn new_user(id: &str, asks: &mut impl Asks) -> Result<String, String> {
         match asks.make(user)? {
             0 => return Ok(user.to_owned()),
             NAME_NOT_TAKEN => asks.say("Choose another name."),
-            _ => return Err(none()),
+            _ => return Err(nobody(id)),
         }
     }
 }
@@ -242,18 +276,30 @@ fn suggestion(host_user: &str) -> String {
 
 /// The first user of `/etc/passwd` who is a person and may open a shell.
 fn first_person(passwd: &str) -> Option<String> {
-    let people = passwd.lines().filter_map(|line| {
+    let people = who_open(passwd).filter(|(uid, _)| (1000..60000).contains(uid));
+    people.min().map(|(_, name)| name)
+}
+
+/// The user with this number, or without one the first person, or root when there is none.
+fn by_number(passwd: &str, uid: Option<u32>) -> Option<String> {
+    match uid {
+        Some(uid) => (who_open(passwd).find(|(own, _)| *own == uid)).map(|(_, name)| name),
+        None => first_person(passwd).or_else(|| by_number(passwd, Some(0))),
+    }
+}
+
+/// The number and the name of each user who may open a shell.
+fn who_open(passwd: &str) -> impl Iterator<Item = (u32, String)> + '_ {
+    passwd.lines().filter_map(|line| {
         let parts: Vec<&str> = line.split(':').collect();
         let [name, _, uid, _, _, _, shell] = parts[..] else {
             return None;
         };
-        let uid = (uid.parse::<u32>().ok()).filter(|uid| (1000..60000).contains(uid))?;
         let program = shell.rsplit('/').next();
         let opens = !matches!(program, Some("nologin" | "false" | "sync"));
         let name = dsl_base_protocol::settings::user_name(name).ok()?;
-        opens.then_some((uid, name))
-    });
-    people.min().map(|(_, name)| name)
+        opens.then_some((uid.parse().ok()?, name))
+    })
 }
 
 /// This terminal, and the distribution that runs.
@@ -262,22 +308,32 @@ struct Here<'a> {
     id: &'a str,
 }
 
+impl Here<'_> {
+    /// Does what these words of `dsl` say in a program of its own, which reads the terminal alone and leaves
+    /// it with its end: the shell that opens afterwards has every key.
+    fn apart(&self, words: &[&str]) -> Result<i32, String> {
+        let own = std::env::current_exe().map_err(|why| why.to_string())?;
+        let done = std::process::Command::new(&own)
+            .arg("--state")
+            .arg(self.state)
+            .args(words)
+            .status()
+            .map_err(|why| format!("{}: {why}", own.display()))?;
+        Ok(done.code().unwrap_or(GIVEN_UP))
+    }
+}
+
 impl Asks for Here<'_> {
     fn users(&mut self) -> Result<String, String> {
         commands::said_to_root(self.state, self.id, "cat /etc/passwd")
     }
 
-    /// In a program of its own, which reads the terminal alone and leaves it with its end: the
-    /// shell that opens afterwards has every key.
+    fn by_publisher(&mut self) -> Result<Option<i32>, String> {
+        self.apart(&["first-user", self.id]).map(Some)
+    }
+
     fn make(&mut self, user: &str) -> Result<i32, String> {
-        let own = std::env::current_exe().map_err(|why| why.to_string())?;
-        let done = std::process::Command::new(&own)
-            .arg("--state")
-            .arg(self.state)
-            .args(["add-user", self.id, user])
-            .status()
-            .map_err(|why| format!("{}: {why}", own.display()))?;
-        Ok(done.code().unwrap_or(GIVEN_UP))
+        self.apart(&["add-user", self.id, user])
     }
 
     fn host_user(&self) -> String {
@@ -330,6 +386,8 @@ mod tests {
         users: String,
         types: VecDeque<&'static str>,
         codes: VecDeque<i32>,
+        /// What the publisher's command ends with, and whom it makes.
+        published: Option<(i32, &'static str)>,
         made: Vec<String>,
         questions: usize,
     }
@@ -339,6 +397,7 @@ mod tests {
             users: SYSTEM.to_owned(),
             types: types.iter().copied().collect(),
             codes: codes.iter().copied().collect(),
+            published: None,
             made: Vec::new(),
             questions: 0,
         }
@@ -347,6 +406,12 @@ mod tests {
     impl Asks for Fake {
         fn users(&mut self) -> Result<String, String> {
             Ok(self.users.clone())
+        }
+        fn by_publisher(&mut self) -> Result<Option<i32>, String> {
+            Ok(self.published.map(|(code, makes)| {
+                self.users += makes;
+                code
+            }))
         }
         fn make(&mut self, user: &str) -> Result<i32, String> {
             self.made.push(user.to_owned());
@@ -437,6 +502,52 @@ mod tests {
             settle(&state, id, &mut fake(&[], &[])).unwrap();
         }
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr26_a_publishers_command_makes_the_first_user_who_has_every_later_shell() {
+        let state = two("published");
+        for id in ["a", "b"] {
+            let found = publisher::Found {
+                publisher: publisher::Publisher {
+                    first_user: Some("/usr/lib/own.sh".into()),
+                    uid: Some(1003),
+                    ..publisher::Publisher::default()
+                },
+                ..publisher::Found::default()
+            };
+            publisher::keep(&layout::distribution(&state, id), &found).unwrap();
+        }
+        // It failed, or said that it did not and made nobody of that number.
+        const OTHER: &str = "ana:x:1001:1001::/home/ana:/bin/sh\n";
+        for published in [(1, ""), (0, OTHER)] {
+            let mut asks = fake(&[], &[]);
+            asks.published = Some(published);
+            assert!(settle(&state, "a", &mut asks).is_err());
+            assert!(is_needed(&state, "a"));
+        }
+        let mut asks = fake(&[], &[]);
+        asks.users += OTHER;
+        asks.published = Some((0, "bo:x:1003:1003::/home/bo:/bin/bash\n"));
+        settle(&state, "a", &mut asks).unwrap();
+        assert_eq!((asks.questions, asks.made.len()), (0, 0));
+        assert_eq!(own_settings::default_user(&state, "a"), "bo");
+        assert!(!is_needed(&state, "a"));
+        // The settings app has the name and the password already, and there is no terminal to ask in.
+        let mut asks = fake(&["bo\n"], &[0]);
+        settle(&state, "b", &mut asks).unwrap();
+        assert_eq!(asks.made, ["bo"]);
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr26_without_a_number_the_user_is_the_first_person_or_root() {
+        let users = "root:x:0:0:root:/root:/bin/bash\nsync:x:1000:0::/:/bin/sync\n";
+        assert_eq!(by_number(users, None).as_deref(), Some("root"));
+        assert_eq!(by_number(users, Some(1000)), None);
+        let users = format!("{users}bo:x:1001:1001::/home/bo:/bin/sh\n");
+        assert_eq!(by_number(&users, None).as_deref(), Some("bo"));
+        assert_eq!(by_number(&users, Some(0)).as_deref(), Some("root"));
     }
 
     #[test]

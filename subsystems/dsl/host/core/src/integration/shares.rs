@@ -318,6 +318,11 @@ impl Sharing {
         }
     }
 
+    /// Where the choices are kept.
+    pub(crate) fn state(&self) -> &Path {
+        &self.state
+    }
+
     /// What opens the files for the process of `kernel`, which is about to start.
     pub fn kernel_starts(&self, kernel: &str) -> Arc<Offered> {
         let _one_at_a_time = lock(&self.switching);

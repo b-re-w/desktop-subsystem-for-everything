@@ -24,6 +24,11 @@ public class SettingsModelTests
         },
         shares = new[] { new { name = "drives", on = false }, new { name = "Documents", on = true } },
         folders = new[] { @"D:\work" },
+        disks = new[]
+        {
+            new { disk = @"\\.\PHYSICALDRIVE1", name = "sda", places = new[] { "/media/PHYSICALDRIVE1p1" } },
+            new { disk = @"D:\a disk.vhdx", name = "sdb", places = Array.Empty<string>() },
+        },
         ports,
     };
 
@@ -261,6 +266,20 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public async Task l_fr16_a_disk_is_shown_where_it_is_and_taken_away_by_its_name()
+    {
+        var (model, program) = Opened();
+        program.Say(false, Instance("ubuntu"));
+        var disks = model.Instances[0].AttachedDisks;
+
+        Assert.True(model.Instances[0].HasAttachedDisks);
+        Assert.Equal(new[] { "/media/PHYSICALDRIVE1p1", "/dev/sdb" }, disks.Select(one => one.Where));
+        await disks[1].DetachAsync();
+
+        Assert.Equal(new[] { @"unmount D:\a disk.vhdx" }, program.Asked);
+    }
+
+    [Fact]
     public async Task x_fr20_sharing_a_folder_is_asked_of_that_distribution_alone()
     {
         var (model, program) = Opened();
@@ -467,6 +486,14 @@ public class SettingsModelTests
         {
             "update --check --json", "update --stop", "update --check --json", "update",
         }, program.Asked);
+
+        // Another user's distributions run, which only the program knows.
+        program.Answers = "{\"version\":\"0.1.0\",\"newer\":\"0.2.0\",\"stops\":true}";
+        await update.PressAsync();
+        Assert.Contains("shuts down", update.Description);
+        Assert.Equal("Shut down and update", update.Button);
+        await update.PressAsync();
+        Assert.Equal("update --stop", program.Asked[^1]);
 
         program.Version = "0.2.0";
         program.Answers = "{\"version\":\"0.2.0\",\"newer\":null}";

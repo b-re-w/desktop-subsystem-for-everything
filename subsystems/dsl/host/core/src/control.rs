@@ -109,6 +109,7 @@ impl Control {
                     }
                     Ok(Body::MemoryUse(used)) => power.memory_use(&guest, used),
                     Ok(Body::DisksRemoved(removed)) => power.disks_removed(&guest, removed),
+                    Ok(Body::DiskDone(done)) => guest.disk_done(done),
                     Ok(
                         Body::Hello(_)
                         | Body::DistributionUp(_)
@@ -119,10 +120,13 @@ impl Control {
                         | Body::HostIdle(_)
                         | Body::HostTimeZone(_)
                         | Body::HostName(_)
+                        | Body::HostProxy(_)
                         | Body::StartDistribution(_)
                         | Body::StopDistribution(_)
                         | Body::AskMemory(_)
                         | Body::RemoveDisks(_)
+                        | Body::AttachDisk(_)
+                        | Body::DetachDisk(_)
                         | Body::PowerOff(_),
                     ) => {}
                     Err(why) => eprintln!("dsl-hostd: the guest's first program: {why}"),
