@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::integration::menu;
 use crate::running::Running;
-use crate::{layout, maintenance, terminal_profiles};
+use crate::{layout, maintenance, ssh, terminal_profiles};
 
 /// Takes away the apps' entries in the host's menu, the terminal program's profiles and what DSL keeps in `state`, except the
 /// distributions, the list of them and which one is the default, which a DSL installed later has again. DSL is stopped
@@ -21,6 +21,10 @@ pub fn leave(state: &Path) -> Result<(), String> {
     let running = Running::take(state).map_err(at)?.ok_or("DSL still runs")?;
     menu::clear(state, &[])?;
     terminal_profiles::follow(state, &[])?;
+    // A line that cannot be taken out leads to no file then, which SSH passes over: DSL goes all the same.
+    if let Err(why) = ssh::clear(state) {
+        eprintln!("dsl: {why}");
+    }
     maintenance::of(state)?.clear()?;
     let kept = [
         layout::installed(state),

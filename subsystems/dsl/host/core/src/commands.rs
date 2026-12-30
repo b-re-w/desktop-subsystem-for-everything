@@ -21,7 +21,7 @@ use crate::own_settings::{self, Setting};
 use crate::starting::{self, Service};
 use crate::systems::{desktop_of, kernel_of};
 use crate::{
-    command_line, data_files, disk_use, features, first_user, install, layout, terminal_window,
+    command_line, data_files, disk_use, features, first_user, install, layout, ssh, terminal_window,
 };
 
 /// The words after `dsl shell`.
@@ -105,6 +105,19 @@ pub fn shell(state: &Path, asked: &ShellWords<'_>) -> Result<i32, String> {
     }
     let command = asked.command.map(command_line::line).unwrap_or_default();
     run_here(state, &id, &user, command, folder)
+}
+
+/// Is the distribution `id` for one connection of the host's SSH, whose bytes are this program's input and
+/// output, and gives the code its server ends with.
+pub fn ssh(state: &Path, id: &str) -> Result<i32, String> {
+    let id = named(state, Some(id))?;
+    // Nobody can be asked here: this program's input is SSH's.
+    if first_user::is_needed(state, &id) {
+        return Err(format!(
+            "{id} has no default user yet: open it once with `dsl shell -d {id}`"
+        ));
+    }
+    run_here(state, &id, "", ssh::server(state)?, home())
 }
 
 /// Has root of the distribution `id` run `command` in this terminal, and gives the code it ends with.

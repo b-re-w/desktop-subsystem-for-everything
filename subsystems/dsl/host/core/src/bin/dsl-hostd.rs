@@ -39,7 +39,7 @@ use dsl_host_core::shells::Shells;
 use dsl_host_core::starting::{self, Starter};
 use dsl_host_core::{
     choosing, idle, install, layout, leaving, limit, log, places, running, service, session_end,
-    terminal_profiles, update,
+    ssh, terminal_profiles, update,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_files::file_write::replace_in_new_folder;
@@ -230,6 +230,7 @@ fn run_all(
     if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
         eprintln!("dsl-hostd: {why}");
     }
+    ssh::follow_or_say(state);
 
     let first = match &arguments.export {
         Some(_) => Vec::new(),

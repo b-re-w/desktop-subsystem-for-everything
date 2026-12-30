@@ -21,7 +21,7 @@ use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::{menu, opener};
 use crate::running::Running;
 use crate::system_pieces::Way;
-use crate::{data_files, fetch, layout, moving, place, system_pieces, terminal_profiles, wsl};
+use crate::{data_files, fetch, layout, moving, place, ssh, system_pieces, terminal_profiles, wsl};
 use dsx_files::lock::Lock;
 
 /// What an install asks of the host.
@@ -292,6 +292,7 @@ pub(crate) fn add(
     if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
         eprintln!("dsl: {why}");
     }
+    ssh::follow_or_say(state);
     Ok(())
 }
 
@@ -349,6 +350,7 @@ fn remove_one(state: &Path, id: &str) -> Result<(), String> {
     if !told? {
         menu::clear(state, installed.ids())?;
     }
+    ssh::follow_or_say(state);
     terminal_profiles::follow(state, installed.ids())
 }
 
