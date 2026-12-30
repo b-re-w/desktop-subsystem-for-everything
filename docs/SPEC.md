@@ -736,7 +736,7 @@ WSL처럼 DSA(Android)와 DSL(DSX의 Linux 게스트)도 Windows Terminal의 프
 - 근거: INTENT D11
 
 ### L-FR-8 CUDA (`Draft`)
-- **Windows: CUDA 드라이버 API 원격.** 게스트의 `libcuda.so`를 DSL의 것으로 바꿔, CUDA 드라이버 API 호출을 호스트에서 Windows CUDA(`nvcuda.dll`)로 부른다. cuBLAS, cuDNN, PyTorch는 그대로 쓴다.
+- **Windows: CUDA 드라이버 API 원격.** 게스트의 `libcuda.so`를 DSL의 것으로 바꿔, CUDA 드라이버 API 호출을 호스트에서 Windows CUDA(`nvcuda.dll`)로 부른다. PyTorch와 TensorFlow는 그대로 쓰고, CUDA 12와 13의 런타임과 수학 라이브러리는 호스트의 NVIDIA 것이 한다. 여러 GPU의 NCCL은 아직 되지 않는다.
   - 비동기 호출(커널 실행, 비동기 복사)은 공유 메모리 링에 넣기만 하고 격리 칸을 나가지 않는다. 동기화할 때만 나간다.
   - Linux 프로세스의 메모리가 곧 호스트 프로세스의 메모리라서, 호스트 CUDA가 그 주소를 복사 없이 바로 쓴다.
   - CUDA 런타임이 쓰는 내부 함수 표(`cuGetExportTable`)까지 맞춘다.
