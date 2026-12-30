@@ -43,7 +43,18 @@ public sealed record Instance(
     [property: JsonPropertyName("desktops")] IReadOnlyList<Desktop>? Desktops = null,
     [property: JsonPropertyName("location")] string Location = "",
     [property: JsonPropertyName("limit")] long? Limit = null,
-    [property: JsonPropertyName("guided")] bool Guided = true);
+    [property: JsonPropertyName("guided")] bool Guided = true,
+    [property: JsonPropertyName("disks")] IReadOnlyList<AttachedDisk>? Disks = null);
+
+/// <summary>A disk of the computer's, or the file of one, that a system has while it runs.</summary>
+public sealed record AttachedDisk(
+    [property: JsonPropertyName("disk")] string Disk,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("places")] IReadOnlyList<string> Places)
+{
+    /// <summary>Where the system has it: what of it is mounted, or the disk itself.</summary>
+    public string Where => Places.Count > 0 ? string.Join(", ", Places) : $"/dev/{Name}";
+}
 
 /// <summary>A desktop that a system has or can have. It shares the system's kernel. One that keeps the
 /// system's programs is a part of it, and any other has files and a state of its own.</summary>

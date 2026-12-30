@@ -154,6 +154,8 @@
   "Move_Text": "Its files go to {0}. It is shut down for that, and the old folder is removed once everything is there.",
   "Storage_Limit": "Limit",
   "Storage_LimitText": "The most that its files may take, such as 50GB. Without one it may fill the drive. A change applies from the next start.",
+  "Storage_Attached": "Attached disks",
+  "Storage_Detach": "Detach",
   "Backup_Title": "Back up to a file",
   "Backup_Text": "Writes all of its files to one file. The command dsl import makes a distribution of it again.",
   "Backup_Stops": "The distribution is shut down while its files are written.",

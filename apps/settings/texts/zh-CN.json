@@ -154,6 +154,8 @@
   "Move_Text": "文件将移动到 {0}。为此会关闭该发行版，全部移动完成后才删除原来的文件夹。",
   "Storage_Limit": "大小上限",
   "Storage_LimitText": "文件最多可以占用的空间，例如 50GB。留空则可以用完驱动器的可用空间。更改从下次启动起生效。",
+  "Storage_Attached": "已连接的磁盘",
+  "Storage_Detach": "分离",
   "Backup_Title": "备份到文件",
   "Backup_Text": "把所有文件写入一个文件。用 dsl import 命令可以从该文件重新创建发行版。",
   "Backup_Stops": "写入文件期间会关闭该发行版。",

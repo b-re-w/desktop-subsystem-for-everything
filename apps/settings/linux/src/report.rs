@@ -133,6 +133,32 @@ pub struct Instance {
     /// Whether its first settings were gone through or left for later.
     #[serde(default = "yes")]
     pub guided: bool,
+    /// The disks of the computer's that it has while it runs.
+    #[serde(default)]
+    pub disks: Vec<AttachedDisk>,
+}
+
+/// A disk of the computer's, or the file of one, that the user gave a system.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AttachedDisk {
+    pub disk: String,
+    pub name: String,
+    pub places: Vec<String>,
+}
+
+impl AttachedDisk {
+    /// Where the system has it: what of it is mounted, or the disk itself.
+    pub fn place(&self) -> String {
+        match self.places.is_empty() {
+            true => format!("/dev/{}", self.name),
+            false => self.places.join(", "),
+        }
+    }
+
+    /// The words that have the computer have it back.
+    pub fn detach(&self) -> Vec<String> {
+        words(&["unmount", &self.disk])
+    }
 }
 
 /// A desktop of a system, whose kernel it shares. One that keeps the system's programs is a part of it, and
