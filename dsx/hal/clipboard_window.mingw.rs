@@ -118,6 +118,11 @@ pub fn numbers_of(format: HostFormat) -> Vec<u32> {
     window::numbers(format)
 }
 
+/// The list of `files`, by their whole paths, as [`UserClipboard::offer`] takes it.
+pub fn file_list(files: &[String]) -> Vec<u8> {
+    crate::clipboard_formats::files_to_windows(files)
+}
+
 /// The numbers a guest's `format` is given to Windows programs under.
 pub fn given_as(format: HostFormat) -> Vec<u32> {
     window::given(format)

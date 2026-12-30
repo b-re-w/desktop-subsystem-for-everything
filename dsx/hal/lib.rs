@@ -65,6 +65,9 @@ pub mod clipboard_formats;
 #[cfg(windows)]
 #[path = "clipboard_window.mingw.rs"]
 pub mod clipboard_window;
+#[cfg(target_os = "macos")]
+#[path = "clipboard_window.macos.rs"]
+pub mod clipboard_window;
 // The user's privacy switches for a device, which Windows keeps in the registry.
 #[cfg(windows)]
 #[path = "capability_access.mingw.rs"]
