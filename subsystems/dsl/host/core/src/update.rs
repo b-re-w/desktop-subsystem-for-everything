@@ -46,6 +46,9 @@ const KEYS: Option<&str> = option_env!("DSL_UPDATE_KEYS");
 /// The channel this build was published on. Without it the version says it.
 const CHANNEL: Option<&str> = option_env!("DSL_UPDATE_CHANNEL");
 
+/// Where people find the releases.
+const RELEASES: &str = "https://github.com/thisisthepy/desktop-subsystem-for-everything/releases";
+
 /// The longest list or signature that is read. A list names one file, so a longer one is none.
 const LONGEST_LIST: usize = 64 << 10;
 
@@ -62,11 +65,24 @@ struct Source {
 impl Source {
     /// Of this program, for this computer.
     fn own() -> Result<Source, String> {
-        let (Some(lists), Some(keys)) = (set(LISTS), set(KEYS)) else {
-            let why = "this build of DSL names no list of releases";
-            return Err(ProgramError::Off(why.into()).text(PRODUCT));
+        Source::of(LISTS, KEYS, CHANNEL)
+    }
+
+    /// Of a build that was given these. One without lists, or without the key they are signed with,
+    /// cannot know whether there is a newer DSL, and says that and where the releases are.
+    fn of(
+        lists: Option<&str>,
+        keys: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<Source, String> {
+        let (Some(lists), Some(keys)) = (set(lists), set(keys)) else {
+            let why = format!(
+                "this build of DSL names no list of releases, so it cannot say whether there is a \
+                 newer one; {RELEASES} has them, and your distributions stay when you install one"
+            );
+            return Err(ProgramError::Off(why).text(PRODUCT));
         };
-        let channel = match set(CHANNEL) {
+        let channel = match set(channel) {
             Some(channel) => ReleaseChannel::parse(channel)?,
             None => ReleaseChannel::of_version(versions::DSL),
         };
@@ -116,7 +132,7 @@ fn list_name(lists: &str, channel: ReleaseChannel, kind: &str) -> String {
 }
 
 /// A value of the build; an empty one, as a script gives for what it does not have, is none.
-fn set(value: Option<&'static str>) -> Option<&'static str> {
+fn set(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
 }
 
@@ -308,7 +324,8 @@ impl Consent<'_> {
     }
 }
 
-fn ask(question: &str) -> Result<Option<bool>, String> {
+/// Asks the user in this terminal; `None` when nobody is there to answer.
+pub(crate) fn ask(question: &str) -> Result<Option<bool>, String> {
     let input = io::stdin();
     if !input.is_terminal() || !io::stderr().is_terminal() {
         return Ok(None);
@@ -395,6 +412,29 @@ mod tests {
             name(ReleaseChannel::Stable),
             "https://dsl.invalid/program-stable-windows-x64.json"
         );
+    }
+
+    #[test]
+    fn l_fr17_a_build_without_the_key_never_says_that_it_is_the_newest() {
+        let key = to_hex(SigningKey::from_bytes(&[3; 32]).verifying_key().as_bytes());
+        let lists = "https://dsl.invalid/";
+        // A script gives an empty value for what it does not have.
+        for (lists, keys) in [
+            (None, None),
+            (Some(""), Some("")),
+            (Some(lists), None),
+            (Some(lists), Some("")),
+            (None, Some(&*key)),
+        ] {
+            let said = Source::of(lists, keys, None).err().unwrap();
+            assert!(said.contains("does not update itself"), "{said}");
+            assert!(said.contains(RELEASES), "{said}");
+        }
+        let source = Source::of(Some(lists), Some(&key), Some("prerelease")).unwrap();
+        assert_eq!(source.channel, ReleaseChannel::Prerelease);
+        assert!(source.prerelease.starts_with(lists));
+        // Not a key: nothing is trusted in its place.
+        assert!(Source::of(Some(lists), Some("00"), None).is_err());
     }
 
     #[test]

@@ -258,9 +258,9 @@ fn l_fr14_l_fr15_a_systems_files_are_moved_limited_and_backed_up() {
         assert_eq!(one.move_to("/linux"), ["move", "a", "/linux/a"]);
     }
     let gzip = one.back_up("/a.TAR.gz");
-    assert_eq!(gzip, ["export", "a", "/a.TAR.gz", "--gzip"]);
-    assert_eq!(one.back_up("/a.tar.xz").last().unwrap(), "--xz");
-    assert_eq!(one.back_up("/a.tar"), ["export", "a", "/a.tar"]);
+    assert_eq!(gzip, ["export", "a", "/a.TAR.gz", "--gzip", "--stop"]);
+    assert_eq!(one.back_up("/a.tar.xz")[3..], ["--xz", "--stop"]);
+    assert_eq!(one.back_up("/a.tar"), ["export", "a", "/a.tar", "--stop"]);
 }
 
 #[test]

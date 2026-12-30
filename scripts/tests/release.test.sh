@@ -228,6 +228,51 @@ l_fr17_without_a_key_no_list_is_written_and_it_is_said() {
         || fail "a release is signed with the certificate of a test"
 }
 
+# The lists go up with their signatures, and one that names a higher version stays. `gh` stands for the
+# release "dsl-updates": its files are those of a folder.
+l_fr17_lists_go_up_with_their_signatures_and_a_higher_version_stays() {
+    local lists=$scripts/program-lists.sh there="$work/there" new="$work/new-lists" file version
+    export GH_THERE="$there"
+    cat > "$work/bin/gh" <<'END'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "release view") [[ -d "$GH_THERE" ]] || exit 1; [[ "$4" != --json ]] || ls "$GH_THERE" ;;
+    "release create") mkdir "$GH_THERE" ;;
+    "release download") cp "$GH_THERE/$5" "$7/" ;;
+    "release upload") cp "$4" "$5" "$GH_THERE/" ;;
+    *) exit 2 ;;
+esac
+END
+    chmod +x "$work/bin/gh"
+    publishes() {
+        rm -rf "$new"
+        mkdir "$new"
+        for file in "$@"; do
+            version="${file#*=}"
+            printf '{\n  "version": "%s"\n}\n' "$version" > "$new/program-${file%%=*}.json"
+            echo "signed $version" > "$new/program-${file%%=*}.json.sig"
+        done
+        env GITHUB_SHA=abc GITHUB_REPOSITORY=thisisthepy/desktop-subsystem-for-everything \
+            bash $lists publish "$new" > /dev/null
+    }
+    publishes prerelease-windows-x64=0.0.9 stable-windows-x64=1.0.0
+    publishes prerelease-windows-x64=0.0.10 stable-windows-x64=0.9.0
+    for file in prerelease-windows-x64=0.0.10 stable-windows-x64=1.0.0; do
+        version="${file#*=}"
+        grep -qF "\"$version\"" "$there/program-${file%%=*}.json" || fail "the list is not of $version: $(cat "$there/program-${file%%=*}.json")"
+        [[ "$(cat "$there/program-${file%%=*}.json.sig")" == "signed $version" ]] || fail "the signature of $file is another list's"
+    done
+    # One without its signature, and what a fork builds, do not go up.
+    echo '{ "version": "0.0.11" }' > "$new/program-prerelease-windows-x64.json"
+    rm "$new"/*.sig
+    refused env GITHUB_REPOSITORY=thisisthepy/desktop-subsystem-for-everything GITHUB_SHA=abc bash $lists publish "$new"
+    refused env GITHUB_REPOSITORY=someone/desktop-subsystem-for-everything GITHUB_SHA=abc bash $lists publish "$new"
+    grep -qF '"0.0.10"' "$there/program-prerelease-windows-x64.json" || fail "a list without its signature went up"
+    # That release's own tag is no version of DSX, so it does not decide what comes next.
+    printf 'dsl-updates\nv0.0.1\n' | bash $scripts/check-release-version.sh check 0.0.2 prerelease > /dev/null \
+        || fail "the release of the lists is taken for a version"
+}
+
 # The Installer test asks DSL for the version that its list names, and the list is written by the
 # program that writes those of a release: over several lines, with a blank after each colon.
 l_fr17_the_installer_test_reads_the_version_of_a_list_as_it_is_written() {
@@ -258,6 +303,7 @@ readers
 for test in the_branch_decides the_version_follows_the_last_one only_the_official_repository_publishes \
     a_release_has_every_file_and_no_other every_artifact_is_downloaded the_notes_are_the_changelogs the_changelog_has_a_section \
     nothing_but_a_hand_starts_a_release l_fr17_without_a_key_no_list_is_written_and_it_is_said \
+    l_fr17_lists_go_up_with_their_signatures_and_a_higher_version_stays \
     l_fr17_the_installer_test_reads_the_version_of_a_list_as_it_is_written \
     x_fr11_a_package_script_knows_every_option_it_is_called_with; do
     "$test"

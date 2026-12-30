@@ -211,7 +211,8 @@ final class InstallTests: XCTestCase {
         await model.remove(off)
         XCTAssertEqual(subsystem.asked, [
             ["start", "a"], ["stop", "b"], ["start", "b"], ["stop", "b"], ["limit", "a", "none"],
-            ["move", "a", "/linux/a"], ["export", "a", "/a.tar.gz", "--gzip"], ["export", "a", "/a.tar"], ["remove", "a"],
+            ["move", "a", "/linux/a"], ["export", "a", "/a.tar.gz", "--stop", "--gzip"], ["export", "a", "/a.tar", "--stop"],
+            ["remove", "a"],
         ])
         // One that did not end is not started a second time.
         subsystem.refusal = "busy"
