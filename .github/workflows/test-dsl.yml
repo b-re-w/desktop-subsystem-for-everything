@@ -1121,6 +1121,12 @@ jobs:
         timeout-minutes: 35
         run: bash ../../.scratch/dsl-boot/test.sh user_files::l_fr15_x_fr6_what_the_user_writes_is_in_files_of_the_host_and_its_room_comes_back
 
+      - name: Save files of a shared folder on the host
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: subsystems/dsl
+        timeout-minutes: 15
+        run: bash ../../.scratch/dsl-boot/test.sh shares::x_fr21_a_file_that_the_host_saves_keeps_its_mode_and_gives_nobody_more_rights
+
       - name: Open an Ubuntu that has the disk of DSL's first builds
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: subsystems/dsl
