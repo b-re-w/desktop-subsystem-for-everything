@@ -129,9 +129,13 @@ impl LinkListener {
     /// program alone. Windows gives a number out again once the process ended, so whoever must
     /// know the program compares it with a process it holds open.
     pub fn accept_pipe(&mut self) -> Result<(OwnedHandle, u32), TransportError> {
-        let pipe = self.pipe(None)?;
-        let client = client(&pipe)?;
-        Ok((pipe, client))
+        loop {
+            let pipe = self.pipe(None)?;
+            // Nobody can be told any more of a program that left at once. The next one is waited for.
+            if let Ok(client) = client(&pipe) {
+                return Ok((pipe, client));
+            }
+        }
     }
 
     /// Waits for a program to connect, and gives a connection that takes open files to it.
@@ -280,29 +284,20 @@ mod tests {
         let user = current_user_sid().unwrap();
         let mut listener = LinkListener::bind_for_administrators(&place).unwrap();
         let own = std::env::current_exe().unwrap();
-        let mut asked = false;
-        let refused = give_to(&place, &user, |_| {
-            asked = true;
-            false
+        let taken = std::thread::spawn(move || loop {
+            if let Some(given) = listener.accept_given().unwrap().receive().unwrap() {
+                return given;
+            }
         });
-        assert!(refused.is_err());
-        if !asked {
-            // Who is no administrator does not get as far as the place, so nobody is to be waited for.
-            return;
-        }
-        assert!(listener
-            .accept_given()
-            .unwrap()
-            .receive()
-            .unwrap()
-            .is_none());
+        // One that is to give nothing leaves again, and the next one is served.
+        assert!(give_to(&place, &user, |_| false).is_err());
         let mut gives = give_to(&place, &user, |program| {
             program.file_name() == own.file_name()
         })
         .unwrap();
         let file = std::fs::File::open(&own).unwrap();
         gives.send(b"a file", Some(&file)).unwrap();
-        let (bytes, file) = listener.accept_given().unwrap().receive().unwrap().unwrap();
+        let (bytes, file) = taken.join().unwrap();
         assert_eq!(bytes, b"a file");
         let mut first = [0; 2];
         file.unwrap().read_exact(&mut first).unwrap();
