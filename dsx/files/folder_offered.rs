@@ -106,6 +106,10 @@ const CHANGE: u8 = 8;
 const CHANGE_OPEN: u8 = 9;
 const LIST: u8 = 10;
 const SYNC: u8 = 11;
+const SHOW_LINKS: u8 = 12;
+const LINK_TEXT: u8 = 13;
+const MAKE_LINK: u8 = 14;
+const LINK: u8 = 15;
 
 /// What a [`Change`] changes.
 const LENGTH: u8 = 0;
@@ -189,7 +193,7 @@ impl<'a> Request<'a> {
             OPEN => ![For::Looking, For::Reading, For::ReadingDirect]
                 .into_iter()
                 .any(|purpose| purpose as u8 == self.how),
-            LOOK | SPELLED | SPACE | LIST | SYNC => false,
+            LOOK | SPELLED | SPACE | LIST | SYNC | SHOW_LINKS | LINK_TEXT => false,
             _ => true,
         }
     }
@@ -663,6 +667,10 @@ fn answer(own: &Own, request: &Request<'_>, file: Option<File>) -> Answer {
             }
         }
         SYNC => own.sync(path, request.id)?,
+        SHOW_LINKS => own.show_links(path)?,
+        LINK_TEXT => bytes.extend(own.link_text(path)?.as_bytes()),
+        MAKE_LINK => write_about(&own.make_link(path, request.other)?, &mut bytes),
+        LINK => own.link(path, request.other)?,
         CHANGE => own.change(path, request.id, request.change().ok_or(errno::EINVAL)?)?,
         CHANGE_OPEN => {
             let file = file.ok_or(errno::EBADF)?;
@@ -900,6 +908,41 @@ impl Opener for Remote {
             entries.push(rest.entry().ok_or(errno::EIO)?);
         }
         Ok(entries)
+    }
+
+    fn entries(
+        &self,
+        _folder: &File,
+        _path: &str,
+        _drive: u64,
+    ) -> std::result::Result<Vec<Entry>, Errno> {
+        // An open folder is never given, so nobody has one of these to list.
+        Err(errno::EIO)
+    }
+
+    fn show_links(&self, drives: &str) -> std::result::Result<(), Errno> {
+        self.ask(SHOW_LINKS, 0, drives).map(drop)
+    }
+
+    fn link_text(&self, path: &str) -> std::result::Result<String, Errno> {
+        String::from_utf8(self.ask(LINK_TEXT, 0, path)?).map_err(|_| errno::EIO)
+    }
+
+    fn make_link(&self, path: &str, text: &str) -> std::result::Result<About, Errno> {
+        let request = Request {
+            other: text,
+            ..self.request(MAKE_LINK, 0, path)
+        };
+        let (bytes, _) = self.asking.ask(&request, None)?;
+        Rest(&bytes).about().ok_or(errno::EIO)
+    }
+
+    fn link(&self, from: &str, to: &str) -> std::result::Result<(), Errno> {
+        let request = Request {
+            other: to,
+            ..self.request(LINK, 0, from)
+        };
+        self.asking.ask(&request, None).map(drop)
     }
 
     fn sync(&self, path: &str, id: u64) -> std::result::Result<(), Errno> {

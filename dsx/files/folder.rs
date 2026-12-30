@@ -9,13 +9,21 @@
 //! file and not of the path, so nothing can be put in its place in between. A name is made,
 //! removed or moved in a folder that was opened and checked so, and only as that one name.
 //!
+//! What a link of the host is depends on who the guest is. Android's shared storage has none, so
+//! there a name stands for the file its link leads to, when that is in the folder. A guest of Linux
+//! has the links themselves ([`Folders::show_links`]): its own kernel follows them, by the names that
+//! the guest has, so one that leads out of the folder leads to what the guest has there, or to
+//! nothing. Names are any that Linux takes then, in the spelling that WSL has for them on Windows.
+//!
 //! The files are opened by this process itself, or by a program with the user's rights beside
 //! the container this process runs in ([`Offered`]): that one gives the open file, which is read
 //! and written from here as one's own, and its folders can come and go while the kernel runs. It
 //! gives no open folder: from one of those a path may lead anywhere the user may go. It says what
 //! the folder is and which names it has.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::ops::Range;
@@ -58,6 +66,8 @@ pub type Errno = u32;
 /// What a file is.
 pub const FILE: u32 = 1;
 pub const FOLDER: u32 = 2;
+/// A symbolic link, or what is one for the guest (a junction of Windows). Only where links are shown.
+pub const LINK: u32 = 3;
 
 /// What a file is opened to do ([`Folders::open`]): either, or both added up.
 pub const READ: u32 = 1;
@@ -96,8 +106,9 @@ pub struct About {
     /// When the file was read and changed, in nanoseconds since 1970.
     pub read: i64,
     pub changed: i64,
+    /// Of a link the length of its text.
     pub size: u64,
-    /// [`FILE`] or [`FOLDER`].
+    /// [`FILE`], [`FOLDER`] or [`LINK`].
     pub kind: u32,
     /// How many names the file has.
     pub links: u32,
@@ -141,6 +152,16 @@ trait Opener: Send + Sync {
     }
     /// The names in the folder at `path`, when it is the one with `id`.
     fn list(&self, path: &str, id: u64) -> Result<Vec<Entry>, Errno>;
+    /// The names in `folder`, which this opened by `path` on `drive`.
+    fn entries(&self, folder: &File, path: &str, drive: u64) -> Result<Vec<Entry>, Errno>;
+    /// [`Folders::show_links`]
+    fn show_links(&self, drives: &str) -> Result<(), Errno>;
+    /// [`Folders::link_text`]
+    fn link_text(&self, path: &str) -> Result<String, Errno>;
+    /// [`Folders::make_link`]
+    fn make_link(&self, path: &str, text: &str) -> Result<About, Errno>;
+    /// [`Folders::link`]
+    fn link(&self, from: &str, to: &str) -> Result<(), Errno>;
     /// Returns when the names in the folder at `path` are on the disk, when it is the one with
     /// `id`.
     fn sync(&self, path: &str, id: u64) -> Result<(), Errno>;
@@ -190,8 +211,15 @@ impl Change {
     }
 }
 
-/// This process opens the files itself. What the guest sees at `/`:
-enum Own {
+/// This process opens the files itself.
+struct Own {
+    root: Root,
+    /// Where the guest has the host's drives, once links are shown to it ([`Folders::show_links`]).
+    links: OnceLock<String>,
+}
+
+/// What the guest sees at `/`:
+enum Root {
     /// A folder at this path, and what is known of it since it was first opened: that is later
     /// than the start for one the host lets this process into only then.
     Folder(PathBuf, OnceLock<Place>),
@@ -221,7 +249,20 @@ impl Place {
 
     /// Opens what is at `path`, which begins at this folder, and sees that it is below it.
     fn open(&self, path: &Path, purpose: host::For) -> Result<File, Errno> {
-        let file = host::open(path, purpose).map_err(number_of)?;
+        self.checked(host::open(path, purpose))
+    }
+
+    /// As [`Place::open`], but a link that is at `path` is opened itself, to be looked at or changed.
+    fn open_itself(&self, path: &Path, purpose: host::For) -> Result<File, Errno> {
+        // The folder itself may be one that the user has elsewhere.
+        if path == self.path {
+            return self.open(path, purpose);
+        }
+        self.checked(host::open_itself(path, purpose))
+    }
+
+    fn checked(&self, file: io::Result<File>) -> Result<File, Errno> {
+        let file = file.map_err(number_of)?;
         self.check(&file)?;
         Ok(file)
     }
@@ -252,7 +293,7 @@ impl Own {
     /// `path` is a folder's, or [`EVERY_DRIVE`].
     fn new(path: &Path) -> io::Result<Own> {
         let own = Own::unseen(path)?;
-        if let Own::Folder(path, known) = &own {
+        if let Root::Folder(path, known) = &own.root {
             match Place::new(path.clone(), 0) {
                 Ok(place) => {
                     let _ = known.set(place);
@@ -271,24 +312,29 @@ impl Own {
     /// As [`Own::new`], for a folder that nobody looks at before a file of it is asked for: only
     /// who asks waits for a disk that does not answer.
     fn unseen(path: &Path) -> io::Result<Own> {
-        if path.as_os_str() == EVERY_DRIVE {
-            return Ok(Own::Drives);
-        }
-        Ok(Own::Folder(std::path::absolute(path)?, OnceLock::new()))
+        let root = if path.as_os_str() == EVERY_DRIVE {
+            Root::Drives
+        } else {
+            Root::Folder(std::path::absolute(path)?, OnceLock::new())
+        };
+        Ok(Own {
+            root,
+            links: OnceLock::new(),
+        })
     }
 
     /// Where `path` is on the host. `None` for the folder that has the drives.
     fn below(&self, path: &str) -> Result<Option<Below>, Errno> {
         let mut names = path.split('/').filter(|name| !name.is_empty());
-        let place = match self {
-            Own::Folder(path, known) => match known.get() {
+        let place = match &self.root {
+            Root::Folder(path, known) => match known.get() {
                 Some(place) => place.clone(),
                 None => {
                     let place = Place::new(path.clone(), 0).map_err(number_of)?;
                     known.get_or_init(|| place).clone()
                 }
             },
-            Own::Drives => {
+            Root::Drives => {
                 let Some(drive) = names.next() else {
                     return Ok(None);
                 };
@@ -300,19 +346,41 @@ impl Own {
         let mut whole = place.path.clone();
         for name in names {
             // The host has no file of a name it does not take.
-            check_name(name).map_err(|why| match why {
+            let name = self.hosts_name(name).map_err(|why| match why {
                 errno::ENAMETOOLONG => why,
                 _ => errno::ENOENT,
             })?;
-            whole.push(name);
+            whole.push(&*name);
         }
         Ok(Some(Below { place, path: whole }))
     }
 
-    /// The folder that the last name of `path` is in, open and checked, and that name.
-    fn parent<'a>(&self, path: &'a str) -> Result<(Parent, &'a str), Errno> {
+    /// How the host has the name that the guest gives.
+    fn hosts_name<'a>(&self, name: &'a str) -> Result<Cow<'a, str>, Errno> {
+        if self.links.get().is_none() {
+            return check_name(name).map(|()| name.into());
+        }
+        match name {
+            "" | "." | ".." => Err(errno::EACCES),
+            name if name.len() > MAX_NAME => Err(errno::ENAMETOOLONG),
+            name => Ok(host::name_for(name)),
+        }
+    }
+
+    /// How the guest has a name of the host. `None` for one that it cannot ask for.
+    fn guests_name(&self, name: OsString) -> Option<String> {
+        let name = name.into_string().ok()?;
+        if self.links.get().is_none() {
+            return check_name(&name).is_ok().then_some(name);
+        }
+        let name = host::name_of(name);
+        (name.len() <= MAX_NAME).then_some(name)
+    }
+
+    /// The folder that the last name of `path` is in, open and checked, and that name as the host has it.
+    fn parent<'a>(&self, path: &'a str) -> Result<(Parent, Cow<'a, str>), Errno> {
         let (parent, name) = path.rsplit_once('/').ok_or(errno::EINVAL)?;
-        check_name(name)?;
+        let name = self.hosts_name(name)?;
         // The host's drives are not the guest's to make or to name.
         let below = self.below(parent)?.ok_or(errno::EACCES)?;
         let file = below.place.open(&below.path, host::For::Looking)?;
@@ -321,6 +389,18 @@ impl Own {
         }
         let drive = below.place.drive;
         Ok((Parent { file, drive }, name))
+    }
+
+    /// The text of the open link `file` at `below`, as the guest reads it.
+    fn text_of(&self, file: &File, below: &Below) -> Result<String, Errno> {
+        let drives = self.links.get().ok_or(errno::EINVAL)?;
+        let whole = matches!(self.root, Root::Drives);
+        let at = host::LinkAt {
+            path: &below.path,
+            place: (!whole).then_some(&below.place.path),
+            drives,
+        };
+        host::link_text(file, &at).map_err(number_of)
     }
 }
 
@@ -354,10 +434,20 @@ impl Opener for Own {
         use host::For;
         match self.below(path)? {
             Some(below) => {
-                let file = below.place.open(&below.path, purpose)?;
+                let file = match self.links.get() {
+                    Some(_) => below.place.open_itself(&below.path, purpose)?,
+                    None => below.place.open(&below.path, purpose)?,
+                };
                 let drive = below.place.drive;
-                // What is neither a file nor a folder is not given to anybody.
-                let about = about(&file, drive).map_err(number_of)?;
+                // What is neither a file, a folder nor a link is not given to anybody.
+                let mut about = about(&file, drive).map_err(number_of)?;
+                if about.kind == LINK {
+                    if !matches!(purpose, For::Looking | For::Changing) {
+                        // It took the place of a file, and the guest looks for the name again.
+                        return Err(errno::ENOENT);
+                    }
+                    about.size = self.text_of(&file, &below)?.len() as u64;
+                }
                 Ok(Opened {
                     file: Some(file),
                     drive,
@@ -390,19 +480,23 @@ impl Opener for Own {
 
     fn make(&self, path: &str, kind: u32) -> Result<About, Errno> {
         let (parent, name) = self.parent(path)?;
-        let file = host::make(&parent.file, name, kind == FOLDER).map_err(number_of)?;
+        let file = host::make(&parent.file, &name, kind == FOLDER).map_err(number_of)?;
         about(&file, parent.drive).map_err(number_of)
     }
 
     fn remove(&self, path: &str, kind: u32) -> Result<(), Errno> {
         let (parent, name) = self.parent(path)?;
-        host::remove(&parent.file, name, kind == FOLDER).map_err(number_of)
+        match kind {
+            LINK => host::remove_link(&parent.file, &name),
+            _ => host::remove(&parent.file, &name, kind == FOLDER),
+        }
+        .map_err(number_of)
     }
 
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<(), Errno> {
         let (old, old_name) = self.parent(from)?;
         let (new, new_name) = self.parent(to)?;
-        host::rename(&old.file, old_name, &new.file, new_name, replace).map_err(number_of)
+        host::rename(&old.file, &old_name, &new.file, &new_name, replace).map_err(number_of)
     }
 
     fn space(&self, path: &str) -> Result<(u64, u64), Errno> {
@@ -427,9 +521,61 @@ impl Opener for Own {
                 file: Some(file),
                 drive,
                 ..
-            } => entries(self, &file, path, drive),
+            } => self.entries(&file, path, drive),
             _ => Ok(self.drives()),
         }
+    }
+
+    fn entries(&self, folder: &File, path: &str, drive: u64) -> Result<Vec<Entry>, Errno> {
+        let entry = |found: host::Found| {
+            let name = self.guests_name(found.name)?;
+            let (id, kind) = match found.is {
+                Some((id, kind)) => (id ^ drive, kind),
+                // A link: it is one for the guest, or what matters is where it leads.
+                None => {
+                    let path = format!("{}/{name}", path.trim_end_matches('/'));
+                    let about = self.look(&path).ok()?;
+                    (about.id, about.kind)
+                }
+            };
+            Some(Entry { id, kind, name })
+        };
+        let names = host::names(folder).map_err(number_of)?;
+        Ok(names.into_iter().filter_map(entry).collect())
+    }
+
+    fn show_links(&self, drives: &str) -> Result<(), Errno> {
+        let known = self.links.get_or_init(|| drives.to_owned());
+        // Whoever has the folder already reads its links by those places.
+        (known == drives).then_some(()).ok_or(errno::EBUSY)
+    }
+
+    fn link_text(&self, path: &str) -> Result<String, Errno> {
+        let below = self.below(path)?.ok_or(errno::EINVAL)?;
+        let file = below.place.open_itself(&below.path, host::For::Looking)?;
+        match host::about(&file).map_err(number_of)?.kind {
+            LINK => self.text_of(&file, &below),
+            _ => Err(errno::EINVAL),
+        }
+    }
+
+    fn make_link(&self, path: &str, text: &str) -> Result<About, Errno> {
+        // Only a guest that has links makes any.
+        self.links.get().ok_or(errno::EPERM)?;
+        let below = self.below(path)?.ok_or(errno::EACCES)?;
+        let (parent, name) = self.parent(path)?;
+        let file = host::make_link(&parent.file, &name, text, &below.place, &below.path)
+            .map_err(number_of)?;
+        let mut about = about(&file, parent.drive).map_err(number_of)?;
+        about.size = text.len() as u64;
+        Ok(about)
+    }
+
+    fn link(&self, from: &str, to: &str) -> Result<(), Errno> {
+        self.links.get().ok_or(errno::EPERM)?;
+        let (old, old_name) = self.parent(from)?;
+        let (new, new_name) = self.parent(to)?;
+        host::link(&old.file, &old_name, &new.file, &new_name).map_err(number_of)
     }
 
     fn sync(&self, path: &str, id: u64) -> Result<(), Errno> {
@@ -992,6 +1138,31 @@ impl Folders {
         self.shelf.opener(folder)?.rename(from, to, replace)
     }
 
+    /// Has the guest have the links of `folder` as links from now on, and every name that Linux takes. It has
+    /// the host's drives at `drives`, such as `/mnt`, which is where a link leads that names a place on
+    /// one. It is said before anything of the folder is looked at.
+    pub fn show_links(&self, folder: usize, drives: &[u8]) -> Result<(), Errno> {
+        self.shelf.opener(folder)?.show_links(name(drives)?)
+    }
+
+    /// Where the link at `path` leads, as the guest is to follow it.
+    pub fn link_text(&self, folder: usize, path: &[u8]) -> Result<String, Errno> {
+        self.shelf.opener(folder)?.link_text(text(path)?)
+    }
+
+    /// Makes a link that leads to `text` at `path`, where nothing may be yet. Nobody looks whether anything is
+    /// there.
+    pub fn make_link(&self, folder: usize, path: &[u8], text: &[u8]) -> Result<About, Errno> {
+        let (path, text) = (name(path)?, name(text)?);
+        self.shelf.opener(folder)?.make_link(path, text)
+    }
+
+    /// Gives the file at `from` the name `to` as well, which nothing may have yet. Of a link it is the link's.
+    pub fn link(&self, folder: usize, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+        let (from, to) = (name(from)?, name(to)?);
+        self.shelf.opener(folder)?.link(from, to)
+    }
+
     /// Keeps room on the disk for the `length` bytes from `at` on, and makes the file that long
     /// if it is shorter. The file is as long as before when there is not that much room.
     pub fn reserve(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
@@ -1095,13 +1266,13 @@ impl Folders {
     /// of 8. Names are read from the host when `from` is 0.
     ///
     /// Left out is what the guest could not open: a name that is not one, what leads out of
-    /// the folder, and what is neither a file nor a folder.
+    /// the folder unless links are shown, and what is neither a file, a folder nor a link.
     pub fn list(&self, open: u64, from: u64, into: &mut [u8]) -> Result<usize, Errno> {
         let open = self.known(open)?;
         let mut entries = open.entries.lock().unwrap_or_else(|held| held.into_inner());
         if from == 0 {
             *entries = match &open.file {
-                Some(file) => self::entries(&*open.opener, file, &open.path, open.drive)?,
+                Some(file) => open.opener.entries(file, &open.path, open.drive)?,
                 None => open.opener.list(&open.path, open.id)?,
             };
         }
@@ -1152,35 +1323,6 @@ fn text(path: &[u8]) -> Result<&str, Errno> {
 /// The path of a name that is made, taken away or given.
 fn name(path: &[u8]) -> Result<&str, Errno> {
     std::str::from_utf8(path).map_err(|_| errno::EINVAL)
-}
-
-/// The names in `folder`, which `opener` opened by `path` on `drive`.
-fn entries(
-    opener: &dyn Opener,
-    folder: &File,
-    path: &str,
-    drive: u64,
-) -> Result<Vec<Entry>, Errno> {
-    let entry = |found: host::Found| {
-        let name = found.name.to_str()?;
-        check_name(name).ok()?;
-        let (id, kind) = match found.is {
-            Some((id, kind)) => (id ^ drive, kind),
-            // A link: what matters is where it leads.
-            None => {
-                let path = format!("{}/{name}", path.trim_end_matches('/'));
-                let about = opener.look(&path).ok()?;
-                (about.id, about.kind)
-            }
-        };
-        Some(Entry {
-            id,
-            kind,
-            name: name.to_owned(),
-        })
-    };
-    let names = host::names(folder).map_err(number_of)?;
-    Ok(names.into_iter().filter_map(entry).collect())
 }
 
 /// Whether two files or folders are on the same volume of the host's. What cannot be looked at is on none.
