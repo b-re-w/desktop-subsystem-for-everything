@@ -105,9 +105,17 @@ $parts = @(
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by
     "cuda\libnvidia-ml.so.1"        # and NVML
     "cuda\libcudart.so.12"          # and the CUDA runtime
+    "cuda\libcudart.so.13"          # that of programs made with CUDA 13
     "cuda\libcublas.so.12"          # and its products of matrices
+    "cuda\libcublas.so.13"
     "cuda\libcublasLt.so.12"
+    "cuda\libcublasLt.so.13"
     "cuda\libcudnn.so.9"            # and the layers of a network
+    "cuda\libcufft.so.11"           # and transforms
+    "cuda\libcufft.so.12"
+    "cuda\libcusparse.so.12"        # and sparse matrices
+    "cuda\libcusolver.so.11"        # and systems of equations
+    "cuda\libcusolver.so.12"
     "cuda\dsl-audit.so"             # what has them take it instead of one they come with
     "graphics\libvulkan_dsl.so"     # the Vulkan driver of a distribution's programs
     "x-server\Xwayland"             # shows the X11 apps of a distribution without an X server

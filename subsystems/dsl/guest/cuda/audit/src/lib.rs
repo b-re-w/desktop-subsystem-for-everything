@@ -33,9 +33,17 @@ macro_rules! places {
 places![
     "libcuda.so.1",
     "libcudart.so.12",
+    "libcudart.so.13",
     "libcublas.so.12",
+    "libcublas.so.13",
     "libcublasLt.so.12",
+    "libcublasLt.so.13",
     "libcudnn.so.9",
+    "libcufft.so.11",
+    "libcufft.so.12",
+    "libcusparse.so.12",
+    "libcusolver.so.11",
+    "libcusolver.so.12",
     "libnvidia-ml.so.1",
 ];
 
@@ -119,6 +127,11 @@ mod tests {
         let ours = c"/run/dsl/cuda/libcudart.so.12";
         assert_eq!(asked(c"libcudart.so.12", 1), ours);
         assert_eq!(asked(c"libcudnn.so.9", 1), c"/run/dsl/cuda/libcudnn.so.9");
+        // Programs made with CUDA 13 look for others.
+        assert_eq!(
+            asked(c"libcudart.so.13", 1),
+            c"/run/dsl/cuda/libcudart.so.13"
+        );
         // One name is the beginning of the other.
         for name in [c"libcublas.so.12", c"libcublasLt.so.12"] {
             let ours = asked(name, 1).to_str().unwrap();
@@ -137,6 +150,8 @@ mod tests {
             c"libcublasLt.so",
             c"libcudnn.so",
             c"libcudnn_graph.so.9",
+            c"libcudart.so.14",
+            c"libcufft.so.10",
             c"libcudart.so.12.6.77",
             c"xlibcudart.so.12",
             c"libcudart.so.12/x.so",

@@ -33,10 +33,10 @@ param(
     [string[]]$Dsl = @('dsl', 'shell', '--')
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'guests.ps1')
 
 $place = (Resolve-Path -LiteralPath $Folder).Path
-if ($place -notmatch '^([A-Za-z]):\\') { throw "$place is not on a drive that both systems see" }
-$seen = '/mnt/' + $Matches[1].ToLowerInvariant() + '/' + ($place.Substring(3) -replace '\\', '/')
+$seen = ConvertTo-Seen $place
 if (-not $Command) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'training.py') -Destination $place
     $Command = 'uv run --quiet --script training.py --data data'
@@ -46,26 +46,6 @@ $systems = [ordered]@{
     'WSL2' = @('wsl.exe', '-d', $WslDistribution, '--exec')
     'DSL'  = $Dsl
 }
-
-# Runs `Text` in the bash of a system: what it wrote, and how it ended.
-function Invoke-Guest([string[]]$System, [string]$Text) {
-    $start = [System.Diagnostics.ProcessStartInfo]::new($System[0])
-    foreach ($word in @($System | Select-Object -Skip 1) + 'bash', '-l', '-s') { $start.ArgumentList.Add($word) }
-    $utf8 = [System.Text.UTF8Encoding]::new($false)
-    $start.UseShellExecute = $false
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.StandardInputEncoding = $utf8
-    $start.StandardOutputEncoding = $utf8
-    $process = [System.Diagnostics.Process]::Start($start)
-    $written = $process.StandardOutput.ReadToEndAsync()
-    $process.StandardInput.Write(($Text -replace "`r", '') + "`n")
-    $process.StandardInput.Close()
-    $process.WaitForExit()
-    [pscustomobject]@{ Text = $written.Result -replace "`r", ''; Code = $process.ExitCode }
-}
-
-function ConvertTo-Quoted([string]$Text) { "'" + $Text.Replace("'", "'\''") + "'" }
 
 $there = if ($Inside) { '"$HOME/dsl-training"' } else { ConvertTo-Quoted $seen }
 $prepare = if ($Inside) { "mkdir -p $there && cp -r $(ConvertTo-Quoted $seen)/. $there/" } else { 'true' }

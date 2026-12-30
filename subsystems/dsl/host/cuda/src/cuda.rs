@@ -10,7 +10,8 @@ use crate::serve::Library;
 use crate::{half_at, put_word, word_at, Bytes, Memory, Opened, Program, WHOLE};
 use dsl_cuda_calls::generate::EACH;
 use dsl_cuda_calls::wire::{Malformed, Pointed, Reader, Writer};
-use dsl_cuda_calls::{Shared, COMING, LATER, LOOK, NONE, OF_BLAS, OF_DNN, OF_RUNTIME, PACKAGES};
+use dsl_cuda_calls::{Family, Shared, COMING, LATER, LOOK, NONE, PACKAGES};
+use dsl_cuda_calls::{OF_BLAS, OF_DNN, OF_FFT, OF_LINKER, OF_RUNTIME, OF_SOLVER, OF_SPARSE};
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CStr;
@@ -37,8 +38,12 @@ pub use calls::{Api, Kind, HASH};
 mod blas;
 #[path = "dnn.rs"]
 mod dnn;
+#[path = "math.rs"]
+mod math;
 #[path = "runtime.rs"]
 mod runtime;
+
+use math::{fft, solver, sparse};
 
 /// A library that stands on the driver's, once the program asked for it.
 #[derive(Default)]
@@ -55,6 +60,10 @@ impl<A> Joined<A> {
 
     fn is_open(&self) -> bool {
         self.api.get().is_some()
+    }
+
+    fn open(&self, api: A) {
+        let _ = self.api.set(api);
     }
 }
 
@@ -81,6 +90,11 @@ pub struct Process {
     runtime: runtime::Runtime,
     blas: Joined<blas::Api>,
     dnn: Joined<dnn::Api>,
+    fft: Joined<fft::Api>,
+    sparse: Joined<sparse::Api>,
+    solver: Joined<solver::Api>,
+    /// Its functions are called by the other libraries alone.
+    linker: Joined<()>,
 }
 
 /// What the program shared, by what it is and its address or handle: the context it was in, and
@@ -214,6 +228,26 @@ impl Drop for Room {
     }
 }
 
+/// Room that a function wants on the host for one call.
+struct Beside(Option<Vec<u128>>);
+
+impl Beside {
+    /// As many bytes, or none for a program that gave none. None at all when there is not so much.
+    fn new(given: bool, len: usize) -> Option<Self> {
+        if !given {
+            return Some(Self(None));
+        }
+        let mut room = Vec::new();
+        room.try_reserve_exact(len.div_ceil(16).max(1)).ok()?;
+        Some(Self(Some(room)))
+    }
+
+    fn as_ptr<T>(&mut self) -> *mut T {
+        let at = self.0.as_mut().map(|room| room.as_mut_ptr().cast());
+        at.unwrap_or(std::ptr::null_mut())
+    }
+}
+
 /// What a linker writes to and reads from while it is there.
 struct Linker {
     /// The options and their values, whose addresses the library keeps.
@@ -253,6 +287,10 @@ impl Process {
             runtime: runtime::Runtime::default(),
             blas: Joined::default(),
             dnn: Joined::default(),
+            fft: Joined::default(),
+            sparse: Joined::default(),
+            solver: Joined::default(),
+            linker: Joined::default(),
         })
     }
 
@@ -341,6 +379,9 @@ impl Library for State {
                 1 => runtime::calls::run(self, call, from, to),
                 2 => blas::calls::run(self, call, from, to),
                 3 => dnn::calls::run(self, call, from, to),
+                4 => fft::run(self, call, from, to),
+                5 => sparse::run(self, call, from, to),
+                6 => solver::run(self, call, from, to),
                 _ => Err(Malformed),
             }
         }?;
@@ -378,7 +419,10 @@ fn called(call: u32) -> &'static str {
         0 => name(call),
         1 => runtime::calls::name(call),
         2 => blas::calls::name(call),
-        _ => dnn::calls::name(call),
+        3 => dnn::calls::name(call),
+        4 => fft::name(call),
+        5 => sparse::name(call),
+        _ => solver::name(call),
     }
 }
 
@@ -2002,13 +2046,18 @@ mod own {
         size: &mut Pointed,
     ) -> i32 {
         let process = Arc::clone(&state.process);
-        let Some(package) = PACKAGES.get(which as usize) else {
+        let Some((family, library)) = Family::of_package(which) else {
             return INVALID;
         };
-        let is_open = match which {
+        let package = &PACKAGES[which as usize];
+        let is_open = match library {
             OF_RUNTIME => process.runtime.is_open(),
             OF_BLAS => process.blas.is_open(),
             OF_DNN => process.dnn.is_open(),
+            OF_FFT => process.fft.is_open(),
+            OF_SPARSE => process.sparse.is_open(),
+            OF_SOLVER => process.solver.is_open(),
+            OF_LINKER => process.linker.is_open(),
             _ => return INVALID,
         };
         if is_open {
@@ -2023,10 +2072,19 @@ mod own {
             .open_package(package, &version, step != LOOK);
         let (result, line) = match opened {
             Opened::Here(mut find) => {
-                match which {
-                    OF_RUNTIME => process.runtime.open(&mut *find),
-                    OF_BLAS => drop(process.blas.api.set(blas::Api::load(&mut *find))),
-                    _ => drop(process.dnn.api.set(dnn::Api::load(&mut *find))),
+                // Some functions have another name in the libraries of CUDA 13.
+                let mut runtimes = |name| match family {
+                    Family::Cuda12 => find(name),
+                    Family::Cuda13 => find(runtime::calls::in13(name)),
+                };
+                match library {
+                    OF_RUNTIME => process.runtime.open(&mut runtimes),
+                    OF_BLAS => process.blas.open(blas::Api::load(&mut *find)),
+                    OF_DNN => process.dnn.open(dnn::Api::load(&mut *find)),
+                    OF_FFT => process.fft.open(fft::Api::load(&mut *find)),
+                    OF_SPARSE => process.sparse.open(sparse::Api::load(&mut *find)),
+                    OF_SOLVER => process.solver.open(solver::Api::load(&mut *find)),
+                    _ => process.linker.open(()),
                 }
                 (0, String::new())
             }

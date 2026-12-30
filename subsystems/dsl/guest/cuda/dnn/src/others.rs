@@ -35,6 +35,23 @@ pub mod exports {
         0
     }
 
+    /// The parts of the host's library are of one package, so they are of one version.
+    pub unsafe fn cudnnGraphVersionCheck() -> i32 {
+        0
+    }
+
+    pub unsafe fn cudnnOpsVersionCheck() -> i32 {
+        0
+    }
+
+    pub unsafe fn cudnnCnnVersionCheck() -> i32 {
+        0
+    }
+
+    pub unsafe fn cudnnAdvVersionCheck() -> i32 {
+        0
+    }
+
     /// The runtime it was made with.
     pub unsafe fn cudnnGetCudartVersion() -> usize {
         let mut version = 0usize;

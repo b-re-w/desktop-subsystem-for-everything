@@ -61,6 +61,23 @@ extern "C" {
     pub fn cuMemcpy2DAsync_v2(about: *const [u64; 16], stream: u64) -> i32;
     pub fn cuMemsetD8_v2(at: u64, value: u8, size: usize) -> i32;
     pub fn cuMemsetD8Async(at: u64, value: u8, size: usize, stream: u64) -> i32;
+    pub fn cuMemsetD2D8_v2(at: u64, pitch: usize, value: u8, width: usize, height: usize) -> i32;
+    pub fn cuMemsetD2D8Async(
+        at: u64,
+        pitch: usize,
+        value: u8,
+        width: usize,
+        height: usize,
+        stream: u64,
+    ) -> i32;
+    pub fn cuMemAdvise_v2(at: u64, size: usize, advice: u32, location: u64) -> i32;
+    pub fn cuMemPrefetchAsync_v2(
+        at: u64,
+        size: usize,
+        location: u64,
+        flags: u32,
+        stream: u64,
+    ) -> i32;
 
     pub fn cuGetProcAddress_v2(name: u64, to: u64, version: i32, flags: u64, status: u64) -> i32;
     pub fn cuGetExportTable(to: u64, name: u64) -> i32;
@@ -75,6 +92,59 @@ extern "C" {
     pub fn cuGraphLaunch(graph: u64, stream: u64) -> i32;
     pub fn cuGraphNodeGetDependencies(node: u64, nodes: u64, count: u64) -> i32;
     pub fn cuGraphNodeGetType(node: u64, kind: u64) -> i32;
+
+    pub fn cuGraphAddNode_v2(
+        node: u64,
+        graph: u64,
+        after: u64,
+        edges: u64,
+        count: usize,
+        params: u64,
+    ) -> i32;
+    pub fn cuGraphNodeGetDependencies_v2(node: u64, nodes: u64, edges: u64, count: u64) -> i32;
+    pub fn cuGraphConditionalHandleCreate(
+        to: u64,
+        graph: u64,
+        context: u64,
+        value: u32,
+        flags: u32,
+    ) -> i32;
+    pub fn cuGraphRetainUserObject(graph: u64, object: u64, count: u32, flags: u32) -> i32;
+    pub fn cuGraphReleaseUserObject(graph: u64, object: u64, count: u32) -> i32;
+    pub fn cuUserObjectCreate(to: u64, data: u64, end: u64, count: u32, flags: u32) -> i32;
+    pub fn cuUserObjectRetain(object: u64, count: u32) -> i32;
+    pub fn cuUserObjectRelease(object: u64, count: u32) -> i32;
+    pub fn cuDeviceGetGraphMemAttribute(device: i32, which: u32, value: u64) -> i32;
+    pub fn cuDeviceSetGraphMemAttribute(device: i32, which: u32, value: u64) -> i32;
+
+    pub fn cuLibraryLoadData(
+        library: u64,
+        code: u64,
+        options: u64,
+        values: u64,
+        count: u32,
+        library_options: u64,
+        library_values: u64,
+        library_count: u32,
+    ) -> i32;
+    pub fn cuLibraryLoadFromFile(
+        library: u64,
+        name: u64,
+        options: u64,
+        values: u64,
+        count: u32,
+        library_options: u64,
+        library_values: u64,
+        library_count: u32,
+    ) -> i32;
+    pub fn cuLibraryUnload(library: u64) -> i32;
+    pub fn cuLibraryGetKernel(kernel: u64, library: u64, name: u64) -> i32;
+    pub fn cuLibraryGetKernelCount(count: u64, library: u64) -> i32;
+    pub fn cuLibraryEnumerateKernels(kernels: u64, count: u32, library: u64) -> i32;
+    pub fn cuLibraryGetGlobal(at: u64, size: u64, library: u64, name: u64) -> i32;
+    pub fn cuLibraryGetManaged(at: u64, size: u64, library: u64, name: u64) -> i32;
+    pub fn cuLibraryGetUnifiedFunction(at: u64, library: u64, name: u64) -> i32;
+    pub fn cuKernelSetAttribute(which: u32, value: i32, kernel: u64, device: i32) -> i32;
 
     pub fn cuIpcCloseMemHandle(at: u64) -> i32;
     pub fn cuIpcGetEventHandle(handle: u64, event: u64) -> i32;
@@ -98,8 +168,29 @@ extern "C" {
     ) -> i32;
     pub fn cuLaunchKernelEx(config: u64, f: u64, parameters: u64, extra: u64) -> i32;
 
+    pub fn cuLaunchCooperativeKernel(
+        f: u64,
+        grid_x: u32,
+        grid_y: u32,
+        grid_z: u32,
+        block_x: u32,
+        block_y: u32,
+        block_z: u32,
+        shared: u32,
+        stream: u64,
+        parameters: u64,
+    ) -> i32;
+
     pub fn cuStreamAddCallback(stream: u64, function: u64, data: u64, flags: u32) -> i32;
     pub fn cuStreamBeginCapture_v2(stream: u64, mode: u32) -> i32;
+    pub fn cuStreamBeginCaptureToGraph(
+        stream: u64,
+        graph: u64,
+        nodes: u64,
+        edges: u64,
+        count: usize,
+        mode: u32,
+    ) -> i32;
     pub fn cuStreamCreate(stream: u64, flags: u32) -> i32;
     pub fn cuStreamCreateWithPriority(stream: u64, flags: u32, priority: i32) -> i32;
     pub fn cuStreamDestroy_v2(stream: u64) -> i32;
@@ -112,6 +203,15 @@ extern "C" {
         nodes: u64,
         count: u64,
     ) -> i32;
+    pub fn cuStreamGetCaptureInfo_v3(
+        stream: u64,
+        status: u64,
+        id: u64,
+        graph: u64,
+        nodes: u64,
+        edges: u64,
+        count: u64,
+    ) -> i32;
     pub fn cuStreamGetFlags(stream: u64, flags: u64) -> i32;
     pub fn cuStreamGetPriority(stream: u64, priority: u64) -> i32;
     pub fn cuStreamIsCapturing(stream: u64, status: u64) -> i32;
@@ -120,6 +220,13 @@ extern "C" {
     pub fn cuStreamUpdateCaptureDependencies(
         stream: u64,
         nodes: u64,
+        count: usize,
+        flags: u32,
+    ) -> i32;
+    pub fn cuStreamUpdateCaptureDependencies_v2(
+        stream: u64,
+        nodes: u64,
+        edges: u64,
         count: usize,
         flags: u32,
     ) -> i32;

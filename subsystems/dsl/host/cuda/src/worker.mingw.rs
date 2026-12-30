@@ -326,8 +326,7 @@ impl Program for This {
         };
         let opened = found.and_then(|folder| {
             let mut modules = Vec::new();
-            for name in package.files {
-                let file = folder.join(name);
+            for file in published::files(&folder, package) {
                 let module =
                     load_file(&file).map_err(|why| format!("{}: {why}", file.display()))?;
                 modules.push(module as usize);

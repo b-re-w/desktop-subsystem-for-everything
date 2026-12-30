@@ -13,6 +13,9 @@ fn main() {
         ("runtime.rs", dsl_cuda_calls::runtime()),
         ("blas.rs", dsl_cuda_calls::blas()),
         ("dnn.rs", dsl_cuda_calls::dnn()),
+        ("fft.rs", dsl_cuda_calls::fft()),
+        ("sparse.rs", dsl_cuda_calls::sparse()),
+        ("solver.rs", dsl_cuda_calls::solver()),
         ("nvml.rs", Table::parse(NVML)),
     ];
     for (name, table) in tables {
