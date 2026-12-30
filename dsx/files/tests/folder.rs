@@ -1349,8 +1349,14 @@ fn x_fr21_a_link_is_one_for_the_guest_and_its_text_stays() {
     let (root, _) = folders.open(0, b"/", READ).unwrap();
     let listed = names(&folders, root, 4096);
     folders.close(root);
-    let links = listed.iter().filter(|(_, _, kind)| *kind == LINK).count();
-    assert_eq!((links, listed.len()), (texts.len(), texts.len() + 2));
+    let mut wanted: Vec<_> = (0..texts.len()).map(|n| (format!("l{n}"), LINK)).collect();
+    wanted.extend([("inner".to_owned(), FOLDER), ("word.txt".to_owned(), FILE)]);
+    wanted.sort();
+    // Each once, and neither the folder itself nor the one above it.
+    let listed: Vec<_> = (listed.into_iter())
+        .map(|(name, _, kind)| (name, kind))
+        .collect();
+    assert_eq!(listed, wanted);
 
     // A time that is set is the link's.
     let times = |path: &[u8]| folders.look(0, path).unwrap().changed;
@@ -1458,6 +1464,8 @@ fn x_fr21_a_guest_of_linux_has_every_name_that_linux_takes() {
     let (open, _) = folders.open(0, b"/inner", READ).unwrap();
     let listed = names(&folders, open, 4096);
     folders.close(open);
+    // And the one that was there.
+    assert_eq!(listed.len(), wanted.len() + 1, "{listed:?}");
     for name in wanted {
         assert!(listed.iter().any(|(found, ..)| found == name), "{name:?}");
         let path = format!("/inner/{name}");
