@@ -10,7 +10,8 @@ use crate::serve::Library;
 use crate::{half_at, put_word, word_at, Bytes, Memory, Opened, Program, WHOLE};
 use dsl_cuda_calls::generate::EACH;
 use dsl_cuda_calls::wire::{Malformed, Pointed, Reader, Writer};
-use dsl_cuda_calls::{Shared, COMING, LATER, LOOK, NONE, OF_BLAS, OF_DNN, OF_RUNTIME, PACKAGES};
+use dsl_cuda_calls::{Family, Shared, COMING, LATER, LOOK, NONE, PACKAGES};
+use dsl_cuda_calls::{OF_BLAS, OF_DNN, OF_LINKER, OF_RUNTIME};
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CStr;
@@ -56,6 +57,10 @@ impl<A> Joined<A> {
     fn is_open(&self) -> bool {
         self.api.get().is_some()
     }
+
+    fn open(&self, api: A) {
+        let _ = self.api.set(api);
+    }
 }
 
 /// `CUresult`, those this code says or looks for.
@@ -81,6 +86,8 @@ pub struct Process {
     runtime: runtime::Runtime,
     blas: Joined<blas::Api>,
     dnn: Joined<dnn::Api>,
+    /// Its functions are called by the other libraries alone.
+    linker: Joined<()>,
 }
 
 /// What the program shared, by what it is and its address or handle: the context it was in, and
@@ -253,6 +260,7 @@ impl Process {
             runtime: runtime::Runtime::default(),
             blas: Joined::default(),
             dnn: Joined::default(),
+            linker: Joined::default(),
         })
     }
 
@@ -2002,13 +2010,15 @@ mod own {
         size: &mut Pointed,
     ) -> i32 {
         let process = Arc::clone(&state.process);
-        let Some(package) = PACKAGES.get(which as usize) else {
+        let Some((family, library)) = Family::of_package(which) else {
             return INVALID;
         };
-        let is_open = match which {
+        let package = &PACKAGES[which as usize];
+        let is_open = match library {
             OF_RUNTIME => process.runtime.is_open(),
             OF_BLAS => process.blas.is_open(),
             OF_DNN => process.dnn.is_open(),
+            OF_LINKER => process.linker.is_open(),
             _ => return INVALID,
         };
         if is_open {
@@ -2023,10 +2033,16 @@ mod own {
             .open_package(package, &version, step != LOOK);
         let (result, line) = match opened {
             Opened::Here(mut find) => {
-                match which {
-                    OF_RUNTIME => process.runtime.open(&mut *find),
-                    OF_BLAS => drop(process.blas.api.set(blas::Api::load(&mut *find))),
-                    _ => drop(process.dnn.api.set(dnn::Api::load(&mut *find))),
+                // Some functions have another name in the libraries of CUDA 13.
+                let mut runtimes = |name| match family {
+                    Family::Cuda12 => find(name),
+                    Family::Cuda13 => find(runtime::calls::in13(name)),
+                };
+                match library {
+                    OF_RUNTIME => process.runtime.open(&mut runtimes),
+                    OF_BLAS => process.blas.open(blas::Api::load(&mut *find)),
+                    OF_DNN => process.dnn.open(dnn::Api::load(&mut *find)),
+                    _ => process.linker.open(()),
                 }
                 (0, String::new())
             }

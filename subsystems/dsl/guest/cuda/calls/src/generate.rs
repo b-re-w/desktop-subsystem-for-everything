@@ -18,6 +18,7 @@
 //! bent cuMemFree_v2 sync forget (dptr: CUdeviceptr)
 //! host borrow sync (address: u64)
 //! absent cuGLInit cuGLCtxCreate
+//! in13 cudaMemAdvise=cudaMemAdvise_v2      the name a function has in CUDA 13
 //! ```
 //!
 //! - `call`: the guest exports it and the host's library is called with what came;
@@ -27,6 +28,12 @@
 //! - `library`: a function of the host's library that only the host's side calls. No program does;
 //! - `absent`: the host is never asked. The guest exports it, and it says that it is not
 //!   supported.
+//!
+//! `in13` says which functions have another name in the libraries of CUDA 13, which dropped older
+//! functions and gave the newer ones their names. The library for programs made with it exports them by
+//! those ([`Table::guest_in13`]), and the host finds them by those ([`Table::host`]'s `in13`). Everything
+//! else is the same, the numbers of the calls too. A function that there is only there has a name here
+//! that ends with `_in13`.
 //!
 //! `+ptsz` or `+ptds` after a name says that the function exists with that ending as well, which
 //! is for callers whose default stream is their thread's own. The guest's own code is told by one
@@ -162,6 +169,8 @@ pub struct Table {
     structs: BTreeMap<String, Struct>,
     functions: Vec<Function>,
     absent: BTreeSet<String>,
+    /// The names of functions in CUDA 13, by those here.
+    in13: BTreeMap<String, String>,
     hash: u64,
     /// For a library that stands on the driver's: how the host's side has its functions, and what
     /// its calls are numbered from.
@@ -293,6 +302,7 @@ impl Table {
             structs: BTreeMap::new(),
             functions: Vec::new(),
             absent: BTreeSet::new(),
+            in13: BTreeMap::new(),
             // FNV-1a, over the definition without its comments and empty lines.
             hash: 0xcbf2_9ce4_8422_2325,
             joined: None,
@@ -363,6 +373,15 @@ impl Table {
                 self.structs.insert(name.into(), this);
             }
             "absent" => self.absent.extend(words().map(str::to_owned)),
+            "in13" => {
+                for word in words() {
+                    let (there, here) = word.split_once('=').ok_or("no other name")?;
+                    if !self.functions.iter().any(|f| f.name == here) {
+                        return Err(format!("{here} is no function"));
+                    }
+                    self.in13.insert(here.into(), there.into());
+                }
+            }
             "call" => self.function(Whose::Call, rest)?,
             "bent" => self.function(Whose::Bent, rest)?,
             "guest" => self.function(Whose::Guest, rest)?,
@@ -553,17 +572,43 @@ impl Table {
     /// The code around it has `crate::LINES` (the lines to the host), `crate::Export`,
     /// `Bytes`, `told` and `own`.
     pub fn guest(&self) -> String {
+        self.guest_by(&BTreeMap::new())
+    }
+
+    /// [`Table::guest`] for programs made with CUDA 13.
+    pub fn guest_in13(&self) -> String {
+        self.guest_by(&self.in13)
+    }
+
+    /// The guest's side with these other names. A function whose own name is another's now has none.
+    fn guest_by(&self, names: &BTreeMap<String, String>) -> String {
+        let named = |name: &str| names.get(name).cloned().unwrap_or(name.to_owned());
+        let taken: BTreeSet<&str> = names.values().map(String::as_str).collect();
+        // One that is only for CUDA 13 says so in its name here.
+        let kept = |name: &str| {
+            names.contains_key(name) || !(taken.contains(name) || name.ends_with("_in13"))
+        };
+        let exported = || {
+            let exported = self.functions.iter().filter(|f| f.whose.is_exported());
+            exported.filter(|f| kept(&f.name))
+        };
+        let absent = || {
+            self.absent
+                .iter()
+                .filter(|name| !taken.contains(name.as_str()))
+        };
         let mut out = String::from("// Made from the definition of the calls.\n");
         self.constants(&mut out);
-        for function in self.functions.iter().filter(|f| f.whose.is_exported()) {
+        for function in exported() {
             let module = match function.whose {
                 Whose::Guest | Whose::Bent => "own",
                 _ => "wire",
             };
             let _ = writeln!(
                 out,
-                "#[no_mangle]\npub unsafe extern \"C\" fn {name}({typed}) -> {returned} {{ \
-                 {module}::{inner}({given}) }}",
+                "#[export_name = \"{there}\"]\npub unsafe extern \"C\" fn {name}({typed}) -> \
+                 {returned} {{ {module}::{inner}({given}) }}",
+                there = named(&function.name),
                 name = function.name,
                 // This library's own code has one function for both default streams.
                 inner = match (module, function.own_stream) {
@@ -578,7 +623,7 @@ impl Table {
                 },
             );
         }
-        for name in &self.absent {
+        for name in absent() {
             let _ = writeln!(
                 out,
                 "#[no_mangle]\npub extern \"C\" fn {name}() -> i32 {{ \
@@ -590,13 +635,13 @@ impl Table {
             .numbered()
             .map(|(number, function)| (function.name.as_str(), number))
             .collect();
-        let functions = self.functions.iter().filter(|f| f.whose.is_exported());
-        let absent = self.absent.iter().map(String::as_str);
-        for name in functions.map(|f| f.name.as_str()).chain(absent) {
+        let functions = exported().map(|f| f.name.as_str());
+        for name in functions.chain(absent().map(String::as_str)) {
             let number = numbers.get(name).unwrap_or(&0);
             let _ = writeln!(
                 out,
-                "(\"{name}\", crate::Export({name} as *const ()), {number}),"
+                "(\"{}\", crate::Export({name} as *const ()), {number}),",
+                named(name)
             );
         }
         out.push_str("];\npub mod wire {\nuse super::*;\n");
@@ -665,7 +710,15 @@ impl Table {
             let _ = writeln!(out, "{number} => \"{}\",", function.name);
         }
         out.push_str(
-            "_ => \"\",\n}\n}\n/// # Safety\n///\n/// What `state` was told of the library's \
+            "_ => \"\",\n}\n}\n/// The name of a function in the library of CUDA 13.\npub fn \
+             in13(name: &'static str) -> &'static str {\nmatch name {\n",
+        );
+        for (here, there) in &self.in13 {
+            let _ = writeln!(out, "\"{here}\" => \"{there}\",");
+        }
+        out.push_str("_ => name,\n}\n}\n");
+        out.push_str(
+            "/// # Safety\n///\n/// What `state` was told of the library's \
              functions is true.\npub unsafe fn run(state: &mut State, call: u32, from: &mut \
              Reader<'_>, to: &mut Writer) -> Result<i32, Malformed> {\nmatch call {\n",
         );
@@ -1013,6 +1066,29 @@ absent gone
         assert!(host.contains("let a1 = match state.dnn_made(from.sized()?)?"));
         assert!(host.contains("function(a0, a1.handle(), a2.as_ptr())"));
         assert!(small.joined("dnn", 3, "guest version () -> word").is_err());
+    }
+
+    #[test]
+    fn lfr8_a_function_that_has_another_name_in_cuda_13_is_that_one_there() {
+        let text = "call advise sync (id: ptr)\ncall advise_v2 sync (id: ptr, more: u32)\n\
+                    call same sync ()\nabsent info\ncall info_v3 sync ()\n\
+                    call told_in13 sync ()\nin13 advise=advise_v2 info=info_v3 told=told_in13";
+        let table = Table::parse(text).unwrap();
+        let (old, new) = (table.guest(), table.guest_in13());
+        assert!(old.contains("#[export_name = \"advise\"]\npub unsafe extern \"C\" fn advise("));
+        assert!(old.contains("export_name = \"advise_v2\"") && old.contains("fn info()"));
+        assert!(
+            !old.contains("extern \"C\" fn told_in13(") && new.contains("export_name = \"told\"")
+        );
+        // There is one of each name.
+        assert!(new.contains("#[export_name = \"advise\"]\npub unsafe extern \"C\" fn advise_v2("));
+        assert!(!new.contains("fn advise(id: u64) -> i32 { wire") && !new.contains("fn info()"));
+        assert!(
+            new.contains("export_name = \"same\"")
+                && new.contains("(\"info\", crate::Export(info_v3")
+        );
+        assert!(table.host().contains("\"advise_v2\" => \"advise\","));
+        assert!(Table::parse("in13 a=b").is_err());
     }
 
     #[test]

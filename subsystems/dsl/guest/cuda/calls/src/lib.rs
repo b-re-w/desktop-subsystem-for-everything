@@ -92,6 +92,49 @@ pub enum LineKind {
     Shared = 2,
 }
 
+/// Which of NVIDIA's CUDA a program was made with. A program has its libraries of one of them, and those
+/// of the other have other names and versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Cuda12 = 0,
+    Cuda13 = 1,
+}
+
+impl Family {
+    pub const ALL: [Self; 2] = [Self::Cuda12, Self::Cuda13];
+
+    /// The families by the libraries that only one of them has under that name.
+    const NAMES: [(&'static str, Self); 10] = [
+        ("libcudart.so.12", Self::Cuda12),
+        ("libcudart.so.13", Self::Cuda13),
+        ("libcublas.so.12", Self::Cuda12),
+        ("libcublas.so.13", Self::Cuda13),
+        ("libcublasLt.so.12", Self::Cuda12),
+        ("libcublasLt.so.13", Self::Cuda13),
+        ("libcufft.so.11", Self::Cuda12),
+        ("libcufft.so.12", Self::Cuda13),
+        ("libcusolver.so.11", Self::Cuda12),
+        ("libcusolver.so.12", Self::Cuda13),
+    ];
+
+    /// The family of a program that has a library of this name, for one that says it.
+    pub fn of_library(name: &str) -> Option<Self> {
+        let known = Self::NAMES.iter().find(|(known, _)| *known == name)?;
+        Some(known.1)
+    }
+
+    /// The place of a library's package in [`PACKAGES`].
+    pub fn package(self, library: u32) -> u32 {
+        self as u32 * LIBRARIES as u32 + library
+    }
+
+    /// The family and the library of a package, by its place.
+    pub fn of_package(place: u32) -> Option<(Self, u32)> {
+        let family = Self::ALL.get(place as usize / LIBRARIES)?;
+        Some((*family, place % LIBRARIES as u32))
+    }
+}
+
 /// A package of NVIDIA's libraries, which a program for Linux and this subsystem's host each have for
 /// their own system, under the same name and version.
 #[derive(Debug, PartialEq, Eq)]
@@ -100,35 +143,55 @@ pub struct Package {
     pub name: &'static str,
     /// What it is to the person.
     pub what: &'static str,
-    /// The files for Windows whose functions are called.
+    /// The files for Windows that every version has.
     pub files: &'static [&'static str],
+    /// What the names of its other files begin with, which not every version has, or nothing.
+    pub rest: &'static str,
     /// The version for a program that says none: the last for Windows that works as every one of
     /// its first number before it.
     pub newest: &'static str,
-    /// Those that its library looks for, by their places in [`PACKAGES`]: they are opened before it.
+    /// The libraries that it looks for: they are opened before it.
     pub needs: &'static [u32],
+    /// Whether its first two numbers are those of the CUDA Toolkit that it is in.
+    pub is_of_toolkit: bool,
 }
 
-pub static PACKAGES: [Package; 3] = [
+/// How many libraries a family has, and the places of their packages in it.
+pub const LIBRARIES: usize = 7;
+pub const OF_RUNTIME: u32 = 0;
+pub const OF_BLAS: u32 = 1;
+pub const OF_DNN: u32 = 2;
+pub const OF_FFT: u32 = 3;
+pub const OF_SPARSE: u32 = 4;
+pub const OF_SOLVER: u32 = 5;
+/// The linker of device code, which only others of these call here.
+pub const OF_LINKER: u32 = 6;
+
+/// The packages of every family, in the order above ([`Family::package`]).
+pub static PACKAGES: [Package; 2 * LIBRARIES] = [
     Package {
         name: "nvidia-cuda-runtime-cu12",
         what: "CUDA runtime",
         files: &["cudart64_12.dll"],
+        rest: "",
         newest: "12.9.79",
         needs: &[],
+        is_of_toolkit: true,
     },
     Package {
         name: "nvidia-cublas-cu12",
         what: "cuBLAS",
         files: &["cublas64_12.dll", "cublasLt64_12.dll"],
+        rest: "",
         newest: "12.9.2.10",
         needs: &[],
+        is_of_toolkit: true,
     },
+    // The first has every function, and looks for the others when one of them is called: it finds those
+    // that are open.
     Package {
         name: "nvidia-cudnn-cu12",
         what: "cuDNN",
-        // The first has every function, and looks for the others when one of them is called: it finds
-        // those that are open.
         files: &[
             "cudnn64_9.dll",
             "cudnn_graph64_9.dll",
@@ -139,15 +202,120 @@ pub static PACKAGES: [Package; 3] = [
             "cudnn_engines_precompiled64_9.dll",
             "cudnn_engines_runtime_compiled64_9.dll",
         ],
-        newest: "9.10.2.21",
+        rest: "cudnn_",
+        newest: "9.29.0.40",
         needs: &[OF_BLAS],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cufft-cu12",
+        what: "cuFFT",
+        files: &["cufft64_11.dll"],
+        rest: "",
+        newest: "11.4.1.4",
+        needs: &[],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cusparse-cu12",
+        what: "cuSPARSE",
+        files: &["cusparse64_12.dll"],
+        rest: "",
+        newest: "12.5.10.65",
+        needs: &[OF_LINKER],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cusolver-cu12",
+        what: "cuSOLVER",
+        files: &["cusolver64_11.dll"],
+        rest: "",
+        newest: "11.7.5.82",
+        needs: &[OF_BLAS, OF_SPARSE],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-nvjitlink-cu12",
+        what: "nvJitLink",
+        files: &["nvJitLink_120_0.dll"],
+        rest: "",
+        newest: "12.9.86",
+        needs: &[],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cuda-runtime",
+        what: "CUDA runtime",
+        files: &["cudart64_13.dll"],
+        rest: "",
+        newest: "13.5.76",
+        needs: &[],
+        is_of_toolkit: true,
+    },
+    Package {
+        name: "nvidia-cublas",
+        what: "cuBLAS",
+        files: &["cublas64_13.dll", "cublasLt64_13.dll"],
+        rest: "",
+        newest: "13.11.0.59",
+        needs: &[],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cudnn-cu13",
+        what: "cuDNN",
+        files: &[
+            "cudnn64_9.dll",
+            "cudnn_graph64_9.dll",
+            "cudnn_ops64_9.dll",
+            "cudnn_cnn64_9.dll",
+            "cudnn_adv64_9.dll",
+            "cudnn_heuristic64_9.dll",
+            "cudnn_engines_precompiled64_9.dll",
+            "cudnn_engines_runtime_compiled64_9.dll",
+        ],
+        rest: "cudnn_",
+        newest: "9.29.0.40",
+        needs: &[OF_BLAS],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cufft",
+        what: "cuFFT",
+        files: &["cufft64_12.dll"],
+        rest: "",
+        newest: "12.5.0.65",
+        needs: &[],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cusparse",
+        what: "cuSPARSE",
+        files: &["cusparse64_12.dll"],
+        rest: "",
+        newest: "12.9.8.2",
+        needs: &[OF_LINKER],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-cusolver",
+        what: "cuSOLVER",
+        files: &["cusolver64_12.dll"],
+        rest: "",
+        newest: "12.4.2.4",
+        needs: &[OF_BLAS, OF_SPARSE],
+        is_of_toolkit: false,
+    },
+    Package {
+        name: "nvidia-nvjitlink",
+        what: "nvJitLink",
+        files: &["nvJitLink_130_0.dll"],
+        rest: "",
+        newest: "13.5.79",
+        needs: &[],
+        is_of_toolkit: false,
     },
 ];
-
-/// The places of the packages in [`PACKAGES`].
-pub const OF_RUNTIME: u32 = 0;
-pub const OF_BLAS: u32 = 1;
-pub const OF_DNN: u32 = 2;
 
 /// What the guest asks when it needs a package: whether it is there, and to go on with fetching it.
 pub const LOOK: u32 = 0;
@@ -468,6 +636,31 @@ mod tests {
             assert!(table.exports(name), "{name}");
         }
         assert!(!table.exports("execute"));
+    }
+
+    #[test]
+    fn lfr8_a_library_of_a_program_says_which_cuda_it_was_made_with() {
+        let of = Family::of_library;
+        assert_eq!(of("libcudart.so.13"), Some(Family::Cuda13));
+        assert_eq!(of("libcufft.so.11"), Some(Family::Cuda12));
+        // Both have these under one name, and one of neither says nothing.
+        for name in ["libcudnn.so.9", "libcusparse.so.12", "libcudart.so.14"] {
+            assert_eq!(of(name), None, "{name}");
+        }
+        for family in Family::ALL {
+            for library in 0..LIBRARIES as u32 {
+                let place = family.package(library);
+                assert_eq!(Family::of_package(place), Some((family, library)));
+                // What it needs is there before it.
+                let mut needs = PACKAGES[place as usize].needs.iter();
+                assert!(needs.all(|&need| need != library && need < LIBRARIES as u32));
+            }
+        }
+        assert_eq!(
+            PACKAGES[Family::Cuda13.package(OF_DNN) as usize].name,
+            "nvidia-cudnn-cu13"
+        );
+        assert_eq!(Family::of_package(PACKAGES.len() as u32), None);
     }
 
     #[test]

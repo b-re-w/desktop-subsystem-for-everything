@@ -370,6 +370,7 @@ guest cuLaunchKernel+ptsz (f: CUfunction, gridDimX: u32, gridDimY: u32, gridDimZ
 guest cuLaunchKernelEx+ptsz (config: ptr, f: CUfunction, kernelParams: ptr, extra: ptr)
 guest cuLaunchCooperativeKernel+ptsz (f: CUfunction, gridDimX: u32, gridDimY: u32, gridDimZ: u32, blockDimX: u32, blockDimY: u32, blockDimZ: u32, sharedMemBytes: u32, hStream: CUstream, kernelParams: ptr)
 guest cuLaunchHostFunc+ptsz (hStream: CUstream, fn_: ptr, userData: ptr)
+guest cuLaunchHostFunc_v2+ptsz (hStream: CUstream, fn_: ptr, userData: ptr, syncMode: u32)
 call cuFuncSetBlockShape async (hfunc: CUfunction, x: i32, y: i32, z: i32)
 call cuFuncSetSharedSize async (hfunc: CUfunction, bytes: u32)
 call cuParamSetSize async (hfunc: CUfunction, numbytes: u32)
