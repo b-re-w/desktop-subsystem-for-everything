@@ -166,6 +166,52 @@ static const char *__init of_a_child(struct mm_struct *mm, struct mm_struct *chi
 	return NULL;
 }
 
+static const struct {
+	const char *said;
+	int answer;
+	unsigned long told;
+} sayings[] __initconst = {
+	{ "away", 0, HOSTED_STATE_AWAY },	{ "away", 0, NOTHING },
+	{ "heard", 0, HOSTED_STATE_FRONT },	{ "heard", 0, NOTHING },
+	{ "quiet", 0, NOTHING },		{ "quiet", 0, HOSTED_STATE_AWAY },
+	{ "shown", 0, HOSTED_STATE_FRONT },	{ "shown", 0, NOTHING },
+	/* A word too much of a sound that is over counts for nothing. */
+	{ "quiet", 0, NOTHING },		{ "away", 0, HOSTED_STATE_AWAY },
+	{ "gone", -EINVAL, NOTHING },		{ "shown", 0, HOSTED_STATE_FRONT },
+};
+
+/* What the program that shows the windows and the one that plays the sound say. */
+static const char *__init of_windows(struct mm_struct *mm, struct mm_struct *child)
+{
+	char text[32];
+	unsigned int at;
+
+	if (!IS_ENABLED(CONFIG_HOSTED_SAID_STATES))
+		return NULL;
+	WRITE_ONCE(space, mm->context.space);
+	write_adj(0);
+	told(heard);
+	for (at = 0; at < ARRAY_SIZE(sayings); at++) {
+		snprintf(text, sizeof(text), "%s %d", sayings[at].said, task_pid_vnr(current));
+		if (hosted_state_say(text) != sayings[at].answer)
+			return "a word of a window or a sound had another answer";
+		if (!told(sayings[at].told))
+			return "a word of a window or a sound was told of as something else";
+	}
+	strscpy(text, "away", sizeof(text));
+	if (hosted_state_say(text) != -EINVAL)
+		return "a word about no process was taken";
+	/* What an app starts is not away with it, as a terminal's shell is not. */
+	snprintf(text, sizeof(text), "away %d", task_pid_vnr(current));
+	hosted_state_say(text);
+	told(heard);
+	WRITE_ONCE(space, child->context.space);
+	WRITE_ONCE(child->context.own, HOSTED_STATE_FRONT);
+	WRITE_ONCE(child->context.state, HOSTED_STATE_FRONT);
+	hosted_state_tell(current, child);
+	return told(NOTHING) ? NULL : "what an app starts was put away with it";
+}
+
 static DECLARE_COMPLETION(done);
 
 static int __init states_run(void *unused)
@@ -182,7 +228,8 @@ static int __init states_run(void *unused)
 		WRITE_ONCE(space, mm->context.space);
 		smp_store_release(&hosted_host, &listens);
 		kthread_use_mm(mm);
-		wrong = of_values(mm) ?: of_calls(mm) ?: of_a_child(mm, child);
+		wrong = of_values(mm) ?: of_calls(mm) ?: of_a_child(mm, child) ?:
+			of_windows(mm, child);
 		kthread_unuse_mm(mm);
 		smp_store_release(&hosted_host, host);
 		hosted_state_test_at_hand(NULL);

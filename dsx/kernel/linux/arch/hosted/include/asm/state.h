@@ -17,10 +17,12 @@ static inline bool hosted_in_front(unsigned long state)
 }
 
 /* Tells the host what the guest thinks of the process of an address space (mm/state.c). */
-#ifdef CONFIG_HOSTED_PROCESS_STATES
+#ifdef CONFIG_HOSTED_STATES
 void hosted_state_tell(struct task_struct *task, struct mm_struct *mm);
 void hosted_state_awaited(struct mm_struct *mm);
 void hosted_state_answered(struct mm_struct *mm);
+/* What one of the guest's programs says of a process, without the line's end (mm/state_said.c). */
+int hosted_state_say(char *text);
 /* For a test: `names` in place of those that the command line gives, or none. */
 void hosted_state_test_at_hand(const char *names);
 #else

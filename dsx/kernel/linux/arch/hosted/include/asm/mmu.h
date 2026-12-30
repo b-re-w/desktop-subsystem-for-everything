@@ -133,6 +133,9 @@ typedef struct {
 	unsigned long own;
 	atomic_t callers;
 	spinlock_t telling;
+	/* Whether the user sees none of its windows, and how many of its sounds play (mm/state_said.c). */
+	bool away;
+	atomic_t heard;
 #ifdef CONFIG_HOSTED_TOUCHED
 	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
 	struct hosted_touched *touched;
