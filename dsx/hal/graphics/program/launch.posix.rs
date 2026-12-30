@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use dsx_transport::fd_frames::{FdConnection, FdQueue};
+use dsx_transport::fd_frames::{FdConnection, FdQueue, FdSender};
 
 use crate::names::names;
 use crate::supervise::{
@@ -28,6 +28,9 @@ pub const RENDERER_FD: i32 = 3;
 /// The descriptors the current renderer's connection received, for the window manager's
 /// handler to take from.
 pub type CurrentFds = Arc<Mutex<Option<FdQueue>>>;
+
+/// The way to the current renderer for a message with a descriptor.
+pub type CurrentSender = Arc<Mutex<Option<FdSender>>>;
 
 /// A started renderer.
 struct UnixChild(Child);
@@ -76,6 +79,8 @@ pub struct UnixLauncher {
     pub args: Option<Vec<String>>,
     /// Where the started renderer's received descriptors go.
     pub fds: CurrentFds,
+    /// Where the way to it goes.
+    pub sender: CurrentSender,
 }
 
 impl UnixLauncher {
@@ -85,6 +90,7 @@ impl UnixLauncher {
             env: Vec::new(),
             args: None,
             fds,
+            sender: CurrentSender::default(),
         }
     }
 
@@ -151,6 +157,7 @@ impl RendererLauncher for UnixLauncher {
         let connection =
             FdConnection::taking(ours, 1).map_err(|e| format!("the renderer's connection: {e}"))?;
         *self.fds.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection.fds());
+        *self.sender.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection.sender());
         Ok(Launched {
             process: Box::new(UnixChild(child)),
             connection: Box::new(connection),

@@ -10,13 +10,15 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::RawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsx_gfx_sys::EntryPoints;
 use dsx_protocol::renderer::types::{
-    envelope::Body, FrameDone, FramePath as Wire, Start, Started, Target,
+    envelope::Body, FrameDone, FramePath as Wire, GuestStream, GuestStreamEnded, GuestStreamTaken,
+    Start, Started, Target,
 };
 use dsx_transport::fd_frames::{stream_at, FdConnection};
 use dsx_transport::{Connection, TransportError};
@@ -25,11 +27,13 @@ use dsx_window::compositor::surface::Surface;
 use dsx_window::compositor::surface_port::receive_surfaces;
 
 use crate::adapter::{FramePath, FrameSink, Renderer};
+use crate::lent::{self, KernelGraphics};
 use crate::names::names;
 use crate::supervise::{
-    address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
-    TEXTURES_PER_DISPLAY,
+    address_from, follow_device_state, kind_told, open_renderer, RendererProcessMemory,
+    WindowManagerLink, TEXTURES_PER_DISPLAY,
 };
+use crate::GraphicsStreamKind;
 
 /// How long a surface handed over by Mach port may take to arrive after its `Target`.
 const SURFACE_WAIT: Duration = Duration::from_millis(500);
@@ -223,6 +227,49 @@ fn memory() -> RendererProcessMemory {
     )
 }
 
+/// Serves a connection of the guest's that the window manager took and gave to this process, on a thread
+/// of its own. `lends` is what the guest's kernel lends its memory to, from the first time on.
+fn serve_given(
+    given: &GuestStream,
+    stream: UnixStream,
+    renderer: Option<&Arc<Renderer>>,
+    lends: &mut Option<Arc<KernelGraphics>>,
+    link: &Arc<WindowManagerLink>,
+) {
+    let (kind, number) = (kind_told(given.kind()), given.stream);
+    link.send(Body::GuestStreamTaken(GuestStreamTaken { stream: number }));
+    // Without a renderer the connection ends here, and the app looks for another way to draw.
+    let Some(renderer) = renderer.cloned() else {
+        link.send(Body::GuestStreamEnded(GuestStreamEnded { stream: number }));
+        return;
+    };
+    let memory = (kind == GraphicsStreamKind::Memory).then(|| {
+        let notes = Arc::clone(link);
+        let made = lends.get_or_insert_with(|| {
+            let log = Arc::new(move |line: &str| notes.note(line));
+            lent::memory(renderer.set_shared_memory(), 0, log)
+        });
+        Arc::clone(made)
+    });
+    let noting = Arc::clone(link);
+    let served = std::thread::Builder::new()
+        .name(names().thread("stream"))
+        .spawn(move || {
+            let ended = match memory {
+                Some(memory) => lent::connection(&memory, stream),
+                None => renderer.serve(kind, stream),
+            };
+            if let Err(why) = ended {
+                noting.note(&format!("a stream of the guest's ended: {why}"));
+            }
+            noting.send(Body::GuestStreamEnded(GuestStreamEnded { stream: number }));
+        });
+    if let Err(why) = served {
+        link.note(&format!("a stream of the guest's has no thread: {why}"));
+        link.send(Body::GuestStreamEnded(GuestStreamEnded { stream: number }));
+    }
+}
+
 /// Runs the renderer `program` for the window manager `args` names. Never returns.
 pub fn run(program: Program, args: &[String]) -> ! {
     let own = names().program;
@@ -236,7 +283,8 @@ pub fn run(program: Program, args: &[String]) -> ! {
     }
     // SAFETY: the window manager started this process with its end of the pair at `fd`.
     let stream = unsafe { stream_at(fd) };
-    let Ok(mut connection) = FdConnection::new(stream) else {
+    // A connection of the guest's comes with the message that says so.
+    let Ok(mut connection) = FdConnection::taking(stream, 1) else {
         end_now(3);
     };
     let start = match open_renderer(&mut connection, &program.build) {
@@ -330,6 +378,8 @@ pub fn run(program: Program, args: &[String]) -> ! {
         }
     }
     (program.serve)(&start, renderer.as_ref(), &link);
+    let given = connection.fds();
+    let mut lends = None;
 
     loop {
         let frame = match connection.recv(None) {
@@ -349,6 +399,18 @@ pub fn run(program: Program, args: &[String]) -> ! {
             }
             Some(Body::MemoryRequest(asked)) => {
                 link.send(Body::MemoryReport(memory().to_report(asked.request)));
+            }
+            Some(Body::GuestStream(told)) => {
+                let fd = given.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                if let Some(fd) = fd {
+                    serve_given(
+                        &told,
+                        UnixStream::from(fd),
+                        renderer.as_ref(),
+                        &mut lends,
+                        &link,
+                    );
+                }
             }
             Some(Body::Stop(_)) => break,
             _ => {}

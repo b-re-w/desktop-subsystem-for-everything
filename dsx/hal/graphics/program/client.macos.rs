@@ -6,24 +6,28 @@
 //! the window manager's Mach service or by its global ID; each finished frame then reaches the
 //! presenter as before, and the window host is told of it.
 
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use dsx_protocol::queue::Bell;
+use dsx_protocol::renderer::encode_body;
 use dsx_protocol::renderer::types::{
-    envelope::Body, ForgetDisplay, FramePath, MemoryReport, MemoryRequest, Start, Started, Target,
-    TargetRequest,
+    envelope::Body, ForgetDisplay, FramePath, GuestStream, MemoryReport, MemoryRequest, Start,
+    Started, Target, TargetRequest,
 };
-use dsx_window::compositor::frame_display::task_display;
+use dsx_window::compositor::frame_display::{holds_no_secure_layer, task_display};
 use dsx_window::compositor::surface::Surface;
-use dsx_window::wm::frame_sink::FrameSink;
 use dsx_window::wm::present::Presenter;
 
+use crate::launch::CurrentSender;
 use crate::names::names;
 use crate::supervise::{
-    DeviceChanges, Given, Pending, RendererHandler, RendererLink, RendererProcessMemory,
-    TextureBook, QUESTION_TIMEOUT,
+    told_kind, DeviceChanges, Given, GuestConnections, Pending, RendererHandler, RendererLink,
+    RendererProcessMemory, RendererWanted, TextureBook, QUESTION_TIMEOUT,
 };
+use crate::GraphicsStreamKind;
 
 /// How long the handover of a surface waits for the renderer's Mach port.
 const PORT_WAIT: Duration = Duration::from_millis(500);
@@ -33,12 +37,22 @@ fn log(line: &str) {
     dsx_window::program_names::names().log(line);
 }
 
+/// Which of the window manager's displays is which of the renderer's: `None` for one that is gone.
+pub type Shows = Box<dyn Fn(u32) -> Option<u32> + Send + Sync>;
+
+/// The connections of a guest's programs that this process takes, for the renderer.
+#[derive(Default)]
+struct Guest {
+    connections: GuestConnections<OwnedFd>,
+    /// The way to the renderer that runs.
+    sender: CurrentSender,
+}
+
 /// The renderer process, as the window manager sees it.
 pub struct RendererClient {
     presenter: Arc<Presenter>,
-    /// The relay sockets of the command stream and the process pipe.
-    sockets: (PathBuf, PathBuf),
-    display: (u32, u32),
+    /// What each renderer is started with.
+    start: Start,
     link: Mutex<Option<RendererLink>>,
     book: Mutex<TextureBook<u64>>,
     memory: Pending<MemoryReport>,
@@ -48,6 +62,9 @@ pub struct RendererClient {
     #[allow(clippy::type_complexity)]
     device_changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     starts: Mutex<u64>,
+    guest: Guest,
+    /// Where the renderer numbers the displays itself.
+    shows: Option<Shows>,
 }
 
 impl RendererClient {
@@ -58,17 +75,15 @@ impl RendererClient {
         sockets: (PathBuf, PathBuf),
         display: (u32, u32),
     ) -> Arc<RendererClient> {
-        let client = Arc::new(RendererClient {
-            presenter: Arc::clone(&presenter),
-            sockets,
-            display,
-            link: Mutex::new(None),
-            book: Mutex::new(TextureBook::new()),
-            memory: Pending::new(),
-            device_changes: DeviceChanges::new(),
-            device_changed: Mutex::new(None),
-            starts: Mutex::new(0),
-        });
+        let start = Start {
+            display_width: display.0,
+            display_height: display.1,
+            command_socket: sockets.0.display().to_string(),
+            process_pipe_socket: sockets.1.display().to_string(),
+            frames_on_gpu: true,
+            ..Start::default()
+        };
+        let client = RendererClient::made(Arc::clone(&presenter), start, Guest::default(), None);
         let weak: Weak<RendererClient> = Arc::downgrade(&client);
         presenter.on_forget(Box::new(move |display_id| {
             if let Some(client) = weak.upgrade() {
@@ -76,6 +91,79 @@ impl RendererClient {
             }
         }));
         client
+    }
+
+    /// A client whose renderer is given the connections of one guest ([`stream_came`]) and numbers
+    /// the displays itself, as `shows` says. `sender` is the launcher's. Whoever has it says which
+    /// displays are gone ([`forget`]).
+    ///
+    /// [`stream_came`]: RendererClient::stream_came
+    /// [`forget`]: RendererClient::forget
+    pub fn of_guest(
+        presenter: Arc<Presenter>,
+        sender: CurrentSender,
+        shows: Shows,
+    ) -> Arc<RendererClient> {
+        let start = Start {
+            frames_on_gpu: true,
+            ..Start::default()
+        };
+        let guest = Guest {
+            connections: GuestConnections::default(),
+            sender,
+        };
+        RendererClient::made(presenter, start, guest, Some(shows))
+    }
+
+    fn made(
+        presenter: Arc<Presenter>,
+        start: Start,
+        guest: Guest,
+        shows: Option<Shows>,
+    ) -> Arc<RendererClient> {
+        Arc::new(RendererClient {
+            presenter,
+            start,
+            link: Mutex::new(None),
+            book: Mutex::new(TextureBook::new()),
+            memory: Pending::new(),
+            device_changes: DeviceChanges::new(),
+            device_changed: Mutex::new(None),
+            starts: Mutex::new(0),
+            guest,
+            shows,
+        })
+    }
+
+    /// A program of the guest, or its kernel, connected for `kind`. The connection waits here while no
+    /// renderer runs.
+    pub fn stream_came(&self, kind: GraphicsStreamKind, stream: OwnedFd) {
+        self.guest.connections.came(kind, stream);
+        self.give_streams();
+    }
+
+    /// Gives the renderer the guest's connections that wait, once it runs.
+    fn give_streams(&self) {
+        // Held meanwhile, so that they go to the renderer that is here now.
+        let link = self.link.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = self.guest.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let (Some(_), Some(sender)) = (&*link, &*sender) else {
+            return;
+        };
+        self.guest.connections.give(|held| {
+            let told = encode_body(Body::GuestStream(GuestStream {
+                kind: told_kind(held.kind) as i32,
+                stream: held.stream,
+                handle: 0,
+            }));
+            sender.send_with_fds(&told, &[held.handle.as_fd()]).is_ok()
+        });
+    }
+
+    /// Lets go of the guest's connections that wait for a renderer: none can run, and whoever
+    /// waits for an answer on one hears of it by its end.
+    pub fn forget_streams(&self) {
+        self.guest.connections.forget();
     }
 
     /// A count that changes each time the renderer finds its GPU device lost or makes it
@@ -127,7 +215,8 @@ impl RendererClient {
             .map(|report| RendererProcessMemory::from_report(&report))
     }
 
-    fn forget(&self, display_id: u32) {
+    /// The renderer's display `display_id` is shown no more.
+    pub fn forget(&self, display_id: u32) {
         self.book
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -138,13 +227,20 @@ impl RendererClient {
         }
     }
 
+    /// The window manager's display for the renderer's `display_id`.
+    fn shown(&self, display_id: u32) -> Option<u32> {
+        let display = task_display(display_id);
+        (self.shows.as_ref()).map_or(Some(display), |shows| shows(display))
+    }
+
     fn answer(&self, request: TargetRequest, link: &RendererLink) {
-        let (raw, serial) = self.presenter.target_with_serial(
-            request.display_id,
-            request.width,
-            request.height,
-            request.exact,
-        );
+        let open = holds_no_secure_layer(request.display_id);
+        let size = (request.width, request.height);
+        let (raw, serial) = self
+            .shown(request.display_id)
+            .map_or((std::ptr::null_mut(), 0), |display| {
+                self.presenter.target_of(display, open, size, request.exact)
+            });
         let handle = (!raw.is_null()).then_some(serial);
         // The display the frame came on also says whether it holds a secure layer; the surfaces
         // a display was given are its task's whichever it says.
@@ -187,16 +283,26 @@ impl RendererClient {
     }
 }
 
+/// The renderer runs while a program of the guest is connected to it, and no longer.
+impl RendererWanted for RendererClient {
+    fn wanted(&self) -> bool {
+        self.guest.connections.any()
+    }
+
+    fn changes_at(&self) -> Option<Instant> {
+        None
+    }
+
+    fn ring_on_want_change(&self, bell: &Bell) {
+        self.guest.connections.ring_on_change(bell);
+    }
+
+    fn settle(&self) {}
+}
+
 impl RendererHandler for RendererClient {
     fn start(&self) -> Start {
-        Start {
-            display_width: self.display.0,
-            display_height: self.display.1,
-            command_socket: self.sockets.0.display().to_string(),
-            process_pipe_socket: self.sockets.1.display().to_string(),
-            frames_on_gpu: true,
-            ..Start::default()
-        }
+        self.start.clone()
     }
 
     fn connected(&self, started: &Started, link: &RendererLink) {
@@ -225,6 +331,7 @@ impl RendererHandler for RendererClient {
         ));
         *starts += 1;
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+        self.give_streams();
     }
 
     fn message(&self, body: Body, link: &RendererLink) {
@@ -236,11 +343,15 @@ impl RendererHandler for RendererClient {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .texture_of(done.display_id);
-                if current == Some(done.texture_id) {
-                    self.presenter
-                        .copied(done.display_id, done.width, done.height);
+                if let (true, Some(display)) = (
+                    current == Some(done.texture_id),
+                    self.shown(done.display_id),
+                ) {
+                    (self.presenter).frame_of(display, (done.width, done.height));
                 }
             }
+            Body::GuestStreamTaken(taken) => self.guest.connections.taken(taken.stream),
+            Body::GuestStreamEnded(ended) => self.guest.connections.ended(ended.stream),
             Body::MemoryReport(report) => self.memory.complete(report.request, report),
             Body::DeviceState(state) => {
                 // The manager looks at this at once and takes the change as a GPU reset.
@@ -266,6 +377,8 @@ impl RendererHandler for RendererClient {
 
     fn disconnected(&self) {
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *(self.guest.sender.lock()).unwrap_or_else(|e| e.into_inner()) = None;
+        self.guest.connections.renderer_ended();
     }
 
     fn log(&self, line: &str) {
