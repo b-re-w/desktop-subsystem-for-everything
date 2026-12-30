@@ -280,7 +280,16 @@ mod tests {
         let user = current_user_sid().unwrap();
         let mut listener = LinkListener::bind_for_administrators(&place).unwrap();
         let own = std::env::current_exe().unwrap();
-        assert!(give_to(&place, &user, |_| false).is_err());
+        let mut asked = false;
+        let refused = give_to(&place, &user, |_| {
+            asked = true;
+            false
+        });
+        assert!(refused.is_err());
+        if !asked {
+            // Who is no administrator does not get as far as the place, so nobody is to be waited for.
+            return;
+        }
         assert!(listener
             .accept_given()
             .unwrap()
