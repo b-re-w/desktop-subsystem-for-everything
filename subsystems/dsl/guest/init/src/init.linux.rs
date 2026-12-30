@@ -631,6 +631,7 @@ fn heard(pid: libc::pid_t, one: &mut Running, report: bool, host: &mut Host) {
         one.up = true;
         let root = Distribution::root(&one.id);
         services::generators_again(&root);
+        services::let_users_in(&root);
         if one.asked {
             // It may have been asked before it could hear it.
             one.end(pid, false);

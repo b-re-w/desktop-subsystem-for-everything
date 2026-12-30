@@ -148,7 +148,6 @@ const TARGET_UNIT: &str = "\
 Description=What an app of DSL needs
 Documentation=https://github.com/thisisthepy/desktop-subsystem-for-everything
 Requires=sysinit.target dbus.socket systemd-journald.socket
-Wants=systemd-user-sessions.service
 After=sysinit.target dbus.socket systemd-journald.socket
 AllowIsolate=yes
 ";

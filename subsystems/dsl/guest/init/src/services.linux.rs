@@ -217,7 +217,11 @@ const GENERATORS_WITH_INPUT: [Input; 6] = [
 
 /// Records of the computer's starts, which `last` and `who -b` show. systemd starts this before anything else and
 /// waits for it, though nothing else needs it. The time it writes is that of the start, whenever it runs.
-const LATER: [&str; 1] = ["systemd-update-utmp.service"];
+const RECORD: &str = "systemd-update-utmp.service";
+
+/// Lets users other than root log in, by deleting a file ([`let_users_in`]), and keeps them out again as the
+/// distribution ends.
+const USER_SESSIONS: &str = "systemd-user-sessions.service";
 
 /// Gives the file systems that are there from the start the options of `/etc/fstab`.
 const REMOUNT: &str = "systemd-remount-fs.service";
@@ -601,10 +605,35 @@ fn generators<'a>(
     })
 }
 
-/// Those of [`LATER`] that the distribution has. They start once it is up, with what the user turned on.
+/// What starts once the distribution is up, with what the user turned on, for nothing in the start needs it.
 pub fn later(layers: Layers) -> Vec<&'static str> {
-    let plain = LATER.into_iter().filter(|unit| layers.has_plain(unit));
-    plain.collect()
+    let mut later = Vec::new();
+    if layers.has_plain(RECORD) {
+        later.push(RECORD);
+    }
+    if layers.has(&format!("usr/lib/systemd/system/{USER_SESSIONS}")) {
+        later.push(USER_SESSIONS);
+    }
+    later
+}
+
+/// Lets the users of the distribution at `root`, which is up, log in: until [`USER_SESSIONS`] has run there is a file
+/// that keeps them out. One whose user changed that unit does it by itself.
+pub fn let_users_in(root: &Path) {
+    let is_there = |path: String| fs::symlink_metadata(root.join(path)).is_ok();
+    let own = ["etc/systemd/system", "usr/local/lib/systemd/system"];
+    if own.iter().any(|folder| {
+        let unit = format!("{folder}/{USER_SESSIONS}");
+        is_there(format!("{unit}.d")) || is_there(unit)
+    }) {
+        return;
+    }
+    match fs::remove_file(root.join("run/nologin")) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("dsl-init: only root may log in for now: {why}");
+        }
+        _ => {}
+    }
 }
 
 /// Has systemd pass over the units of a start that would do nothing in this one, after a look at what each reads.
@@ -1131,28 +1160,39 @@ mod tests {
     }
 
     #[test]
-    fn l_fr3_the_record_of_a_start_is_written_once_the_distribution_is_up() {
-        let unit = "systemd-update-utmp.service";
-        let wanted = format!("usr/lib/systemd/system/sysinit.target.wants/{unit}");
-        let disks = Disks::new("record", &[&wanted], &[]);
-        assert_eq!(disks.with(later), [unit]);
-        assert_eq!(
-            passed_over(&disks.with(later)),
-            [Entry::Mask {
-                path: format!("/run/systemd/system/sysinit.target.wants/{unit}")
-            }]
-        );
+    fn l_fr3_what_a_start_does_not_need_comes_once_the_distribution_is_up() {
+        let wanted = format!("usr/lib/systemd/system/sysinit.target.wants/{RECORD}");
+        let sessions = format!("usr/lib/systemd/system/{USER_SESSIONS}");
+        let disks = Disks::new("record", &[&wanted, &sessions], &[]);
+        assert_eq!(disks.with(later), [RECORD, USER_SESSIONS]);
         // It is not the user's doing.
         assert!(disks.turned_on().is_empty());
-        assert!(before(&[unit], &BTreeSet::new()).is_empty());
+        assert!(before(&[RECORD], &BTreeSet::new()).is_empty());
         let turned_on = BTreeSet::from(["ssh.service".to_owned()]);
-        let [Addition::File { path, bytes, .. }] = &before(&[unit], &turned_on)[..] else {
+        let [Addition::File { path, bytes, .. }] = &before(&[RECORD], &turned_on)[..] else {
             panic!("another number of files");
         };
-        assert_eq!(*path, format!("/run/systemd/system/{unit}.d/dsl.conf"));
+        assert_eq!(*path, format!("/run/systemd/system/{RECORD}.d/dsl.conf"));
         assert_eq!(bytes, b"[Unit]\nBefore=ssh.service\n");
-        // A newer systemd has none.
-        assert!(Disks::new("no-record", &[], &[]).with(later).is_empty());
+        // A newer systemd writes no record.
+        let disks = Disks::new("no-record", &[&sessions], &[]);
+        assert_eq!(disks.with(later), [USER_SESSIONS]);
+    }
+
+    #[test]
+    fn l_fr3_users_log_in_once_the_distribution_is_up_unless_its_user_has_another_rule() {
+        let disks = Disks::new("nologin", &[], &[]);
+        let file = disks.0.join("run/nologin");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "System is booting up.").unwrap();
+        let_users_in(&disks.0);
+        assert!(!file.exists());
+        // None is there where the publisher makes none.
+        let_users_in(&disks.0);
+        fs::write(&file, "").unwrap();
+        disks.link(&format!("etc/systemd/system/{USER_SESSIONS}"), "nowhere");
+        let_users_in(&disks.0);
+        assert!(file.exists());
     }
 
     #[test]
