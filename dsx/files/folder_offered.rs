@@ -417,7 +417,7 @@ impl Offered {
     /// longer once [`Offered::remove`] returns.
     pub fn lend_disk(&self, name: &str, disk: LentDisk) -> Result<()> {
         let only_read = !disk.is_written();
-        self.offer_own(name, Own::Disk(disk), only_read)
+        self.offer_own(name, Own::of_disk(disk), only_read)
     }
 
     fn offer(&self, name: &str, path: &Path, only_read: bool) -> Result<()> {

@@ -344,6 +344,14 @@ impl Own {
         })
     }
 
+    /// One disk and nothing else.
+    fn of_disk(disk: LentDisk) -> Own {
+        Own {
+            root: Root::Disk(disk),
+            links: OnceLock::new(),
+        }
+    }
+
     /// Where `path` is on the host. `None` for the folder that has the drives.
     fn below(&self, path: &str) -> Result<Option<Below>, Errno> {
         let mut names = path.split('/').filter(|name| !name.is_empty());
@@ -364,7 +372,7 @@ impl Own {
                 Place::new(path, number(drive.as_bytes())).map_err(|_| errno::ENOENT)?
             }
             // It has no path here, by which anything of it could be looked at or changed.
-            Own::Disk(_) => return Err(errno::EACCES),
+            Root::Disk(_) => return Err(errno::EACCES),
         };
         let mut whole = place.path.clone();
         for name in names {
@@ -459,7 +467,7 @@ impl Own {
 impl Opener for Own {
     fn open(&self, path: &str, purpose: host::For) -> Result<Opened, Errno> {
         use host::For;
-        if let Own::Disk(disk) = self {
+        if let Root::Disk(disk) = &self.root {
             return disk.open(path);
         }
         match self.below(path)? {
