@@ -88,6 +88,9 @@ pub const AUDIT: &str = "dsl-audit.so";
 /// them too, and what it finds as [`MANAGER`].
 pub const FOR_CONTAINERS: [&str; 2] = ["dsl-again.so", "dsl-gpu"];
 
+/// What finds the services that bring a runtime of their own.
+pub const FOR_SERVICES: &str = "dsl-cuda-services";
+
 /// The word of the guest's kernel command line that says how many GPUs a Windows host has.
 const GPUS: &str = "dsl.gpus=";
 

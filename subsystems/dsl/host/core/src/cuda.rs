@@ -49,6 +49,7 @@ impl Cuda {
             .chain(&driver::INSTEAD)
             .chain([&driver::AUDIT])
             .chain(&driver::FOR_CONTAINERS)
+            .chain([&driver::FOR_SERVICES])
             .find(|name| !libraries.join(name).is_file())
         {
             eprintln!(

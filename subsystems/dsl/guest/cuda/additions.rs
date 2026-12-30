@@ -60,6 +60,10 @@ const PROFILE: &str = "/usr/share/pam-configs/dsl-cuda";
 /// The sessions of `sudo`, which has no terminal's.
 const SESSIONS: &str = "etc/pam.d/common-session-noninteractive";
 const LOGIN_UNIT: &str = "dsl-cuda-sessions.service";
+/// What finds the services of the system that bring a runtime of their own (`services/`): systemd runs it
+/// with its other generators, and by this unit when one of them is heard of.
+const GENERATOR: &str = "/usr/lib/systemd/system-generators/dsl-cuda";
+const SERVICES_UNIT: &str = "dsl-cuda-service";
 /// The same for `sudo` alone, on another system.
 const SUDOERS: &str = "/etc/sudoers.d/dsl-cuda";
 /// Tells the user's own systemd of it, and so whatever that starts.
@@ -84,6 +88,7 @@ pub fn additions() -> Vec<Addition> {
             let both = (read(driver::AUDIT), read(driver::FOR_CONTAINERS[0]));
             let has = if let (Ok(audit), Ok(again)) = both {
                 additions.extend(instead(audit, again));
+                additions.extend(for_services());
                 true
             } else {
                 false
@@ -163,8 +168,8 @@ fn firsts(additions: &[Addition]) -> impl Iterator<Item = &str> {
 }
 
 /// What gives a program that comes with a CUDA runtime of its own this subsystem's: the libraries, and
-/// what has its loader take them. That is told to the shells and the services of a user, and to
-/// nothing of the system's.
+/// what has its loader take them. That is told to the shells and the services of a user, and of the
+/// system's to those alone that bring one ([`for_services`]).
 fn instead(audit: Vec<u8>, again: Vec<u8>) -> Vec<Addition> {
     let links = driver::INSTEAD.iter().map(|name| Addition::Link {
         path: format!("{FIRST}/{name}"),
@@ -189,7 +194,50 @@ fn instead(audit: Vec<u8>, again: Vec<u8>) -> Vec<Addition> {
         .collect()
 }
 
-/// Whether an entry at `path` is of what [`instead`] adds, which the user can turn off.
+/// What tells the services of the system that bring a runtime, and no others.
+fn for_services() -> [Addition; 3] {
+    let program = format!("{THERE}/{}/{}", driver::OWN_FOLDER, driver::FOR_SERVICES);
+    let unit = |kind: &str, text: String, started| Addition::Unit {
+        scope: Scope::System,
+        name: format!("{SERVICES_UNIT}{kind}"),
+        text,
+        started,
+    };
+    [
+        Addition::Link {
+            path: GENERATOR.to_owned(),
+            target: program.clone(),
+        },
+        // Any service may be the caller, whatever user it runs as. Nothing runs before one calls.
+        unit(
+            ".socket",
+            "[Unit]\n\
+             Description=Services that come with a CUDA runtime of their own\n\
+             [Socket]\n\
+             ListenStream=/run/dsl/cuda-service.sock\n\
+             SocketMode=0666\n\
+             Accept=yes\n"
+                .to_owned(),
+            true,
+        ),
+        unit(
+            "@.service",
+            format!(
+                "[Unit]\n\
+                 Description=Has a service take the host's CUDA\n\
+                 CollectMode=inactive-or-failed\n\
+                 [Service]\n\
+                 ExecStart={program} heard\n\
+                 StandardInput=socket\n\
+                 StandardOutput=journal\n\
+                 StandardError=journal\n"
+            ),
+            false,
+        ),
+    ]
+}
+
+/// Whether an entry at `path` is of what [`instead`] and [`for_services`] add, which the user can turn off.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn is_instead(path: &str) -> bool {
     let name = path
@@ -197,8 +245,9 @@ pub fn is_instead(path: &str) -> bool {
         .and_then(|rest| rest.strip_prefix('/'));
     let own = path.strip_prefix(INSTEAD_FOLDER);
     own.is_some_and(|rest| rest.starts_with('/'))
-        || [ENVIRONMENT, PROFILE, SUDOERS].contains(&path)
+        || [ENVIRONMENT, PROFILE, SUDOERS, GENERATOR].contains(&path)
         || path.ends_with(LOGIN_UNIT)
+        || path.contains(&format!("/{SERVICES_UNIT}"))
         || name.is_some_and(|name| driver::INSTEAD.contains(&name))
 }
 
@@ -516,6 +565,33 @@ mod tests {
         std::fs::write(user.join(SESSIONS), profile).unwrap();
         assert_eq!(made(), None, "it is done once");
         std::fs::remove_dir_all(place).unwrap();
+    }
+
+    #[test]
+    fn lfr8_the_services_that_bring_a_runtime_are_looked_for_until_it_is_turned_off() {
+        let mut entries = Vec::new();
+        for addition in for_services() {
+            addition.place(&mut entries);
+        }
+        assert_eq!(entries.len(), 4);
+        for entry in &entries {
+            use crate::units::Entry;
+            let (Entry::File { path, .. }
+            | Entry::Link { path, .. }
+            | Entry::OverlaidLink { path, .. }) = entry
+            else {
+                panic!("{entry:?}");
+            };
+            assert!(is_instead(path), "{path}");
+        }
+        assert!(!is_instead(
+            "/run/systemd/system/dsl-cuda-libraries.service"
+        ));
+        // The other side has the same places.
+        let caller = include_str!("src/service.rs");
+        assert!(caller.contains("\"/run/dsl/cuda-service.sock\""));
+        let program = include_str!("services/src/main.linux.rs");
+        assert!(program.contains(&format!("\"{AUDIT}\"")));
     }
 
     #[test]

@@ -30,12 +30,15 @@ workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 CARGO_PROFILE_RELEASE_STRIP=symbols \
     cargo build --quiet --release --manifest-path "$workspace/Cargo.toml" --target "$target" \
-    -p dsl-guest-cuda -p dsl-guest-nvml -p dsl-guest-cuda-manager
-built="$workspace/target/$target/release"
+    -p dsl-guest-cuda -p dsl-guest-nvml -p dsl-guest-cuda-manager \
+    -p dsl-guest-cuda-services
+built="${CARGO_TARGET_DIR:-$workspace/target}/$target/release"
 cp "$built/libcuda.so" "$folder/libcuda.so.1"
 cp "$built/libnvidia_ml.so" "$folder/libnvidia-ml.so.1"
 # What a container finds as `nvidia-smi`.
 cp "$built/dsl-gpu" "$folder/dsl-gpu"
+# What finds the services of a distribution that come with a runtime of their own.
+cp "$built/dsl-cuda-services" "$folder/dsl-cuda-services"
 
 # The libraries that stand on libcuda.so.1. Programs ask for their functions by the version NVIDIA's
 # have them in, which is the library's name, and cargo makes no library with versions. Each finds
@@ -93,8 +96,11 @@ small dsl-again.so again.rs ''
 for library in "$folder"/*; do
     # One of them needs no C library at all, which is no error.
     asked="$({ grep -aoE 'GLIBC_2\.[0-9]+' "$library" || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
-    if [ "$(printf '%s\n' "$asked" "$oldest" | sort -V | tail -n 1)" != "$oldest" ]; then
-        echo "$(basename "$library") needs glibc $asked, and a distribution has $oldest" >&2
+    # No container has this one, and what it asks for of a newer one it can be without.
+    most="$oldest"
+    [ "$(basename "$library")" != dsl-cuda-services ] || most=2.39
+    if [ "$(printf '%s\n' "$asked" "$most" | sort -V | tail -n 1)" != "$most" ]; then
+        echo "$(basename "$library") needs glibc $asked, and there may be only $most" >&2
         exit 1
     fi
 done

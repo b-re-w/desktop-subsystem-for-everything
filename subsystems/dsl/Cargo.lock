@@ -630,6 +630,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-guest-cuda-services"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "dsl-guest-nvml"
 version = "0.1.0"
 dependencies = [
