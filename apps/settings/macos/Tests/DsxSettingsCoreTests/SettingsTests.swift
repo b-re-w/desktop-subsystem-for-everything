@@ -231,6 +231,13 @@ final class SettingsTests: XCTestCase {
         update.done(.success(subsystem.answer))
         XCTAssertEqual(update.button(texts), "Update")
         XCTAssertEqual(update.press(), ["update"])
+        // Another user's distributions run, which only the program knows.
+        var others = Update(kind: dsl)
+        others.told(report)
+        _ = others.press()
+        others.done(.success(#"{"version":"0.1.0","newer":"0.2.0","stops":true}"#))
+        XCTAssertEqual(others.button(texts), "Shut down and update")
+        XCTAssertEqual(others.press(), ["update", "--stop"])
         report.version = "0.2.0"
         update.told(report)
         XCTAssertEqual(update.title, "DSL 0.2.0")

@@ -468,6 +468,14 @@ public class SettingsModelTests
             "update --check --json", "update --stop", "update --check --json", "update",
         }, program.Asked);
 
+        // Another user's distributions run, which only the program knows.
+        program.Answers = "{\"version\":\"0.1.0\",\"newer\":\"0.2.0\",\"stops\":true}";
+        await update.PressAsync();
+        Assert.Contains("shuts down", update.Description);
+        Assert.Equal("Shut down and update", update.Button);
+        await update.PressAsync();
+        Assert.Equal("update --stop", program.Asked[^1]);
+
         program.Version = "0.2.0";
         program.Answers = "{\"version\":\"0.2.0\",\"newer\":null}";
         program.Say(false, Instance("ubuntu", "stopped"));
