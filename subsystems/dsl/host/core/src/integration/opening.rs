@@ -332,6 +332,8 @@ impl Opening {
             })?;
         }
         self.start(&asked.distribution)?;
+        // Its first process is made while the guest hears of it.
+        self.power.app_opens(&asked.distribution);
         asked.user = self.power.default_user(&asked.distribution);
         let distribution = asked.distribution.clone();
         Ok(self.ask_and_wait(&distribution, |request| {
@@ -492,6 +494,21 @@ mod tests {
     use dsl_integration_protocol::greet;
     use dsx_transport::memory::connection_pair;
 
+    /// What a kernel is told.
+    #[derive(Clone, Default)]
+    struct Orders(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Orders {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A service of its own state, in which `ubuntu` sees nothing of the host's.
     fn opening(name: &str) -> (Arc<Opening>, std::path::PathBuf) {
         let state = std::env::temp_dir().join(format!("dsl-opening-{}-{name}", std::process::id()));
@@ -553,6 +570,8 @@ mod tests {
     #[test]
     fn lfr5_an_entry_waits_for_the_guest_and_hears_how_it_went() {
         let (opening, state) = opening("waits");
+        let orders = Orders::default();
+        opening.power.kernel("ubuntu").orders.runs(orders.clone());
         // Nobody runs yet: the entry waits for the guest to come.
         let waits = entry(&opening, asked(&["https://example.org/a b"]));
         let (mut guest, theirs) = connection_pair();
@@ -566,6 +585,9 @@ mod tests {
         };
         assert_eq!(open.files, ["https://example.org/a b"]);
         assert_eq!(open.user, "root");
+        // The kernel heard of it before the guest did.
+        let said = String::from_utf8(orders.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(said, "opens\n");
         let opened = Opened {
             request: open.request,
             error: "no".into(),

@@ -457,6 +457,13 @@ impl Power {
         self.came(|| Ok(()));
     }
 
+    /// The user opened an app of the distribution `id`, which runs.
+    pub fn app_opens(&self, id: &str) {
+        if let Some(guest) = self.kernels.of(id) {
+            guest.orders.app_opens();
+        }
+    }
+
     /// Nobody uses the host any more, or somebody does again: the distributions' own jobs start in
     /// between.
     pub fn host_is_idle(&self, idle: bool) {
