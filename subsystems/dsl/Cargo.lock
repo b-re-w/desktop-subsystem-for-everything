@@ -521,7 +521,9 @@ name = "dsl-compositor"
 version = "0.1.0"
 dependencies = [
  "dsl-base-protocol",
+ "dsl-run",
  "dsx-base",
+ "dsx-files",
  "dsx-guest-windows",
  "dsx-protocol",
  "dsx-transport",
@@ -605,6 +607,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-guest-cuda-math"
+version = "0.1.0"
+dependencies = [
+ "dsl-cuda-calls",
+ "dsl-cuda-joined",
+ "dsl-guest-cuda",
+]
+
+[[package]]
 name = "dsl-guest-cuda-runtime"
 version = "0.1.0"
 dependencies = [
@@ -636,6 +647,7 @@ dependencies = [
  "dsx-files",
  "dsx-guest-windows",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
@@ -653,6 +665,8 @@ dependencies = [
  "ruzstd",
  "serde_json",
  "sha2 0.11.3",
+ "wayland-protocols",
+ "wayland-server",
  "windows-sys 0.61.2",
  "zbus",
 ]
@@ -667,6 +681,7 @@ dependencies = [
  "dsl-guest-cuda",
  "dsl-guest-cuda-blas",
  "dsl-guest-cuda-dnn",
+ "dsl-guest-cuda-math",
  "dsl-guest-cuda-runtime",
  "dsl-guest-nvml",
  "dsx-api",

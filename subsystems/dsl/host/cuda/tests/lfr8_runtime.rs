@@ -56,6 +56,18 @@ extern "C" {
     ) -> i32;
 }
 
+extern "C" {
+    fn __cudaGetKernel(kernel: *mut u64, func: u64) -> i32;
+    fn __cudaLaunchKernel(
+        kernel: u64,
+        grid: Shape,
+        block: Shape,
+        args: u64,
+        shared: usize,
+        stream: u64,
+    ) -> i32;
+}
+
 /// One test at a time: they have one device, one runtime and one library.
 fn turn() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
@@ -141,8 +153,16 @@ fn lfr8_a_compiled_programs_kernels_run_under_the_addresses_it_knows_them_by() {
             let launched = cudaLaunchKernel(ADD, grid, block, args.as_ptr() as u64, 0, 0);
             assert_eq!(launched, 0);
         }
+        // As one of CUDA 13 has it: the kernel is asked for once, and is not the program's address.
+        let mut kernel = 0;
+        assert_eq!(__cudaGetKernel(&mut kernel, ADD), 0);
+        assert_ne!(kernel, ADD);
+        let launched = __cudaLaunchKernel(kernel, grid, block, args.as_ptr() as u64, 0, 0);
+        assert_eq!(launched, 0);
+        assert_eq!(__cudaGetKernel(&mut kernel, 0x77), 98);
+        assert_eq!(cudaGetLastError(), 98);
         assert_eq!(cudaMemcpy(at, memory, 4000, 2), 0);
-        assert!((10..).zip(&numbers).all(|(want, &got)| want == got));
+        assert!((15..).zip(&numbers).all(|(want, &got)| want == got));
         assert_eq!(cudaFree(memory), 0);
         // A function nobody registered.
         assert_eq!(cudaLaunchKernel(0x77, one, one, 0, 0, 0), 98);

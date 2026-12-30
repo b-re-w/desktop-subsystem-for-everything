@@ -2,7 +2,7 @@
 # driver API of cuda.calls, whose types these are. How a line is read is said in src/generate.rs. The
 # names and arguments are those of NVIDIA's public documentation.
 #
-# Those that are here are all that PyTorch 2.9.1 calls. Matrices are the device's: only their
+# Those that are here are all that PyTorch 2.9.1 and 2.16.0 and TensorFlow 2.22.1 call. Matrices are the device's: only their
 # addresses go to the host. A `scalar` is one number of the program's, or the address of one that the
 # device has, as the program said for the handle (cublasSetPointerMode).
 
@@ -184,6 +184,33 @@ call cublasDznrm2_v2 sync (handle: cublasHandle, n: i32, x: CUdeviceptr, incx: i
 # What the guest's own code asks the host's side for. How long alpha, beta and a result are is not in
 # the function's name here (src/lib.rs says it): with a length of 0 they are the device's, at the
 # address before.
+call cublasSgeam sync (handle: cublasHandle, transa: u32, transb: u32, m: i32, n: i32, alpha: scalar f32, A: CUdeviceptr, lda: i32, beta: scalar f32, B: CUdeviceptr, ldb: i32, C: CUdeviceptr, ldc: i32)
+call cublasSgetriBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, P: CUdeviceptr, C: CUdeviceptr, ldc: i32, info: CUdeviceptr, batchSize: i32)
+call cublasSmatinvBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, Ainv: CUdeviceptr, lda_inv: i32, info: CUdeviceptr, batchSize: i32)
+call cublasDgeam sync (handle: cublasHandle, transa: u32, transb: u32, m: i32, n: i32, alpha: scalar f64, A: CUdeviceptr, lda: i32, beta: scalar f64, B: CUdeviceptr, ldb: i32, C: CUdeviceptr, ldc: i32)
+call cublasDgetriBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, P: CUdeviceptr, C: CUdeviceptr, ldc: i32, info: CUdeviceptr, batchSize: i32)
+call cublasDmatinvBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, Ainv: CUdeviceptr, lda_inv: i32, info: CUdeviceptr, batchSize: i32)
+call cublasCgeam sync (handle: cublasHandle, transa: u32, transb: u32, m: i32, n: i32, alpha: scalar cuComplex, A: CUdeviceptr, lda: i32, beta: scalar cuComplex, B: CUdeviceptr, ldb: i32, C: CUdeviceptr, ldc: i32)
+call cublasCgetriBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, P: CUdeviceptr, C: CUdeviceptr, ldc: i32, info: CUdeviceptr, batchSize: i32)
+call cublasCmatinvBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, Ainv: CUdeviceptr, lda_inv: i32, info: CUdeviceptr, batchSize: i32)
+call cublasZgeam sync (handle: cublasHandle, transa: u32, transb: u32, m: i32, n: i32, alpha: scalar cuDoubleComplex, A: CUdeviceptr, lda: i32, beta: scalar cuDoubleComplex, B: CUdeviceptr, ldb: i32, C: CUdeviceptr, ldc: i32)
+call cublasZgetriBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, P: CUdeviceptr, C: CUdeviceptr, ldc: i32, info: CUdeviceptr, batchSize: i32)
+call cublasZmatinvBatched sync (handle: cublasHandle, n: i32, A: CUdeviceptr, lda: i32, Ainv: CUdeviceptr, lda_inv: i32, info: CUdeviceptr, batchSize: i32)
+call cublasSetSmCountTarget sync (handle: cublasHandle, smCountTarget: i32)
+call cublasGetSmCountTarget sync (handle: cublasHandle, smCountTarget: out i32)
+call cublasGetVersion sync (handle: cublasHandle, version: out i32)
+call cublasGetVersion_v2 sync (handle: cublasHandle, version: out i32)
+guest cublasGetProperty (kind: u32, value: ptr)
+guest cublasGetStatusName (status: u32) -> text
+guest cublasGetStatusString (status: u32) -> text
+call cublasLtCreate sync (lightHandle: out cublasHandle)
+call cublasLtDestroy sync (lightHandle: drop cublasHandle)
+guest cublasLtGetVersion () -> size
+call cublasLtMatmulAlgoCheck sync (lightHandle: cublasHandle, operationDesc: cublasLtMatmulDesc, Adesc: cublasLtMatrixLayout, Bdesc: cublasLtMatrixLayout, Cdesc: cublasLtMatrixLayout, Ddesc: cublasLtMatrixLayout, algo: in cublasLtMatmulAlgo, result: out cublasLtMatmulHeuristicResult)
+call cublasLtMatmulAlgoInit sync (lightHandle: cublasHandle, computeType: u32, scaleType: u32, Atype: u32, Btype: u32, Ctype: u32, Dtype: u32, algoId: i32, algo: out cublasLtMatmulAlgo)
+call cublasLtMatmulAlgoConfigGetAttribute sync (algo: in cublasLtMatmulAlgo, attr: u32, buf: out u8[sizeInBytes], sizeInBytes: usize, sizeWritten: out usize)
+call cublasLtMatmulAlgoConfigSetAttribute sync (algo: io cublasLtMatmulAlgo, attr: u32, buf: in u8[sizeInBytes], sizeInBytes: usize)
+host lt_version sync (version: out usize)
 host gemm_ex sync (handle: cublasHandle, shape: in cublasShape, alpha: CUdeviceptr, own_alpha: in u8[scalar], beta: CUdeviceptr, own_beta: in u8[scalar], scalar: usize, A: CUdeviceptr, Atype: u32, lda: i32, strideA: i64, B: CUdeviceptr, Btype: u32, ldb: i32, strideB: i64, C: CUdeviceptr, Ctype: u32, ldc: i32, strideC: i64, batchCount: i32, computeType: u32, algo: u32)
 host dot_ex sync (handle: cublasHandle, n: i32, x: CUdeviceptr, xType: u32, incx: i32, y: CUdeviceptr, yType: u32, incy: i32, result: CUdeviceptr, own_result: out u8[scalar], scalar: usize, resultType: u32, executionType: u32)
 
@@ -205,19 +232,19 @@ host matmul sync (handle: cublasHandle, desc: cublasLtMatmulDesc, alpha: CUdevic
 absent cublasAlloc cublasAsumEx cublasAsumEx_64 cublasAxpyEx cublasAxpyEx_64 cublasCaxpy
 absent cublasCaxpy_v2_64 cublasCbdmm cublasCcopy cublasCcopy_v2_64 cublasCdgmm cublasCdgmm_64
 absent cublasCdotc cublasCdotc_v2_64 cublasCdotu cublasCdotu_v2_64 cublasCgbmv cublasCgbmv_v2
-absent cublasCgbmv_v2_64 cublasCgeam cublasCgeam_64 cublasCgemm cublasCgemm3m cublasCgemm3mBatched
+absent cublasCgbmv_v2_64 cublasCgeam_64 cublasCgemm cublasCgemm3m cublasCgemm3mBatched
 absent cublasCgemm3mBatched_64 cublasCgemm3mEx cublasCgemm3mEx_64 cublasCgemm3mStridedBatched
 absent cublasCgemm3mStridedBatched_64 cublasCgemm3m_64 cublasCgemmBatched_64 cublasCgemmEx
 absent cublasCgemmEx_64 cublasCgemmStridedBatched_64 cublasCgemm_v2_64 cublasCgemv
 absent cublasCgemvBatched cublasCgemvBatched_64 cublasCgemvStridedBatched
 absent cublasCgemvStridedBatched_64 cublasCgemv_v2_64 cublasCgerc cublasCgerc_v2_64 cublasCgeru
-absent cublasCgeru_v2_64 cublasCgetriBatched cublasChbmv cublasChbmv_v2 cublasChbmv_v2_64
+absent cublasCgeru_v2_64 cublasChbmv cublasChbmv_v2 cublasChbmv_v2_64
 absent cublasChemm cublasChemm_v2_64 cublasChemv cublasChemv_v2_64 cublasCher cublasCher2
 absent cublasCher2_v2_64 cublasCher2k cublasCher2k_v2_64 cublasCher_v2_64 cublasCherk
 absent cublasCherk3mEx cublasCherk3mEx_64 cublasCherkEx cublasCherkEx_64 cublasCherk_v2_64
 absent cublasCherkx cublasCherkx_64 cublasChpmv cublasChpmv_v2 cublasChpmv_v2_64 cublasChpr
 absent cublasChpr2 cublasChpr2_v2 cublasChpr2_v2_64 cublasChpr_v2 cublasChpr_v2_64
-absent cublasCmatinvBatched cublasCopyEx cublasCopyEx_64 cublasCrot cublasCrot_v2_64 cublasCrotg
+absent cublasCopyEx cublasCopyEx_64 cublasCrot cublasCrot_v2_64 cublasCrotg
 absent cublasCscal cublasCscal_v2_64 cublasCsrot cublasCsrot_v2_64 cublasCsscal cublasCsscal_v2_64
 absent cublasCswap cublasCswap_v2_64 cublasCsymm cublasCsymm_v2_64 cublasCsymv_v2_64
 absent cublasCsyr2_v2_64 cublasCsyr2k cublasCsyr2k_v2_64 cublasCsyr_v2_64 cublasCsyrk
@@ -228,11 +255,11 @@ absent cublasCtpsv_v2 cublasCtpsv_v2_64 cublasCtpttr cublasCtrmm cublasCtrmm_v2_
 absent cublasCtrmv_v2_64 cublasCtrsm cublasCtrsmBatched_64 cublasCtrsm_v2_64 cublasCtrsv
 absent cublasCtrsv_v2_64 cublasCtrttp cublasDasum cublasDasum_v2_64 cublasDaxpy cublasDaxpy_v2_64
 absent cublasDbdmm cublasDcopy cublasDcopy_v2_64 cublasDdgmm cublasDdgmm_64 cublasDdot
-absent cublasDdot_v2_64 cublasDgbmv cublasDgbmv_v2 cublasDgbmv_v2_64 cublasDgeam cublasDgeam_64
+absent cublasDdot_v2_64 cublasDgbmv cublasDgbmv_v2 cublasDgbmv_v2_64 cublasDgeam_64
 absent cublasDgemm cublasDgemmBatched_64 cublasDgemmGroupedBatched cublasDgemmGroupedBatched_64
 absent cublasDgemmStridedBatched_64 cublasDgemm_v2_64 cublasDgemv cublasDgemvBatched
 absent cublasDgemvBatched_64 cublasDgemvStridedBatched cublasDgemvStridedBatched_64
-absent cublasDgemv_v2_64 cublasDger cublasDger_v2_64 cublasDgetriBatched cublasDmatinvBatched
+absent cublasDgemv_v2_64 cublasDger cublasDger_v2_64
 absent cublasDnrm2 cublasDnrm2_v2_64 cublasDotEx_64 cublasDotcEx cublasDotcEx_64 cublasDrot
 absent cublasDrot_v2_64 cublasDrotg cublasDrotm cublasDrotm_v2_64 cublasDrotmg cublasDsbmv
 absent cublasDsbmv_v2 cublasDsbmv_v2_64 cublasDscal cublasDscal_v2_64 cublasDspmv cublasDspmv_v2
@@ -248,10 +275,10 @@ absent cublasDzasum cublasDzasum_v2_64 cublasDznrm2 cublasDznrm2_v2_64 cublasFre
 absent cublasGemmBatchedEx cublasGemmBatchedEx_64 cublasGemmEx_64 cublasGemmGroupedBatchedEx
 absent cublasGemmGroupedBatchedEx_64 cublasGemmStridedBatchedEx_64 cublasGetAtomicsMode
 absent cublasGetBackdoor cublasGetCudartVersion cublasGetError cublasGetLoggerCallback
-absent cublasGetMatrix cublasGetMatrixAsync_64 cublasGetMatrix_64 cublasGetProperty
-absent cublasGetSmCountTarget cublasGetStatusName cublasGetStatusString cublasGetStream_v2
-absent cublasGetVector cublasGetVectorAsync_64 cublasGetVector_64 cublasGetVersion
-absent cublasGetVersion_v2 cublasHSHgemvBatched cublasHSHgemvBatched_64
+absent cublasGetMatrix cublasGetMatrixAsync_64 cublasGetMatrix_64
+absent cublasGetStream_v2
+absent cublasGetVector cublasGetVectorAsync_64 cublasGetVector_64
+absent cublasHSHgemvBatched cublasHSHgemvBatched_64
 absent cublasHSHgemvStridedBatched cublasHSHgemvStridedBatched_64 cublasHSSgemvBatched
 absent cublasHSSgemvBatched_64 cublasHSSgemvStridedBatched cublasHSSgemvStridedBatched_64
 absent cublasHgemm cublasHgemmBatched cublasHgemmBatched_64 cublasHgemmStridedBatched
@@ -271,10 +298,10 @@ absent cublasLtBSSMatmul cublasLtBSSMatmulAlgoCapGetAttribute cublasLtBSSMatmulA
 absent cublasLtBSSMatmulAlgoGetHeuristic cublasLtBSSMatmulAlgoGetIds cublasLtBSSMatmulAlgoInit
 absent cublasLtCCCMatmul cublasLtCCCMatmulAlgoCapGetAttribute cublasLtCCCMatmulAlgoCheck
 absent cublasLtCCCMatmulAlgoGetHeuristic cublasLtCCCMatmulAlgoGetIds cublasLtCCCMatmulAlgoInit
-absent cublasLtCreate cublasLtCtxInit cublasLtDDDMatmul cublasLtDDDMatmulAlgoCapGetAttribute
+absent cublasLtCtxInit cublasLtDDDMatmul cublasLtDDDMatmulAlgoCapGetAttribute
 absent cublasLtDDDMatmulAlgoCheck cublasLtDDDMatmulAlgoGetHeuristic cublasLtDDDMatmulAlgoGetIds
-absent cublasLtDDDMatmulAlgoInit cublasLtDestroy cublasLtGetCudartVersion cublasLtGetProperty
-absent cublasLtGetStatusName cublasLtGetStatusString cublasLtGetVersion cublasLtHHHMatmul
+absent cublasLtDDDMatmulAlgoInit cublasLtGetCudartVersion cublasLtGetProperty
+absent cublasLtGetStatusName cublasLtGetStatusString cublasLtHHHMatmul
 absent cublasLtHHHMatmulAlgoCapGetAttribute cublasLtHHHMatmulAlgoCheck
 absent cublasLtHHHMatmulAlgoGetHeuristic cublasLtHHHMatmulAlgoGetIds cublasLtHHHMatmulAlgoInit
 absent cublasLtHSHMatmul cublasLtHSHMatmulAlgoCapGetAttribute cublasLtHSHMatmulAlgoCheck
@@ -293,9 +320,8 @@ absent cublasLtLegacyGemmUtilizationCCC cublasLtLegacyGemmUtilizationDDD
 absent cublasLtLegacyGemmUtilizationZZZ cublasLtLegacyGemmZZZ cublasLtLoggerForceDisable
 absent cublasLtLoggerOpenFile cublasLtLoggerSetCallback cublasLtLoggerSetFile
 absent cublasLtLoggerSetLevel cublasLtLoggerSetMask cublasLtMatmulAlgoCapGetAttribute
-absent cublasLtMatmulAlgoCheck cublasLtMatmulAlgoConfigGetAttribute
-absent cublasLtMatmulAlgoConfigGetAttributeRange cublasLtMatmulAlgoConfigSetAttribute
-absent cublasLtMatmulAlgoGetIds cublasLtMatmulAlgoInit cublasLtMatmulDescGetAttribute
+absent cublasLtMatmulAlgoConfigGetAttributeRange
+absent cublasLtMatmulAlgoGetIds cublasLtMatmulDescGetAttribute
 absent cublasLtMatmulDescInit_internal cublasLtMatmulPreferenceGetAttribute
 absent cublasLtMatmulPreferenceInit_internal cublasLtMatrixLayoutGetAttribute
 absent cublasLtMatrixLayoutInit_internal cublasLtMatrixTransform cublasLtMatrixTransformDescCreate
@@ -323,13 +349,13 @@ absent cublasScalEx cublasScalEx_64 cublasScasum cublasScasum_v2_64 cublasScnrm2
 absent cublasScnrm2_v2_64 cublasScopy cublasScopy_v2_64 cublasSdgmm cublasSdgmm_64 cublasSdot
 absent cublasSdot_v2_64 cublasSetAtomicsMode cublasSetBackdoor cublasSetBackdoorEx
 absent cublasSetKernelStream cublasSetLoggerCallback cublasSetMatrix cublasSetMatrixAsync_64
-absent cublasSetMatrix_64 cublasSetSmCountTarget cublasSetVector cublasSetVectorAsync_64
-absent cublasSetVector_64 cublasSgbmv cublasSgbmv_v2 cublasSgbmv_v2_64 cublasSgeam cublasSgeam_64
+absent cublasSetMatrix_64 cublasSetVector cublasSetVectorAsync_64
+absent cublasSetVector_64 cublasSgbmv cublasSgbmv_v2 cublasSgbmv_v2_64 cublasSgeam_64
 absent cublasSgemm cublasSgemmBatched_64 cublasSgemmEx_64 cublasSgemmGroupedBatched
 absent cublasSgemmGroupedBatched_64 cublasSgemmStridedBatched_64 cublasSgemm_v2_64 cublasSgemv
 absent cublasSgemvBatched cublasSgemvBatched_64 cublasSgemvStridedBatched
 absent cublasSgemvStridedBatched_64 cublasSgemv_v2_64 cublasSger cublasSger_v2_64
-absent cublasSgetriBatched cublasShutdown cublasSmatinvBatched cublasSnrm2 cublasSnrm2_v2_64
+absent cublasShutdown cublasSnrm2 cublasSnrm2_v2_64
 absent cublasSrot cublasSrot_v2_64 cublasSrotg cublasSrotm cublasSrotm_v2_64 cublasSrotmg
 absent cublasSsbmv cublasSsbmv_v2 cublasSsbmv_v2_64 cublasSscal cublasSscal_v2_64 cublasSspmv
 absent cublasSspmv_v2 cublasSspmv_v2_64 cublasSspr cublasSspr2 cublasSspr2_v2 cublasSspr2_v2_64
@@ -355,16 +381,16 @@ absent cublasXtZhemm cublasXtZher2k cublasXtZherk cublasXtZherkx cublasXtZspmm c
 absent cublasXtZsyr2k cublasXtZsyrk cublasXtZsyrkx cublasXtZtrmm cublasXtZtrsm cublasZaxpy
 absent cublasZaxpy_v2_64 cublasZbdmm cublasZcopy cublasZcopy_v2_64 cublasZdgmm cublasZdgmm_64
 absent cublasZdotc cublasZdotc_v2_64 cublasZdotu cublasZdotu_v2_64 cublasZdrot cublasZdrot_v2_64
-absent cublasZdscal cublasZdscal_v2_64 cublasZgbmv cublasZgbmv_v2 cublasZgbmv_v2_64 cublasZgeam
+absent cublasZdscal cublasZdscal_v2_64 cublasZgbmv cublasZgbmv_v2 cublasZgbmv_v2_64
 absent cublasZgeam_64 cublasZgemm cublasZgemm3m cublasZgemm3m_64 cublasZgemmBatched_64
 absent cublasZgemmStridedBatched_64 cublasZgemm_v2_64 cublasZgemv cublasZgemvBatched
 absent cublasZgemvBatched_64 cublasZgemvStridedBatched cublasZgemvStridedBatched_64
 absent cublasZgemv_v2_64 cublasZgerc cublasZgerc_v2_64 cublasZgeru cublasZgeru_v2_64
-absent cublasZgetriBatched cublasZhbmv cublasZhbmv_v2 cublasZhbmv_v2_64 cublasZhemm
+absent cublasZhbmv cublasZhbmv_v2 cublasZhbmv_v2_64 cublasZhemm
 absent cublasZhemm_v2_64 cublasZhemv cublasZhemv_v2_64 cublasZher cublasZher2 cublasZher2_v2_64
 absent cublasZher2k cublasZher2k_v2_64 cublasZher_v2_64 cublasZherk cublasZherk_v2_64 cublasZherkx
 absent cublasZherkx_64 cublasZhpmv cublasZhpmv_v2 cublasZhpmv_v2_64 cublasZhpr cublasZhpr2
-absent cublasZhpr2_v2 cublasZhpr2_v2_64 cublasZhpr_v2 cublasZhpr_v2_64 cublasZmatinvBatched
+absent cublasZhpr2_v2 cublasZhpr2_v2_64 cublasZhpr_v2 cublasZhpr_v2_64
 absent cublasZrot cublasZrot_v2_64 cublasZrotg cublasZscal cublasZscal_v2_64 cublasZswap
 absent cublasZswap_v2_64 cublasZsymm cublasZsymm_v2_64 cublasZsymv_v2_64 cublasZsyr2_v2_64
 absent cublasZsyr2k cublasZsyr2k_v2_64 cublasZsyr_v2_64 cublasZsyrk cublasZsyrk_v2_64 cublasZsyrkx

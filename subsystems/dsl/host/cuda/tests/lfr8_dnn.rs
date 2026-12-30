@@ -153,7 +153,7 @@ fn lfr8_a_convolution_has_what_the_program_described() {
     let opened = locked(&fake().opened);
     let place = |what: &str| opened.iter().position(|one| one.0 == what).unwrap();
     assert!(place("cuBLAS") < place("cuDNN"));
-    assert_eq!(opened[place("cuDNN")].1, "9.10.2.21");
+    assert_eq!(opened[place("cuDNN")].1, "9.29.0.40");
 }
 
 #[test]
@@ -290,12 +290,12 @@ fn lfr8_the_library_says_its_own_version_and_errors() {
     let _turn = begin();
     // SAFETY: as above.
     unsafe {
-        assert_eq!(cudnnGetVersion(), 91_002);
+        assert_eq!(cudnnGetVersion(), 92_900);
         let mut minor = 0i32;
         assert_eq!(cudnnGetProperty(1, (&raw mut minor) as u64), 0);
         assert_eq!(
             (minor, cudnnGetProperty(3, (&raw mut minor) as u64)),
-            (10, 2000)
+            (29, 2000)
         );
         assert_eq!(cudnnGetCudartVersion(), 120_800);
         let text = |status| CStr::from_ptr(cudnnGetErrorString(status).cast());
@@ -303,10 +303,10 @@ fn lfr8_the_library_says_its_own_version_and_errors() {
         assert_eq!(text(2008), c"CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH");
         assert_eq!(text(7), c"CUDNN_UNKNOWN_STATUS");
         // One that is not carried.
-        assert_eq!(cudnnTransformTensor(), 3000);
+        assert_eq!(cudnnFusedOpsExecute(), 3000);
     }
     let said = locked(&fake().said);
     assert!(said
         .iter()
-        .any(|line| line.contains("cudnnTransformTensor")));
+        .any(|line| line.contains("cudnnFusedOpsExecute")));
 }

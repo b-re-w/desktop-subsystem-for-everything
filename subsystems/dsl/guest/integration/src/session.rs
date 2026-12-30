@@ -45,7 +45,8 @@ pub fn runtime(uid: u32) -> String {
     format!("/run/user/{uid}")
 }
 
-/// The units of the user `uid`, by name. Those that end in `.socket` are to be started, and start the others.
+/// The units of the user `uid`, by name. The login says its own kind: systemd starts the user's own systemd
+/// for every login that says none, but for root's since its version 258. Those that end in `.socket` are to be started, and start the others.
 pub fn units(uid: u32, is_main: bool) -> Vec<(String, String)> {
     let folder = folder(uid);
     let service = format!("dsl-session-{uid}.service");
@@ -77,6 +78,7 @@ StartLimitIntervalSec=0
 ExecStart={PROGRAM} session
 User={uid}
 PAMName=login
+Environment=XDG_SESSION_CLASS=background
 "
             ),
         ),
@@ -171,6 +173,13 @@ mod tests {
         // A login of that user's is what starts their own systemd.
         let service = text("dsl-session-1000.service");
         assert!(service.contains("User=1000\nPAMName=login\n"));
+        // Root's too, also where systemd would take root's login for one that needs no systemd.
+        for uid in [0, 1000] {
+            let all = super::units(uid, true);
+            let of = format!("dsl-session-{uid}.service");
+            let (_, text) = all.iter().find(|(name, _)| *name == of).unwrap();
+            assert!(text.contains("\nEnvironment=XDG_SESSION_CLASS=background\n"));
+        }
     }
 
     #[test]

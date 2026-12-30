@@ -124,6 +124,34 @@ pub mod exports {
         0
     }
 
+    /// A tensor of four dimensions whose numbers lie side by side, in the order that the format says.
+    pub unsafe fn cudnnSetTensor4dDescriptor(
+        desc: u64,
+        format: u32,
+        dataType: u32,
+        n: i32,
+        c: i32,
+        h: i32,
+        w: i32,
+    ) -> i32 {
+        /// `CUDNN_TENSOR_NCHW` and `CUDNN_TENSOR_NHWC`.
+        const ROWS: u32 = 0;
+        const CHANNELS_LAST: u32 = 1;
+        let of = |sizes: &[i32]| {
+            sizes
+                .iter()
+                .fold(1i32, |all, &size| all.saturating_mul(size))
+        };
+        let strides = match format {
+            ROWS => [of(&[c, h, w]), of(&[h, w]), w, 1],
+            CHANNELS_LAST => [of(&[h, w, c]), 1, of(&[w, c]), c],
+            _ => return crate::LINES.unsupported("this format of a tensor in cuDNN"),
+        };
+        let (sizes, strides) = ([n, c, h, w], strides);
+        let (sizes, strides) = (&raw const sizes, &raw const strides);
+        cudnnSetTensorNdDescriptor(desc, dataType, 4, sizes as u64, strides as u64)
+    }
+
     pub unsafe fn cudnnGetTensorNdDescriptor(
         desc: u64,
         nbDimsRequested: i32,

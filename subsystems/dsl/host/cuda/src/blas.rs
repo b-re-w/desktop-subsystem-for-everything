@@ -101,6 +101,14 @@ pub(super) mod own {
         )
     }
 
+    pub unsafe fn lt_version(state: &mut State, version: &mut Pointed) -> i32 {
+        let made = get!(state.cublasLtGetVersion)() as u64;
+        if let Some(version) = version.bytes_mut() {
+            put_word(version, 0, made);
+        }
+        0
+    }
+
     pub unsafe fn dot_ex(
         state: &mut State,
         handle: u64,

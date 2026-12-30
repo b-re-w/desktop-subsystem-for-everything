@@ -219,6 +219,8 @@ impl Program for Fake {
         Opened::Here(match package.what {
             "cuBLAS" => Box::new(blas::find),
             "cuDNN" => Box::new(dnn::find),
+            "cuFFT" | "cuSPARSE" | "cuSOLVER" => Box::new(math::find),
+            "nvJitLink" => Box::new(|_| std::ptr::null()),
             _ => Box::new(runtime::find),
         })
     }
@@ -720,6 +722,14 @@ pub mod driver {
             None => 1,
         }
     }
+    unsafe extern "C" fn cuKernelGetParamInfo(
+        kernel: u64,
+        index: usize,
+        place: *mut usize,
+        size: *mut usize,
+    ) -> i32 {
+        cuFuncGetParamInfo(kernel, index, place, size)
+    }
     unsafe extern "C" fn cuLaunchKernel(
         function: u64,
         _: u32,
@@ -909,7 +919,7 @@ pub mod driver {
             cuCtxSetCurrent cuCtxGetCurrent cuCtxSynchronize cuMemAlloc_v2 cuMemFree_v2
             cuMemGetAddressRange_v2 cuPointerGetAttribute cuMemHostRegister_v2
             cuMemHostUnregister cuMemHostGetDevicePointer_v2 cuModuleLoadDataEx
-            cuModuleGetFunction cuModuleUnload cuFuncGetParamInfo cuLaunchKernel cuStreamCreate
+            cuModuleGetFunction cuModuleUnload cuFuncGetParamInfo cuKernelGetParamInfo cuLaunchKernel cuStreamCreate
             cuStreamSynchronize cuStreamDestroy_v2 cuEventCreate cuEventRecord cuEventSynchronize
             cuEventQuery cuEventDestroy_v2 cuLaunchHostFunc cuIpcGetMemHandle
             cuIpcOpenMemHandle_v2 cuIpcGetEventHandle cuIpcOpenEventHandle cuMemCreate
@@ -1026,6 +1036,10 @@ pub mod runtime {
         };
         0
     }
+    /// The device runs a kernel by the same number here.
+    unsafe extern "C" fn cudaGetKernel(to: *mut u64, key: u64) -> i32 {
+        cudaGetFuncBySymbol(to, key)
+    }
     unsafe extern "C" fn cudaGetSymbolAddress(to: *mut u64, key: u64) -> i32 {
         if !locked(&KNOWN).variables.contains_key(&key) {
             return 13;
@@ -1051,7 +1065,7 @@ pub mod runtime {
             cudaGetDeviceCount cudaGetDevice cudaSetDevice cudaRuntimeGetVersion
             cudaGetErrorString __cudaRegisterFatBinary __cudaRegisterFatBinaryEnd
             __cudaUnregisterFatBinary __cudaRegisterFunction __cudaRegisterVar
-            cudaGetFuncBySymbol cudaGetSymbolAddress cudaGetSymbolSize
+            cudaGetFuncBySymbol cudaGetKernel cudaGetSymbolAddress cudaGetSymbolSize
         )
     }
 }
@@ -1591,6 +1605,217 @@ pub mod dnn {
             cudnnBackendCreateDescriptor cudnnBackendFinalize cudnnBackendSetAttribute
             cudnnBackendGetAttribute cudnnBackendExecute cudnnGetCudartVersion
             cudnnGetLastErrorString
+        )
+    }
+}
+
+/// cuFFT, cuSPARSE and cuSOLVER, as far as the tests go: what each of them is told, and work that the
+/// device does in its order.
+pub mod math {
+    use super::*;
+
+    pub static STREAMS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+    /// Whether the numbers of cuSPARSE's calls are the device's.
+    static THERE: Mutex<bool> = Mutex::new(false);
+
+    unsafe extern "C" fn cufftXtMakePlanMany(
+        plan: i32,
+        rank: i32,
+        n: *const i64,
+        inembed: *const i64,
+        _: i64,
+        _: i64,
+        _: u32,
+        onembed: *const i64,
+        _: i64,
+        _: i64,
+        _: u32,
+        batch: i64,
+        size: *mut usize,
+        _: u32,
+    ) -> i32 {
+        assert_eq!((plan, batch), (7, 3));
+        assert_eq!(std::slice::from_raw_parts(n, rank as usize), [4, 8]);
+        assert!(inembed.is_null() && onembed.is_null());
+        *size = 640;
+        0
+    }
+    unsafe extern "C" fn cufftCreate(plan: *mut i32) -> i32 {
+        *plan = 7;
+        0
+    }
+    unsafe extern "C" fn cufftDestroy(plan: i32) -> i32 {
+        i32::from(plan != 7)
+    }
+    unsafe extern "C" fn cufftSetStream(plan: i32, stream: u64) -> i32 {
+        locked(&STREAMS).push((plan as u64, stream));
+        0
+    }
+    /// Each number doubled, or halved on the way back.
+    unsafe extern "C" fn cufftXtExec(_: i32, from: u64, to: u64, direction: i32) -> i32 {
+        assert!(driver::reaches(from, 16) && driver::reaches(to, 16));
+        let factor = if direction == -1 { 2. } else { 0.5 };
+        driver::give(Box::new(move || unsafe {
+            for at in 0..4 {
+                let one = (from as *const f32).add(at).read();
+                (to as *mut f32).add(at).write(one * factor);
+            }
+        }))
+    }
+
+    unsafe extern "C" fn one(to: *mut u64) -> i32 {
+        static NEXT: AtomicU64 = AtomicU64::new(0x9_0000);
+        *to = NEXT.fetch_add(0x10, Ordering::SeqCst);
+        0
+    }
+    unsafe extern "C" fn gone(_: u64) -> i32 {
+        0
+    }
+    unsafe extern "C" fn cusparseCreateCsr(
+        to: *mut u64,
+        rows: i64,
+        columns: i64,
+        count: i64,
+        offsets: u64,
+        places: u64,
+        values: u64,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+    ) -> i32 {
+        assert_eq!((rows, columns, count), (2, 2, 3));
+        assert!([offsets, places, values]
+            .iter()
+            .all(|&at| driver::reaches(at, 8)));
+        one(to)
+    }
+    unsafe extern "C" fn cusparseCreateDnVec(to: *mut u64, _: i64, _: u64, _: u32) -> i32 {
+        one(to)
+    }
+    unsafe extern "C" fn cusparseSetPointerMode(_: u64, mode: u32) -> i32 {
+        *locked(&THERE) = mode == 1;
+        0
+    }
+    unsafe extern "C" fn cusparseSpMV(
+        _: u64,
+        _: u32,
+        alpha: *const f64,
+        _: u64,
+        _: u64,
+        beta: *const f64,
+        _: u64,
+        kind: u32,
+        _: u32,
+        _: u64,
+    ) -> i32 {
+        for at in [alpha, beta] {
+            assert_eq!(
+                driver::reaches(at as u64, 8),
+                *locked(&THERE),
+                "whose number it is"
+            );
+        }
+        // Doubles, and complex ones, which are two.
+        assert_eq!((*alpha, *beta), (1.5, 2.5));
+        assert!(kind == 1 || (kind == 5 && *alpha.add(1) == -1.5));
+        0
+    }
+    unsafe extern "C" fn cusparseXcsrgeam2Nnz(
+        _: u64,
+        _: i32,
+        _: i32,
+        _: u64,
+        _: i32,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: i32,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        count: *mut i32,
+        _: u64,
+    ) -> i32 {
+        *count = 11;
+        0
+    }
+
+    unsafe extern "C" fn cusolverDnXsyevd(
+        _: u64,
+        _: u64,
+        _: u32,
+        _: u32,
+        n: i64,
+        _: u32,
+        matrix: u64,
+        _: i64,
+        _: u32,
+        _: u64,
+        _: u32,
+        _: u64,
+        _: usize,
+        room: *mut u8,
+        size: usize,
+        _: u64,
+    ) -> i32 {
+        assert!(n == 3 && driver::reaches(matrix, 36));
+        if size == 0 {
+            assert!(room.is_null());
+            return 6;
+        }
+        // All of it is the function's to write.
+        room.write_bytes(0xff, size);
+        0
+    }
+    unsafe extern "C" fn cusolverDnSgesvdaStridedBatched(
+        _: u64,
+        _: u32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: u64,
+        _: i32,
+        _: i64,
+        _: u64,
+        _: i64,
+        _: u64,
+        _: i32,
+        _: i64,
+        _: u64,
+        _: i32,
+        _: i64,
+        _: u64,
+        _: i32,
+        _: u64,
+        norms: *mut f64,
+        batches: i32,
+    ) -> i32 {
+        for at in 0..batches as usize {
+            norms.add(at).write(at as f64 + 0.25);
+        }
+        0
+    }
+
+    pub fn find(name: &'static str) -> *const () {
+        macro_rules! among {
+            ($($known:ident)*) => {
+                match name {
+                    "cusparseCreate" | "cusparseCreateMatDescr" | "cusolverDnCreate"
+                    | "cusolverDnCreateParams" => one as *const (),
+                    "cusparseDestroy" | "cusparseDestroySpMat" | "cusparseDestroyDnVec"
+                    | "cusparseDestroyMatDescr" | "cusolverDnDestroy"
+                    | "cusolverDnDestroyParams" => gone as *const (),
+                    $(stringify!($known) => $known as *const (),)*
+                    _ => std::ptr::null(),
+                }
+            };
+        }
+        among!(
+            cufftCreate cufftDestroy cufftSetStream cufftXtMakePlanMany cufftXtExec
+            cusparseCreateCsr cusparseCreateDnVec cusparseSetPointerMode cusparseSpMV
+            cusparseXcsrgeam2Nnz cusolverDnXsyevd cusolverDnSgesvdaStridedBatched
         )
     }
 }
