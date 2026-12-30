@@ -406,7 +406,7 @@ impl Host for Here {
                     serves(theirs, unsafe { Region::new(memory.at() as *mut u8) });
                 });
             }
-            LineKind::Shared => panic!("not by this way"),
+            LineKind::Shared | LineKind::Manager => panic!("not by this way"),
         }
         Ok(Box::new(Wire(ours)))
     }

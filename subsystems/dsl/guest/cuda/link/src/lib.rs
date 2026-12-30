@@ -23,6 +23,11 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 #[path = "host.linux.rs"]
 mod system;
+#[cfg(target_os = "linux")]
+pub use system::manager;
+
+mod chosen;
+pub use chosen::chosen;
 
 /// How the host is reached.
 pub trait Host: Send + Sync {
@@ -210,7 +215,9 @@ impl Lines {
             // The driver's start is the host's, but what it starts with is the program's.
             let environment = match self.library {
                 Library::Cuda => environment(|name| {
-                    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+                    let value = std::env::var_os(name);
+                    let value = value.map(|value| value.to_string_lossy().into_owned());
+                    chosen::variable(chosen(), name, value)
                 }),
                 Library::Nvml => Vec::new(),
             };

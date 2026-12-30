@@ -14,6 +14,9 @@
 //! these before them: the loader's list is told of [`FIRST`], a folder no package writes to, ahead
 //! of every other folder. `ldconfig` makes the list, and whoever installs a library runs it.
 
+#[path = "containers.rs"]
+mod containers;
+
 use crate::driver;
 use crate::shown::{mounted, open_to_all};
 use crate::units::{Addition, Scope};
@@ -41,8 +44,30 @@ const FIRST: &str = "/run/dsl/cuda";
 const ORDER: &str = "/etc/ld.so.conf.d/00-dsl-cuda.conf";
 /// The loader's list, as `ldconfig` makes it.
 const LIST: &str = "etc/ld.so.cache";
-/// What a program's loader asks (`audit/`), in the distribution's memory: every program opens it.
+/// What has a program take this subsystem's runtime, in the distribution's memory: every program opens it.
+const INSTEAD_FOLDER: &str = "/usr/lib/dsl-cuda";
+/// What a program's loader asks (`audit/`).
 const AUDIT: &str = "/usr/lib/dsl-cuda/audit.so";
+/// What a container has as well, for programs that are started in it later, and the file that names it to
+/// their loader there. The distribution itself has nothing that reads the file.
+const AGAIN: &str = "/usr/lib/dsl-cuda/again.so";
+const PRELOADED: &str = "/usr/lib/dsl-cuda/container.preload";
+/// The variable, for whoever starts a program as another user (`sudo`, `su`, `ssh`), and clears the variables
+/// before.
+const VARIABLES: &str = "/usr/lib/dsl-cuda/variables";
+/// What Debian's and Ubuntu's `pam-auth-update` puts into the sessions of all of these.
+const PROFILE: &str = "/usr/share/pam-configs/dsl-cuda";
+/// The sessions of `sudo`, which has no terminal's.
+const SESSIONS: &str = "etc/pam.d/common-session-noninteractive";
+/// Those by which a person starts programs, as their sessions are named.
+const STARTERS: &str = "sudo:sudo-i:su:su-l:sshd:login";
+const LOGIN_UNIT: &str = "dsl-cuda-sessions.service";
+/// What finds the services of the system that bring a runtime of their own (`services/`): systemd runs it
+/// with its other generators, and by this unit when one of them is heard of.
+const GENERATOR: &str = "/usr/lib/systemd/system-generators/dsl-cuda";
+const SERVICES_UNIT: &str = "dsl-cuda-service";
+/// The same for `sudo` alone, on another system.
+const SUDOERS: &str = "/etc/sudoers.d/dsl-cuda";
 /// Tells the user's own systemd of it, and so whatever that starts.
 const ENVIRONMENT: &str = "/usr/lib/environment.d/60-dsl-cuda.conf";
 /// The variable that names it to a loader.
@@ -61,9 +86,16 @@ pub fn additions() -> Vec<Addition> {
         if mounted(HERE, driver::OWN_FOLDER) {
             links.extend(own(TRIPLET));
             let place = Path::new(HERE).join(driver::OWN_FOLDER);
-            if let Ok(audit) = std::fs::read(place.join(driver::AUDIT)) {
-                additions.extend(instead(audit));
-            }
+            let read = |name| std::fs::read(place.join(name));
+            let both = (read(driver::AUDIT), read(driver::FOR_CONTAINERS[0]));
+            let has = if let (Ok(audit), Ok(again)) = both {
+                additions.extend(instead(audit, again));
+                additions.extend(for_services());
+                true
+            } else {
+                false
+            };
+            additions.push(described(containers::own(driver::gpus(&line), has)));
             if crate::parts::host_has_programs() {
                 additions.extend(manager());
             }
@@ -75,11 +107,31 @@ pub fn additions() -> Vec<Addition> {
                 .filter(|name| mounted(HERE, name))
                 .map(|name| Path::new(HERE).join(name))
                 .collect();
-            links.extend(theirs(&version, &folders, TRIPLET));
+            let files = theirs(&version, &folders, TRIPLET);
+            additions.push(described(containers::theirs(&containers::nodes(), &files)));
+            links.extend(files);
         }
     }
     additions.extend(placed(links, TRIPLET));
     additions
+}
+
+/// The description of the GPU for containers.
+fn described(text: String) -> Addition {
+    Addition::File {
+        path: containers::DESCRIPTION.to_owned(),
+        bytes: text.into_bytes(),
+        mode: 0o644,
+    }
+}
+
+/// Changes `text`, of the file at `path`, for a distribution whose programs have their own runtime.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn without_instead(path: &str, text: &mut String) {
+    if path == containers::DESCRIPTION && text.contains(AUDIT) {
+        let line = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+        *text = containers::own(driver::gpus(&line), false);
+    }
 }
 
 /// The links where programs look, and once more where they look first.
@@ -118,9 +170,9 @@ fn firsts(additions: &[Addition]) -> impl Iterator<Item = &str> {
 }
 
 /// What gives a program that comes with a CUDA runtime of its own this subsystem's: the libraries, and
-/// what has its loader take them. That is told to the shells and the services of a user, and to
-/// nothing of the system's.
-fn instead(audit: Vec<u8>) -> Vec<Addition> {
+/// what has its loader take them. That is told to the shells and the services of a user, and of the
+/// system's to those alone that bring one ([`for_services`]).
+fn instead(audit: Vec<u8>, again: Vec<u8>) -> Vec<Addition> {
     let links = driver::INSTEAD.iter().map(|name| Addition::Link {
         path: format!("{FIRST}/{name}"),
         target: format!("{THERE}/{}/{name}", driver::OWN_FOLDER),
@@ -133,17 +185,133 @@ fn instead(audit: Vec<u8>) -> Vec<Addition> {
     // One that the user has already goes on, before this.
     let text = format!("{VARIABLE}=${{{VARIABLE}:+${VARIABLE}:}}{AUDIT}\n");
     links
-        .chain([file(AUDIT, audit), file(ENVIRONMENT, text.into_bytes())])
+        .chain([
+            file(AUDIT, audit),
+            file(AGAIN, again),
+            file(PRELOADED, format!("{AGAIN}\n").into_bytes()),
+            file(ENVIRONMENT, text.into_bytes()),
+            file(VARIABLES, format!("{VARIABLE}={AUDIT}\n").into_bytes()),
+            file(PROFILE, profile().into_bytes()),
+        ])
         .collect()
 }
 
-/// Whether an entry at `path` is of what [`instead`] adds, which the user can turn off.
+/// What tells the services of the system that bring a runtime, and no others.
+fn for_services() -> [Addition; 3] {
+    let program = format!("{THERE}/{}/{}", driver::OWN_FOLDER, driver::FOR_SERVICES);
+    let unit = |kind: &str, text: String, started| Addition::Unit {
+        scope: Scope::System,
+        name: format!("{SERVICES_UNIT}{kind}"),
+        text,
+        started,
+    };
+    [
+        Addition::Link {
+            path: GENERATOR.to_owned(),
+            target: program.clone(),
+        },
+        // Any service may be the caller, whatever user it runs as. Nothing runs before one calls.
+        unit(
+            ".socket",
+            "[Unit]\n\
+             Description=Services that come with a CUDA runtime of their own\n\
+             [Socket]\n\
+             ListenStream=/run/dsl/cuda-service.sock\n\
+             SocketMode=0666\n\
+             Accept=yes\n"
+                .to_owned(),
+            true,
+        ),
+        unit(
+            "@.service",
+            format!(
+                "[Unit]\n\
+                 Description=Has a service take the host's CUDA\n\
+                 CollectMode=inactive-or-failed\n\
+                 [Service]\n\
+                 ExecStart={program} heard\n\
+                 StandardInput=socket\n\
+                 StandardOutput=journal\n\
+                 StandardError=journal\n"
+            ),
+            false,
+        ),
+    ]
+}
+
+/// Whether an entry at `path` is of what [`instead`] and [`for_services`] add, which the user can turn off.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn is_instead(path: &str) -> bool {
     let name = path
         .strip_prefix(FIRST)
         .and_then(|rest| rest.strip_prefix('/'));
-    [AUDIT, ENVIRONMENT].contains(&path) || name.is_some_and(|name| driver::INSTEAD.contains(&name))
+    let own = path.strip_prefix(INSTEAD_FOLDER);
+    own.is_some_and(|rest| rest.starts_with('/'))
+        || [ENVIRONMENT, PROFILE, SUDOERS, GENERATOR].contains(&path)
+        || path.ends_with(LOGIN_UNIT)
+        || path.contains(&format!("/{SERVICES_UNIT}"))
+        || name.is_some_and(|name| driver::INSTEAD.contains(&name))
+}
+
+/// What a session gets for it. The value is this file's and never the user's, whose own the C library takes
+/// away before a program with more rights than theirs begins.
+///
+/// Only what a person starts with these gets it. The jobs of `cron` and others that have the same sessions
+/// do not: one that brings a runtime is heard of as a service is. A user's systemd has it already
+/// ([`ENVIRONMENT`]).
+fn profile() -> String {
+    format!(
+        "Name: CUDA of the host for programs with a runtime of their own\n\
+         Default: yes\n\
+         Priority: 0\n\
+         Session-Type: Additional\n\
+         Session:\n\
+         \t[success=ignore default=1]\tpam_succeed_if.so quiet service in {STARTERS}\n\
+         \toptional\t\t\tpam_env.so readenv=1 envfile={VARIABLES}\n"
+    )
+}
+
+/// What has a program that `sudo` and its like start take this subsystem's runtime as well, for a
+/// distribution without it. `user` is what the user changed in it, and `image` the publisher's files.
+///
+/// On Debian and Ubuntu the distribution's own program writes the sessions of all of them, and it does so
+/// whenever a package brings something for them. So it is needed once. It keeps a file that the user wrote
+/// by hand. Elsewhere `sudo` reads a folder.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn sessions(additions: &[Addition], user: &Path, image: &Path) -> Option<Addition> {
+    let ours =
+        |addition: &Addition| matches!(addition, Addition::File { path, .. } if path == PROFILE);
+    if !additions.iter().any(ours) {
+        return None;
+    }
+    let there = |path: &str| [user, image].iter().any(|layer| layer.join(path).exists());
+    if !there("usr/sbin/pam-auth-update") {
+        return there("etc/sudoers.d").then(|| Addition::File {
+            path: SUDOERS.to_owned(),
+            bytes: format!("Defaults env_file={VARIABLES}\n").into_bytes(),
+            mode: 0o440,
+        });
+    }
+    let sessions =
+        std::fs::read(user.join(SESSIONS)).or_else(|_| std::fs::read(image.join(SESSIONS)));
+    let has = sessions.is_ok_and(|sessions| holds(&sessions, VARIABLES.as_bytes()));
+    (!has).then(|| Addition::Unit {
+        scope: Scope::System,
+        name: LOGIN_UNIT.to_owned(),
+        // After what an app needs, which does not wait for it.
+        text: format!(
+            "[Unit]\n\
+             Description=Has the programs that sudo starts find the host's CUDA\n\
+             DefaultDependencies=no\n\
+             After={}\n\
+             [Service]\n\
+             Type=oneshot\n\
+             Environment=DEBIAN_FRONTEND=noninteractive\n\
+             ExecStart=-/usr/sbin/pam-auth-update --package\n",
+            crate::units::TARGET
+        ),
+        started: true,
+    })
 }
 
 /// What a shell starts with for it, in the distribution it runs in.
@@ -330,7 +498,7 @@ mod tests {
 
     #[test]
     fn lfr8_a_program_with_a_runtime_of_its_own_has_the_guests_and_nothing_does_when_it_is_off() {
-        let additions = instead(vec![1, 2]);
+        let additions = instead(vec![1, 2], vec![3]);
         assert_eq!(
             target(&additions, "/run/dsl/cuda/libcudart.so.12"),
             Some("/run/dsl/parts/cuda/cuda-libraries/libcudart.so.12")
@@ -338,6 +506,12 @@ mod tests {
         let environment = file(&additions, ENVIRONMENT).unwrap();
         let line = "LD_AUDIT=${LD_AUDIT:+$LD_AUDIT:}/usr/lib/dsl-cuda/audit.so\n";
         assert_eq!(environment, (line, 0o644));
+        assert_eq!(
+            file(&additions, PRELOADED),
+            Some(("/usr/lib/dsl-cuda/again.so\n", 0o644))
+        );
+        let again = include_str!("audit/src/again.rs");
+        assert!(again.contains(&format!("b\"{VARIABLE}={AUDIT}\\0\"")));
         // The same places as in the library itself.
         let audit = include_str!("audit/src/lib.rs");
         assert!(audit.contains(&format!("concat!(\"{FIRST}/\", $name")));
@@ -356,6 +530,77 @@ mod tests {
             };
             assert!(!is_instead(&path), "{path}");
         }
+    }
+
+    #[test]
+    fn lfr8_a_program_of_sudo_gets_the_guests_runtime_and_nothing_of_the_users() {
+        let additions = instead(Vec::new(), Vec::new());
+        let (variables, _) = file(&additions, VARIABLES).unwrap();
+        assert_eq!(variables, "LD_AUDIT=/usr/lib/dsl-cuda/audit.so\n");
+        let (profile, mode) = file(&additions, PROFILE).unwrap();
+        assert!(profile.contains("Default: yes\n") && mode == 0o644);
+        assert!(profile.ends_with("pam_env.so readenv=1 envfile=/usr/lib/dsl-cuda/variables\n"));
+        // Neither the jobs of the system nor the user's own systemd, which has it.
+        for not in ["cron", "systemd-user"] {
+            assert!(!profile.contains(not));
+        }
+        // No variable of the user's is let through.
+        assert!(!profile.contains("user_readenv") && !profile.contains("env_keep"));
+
+        let place = std::env::temp_dir().join(format!("dsl-cuda-sudo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        let [user, image] = ["user", "image"].map(|layer| place.join(layer));
+        for layer in [&user, &image] {
+            std::fs::create_dir_all(layer.join("etc/pam.d")).unwrap();
+        }
+        let made = || sessions(&additions, &user, &image);
+        assert_eq!(made(), None, "nothing there has sessions");
+        std::fs::create_dir_all(image.join("etc/sudoers.d")).unwrap();
+        let expected = Addition::File {
+            path: SUDOERS.to_owned(),
+            bytes: b"Defaults env_file=/usr/lib/dsl-cuda/variables\n".to_vec(),
+            mode: 0o440,
+        };
+        assert_eq!(made(), Some(expected));
+        // Ubuntu.
+        std::fs::create_dir_all(image.join("usr/sbin")).unwrap();
+        std::fs::write(image.join("usr/sbin/pam-auth-update"), "").unwrap();
+        std::fs::write(image.join(SESSIONS), "session required pam_unix.so\n").unwrap();
+        let Some(Addition::Unit { name, started, .. }) = made() else {
+            panic!("the sessions are not written");
+        };
+        assert!(started && is_instead(&format!("/run/systemd/system/{name}")));
+        assert_eq!(sessions(&[], &user, &image), None, "it is turned off");
+        std::fs::write(user.join(SESSIONS), profile).unwrap();
+        assert_eq!(made(), None, "it is done once");
+        std::fs::remove_dir_all(place).unwrap();
+    }
+
+    #[test]
+    fn lfr8_the_services_that_bring_a_runtime_are_looked_for_until_it_is_turned_off() {
+        let mut entries = Vec::new();
+        for addition in for_services() {
+            addition.place(&mut entries);
+        }
+        assert_eq!(entries.len(), 4);
+        for entry in &entries {
+            use crate::units::Entry;
+            let (Entry::File { path, .. }
+            | Entry::Link { path, .. }
+            | Entry::OverlaidLink { path, .. }) = entry
+            else {
+                panic!("{entry:?}");
+            };
+            assert!(is_instead(path), "{path}");
+        }
+        assert!(!is_instead(
+            "/run/systemd/system/dsl-cuda-libraries.service"
+        ));
+        // The other side has the same places.
+        let caller = include_str!("src/service.rs");
+        assert!(caller.contains("\"/run/dsl/cuda-service.sock\""));
+        let program = include_str!("services/src/main.linux.rs");
+        assert!(program.contains(&format!("\"{AUDIT}\"")));
     }
 
     #[test]

@@ -15,10 +15,15 @@
 //! The service also knows what programs share of the GPU among each other ([`crate::shares`]). A
 //! connection can stand for shared memory, as a file of the guest's: the memory is there until
 //! that connection ends, which it does when nobody in the guest has the file any more.
+//!
+//! A container hears what the driver's `nvidia-smi` says by one more connection ([`crate::manager`]).
 
+use crate::manager::{allowed, Lines};
 use crate::shares::{Name, Shares};
 use crate::ROOM;
-use dsl_cuda_calls::{hash, Hello, Library, LineKind, Shared as What, HANDLE as NAME, TAKEN};
+use dsl_cuda_calls::{
+    hash, Hello, Library, LineKind, Said, Shared as What, ARGUMENTS, HANDLE as NAME, TAKEN,
+};
 use dsx_files::lent_file::LentFile;
 use dsx_memory::Lent;
 use dsx_process::pipe::{event, first_of, raw, set, Allowed, Pipe, Under};
@@ -31,7 +36,10 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_SUCCESS, HANDLE,
+};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, CREATE_NO_WINDOW};
 
@@ -40,6 +48,8 @@ pub const LINK: &str = "cuda";
 /// The driver's libraries, by which there is one to use at all.
 pub const CUDA_LIBRARY: &str = "nvcuda.dll";
 pub const NVML_LIBRARY: &str = "nvml.dll";
+/// The driver's own program that says what the GPU does.
+const MANAGER: &str = "nvidia-smi.exe";
 
 /// What a message to a worker begins with: what it is, and two words that belong to it.
 ///
@@ -81,6 +91,32 @@ pub fn system_folder() -> Option<PathBuf> {
 /// Whether the host has a driver with CUDA.
 pub fn has_driver() -> bool {
     system_folder().is_some_and(|folder| folder.join(CUDA_LIBRARY).is_file())
+}
+
+/// How many GPUs the driver works for now, or 0 when the host does not say. Windows keeps the number for
+/// every driver, so none of its libraries is loaded for it.
+pub fn gpus() -> u32 {
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"SYSTEM\CurrentControlSet\Services\nvlddmkm\Enum");
+    let name = wide("Count");
+    let (mut count, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: texts that end with a zero, and a number of the size given.
+    let done = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut count).cast(),
+            &mut size,
+        )
+    };
+    if done == ERROR_SUCCESS {
+        count
+    } else {
+        0
+    }
 }
 
 /// Listens for as long as it is kept.
@@ -219,7 +255,7 @@ impl Shared {
     fn hear(&self, pipe: Pipe) -> io::Result<()> {
         let mut hello = [0; Hello::LEN];
         (&pipe).read_exact(&mut hello)?;
-        let (said, _) = Hello::from_bytes(&hello)
+        let (said, more) = Hello::from_bytes(&hello)
             .ok_or_else(|| io::Error::other("it is not one of this subsystem's libraries"))?;
         let ours = self.hashes[said.library as usize];
         if said.hash != ours {
@@ -246,6 +282,7 @@ impl Shared {
                     .ok_or_else(|| io::Error::other("its process is not known, or is gone"))?;
                 self.stand(said.key, &pipe)
             }
+            LineKind::Manager => manage(&pipe, more),
         }
     }
 
@@ -310,6 +347,82 @@ impl Shared {
         // Only now is nobody left who may write into what the program lent.
         drop(lent);
         stayed
+    }
+}
+
+/// A program that ends with what has it.
+struct Kept(Child);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // One that has ended already is no matter.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Has the driver's `nvidia-smi` say what the guest asks for in the `len` bytes that come, as far as a
+/// container may know it.
+fn manage(mut pipe: &Pipe, len: u64) -> io::Result<()> {
+    let len = usize::try_from(len).ok().filter(|&len| len <= ARGUMENTS);
+    let mut asked = vec![0; len.ok_or(io::ErrorKind::InvalidData)?];
+    pipe.read_exact(&mut asked)?;
+    pipe.write_all(&[TAKEN])?;
+    let asked = String::from_utf8(asked).map_err(|_| io::ErrorKind::InvalidData)?;
+    let arguments: Vec<String> = asked.split_terminator('\0').map(str::to_owned).collect();
+    let end = |code: i32| Said::to_bytes(Said::END, &code.to_le_bytes());
+    if let Err(why) = allowed(&arguments) {
+        pipe.write_all(&Said::to_bytes(Said::ERRORS, format!("{why}\n").as_bytes()))?;
+        pipe.write_all(&end(2))?;
+        let _ = pipe.read(&mut [0]);
+        return Ok(());
+    }
+    let program = system_folder()
+        .ok_or(io::ErrorKind::NotFound)?
+        .join(MANAGER);
+    let mut program = Command::new(program)
+        .args(&arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(Kept)?;
+    let taken = (program.0.stdout.take(), program.0.stderr.take());
+    let (Some(output), Some(errors)) = taken else {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(|| over(errors, Said::ERRORS, pipe));
+        // An end that nobody hears of any more ends the program.
+        let done = over(output, Said::OUTPUT, pipe);
+        if done.is_err() {
+            let _ = program.0.kill();
+        }
+        done
+    })?;
+    pipe.write_all(&end(program.0.wait()?.code().unwrap_or(1)))?;
+    // The guest ends the connection when it has read all of it.
+    let _ = pipe.read(&mut [0]);
+    Ok(())
+}
+
+/// Sends what comes of `from` until it ends.
+fn over(mut from: impl Read, kind: u8, mut pipe: &Pipe) -> io::Result<()> {
+    let mut lines = Lines::default();
+    let mut room = [0; ROOM as usize];
+    loop {
+        let len = from.read(&mut room)?;
+        let bytes = match len {
+            0 => std::mem::take(&mut lines).end(),
+            len => lines.take(&room[..len]),
+        };
+        if !bytes.is_empty() {
+            pipe.write_all(&Said::to_bytes(kind, &bytes))?;
+        }
+        if len == 0 {
+            return Ok(());
+        }
     }
 }
 
@@ -557,5 +670,51 @@ mod tests {
         let rules = rules(&pipe);
         assert_eq!(rules.matches("(A;").count(), 2, "{rules}");
         assert!(rules.ends_with(&format!(";;;{kernel})")), "{rules}");
+    }
+
+    /// Says `line` with `key` to a service, and gives what comes back until it ends the connection.
+    fn answered(line: LineKind, key: [u64; 2], more: &[u8]) -> Vec<u8> {
+        let kernel = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
+        let service = Service::start(kernel, Path::new("none"), Path::new("none")).unwrap();
+        let mut pipe = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(service.place())
+            .unwrap();
+        let hello = Hello {
+            library: Library::Nvml,
+            line,
+            hash: hash(Library::Nvml).unwrap(),
+            key,
+        };
+        let hello = hello.to_bytes(more.len() as u64);
+        pipe.write_all(&[&hello[..], more].concat()).unwrap();
+        let mut said = Vec::new();
+        let mut room = [0; 512];
+        // The host ends what it refused, and waits for the guest to end the rest.
+        while let Ok(len @ 1..) = pipe.read(&mut room) {
+            said.extend_from_slice(&room[..len]);
+            if said.ends_with(&2i32.to_le_bytes()) {
+                break;
+            }
+        }
+        said
+    }
+
+    #[test]
+    fn lfr8_a_program_gets_no_line_of_another_without_the_key_it_made_by_chance() {
+        assert!(answered(LineKind::Thread, [1, 2], &[]).is_empty());
+        assert!(answered(LineKind::Shared, [1, 2], &[7; NAME]).is_empty());
+    }
+
+    #[test]
+    fn lfr8_a_container_that_asks_for_more_than_it_may_know_is_told_so() {
+        let said = answered(LineKind::Manager, [0; 2], b"-f\0C:\\x\0");
+        assert_eq!(said[0], TAKEN);
+        let (head, rest) = said[1..].split_at(Said::HEAD);
+        let (kind, len) = Said::from_head(head.try_into().unwrap());
+        assert_eq!(kind, Said::ERRORS);
+        assert!(String::from_utf8_lossy(&rest[..len]).contains("It does not take -f"));
+        assert_eq!(rest[len..], Said::to_bytes(Said::END, &2i32.to_le_bytes()));
     }
 }

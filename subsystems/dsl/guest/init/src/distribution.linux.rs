@@ -368,6 +368,7 @@ impl Distribution<'_> {
             additions.extend(crate::parts::in_pieces());
         }
         additions.extend(crate::cuda::list_anew(&additions, &user, &system));
+        additions.extend(crate::cuda::sessions(&additions, &user, &system));
         let layers = Layers {
             user: &user,
             image: &system,
