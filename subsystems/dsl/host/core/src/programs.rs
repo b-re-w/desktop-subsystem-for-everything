@@ -267,6 +267,8 @@ mod tests {
         assert_eq!(programs.asks(&next).as_deref(), Some("a"));
     }
 
+    // Only Windows shows a distribution's own files by a path.
+    #[cfg(windows)]
     #[test]
     fn l_fr18_the_folder_and_the_paths_become_the_hosts() {
         let mut asked = asked();
@@ -286,6 +288,8 @@ mod tests {
         );
     }
 
+    // Only Windows shows a distribution's own files by a path.
+    #[cfg(windows)]
     #[test]
     fn l_fr18_a_variable_the_user_chose_is_passed_with_its_paths_changed() {
         let mut asked = asked();

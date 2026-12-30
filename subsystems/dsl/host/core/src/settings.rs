@@ -480,10 +480,13 @@ mod tests {
         let ids: Vec<_> = (offered.iter())
             .map(|one| one["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["ubuntu-26.04", "ubuntu-24.04"]);
-        // It is under each of them instead.
+        assert_eq!(
+            ids,
+            ["ubuntu-26.04", "ubuntu-24.04", "debian-13", "fedora-45"]
+        );
+        // It is under each Ubuntu instead.
         #[cfg(target_arch = "x86_64")]
-        for one in offered {
+        for one in &offered[..2] {
             let desktops = one["first"]["desktops"].as_array().unwrap();
             assert!(desktops.iter().any(|desktop| desktop["id"] == ZORIN));
         }
