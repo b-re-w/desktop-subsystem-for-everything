@@ -20,5 +20,11 @@ pub const MANAGER: &str = "dsl-wm";
 /// The program that has the windows of one app.
 pub const APP_WINDOW: &str = "dsl-app-window";
 
-/// The name the window manager gives the apps' window programs their pictures under, for either.
+/// The program that draws what the apps draw with the GPU, one for each kernel that has such apps.
+pub const RENDERER: &str = "dsl-gfx";
+
+/// The folder beside the service with the Vulkan loader that program draws with.
+pub const VULKAN_FOLDER: &str = "vulkan";
+
+/// The name the window manager hands the windows' pictures over under, for each program that has them.
 pub const PICTURES_ARGUMENT: &str = "--pictures";

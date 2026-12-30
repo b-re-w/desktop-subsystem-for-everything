@@ -16,6 +16,9 @@ pub const STATE_ARGUMENT: &str = "--state";
 /// Where the window manager is handed the distributions' connections.
 pub const FROM_ARGUMENT: &str = "--from";
 
+/// The folder beside the service with the guests' driver for it.
+pub const GRAPHICS_FOLDER_HERE: &str = "graphics";
+
 /// Where the apps' window programs connect.
 pub fn hosts(state: &Path) -> String {
     channels::place(state, "app-windows")

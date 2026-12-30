@@ -33,6 +33,8 @@ pub mod desktop;
 mod drag;
 #[cfg(any(windows, target_os = "macos"))]
 mod drags;
+#[cfg(any(windows, target_os = "macos"))]
+mod graphics;
 pub mod guests;
 #[cfg(any(windows, target_os = "macos"))]
 mod handed;
@@ -52,8 +54,7 @@ pub mod of_program;
 mod paths;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod program;
-#[cfg(windows)]
-#[path = "windows/renderers.mingw.rs"]
+#[cfg(any(windows, target_os = "macos"))]
 mod renderers;
 #[cfg(windows)]
 #[path = "windows/service.mingw.rs"]

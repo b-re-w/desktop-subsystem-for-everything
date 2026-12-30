@@ -80,6 +80,10 @@ libc = "0.2"
 # The login manager, which knows when nobody uses the computer.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# The renderer of what the apps draw with the GPU, which the window manager starts.
+dsx-renderer = { path = "../../../../dsx/hal/graphics/program" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
@@ -89,8 +93,6 @@ objc2 = "0.6"
 dsl-host-cuda = { path = "../cuda" }
 
 [target.'cfg(windows)'.dependencies]
-# The renderer of what the apps draw with the GPU, which the window manager starts.
-dsx-renderer = { path = "../../../../dsx/hal/graphics/program" }
 # The places only one program is told of: the window manager's, and that of the apps' pages.
 getrandom = "0.2"
 # Files that take room only for what is written to them, and files one process at a time holds.

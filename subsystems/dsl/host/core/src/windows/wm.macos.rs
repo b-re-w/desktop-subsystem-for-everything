@@ -16,6 +16,8 @@ use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{BufferFormats, BufferReleased, WindowFrame, WindowImage};
 use dsx_memory::Gathered;
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
+use dsx_protocol::control::RequestTaskFrame;
+use dsx_renderer::GraphicsStreamKind;
 use dsx_transport::local::{LocalListener, Peer};
 use dsx_transport::{Closer, Connection, Listener, Stop, TransportError};
 use dsx_window::app_windows::AppWindows;
@@ -36,9 +38,10 @@ use dsx_window::wm::{application, screens};
 use super::buffer_link::{self, BufferEvent, Shows};
 use super::bundles::Bundles;
 use super::guests::Guest;
-use super::handed::{taken, windows_open, Calls, Handed};
+use super::handed::{taken, windows_open, Calls, Handed, Taken};
 use super::names::{self, MANAGER_NAMES, PICTURES_ARGUMENT};
 use super::program::value;
+use super::renderers::{OnThisComputer, Renderers};
 use super::tasks::{self, App, Change, Tasks, GUEST};
 use super::wm::{self, aside, Door, Event, Host, Manager, Threads};
 use crate::channels::{self, Caller};
@@ -70,7 +73,7 @@ impl ManagerSide<App, PinShortcutRequest> for Side {
         None
     }
 
-    /// Nothing here draws with the GPU.
+    /// A distribution's apps draw again by themselves when their GPU is lost.
     fn renderer_generation(&mut self) -> u64 {
         0
     }
@@ -118,6 +121,11 @@ pub enum Own {
     Picture(BufferEvent),
     /// The window of this display takes frames and has none.
     Empty(u32),
+    /// The window of this display takes no frames now.
+    Forgotten(u32),
+    /// An app that draws with the GPU connected, or its kernel for it; and one may be gone.
+    Graphics(GraphicsStreamKind, UnixStream, String),
+    GraphicsEnded,
 }
 
 impl Shows for Pictures {
@@ -170,8 +178,7 @@ struct Desktop {
     guests: HashMap<u32, Guest>,
     /// By the window's display and the picture's number.
     pictures: HashMap<(u32, u32), Picture>,
-    /// What each display showed last, for a window that lost it: an app draws a frame once.
-    last: HashMap<u32, WindowFrame>,
+    renderers: Renderers<OnThisComputer>,
     /// The way to the service, which is told whether a window is open.
     service: Passing,
 }
@@ -182,7 +189,7 @@ impl Desktop {
         let _ = self.events.send(Wake::Manager(event));
     }
 
-    fn show(&self, frame: &WindowFrame) {
+    fn frame(&self, frame: &WindowFrame, tasks: &Tasks) {
         let (display_id, image) = (frame.display_id, frame.image);
         if let Some(picture) = self.pictures.get(&(display_id, image)) {
             let (rows, stride) = picture.rows();
@@ -192,17 +199,6 @@ impl Desktop {
             );
             let changed = (frame.damage).map(|part| [part.left, part.top, part.right, part.bottom]);
             self.presenter.rows(display_id, size, rows, stride, changed);
-        }
-    }
-
-    fn frame(&mut self, frame: WindowFrame, tasks: &Tasks) {
-        let (display_id, image) = (frame.display_id, frame.image);
-        self.show(&frame);
-        if tasks.whose(display_id).is_some() {
-            // All of it, whenever it is needed again.
-            let damage = None;
-            self.last
-                .insert(display_id, WindowFrame { damage, ..frame });
         }
         // The guest may draw in it again.
         if let Some(guest) = (tasks.whose(display_id)).and_then(|guest| self.guests.get(&guest)) {
@@ -218,13 +214,28 @@ impl Host for Desktop {
         let picture = match own {
             Own::Picture(picture) => picture,
             Own::Empty(display) => {
-                // Its picture is there still. When the guest draws in it by now, the next frame is on
-                // its way and replaces this one.
-                if let Some(last) = self.last.get(&display) {
-                    self.show(last);
+                // An app draws a frame once, so whoever has what it drew lays it out again.
+                let window = tasks.place(display as i32);
+                if let Some((guest, task_id, _)) = window {
+                    if let Some(guest) = self.guests.get(&guest) {
+                        guest.tell(Body::RequestFrame(RequestTaskFrame { task_id }));
+                    }
                 }
                 return false;
             }
+            Own::Forgotten(display) => {
+                self.renderers.let_go(display);
+                return false;
+            }
+            Own::Graphics(kind, stream, kernel) => {
+                if let Err(why) = self.renderers.stream_came(&kernel, kind, stream.into()) {
+                    eprintln!("dsl-wm: an app of {kernel} does not draw with the GPU: {why}");
+                }
+                self.windows_changed(tasks);
+                return true;
+            }
+            // Whether that was the last one is looked at after each of these.
+            Own::GraphicsEnded => return false,
         };
         match picture {
             // Of a window that is gone already.
@@ -239,7 +250,7 @@ impl Host for Desktop {
             BufferEvent::Gone { display, image } => {
                 self.pictures.remove(&(display, image));
             }
-            BufferEvent::Frame(frame) => self.frame(frame, tasks),
+            BufferEvent::Frame(frame) => self.frame(&frame, tasks),
             BufferEvent::Image(..) => {
                 eprintln!("dsl-wm: a distribution drew with a GPU that this host did not give it");
             }
@@ -267,7 +278,7 @@ impl Host for Desktop {
     }
 
     fn guest_up(&mut self, guest: &Guest) {
-        // No GPU of this host's draws for the guest, so its compositor does.
+        // Its compositor draws what the renderer does not: no buffer of a GPU is shown as it is.
         guest.tell(Body::BufferFormats(BufferFormats::default()));
         self.guests.insert(guest.id, guest.clone());
     }
@@ -284,18 +295,20 @@ impl Host for Desktop {
     fn opened(&mut self, _display: u32, _tasks: &Tasks) {}
 
     fn ended(&mut self, display: u32) {
-        self.last.remove(&display);
+        self.renderers.forget(display);
         self.pictures.retain(|(of, _), _| *of != display);
     }
 
-    /// Only a renderer has to know.
-    fn windows_changed(&self, _tasks: &Tasks) {}
+    /// The renderers know which windows there are.
+    fn windows_changed(&self, tasks: &Tasks) {
+        self.renderers.windows(tasks.renderer_displays());
+    }
 
     /// A notice on a Mac is over no window.
     fn mark_program(&mut self, _number: i32, _distribution: &str, _program: u32) {}
 
     fn is_used(&self) -> bool {
-        false
+        self.renderers.are_used()
     }
 
     fn say_open(&mut self, kernel: &str, is_open: bool) {
@@ -359,6 +372,26 @@ fn serve(state: &Path, from: &str, pictures: String) -> Result<(), String> {
             door.tell(Event::Own(Own::Empty(display)));
         })
     });
+    presenter.on_forget({
+        let door = Mutex::new(door.clone());
+        Box::new(move |display| {
+            let door = door.lock().unwrap_or_else(PoisonError::into_inner);
+            door.tell(Event::Own(Own::Forgotten(display)));
+        })
+    });
+    let renderers = Renderers::new(
+        OnThisComputer {
+            presenter: Arc::clone(&presenter),
+            pictures: pictures.clone(),
+        },
+        {
+            let door = Mutex::new(door.clone());
+            Arc::new(move || {
+                let door = door.lock().unwrap_or_else(PoisonError::into_inner);
+                door.tell(Event::Own(Own::GraphicsEnded));
+            })
+        },
+    );
     let covers = Arc::new(Covers::default());
     screens::listen(monitors.callback());
     hosts::listen(
@@ -414,7 +447,7 @@ fn serve(state: &Path, from: &str, pictures: String) -> Result<(), String> {
         presenter,
         guests: HashMap::new(),
         pictures: HashMap::new(),
-        last: HashMap::new(),
+        renderers,
         service: to_service,
     };
     let mut manager = Manager::new(door.clone(), host, state);
@@ -440,11 +473,20 @@ fn serve(state: &Path, from: &str, pictures: String) -> Result<(), String> {
         move || {
             while let Ok(Some((message, file))) = service.receive() {
                 match taken(&message, file) {
-                    Some((Calls::Windows, stream)) => {
-                        door.tell(Event::Handed);
-                        let _ = hand.send(stream);
-                    }
-                    Some((what, stream)) => attend(what, stream, &shows),
+                    Some(Taken {
+                        what,
+                        stream,
+                        kernel,
+                    }) => match what {
+                        Calls::Windows => {
+                            door.tell(Event::Handed);
+                            let _ = hand.send(stream);
+                        }
+                        Calls::Graphics(kind) => {
+                            door.tell(Event::Own(Own::Graphics(kind, stream, kernel)));
+                        }
+                        Calls::Frames | Calls::Pictures => attend(what, stream, &shows),
+                    },
                     None => eprintln!("dsl-wm: the service handed over no connection"),
                 }
             }

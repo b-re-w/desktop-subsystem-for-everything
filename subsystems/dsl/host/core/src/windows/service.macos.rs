@@ -1,16 +1,20 @@
 //! The service's part in the windows on a Mac: the places the guests' compositors reach.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use dsl_base_protocol::{BUFFERS_LINK, PICTURES_LINK, WINDOWS_LINK};
 use dsx_process::link_listener::Carries;
+use dsx_transport::Listener;
 
-use super::handed::{hand_all, Calls, Hands};
+use super::graphics::{self, GRAPHICS};
+use super::handed::{beside, hand_all, Calls, Hands};
+use super::names::VULKAN_FOLDER;
 use crate::channels::{self, Caller};
+use crate::kernels::Guest;
 use crate::looking::Looking;
-use crate::parts::{Given, Part, Running};
+use crate::parts::{ForKernel, Given, Part, Running};
 
 /// The places, by the names the guests know them by, and what each is for.
 const PLACES: [(&str, Calls); 3] = [
@@ -23,10 +27,13 @@ const PLACES: [(&str, Calls); 3] = [
 #[derive(Default)]
 pub struct Windows {
     shown: Option<Shown>,
+    /// The folder of the guests' graphics driver, where this Mac has a renderer for it.
+    driver: Option<PathBuf>,
 }
 
 /// What runs while the guests do.
 struct Shown {
+    state: PathBuf,
     links: Vec<(String, String)>,
     ways: Arc<Hands>,
     hands: Vec<JoinHandle<()>>,
@@ -41,8 +48,14 @@ impl Drop for Shown {
     }
 }
 
+/// Whether DSL is installed with the Vulkan that its renderer draws with.
+fn has_vulkan() -> bool {
+    beside(VULKAN_FOLDER).is_ok_and(|folder| folder.join("libvulkan.dylib").is_file())
+}
+
 fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
     let mut shown = Shown {
+        state: state.to_owned(),
         links: Vec::new(),
         ways: Arc::new(Hands::new(state, looking)),
         hands: Vec::new(),
@@ -53,7 +66,7 @@ fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
         let through = Arc::clone(&shown.ways);
         let hand = std::thread::Builder::new()
             .name(name.into())
-            .spawn(move || hand_all(&mut guests, what, &through))
+            .spawn(move || hand_all(&mut guests, what, &through, ""))
             .map_err(|why| why.to_string())?;
         shown.hands.push(hand);
         shown.links.push((name.to_owned(), place));
@@ -77,6 +90,7 @@ impl Part for Windows {
                 return Ok(Given::default());
             }
         }
+        self.driver = graphics::driver(has_vulkan);
         Ok(Given {
             arguments: vec!["--link-memory".to_owned(), format!("{PICTURES_LINK}=write")],
             ..Given::default()
@@ -87,6 +101,28 @@ impl Part for Windows {
         (self.shown.as_ref())
             .map(|shown| shown.links.clone())
             .unwrap_or_default()
+    }
+
+    /// The renderer is a kernel's own: its apps' pictures are called by numbers of that kernel, and
+    /// what one kernel's apps do to it the others do not notice.
+    fn for_kernel(&self, guest: &Guest) -> Result<ForKernel, String> {
+        let mut own = ForKernel::default();
+        let Some((shown, folder)) = self.shown.as_ref().zip(self.driver.as_ref()) else {
+            return Ok(own);
+        };
+        own.given = graphics::given(folder);
+        for (name, kind) in GRAPHICS {
+            let place = channels::link_of(&shown.state, guest.number, name);
+            let mut programs = channels::bind(&place, Carries::Bytes, Caller::Guest)?;
+            own.links.push((name.to_owned(), place));
+            own.at_end.close(programs.closer());
+            let (ways, kernel) = (Arc::clone(&shown.ways), guest.kernel.clone());
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || hand_all(&mut programs, Calls::Graphics(kind), &ways, &kernel))
+                .map_err(|why| why.to_string())?;
+        }
+        Ok(own)
     }
 
     fn stopped(&mut self) {

@@ -49,7 +49,7 @@ use super::handed::{taken, windows_open, Calls, Handed, Taken};
 use super::loans::{Kernels, Loan, Loans};
 use super::memory::{self, Frame, Pictures};
 use super::names::{self, MANAGER_LOG, STATE_ARGUMENT, WINDOW_NAMES};
-use super::renderers::{textures_on, Renderers};
+use super::renderers::{textures_on, OnThisComputer, Renderers};
 use super::tasks::{self, App, Change, Tasks, GUEST};
 use super::wm::{self, aside, Door, Event, Host, Manager, Threads};
 use crate::channels::{self, Caller};
@@ -121,7 +121,7 @@ struct Desktop {
     listing: Arc<Mutex<Vec<i32>>>,
     peers: HashMap<u32, Peer>,
     drawers: HashMap<u32, Drawer>,
-    renderers: Renderers,
+    renderers: Renderers<OnThisComputer>,
     /// The windows whose program is noted ([`set_program`]).
     programs: HashSet<i32>,
     /// The way to the service, which is told whether a window is open.
@@ -399,13 +399,19 @@ pub fn run(state: &Path, from: &str, _arguments: &[String]) -> Result<(), String
         link: channels::link(state, WINDOWS_LINK),
         kernels: Arc::clone(&kernels),
         events: to_windows,
-        renderers: Renderers::new(state, &router, {
-            let door = Mutex::new(door.clone());
-            Arc::new(move || {
-                let door = door.lock().unwrap_or_else(PoisonError::into_inner);
-                door.tell(Event::Own(Own::GraphicsEnded));
-            })
-        }),
+        renderers: Renderers::new(
+            OnThisComputer {
+                state: state.to_owned(),
+                router: Arc::clone(&router),
+            },
+            {
+                let door = Mutex::new(door.clone());
+                Arc::new(move || {
+                    let door = door.lock().unwrap_or_else(PoisonError::into_inner);
+                    door.tell(Event::Own(Own::GraphicsEnded));
+                })
+            },
+        ),
         router,
         listing,
         peers: HashMap::new(),

@@ -215,7 +215,7 @@ impl Window {
 
 /// A window as the renderer of its kernel knows it. A Linux host has none: it lets the apps have the
 /// GPU itself.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RendererDisplay<'a> {
     pub kernel: &'a str,
@@ -411,7 +411,7 @@ impl Tasks {
 
     /// The windows that have a number at the renderer of their kernel, with what their frames are
     /// known by here and how high the host's title bar is over them.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub fn renderer_displays(&self) -> impl Iterator<Item = RendererDisplay<'_>> {
         (self.windows.iter()).filter_map(|(number, window)| {
             let kernel = kernel_of(self.guests.get(&window.guest)?);

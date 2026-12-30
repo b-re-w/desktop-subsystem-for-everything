@@ -7,9 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::sync::Arc;
 
-use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK};
 use dsx_base::background_process::{spawn, Background, BackgroundChild};
-use dsx_hal::graphics_link::LINK_NAME;
 use dsx_process::link_listener::{accept_any, handed, Carries, LinkListener};
 use dsx_renderer::GraphicsStreamKind;
 use dsx_transport::accept_wait::accept_each;
@@ -23,6 +21,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{beside, followed, own_place, Shows, ENDS, STARTS};
 use crate::looking::Looking;
+use crate::windows::graphics::GRAPHICS;
 use crate::windows::names::{FROM_ARGUMENT, MANAGER, STATE_ARGUMENT};
 
 /// The two handles in what is handed over, by their numbers in the program that gets them.
@@ -47,14 +46,6 @@ impl Calls {
         Calls::Graphics(GraphicsStreamKind::App),
     ];
 }
-
-/// The places of one kernel that lead to the renderer, by the name the guest knows each by.
-pub const GRAPHICS: [(&str, GraphicsStreamKind); 4] = [
-    (GRAPHICS_LINK, GraphicsStreamKind::App),
-    (GRAPHICS_WINDOWS_LINK, GraphicsStreamKind::Command),
-    (GRAPHICS_PROCESS_LINK, GraphicsStreamKind::ProcessPipe),
-    (LINK_NAME, GraphicsStreamKind::Memory),
-];
 
 /// The process that connected to `pipe`, by its number `client`, held open.
 fn connected(pipe: &OwnedHandle, client: u32) -> io::Result<OwnedHandle> {
@@ -292,6 +283,7 @@ mod tests {
     use crate::looking::tests::{counting, removed, up, updated, Shows};
     use crate::looking::Counted;
     use crate::windows::guests::Hears;
+    use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_WINDOWS_LINK};
     use dsx_transport::Connector;
     use std::os::windows::io::AsHandle;
     use std::sync::atomic::Ordering;

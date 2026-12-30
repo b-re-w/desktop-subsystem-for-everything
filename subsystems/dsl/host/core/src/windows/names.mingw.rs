@@ -59,9 +59,6 @@ pub const APP_WINDOW: &str = "dsl-app-window.exe";
 /// The program that draws what the apps draw with the GPU, one for each kernel that has such apps.
 pub const RENDERER: &str = "dsl-gfx.exe";
 
-/// The folder beside the service with the guests' driver for it.
-pub const GRAPHICS_FOLDER_HERE: &str = "graphics";
-
 /// Where a renderer calls the window manager that started it. `start` is its own among the starts of
 /// that window manager.
 pub fn renderer(state: &Path, start: u64) -> String {

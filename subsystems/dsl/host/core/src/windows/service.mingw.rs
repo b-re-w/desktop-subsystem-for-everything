@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use dsl_base_protocol::{GRAPHICS_DRIVER, GRAPHICS_FOLDER, WINDOWS_LINK};
-use dsx_hal::graphics_link::LINK_NAME;
+use dsl_base_protocol::WINDOWS_LINK;
 use dsx_process::link_listener::{Carries, LinkListener};
+use dsx_renderer::vulkan_driver;
 use dsx_transport::Listener;
 
-use super::handed::{beside, hand_graphics, hand_windows, Hands, GRAPHICS};
-use super::names::RENDERER;
+use super::graphics::{self, GRAPHICS};
+use super::handed::{hand_graphics, hand_windows, Hands};
 use crate::channels::{self, Caller};
 use crate::kernels::Guest;
 use crate::looking::Looking;
@@ -59,33 +59,6 @@ fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
     })
 }
 
-/// The folder of the guests' graphics driver, when DSL is installed with it and with its renderer,
-/// and the computer has a Vulkan for that. Which GPU there is, and whether its driver works, the
-/// renderer finds out when the first app draws with it: asking would load the driver now.
-fn driver() -> Option<PathBuf> {
-    let folder = beside(super::names::GRAPHICS_FOLDER_HERE).ok()?;
-    let installed = folder.join(GRAPHICS_DRIVER).is_file() && beside(RENDERER).ok()?.is_file();
-    (installed && dsx_renderer::vulkan_driver::has_loader()).then_some(folder)
-}
-
-/// What a kernel is given so that apps draw with the GPU: the driver's folder, and that the
-/// renderer takes memory of the kernel's own.
-fn graphics(folder: &Path) -> Given {
-    let options = [
-        (
-            "--system-folder",
-            format!("{GRAPHICS_FOLDER}={}", folder.display()),
-        ),
-        ("--link-memory", format!("{LINK_NAME}=write")),
-    ];
-    Given {
-        arguments: (options.into_iter())
-            .flat_map(|(option, value)| [option.to_owned(), value])
-            .collect(),
-        ..Given::default()
-    }
-}
-
 impl Part for Windows {
     fn name(&self) -> &'static str {
         "windows"
@@ -99,7 +72,7 @@ impl Part for Windows {
             // The distributions run all the same.
             Err(why) => eprintln!("dsl-hostd: the apps have no windows: {why}"),
         }
-        self.driver = driver().filter(|_| self.shown.is_some());
+        self.driver = graphics::driver(vulkan_driver::has_loader).filter(|_| self.shown.is_some());
         Ok(Given::default())
     }
 
@@ -121,7 +94,7 @@ impl Part for Windows {
             own.links.push((name.to_owned(), place));
         }
         own.at_end.close(places[0].closer());
-        own.given = graphics(folder);
+        own.given = graphics::given(folder);
         let (ways, kernel) = (Arc::clone(&shown.ways), guest.kernel.clone());
         std::thread::Builder::new()
             .name("dsl-graphics".into())
@@ -132,24 +105,5 @@ impl Part for Windows {
 
     fn stopped(&mut self) {
         self.shown = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn l_fr4_a_kernel_is_told_of_the_driver_and_that_the_renderer_takes_memory() {
-        let given = graphics(Path::new(r"C:\DSL\graphics"));
-        assert_eq!(
-            given.arguments,
-            [
-                "--system-folder",
-                r"graphics-driver=C:\DSL\graphics",
-                "--link-memory",
-                "graphics-memory=write"
-            ]
-        );
     }
 }

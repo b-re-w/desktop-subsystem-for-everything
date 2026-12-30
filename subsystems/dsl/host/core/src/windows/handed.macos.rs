@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use dsx_files::passing::Passing;
 use dsx_process::link_listener::{handed, peer_process, Carries, LinkListener};
+use dsx_renderer::GraphicsStreamKind;
 use dsx_transport::accept_wait::accept_each;
 use dsx_transport::{Closer, Connection, Listener, Stop};
 use dsx_window::wm::program_end::{End, ProgramWatch};
@@ -27,7 +28,6 @@ const JOBS: &str = "org.thisisthepy.dsl.wm.";
 
 /// What a distribution's compositor connected for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Calls {
     /// To have its windows shown.
     Windows,
@@ -35,10 +35,28 @@ pub enum Calls {
     Frames,
     /// To share the memory of one picture.
     Pictures,
+    /// An app that draws with the GPU, or the kernel for it; or the compositor, to show what apps drew.
+    Graphics(GraphicsStreamKind),
 }
 
 impl Calls {
-    const ALL: [Calls; 3] = [Calls::Windows, Calls::Frames, Calls::Pictures];
+    const ALL: [Calls; 7] = [
+        Calls::Windows,
+        Calls::Frames,
+        Calls::Pictures,
+        Calls::Graphics(GraphicsStreamKind::Command),
+        Calls::Graphics(GraphicsStreamKind::App),
+        Calls::Graphics(GraphicsStreamKind::ProcessPipe),
+        Calls::Graphics(GraphicsStreamKind::Memory),
+    ];
+
+    /// The message that says so, of a program on `kernel` where that is known.
+    fn message(self, kernel: &str) -> Vec<u8> {
+        let number = Calls::ALL.iter().position(|one| *one == self);
+        let mut message = vec![number.expect("every one is in the list") as u8];
+        message.extend(kernel.as_bytes());
+        message
+    }
 }
 
 /// The window manager that runs.
@@ -111,9 +129,9 @@ impl Shows for Manager {
         }
     }
 
-    fn hand(&mut self, what: Calls, given: &UnixStream, _kernel: &str) -> Result<(), String> {
+    fn hand(&mut self, what: Calls, given: &UnixStream, kernel: &str) -> Result<(), String> {
         let file = file_of(given).map_err(|why| why.to_string())?;
-        (self.link.send(&[what as u8], Some(&file))).map_err(|why| why.to_string())
+        (self.link.send(&what.message(kernel), Some(&file))).map_err(|why| why.to_string())
     }
 
     fn ended(self) {
@@ -133,10 +151,14 @@ impl Shows for Manager {
 /// The way to the window manager.
 pub type Hands = super::HandsTo<Manager>;
 
-/// Hands every connection to `guests`, each for `what`, to the window manager, until [`Hands::stop`].
-pub fn hand_all(guests: &mut LinkListener, what: Calls, hands: &Hands) {
-    let say = |why: &dyn std::fmt::Display| {
-        eprintln!("dsl-hostd: a distribution's apps have no windows: {why}")
+/// Hands every connection to `guests`, each for `what`, to the window manager, until [`Hands::stop`] or the
+/// place is closed. `kernel` is the name of the one kernel that reaches it, where only one does.
+pub fn hand_all(guests: &mut LinkListener, what: Calls, hands: &Hands, kernel: &str) {
+    let say = |why: &dyn std::fmt::Display| match what {
+        Calls::Graphics(_) => {
+            eprintln!("dsl-hostd: an app of {kernel} does not draw with the GPU: {why}");
+        }
+        _ => eprintln!("dsl-hostd: a distribution's apps have no windows: {why}"),
     };
     let ended = accept_each(
         guests,
@@ -144,8 +166,8 @@ pub fn hand_all(guests: &mut LinkListener, what: Calls, hands: &Hands) {
         hands.over(),
         |why| say(why),
         |stream, _| {
-            // The guest's compositor sees its connection end, and calls again.
-            if let Err(why) = hands.hand(what, &stream, "") {
+            // The guest's compositor sees its connection end, and calls again; an app draws without the GPU.
+            if let Err(why) = hands.hand(what, &stream, kernel) {
                 say(&why);
             }
         },
@@ -155,13 +177,22 @@ pub fn hand_all(guests: &mut LinkListener, what: Calls, hands: &Hands) {
     }
 }
 
+/// What the service handed over.
+pub struct Taken {
+    pub what: Calls,
+    pub stream: UnixStream,
+    /// The kernel's name, where it is known.
+    pub kernel: String,
+}
+
 /// What the service handed to this process in one message.
-pub fn taken(message: &[u8], file: Option<File>) -> Option<(Calls, UnixStream)> {
-    let [what] = message else {
-        return None;
-    };
-    let what = *Calls::ALL.get(usize::from(*what))?;
-    Some((what, UnixStream::from(OwnedFd::from(file?))))
+pub fn taken(message: &[u8], file: Option<File>) -> Option<Taken> {
+    let (what, kernel) = message.split_first()?;
+    Some(Taken {
+        what: *Calls::ALL.get(usize::from(*what))?,
+        stream: UnixStream::from(OwnedFd::from(file?)),
+        kernel: String::from_utf8_lossy(kernel).into_owned(),
+    })
 }
 
 /// The connection of a stream that was handed to this process.
@@ -182,14 +213,14 @@ mod tests {
         let mut guest = handed(guest, Carries::Frames);
         guest.send(b"window").unwrap();
         let file = file_of(&service).unwrap();
-        (Passing::new(to).send(&[Calls::Windows as u8], Some(&file))).unwrap();
+        (Passing::new(to).send(&Calls::Windows.message("a"), Some(&file))).unwrap();
         drop((service, file));
 
         let (message, file) = Passing::new(from).receive().unwrap().unwrap();
-        let (what, stream) = taken(&message, file).unwrap();
-        assert_eq!(what, Calls::Windows);
+        let given = taken(&message, file).unwrap();
+        assert_eq!((given.what, given.kernel.as_str()), (Calls::Windows, "a"));
         let (hand, streams) = dsx_protocol::queue::channel();
-        hand.send(stream).unwrap();
+        hand.send(given.stream).unwrap();
         let mut here = Handed::new(streams).accept(None).unwrap();
         assert_eq!(here.recv(None).unwrap(), b"window");
         here.send(b"shown").unwrap();
@@ -198,13 +229,13 @@ mod tests {
 
     #[test]
     fn l_fr4_what_is_no_connection_is_not_taken() {
-        for (at, what) in Calls::ALL.into_iter().enumerate() {
-            assert_eq!(what as usize, at);
-            assert!(taken(&[what as u8], None).is_none());
-        }
         let file = || Some(File::open("/dev/null").unwrap());
+        for what in Calls::ALL {
+            let message = what.message("");
+            assert!(taken(&message, None).is_none());
+            assert_eq!(taken(&message, file()).unwrap().what, what);
+        }
         assert!(taken(&[], file()).is_none());
         assert!(taken(&[9], file()).is_none());
-        assert!(taken(&[0, 0], file()).is_none());
     }
 }
