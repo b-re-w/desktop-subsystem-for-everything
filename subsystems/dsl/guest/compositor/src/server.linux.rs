@@ -164,6 +164,8 @@ pub struct State {
     /// The host puts the popups on the screen itself, and never says where a window is.
     pub host_places_popups: bool,
     pub apps: crate::apps::Apps,
+    /// The apps that the kernel was told the user sees no window of.
+    away: crate::away::Away,
 
     compositor: CompositorState,
     shm: ShmState,
@@ -300,6 +302,7 @@ impl State {
             monitors: Vec::new(),
             host_places_popups: false,
             apps: crate::apps::Apps::of_this_system(),
+            away: crate::away::Away::default(),
             maximize: crate::maximize::Buttons::kept(),
             compositor: CompositorState::new_v6::<State>(&dh),
             shm: ShmState::new::<State>(&dh, SHM_FORMATS),
@@ -482,6 +485,7 @@ impl State {
                 for window in self.windows.values_mut() {
                     window.host_restarted();
                 }
+                self.tell_away();
                 self.open_graphics();
                 for id in self.windows.keys().copied().collect::<Vec<_>>() {
                     self.announce(id);

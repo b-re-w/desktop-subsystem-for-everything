@@ -45,6 +45,12 @@ impl Kernel {
     pub fn let_go(&self) {
         let _ = self.orders.let_go();
     }
+
+    /// The user opened an app, so the guest starts a program next. One that does not run yet starts
+    /// many before it.
+    pub fn app_opens(&self) {
+        let _ = self.orders.opens_one();
+    }
 }
 
 #[cfg(test)]
@@ -90,6 +96,19 @@ mod tests {
         kernel.press();
         kernel.let_go();
         assert_eq!(input.orders(), [Some(Order::LetGo(Quiet::Rests))]);
+    }
+
+    #[test]
+    fn x_fr23_an_app_that_the_user_opens_is_told_to_a_kernel_that_runs() {
+        let (kernel, input) = (Kernel::default(), Input::default());
+        kernel.app_opens();
+        kernel.runs(input.clone());
+        assert_eq!(input.orders(), []);
+        kernel.app_opens();
+        assert_eq!(input.orders(), [Some(Order::Opens(None))]);
+        kernel.press();
+        kernel.app_opens();
+        assert_eq!(input.orders().len(), 1);
     }
 
     #[test]

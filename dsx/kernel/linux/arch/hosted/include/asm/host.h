@@ -375,14 +375,16 @@ struct hosted_network {
 
 /*
  * What a process is to the user (space_state): the one they work with, one that works out of sight, one
- * that does nothing and is only kept, one that works for every other and shows nothing itself, and one
- * they notice beside the first.
+ * that does nothing and is only kept, one that works for every other and shows nothing itself, one
+ * they notice beside the first, and one that has windows of which they see none and hear nothing. A guest
+ * that says nothing else of its processes says this one.
  */
 #define HOSTED_STATE_FRONT	0UL
 #define HOSTED_STATE_BACKGROUND	1UL
 #define HOSTED_STATE_CACHED	2UL
 #define HOSTED_STATE_UNSEEN	3UL
 #define HOSTED_STATE_NOTICED	4UL
+#define HOSTED_STATE_AWAY	5UL
 
 /* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)

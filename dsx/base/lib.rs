@@ -34,6 +34,7 @@
 //! - [`percent`]: percent-encoded text.
 //! - `permissions` (macOS): the user's permission for the camera and the microphone.
 //! - [`png`]: PNG images in and out.
+//! - `process_states` (Linux, as a guest): which processes' windows the user sees, and which are heard.
 //! - [`resize_trace`]: a trace of where the time goes between a window taking a new size and
 //!   showing a frame of it.
 //! - [`sandbox`]: when a guest is a sandbox, and how its apps are named then.
@@ -89,6 +90,9 @@ pub mod percent;
 #[path = "permissions.macos.rs"]
 pub mod permissions;
 pub mod png;
+#[cfg(target_os = "linux")]
+#[path = "process_states.linux.rs"]
+pub mod process_states;
 pub mod resize_trace;
 pub mod sandbox;
 #[cfg(target_os = "macos")]
