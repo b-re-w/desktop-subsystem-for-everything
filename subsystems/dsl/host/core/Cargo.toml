@@ -121,3 +121,10 @@ windows-sys = { version = "0.61", features = [
 # What the screen shows of a window is read once the desktop is drawn.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm"] }
+
+# A desktop without a screen, as the tests play it.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-server = "0.31"
+# The kernel's side of a connection that shares memory.
+dsx-kernel = { path = "../../../../dsx/kernel" }

@@ -10,7 +10,6 @@
 //! runs while a distribution has a window to show or may have one, and no longer.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
@@ -760,15 +759,6 @@ fn split(offered: &[String], has_files: bool) -> (Option<HostFormat>, Vec<HostFo
     (now, formats)
 }
 
-/// Opens a file of the user's for a guest that pastes it.
-fn open(path: &Path) -> io::Result<File> {
-    let file = File::open(path)?;
-    if file.metadata()?.is_dir() {
-        return Err(io::Error::other("a folder cannot be read as a file"));
-    }
-    Ok(file)
-}
-
 impl Manager {
     /// Whether nothing is left to show, and nothing may come.
     fn is_done(&self) -> bool {
@@ -1281,8 +1271,8 @@ impl Manager {
         let Some(peer) = self.peers.get(&guest) else {
             return Vec::new();
         };
-        let files: Vec<String> = offer.files.iter().map(|file| file.path.clone()).collect();
-        self.paths.on_host(&peer.guest.distribution, &files)
+        let files = (self.paths).on_host(&peer.guest.distribution, &offer.files);
+        files.into_iter().flatten().collect()
     }
 
     fn guest_pastes(&mut self, guest: u32, read: ClipRead) {
@@ -1297,7 +1287,9 @@ impl Manager {
             return;
         };
         let name = match what {
-            HostRead::File(path) => return self.gives.start(reader, &read, move || open(&path)),
+            HostRead::File(path) => {
+                return self.gives.start(reader, &read, move || clips::open(&path))
+            }
             HostRead::Format(name) => name,
         };
         let content = self.content.clone().filter(|_| of_drag);

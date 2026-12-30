@@ -1,6 +1,7 @@
 //! Where the pictures of windows are kept and laid over each other: by the host's renderer,
 //! which this program reaches over a stream, by the GPU itself, where the host lets the guest's
-//! own drivers have it, or by the host's window manager, where it reads the apps' own memory.
+//! own drivers have it, by this program where such a host has no GPU, or by the host's window
+//! manager, where it reads the apps' own memory.
 
 use std::collections::HashMap;
 use std::io;
@@ -37,7 +38,7 @@ pub trait Screen {
     }
     /// The host says what buffers it shows.
     fn host_shows(&mut self, _formats: &[Format]) {}
-    /// The image an app's CPU buffer is, where the host reads the app's own memory; `None`
+    /// The image an app's CPU buffer is, where what draws reads the app's own memory; `None`
     /// where the buffer's pixels are copied into images.
     fn reads(&mut self, buffer: &WlBuffer) -> Option<u32>;
     /// The app destroyed a buffer.

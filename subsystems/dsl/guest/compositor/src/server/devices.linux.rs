@@ -13,13 +13,16 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::OnceLock;
 
-use dsl_base_protocol::{BUFFERS_LINK, GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK, WINDOWS_LINK};
+use dsl_base_protocol::{
+    BUFFERS_LINK, GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK, PICTURES_LINK, WINDOWS_LINK,
+};
 
 /// The host's programs, by the names of their devices. A host has the first where it shows windows,
 /// and the others as it draws.
-const PROGRAMS: [&str; 4] = [
+const PROGRAMS: [&str; 5] = [
     WINDOWS_LINK,
     BUFFERS_LINK,
+    PICTURES_LINK,
     GRAPHICS_WINDOWS_LINK,
     GRAPHICS_PROCESS_LINK,
 ];
