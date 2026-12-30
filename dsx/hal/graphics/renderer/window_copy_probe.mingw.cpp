@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Says which of the ways a frame can be copied into a window's texture this computer's Vulkan driver
-// survives, and what Direct3D 12 says of one it does not. It copies as dsx_gfx_display.mingw.cpp
-// does, from an image whose memory is shared into a Direct3D 11 texture a window would have, and
-// then with one thing done another way each time.
+// survives, and what Direct3D 12 says of one it does not. It copies from an image whose memory is
+// shared into a Direct3D 11 texture a window would have, first as dsx_gfx_display.mingw.cpp does for a
+// GPU's own driver, and then with one thing done another way each time. "shared" is what the renderer
+// does with Dozen.
 //
-// Dozen on WARP loses its device by the renderer's copy, and a device is lost for the whole
-// process, so each way has a process of its own: this program runs itself with the way's name.
+// A device is lost for the whole process, so each way has a process of its own: this program runs
+// itself with the way's name. A way that fails is run once more with Direct3D 12's messages, which
+// Dozen turns on for the device it makes by itself (DZN_DEBUG) and Windows gives a debugger alone: so
+// this program is that one's debugger. The first run has none of it, so what it says holds for the
+// renderer.
 // It ends with 0 when it could ask, whatever the answers are: they are for whoever reads them.
 
 #ifndef NOMINMAX
@@ -23,7 +27,6 @@
 
 #include <d3d11_1.h>
 #include <d3d12.h>
-#include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 #include <vulkan/vulkan.h>
 #include <wrl/client.h>
@@ -66,7 +69,7 @@ std::vector<Way> ways() {
         all.push_back(Way{name, what});
         return all.back();
     };
-    add("renderer", "as the renderer copies");
+    add("exclusive", "as the renderer copies with a GPU's own driver");
     add("own-target", "into an image of Vulkan's own").own_target = true;
     add("own-adapter", "into a texture of the GPU that draws").own_adapter = true;
     add("no-clear", "without clearing the texture").clear = false;
@@ -82,9 +85,9 @@ std::vector<Way> ways() {
         way.clear = false;
     }
     add("no-release", "without giving the texture back to Direct3D").release = false;
-    add("concurrent", "into a texture several queues may use").concurrent = true;
+    add("shared", "into a texture that several queues may use").concurrent = true;
     {
-        Way& way = add("concurrent-plain-copy", "the same with a copy");
+        Way& way = add("shared-plain-copy", "the same with a copy");
         way.concurrent = way.plain_copy = true;
     }
     add("own-source", "from an image whose memory is not shared").shared_source = false;
@@ -95,62 +98,6 @@ int fail(const char* what, long long code) {
     std::printf("could not ask: %s (%lld, 0x%08llx)\n", what, code,
                 static_cast<unsigned long long>(code) & 0xffffffffull);
     return 2;
-}
-
-// Everything Direct3D 12 says of the device that `luid` names. The process has one device for each
-// GPU, so it is the one the driver draws with.
-void say_removal(ID3D12Device* device) {
-    if (!device) return;
-    const HRESULT why = device->GetDeviceRemovedReason();
-    std::printf("  the device: %s (0x%08lx)\n", SUCCEEDED(why) ? "still there" : "removed",
-                static_cast<unsigned long>(why));
-    ComPtr<ID3D12InfoQueue> messages;
-    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&messages)))) {
-        const UINT64 count = messages->GetNumStoredMessages();
-        for (UINT64 i = 0; i < count && i < 12; ++i) {
-            SIZE_T length = 0;
-            messages->GetMessage(i, nullptr, &length);
-            std::vector<char> room(length);
-            auto* message = reinterpret_cast<D3D12_MESSAGE*>(room.data());
-            if (length && SUCCEEDED(messages->GetMessage(i, message, &length))) {
-                std::printf("  Direct3D 12 (%d, %d): %s\n", int(message->Severity), int(message->ID),
-                            message->pDescription);
-            }
-        }
-    }
-    ComPtr<ID3D12DeviceRemovedExtendedData> data;
-    if (FAILED(why) && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&data)))) {
-        D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT crumbs = {};
-        if (SUCCEEDED(data->GetAutoBreadcrumbsOutput(&crumbs))) {
-            for (auto* node = crumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext) {
-                const UINT32 done = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
-                if (done == node->BreadcrumbCount) continue;
-                std::printf("  the commands stopped at %u of %u:", done, node->BreadcrumbCount);
-                for (UINT32 i = 0; i < node->BreadcrumbCount && i < 32; ++i) {
-                    std::printf("%s%d", i == done ? " >" : " ", int(node->pCommandHistory[i]));
-                }
-                std::printf("\n");
-            }
-        }
-        D3D12_DRED_PAGE_FAULT_OUTPUT fault = {};
-        if (SUCCEEDED(data->GetPageFaultAllocationOutput(&fault))) {
-            std::printf("  a page fault at 0x%llx\n",
-                        static_cast<unsigned long long>(fault.PageFaultVA));
-        }
-    }
-}
-
-// Asks for the records before any device is made.
-bool ask_for_records() {
-    ComPtr<ID3D12DeviceRemovedExtendedDataSettings> records;
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&records)))) {
-        records->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-        records->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-    }
-    ComPtr<ID3D12Debug> debug;
-    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) return false;
-    debug->EnableDebugLayer();
-    return true;
 }
 
 LUID luid_of(IDXGIAdapter1* adapter) {
@@ -171,7 +118,6 @@ ComPtr<IDXGIAdapter1> monitors_adapter(IDXGIFactory4* factory) {
 }
 
 int ask(const Way& way) {
-    const bool messages = ask_for_records();
     HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
     if (!loader) return fail("there is no Vulkan loader", GetLastError());
     auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
@@ -255,11 +201,9 @@ int ask(const Way& way) {
     if (!texture_adapter) texture_adapter = drawer;
     if (!texture_adapter) return fail("no adapter for the texture", 0);
     const LUID textures = luid_of(texture_adapter.Get());
-    std::printf("  %s draws on GPU %08lx:%08lx, the texture is of %08lx:%08lx, Direct3D 12's "
-                "messages are %s\n",
+    std::printf("  %s draws on GPU %08lx:%08lx, the texture is of %08lx:%08lx\n",
                 properties.properties.deviceName, static_cast<unsigned long>(drawing.HighPart),
-                drawing.LowPart, static_cast<unsigned long>(textures.HighPart), textures.LowPart,
-                messages ? "on" : "not to be had");
+                drawing.LowPart, static_cast<unsigned long>(textures.HighPart), textures.LowPart);
 
     VkPhysicalDeviceMemoryProperties memories = {};
     vkGetPhysicalDeviceMemoryProperties(gpu, &memories);
@@ -451,9 +395,9 @@ int ask(const Way& way) {
         }
         result = vkEndCommandBuffer(commands);
         if (result != VK_SUCCESS) {
-            std::printf("  vkEndCommandBuffer: %d\n", int(result));
-            say_removal(own.Get());
-            return 1;
+            std::printf("  %s: vkEndCommandBuffer %d\n", step == 0 ? "the picture itself" : "the copy",
+                        int(result));
+            return 5;
         }
         VkFenceCreateInfo fence_info = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         VkFence fence = VK_NULL_HANDLE;
@@ -465,14 +409,12 @@ int ask(const Way& way) {
         const VkResult waited =
             submitted == VK_SUCCESS ? vkWaitForFences(device, 1, &fence, VK_TRUE, 10'000'000'000ull)
                                     : submitted;
-        if (submitted != VK_SUCCESS || waited != VK_SUCCESS || (own && own->GetDeviceRemovedReason() != S_OK)) {
+        if (submitted != VK_SUCCESS || waited != VK_SUCCESS) {
             std::printf("  %s: vkQueueSubmit %d, vkWaitForFences %d\n",
                         step == 0 ? "the picture itself" : "the copy", int(submitted), int(waited));
-            say_removal(own.Get());
             return 1;
         }
     }
-    say_removal(own.Get());
     if (!texture || !way.copies) return 0;
 
     // What the window would show.
@@ -495,6 +437,69 @@ int ask(const Way& way) {
     return row[96] == 0x33 ? 0 : 3;
 }
 
+// Runs this program for `way` and gives how it ended. With `messages`, what Direct3D 12 says of it is
+// printed.
+DWORD run(const std::string& self, const Way& way, bool messages) {
+    std::string line = "\"" + self + "\" " + way.name;
+    SetEnvironmentVariableA("DZN_DEBUG", messages ? "d3d12" : nullptr);
+    STARTUPINFOA startup = {sizeof(startup)};
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE,
+                        messages ? DEBUG_ONLY_THIS_PROCESS : 0, nullptr, nullptr, &startup, &process)) {
+        fail("CreateProcess", GetLastError());
+        return 2;
+    }
+    const ULONGLONG end = GetTickCount64() + 60'000;
+    bool ended = false;
+    while (messages && !ended) {
+        const ULONGLONG now = GetTickCount64();
+        DEBUG_EVENT event = {};
+        if (now >= end || !WaitForDebugEvent(&event, DWORD(end - now))) break;
+        DWORD answer = DBG_CONTINUE;
+        switch (event.dwDebugEventCode) {
+            case OUTPUT_DEBUG_STRING_EVENT: {
+                const OUTPUT_DEBUG_STRING_INFO& said = event.u.DebugString;
+                std::string text(said.nDebugStringLength, '\0');
+                SIZE_T read = 0;
+                ReadProcessMemory(process.hProcess, said.lpDebugStringData, text.data(), text.size(),
+                                  &read);
+                text.resize(strnlen(text.c_str(), read));
+                if (!said.fUnicode && text.find("D3D12") != std::string::npos) {
+                    std::printf("  %s%s", text.c_str(), text.back() == '\n' ? "" : "\n");
+                }
+                break;
+            }
+            case CREATE_PROCESS_DEBUG_EVENT:
+                if (event.u.CreateProcessInfo.hFile) CloseHandle(event.u.CreateProcessInfo.hFile);
+                break;
+            case LOAD_DLL_DEBUG_EVENT:
+                if (event.u.LoadDll.hFile) CloseHandle(event.u.LoadDll.hFile);
+                break;
+            case EXCEPTION_DEBUG_EVENT:
+                // A debugger's own breakpoint is not the program's. All else is.
+                if (event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT) {
+                    answer = DBG_EXCEPTION_NOT_HANDLED;
+                }
+                break;
+            case EXIT_PROCESS_DEBUG_EVENT:
+                ended = true;
+                break;
+        }
+        ContinueDebugEvent(event.dwProcessId, event.dwThreadId, answer);
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (WaitForSingleObject(process.hProcess, now < end ? DWORD(end - now) : 0) == WAIT_TIMEOUT) {
+        TerminateProcess(process.hProcess, 4);
+        if (messages) DebugActiveProcessStop(process.dwProcessId);
+        WaitForSingleObject(process.hProcess, INFINITE);
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code;
+}
+
 }  // namespace
 
 int main(int count, char** words) {
@@ -515,26 +520,17 @@ int main(int count, char** words) {
     bool asked = false;
     for (const Way& way : all) {
         std::printf("== %s: %s\n", way.name, way.what);
-        std::string line = std::string("\"") + self + "\" " + way.name;
-        STARTUPINFOA startup = {sizeof(startup)};
-        PROCESS_INFORMATION process = {};
-        if (!CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
-                            &process)) {
-            return fail("CreateProcess", GetLastError());
+        const DWORD code = run(self, way, false);
+        if (code != 0 && code != 2) {
+            std::printf("  -- again, with Direct3D 12's messages\n");
+            run(self, way, true);
         }
-        DWORD code = 0;
-        if (WaitForSingleObject(process.hProcess, 60'000) == WAIT_TIMEOUT) {
-            TerminateProcess(process.hProcess, 4);
-            WaitForSingleObject(process.hProcess, INFINITE);
-        }
-        GetExitCodeProcess(process.hProcess, &code);
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
         const char* answer = code == 0   ? "works"
                              : code == 1 ? "loses the device"
                              : code == 2 ? "could not be asked"
                              : code == 3 ? "copies another picture"
                              : code == 4 ? "did not end"
+                             : code == 5 ? "its commands are refused"
                                          : "crashed";
         asked = asked || code != 2;
         char text[160];
