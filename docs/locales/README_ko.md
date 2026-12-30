@@ -83,15 +83,17 @@ Android 앱은 형제 프로젝트인
 ### DSL
 
 DSL은 커널을 직접 싣고, 그 위에서 배포판의 사용자 영역을 돌립니다. 기본 배포판인 Ubuntu는
-24.04 LTS부터 지원하고, Canonical의 표준 지원이 끝난 LTS는 목록에서 빠집니다.
+24.04 LTS부터 지원하고, Debian과 Fedora를 더할 수 있습니다. 배포판을 내는 곳의 표준 지원이 끝난
+버전은 목록에서 빠집니다. `.wsl` 파일로 나오는 배포판은 `dsl install --from-file <파일>`로
+설치합니다.
 
 설치한 배포판마다 커널 프로세스가 따로 돕니다. 데스크톱은 배포판에 더하는 것이고 그 커널을
-함께 씁니다. `dsl desktop <배포판>`이 목록을 보여 줍니다. GNOME과 KDE Plasma는 Ubuntu의
+함께 씁니다. `dsl desktop <배포판>`이 목록을 보여 줍니다. GNOME과 KDE Plasma는 배포판의
 패키지라서 설치한 프로그램을 그대로 쓸 수 있습니다. Zorin OS Core와 Wild OS(베타)는
 x86_64용이고 파일 시스템이 따로라서 프로그램을 거기에 다시 설치합니다.
 
 <p align="center">
-  <img src="../../.github/assets/dsl-support.svg" alt="DSL은 Ubuntu 24.04 LTS와 26.04 LTS를 지원합니다" width="860">
+  <img src="../../.github/assets/dsl-support.svg" alt="DSL은 Ubuntu 24.04 LTS와 26.04 LTS, Debian 13, Fedora Linux 45를 지원합니다" width="860">
 </p>
 
 ### DSW
