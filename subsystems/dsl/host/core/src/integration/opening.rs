@@ -47,29 +47,24 @@ pub struct Opening {
     guests: Mutex<BTreeMap<String, Guest>>,
     came: Condvar,
     /// Opens the links of programs whose distribution has no browser.
-    browser: Mutex<Browser>,
+    browser: Mutex<Box<dyn LinkOpener>>,
+    /// What holds back a program that opens many at once.
+    gate: Mutex<LinkGate>,
     /// What lets go of a distribution's file server, which serves as one user.
     file_servers: Mutex<BTreeMap<String, LetGo>>,
 }
 
-struct Browser {
-    gate: LinkGate,
-    opener: Box<dyn LinkOpener>,
-}
-
-impl Browser {
-    fn open(&mut self, url: &str, is_sandbox: bool) -> Result<(), String> {
-        if is_sandbox {
-            return Err("a sandbox opens nothing on the host".into());
-        }
-        if !self.gate.allow(Instant::now()) {
-            return Err(format!(
-                "more than {LINKS_PER_WINDOW} links in {} seconds; this one is not opened",
-                LINK_WINDOW.as_secs()
-            ));
-        }
-        self.opener.open(url)
+/// Why no link of a program is opened now, if none is.
+fn refused(gate: &mut LinkGate, is_sandbox: bool) -> Option<String> {
+    if is_sandbox {
+        return Some("a sandbox opens nothing on the host".into());
     }
+    (!gate.allow(Instant::now())).then(|| {
+        format!(
+            "more than {LINKS_PER_WINDOW} links in {} seconds; this one is not opened",
+            LINK_WINDOW.as_secs()
+        )
+    })
 }
 
 pub type LetGo = Box<dyn Fn() + Send + Sync>;
@@ -90,10 +85,8 @@ impl Opening {
             answers,
             guests: Mutex::default(),
             came: Condvar::new(),
-            browser: Mutex::new(Browser {
-                gate: LinkGate::default(),
-                opener: Box::new(HostBrowser),
-            }),
+            browser: Mutex::new(Box::new(HostBrowser)),
+            gate: Mutex::default(),
             file_servers: Mutex::default(),
         }
     }
@@ -163,28 +156,39 @@ impl Opening {
         }
     }
 
-    /// Opens a link for a program of the guest's and says how it went, on a thread that ends with that: the
-    /// host's shell may take a while, and the guest says other things meanwhile.
+    /// Tells the first program of `kernel`'s guest something, when it is there.
+    fn tell_guest(&self, kernel: &str, body: Body) {
+        let mut guests = lock(&self.guests);
+        let guest = guests.get_mut(kernel);
+        if let Some((_, sender)) = guest.and_then(|guest| guest.sender.as_mut()) {
+            let _ = sender.send(&encode(body));
+        }
+    }
+
+    /// Opens a link for a program of the guest's and says how it went. The host's shell may take a while, so that is on
+    /// a thread which ends with it: the guest says other things meanwhile.
     fn open_link(self: &Arc<Self>, kernel: &str, asked: OpenLink) {
-        let (own, kernel) = (Arc::clone(self), kernel.to_owned());
-        let run = move || {
-            let error = lock(&own.browser).open(&asked.url, is_sandbox());
-            let error = error.err().unwrap_or_default();
+        let request = asked.request;
+        let told = move |own: &Opening, kernel: &str, error: String| {
             if !error.is_empty() {
                 say(&format!(
                     "a link of {} is not opened: {error}",
                     asked.distribution
                 ));
             }
-            let request = asked.request;
-            let mut guests = lock(&own.guests);
-            let guest = guests.get_mut(&kernel);
-            if let Some((_, sender)) = guest.and_then(|guest| guest.sender.as_mut()) {
-                let _ = sender.send(&encode(Body::Opened(Opened { request, error })));
-            }
+            own.tell_guest(kernel, Body::Opened(Opened { request, error }));
+        };
+        if let Some(why) = refused(&mut lock(&self.gate), is_sandbox()) {
+            return told(self, kernel, why);
+        }
+        let (own, of) = (Arc::clone(self), kernel.to_owned());
+        let run = move || {
+            let opened = lock(&own.browser).open(&asked.url);
+            told(&own, &of, opened.err().unwrap_or_default());
         };
         if let Err(why) = std::thread::Builder::new().name("link".into()).spawn(run) {
-            say(&format!("a link is not opened: {why}"));
+            let error = why.to_string();
+            self.tell_guest(kernel, Body::Opened(Opened { request, error }));
         }
     }
 
@@ -648,7 +652,7 @@ mod tests {
     fn l_fr24_a_link_is_opened_on_the_host_and_its_program_hears_that() {
         let (opening, state) = opening("links");
         let (opens, opened) = mpsc::channel();
-        lock(&opening.browser).opener = Box::new(Recorded(opens));
+        *lock(&opening.browser) = Box::new(Recorded(opens));
         let (mut guest, theirs) = connection_pair();
         let serving = {
             let opening = Arc::clone(&opening);
@@ -675,18 +679,12 @@ mod tests {
 
     #[test]
     fn l_fr24_a_sandbox_and_a_flood_open_nothing_on_the_host() {
-        let (opens, opened) = mpsc::channel();
-        let mut browser = Browser {
-            gate: LinkGate::default(),
-            opener: Box::new(Recorded(opens)),
-        };
-        assert!(browser.open("https://example.com/", true).is_err());
-        assert!(opened.try_recv().is_err());
+        let mut gate = LinkGate::default();
+        assert!(refused(&mut gate, true).is_some());
         for _ in 0..LINKS_PER_WINDOW {
-            browser.open("https://example.com/", false).unwrap();
+            assert_eq!(refused(&mut gate, false), None);
         }
-        assert!(browser.open("https://example.com/", false).is_err());
-        assert_eq!(opened.try_iter().count(), LINKS_PER_WINDOW);
+        assert!(refused(&mut gate, false).is_some());
     }
 
     #[test]
