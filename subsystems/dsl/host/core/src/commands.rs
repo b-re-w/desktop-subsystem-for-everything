@@ -290,7 +290,7 @@ pub fn open_terminal(state: &Path, id: &str) -> Result<(), String> {
 pub fn add_user(state: &Path, id: &str, user: &str) -> Result<i32, String> {
     let id = named(state, Some(id))?;
     let command = add_user_line(&user_name(user)?);
-    run_here(state, &id, ROOT, command, home())
+    run_here(state, &id, ROOT, command, home(), Vec::new())
 }
 
 /// Makes a user as [`add_user`] does, whose password is given and not typed in a terminal, and gives the
