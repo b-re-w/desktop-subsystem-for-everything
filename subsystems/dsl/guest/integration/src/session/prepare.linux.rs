@@ -10,6 +10,7 @@ use super::windows::{x11_number, HOST, WAYLAND, X11_FOLDER};
 use super::{
     display, environment, folder, has_displays, runtime, units, ENVIRONMENT, MAIN, RELAYED, USERS,
 };
+use crate::browser;
 use crate::user::User;
 
 /// Where a distribution's packages put the units of each user's own systemd.
@@ -180,6 +181,9 @@ pub fn prepare(user: &User, is_main: bool) -> io::Result<()> {
 /// Root's apps are shown with those of the user whose apps the host opens, as in WSL.
 pub fn variables(root: &Path, user: &User) -> Vec<(&'static str, String)> {
     let mut found = Vec::new();
+    if fs::symlink_metadata(at(root, browser::PLACE)).is_ok() {
+        found.push(("BROWSER", browser::PLACE.to_owned()));
+    }
     let runtime = runtime(user.uid);
     if at(root, &runtime).is_dir() {
         found.push(("XDG_RUNTIME_DIR", runtime));

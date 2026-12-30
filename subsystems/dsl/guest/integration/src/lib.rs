@@ -2,6 +2,7 @@
 //! start menu, its sound and its files.
 //!
 //! - [`apps`], [`icons`], [`mime`], [`exec`]: what a distribution's `.desktop` files say.
+//! - [`browser`], `links`: opens a link of a program, with a browser of the distribution's or the host's.
 //! - [`user`]: the distribution's user, who the host's user is there.
 //! - `sound`: the server its apps play and record with.
 //! - `watch`: tells the host the apps of every distribution, now and as packages change them, and
@@ -15,11 +16,15 @@
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
 pub mod apps;
+pub mod browser;
 pub mod exec;
 pub mod icons;
 #[cfg(target_os = "linux")]
 #[path = "installed.linux.rs"]
 pub mod installed;
+#[cfg(target_os = "linux")]
+#[path = "links.linux.rs"]
+pub mod links;
 pub mod mime;
 #[cfg(target_os = "linux")]
 #[path = "open.linux.rs"]

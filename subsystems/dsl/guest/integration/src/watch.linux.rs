@@ -21,11 +21,14 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use dsl_integration_protocol::{decode, encode, greet, App, Apps, Body, Opened, FILES_LINK, LINK};
+use dsl_integration_protocol::{
+    decode, encode, greet, App, Apps, Body, OpenLink, Opened, FILES_LINK, LINK,
+};
 use dsx_files::folder::Passing;
 use dsx_transport::{host_link, FrameSender};
 use prost::Message;
 
+use crate::links::{Asking, Door, AT_ONCE};
 use crate::root::{path_of, Root};
 use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
@@ -47,6 +50,47 @@ pub struct Distribution {
     pub user: String,
     /// What it sees of the host's.
     pub shares: Arc<Shares>,
+    /// Where its programs ask for the host's browser; none in a sandbox.
+    pub links: Option<Arc<Door>>,
+}
+
+/// The programs whose links the host was asked to open, by the request's number.
+#[derive(Debug, Default)]
+struct Links {
+    requests: u64,
+    waiting: HashMap<u64, Asking>,
+}
+
+/// Has the host open what `asking` came for.
+fn ask_host(
+    id: &str,
+    mut asking: Asking,
+    links: &Mutex<Links>,
+    sender: &Mutex<Box<dyn FrameSender>>,
+) -> bool {
+    let url = match asking.link() {
+        None => return true,
+        Some(Err(why)) => {
+            asking.answer(&why);
+            return true;
+        }
+        Some(Ok(url)) => url,
+    };
+    let request = {
+        let mut links = links.lock().unwrap_or_else(PoisonError::into_inner);
+        links.requests += 1;
+        let request = links.requests;
+        // Before the host is asked, so its answer finds who waits.
+        links.waiting.insert(request, asking);
+        request
+    };
+    let distribution = id.to_owned();
+    let body = Body::OpenLink(OpenLink {
+        request,
+        distribution,
+        url,
+    });
+    send(sender, body)
 }
 
 /// Can be read once something happened.
@@ -255,13 +299,22 @@ fn connected(distributions: &Arc<List>) -> Option<String> {
         return Some("the connection is of one way".into());
     };
     let sender = Arc::new(Mutex::new(sender));
+    // Who waits still when this connection ends hears that the host is gone.
+    let links = Arc::new(Mutex::new(Links::default()));
     let asked = {
         let (distributions, sender) = (Arc::clone(distributions), Arc::clone(&sender));
+        let links = Arc::clone(&links);
         std::thread::Builder::new()
             .name("opening".into())
             .spawn(move || {
                 while let Ok(frame) = connection.recv(None) {
                     match decode(&frame) {
+                        Ok(Some(Body::Opened(opened))) => {
+                            let mut links = links.lock().unwrap_or_else(PoisonError::into_inner);
+                            if let Some(asking) = links.waiting.remove(&opened.request) {
+                                asking.answer(&opened.error);
+                            }
+                        }
                         Ok(Some(body)) => pass_on(&distributions, body, &sender),
                         Ok(None) => {}
                         Err(why) => eprintln!("dsl-init: {why}"),
@@ -274,7 +327,7 @@ fn connected(distributions: &Arc<List>) -> Option<String> {
         Ok(asked) => asked,
         Err(error) => return Some(error.to_string()),
     };
-    let told = tell(distributions, socket, &sender);
+    let told = tell(distributions, socket, &sender, &links);
     // The other thread has the connection, and with it the socket that was waited on.
     if let Ok(mut connection) = asked.join() {
         connection.close();
@@ -296,13 +349,22 @@ struct Told {
     told_again: u64,
     files: Watched,
     known: BTreeMap<String, u64>,
+    links: Option<Arc<Door>>,
     /// Let go of after the files.
     _holds: Arc<Holds>,
 }
 
-/// Sends the apps of each distribution as it starts, then their changes, until the host goes away.
-fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io::Result<()> {
+/// Sends the apps of each distribution as it starts, then their changes, and the links its programs open,
+/// until the host goes away.
+fn tell(
+    list: &List,
+    socket: RawFd,
+    sender: &Mutex<Box<dyn FrameSender>>,
+    links: &Mutex<Links>,
+) -> io::Result<()> {
     let mut told: Vec<Told> = Vec::new();
+    // Programs that came and have not said which link they open.
+    let mut asking: Vec<(String, Asking)> = Vec::new();
     let mut is_another = true;
     loop {
         if is_another {
@@ -337,14 +399,24 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
                     told_again: one.told_again,
                     files,
                     known,
+                    links: one.links.clone(),
                     _holds: Arc::clone(&one.holds),
                 });
             }
         }
         let changed = (list.changed.0.as_raw_fd(), libc::POLLIN);
+        // Nobody waits on a number below zero: that is a distribution of which no more are let in now.
+        let door = |one: &Told| {
+            let has_room = asking.iter().filter(|(id, _)| *id == one.id).count() < AT_ONCE;
+            (one.links.as_ref())
+                .filter(|_| has_room)
+                .map_or(-1, |door| door.fd())
+        };
         let mut waits: Vec<libc::pollfd> = [(socket, libc::POLLRDHUP), changed]
             .into_iter()
             .chain((told.iter()).map(|one| (one.files.events.as_raw_fd(), libc::POLLIN)))
+            .chain((told.iter()).map(|one| (door(one), libc::POLLIN)))
+            .chain((asking.iter()).map(|(_, one)| (one.fd(), libc::POLLIN)))
             .map(|(fd, events)| libc::pollfd {
                 fd,
                 events,
@@ -364,6 +436,20 @@ fn tell(list: &List, socket: RawFd, sender: &Mutex<Box<dyn FrameSender>>) -> io:
             return Ok(());
         }
         is_another = waits[1].revents != 0;
+        let (doors, programs) = waits[2 + told.len()..].split_at(told.len());
+        let before = std::mem::take(&mut asking);
+        for ((id, one), wait) in before.into_iter().zip(programs) {
+            if wait.revents == 0 {
+                asking.push((id, one));
+            } else if !ask_host(&id, one, links, sender) {
+                return Ok(());
+            }
+        }
+        for (one, _) in told.iter().zip(doors).filter(|(_, wait)| wait.revents != 0) {
+            // One each time round: the others are still there then.
+            let came = one.links.as_ref().and_then(|door| door.next());
+            asking.extend(came.map(|came| (one.id.clone(), came)));
+        }
         for (one, wait) in told.iter_mut().zip(&waits[2..]) {
             if wait.revents == 0 || !one.files.changed()? {
                 continue;
@@ -835,6 +921,7 @@ mod tests {
             systemd,
             user: "ana".into(),
             shares: Arc::new(Shares::make(&folders[at], "none", "ana", &[])),
+            links: None,
         };
         let list = Arc::new(List::new().unwrap());
         let watch = Watch::of(Arc::clone(&list)).unwrap();
@@ -844,7 +931,7 @@ mod tests {
         watch.add(start(0, 7));
         let telling = {
             let list = Arc::clone(&list);
-            std::thread::spawn(move || tell(&list, theirs.as_raw_fd(), &sender))
+            std::thread::spawn(move || tell(&list, theirs.as_raw_fd(), &sender, &Mutex::default()))
         };
         let mut told = || match decode(&host.recv(None).unwrap()).unwrap() {
             Some(Body::Apps(apps)) => (apps.distribution, apps.whole),
