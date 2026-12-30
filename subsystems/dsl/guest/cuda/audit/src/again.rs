@@ -112,7 +112,12 @@ unsafe fn with_it(from: *const *const u8, count: usize, to: *mut *const u8) {
 }
 
 #[cfg(all(not(test), target_os = "linux"))]
+#[path = "system.rs"]
+mod system;
+
+#[cfg(all(not(test), target_os = "linux"))]
 mod program {
+    use super::system::{call, HERE};
     use super::{start, with_it};
 
     #[cfg(target_arch = "x86_64")]
@@ -132,50 +137,8 @@ mod program {
 
     /// The program itself, whatever its file is called now.
     const ITSELF: &[u8] = b"/proc/self/exe\0";
-    /// `AT_FDCWD`.
-    const HERE: usize = -100isize as usize;
     /// The longest name of a file, with its zero.
     const LONGEST: usize = 4096;
-
-    /// # Safety
-    ///
-    /// As the kernel's call `number` asks.
-    #[cfg(target_arch = "x86_64")]
-    unsafe fn call(number: usize, given: [usize; 6]) -> isize {
-        let result;
-        // SAFETY: the caller's contract. The kernel changes these two others.
-        unsafe {
-            core::arch::asm!(
-                "syscall",
-                inlateout("rax") number as isize => result,
-                in("rdi") given[0], in("rsi") given[1], in("rdx") given[2],
-                in("r10") given[3], in("r8") given[4], in("r9") given[5],
-                lateout("rcx") _, lateout("r11") _,
-                options(nostack),
-            );
-        }
-        result
-    }
-
-    /// # Safety
-    ///
-    /// As the kernel's call `number` asks.
-    #[cfg(target_arch = "aarch64")]
-    unsafe fn call(number: usize, given: [usize; 6]) -> isize {
-        let result;
-        // SAFETY: the caller's contract.
-        unsafe {
-            core::arch::asm!(
-                "svc 0",
-                in("x8") number,
-                inlateout("x0") given[0] as isize => result,
-                in("x1") given[1], in("x2") given[2], in("x3") given[3],
-                in("x4") given[4], in("x5") given[5],
-                options(nostack),
-            );
-        }
-        result
-    }
 
     /// Which file a name leads to: the numbers of its device and its own, which `struct stat` begins with.
     ///

@@ -114,6 +114,29 @@ pub fn unknown() -> Option<String> {
     })
 }
 
+/// Whether the runtime that asks is the one inside a program's own NCCL, by `maps`: the program has this
+/// subsystem's runtime then, and another nobody could give it one for.
+fn has_own_collectives(maps: &str) -> bool {
+    let mut files = maps
+        .lines()
+        .filter_map(|line| line.find('/').map(|at| &line[at..]));
+    let ours = |file: &str| file.contains("/cuda-libraries/");
+    let has = |name: &str| {
+        let mut files = files.clone();
+        files.any(|file| file.contains(name) && !ours(file))
+    };
+    has("/libnccl.so") && files.any(|file| ours(file) && file.contains("/libcudart.so"))
+}
+
+/// What the person is told when a program's own NCCL is what asks for the proof.
+pub fn collectives() -> Option<&'static str> {
+    has_own_collectives(&maps()).then_some(
+        "this program's NCCL has NVIDIA's CUDA runtime inside it, which only works with NVIDIA's own \
+         driver library. It cannot be used here, so the program's GPUs cannot work together by it. \
+         One process with one GPU is not affected",
+    )
+}
+
 /// The first numbers of the version of `library`, for a library that says its own.
 pub fn version_of(library: u32) -> [u32; 3] {
     let package = PACKAGES.get(family().package(library) as usize);
@@ -277,6 +300,21 @@ mod tests {
         for name in ["libcudart.so.14", "libcudart-9335f6a2.so.11.0"] {
             assert_eq!(unknown_in(&maps(name)), Some(name));
         }
+    }
+
+    #[test]
+    fn lfr8_a_runtime_inside_nccl_is_told_from_one_that_a_service_brought() {
+        let ours = "7f00-7f01 r-xp 0 08:01 5 /run/dsl/parts/cuda/cuda-libraries/libcudart.so.13\n";
+        let theirs = "7f02-7f03 r-xp 0 08:01 6 /v/site-packages/nvidia/nccl/lib/libnccl.so.2\n";
+        assert!(has_own_collectives(&format!("{ours}{theirs}")));
+        assert!(!has_own_collectives(ours));
+        // The service has nothing of this subsystem's yet.
+        assert!(!has_own_collectives(theirs));
+        let own = theirs.replace(
+            "/v/site-packages/nvidia/nccl/lib",
+            "/run/dsl/parts/cuda/cuda-libraries",
+        );
+        assert!(!has_own_collectives(&format!("{ours}{own}")));
     }
 
     #[test]

@@ -84,6 +84,10 @@ pub const INSTEAD: [&str; 12] = [
 ];
 pub const AUDIT: &str = "dsl-audit.so";
 
+/// The library by which several GPUs work together, which is a program of the guest's alone: it calls the
+/// runtime above. An installation may be without it.
+pub const COLLECTIVES: &str = "libnccl.so.2";
+
 /// What only a container is given of that folder: what has a program that is started in it later take
 /// them too, and what it finds as [`MANAGER`].
 pub const FOR_CONTAINERS: [&str; 2] = ["dsl-again.so", "dsl-gpu"];

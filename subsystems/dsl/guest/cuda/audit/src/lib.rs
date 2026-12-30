@@ -47,6 +47,35 @@ places![
     "libnvidia-ml.so.1",
 ];
 
+/// The library by which the GPUs of a program work together, and where this subsystem's is. NVIDIA's has a
+/// CUDA runtime inside it. Not every installation has this one, and without it the program keeps its own.
+const COLLECTIVES: &[u8] = b"libnccl.so.2\0";
+const COLLECTIVES_PLACE: &[u8] = b"/run/dsl/cuda/libnccl.so.2\0";
+
+/// Whether a file is at `path`, which ends with a zero.
+#[cfg(all(not(test), target_os = "linux"))]
+fn is_there(path: &[u8]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    const FACCESSAT: usize = 269;
+    #[cfg(target_arch = "aarch64")]
+    const FACCESSAT: usize = 48;
+    // SAFETY: a text that ends with a zero. The kernel only looks whether it may be read.
+    unsafe {
+        system::call(
+            FACCESSAT,
+            [system::HERE, path.as_ptr() as usize, 4, 0, 0, 0],
+        ) == 0
+    }
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+fn is_there(_path: &[u8]) -> bool {
+    false
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+mod system;
+
 /// Whether the text at `at` is `name`, both with their zeros.
 ///
 /// # Safety
@@ -96,6 +125,12 @@ pub unsafe extern "C" fn la_objsearch(
                 _ => {}
             }
             at = at.add(1);
+        }
+        if is(last, COLLECTIVES) {
+            return match is_there(COLLECTIVES_PLACE) {
+                true => COLLECTIVES_PLACE.as_ptr(),
+                false => name,
+            };
         }
         match place(last) {
             Some(place) => place.as_ptr(),
@@ -156,6 +191,9 @@ mod tests {
             c"xlibcudart.so.12",
             c"libcudart.so.12/x.so",
             c"libc.so.6",
+            // There is none here.
+            c"libnccl.so.2",
+            c"/v/nvidia/nccl/lib/libnccl.so.2",
             c"",
         ] {
             assert_eq!(asked(other, 1).as_ptr(), other.as_ptr());

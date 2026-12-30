@@ -89,7 +89,8 @@ pub fn additions() -> Vec<Addition> {
             let read = |name| std::fs::read(place.join(name));
             let both = (read(driver::AUDIT), read(driver::FOR_CONTAINERS[0]));
             let has = if let (Ok(audit), Ok(again)) = both {
-                additions.extend(instead(audit, again));
+                let collectives = place.join(driver::COLLECTIVES).is_file();
+                additions.extend(instead(audit, again, collectives));
                 additions.extend(for_services());
                 true
             } else {
@@ -172,11 +173,15 @@ fn firsts(additions: &[Addition]) -> impl Iterator<Item = &str> {
 /// What gives a program that comes with a CUDA runtime of its own this subsystem's: the libraries, and
 /// what has its loader take them. That is told to the shells and the services of a user, and of the
 /// system's to those alone that bring one ([`for_services`]).
-fn instead(audit: Vec<u8>, again: Vec<u8>) -> Vec<Addition> {
-    let links = driver::INSTEAD.iter().map(|name| Addition::Link {
-        path: format!("{FIRST}/{name}"),
-        target: format!("{THERE}/{}/{name}", driver::OWN_FOLDER),
-    });
+fn instead(audit: Vec<u8>, again: Vec<u8>, collectives: bool) -> Vec<Addition> {
+    let collectives = collectives.then_some(&driver::COLLECTIVES);
+    let links = driver::INSTEAD
+        .iter()
+        .chain(collectives)
+        .map(|name| Addition::Link {
+            path: format!("{FIRST}/{name}"),
+            target: format!("{THERE}/{}/{name}", driver::OWN_FOLDER),
+        });
     let file = |path: &str, bytes| Addition::File {
         path: path.to_owned(),
         bytes,
@@ -250,7 +255,7 @@ pub fn is_instead(path: &str) -> bool {
         || [ENVIRONMENT, PROFILE, SUDOERS, GENERATOR].contains(&path)
         || path.ends_with(LOGIN_UNIT)
         || path.contains(&format!("/{SERVICES_UNIT}"))
-        || name.is_some_and(|name| driver::INSTEAD.contains(&name))
+        || name.is_some_and(|name| driver::INSTEAD.contains(&name) || name == driver::COLLECTIVES)
 }
 
 /// What a session gets for it. The value is this file's and never the user's, whose own the C library takes
@@ -498,7 +503,11 @@ mod tests {
 
     #[test]
     fn lfr8_a_program_with_a_runtime_of_its_own_has_the_guests_and_nothing_does_when_it_is_off() {
-        let additions = instead(vec![1, 2], vec![3]);
+        let additions = instead(vec![1, 2], vec![3], true);
+        let place = format!("{FIRST}/{}", driver::COLLECTIVES);
+        assert!(target(&additions, &place).is_some());
+        let without = instead(Vec::new(), Vec::new(), false);
+        assert_eq!(target(&without, &place), None);
         assert_eq!(
             target(&additions, "/run/dsl/cuda/libcudart.so.12"),
             Some("/run/dsl/parts/cuda/cuda-libraries/libcudart.so.12")
@@ -518,6 +527,7 @@ mod tests {
         for name in driver::INSTEAD.iter().chain(&driver::OWN) {
             assert!(audit.contains(&format!("\"{name}\"")), "{name}");
         }
+        assert!(audit.contains(&format!("b\"{place}\\0\"")));
         for addition in &additions {
             let (Addition::File { path, .. } | Addition::Link { path, .. }) = addition else {
                 panic!("nothing starts for it");
@@ -534,7 +544,7 @@ mod tests {
 
     #[test]
     fn lfr8_a_program_of_sudo_gets_the_guests_runtime_and_nothing_of_the_users() {
-        let additions = instead(Vec::new(), Vec::new());
+        let additions = instead(Vec::new(), Vec::new(), false);
         let (variables, _) = file(&additions, VARIABLES).unwrap();
         assert_eq!(variables, "LD_AUDIT=/usr/lib/dsl-cuda/audit.so\n");
         let (profile, mode) = file(&additions, PROFILE).unwrap();

@@ -266,7 +266,10 @@ unsafe extern "C" fn integrity(version: u32, seconds: u64, result: *mut u8) -> i
     static HEARD: std::sync::Once = std::sync::Once::new();
     HEARD.call_once(|| match crate::packages::unknown() {
         Some(line) => LINES.say_once("integrity", &line),
-        None => LINES.say_once("integrity", crate::service::heard().unwrap_or(REFUSES)),
+        None => {
+            let line = crate::packages::collectives().or_else(crate::service::heard);
+            LINES.say_once("integrity", line.unwrap_or(REFUSES));
+        }
     });
     // SAFETY: the caller's pointer, with room for 16 bytes.
     unsafe { wire::integrity(version, seconds, result) }
