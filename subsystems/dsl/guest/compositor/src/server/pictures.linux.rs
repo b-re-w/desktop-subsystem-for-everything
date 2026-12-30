@@ -10,7 +10,10 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::wayland::shm::with_buffer_contents;
+use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
+use super::frames::shm_format;
 use crate::gfx::{image_format, ComposeLayer, Composed, Rect, FORMATS};
 
 /// Writes the rows of a picture's part where it is told.
@@ -75,6 +78,38 @@ pub trait Screen {
     fn busy(&self, _image: u32) -> bool {
         false
     }
+}
+
+/// What an app drew with the CPU.
+pub enum Pixels {
+    /// Of one color, the first byte red.
+    Color(u32),
+    /// A buffer of this size and DRM format.
+    Buffer(WlBuffer, (u32, u32), u32),
+}
+
+impl Pixels {
+    /// What `buffer` is. `None` once its app took its memory away.
+    pub fn of(buffer: WlBuffer) -> Option<Pixels> {
+        if let Ok(one) = get_single_pixel_buffer(&buffer) {
+            return Some(Pixels::Color(u32::from_le_bytes(one.rgba8888())));
+        }
+        let (size, format) = with_buffer_contents(&buffer, |_, _, about| {
+            ((about.width, about.height), about.format)
+        })
+        .ok()?;
+        let size = (u32::try_from(size.0).ok()?, u32::try_from(size.1).ok()?);
+        Some(Pixels::Buffer(buffer, size, shm_format(format)?))
+    }
+}
+
+/// A screen for what the apps draw with the CPU, which stands beside the host's renderer
+/// ([`super::mixed`]).
+pub trait Beside: Screen {
+    /// What `image` is, while its app has it.
+    fn pixels(&self, image: u32) -> Option<Pixels>;
+    /// The last frame of the window of `display` was drawn by the renderer.
+    fn drawn_elsewhere(&mut self, _display: u32) {}
 }
 
 /// The formats of the buffers the renderer shows. The guest's Vulkan driver makes them as the host's

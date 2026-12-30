@@ -21,7 +21,7 @@ use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::frames::shm_format;
 use super::link::{Host, Key};
-use super::pictures::{Rows, Screen};
+use super::pictures::{Beside, Pixels, Rows, Screen};
 use super::windows::rect;
 use crate::gfx::{upload_format, Blend, ComposeLayer, Composed, Rect};
 use crate::loans::{pages, Gone, Loans, Next};
@@ -39,14 +39,6 @@ pub struct Memory {
     laid: HashMap<u32, (Vec<ComposeLayer>, Rect)>,
     /// The displays that had a frame.
     known: HashSet<u32>,
-}
-
-/// What an app drew with the CPU.
-pub enum Pixels {
-    /// Of one color, the first byte red.
-    Color(u32),
-    /// A buffer of this size and DRM format.
-    Buffer(WlBuffer, (u32, u32), u32),
 }
 
 fn other(error: impl std::fmt::Display) -> io::Error {
@@ -100,21 +92,6 @@ impl Memory {
         }
     }
 
-    /// What `image` is, while its app has it.
-    pub fn pixels(&self, image: u32) -> Option<Pixels> {
-        if let Some(color) = self.colors.get(&image) {
-            return Some(Pixels::Color(*color));
-        }
-        let (_, buffer) = self.buffers.values().find(|(known, _)| *known == image)?;
-        let buffer = buffer.upgrade().ok()?;
-        let (size, format) = with_buffer_contents(&buffer, |_, _, about| {
-            ((about.width, about.height), about.format)
-        })
-        .ok()?;
-        let size = (u32::try_from(size.0).ok()?, u32::try_from(size.1).ok()?);
-        Some(Pixels::Buffer(buffer, size, shm_format(format)?))
-    }
-
     /// Lends the next buffer, when the host has the one before, and sends the frames that waited for it.
     fn lend_next(&mut self) {
         self.lend_one();
@@ -155,6 +132,16 @@ impl Memory {
                 }
             }
         }
+    }
+}
+
+impl Beside for Memory {
+    fn pixels(&self, image: u32) -> Option<Pixels> {
+        if let Some(color) = self.colors.get(&image) {
+            return Some(Pixels::Color(*color));
+        }
+        let (_, buffer) = self.buffers.values().find(|(known, _)| *known == image)?;
+        Pixels::of(buffer.upgrade().ok()?)
     }
 }
 

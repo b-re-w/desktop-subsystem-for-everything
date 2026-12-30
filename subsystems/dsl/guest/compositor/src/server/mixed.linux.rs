@@ -1,5 +1,5 @@
-//! Windows of apps that draw with the CPU, which the host reads where they are ([`Memory`]), and of
-//! apps that draw with the GPU, whose pictures the host's renderer has ([`Graphics`]).
+//! Windows of apps that draw with the CPU, which the host reads where they are ([`super::memory`]) or as
+//! they are laid out here ([`super::drawn`]), and of apps that draw with the GPU, whose pictures the host's renderer has ([`Graphics`]).
 //!
 //! A window goes the first way until a buffer the GPU drew is in it. The renderer lays such a frame
 //! out, and what a surface beside it drew with the CPU goes up to it, the changed part alone. A frame
@@ -20,8 +20,7 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 
 use super::frames::rows;
 use super::link::Graphics;
-use super::memory::{Memory, Pixels};
-use super::pictures::{renderer_formats, renderer_takes, Rows, Screen};
+use super::pictures::{renderer_formats, renderer_takes, Beside, Pixels, Rows, Screen};
 use crate::gfx::{
     compose_request, image_format, is_shared, upload_format, ComposeLayer, Composed, Rect,
     ABGR8888, GL_RGBA, NO_SECURE_LAYER,
@@ -48,7 +47,7 @@ struct Gpu {
 }
 
 pub struct Mixed {
-    memory: Memory,
+    beside: Box<dyn Beside>,
     /// The host has a renderer.
     there: bool,
     gpu: Option<Gpu>,
@@ -124,13 +123,13 @@ impl Gpu {
         size: (u32, u32),
         layers: &[ComposeLayer],
         changed: Rect,
-        memory: &Memory,
+        beside: &dyn Beside,
     ) -> io::Result<Composed> {
         let mut own = Vec::with_capacity(layers.len());
         for layer in layers {
             let mut layer = *layer;
             if !is_shared(layer.image) {
-                let Some(pixels) = memory.pixels(layer.image) else {
+                let Some(pixels) = beside.pixels(layer.image) else {
                     // Its app took the buffer away. The next frame has another.
                     continue;
                 };
@@ -162,9 +161,9 @@ impl Gpu {
 }
 
 impl Mixed {
-    pub fn new(memory: Memory, there: bool) -> Mixed {
+    pub fn new(beside: Box<dyn Beside>, there: bool) -> Mixed {
         Mixed {
-            memory,
+            beside,
             there,
             gpu: None,
             buffers: HashSet::new(),
@@ -177,8 +176,11 @@ impl Mixed {
 
     /// Has the renderer do something, when there is one. One that fails is gone, with every buffer
     /// it had: the apps hear so from their own driver, and what the CPU draws goes on.
-    fn renderer<T>(&mut self, work: impl FnOnce(&mut Gpu, &Memory) -> io::Result<T>) -> Option<T> {
-        match work(self.gpu.as_mut()?, &self.memory) {
+    fn renderer<T>(
+        &mut self,
+        work: impl FnOnce(&mut Gpu, &dyn Beside) -> io::Result<T>,
+    ) -> Option<T> {
+        match work(self.gpu.as_mut()?, &*self.beside) {
             Ok(done) => Some(done),
             Err(why) => {
                 eprintln!("dsl-compositor: the host's renderer is gone: {why}");
@@ -224,7 +226,7 @@ impl Screen for Mixed {
     }
 
     fn create(&mut self, size: (u32, u32), drm: Option<u32>) -> io::Result<u32> {
-        let name = self.memory.create(size, drm)?;
+        let name = self.beside.create(size, drm)?;
         self.frames.insert(name, size);
         Ok(name)
     }
@@ -254,19 +256,19 @@ impl Screen for Mixed {
     }
 
     fn reads(&mut self, buffer: &WlBuffer) -> Option<u32> {
-        self.memory.reads(buffer)
+        self.beside.reads(buffer)
     }
 
     fn buffer_gone(&mut self, buffer: &ObjectId) {
-        self.memory.buffer_gone(buffer);
+        self.beside.buffer_gone(buffer);
     }
 
     fn lent(&mut self, image: u32) {
-        self.memory.lent(image);
+        self.beside.lent(image);
     }
 
     fn read(&mut self, display: u32, frame: u64) {
-        self.memory.read(display, frame);
+        self.beside.read(display, frame);
     }
 
     fn close(&mut self, image: u32) -> io::Result<()> {
@@ -286,11 +288,11 @@ impl Screen for Mixed {
             Some(target) => gpu.link.renderer.close_image(target),
             None => Ok(()),
         });
-        self.memory.close(image)
+        self.beside.close(image)
     }
 
     fn update(&mut self, image: u32, rect: Rect, drm: u32, rows: &mut Rows) -> io::Result<()> {
-        self.memory.update(image, rect, drm, rows)
+        self.beside.update(image, rect, drm, rows)
     }
 
     fn compose(
@@ -309,23 +311,23 @@ impl Screen for Mixed {
                     }
                 }
             }
-            return self.memory.compose(target, layers, changed);
+            return self.beside.compose(target, layers, changed);
         }
         self.drawn.insert(target);
         let size = self.frames.get(&target).copied().unwrap_or((1, 1));
-        let done = self.renderer(|gpu, memory| gpu.compose(target, size, layers, changed, memory));
+        let done = self.renderer(|gpu, beside| gpu.compose(target, size, layers, changed, beside));
         Ok(done.unwrap_or(Composed::Done))
     }
 
     fn size_display(&mut self, display: u32, size: (u32, u32), first: bool) -> io::Result<()> {
         // The renderer is told with the first frame it has for the window.
-        self.memory.size_display(display, size, first)
+        self.beside.size_display(display, size, first)
     }
 
     fn destroy_display(&mut self, display: u32) -> io::Result<()> {
         self.leave_renderer(display);
         self.own.remove(&display);
-        self.memory.destroy_display(display)
+        self.beside.destroy_display(display)
     }
 
     fn post(
@@ -338,8 +340,9 @@ impl Screen for Mixed {
         if !is_shared(image) && !self.drawn.contains(&image) {
             // The renderer's last frame of it would keep its textures.
             self.leave_renderer(display);
-            return self.memory.post(display, image, size, changed);
+            return self.beside.post(display, image, size, changed);
         }
+        self.beside.drawn_elsewhere(display);
         let Some(own) = self.own.get(&display).copied() else {
             if !std::mem::replace(&mut self.said, true) {
                 eprintln!("dsl-compositor: more windows are open than the host's renderer shows");
@@ -357,8 +360,12 @@ impl Screen for Mixed {
         Ok(())
     }
 
+    fn released(&mut self, display: u32, image: u32) {
+        self.beside.released(display, image);
+    }
+
     fn busy(&self, image: u32) -> bool {
         // The renderer holds what it still reads itself.
-        !is_shared(image) && self.memory.busy(image)
+        !is_shared(image) && self.beside.busy(image)
     }
 }

@@ -23,7 +23,7 @@ use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::frames::shm_format;
 use super::link::dial;
-use super::pictures::{Rows, Screen};
+use super::pictures::{Beside, Pixels, Rows, Screen};
 use super::windows::rect;
 use crate::gfx::{Blend, ComposeLayer, Composed, Rect, ABGR8888, ARGB8888};
 use crate::paint::{Put, Source, Target};
@@ -75,7 +75,8 @@ impl Drop for Shared {
 }
 
 struct Picture {
-    /// `None` for a window larger than there is memory for, which is not shown.
+    /// `None` before something is drawn in it, and for a window larger than there is memory for, which
+    /// is not shown.
     memory: Option<Shared>,
     size: (u32, u32),
     /// The connection the memory came over, until the host was told what is in it.
@@ -190,6 +191,21 @@ fn draw(on: &mut Target, buffer: &WlBuffer, put: &Put, part: &Rect) -> io::Resul
     .map_err(other)
 }
 
+impl Beside for Drawn {
+    fn pixels(&self, image: u32) -> Option<Pixels> {
+        let named = self.buffers.values().find(|one| one.image == image)?;
+        Pixels::of(named.buffer.clone())
+    }
+
+    fn drawn_elsewhere(&mut self, display: u32) {
+        for picture in self.pictures.values_mut() {
+            if picture.display == Some(display) {
+                picture.stale = Rect::sized(picture.size.0, picture.size.1);
+            }
+        }
+    }
+}
+
 impl Screen for Drawn {
     // An app that is offered no GPU buffers draws with the processor.
     fn formats(&self) -> Vec<Format> {
@@ -201,22 +217,13 @@ impl Screen for Drawn {
     }
 
     fn create(&mut self, size: (u32, u32), _drm: Option<u32>) -> io::Result<u32> {
-        let length = (size.0 as usize * 4).saturating_mul(size.1 as usize);
-        // The app says how large its window is, so this is no failure of what draws.
-        let shared = if (1..=MOST).contains(&length) {
-            Some((self.share)(length)?)
-        } else {
-            eprintln!("dsl-compositor: a window of {size:?} is not shown");
-            None
-        };
-        let (memory, link) = shared.unzip();
         let image = self.name();
         self.pictures.insert(
             image,
             Picture {
-                memory,
+                memory: None,
                 size,
-                link,
+                link: None,
                 display: None,
                 stale: Rect::sized(size.0, size.1),
             },
@@ -288,10 +295,20 @@ impl Screen for Drawn {
         }
         let picture =
             (self.pictures.get_mut(&target)).ok_or_else(|| other("a frame to be drawn nowhere"))?;
+        let size = picture.size;
+        if picture.memory.is_none() {
+            let length = (size.0 as usize * 4).saturating_mul(size.1 as usize);
+            // The app says how large its window is, so this is no failure of what draws.
+            if !(1..=MOST).contains(&length) {
+                eprintln!("dsl-compositor: a window of {size:?} is not shown");
+                return Ok(Composed::Done);
+            }
+            let (memory, link) = (self.share)(length)?;
+            (picture.memory, picture.link) = (Some(memory), Some(link));
+        }
         let Some(memory) = &mut picture.memory else {
             return Ok(Composed::Done);
         };
-        let size = picture.size;
         let part = (picture.stale.unite(&changed)).intersect(&Rect::sized(size.0, size.1));
         let mut on = Target {
             pixels: memory.bytes(),
@@ -433,7 +450,7 @@ mod tests {
     fn redrawn(drawn: &mut Drawn, image: u32, changed: Rect) -> Vec<bool> {
         let bytes = |drawn: &mut Drawn, what: &dyn Fn(&mut [u8]) -> Vec<bool>| {
             let picture = drawn.pictures.get_mut(&image).unwrap();
-            what(picture.memory.as_mut().unwrap().bytes())
+            picture.memory.as_mut().map(|memory| what(memory.bytes()))
         };
         bytes(drawn, &|all| {
             all.fill(7);
@@ -441,10 +458,11 @@ mod tests {
         });
         let done = drawn.compose(image, &[], changed).unwrap();
         assert!(matches!(done, Composed::Done));
-        bytes(drawn, &|all| {
+        let new = bytes(drawn, &|all| {
             let pixels = all.chunks_exact(4);
             pixels.map(|pixel| pixel == [0; 4]).collect()
-        })
+        });
+        new.unwrap()
     }
 
     #[test]
@@ -462,6 +480,29 @@ mod tests {
         let now = redrawn(&mut drawn, one, rect(3, 4));
         assert_eq!(now, [false, true, true, true]);
         drawn.post(3, one, size, Some(rect(3, 4))).unwrap();
+    }
+
+    #[test]
+    fn l_fr4_a_picture_from_before_the_renderers_frames_is_drawn_anew() {
+        let mut drawn = drawn();
+        let image = drawn.create((4, 1), None).unwrap();
+        drawn.compose(image, &[], rect(0, 4)).unwrap();
+        drawn.post(3, image, (4, 1), None).unwrap();
+        drawn.released(3, image);
+        drawn.drawn_elsewhere(4);
+        let now = redrawn(&mut drawn, image, rect(0, 1));
+        assert_eq!(now, [true, false, false, false]);
+        drawn.drawn_elsewhere(3);
+        assert_eq!(redrawn(&mut drawn, image, rect(0, 1)), [true; 4]);
+    }
+
+    #[test]
+    fn l_fr4_a_window_that_the_processor_never_drew_takes_no_memory() {
+        let mut drawn = drawn();
+        let image = drawn.create((4, 1), None).unwrap();
+        assert!(drawn.pictures[&image].memory.is_none());
+        drawn.compose(image, &[], rect(0, 4)).unwrap();
+        assert!(drawn.pictures[&image].memory.is_some());
     }
 
     #[test]

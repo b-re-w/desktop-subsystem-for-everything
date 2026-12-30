@@ -735,7 +735,7 @@ impl State {
         let opened: io::Result<Box<dyn Screen>> =
             if let (Some(key), Some(host)) = (self.loans, self.host.as_ref()) {
                 let memory = Memory::new(host.clone(), key);
-                Ok(Box::new(Mixed::new(memory, has_renderer())))
+                Ok(Box::new(Mixed::new(Box::new(memory), has_renderer())))
             } else if direct {
                 own_screen(self.host_takes_gpu)
             } else {
@@ -774,9 +774,13 @@ impl State {
     }
 }
 
-/// What draws on a Linux host: the GPU, or the processor where the GPU does not or its pictures are not
-/// shown.
+/// What draws where the host does not read the apps' own memory: the host's renderer with the processor
+/// beside it, the GPU, or the processor alone where the GPU does not or its pictures are not shown.
 fn own_screen(gpu: bool) -> io::Result<Box<dyn Screen>> {
+    // Where the host has a renderer, that draws for the apps, and this what they draw themselves.
+    if has_renderer() {
+        return Ok(Box::new(Mixed::new(Box::new(Drawn::open()?), true)));
+    }
     if gpu {
         match Direct::open() {
             Ok(direct) => return Ok(Box::new(direct)),
