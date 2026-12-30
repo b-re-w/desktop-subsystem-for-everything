@@ -23,6 +23,8 @@ mod driver;
 mod graphics;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod jobs;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod names_disk;
 mod parts;
 mod shown;
 
